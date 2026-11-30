@@ -525,7 +525,7 @@ void dropObjects(const llvm::Module &ir) {
 }
 
 llvm::Value *checkedExtent(llvm::Value &value) {
-  auto *call = llvm::dyn_cast<llvm::CallInst>(&value);
+  const auto *call = llvm::dyn_cast<llvm::CallInst>(&value);
   if (call == nullptr || call->getCalledFunction() == nullptr ||
       call->getCalledFunction()->getName() != ObjectMarker)
     return nullptr;
