@@ -5,12 +5,14 @@
 // converted the same way, a read past one struct that is only the first
 // member of the block's type, and a read of the second copy of a struct
 // nested in each element of an array member, which the element's other
-// member separates from the first.
+// member separates from the first, and a read past a `long` array member
+// into the pointer after it.
 // FLAGS: -O2 -fweavec-safe
 // RUN-INPUT: grown
 // RUN-INPUT: ints
 // RUN-INPUT: member
 // RUN-INPUT: nested
+// RUN-INPUT: scalars
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,7 @@ struct b { long n; long m; };
 struct outer { struct b first; long rest[2]; };
 struct cell { struct b c; long y; };
 struct row { struct cell cells[3]; };
+struct tally { long xs[4]; char *p; };
 
 __attribute__((noinline)) long grown(int i) {
   struct b *WEAVEC_OWNED bs = calloc(6, sizeof *bs);
@@ -68,6 +71,16 @@ __attribute__((noinline)) long nested(int i) {
   return v;
 }
 
+__attribute__((noinline)) long scalars(int i) {
+  void *WEAVEC_OWNED g = calloc(1, sizeof(struct tally));
+  if (g == NULL)
+    return -1;
+  long *WEAVEC_OWNED xs = g;
+  long v = xs[i]; // TRAP: pointer-out-of-bounds
+  free(xs);
+  return v;
+}
+
 WEAVEC_GUARDED int main(int argc, char **argv) {
   long v = 0;
   if (argc < 2)
@@ -80,6 +93,8 @@ WEAVEC_GUARDED int main(int argc, char **argv) {
     v = member(1);
   else if (strcmp(argv[1], "nested") == 0)
     v = nested(1);
+  else if (strcmp(argv[1], "scalars") == 0)
+    v = scalars(4);
   printf("%ld\n", v);
   return 0;
 }

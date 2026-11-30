@@ -250,12 +250,12 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
     *run = limit - start;
     return Yes;
   }
-  /* Section 2.1 (d): a plain scalar views bytes where no pointer is. */
+  /* Section 2.1 (d): a plain scalar views bytes where no pointer is; over a
+   * plain object, whole elements to the end. */
   if ((target->flags & WeavecRtLayoutScalar) != 0 &&
       (target->flags & WeavecRtLayoutPlain) != 0 &&
-      ((object->flags & WeavecRtLayoutPlain) != 0 ||
-       !coversPointer(object, offset, offset + target->size))) {
-    if ((object->flags & WeavecRtLayoutPlain) != 0 && target->size != 0)
+      (object->flags & WeavecRtLayoutPlain) != 0) {
+    if (target->size != 0)
       *run = (limit - start) / target->size * target->size;
     return Yes;
   }
@@ -279,6 +279,12 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
       return Yes;
     }
   }
+  /* Over an object that holds pointers, a plain scalar that is not in an
+   * array member of its type (above) is one. */
+  if ((target->flags & WeavecRtLayoutScalar) != 0 &&
+      (target->flags & WeavecRtLayoutPlain) != 0 &&
+      !coversPointer(object, offset, offset + target->size))
+    return Yes;
   return No;
 }
 

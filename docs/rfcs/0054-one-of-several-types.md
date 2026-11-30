@@ -926,8 +926,9 @@ building it and from what S0 and the gates found. They override the body.
     object (a `void *` parameter's, a comparator's) still cannot be
     indexed. `WEAVEC_RT_ABI` is raised (the entry point returns a value);
     pinned by `test/Guards/cast-extent.c`, `ir-cast.c`, cases
-    `test/cases/sum/cast-grown*.c` (`nested` stops at the second copy)
-    and `rt_test` `type-at-run`.
+    `test/cases/sum/cast-grown*.c` (`nested` stops at the second copy,
+    `scalars` past a `long` array member beside a pointer, which the
+    layout records as a part for this) and `rt_test` `type-at-run`.
 
 ## Measured gates
 

@@ -3,7 +3,8 @@
 // element 6; an `int` array converted from a `void *` is
 // read at its last element; the first struct of a block whose type
 // begins with it is read; and so is the first copy of a struct nested in
-// each element of an array member.
+// each element of an array member, and the last element of a `long` array
+// member beside a pointer.
 // CLEAN
 // FLAGS: -O2 -fweavec-safe
 #include <stdio.h>
@@ -14,6 +15,7 @@ struct b { long n; long m; };
 struct outer { struct b first; long rest[2]; };
 struct cell { struct b c; long y; };
 struct row { struct cell cells[3]; };
+struct tally { long xs[4]; char *p; };
 
 __attribute__((noinline)) long grown(void) {
   struct b *WEAVEC_OWNED bs = calloc(6, sizeof *bs);
@@ -65,7 +67,19 @@ __attribute__((noinline)) long nested(void) {
   return v;
 }
 
+__attribute__((noinline)) long scalars(void) {
+  void *WEAVEC_OWNED g = calloc(1, sizeof(struct tally));
+  if (g == NULL)
+    return -1;
+  long *WEAVEC_OWNED xs = g;
+  xs[3] = 9;
+  long v = xs[3];
+  free(xs);
+  return v;
+}
+
 WEAVEC_GUARDED int main(void) {
-  printf("%ld %ld %ld %ld\n", grown(), ints(), member(), nested());
+  printf("%ld %ld %ld %ld %ld\n", grown(), ints(), member(), nested(),
+         scalars());
   return 0;
 }

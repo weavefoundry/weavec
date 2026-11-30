@@ -2048,6 +2048,30 @@ static void makeRowLayouts(void) {
   rowLayout.parts[3].flags = WeavecRtPartPointer;
 }
 
+/* `struct tally { long xs[4]; char *p; }`: an array member of a scalar
+ * beside a pointer. */
+static char tallyName[] = "struct tally";
+static struct TestLayout4 tallyLayout;
+static struct __weavec_rt_type tallyType = {0x6108, 0, &tallyLayout.head, 0};
+
+static void makeTallyLayout(void) {
+  static int made;
+  if (made)
+    return;
+  made = 1;
+  tallyLayout.head.identity = 0x5108;
+  tallyLayout.head.size = 40;
+  tallyLayout.head.count = 2;
+  tallyLayout.head.name =
+      (int64_t)((intptr_t)tallyName - (intptr_t)&tallyLayout.head.name);
+  tallyLayout.parts[0].identity = 0x5104;
+  tallyLayout.parts[0].stride = 8;
+  tallyLayout.parts[0].elements = 4;
+  tallyLayout.parts[1].offset = 32;
+  tallyLayout.parts[1].elements = 1;
+  tallyLayout.parts[1].flags = WeavecRtPartPointer;
+}
+
 static void testTypeAtRun(void) {
   /* Amendment 22: a conversion is told the bytes of objects of its type that
    * follow one another from the pointer, to the end of an array of the type;
@@ -2100,6 +2124,14 @@ static void testTypeAtRun(void) {
   CHECK(__weavec_rt_cast(castBlock, &circleLayout.head, &trapSite) == 16);
   CHECK(__weavec_rt_cast((char *)castBlock + 24, &circleLayout.head,
                          &trapSite) == 16);
+  free(castBlock);
+  /* A scalar array member beside a pointer: to its last element. */
+  makeTallyLayout();
+  castBlock = opaque(malloc(40));
+  __weavec_rt_note_type(castBlock, &tallyType);
+  CHECK(__weavec_rt_cast(castBlock, &longLayout, &trapSite) == 32);
+  CHECK(__weavec_rt_cast((char *)castBlock + 16, &longLayout, &trapSite) ==
+        16);
   free(castBlock);
 }
 

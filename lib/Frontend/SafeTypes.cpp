@@ -593,6 +593,17 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
           static_cast<std::uint32_t>(
               ast.getTypeSizeInChars(array->getElementType()).getQuantity()),
           static_cast<std::uint32_t>(array->getZExtSize()), flags | inside);
+    } else if (array != nullptr && stride == 0 &&
+               (element->isArithmeticType() || element->isEnumeralType())) {
+      // An array member of a scalar: a conversion to its element at one of
+      // its elements runs to its last (amendment 22).
+      out.parts.push_back(
+          {.identity = identityOf(element),
+           .offset = static_cast<std::uint32_t>(at),
+           .stride = static_cast<std::uint32_t>(
+               ast.getTypeSizeInChars(element).getQuantity()),
+           .elements = static_cast<std::uint32_t>(array->getZExtSize()),
+           .flags = flags | inside});
     }
   }
 }
