@@ -697,7 +697,13 @@ building it and from what S0 and the gates found. They override the body.
    the announcing thread's at once (`weavecRtSettleEntries`); its slots'
    counts move to `held`, which the slow paths use while the entries are
    off. A checked safe unit of either language announces it
-   (`tests_released`), not only one of Safe C.
+   (`tests_released`), not only one of Safe C. A checked unit loaded with
+   `dlopen` while other threads run fast code therefore does not see every
+   released block as released: a slot pooled before the announcement, and
+   one another thread releases before its next slow pool operation, keep
+   their shadow, and (O4) misses a reference to them. Settling every
+   thread at once, or a test of the state on each short path, was not
+   built; `guarantees.md` states the limit.
 8. **The depth (§5, _Unresolved question_ 3).** The short paths do not
    raise it or fence, but they read it: a call from a signal handler that
    interrupted the allocator takes the slow path, which defers as before.
