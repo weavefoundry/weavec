@@ -2361,7 +2361,7 @@ static inline int shortPaths(void) {
 }
 
 /* The room of a thread's entry for pool `index`: 128 slots, or as many as
- * hold 64 KiB, at least 4, so that a thread keeps no more of a large
+ * hold 256 KiB (PoolCacheBytes), at least 4, so that a thread keeps no more of a large
  * class's free slots than of a small one's bytes. A refill and a flush move
  * half. */
 static inline unsigned entryRoom(uint32_t index) {
@@ -2714,6 +2714,9 @@ poolGive(void *p, unsigned form, size_t bytes,
           ((form << WeavecRtWordShift) | WeavecRtLive) ||
       (bytes != SIZE_MAX && bytes != size))
     return 0;
+  /* (No table of the slots' pools, which could not be mapped: no pools.) */
+  if (slotPools == NULL)
+    return 0;
   index = *poolOf(ref.region, ref.slot);
   if (index == 0 || !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
     return 0;
@@ -2797,10 +2800,14 @@ static int flushEntry(ThreadCache *self, void *p,
     return 0;
   ++self->depth;
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
-  flushSlots(self, index, entry->slots, entry->capacity / 2, 0);
-  memmove(entry->slots, entry->slots + entry->capacity / 2,
-          entry->capacity / 2 * sizeof(PoolSlot));
-  entry->count = entry->capacity / 2;
+  {
+    /* (The newest half stays; an odd room gives the larger half.) */
+    const unsigned kept = entry->capacity / 2;
+    const unsigned given = entry->capacity - kept;
+    flushSlots(self, index, entry->slots, given, 0);
+    memmove(entry->slots, entry->slots + given, kept * sizeof(PoolSlot));
+    entry->count = kept;
+  }
   if (self->liveDelta <= -(intptr_t)FoldBytes)
     foldLive(self);
   if (self->pooledDelta >= (intptr_t)FoldBytes)

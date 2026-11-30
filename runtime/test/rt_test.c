@@ -1868,6 +1868,37 @@ static void testEntriesRefillAndFlush(void) {
   shortPathsBack(saved);
 }
 
+static struct __weavec_rt_type poolF = {0x00f0f0f0f0f0f0f1ULL, 0};
+
+static void testEntriesOddRoom(void) {
+  /* An entry whose room is odd (a class of 3072 bytes holds 85 slots of
+   * 256 KiB) loses no slot when it is flushed full: every block of the
+   * second round is one of the first's. */
+  enum { Many = 1000 };
+  const ShortPaths saved = shortPathsOn();
+  void **first = (void **)malloc(Many * sizeof(void *));
+  void **second = (void **)malloc(Many * sizeof(void *));
+  unsigned i;
+  unsigned found = 0;
+  CHECK(first != NULL && second != NULL);
+  for (i = 0; i < Many; ++i)
+    first[i] = __weavec_rt_take(3000, &poolF, WeavecRtFormMalloc);
+  for (i = 0; i < Many; ++i)
+    __weavec_rt_give(first[i], 3000, WeavecRtFormMalloc, &typedRelease);
+  for (i = 0; i < Many; ++i)
+    second[i] = __weavec_rt_take(3000, &poolF, WeavecRtFormMalloc);
+  qsort(first, Many, sizeof(void *), comparePointers);
+  qsort(second, Many, sizeof(void *), comparePointers);
+  for (i = 0; i < Many; ++i)
+    found += first[i] == second[i];
+  CHECK(found == Many);
+  for (i = 0; i < Many; ++i)
+    __weavec_rt_give(second[i], SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  free(first);
+  free(second);
+  shortPathsBack(saved);
+}
+
 static void testReallocKeepsType(void) {
   /* RFC 0055 section 3 (D3): a pooled block that grows into another class
    * comes from its own type's pool, whatever the site names; the old slot
@@ -2294,6 +2325,7 @@ static const struct {
     {"pool-new", testPoolNew},
     {"entries-on-and-off", testEntriesOnAndOff},
     {"entries-refill-and-flush", testEntriesRefillAndFlush},
+    {"entries-odd-room", testEntriesOddRoom},
     {"entries-across-threads", testEntriesAcrossThreads},
     {"realloc-keeps-type", testReallocKeepsType},
     {"fork", testFork},
