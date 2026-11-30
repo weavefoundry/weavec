@@ -1998,6 +1998,56 @@ static void testTypeAtArray(void) {
   free(castBlock);
 }
 
+/* `struct cell { struct circle c; char *p; }` (24 bytes) and `struct row {
+ * struct cell cells[2]; }`, flattened as a unit gives them: the circle in
+ * each cell has the cell's stride. */
+struct TestLayout4 {
+  struct __weavec_rt_layout head;
+  struct __weavec_rt_part parts[4];
+};
+static char cellName[] = "struct cell";
+static char rowName[] = "struct row";
+static struct TestLayout4 cellLayout;
+static struct TestLayout4 rowLayout;
+static struct __weavec_rt_type rowType = {0x6107, 0, &rowLayout.head, 0};
+
+static void makeRowLayouts(void) {
+  static int made;
+  if (made)
+    return;
+  made = 1;
+  cellLayout.head.identity = 0x5106;
+  cellLayout.head.size = 24;
+  cellLayout.head.count = 3;
+  cellLayout.head.name =
+      (int64_t)((intptr_t)cellName - (intptr_t)&cellLayout.head.name);
+  cellLayout.parts[0].identity = 0x5102;
+  cellLayout.parts[0].elements = 1;
+  cellLayout.parts[1].identity = 0x5101;
+  cellLayout.parts[1].elements = 1;
+  cellLayout.parts[2].offset = 16;
+  cellLayout.parts[2].elements = 1;
+  cellLayout.parts[2].flags = WeavecRtPartPointer;
+  rowLayout.head.identity = 0x5107;
+  rowLayout.head.size = 48;
+  rowLayout.head.count = 4;
+  rowLayout.head.name =
+      (int64_t)((intptr_t)rowName - (intptr_t)&rowLayout.head.name);
+  rowLayout.parts[0].identity = 0x5106;
+  rowLayout.parts[0].stride = 24;
+  rowLayout.parts[0].elements = 2;
+  rowLayout.parts[1].identity = 0x5102;
+  rowLayout.parts[1].stride = 24;
+  rowLayout.parts[1].elements = 2;
+  rowLayout.parts[2].identity = 0x5101;
+  rowLayout.parts[2].stride = 24;
+  rowLayout.parts[2].elements = 2;
+  rowLayout.parts[3].offset = 16;
+  rowLayout.parts[3].stride = 24;
+  rowLayout.parts[3].elements = 2;
+  rowLayout.parts[3].flags = WeavecRtPartPointer;
+}
+
 static void testTypeAtRun(void) {
   /* Amendment 22: a conversion is told the bytes of objects of its type that
    * follow one another from the pointer, to the end of an array of the type;
@@ -2039,6 +2089,18 @@ static void testTypeAtRun(void) {
   free(castBlock);
   /* No record: believed, one object. */
   CHECK(__weavec_rt_cast(opaque(local), &circleLayout.head, &trapSite) == 16);
+  /* An array member of cells, each a circle and a pointer: the cells follow
+   * one another, the circles in them do not (one object). */
+  makeRowLayouts();
+  castBlock = opaque(malloc(48));
+  __weavec_rt_note_type(castBlock, &rowType);
+  CHECK(__weavec_rt_cast(castBlock, &cellLayout.head, &trapSite) == 48);
+  CHECK(__weavec_rt_cast((char *)castBlock + 24, &cellLayout.head,
+                         &trapSite) == 24);
+  CHECK(__weavec_rt_cast(castBlock, &circleLayout.head, &trapSite) == 16);
+  CHECK(__weavec_rt_cast((char *)castBlock + 24, &circleLayout.head,
+                         &trapSite) == 16);
+  free(castBlock);
 }
 
 static void castMiddle(void) {

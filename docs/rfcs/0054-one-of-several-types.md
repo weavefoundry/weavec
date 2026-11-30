@@ -910,7 +910,9 @@ building it and from what S0 and the gates found. They override the body.
     object runs whole elements to the end; a block with no type that takes
     the conversion's (amendment 14) is an array of it when its size is a
     multiple of the type's. Everything else is one object: a member that is
-    not an array, a header with data after it, memory with no record (a
+    not an array, a record nested in each element of an array member (the
+    element's other members lie between its copies, and the part's stride
+    is the element's), a header with data after it, memory with no record (a
     believed conversion), a null pointer, and a polymorphic downcast, which
     reads a vtable and not a record. The bound is not narrowed by the
     operand's: what a conversion gives is a root of its own, as it was, and
@@ -924,7 +926,8 @@ building it and from what S0 and the gates found. They override the body.
     object (a `void *` parameter's, a comparator's) still cannot be
     indexed. `WEAVEC_RT_ABI` is raised (the entry point returns a value);
     pinned by `test/Guards/cast-extent.c`, `ir-cast.c`, cases
-    `test/cases/sum/cast-grown*.c` and `rt_test` `type-at-run`.
+    `test/cases/sum/cast-grown*.c` (`nested` stops at the second copy)
+    and `rt_test` `type-at-run`.
 
 ## Measured gates
 

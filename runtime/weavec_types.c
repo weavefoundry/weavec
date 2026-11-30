@@ -270,8 +270,11 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
     if (part->stride == 0 ? at == 0
                           : at % part->stride == 0 &&
                                 at / part->stride < part->elements) {
-      /* An array member's elements, from this one to its last. */
-      if (part->stride != 0)
+      /* An array member's elements, from this one to its last, when they
+       * follow one another. A record nested in each element of an array
+       * member has the element's stride, with the element's other members
+       * between: one object of it. */
+      if (part->stride != 0 && part->stride == target->size)
         *run = (part->elements - at / part->stride) * part->stride;
       return Yes;
     }

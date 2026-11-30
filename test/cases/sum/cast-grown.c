@@ -2,12 +2,15 @@
 // bounded by the objects of its type the runtime finds there, the rest of an
 // array of the type: after `realloc` grows a block to 7 elements through a
 // `void *`, a read of element 7 stops, as does a read past an `int` array
-// converted the same way, and a read past one struct that is only the first
-// member of the block's type.
+// converted the same way, a read past one struct that is only the first
+// member of the block's type, and a read of the second copy of a struct
+// nested in each element of an array member, which the element's other
+// member separates from the first.
 // FLAGS: -O2 -fweavec-safe
 // RUN-INPUT: grown
 // RUN-INPUT: ints
 // RUN-INPUT: member
+// RUN-INPUT: nested
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +18,8 @@
 
 struct b { long n; long m; };
 struct outer { struct b first; long rest[2]; };
+struct cell { struct b c; long y; };
+struct row { struct cell cells[3]; };
 
 __attribute__((noinline)) long grown(int i) {
   struct b *WEAVEC_OWNED bs = calloc(6, sizeof *bs);
@@ -52,6 +57,17 @@ __attribute__((noinline)) long member(int i) {
   return v;
 }
 
+__attribute__((noinline)) long nested(int i) {
+  struct row *WEAVEC_OWNED rs = calloc(1, sizeof *rs);
+  if (rs == NULL)
+    return -1;
+  void *WEAVEC_OWNED g = rs;
+  struct b *WEAVEC_OWNED c = g;
+  long v = c[i].n; // TRAP: pointer-out-of-bounds
+  free(c);
+  return v;
+}
+
 WEAVEC_GUARDED int main(int argc, char **argv) {
   long v = 0;
   if (argc < 2)
@@ -62,6 +78,8 @@ WEAVEC_GUARDED int main(int argc, char **argv) {
     v = ints(5);
   else if (strcmp(argv[1], "member") == 0)
     v = member(1);
+  else if (strcmp(argv[1], "nested") == 0)
+    v = nested(1);
   printf("%ld\n", v);
   return 0;
 }

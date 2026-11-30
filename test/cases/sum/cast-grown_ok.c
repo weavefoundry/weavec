@@ -1,8 +1,9 @@
 // RFC 0054 §2.2, amendment 22: the twin of cast-grown.c: a block `calloc`
 // made for 6 elements and `realloc` grew to 7 through a `void *` is read at
 // element 6; an `int` array converted from a `void *` is
-// read at its last element; and the first struct of a block whose type
-// begins with it is read.
+// read at its last element; the first struct of a block whose type
+// begins with it is read; and so is the first copy of a struct nested in
+// each element of an array member.
 // CLEAN
 // FLAGS: -O2 -fweavec-safe
 #include <stdio.h>
@@ -11,6 +12,8 @@
 
 struct b { long n; long m; };
 struct outer { struct b first; long rest[2]; };
+struct cell { struct b c; long y; };
+struct row { struct cell cells[3]; };
 
 __attribute__((noinline)) long grown(void) {
   struct b *WEAVEC_OWNED bs = calloc(6, sizeof *bs);
@@ -50,7 +53,19 @@ __attribute__((noinline)) long member(void) {
   return v;
 }
 
+__attribute__((noinline)) long nested(void) {
+  struct row *WEAVEC_OWNED rs = calloc(1, sizeof *rs);
+  if (rs == NULL)
+    return -1;
+  void *WEAVEC_OWNED g = rs;
+  struct b *WEAVEC_OWNED c = g;
+  c[0].m = 5;
+  long v = c[0].m;
+  free(c);
+  return v;
+}
+
 WEAVEC_GUARDED int main(void) {
-  printf("%ld %ld %ld\n", grown(), ints(), member());
+  printf("%ld %ld %ld %ld\n", grown(), ints(), member(), nested());
   return 0;
 }
