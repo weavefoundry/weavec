@@ -924,7 +924,7 @@ building it and from what S0 and the gates found. They override the body.
     g;` stopped with `pointer-out-of-bounds` at `q[6]`, in every build
     (RFC 0055's adversarial round, G10). A pointer the checker sees as one
     object (a `void *` parameter's, a comparator's) still cannot be
-    indexed. `WEAVEC_RT_ABI` is raised (the entry point returns a value);
+    indexed. `WEAVEC_RT_ABI` is 51 (the entry point returns a value);
     pinned by `test/Guards/cast-extent.c`, `ir-cast.c`, cases
     `test/cases/sum/cast-grown*.c` (`nested` stops at the second copy,
     `scalars` past a `long` array member beside a pointer, which the

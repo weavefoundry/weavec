@@ -1011,7 +1011,7 @@ void weavecRtSymbolize(const uintptr_t *pcs, unsigned count,
 /* The library's interface version (libweavec_rt.so.<abi>,
  * libweavec_rt.<abi>.dylib), raised whenever an entry point, the shadow
  * encoding or a site record changes. */
-#define WEAVEC_RT_ABI 50
+#define WEAVEC_RT_ABI 51
 
 /*===-- Internal -----------------------------------------------------------===*/
 
