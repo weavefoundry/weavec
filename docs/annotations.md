@@ -87,6 +87,19 @@ region too, with no source change.
 | `union { … } u WEAVEC_TAGGED_BY(tag)`, `WEAVEC_TAGGED_BY(tag, mask)` | after a union field's name, or after an anonymous union's closing brace | RFC 0054 §3: `tag`, an integer or enumeration field of the same struct (at most 64 bits, the tag of no other union), says which member is live (`tag & mask` with a mask). A safe function uses a member after a comparison of the tag the compiler adds (`union-member` when it fails), a store of a new value to the tag clears the union, and no member's address is taken. Expands to `annotate("weavec.tagged_by", "<tag>[, <mask>]")`. |
 | `T m WEAVEC_WHEN(value, …)`                                | after a member of a tagged union | The constant values of the tag the member is for. Every member that holds a pointer has one; a member without one is not used by safe code. Expands to `annotate("weavec.when", value, …)`. |
 
+The bounds (`WEAVEC_COUNTED_BY`, `WEAVEC_SIZED_BY`, `WEAVEC_ENDED_BY`,
+their `_OR_NULL` forms and `WEAVEC_NULL_TERMINATED`) are no longer needed
+for a function to be safe ([RFC 0056](rfcs/0056-bounds-without-declarations.md)):
+a pointer with none that a safe function indexes has its bound found when
+the function runs, the extent of the object the runtime's records place it
+in. A declared bound promises the length the program means, which can be
+less than the object (an index past it stops where a found bound lets it
+pass); it is compared with a count, with no lookup when the function runs;
+a safe caller passes it to its callees; and readers and other compilers see
+it. `weavec-cc --weavec-audit` lists the declarations whose bound is found,
+and `weavec-cc --weavec-fix-bounds` writes the proposed ones.
+`-fweavec-safe-bounds=declared` requires them, as before.
+
 ### In C++
 
 `weavec-c++ -fweavec-safe` makes a unit's functions

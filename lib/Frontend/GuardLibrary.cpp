@@ -791,6 +791,27 @@ static bool redirect(LibraryCall &call, bool late) {
   else
     replacement = builder.CreateCall(callee, arguments);
   replacement->setDebugLoc(call.call.getDebugLoc());
+  // RFC 0056 §5: what GuardSafe needs to compare the row's accesses with a
+  // found bound (the wrapper's own arguments are the row's, in order).
+  if (wrapper == entry.wrapper->name && module.options.safe != nullptr &&
+      module.options.safe->foundBounds && isSafe(module, call.function)) {
+    unsigned first = 0;
+    int limitAt = -1;
+    if (entry.variadic)
+      first = limit != nullptr ? 2 : 1;
+    if (limit != nullptr)
+      limitAt = entry.variadic ? 1 : static_cast<int>(named);
+    llvm::Type *i32 = llvm::Type::getInt32Ty(module.context);
+    replacement->setMetadata(
+        WrappedMetadata,
+        llvm::MDNode::get(
+            module.context,
+            {llvm::MDString::get(module.context, entry.name),
+             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, named)),
+             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, first)),
+             llvm::ConstantAsMetadata::get(
+                 llvm::ConstantInt::getSigned(i32, limitAt))}));
+  }
   call.call.replaceAllUsesWith(replacement);
   // RFC 0040 §5.5: a release's redirection, which checks no access, is no
   // row of the ledger.
@@ -883,6 +904,12 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
     // field at its call; its body's calls are guarded as any others.
     if (!callsLibrary(*call->getCalledFunction())) {
       library.checkField();
+      // RFC 0056 (amendment 38): in a safe function its arguments are
+      // guarded at the call too, which the bounds of what the function
+      // holds then replace; the body's guards read the shadow, which does
+      // not bound what a fast unit's safe code holds.
+      if (!late && isSafe(module, function))
+        library.guardArguments();
       continue;
     }
     // A read-only call with a wrapper is the late pass's (GuardExpand, after

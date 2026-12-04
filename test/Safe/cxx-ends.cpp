@@ -4,7 +4,9 @@
 // WEAVEC_COUNTED_BY(0), a cursor WEAVEC_ENDED_BY. An end is never read
 // (`index-single`). A C library function does not access, through a pointer
 // to one object, more than the object's bytes (`call-args`).
-// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -w -DGUARDED %s
 #include <cstddef>
 #include <cstring>

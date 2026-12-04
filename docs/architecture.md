@@ -547,6 +547,40 @@ from a field and uses against the shadow (`__weavec_rt_reference_fail`, a
 fields' annotations, count reads and store pairs. Accesses whose pointer has
 no known bound keep their guards (`typed-unbounded`).
 
+A pointer a safe function indexes or steps with no declared bound has its
+bound found when the function runs (RFC 0056; `-fweavec-safe-bounds=declared`
+turns it off). The checker reports such a use as a *found* bound instead
+of an `index-single` or `call-args` error: `listFound` keeps one entry per
+declaration (a parameter, a member, a result, a global; keyed as the fix
+planner keys its fixes, with the proposals of RFC 0049's evidence) for the
+ledger's `found` list. Before code is made, `Arrivals`
+(`lib/Frontend/SafeTypes.cpp`) wraps each place such a pointer arrives (a
+parameter's first use, a load, a call's result, a global) in a
+`__weavec.arrival` marker that names the element's layout and the
+declaration, transparent to constant evaluation in C++ and never around a
+`musttail` call. GuardSafe (`findArrivals`, `placeQuestions`) turns the
+arrivals whose accesses need a bound into one `__weavec_rt_bound` call each
+(the *question*, with a per-declaration record of its site and counts),
+placed before the loop that uses it when the loop calls nothing, and
+compares the accesses, library calls (`boundLibraryCalls`) and conversions
+to declared bounds with the `{low, high}` it returns
+(`__weavec_rt_found_fail`). A safe function's body whose table has a
+plain pointer parameter (`held` in `FunctionBounds`) takes a hidden last
+parameter, an array of the bounds its safe callers hold (zeroes when they
+hold none); a caller passes what it knows (a declared count, an array, a
+bound it found), the body uses an element that is not zero instead of
+asking, and `pruneHeld` drops the parameter of a body no caller fills.
+Local arrays passed to a function of the program are recorded in their
+guarded frame (`recordLocals`), and GuardGlobals registers each global's
+extent and layout (`__weavec_rt_extents_register`). The runtime answers
+(`boundOf` in `runtime/weavec_types.c`) from the heap block's type, a
+registered global or extent, a recorded local, or the program's arguments
+and environment: the run of objects of the element's type around the
+pointer (`runIn`: an array member's elements, the data after a header, a
+trailing array), one object where nothing is recorded, nothing in a
+released block; a heap block of the element's type takes a short path in
+`__weavec_rt_bound`.
+
 ## The enforcement ledger
 
 GuardInsert records each access it collected, before any rule removes its

@@ -16,7 +16,9 @@ struct node { struct node *WEAVEC_OWNED next; int value; };
 // CHECK-NOT: llvm.ptr.annotation
 // CHECK: @llvm.global_ctors = {{.*}}@weavec.typed
 
-// CHECK-LABEL: define {{.*}}i32 @get.weavec.safe(ptr {{.*}}%v, i64 {{.*}}%i)
+// (RFC 0056 §6: the body of a function with a pointer parameter that has
+// no bound takes the bounds its safe callers hold, last.)
+// CHECK-LABEL: define {{.*}}i32 @get.weavec.safe(ptr {{.*}}%v, i64 {{.*}}%i, ptr {{.*}}%weavec.held)
 // CHECK-NOT: __weavec_rt_shadow
 // CHECK: %[[COUNT:.*]] = load i64
 // CHECK: select i1 %{{.*}}, i64 0, i64 %[[COUNT]]

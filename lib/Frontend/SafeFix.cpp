@@ -124,6 +124,8 @@ struct FixPlanner::Impl {
     Want want;
   };
   std::optional<Pending> pending;
+  /// RFC 0056 §8: the declaration the want taken last asked a bound of.
+  std::optional<FixPlanner::Target> boundWanted;
 
   Impl(clang::ASTContext &ast, const clang::Preprocessor *preprocessor)
       : ast(ast), sources(ast.getSourceManager()), preprocessor(preprocessor) {}
@@ -1675,6 +1677,30 @@ struct FixPlanner::Impl {
     });
   }
 
+  /// RFC 0056 §8: `declaration` as the list of found bounds names it.
+  void describe(const clang::Decl *declaration) {
+    const DeclarationPlace place = FixPlanner::placeOf(*declaration, sources);
+    FixPlanner::Target described{.declaration = key(declaration),
+                                 .name = nameOf(declaration),
+                                 .of = "",
+                                 .kind = "global",
+                                 .file = place.file,
+                                 .line = place.line,
+                                 .column = place.column};
+    if (const auto *parameter =
+            llvm::dyn_cast<clang::ParmVarDecl>(declaration)) {
+      described.kind = "parameter";
+      if (const auto *function =
+              llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext()))
+        described.of = function->getQualifiedNameAsString();
+    } else if (llvm::isa<clang::FieldDecl>(declaration)) {
+      described.kind = "member";
+    } else if (llvm::isa<clang::FunctionDecl>(declaration)) {
+      described.kind = "result";
+    }
+    boundWanted = std::move(described);
+  }
+
   std::vector<Planned> wanted(const Want &want,
                               const clang::FunctionDecl *function,
                               std::vector<std::string> &subjects) {
@@ -1691,8 +1717,10 @@ struct FixPlanner::Impl {
                                       ? want.declaration
                                       : origin(want.expression, function);
       subject(target);
-      if (target != nullptr && !isLibrary(*pattern(target)))
+      if (target != nullptr && !isLibrary(*pattern(target))) {
+        describe(pattern(target));
         return bound(pattern(target));
+      }
       return {};
     }
     case Want::Kind::End: {
@@ -2192,6 +2220,30 @@ FixPlanner::FixPlanner(clang::ASTContext &ast,
     : impl(std::make_unique<Impl>(ast, preprocessor)) {}
 FixPlanner::~FixPlanner() = default;
 
+DeclarationPlace FixPlanner::placeOf(const clang::Decl &declaration,
+                                     const clang::SourceManager &sources) {
+  const clang::SourceLocation at =
+      sources.getExpansionLoc(Impl::pattern(&declaration)->getLocation());
+  DeclarationPlace place;
+  if (at.isInvalid())
+    return place;
+  if (const clang::OptionalFileEntryRef entry =
+          sources.getFileEntryRefForID(sources.getFileID(at))) {
+    llvm::StringRef real = entry->getFileEntry().tryGetRealPathName();
+    llvm::SmallString<256> name(real.empty() ? entry->getName() : real);
+    std::ignore = llvm::sys::fs::make_absolute(name);
+    llvm::sys::path::remove_dots(name, /*remove_dot_dot=*/true);
+    place.file = name.str().str();
+  }
+  place.line = sources.getSpellingLineNumber(at);
+  place.column = sources.getSpellingColumnNumber(at);
+  return place;
+}
+
+std::optional<FixPlanner::Target> FixPlanner::boundTarget() const {
+  return impl->boundWanted;
+}
+
 void FixPlanner::want(clang::SourceLocation at, Want wanted) {
   impl->pending = Impl::Pending{.at = at, .want = std::move(wanted)};
 }
@@ -2201,6 +2253,7 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
                    const clang::FunctionDecl *function) {
   std::optional<Impl::Pending> taken = std::move(impl->pending);
   impl->pending.reset();
+  impl->boundWanted.reset();
   if (at.isValid()) {
     const clang::SourceLocation place = impl->sources.getExpansionLoc(at);
     error.file = impl->path(place);

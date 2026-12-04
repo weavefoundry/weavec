@@ -17,6 +17,7 @@ __weavec_rt_atoi
 __weavec_rt_atol
 __weavec_rt_atoll
 __weavec_rt_basename_r
+__weavec_rt_bound
 __weavec_rt_bounds_fail
 __weavec_rt_calloc_typed
 __weavec_rt_cast
@@ -32,7 +33,10 @@ __weavec_rt_dirname_r
 __weavec_rt_division
 __weavec_rt_dprintf
 __weavec_rt_escape_check
+__weavec_rt_extents_register
+__weavec_rt_extents_unregister
 __weavec_rt_fast_program
+__weavec_rt_found_fail
 __weavec_rt_fprintf
 __weavec_rt_frame_escape
 __weavec_rt_frame_pop

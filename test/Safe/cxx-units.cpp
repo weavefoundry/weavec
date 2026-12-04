@@ -2,10 +2,12 @@
 // function the unit defines, each lambda in one and each instantiation of
 // its templates, unless WEAVEC_GUARDED or WEAVEC_UNSAFE says otherwise on
 // the function or its class. Without the flag, what WEAVEC_SAFE marks.
-// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify=unit,both -Xclang -verify-ignore-unexpected=note %s
-// RUN: %weavec_cxx -std=c++20 -fsyntax-only -ferror-limit=0 -Xclang -verify=marked,both -Xclang -verify-ignore-unexpected=note %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -ferror-limit=0 -Xclang -verify=unit,both -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -ferror-limit=0 -Xclang -verify=marked,both -Xclang -verify-ignore-unexpected=note %s
 // The first error of a compile says how to read its rule.
-// RUN: not %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe %s 2>&1 | FileCheck %s --check-prefix=NOTE
+// RUN: not %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe %s 2>&1 | FileCheck %s --check-prefix=NOTE
 // NOTE: note: 'weavec-c++ --weavec-explain raw-owner' explains this rule
 // NOTE-NOT: explains this rule
 #include <string>

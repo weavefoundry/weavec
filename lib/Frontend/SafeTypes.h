@@ -46,6 +46,7 @@ class MangleContext;
 class MemberExpr;
 class RecordDecl;
 class SourceLocation;
+class Stmt;
 class TranslationUnitDecl;
 class VarDecl;
 } // namespace clang
@@ -171,6 +172,12 @@ public:
   void add(clang::Expr *node, clang::Expr *original, clang::Expr *replacement);
   clang::Expr *wrap(llvm::StringRef name, clang::Expr *expression,
                     std::uint64_t index);
+  /// RFC 0056 §2: marks `*slot`, a pointer its parent reads, as an arrival
+  /// of the pointee's type (once; nothing for a pointee with no layout).
+  void arrive(clang::Stmt **slot);
+  /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
+  /// object of `bytes`.
+  void extent(clang::Stmt **slot, std::uint64_t bytes);
 
   clang::ASTContext &ast;
   SafeUnit &unit;
@@ -185,10 +192,21 @@ private:
     clang::Expr *node = nullptr;
     clang::Expr *original = nullptr;
     clang::Expr *replacement = nullptr;
+    /// RFC 0056: a child of any statement, by where its parent keeps it.
+    clang::Stmt **slot = nullptr;
     void apply() const;
     void undo() const;
   };
+  /// RFC 0056 §2: the index of an arrival's record (SafeUnit::arrivals),
+  /// one for each layout and text.
+  llvm::StringMap<std::uint64_t> arrivalIndex;
+  /// The pointers already marked as arrivals.
+  llvm::DenseSet<const clang::Expr *> arrived;
   clang::FunctionDecl *marker(llvm::StringRef name);
+  /// RFC 0056 §2: an arrival's mark where the compiler may evaluate the
+  /// code that holds it, and the builtin that tells the two apart.
+  clang::Expr *unlessConstant(clang::Expr *plain, clang::Expr *arrival);
+  clang::FunctionDecl *constantEvaluated = nullptr;
   clang::Expr *call(llvm::StringRef name, clang::Expr *pointer,
                     std::uint64_t index, clang::SourceLocation at);
   llvm::StringMap<clang::FunctionDecl *> markers;

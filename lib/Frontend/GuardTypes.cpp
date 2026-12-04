@@ -36,7 +36,10 @@
 #include "GuardPassImpl.h"
 #include "weavec/Frontend/SafeCheck.h"
 
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/MDBuilder.h"
@@ -508,6 +511,180 @@ void dropTypeMarkerDeclarations(const llvm::Module &ir) {
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())
         function->eraseFromParent();
+}
+
+void readArrivals(ModuleContext &module, const llvm::Module &ir) {
+  const bool found =
+      module.options.safe != nullptr && module.options.safe->foundBounds;
+  for (const std::string &symbol :
+       {ArrivalMarker.str(), "\1" + ArrivalMarker.str()}) {
+    llvm::Function *marker = ir.getFunction(symbol);
+    if (marker == nullptr)
+      continue;
+    std::vector<llvm::CallInst *> calls;
+    for (llvm::User *user : marker->users())
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->getCalledFunction() == marker)
+        calls.push_back(call);
+    for (llvm::CallInst *call : calls) {
+      llvm::Value *pointer = call->getArgOperand(0);
+      const auto *index =
+          llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
+      if (found && index != nullptr && !llvm::isa<llvm::Constant>(pointer) &&
+          index->getZExtValue() < module.options.safe->arrivals.size())
+        module.arrivals.insert(
+            {pointer, static_cast<unsigned>(index->getZExtValue())});
+      eraseMarker(*call, pointer);
+    }
+    if (marker->use_empty())
+      marker->eraseFromParent();
+  }
+  // Amendment 29: an array a safe function converts to a pointer is one
+  // object of its bytes.
+  for (const std::string &symbol :
+       {ExtentMarker.str(), "\1" + ExtentMarker.str()}) {
+    llvm::Function *marker = ir.getFunction(symbol);
+    if (marker == nullptr)
+      continue;
+    std::vector<llvm::CallInst *> calls;
+    for (llvm::User *user : marker->users())
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->getCalledFunction() == marker)
+        calls.push_back(call);
+    for (llvm::CallInst *call : calls) {
+      llvm::Value *pointer = call->getArgOperand(0);
+      auto *bytes = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
+      if (!found || bytes == nullptr) {
+        eraseMarker(*call, pointer);
+        continue;
+      }
+      llvm::IRBuilder<> builder(call);
+      llvm::CallInst *object =
+          builder.CreateCall(objectMarker(module), {pointer, bytes, bytes});
+      object->setDebugLoc(call->getDebugLoc());
+      eraseMarker(*call, object);
+    }
+    if (marker->use_empty())
+      marker->eraseFromParent();
+  }
+}
+
+/// Whether `loop` runs nothing that may change what the records answer: it
+/// calls nothing but the passes' markers, intrinsics and functions that
+/// only read memory.
+static bool callsNothing(const llvm::Loop &loop) {
+  for (const llvm::BasicBlock *block : loop.blocks())
+    for (const llvm::Instruction &instruction : *block) {
+      const auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+      if (call == nullptr || llvm::isa<llvm::IntrinsicInst>(call) ||
+          ModuleContext::markerOf(*call) || call->onlyReadsMemory())
+        continue;
+      const llvm::Function *callee = call->getCalledFunction();
+      if (callee != nullptr && callee->getName() == BoundMarker)
+        continue;
+      return false;
+    }
+  return true;
+}
+
+/// §2: a question in a loop that calls nothing, about a pointer the loop
+/// does not change, is asked before the loop. (The optimizer moves a call
+/// that reads memory out of a loop only when the loop stores nothing, and
+/// no store of the program reaches the records.)
+static void hoistQuestions(llvm::Function &function,
+                           llvm::ArrayRef<llvm::CallInst *> calls) {
+  llvm::DominatorTree tree(function);
+  const llvm::LoopInfo loops(tree);
+  llvm::SmallPtrSet<const llvm::Loop *, 8> quiet;
+  llvm::SmallPtrSet<const llvm::Loop *, 8> noisy;
+  for (llvm::CallInst *call : calls)
+    for (llvm::Loop *loop = loops.getLoopFor(call->getParent());
+         loop != nullptr; loop = loops.getLoopFor(call->getParent())) {
+      llvm::BasicBlock *before = loop->getLoopPreheader();
+      if (before == nullptr ||
+          llvm::any_of(call->operands(), [&](const llvm::Use &operand) {
+            const auto *made = llvm::dyn_cast<llvm::Instruction>(operand);
+            return made != nullptr && loop->contains(made);
+          }))
+        break;
+      // (Asked each time round, not on a path the loop seldom takes.)
+      llvm::SmallVector<llvm::BasicBlock *, 4> latches;
+      loop->getLoopLatches(latches);
+      if (llvm::any_of(latches, [&](const llvm::BasicBlock *latch) {
+            return !tree.dominates(call->getParent(), latch);
+          }))
+        break;
+      if (!quiet.contains(loop)) {
+        if (noisy.contains(loop) || !callsNothing(*loop)) {
+          noisy.insert(loop);
+          break;
+        }
+        quiet.insert(loop);
+      }
+      call->moveBefore(before->getTerminator()->getIterator());
+    }
+}
+
+void expandBounds(ModuleContext &module, const llvm::Module &ir) {
+  llvm::Function *marker = ir.getFunction(BoundMarker);
+  if (marker == nullptr)
+    return;
+  std::vector<llvm::CallInst *> calls;
+  for (llvm::User *user : marker->users())
+    if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+        call != nullptr && call->getCalledFunction() == marker)
+      calls.push_back(call);
+  {
+    llvm::MapVector<llvm::Function *, llvm::SmallVector<llvm::CallInst *, 4>>
+        inLoops;
+    for (llvm::CallInst *call : calls)
+      inLoops[call->getFunction()].push_back(call);
+    for (auto &[function, each] : inLoops)
+      hoistQuestions(*function, each);
+  }
+  llvm::FunctionCallee ask = module.boundFunction();
+  for (llvm::CallInst *call : calls) {
+    llvm::Value *heldLow = call->getArgOperand(3);
+    llvm::Value *heldHigh = call->getArgOperand(4);
+    const auto *none = llvm::dyn_cast<llvm::ConstantInt>(heldLow);
+    llvm::IRBuilder<> builder(call);
+    builder.SetCurrentDebugLocation(call->getDebugLoc());
+    const std::array<llvm::Value *, 3> arguments = {
+        call->getArgOperand(0), call->getArgOperand(1), call->getArgOperand(2)};
+    // Nothing was held: the runtime's records answer.
+    if (none != nullptr && none->isZero()) {
+      llvm::CallInst *asked = builder.CreateCall(ask, arguments);
+      asked->takeName(call);
+      eraseMarker(*call, asked);
+      continue;
+    }
+    // §6: the bound the caller held, unless its element is zero.
+    llvm::Value *held = builder.CreateICmpNE(
+        heldLow, llvm::ConstantInt::get(module.i64, 0), "weavec.held");
+    llvm::BasicBlock *before = call->getParent();
+    llvm::Instruction *then = llvm::SplitBlockAndInsertIfThen(
+        builder.CreateNot(held), call->getIterator(), /*Unreachable=*/false,
+        llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
+    llvm::IRBuilder<> slow(then);
+    slow.SetCurrentDebugLocation(call->getDebugLoc());
+    llvm::CallInst *asked = slow.CreateCall(ask, arguments);
+    llvm::Value *askedLow = slow.CreateExtractValue(asked, 0);
+    llvm::Value *askedHigh = slow.CreateExtractValue(asked, 1);
+    llvm::IRBuilder<> join(call);
+    join.SetCurrentDebugLocation(call->getDebugLoc());
+    llvm::PHINode *low = join.CreatePHI(module.i64, 2);
+    llvm::PHINode *high = join.CreatePHI(module.i64, 2);
+    low->addIncoming(heldLow, before);
+    low->addIncoming(askedLow, then->getParent());
+    high->addIncoming(heldHigh, before);
+    high->addIncoming(askedHigh, then->getParent());
+    llvm::Value *answer = llvm::PoisonValue::get(call->getType());
+    answer = join.CreateInsertValue(answer, low, 0);
+    answer = join.CreateInsertValue(answer, high, 1);
+    eraseMarker(*call, answer);
+  }
+  if (marker->use_empty())
+    marker->eraseFromParent();
 }
 
 void dropObjects(const llvm::Module &ir) {

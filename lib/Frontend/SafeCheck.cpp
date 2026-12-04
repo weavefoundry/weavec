@@ -57,6 +57,9 @@ namespace {
 /// The rules' identifiers (§3), printed with every error.
 namespace rule {
 constexpr llvm::StringLiteral IndexSingle = "index-single";
+/// RFC 0056 §8: before a rule's name, a pointer whose bound is found where
+/// `-fweavec-safe-bounds=declared` reports the rule: recorded, not printed.
+constexpr llvm::StringLiteral Found = "found:";
 constexpr llvm::StringLiteral IntToPointer = "int-to-pointer";
 constexpr llvm::StringLiteral PointerCast = "pointer-cast";
 constexpr llvm::StringLiteral PointerBytes = "pointer-bytes";
@@ -423,6 +426,11 @@ public:
       : ast(ast), diagnostics(diagnostics), preprocessor(preprocessor),
         report(std::move(report)) {}
 
+  /// RFC 0056 §6: whether the unit finds bounds, so that a pointer parameter
+  /// with no declaration has an element of `held`
+  /// (`-fweavec-safe-bounds=declared`: none has).
+  bool foundBounds = false;
+
   PointerBounds boundsOf(const clang::FunctionDecl &function,
                          clang::QualType type, clang::SourceLocation at) {
     PointerBounds bounds;
@@ -532,6 +540,8 @@ public:
               ->getType()
               ->isSignedIntegerType();
     }
+    bounds.held = foundBounds && bounds.kind == PointerBounds::Kind::Single &&
+                  bounds.pointeeSize != 0;
     return bounds;
   }
 
@@ -1977,6 +1987,11 @@ private:
                               .expression = &value,
                               .keeper = nullptr,
                               .subjects = {placed}});
+    // RFC 0056 §5: the declared bound is compared with the found one.
+    if (!knownObject(&value) &&
+        found(value.getExprLoc(), &value, rule::CallArgs,
+              "goes where " + what + " has a bound"))
+      return;
     report(value.getExprLoc(), rule::CallArgs,
            "'" + text(&value) + "' points to one object, and " + what +
                " has a bound",
@@ -2394,6 +2409,19 @@ private:
               .expression = pointer,
               .keeper = nullptr,
               .subjects = {}});
+    if (found(at, pointer, rule::IndexSingle, "is indexed or offset"))
+      return;
+    // RFC 0056 §10: what no record can answer.
+    if (unit.foundBounds) {
+      report(at, rule::IndexSingle,
+             "'" + text(pointer) +
+                 "' points to no element type and cannot be indexed or "
+                 "offset",
+             "convert it to a pointer to its elements' type first ('char *' "
+             "for bytes); its bound is then found from the object it points "
+             "into");
+      return;
+    }
     report(at, rule::IndexSingle,
            "'" + text(pointer) +
                "' points to one object and cannot be indexed or offset",
@@ -2405,6 +2433,29 @@ private:
                  "(or WEAVEC_SIZED_BY, WEAVEC_ENDED_BY, "
                  "WEAVEC_NULL_TERMINATED), or index an array or an "
                  "allocation");
+  }
+
+  /// RFC 0056 §1: under `-fweavec-safe-bounds=found`, `pointer`, which has
+  /// no declared and no known bound, is no error where `rule` reports one
+  /// when it points to an object type: its bound is found when the function
+  /// runs, and the unit lists it (§8) with what the want said before this
+  /// call proposes. Whether that is so.
+  bool found(clang::SourceLocation at, const clang::Expr *pointer,
+             llvm::StringRef rule, const std::string &need) {
+    if (!unit.foundBounds)
+      return false;
+    const clang::QualType type =
+        pointer->IgnoreParenImpCasts()->getType().getCanonicalType();
+    const clang::QualType pointee =
+        type->isPointerType() ? type->getPointeeType() : clang::QualType();
+    if (pointee.isNull() || pointee->isVoidType() ||
+        pointee->isIncompleteType() || pointee->isFunctionType())
+      return false;
+    report(at, (rule::Found + rule).str(),
+           "the bound of '" + text(pointer) + "', which " + need +
+               ", is found when '" + function.getNameAsString() + "' runs",
+           "");
+    return true;
   }
 
   /// RFC 0049 §3: what the error reported next at `at` wants.
@@ -2474,6 +2525,11 @@ private:
                                    .expression = &argument,
                                    .keeper = nullptr,
                                    .subjects = {&parameter}});
+    if (!null && !bounded(&argument) && !knownObject(&argument) &&
+        found(argument.getExprLoc(), &argument, rule::CallArgs,
+              "is passed for " + name + " of '" + callee.getNameAsString() +
+                  "'"))
+      return;
     if (!null && !bounded(&argument))
       report(argument.getExprLoc(), rule::CallArgs,
              (name.starts_with('\'') ? "the argument for " + name : name) +
@@ -2570,6 +2626,11 @@ private:
   /// one object is declared.
   void positionIntoSingle(const clang::Expr &value, clang::QualType place,
                           const std::string &what, const clang::Decl *placed) {
+    // RFC 0056 (B3): with found bounds a pointer with no declaration is
+    // not one object by a rule; a position that leaves is compared with its
+    // bound where it does.
+    if (unit.foundBounds)
+      return;
     if (!place->isPointerType() || boundedBy(annotationsOf(place, ast)) ||
         hasAnnotation(annotationsOf(place, ast), NullTerminatedAnnotation) ||
         hasAnnotation(annotationsOf(place, ast),
@@ -2605,6 +2666,20 @@ private:
            "'" + text(pointer) + "' points to no element and is read",
            "an end is compared and subtracted, never read; read the element "
            "before it, or the pointer that walks to it");
+  }
+
+  /// RFC 0056 §10: a pointer to one object the function sees: `this`, or
+  /// the address of an object that is no array's element. Its bound is
+  /// known, not found.
+  static bool knownObject(const clang::Expr *expression) {
+    const clang::Expr *e = expression->IgnoreParenImpCasts();
+    if (llvm::isa<clang::CXXThisExpr>(e))
+      return true;
+    const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e);
+    return op != nullptr && op->getOpcode() == clang::UO_AddrOf &&
+           !op->getSubExpr()->getType()->isArrayType() &&
+           !llvm::isa<clang::ArraySubscriptExpr>(
+               op->getSubExpr()->IgnoreParens());
   }
 
   /// Whether `expression` (a pointer) is one the passes believe points to
@@ -2687,6 +2762,23 @@ private:
       if (argument == nullptr ||
           sources.isInSystemMacro(argument->getExprLoc()))
         continue;
+      // RFC 0056 §5, §8: a string a row reads through a pointer with no
+      // bound is given the pointer's found bound as its limit; the
+      // declaration is listed with the others.
+      if (unit.foundBounds && !match->entry->wide &&
+          param.type == core::LibraryParam::Type::Pointer &&
+          param.access == core::LibraryParam::Access::Read && param.string &&
+          param.effect == core::LibraryParam::Effect::Borrow && !param.scan &&
+          oneObject(argument) && !knownObject(argument)) {
+        want(argument->getExprLoc(), {.kind = Want::Kind::Bound,
+                                      .declaration = nullptr,
+                                      .expression = argument,
+                                      .keeper = nullptr,
+                                      .subjects = {}});
+        found(argument->getExprLoc(), argument, rule::CallArgs,
+              "'" + match->entry->name + "' reads as a string");
+        continue;
+      }
       if (param.type != core::LibraryParam::Type::Pointer ||
           param.access == core::LibraryParam::Access::None || !param.bytes ||
           !oneObject(argument))
@@ -2704,11 +2796,20 @@ private:
       if (bytes && std::cmp_greater_equal(*bytes, 0) &&
           std::cmp_less_equal(*bytes, size))
         continue;
+      // RFC 0056 §10: with found bounds, the rule keeps what the compiler
+      // decides (an object it sees, and more bytes than it has); the rest
+      // is compared with the bound when the call runs (§5).
+      if (unit.foundBounds && knownObject(argument) && !bytes)
+        continue;
       want(argument->getExprLoc(), {.kind = Want::Kind::Bound,
                                     .declaration = nullptr,
                                     .expression = argument,
                                     .keeper = nullptr,
                                     .subjects = {}});
+      if (!knownObject(argument) &&
+          found(argument->getExprLoc(), argument, rule::CallArgs,
+                "'" + match->entry->name + "' accesses"))
+        continue;
       report(argument->getExprLoc(), rule::CallArgs,
              "'" + text(argument) + "' points to one object, and '" +
                  match->entry->name + "' may access more than its " +
@@ -3488,6 +3589,13 @@ private:
     }
     const std::optional<FixPlanner::Note> fixed =
         fixes().attach(at, error, owner ? owner->function : nullptr);
+    // RFC 0056 §8: a found bound is listed, once for each place, with the
+    // rule that `-fweavec-safe-bounds=declared` reports there.
+    if (rule.consume_front(rule::Found)) {
+      if (foundAt.emplace(file.getRawEncoding(), rule.str()).second)
+        listFound(error, rule, fixes().boundTarget());
+      return;
+    }
     // RFC 0047 §7: a surveyed function's errors are recorded, once each.
     if (owner && owner->surveyed) {
       if (surveyedAt.emplace(file.getRawEncoding(), rule.str()).second)
@@ -3526,10 +3634,68 @@ private:
     }
   }
   bool explained = false;
+  /// RFC 0056 §8: one more place that needs a bound no declaration states:
+  /// added to its declaration's entry of the unit's list (a local's whose
+  /// value comes from no one declaration: its function's and its text's).
+  void listFound(const RuleError &error, llvm::StringRef rule,
+                 const std::optional<FixPlanner::Target> &target) {
+    // What the message quotes: the pointer's text.
+    const llvm::StringRef quoted =
+        llvm::StringRef(error.message).split('\'').second.split('\'').first;
+    FoundBound entry;
+    if (target) {
+      entry = {.declaration = target->declaration,
+               .name = target->name,
+               .of = target->of,
+               .kind = target->kind,
+               .file = target->file,
+               .line = target->line,
+               .column = target->column,
+               .functions = {},
+               .places = 0,
+               .rules = {},
+               .fixes = {}};
+    } else {
+      entry = {.declaration = "",
+               .name = quoted.str(),
+               .of = error.owner,
+               .kind = "local",
+               .file = error.file,
+               .line = error.line,
+               .column = error.column,
+               .functions = {},
+               .places = 0,
+               .rules = {},
+               .fixes = {}};
+    }
+    const std::string key =
+        target ? entry.declaration
+               : "\n" + error.ownerFile + "\n" + entry.of + "\n" + entry.name;
+    const auto [at, added] =
+        foundIndex.try_emplace(key, out->boundsFound.size());
+    if (added)
+      out->boundsFound.push_back(std::move(entry));
+    FoundBound &listed = out->boundsFound[at->second];
+    ++listed.places;
+    if (!error.owner.empty() &&
+        !llvm::is_contained(listed.functions, error.owner))
+      listed.functions.push_back(error.owner);
+    if (!llvm::is_contained(listed.rules, rule.str()))
+      listed.rules.push_back(rule.str());
+    for (const RuleFix &fix : error.fixes)
+      if (llvm::none_of(listed.fixes, [&](const RuleFix &have) {
+            return have.declaration == fix.declaration &&
+                   have.aspect == fix.aspect && have.fact == fix.fact;
+          }))
+        listed.fixes.push_back(fix);
+  }
+  std::map<std::string, std::size_t> foundIndex;
+
   /// RFC 0049 §1: whose code the errors are in; the surveyed errors'
   /// places, each recorded once; the errors printed, and those with a fix.
   std::optional<ErrorOwner> owner;
   std::set<std::pair<clang::SourceLocation::UIntTy, std::string>> surveyedAt;
+  std::set<std::pair<clang::SourceLocation::UIntTy, std::string>> foundAt;
   unsigned printed = 0;
   unsigned printedFixes = 0;
   std::unique_ptr<FixPlanner> planner;
@@ -3605,6 +3771,7 @@ private:
           [this](clang::SourceLocation at, llvm::StringRef rule,
                  llvm::StringRef message,
                  llvm::StringRef fix) { report(at, rule, message, fix); });
+    unitDeclarations->foundBounds = out->foundBounds;
     return *unitDeclarations;
   }
 

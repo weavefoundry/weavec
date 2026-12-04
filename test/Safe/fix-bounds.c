@@ -3,7 +3,7 @@
 // string from a byte tested against zero (E4); a parameter stored where it
 // outlives the call is kept (C1, certain); a returned parameter is
 // WEAVEC_LIFETIMEBOUND when every return gives it (E7).
-// RUN: not %weavec_cc -fsyntax-only -fweavec-safe -w -ferror-limit=0 -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s
+// RUN: not %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -w -ferror-limit=0 -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s
 #include <stddef.h>
 #include <string.h>
 #include <weavec.h>

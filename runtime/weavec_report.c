@@ -261,6 +261,8 @@ struct Stack {
 };
 
 enum { NoMemory, HeapMemory, StackMemory, GlobalMemory, Destination };
+/* RFC 0056: what a found bound came from. */
+enum { NotFound, FoundRecord, FoundNothing, FoundReleased };
 
 /* One report's facts, from which its text or JSON is written. */
 static struct Report {
@@ -280,6 +282,16 @@ static struct Report {
   char what[640];
   /* A line before the object's (a color mismatch's root). */
   char note[256];
+  /* RFC 0056: a line that says where a found bound came from, and whether
+   * the object's paragraph is what it was found in. */
+  char found[400];
+  int foundIn;
+  /* The found bound, for the JSON form: what gave it (FoundRecord and the
+   * others) and the declaration the question was about. */
+  int foundFrom;
+  uintptr_t foundLo;
+  uintptr_t foundHi;
+  const char *foundDeclaration;
   const char *message;
   struct Stack stack;
   /* The object paragraphs. */
@@ -489,6 +501,20 @@ static int mapped(uintptr_t at) {
   return mincore((void *)(at & ~(page - 1)), 1, (void *)&resident) == 0;
 }
 
+/* The base of the frame whose left redzone (or returned shadow) holds the
+ * 32-byte boundary `at`, which holds the frame word. A left redzone is 64
+ * bytes: its upper half may still hold the word of a frame that began there
+ * before, so the walk goes on down while the boundary below has the same
+ * shadow and the word too. */
+static uintptr_t frameBase(uintptr_t at, uintptr_t bottom) {
+  const unsigned char value = *weavecRtShadowOf(at);
+  while (at - 32 >= bottom && at - 32 < at &&
+         *weavecRtShadowOf(at - 32) == value &&
+         *(const uintptr_t *)(at - 32) == WeavecRtFrameMagic)
+    at -= 32;
+  return at;
+}
+
 /* RFC 0040 section 5.3: the frame that holds a stack address. Below the
  * address, at the first 32-byte boundary whose shadow is a left redzone or a
  * returned frame's, the two words a frame stores name its descriptor. */
@@ -516,7 +542,8 @@ static int describeFrame(uintptr_t address) {
       return 0;
     if (words[0] != WeavecRtFrameMagic)
       continue;
-    frame = (const struct __weavec_rt_frame *)words[1];
+    at = frameBase(at, own ? bottom : at);
+    frame = (const struct __weavec_rt_frame *)((const uintptr_t *)at)[1];
     if (!weavecRtFrameKnown(frame) || address >= at + frame->reserved + 64)
       return 0;
     break;
@@ -596,6 +623,83 @@ static int describeGlobal(uintptr_t address) {
   return 1;
 }
 
+/* RFC 0056 section 3: the local of a guarded frame of this thread that
+ * holds `address` or ends there, found as describeFrame finds it. */
+int weavecRtFrameLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
+  /* (A live frame starts above the stack pointer: the walk down ends
+   * there.) */
+  const uintptr_t bottom = (uintptr_t)__builtin_frame_address(0);
+  const uintptr_t top = weavecRtStackTop();
+  uintptr_t at = address & ~(uintptr_t)31;
+  const struct __weavec_rt_frame *frame = NULL;
+  unsigned steps;
+  uint32_t i;
+  if (top == 0 || address < bottom || address >= top ||
+      !weavecRtShadowReady() || !weavecRtInWindow(address))
+    return 0;
+  for (steps = 0; steps < 32768 && at >= bottom; ++steps, at -= 32) {
+    unsigned char value;
+    const uintptr_t *words = (const uintptr_t *)at;
+    /* A plain frame's shadow says nothing: eight of its bytes at once (the
+     * 128 bytes that end with this boundary's 32). */
+    if ((at & 127) == 96 && at - 96 >= bottom) {
+      uint64_t chunk;
+      memcpy(&chunk, weavecRtShadowOf(at - 96), sizeof chunk);
+      if (chunk == 0) {
+        at -= 96;
+        steps += 3;
+        continue;
+      }
+    }
+    value = *weavecRtShadowOf(at);
+    /* (A frame that returned holds no object.) */
+    if (value == WeavecRtShadowReturned)
+      return 0;
+    if (value != WeavecRtShadowStackLeft || words[0] != WeavecRtFrameMagic)
+      continue;
+    at = frameBase(at, bottom);
+    frame = (const struct __weavec_rt_frame *)((const uintptr_t *)at)[1];
+    if (!weavecRtFrameKnown(frame) || address >= at + frame->reserved + 64)
+      return 0;
+    break;
+  }
+  if (frame == NULL)
+    return 0;
+  for (i = 0; i < frame->objects; ++i) {
+    const uintptr_t lo = at + frame->object[i].offset;
+    if (address >= lo && address - lo <= frame->object[i].size) {
+      *base = lo;
+      *size = frame->object[i].size;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* RFC 0056 section 3.1: an object a unit defines with no redzone. */
+static int describeExtent(uintptr_t address) {
+  struct Line line = {report.object, report.object + sizeof report.object - 1};
+  uintptr_t base = 0;
+  uint64_t size = 0;
+  const struct __weavec_rt_global *global = NULL;
+  if (!weavecRtDefinedAt(address, &base, &size, &global) || global != NULL)
+    return 0;
+  report.memory = Destination;
+  report.lo = base;
+  report.hi = base + size;
+  putHex(&line, address);
+  put(&line, " is ");
+  putPlace(&line, address, base, base + size);
+  put(&line, "the ");
+  putUnsigned(&line, size, 10);
+  put(&line, "-byte object at ");
+  putHex(&line, base);
+  put(&line, " (a constant of the program, or one of its arguments or its "
+             "environment)");
+  *line.at = 0;
+  return 1;
+}
+
 /* The object paragraph of `address`, by what memory it is. */
 static void describe(uintptr_t address) {
   if (strncmp(report.kind, "stack-", 6) == 0 &&
@@ -669,8 +773,15 @@ static void writeText(struct Line *line) {
     put(line, report.note);
     put(line, "\n");
   }
+  if (report.found[0] != 0) {
+    put(line, "weavec: ");
+    put(line, report.found);
+    put(line, "\n");
+  }
   if (report.memory != NoMemory) {
     put(line, "weavec: ");
+    if (report.foundIn)
+      put(line, "the bounds were found: ");
     for (at = report.object; *at != 0; ++at)
       if (*at == '\x01')
         putFunction(line, (const char *)report.frame + report.frame->function);
@@ -739,6 +850,18 @@ static void writeJson(struct Line *line) {
   putNumber(line, ",\"thread\":{\"id\":", weavecRtThread());
   put(line, "},\"stack\":");
   putJsonStack(line, &report.stack);
+  /* RFC 0056 section 5: a found bound and where it came from. */
+  if (report.foundFrom != NotFound) {
+    putJsonHex(line, ",\"bounds\":{\"low\":", report.foundLo);
+    putJsonHex(line, ",\"high\":", report.foundHi);
+    put(line, ",\"found\":");
+    putJson(line, report.foundFrom == FoundRecord     ? "record"
+                  : report.foundFrom == FoundReleased ? "released"
+                                                      : "no-record");
+    put(line, ",\"declaration\":");
+    putJson(line, report.foundDeclaration);
+    put(line, "}");
+  }
   if (report.memory == HeapMemory) {
     putJsonHex(line, ",\"object\":{\"memory\":\"heap\",\"base\":", report.heap.base);
     putNumber(line, ",\"size\":", report.heap.size);
@@ -1040,6 +1163,68 @@ void weavecRtFailObject(const char *kind, const char *what, uintptr_t address,
     put(&line, " at ");
     putHex(&line, lo);
     *line.at = 0;
+    finish();
+  }
+  stop(site);
+}
+
+/* RFC 0056 section 5: an access outside a found bound [lo, hi), or a
+ * conversion it does not cover. After the line every bound's report has,
+ * the report says where the bound came from: the paragraph of the object
+ * the records gave, that its block was released, or that the memory has no
+ * record and which declaration to bound. */
+void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
+                       uintptr_t hi, const struct __weavec_rt_site *site,
+                       const struct __weavec_rt_question *question) {
+  const char *kind = site != NULL && (site->flags & WeavecRtSiteConvert) != 0
+                         ? "bounds-conversion"
+                         : "pointer-out-of-bounds";
+  if (reportsOnce(site) && seenSite(kind, site))
+    return;
+  if (begin(kind, site)) {
+    struct Line note = {report.note, report.note + sizeof report.note - 1};
+    struct Line found = {report.found, report.found + sizeof report.found - 1};
+    const int record = weavecRtBoundRecord(lo);
+    const char *declaration =
+        question != NULL && question->declaration != 0
+            ? (const char *)&question->declaration + question->declaration
+            : NULL;
+    report.foundFrom =
+        record == 0 ? FoundNothing : record == 2 ? FoundReleased : FoundRecord;
+    report.foundLo = lo;
+    report.foundHi = hi;
+    report.foundDeclaration = declaration;
+    accessWhat(address, width);
+    captureAccess();
+    putHex(&note, address);
+    put(&note, " is ");
+    putPlace(&note, address, lo, hi);
+    put(&note, "the ");
+    putUnsigned(&note, hi - lo, 10);
+    put(&note, "-byte bounds of the pointer at ");
+    putHex(&note, lo);
+    *note.at = 0;
+    if (record == 0) {
+      put(&found, "the pointer has no declared bound and ");
+      putHex(&found, lo);
+      put(&found, " has no record (memory WeaveC did not allocate or "
+                  "define): one object; declare the bound of '");
+      put(&found, declaration != NULL ? declaration : "the pointer");
+      put(&found, "'");
+    } else {
+      if (!describeHeap(lo) && !describeGlobal(lo) && !describeExtent(lo))
+        (void)describeFrame(lo);
+      if (record == 2) {
+        put(&found, "the bounds were found: the block was released");
+      } else if (report.memory == NoMemory) {
+        put(&found, "the bounds were found: ");
+        putHex(&found, lo);
+        put(&found, " is in a local its function recorded for its scope");
+      } else {
+        report.foundIn = 1;
+      }
+    }
+    *found.at = 0;
     finish();
   }
   stop(site);
@@ -1419,7 +1604,9 @@ __attribute__((destructor)) static void printStats(void) {
       "slow guards", "range guards", "string guards",  "stack unpoisons",
       "sweeps", "typed allocations", "releases to a pool",
       "pooled slots moved to the quarantine", "conversions checked",
-      "conversions believed"};
+      "conversions believed", "bounds found",
+      "bounds found that the short path answers",
+      "bounds found in memory with no record"};
   char text[400];
   struct Line line = {text, text + sizeof text - 2};
   int i;
@@ -1432,6 +1619,46 @@ __attribute__((destructor)) static void printStats(void) {
     put(&line, " ");
     put(&line, Names[i]);
     statLine(&line, text);
+  }
+  {
+    /* RFC 0056 section 8: the twenty sites that asked most. */
+    const struct __weavec_rt_question *shown[20];
+    unsigned count = 0;
+    unsigned n;
+    for (n = 0; n < 20; ++n) {
+      const struct __weavec_rt_question *best = NULL;
+      const struct __weavec_rt_question *each;
+      unsigned k;
+      for (each = weavecRtQuestions(); each != NULL; each = each->next) {
+        int taken = 0;
+        for (k = 0; k < count; ++k)
+          taken = taken || shown[k] == each;
+        if (!taken && (best == NULL || each->asked > best->asked))
+          best = each;
+      }
+      if (best == NULL)
+        break;
+      shown[count++] = best;
+      line.at = text;
+      put(&line, "weavec: runtime: ");
+      putUnsigned(&line, best->asked, 10);
+      put(&line, " bounds found at ");
+      put(&line, weavecRtSiteFile(&best->site) != NULL
+                     ? weavecRtSiteFile(&best->site)
+                     : "<unknown>");
+      putNumber(&line, ":", best->site.line);
+      putNumber(&line, ":", best->site.column);
+      put(&line, " (");
+      putFunction(&line, best->function != 0
+                             ? (const char *)&best->function + best->function
+                             : "?");
+      put(&line, ", '");
+      put(&line, best->declaration != 0
+                     ? (const char *)&best->declaration + best->declaration
+                     : "?");
+      put(&line, "')");
+      statLine(&line, text);
+    }
   }
   {
     struct weavecRtSweepCounts last;

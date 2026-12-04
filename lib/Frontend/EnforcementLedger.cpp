@@ -204,6 +204,58 @@ bool readError(const llvm::json::Value &value, RuleError &error) {
   return true;
 }
 
+llvm::json::Value foundJson(const FoundBound &found) {
+  llvm::json::Array functions;
+  for (const std::string &function : found.functions)
+    functions.push_back(function);
+  llvm::json::Array rules;
+  for (const std::string &rule : found.rules)
+    rules.push_back(rule);
+  llvm::json::Array fixes;
+  for (const RuleFix &fix : found.fixes)
+    fixes.push_back(fixJson(fix));
+  return llvm::json::Object{{.K = "declaration", .V = found.declaration},
+                            {.K = "name", .V = found.name},
+                            {.K = "of", .V = found.of},
+                            {.K = "kind", .V = found.kind},
+                            {.K = "file", .V = found.file},
+                            {.K = "line", .V = found.line},
+                            {.K = "column", .V = found.column},
+                            {.K = "functions", .V = std::move(functions)},
+                            {.K = "places", .V = found.places},
+                            {.K = "rules", .V = std::move(rules)},
+                            {.K = "fixes", .V = std::move(fixes)}};
+}
+
+bool readFound(const llvm::json::Value &value, FoundBound &found) {
+  const llvm::json::Object *object = value.getAsObject();
+  if (object == nullptr)
+    return false;
+  found.declaration = text(*object, "declaration");
+  found.name = text(*object, "name");
+  found.of = text(*object, "of");
+  found.kind = text(*object, "kind");
+  found.file = text(*object, "file");
+  found.line = number(*object, "line");
+  found.column = number(*object, "column");
+  found.places = number(*object, "places");
+  const auto strings = [&](llvm::StringRef key, std::vector<std::string> &out) {
+    if (const llvm::json::Array *list = object->getArray(key))
+      for (const llvm::json::Value &each : *list)
+        if (const auto item = each.getAsString())
+          out.push_back(item->str());
+  };
+  strings("functions", found.functions);
+  strings("rules", found.rules);
+  if (const llvm::json::Array *fixes = object->getArray("fixes"))
+    for (const llvm::json::Value &each : *fixes) {
+      RuleFix fix;
+      if (readFix(each, fix))
+        found.fixes.push_back(std::move(fix));
+    }
+  return true;
+}
+
 bool isLedgerDirectory(llvm::StringRef value) {
   if (value.empty())
     return false;
@@ -322,6 +374,10 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
   llvm::json::Array evidence;
   for (const RuleFix &fix : ledger.evidence)
     evidence.push_back(fixJson(fix));
+  // RFC 0056 §8.
+  llvm::json::Array found;
+  for (const FoundBound &each : ledger.found)
+    found.push_back(foundJson(each));
   llvm::json::Array files;
   for (const ReadFile &file : ledger.files)
     files.push_back(llvm::json::Object{{.K = "path", .V = file.path},
@@ -373,6 +429,16 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
                        {.K = "placedLocals",
                         .V =
                             static_cast<std::int64_t>(ledger.placedLocals)},
+                       // RFC 0056 §8: the declarations whose bound is
+                       // found, and the questions asked of them.
+                       {
+                           .K =
+                               "foundBounds",
+                           .V =
+                               static_cast<std::int64_t>(ledger.found.size())},
+                       {.K = "boundQuestions",
+                        .V =
+                            static_cast<std::int64_t>(ledger.foundBounds)},
                        {.K = "checkedCasts",
                         .V =
                             static_cast<std::int64_t>(ledger.checkedCasts)},
@@ -410,6 +476,7 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
            {.K = "files", .V = std::move(files)},
            {.K = "errors", .V = std::move(errors)},
            {.K = "evidence", .V = std::move(evidence)},
+           {.K = "found", .V = std::move(found)},
            {.K = "library", .V = std::move(library)},
            {.K = "rows", .V = std::move(rows)},
        }}},
@@ -490,6 +557,10 @@ std::string enforcementSummary(const EnforcementLedger &ledger,
   if (ledger.checkedCasts != 0 || ledger.checkedMembers != 0)
     os << "; " << ledger.checkedCasts << " checked conversions, "
        << ledger.checkedMembers << " checked union members";
+  // RFC 0056 §8.
+  if (!ledger.found.empty())
+    os << "; " << ledger.found.size()
+       << (ledger.found.size() == 1 ? " bound found" : " bounds found");
   return text;
 }
 
@@ -556,6 +627,10 @@ struct Audit {
   /// RFC 0048 §9: the locals placed in typed memory, which the source does
   /// not show as allocations.
   std::int64_t placed = 0;
+  /// RFC 0056 §8: the declarations whose bound is found, each once (a
+  /// header's is listed by each unit that includes it), with every unit's
+  /// functions that need it and what any unit proposes.
+  std::map<std::string, FoundBound> found;
 };
 } // namespace
 
@@ -680,6 +755,32 @@ static bool auditLedger(llvm::StringRef path, Audit &audit) {
                                    ":" + std::to_string(error.column) + " " +
                                    error.rule + " " + error.message,
                                std::move(error));
+      }
+    if (const llvm::json::Array *found = unit->getArray("found"))
+      for (const llvm::json::Value &value : *found) {
+        FoundBound entry;
+        if (!readFound(value, entry))
+          continue;
+        const std::string key =
+            entry.declaration.empty()
+                ? "\n" + entry.file + "\n" + entry.of + "\n" + entry.name
+                : entry.declaration;
+        const auto [at, added] = audit.found.try_emplace(key, entry);
+        if (added)
+          continue;
+        FoundBound &listed = at->second;
+        for (const std::string &function : entry.functions)
+          if (!llvm::is_contained(listed.functions, function))
+            listed.functions.push_back(function);
+        for (const std::string &rule : entry.rules)
+          if (!llvm::is_contained(listed.rules, rule))
+            listed.rules.push_back(rule);
+        listed.places = std::max(listed.places, entry.places);
+        for (const RuleFix &fix : entry.fixes)
+          if (llvm::none_of(listed.fixes, [&](const RuleFix &have) {
+                return have.aspect == fix.aspect && have.fact == fix.fact;
+              }))
+            listed.fixes.push_back(fix);
       }
     if (const llvm::json::Array *library = unit->getArray("library"))
       for (const llvm::json::Value &value : *library) {
@@ -856,6 +957,14 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
   const auto ready = [](const FilePlan &plan) {
     return plan.surveyed && plan.errors == 0 && plan.safe < plan.functions;
   };
+  // RFC 0056 §8: the found bounds, the one most functions need first.
+  std::vector<const FoundBound *> found;
+  found.reserve(audit.found.size());
+  for (const auto &[key, entry] : audit.found)
+    found.push_back(&entry);
+  std::ranges::stable_sort(found, [](const FoundBound *a, const FoundBound *b) {
+    return a->functions.size() > b->functions.size();
+  });
   if (json) {
     llvm::json::Array files;
     for (FilePlan &plan : plans)
@@ -875,12 +984,15 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
     for (const auto &[text, count] : choices)
       chosen.push_back(llvm::json::Object{{.K = "choice", .V = text},
                                           {.K = "errors", .V = count}});
+    llvm::json::Array foundList;
+    for (const FoundBound *entry : found)
+      foundList.push_back(foundJson(*entry));
     llvm::outs()
         << llvm::formatv(
                "{0:2}",
                llvm::json::Value(llvm::json::Object{
                    {.K = "schema", .V = "weavec-audit"},
-                   {.K = "version", .V = 10},
+                   {.K = "version", .V = 11},
                    {.K = "undefined",
                     .V = llvm::json::Object{{.K = "units",
                                              .V = llvm::json::Value(
@@ -908,6 +1020,7 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
                    {.K = "threadGlobals", .V = std::move(audit.threadGlobals)},
                    {.K = "aliased", .V = std::move(audit.aliased)},
                    {.K = "unchecked", .V = std::move(unchecked)},
+                   {.K = "found", .V = std::move(foundList)},
                    {.K = "conversion",
                     .V = surveyed
                              ? llvm::json::Value(llvm::json::Object{
@@ -1009,6 +1122,29 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
             << (plan.functions - plan.safe == 1 ? " function\n"
                                                 : " functions\n");
     out << "by rule: " << ruleCounts(total) << '\n';
+  }
+  // RFC 0056 §8: what is found when the program runs, by declaration.
+  if (!found.empty()) {
+    out << "\nbounds found when safe functions run (a declared bound "
+           "compares with a count instead; 'weavec-cc --weavec-fix-bounds "
+           "<ledger>' writes the certain ones), most needed first:\n";
+    for (const FoundBound *entry : found) {
+      out << "  " << entry->file << ':' << entry->line << ": " << entry->kind
+          << " '" << entry->name << "'";
+      if (!entry->of.empty())
+        out << " of '" << entry->of << "'";
+      out << ", needed by " << entry->functions.size()
+          << (entry->functions.size() == 1 ? " function" : " functions");
+      if (entry->fixes.empty())
+        out << "; no proposal";
+      else if (entry->fixes.size() > 1 ||
+               entry->fixes.front().level == "choice")
+        out << "; a choice";
+      else
+        out << "; " << entry->fixes.front().level << ": '"
+            << entry->fixes.front().text << "'";
+      out << '\n';
+    }
   }
   list("functions that are not safe (safe code trusts them; 'owns': a "
        "parameter or the result is WEAVEC_OWNED)",

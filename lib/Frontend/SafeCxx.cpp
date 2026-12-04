@@ -1171,7 +1171,34 @@ public:
     // states what it hands safe code.
     table(*function, safe && settled && (usedBounds || unit.fast),
           !safe && unit.fast);
+    if (safe && settled && unit.foundBounds && (usedBounds || unit.fast))
+      lambdasOf(*function);
     return true;
+  }
+
+  /// RFC 0056 §2: the lambdas written in a safe function are checked with
+  /// it (the walk does not visit their call operators), and a pointer one
+  /// captured has a found bound only if its body is compiled as the
+  /// function's is: against what it holds, with the bounds it needs asked
+  /// for where they arrive.
+  void lambdasOf(const clang::FunctionDecl &function) {
+    std::vector<const clang::LambdaExpr *> lambdas;
+    collectLambdas(function.getBody(), lambdas);
+    const auto safeBody = [&](const clang::FunctionDecl &call) {
+      if (!call.hasBody() || !isSafe(call))
+        return;
+      nameAs(call, true);
+      table(call, true, false);
+    };
+    for (const clang::LambdaExpr *lambda : lambdas) {
+      if (const clang::FunctionTemplateDecl *generic =
+              lambda->getDependentCallOperator()) {
+        for (const clang::FunctionDecl *instance : generic->specializations())
+          safeBody(*instance);
+      } else if (const clang::CXXMethodDecl *call = lambda->getCallOperator()) {
+        safeBody(*call);
+      }
+    }
   }
 
   /// RFC 0046 §4: a global, a static member or a `static` local the unit
@@ -1418,8 +1445,10 @@ private:
     // stepped.
     const auto guardedOnly = [](PointerBounds &given) {
       given.pointeeSize = 0;
-      if (given.kind == PointerBounds::Kind::NullTerminated)
+      if (given.kind == PointerBounds::Kind::NullTerminated) {
         given.kind = PointerBounds::Kind::None;
+        given.guarded = true;
+      }
     };
     if (!unit.fast) {
       for (PointerBounds &parameter : entry.parameters)

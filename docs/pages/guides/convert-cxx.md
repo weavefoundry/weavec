@@ -15,7 +15,7 @@ A rewrite into Rust starts over: a new build, bindings at the boundary, tests po
    cmake --build build-survey
    ```
 
-2. **Let the compiler write its part** ([RFC 0049](/rfcs/0049-errors-that-carry-their-fix/)). Most errors of a conversion ask for one annotation on an existing declaration that the code already implies: a pointer that `memcmp` reads `size_` bytes of is `WEAVEC_COUNTED_BY(size_)`, a parameter stored in a member is kept. `--weavec-fix` writes those, runs the rules again on the units an edit reached (each unit's recorded command, with `-fsyntax-only`), repeats until a round writes nothing, and marks every file left with no error `WEAVEC_SAFE_FILE`:
+2. **Let the compiler write its part** ([RFC 0049](/rfcs/0049-errors-that-carry-their-fix/)). Most errors of a conversion ask for one annotation on an existing declaration that the code already implies: a parameter stored in a member is kept, a returned end is `WEAVEC_COUNTED_BY(0)`. A pointer indexed with no declared bound is not an error: its bound is found when the function runs ([RFC 0056](/rfcs/0056-bounds-without-declarations/)), and the survey lists it. `--weavec-fix` writes those, runs the rules again on the units an edit reached (each unit's recorded command, with `-fsyntax-only`), repeats until a round writes nothing, and marks every file left with no error `WEAVEC_SAFE_FILE`:
 
    ```sh
    weavec-c++ --weavec-fix -j8 ledger/
@@ -48,7 +48,9 @@ A rewrite into Rust starts over: a new build, bindings at the boundary, tests po
 
 5. **Rewrite what has no fix,** the file with the fewest errors first. Compile it with the rules on (`-fweavec-safe`, or mark it and build) and fix what they say; each note says what to write. `weavec-c++ --weavec-explain <rule>` prints a rule with a rejected example and its rewrite. `WEAVEC_GUARDED` keeps one function or class guarded inside a marked file.
 
-6. **Run the project's tests in the checked build** (`-fweavec-safe-checks=full`, the default of a build without optimization): every guard stays, so a mistake the rules do not see stops with a full report. Then repeat from 1.
+6. **Declare the bounds the list proposes.** The audit's list of found bounds names each declaration a safe function indexes with no bound, the functions that need it, and the bound its uses agree on (a pointer that `memcmp` reads `size_` bytes of is `WEAVEC_COUNTED_BY(size_)`). `weavec-c++ --weavec-fix-bounds ledger/` writes the certain ones, `--weavec-fix-bounds=likely` the likely ones too; a declared bound is compared with a count, asks nothing when it runs, and stops an index past the length the program means, which a found bound (the object's extent) lets pass. Run the tests after it: a likely bound that is too small stops a program that ran.
+
+7. **Run the project's tests in the checked build** (`-fweavec-safe-checks=full`, the default of a build without optimization): every guard stays, so a mistake the rules do not see stops with a full report. Then repeat from 1.
 
 `WEAVEC_SAFE_FILE`, written once after `#include <weavec.h>`, makes every function the file defines after it safe, with the member functions of the classes defined there, in every unit that includes it. It does not reach the files it includes.
 
@@ -58,7 +60,7 @@ The annotations the fixer writes are the ones a person writes for pointers a fas
 
 ## Raw pointers keep their place
 
-Existing C++ indexes raw pointers. Safe C++ indexes one whose declaration says how many elements it has, and compares each access with that bound when it runs. Declare the bound where the pointer is declared; the signature stays the same for callers that compile without WeaveC.
+Existing C++ indexes raw pointers, and Safe C++ compiles it as written: a pointer with no declared bound is compared with the bound found for it when the function runs, the run of objects of its type that the runtime's records give (a heap block, a global, an array member, a local array the caller passed). Declaring the bound where the pointer is declared makes the comparison one with a count, which asks nothing, and says what the program means; the signature stays the same for callers that compile without WeaveC. Under `-fweavec-safe-bounds=declared` a pointer with no bound is one object, as before.
 
 | The code has           | Declare                                                             |
 | ---------------------- | ------------------------------------------------------------------- |
@@ -68,7 +70,7 @@ Existing C++ indexes raw pointers. Safe C++ indexes one whose declaration says h
 | a member and its count | `char *WEAVEC_COUNTED_BY(size_) data_;` beside `std::size_t size_;` |
 | an accessor            | `const char *WEAVEC_COUNTED_BY(size_) data() const`                 |
 
-Arrays keep their length as pointers, a container's `data()` has `size()` elements, and the library's pointer-and-count functions (`std::string(p, n)`, `append`, `std::string_view(p, n)`, `std::span(p, n)`) ask that their pointer have a bound. A count changes beside its pointer (`counted-pair`), and neither is passed by a reference that is not `const` (`field-address`).
+Arrays keep their length as pointers, a container's `data()` has `size()` elements, and the library's pointer-and-count functions (`std::string(p, n)`, `append`, `std::string_view(p, n)`, `std::span(p, n)`) compare their count with the pointer's bound, declared or found. A count changes beside its pointer (`counted-pair`), and neither is passed by a reference that is not `const` (`field-address`).
 
 ```cpp accepted
 class Slice {

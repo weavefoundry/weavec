@@ -36,8 +36,11 @@
 #include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/SafeCheck.h"
 
+#include "llvm/ADT/SmallBitVector.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/DIBuilder.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Dominators.h"
@@ -48,6 +51,7 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
 namespace weavec::frontend::guard {
@@ -64,6 +68,10 @@ static llvm::cl::opt<bool> referenceTests("weavec-reference-tests",
 /// entry with the public symbol that validates them and calls the body.
 static constexpr llvm::StringLiteral BodyAttribute = "weavec-safe-body";
 static constexpr llvm::StringLiteral EntryAttribute = "weavec-safe-entry";
+/// RFC 0056 §6: a body whose last parameter is `held`, an array of
+/// `{low, high}` with one element for each parameter the table marks
+/// `held`, in order: the bounds its safe caller holds, zero for none.
+static constexpr llvm::StringLiteral HeldAttribute = "weavec-held";
 
 /// The table's entry for `function`, a body by its public symbol.
 static const FunctionBounds *tableOf(const ModuleContext &module,
@@ -215,6 +223,9 @@ sourceArguments(llvm::Function &function, std::size_t count) {
   for (llvm::Argument &argument : function.args())
     if (!argument.hasStructRetAttr())
       values.push_back(&argument);
+  // (RFC 0056 §6: `held` is no parameter of the source.)
+  if (function.hasFnAttribute(HeldAttribute) && !values.empty())
+    values.pop_back();
   if (values.size() != count)
     values.clear();
   return values;
@@ -227,9 +238,96 @@ sourceArguments(const llvm::CallBase &call, std::size_t count) {
   for (unsigned i = 0; i < call.arg_size(); ++i)
     if (!call.paramHasAttr(i, llvm::Attribute::StructRet))
       values.push_back(call.getArgOperand(i));
+  if (const llvm::Function *callee = call.getCalledFunction();
+      callee != nullptr && callee->hasFnAttribute(HeldAttribute) &&
+      !values.empty())
+    values.pop_back();
   if (values.size() != count)
     values.clear();
   return values;
+}
+
+/// RFC 0056 §6: the parameters of `table` its body's `held` array has an
+/// element for, in order.
+static llvm::SmallVector<unsigned, 4>
+heldParameters(const FunctionBounds &table) {
+  llvm::SmallVector<unsigned, 4> held;
+  for (unsigned i = 0; i < table.parameters.size(); ++i)
+    if (table.parameters[i].held)
+      held.push_back(i);
+  return held;
+}
+
+/// The type of a `held` array of `count` elements.
+static llvm::ArrayType *heldType(const ModuleContext &module,
+                                 std::size_t count) {
+  return llvm::ArrayType::get(
+      llvm::StructType::get(module.context, {module.i64, module.i64}), count);
+}
+
+/// What a caller that holds no bound passes: an array of zeros.
+static llvm::Constant *noneHeld(ModuleContext &module, std::size_t count) {
+  const std::string name = "__weavec.held.none." + std::to_string(count);
+  if (llvm::GlobalVariable *made =
+          module.module.getGlobalVariable(name, /*AllowInternal=*/true))
+    return made;
+  llvm::ArrayType *type = heldType(module, count);
+  auto *none =
+      new llvm::GlobalVariable(module.module, type, /*isConstant=*/true,
+                               llvm::GlobalValue::PrivateLinkage,
+                               llvm::ConstantAggregateZero::get(type), name);
+  none->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  return none;
+}
+
+/// The type of the body of a function of type `type` with a `held` array.
+static llvm::FunctionType *heldBodyType(const ModuleContext &module,
+                                        const llvm::FunctionType *type) {
+  llvm::SmallVector<llvm::Type *, 8> parameters(type->param_begin(),
+                                                type->param_end());
+  parameters.push_back(module.ptr);
+  return llvm::FunctionType::get(type->getReturnType(), parameters, false);
+}
+
+/// What a body says of its `held` parameter: it reads `count` elements and
+/// keeps nothing.
+static void describeHeld(const ModuleContext &module, llvm::Function &body,
+                         std::size_t count) {
+  body.addFnAttr(HeldAttribute, std::to_string(count));
+  llvm::Argument *held = std::prev(body.arg_end());
+  held->addAttr(llvm::Attribute::getWithCaptureInfo(module.context,
+                                                    llvm::CaptureInfo::none()));
+  held->addAttr(llvm::Attribute::ReadOnly);
+  held->addAttr(llvm::Attribute::NoUndef);
+  held->addAttr(llvm::Attribute::NonNull);
+  held->addAttr(
+      llvm::Attribute::getWithDereferenceableBytes(module.context, count * 16));
+}
+
+/// §6: `function`, a body nothing names yet, with one more parameter, the
+/// last: `held`. Its code moves to the function that replaces it.
+static llvm::Function *addHeld(const ModuleContext &module,
+                               llvm::Function &function, std::size_t count) {
+  llvm::Function *body = llvm::Function::Create(
+      heldBodyType(module, function.getFunctionType()), function.getLinkage(),
+      function.getAddressSpace(), "");
+  function.getParent()->getFunctionList().insert(function.getIterator(), body);
+  body->copyAttributesFrom(&function);
+  body->setComdat(function.getComdat());
+  body->copyMetadata(&function, 0);
+  function.clearMetadata();
+  body->takeName(&function);
+  body->splice(body->begin(), &function);
+  auto *to = body->arg_begin();
+  for (llvm::Argument &from : function.args()) {
+    from.replaceAllUsesWith(&*to);
+    to->takeName(&from);
+    ++to;
+  }
+  to->setName("weavec.held");
+  describeHeld(module, *body, count);
+  function.eraseFromParent();
+  return body;
 }
 
 /// The location a function's own checks report: its first line.
@@ -615,7 +713,12 @@ static void splitEntry(ModuleContext &module, llvm::Function &function) {
   }
   function.addFnAttr(BodyAttribute, name);
   entry->addFnAttr(EntryAttribute);
-  if (const llvm::DISubprogram *subprogram = function.getSubprogram()) {
+  // RFC 0056 §6: the body takes the bounds its safe callers hold; the entry
+  // holds none.
+  const std::size_t held = heldParameters(*table).size();
+  llvm::Function *body =
+      held != 0 ? addHeld(module, function, held) : &function;
+  if (const llvm::DISubprogram *subprogram = body->getSubprogram()) {
     llvm::DIBuilder debug(module.module, /*AllowUnresolved=*/false,
                           subprogram->getUnit());
     llvm::DISubprogram *own = debug.createFunction(
@@ -633,9 +736,11 @@ static void splitEntry(ModuleContext &module, llvm::Function &function) {
   llvm::SmallVector<llvm::Value *, 8> arguments;
   for (llvm::Argument &argument : entry->args())
     arguments.push_back(&argument);
-  llvm::CallInst *call = builder.CreateCall(&function, arguments);
-  call->setCallingConv(function.getCallingConv());
-  call->setAttributes(function.getAttributes());
+  if (held != 0)
+    arguments.push_back(noneHeld(module, held));
+  llvm::CallInst *call = builder.CreateCall(body, arguments);
+  call->setCallingConv(body->getCallingConv());
+  call->setAttributes(body->getAttributes());
   if (call->getType()->isVoidTy())
     builder.CreateRetVoid();
   else
@@ -768,6 +873,8 @@ public:
       if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(&instruction))
         returns.push_back(ret);
     }
+    // RFC 0056 §2: the arrivals whose bound is needed are roots.
+    findArrivals();
     validateParameters();
     // Before the checks below change the blocks: the strings, and the
     // bounds of each counted pointer loaded from a field, built beside its
@@ -791,10 +898,15 @@ public:
       for (llvm::ReturnInst *ret : returns)
         convertReturn(*ret);
     }
+    // RFC 0056 §5: what the library's calls access through found pointers.
+    boundLibraryCalls();
+    // (B3): before the calls are redirected.
+    leaveCalls();
     for (llvm::CallInst *call : calls)
       callBody(*call);
     inHand();
     testReferences();
+    placeQuestions();
   }
 
   /// Whether `term` measures argument `index` as a string.
@@ -832,11 +944,12 @@ public:
         const core::LibraryParam &param = match->entry->params[i];
         if (param.type != core::LibraryParam::Type::Pointer)
           continue;
-        held = (param.access == core::LibraryParam::Access::Read ||
-                param.access == core::LibraryParam::Access::None) &&
-               param.effect == core::LibraryParam::Effect::Borrow &&
-               (param.string || (param.bytes && measures(*param.bytes, i))) &&
-               stringLike(call->getArgOperand(i));
+        held =
+            (param.access == core::LibraryParam::Access::Read ||
+             param.access == core::LibraryParam::Access::None) &&
+            param.effect == core::LibraryParam::Effect::Borrow &&
+            (param.string || (param.bytes && measures(*param.bytes, i))) &&
+            (stringLike(call->getArgOperand(i)) || scanned.contains({call, i}));
       }
       if (held)
         call->setMetadata(InHandMetadata,
@@ -865,6 +978,36 @@ private:
   llvm::DenseMap<const llvm::CallInst *, llvm::CallInst *> measured;
   /// The branches on an `i1` phi (a `&&` or `||`).
   llvm::SmallVector<const llvm::CondBrInst *, 8> phiBranches;
+  /// RFC 0056 §2: the function's arrivals (a parameter, a load, a call's
+  /// result with no declared bound) with the index of their record in
+  /// SafeUnit::arrivals, in the function's order; those whose bound is
+  /// needed, which are roots (isRoot); and each question asked, with the
+  /// values made of its answer.
+  llvm::DenseMap<const llvm::Value *, unsigned> arrivalOf;
+  std::vector<llvm::Value *> arrived;
+  llvm::DenseSet<const llvm::Value *> foundRoots;
+  /// The question records, by the arrival's index in the unit's table.
+  llvm::DenseMap<unsigned, llvm::Constant *> records;
+  struct Question {
+    llvm::CallInst *call = nullptr;
+    llvm::SmallVector<llvm::Instruction *, 4> answer;
+    /// Where the pointer arrived: the question stays inside the loops that
+    /// contain it.
+    llvm::BasicBlock *arrival = nullptr;
+  };
+  std::vector<Question> questions;
+  /// The question's record, by the low bound of its answer: a failed
+  /// comparison names it.
+  llvm::DenseMap<const llvm::Value *, llvm::Constant *> questionOf;
+  /// The pointers given the bounds of the one object they are believed to
+  /// point to (singleBounds): not bounds a callee is passed (§6).
+  llvm::DenseSet<const llvm::Value *> singles;
+  /// §5: the string arguments of library calls that were found to end
+  /// inside their found bounds before the call.
+  llvm::DenseSet<std::pair<const llvm::CallBase *, unsigned>> scanned;
+  /// §6: the elements of this body's `held` array that it read.
+  llvm::DenseMap<const llvm::Value *, std::pair<llvm::Value *, llvm::Value *>>
+      heldOf;
 
   llvm::Instruction *entryPoint() {
     return afterAllocas(&*function.getEntryBlock().getFirstInsertionPt());
@@ -921,6 +1064,9 @@ private:
       // checks the others.)
       if (bounds.escapes && !body)
         escapeCheck(module, builder, pointer, location);
+      // RFC 0056 §2: a parameter whose bound is needed is asked about.
+      if (foundRoots.contains(pointer))
+        continue;
       // RFC 0042: a typed body believes what its entry or its typed
       // callers checked: a single pointer's object, a string.
       if (body && bounds.kind == PointerBounds::Kind::Single &&
@@ -975,6 +1121,7 @@ private:
   Bounds singleBounds(llvm::IRBuilder<> &builder, llvm::Value *pointer,
                       std::uint64_t size) {
     constantSizes[pointer] = {.bytes = size, .mayBeNull = true};
+    singles.insert(pointer);
     llvm::Value *hi = builder.CreateGEP(
         module.i8, pointer, llvm::ConstantInt::get(module.i64, size));
     if (size > NullPage)
@@ -1031,7 +1178,7 @@ private:
   bool isRoot(const llvm::Value *value) {
     // (An undefined value is an uninitialized local's, on a path that does
     // not use it.)
-    if (known.contains(value) ||
+    if (known.contains(value) || foundRoots.contains(value) ||
         llvm::isa<llvm::ConstantPointerNull, llvm::UndefValue>(value))
       return true;
     if (const auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(value))
@@ -1160,6 +1307,8 @@ private:
       llvm::Value *null = llvm::ConstantPointerNull::get(module.ptr);
       return {.lo = null, .hi = null};
     }
+    if (foundRoots.contains(value))
+      return known[value] = ask(value);
     if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value)) {
       const std::uint64_t size = *globalSize(global);
       constantSizes[value] = {.bytes = size, .mayBeNull = false};
@@ -1189,9 +1338,29 @@ private:
       return known[value] =
                  fieldBounds(*llvm::cast<llvm::LoadInst>(value), field->field);
     if (!isRoot(value)) {
-      if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(value))
-        return known[value] = boundsOf(gep->getPointerOperand());
+      if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(value)) {
+        // RFC 0056: a member of the first object of a pointer whose bound
+        // was found is inside that object, which is believed as it is with
+        // no found bound: an index of the member stays in the struct.
+        llvm::Value *from = gep->getPointerOperand();
+        if (const auto first = constantSizes.find(from); entersFound(*gep)) {
+          auto *at = llvm::dyn_cast<llvm::Instruction>(from);
+          llvm::IRBuilder<> builder(at != nullptr ? at->getNextNode()
+                                                  : entryPoint());
+          llvm::Value *hi = builder.CreateGEP(
+              module.i8, from,
+              llvm::ConstantInt::get(module.i64, first->second.bytes));
+          if (first->second.bytes > NullPage)
+            hi = builder.CreateSelect(builder.CreateIsNull(from), from, hi);
+          return known[value] = {.lo = from, .hi = hi};
+        }
+        return known[value] = boundsOf(from);
+      }
       if (auto *phi = llvm::dyn_cast<llvm::PHINode>(value)) {
+        // RFC 0056: a pointer stepped in a loop has its one root's bound,
+        // which a failed comparison names.
+        if (llvm::Value *only = onlyRoot(phi))
+          return known[value] = boundsOf(only);
         llvm::IRBuilder<> builder(phi);
         llvm::PHINode *lo =
             builder.CreatePHI(module.ptr, phi->getNumIncomingValues());
@@ -1602,6 +1771,10 @@ private:
   void boundString(llvm::CallInst &marker) {
     llvm::Value *pointer = marker.getArgOperand(0);
     const auto *flags = llvm::cast<llvm::ConstantInt>(marker.getArgOperand(2));
+    if (!stringLike(pointer) && fromFound(pointer)) {
+      foundString(marker);
+      return;
+    }
     if (module.options.safe->full || !stringLike(pointer) ||
         ((flags->getZExtValue() & MarkerNullOk) != 0 && !marker.use_empty()))
       return;
@@ -1689,16 +1862,33 @@ private:
     const FunctionBounds *bounds = tableOf(module, *callee);
     llvm::Function *body = nullptr;
     const std::string name = (callee->getName() + ".weavec.safe").str();
+    const llvm::SmallVector<unsigned, 4> slots =
+        bounds != nullptr ? heldParameters(*bounds)
+                          : llvm::SmallVector<unsigned, 4>{};
     if (callee->hasFnAttribute(EntryAttribute)) {
       body = module.module.getFunction(name);
     } else {
+      // RFC 0056 §6: another unit's body takes `held` by the same rule.
+      const bool declared = module.module.getFunction(name) != nullptr;
       body = llvm::dyn_cast<llvm::Function>(
           module.module
-              .getOrInsertFunction(name, callee->getFunctionType(),
-                                   callee->getAttributes())
+              .getOrInsertFunction(
+                  name,
+                  slots.empty()
+                      ? callee->getFunctionType()
+                      : heldBodyType(module, callee->getFunctionType()),
+                  callee->getAttributes())
               .getCallee());
+      if (body != nullptr && !declared && !slots.empty())
+        describeHeld(module, *body, slots.size());
     }
-    if (body == nullptr || bounds == nullptr)
+    if (body == nullptr || bounds == nullptr ||
+        body->hasFnAttribute(HeldAttribute) != !slots.empty())
+      return;
+    // (A `musttail` call stays the caller's tail call: a body that takes
+    // `held` has one more parameter than its caller, which has none, so the
+    // call keeps the entry, and the callee asks the records.)
+    if (call.isMustTailCall() && !slots.empty())
       return;
     const llvm::SmallVector<llvm::Value *, 8> arguments =
         sourceArguments(call, bounds->parameters.size());
@@ -1739,7 +1929,176 @@ private:
         return;
       check(call, pointer, bytes, have, /*write=*/false);
     }
-    call.setCalledFunction(body);
+    if (slots.empty()) {
+      call.setCalledFunction(body);
+      return;
+    }
+    // RFC 0056 §6: the bounds this function holds for the arguments with
+    // no declared bound go with them.
+    llvm::SmallVector<llvm::Value *, 8> passed(call.args());
+    passed.push_back(heldArray(call, slots, arguments));
+    llvm::CallInst *direct = llvm::CallInst::Create(
+        body->getFunctionType(), body, passed, "", call.getIterator());
+    direct->setCallingConv(call.getCallingConv());
+    direct->setAttributes(call.getAttributes());
+    direct->setTailCallKind(call.getTailCallKind() == llvm::CallInst::TCK_Tail
+                                ? llvm::CallInst::TCK_None
+                                : call.getTailCallKind());
+    direct->copyMetadata(call);
+    direct->setDebugLoc(call.getDebugLoc());
+    direct->takeName(&call);
+    // (A result whose bound is found keeps it: its question is asked after
+    // the call it replaces, and what the function knows of it moves.)
+    if (foundRoots.contains(&call))
+      (void)boundsOf(&call);
+    call.replaceAllUsesWith(direct);
+    renamed(&call, direct);
+    call.eraseFromParent();
+  }
+
+  /// What the function knows of `from`, which `to` replaces.
+  void renamed(llvm::Value *from, llvm::Value *to) {
+    const auto set = [&](llvm::DenseSet<const llvm::Value *> &values) {
+      if (values.erase(from))
+        values.insert(to);
+    };
+    const auto map = [&](auto &values) {
+      if (const auto found = values.find(from); found != values.end()) {
+        const auto value = found->second;
+        values.erase(found);
+        values[to] = value;
+      }
+    };
+    set(foundRoots);
+    set(singles);
+    set(stringValues);
+    set(stringRoots);
+    set(referents);
+    map(known);
+    map(rootable);
+    map(constantSizes);
+    map(counts);
+    map(arrivalOf);
+    // (Bounds made from it, a single result's own, name it too.)
+    for (auto &[value, bounds] : known) {
+      if (bounds.lo == from)
+        bounds.lo = to;
+      if (bounds.hi == from)
+        bounds.hi = to;
+    }
+  }
+
+  /// §6: whether the function holds a bound for `value` that says how many
+  /// objects it points into: declared, known, or found and asked. A pointer
+  /// only believed to point to one object is not one (its caller, or the
+  /// records, may know more).
+  bool holds(llvm::Value *value) {
+    if (!value->getType()->isPointerTy() ||
+        llvm::isa<llvm::ConstantPointerNull, llvm::UndefValue>(value) ||
+        !rooted(value))
+      return false;
+    (void)boundsOf(value);
+    llvm::SmallVector<const llvm::Value *, 8> work{value};
+    llvm::SmallPtrSet<const llvm::Value *, 8> seen{value};
+    while (!work.empty()) {
+      const llvm::Value *next = work.pop_back_val();
+      if (singles.contains(next))
+        return false;
+      if (isRoot(next))
+        continue;
+      if (const auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(next);
+          gep != nullptr && entersFound(*gep))
+        return false;
+      for (const llvm::Value *each : derivedFrom(next))
+        if (seen.insert(each).second)
+          work.push_back(each);
+    }
+    return true;
+  }
+
+  /// §6: the element of this body's own `held` array for its parameter
+  /// `value`, read at the function's start; nothing for a parameter with no
+  /// element.
+  std::optional<std::pair<llvm::Value *, llvm::Value *>>
+  ownHeld(const llvm::Value *value) {
+    if (const auto found = heldOf.find(value); found != heldOf.end())
+      return found->second;
+    if (table == nullptr || !function.hasFnAttribute(HeldAttribute) ||
+        !llvm::isa<llvm::Argument>(value))
+      return std::nullopt;
+    const llvm::SmallVector<unsigned, 4> slots = heldParameters(*table);
+    const llvm::SmallVector<llvm::Value *, 8> arguments =
+        sourceArguments(function, table->parameters.size());
+    for (unsigned slot = 0; slot < slots.size(); ++slot) {
+      if (slots[slot] >= arguments.size() || arguments[slots[slot]] != value)
+        continue;
+      llvm::IRBuilder<> builder(entryPoint());
+      builder.SetCurrentDebugLocation(location);
+      llvm::ArrayType *type = heldType(module, slots.size());
+      llvm::Value *array = std::prev(function.arg_end());
+      std::pair<llvm::Value *, llvm::Value *> element;
+      element.first = builder.CreateLoad(
+          module.i64, builder.CreateConstInBoundsGEP2_32(type, array, 0, slot),
+          "weavec.held.low");
+      element.second =
+          builder.CreateLoad(module.i64,
+                             builder.CreateInBoundsGEP(type, array,
+                                                       {builder.getInt32(0),
+                                                        builder.getInt32(slot),
+                                                        builder.getInt32(1)}),
+                             "weavec.held.high");
+      return heldOf[value] = element;
+    }
+    return std::nullopt;
+  }
+
+  /// §6: the array of the bounds held for the arguments `slots` names of
+  /// the call `call`, in this function's frame; the array of zeros when it
+  /// holds none.
+  llvm::Value *heldArray(llvm::CallInst &call, llvm::ArrayRef<unsigned> slots,
+                         llvm::ArrayRef<llvm::Value *> arguments) {
+    llvm::SmallVector<std::optional<std::pair<llvm::Value *, llvm::Value *>>, 4>
+        elements;
+    bool any = false;
+    for (const unsigned slot : slots) {
+      llvm::Value *argument =
+          slot < arguments.size() ? arguments[slot] : nullptr;
+      elements.emplace_back();
+      if (argument == nullptr)
+        continue;
+      if (holds(argument)) {
+        const Bounds bounds = boundsOf(argument);
+        llvm::IRBuilder<> builder(&call);
+        builder.SetCurrentDebugLocation(call.getDebugLoc());
+        elements.back() = {builder.CreatePtrToInt(bounds.lo, module.i64),
+                           builder.CreatePtrToInt(bounds.hi, module.i64)};
+      } else if (!foundRoots.contains(argument)) {
+        // What this function's own caller held for the parameter it passes
+        // on as it is.
+        elements.back() = ownHeld(argument);
+      }
+      any = any || elements.back().has_value();
+    }
+    if (!any)
+      return noneHeld(module, slots.size());
+    llvm::ArrayType *type = heldType(module, slots.size());
+    llvm::IRBuilder<> entry(&*function.getEntryBlock().getFirstInsertionPt());
+    llvm::AllocaInst *array = entry.CreateAlloca(type, nullptr, "weavec.held");
+    llvm::IRBuilder<> builder(&call);
+    builder.SetCurrentDebugLocation(call.getDebugLoc());
+    llvm::Constant *none = llvm::ConstantInt::get(module.i64, 0);
+    for (unsigned slot = 0; slot < slots.size(); ++slot) {
+      const auto &element = elements[slot];
+      builder.CreateStore(
+          element ? element->first : none,
+          builder.CreateConstInBoundsGEP2_32(type, array, 0, slot));
+      builder.CreateStore(element ? element->second : none,
+                          builder.CreateInBoundsGEP(type, array,
+                                                    {builder.getInt32(0),
+                                                     builder.getInt32(slot),
+                                                     builder.getInt32(1)}));
+    }
+    return array;
   }
 
   /// The condition that `bytes` bytes at `pointer` do not lie inside
@@ -1758,8 +2117,11 @@ private:
       llvm::APInt offset(64, 0);
       const llvm::Value *base = pointer->stripAndAccumulateConstantOffsets(
           module.layout, offset, /*AllowNonInbounds=*/true);
+      // (RFC 0056 §2: also inside the first object of a pointer whose
+      // bound was found, which is believed as it is with no found bound.)
       if (const auto found = constantSizes.find(base);
-          found != constantSizes.end() && bounds.lo == base) {
+          found != constantSizes.end() &&
+          (bounds.lo == base || foundRoots.contains(base))) {
         std::uint64_t limit = found->second.bytes;
         if (found->second.mayBeNull)
           limit = std::min(limit, NullPage);
@@ -1843,6 +2205,22 @@ private:
         llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
     llvm::IRBuilder<> builder(then);
     builder.SetCurrentDebugLocation(before.getDebugLoc());
+    // RFC 0056 §5: outside a found bound, the report says where the bound
+    // came from.
+    if (llvm::Constant *question = questionOf.lookup(bounds.lo)) {
+      const bool conversion =
+          fail.getCallee() == module.convertFailFunction().getCallee();
+      ModuleContext::callSlow(builder, module.foundFailFunction(),
+                              {builder.CreatePtrToInt(pointer, module.i64),
+                               builder.CreateZExtOrTrunc(bytes, module.i64),
+                               builder.CreatePtrToInt(bounds.lo, module.i64),
+                               builder.CreatePtrToInt(bounds.hi, module.i64),
+                               module.site(before.getDebugLoc(),
+                                           (write ? SiteWrite : 0) |
+                                               (conversion ? SiteConvert : 0)),
+                               question});
+      return;
+    }
     ModuleContext::callSlow(
         builder, fail,
         {builder.CreatePtrToInt(pointer, module.i64),
@@ -2034,6 +2412,14 @@ private:
     typedFieldsOf(module, store.getPointerOperand(), fields, other);
     const TypedState &state = module.typedState;
     llvm::Value *value = store.getValueOperand();
+    // RFC 0056 (B3): a stepped pointer stored where no declaration bounds
+    // it (the function's own locals are not memory another reads as typed).
+    if (value->getType()->isPointerTy() &&
+        llvm::none_of(fields,
+                      [](const TypedField *field) { return !field->count; }) &&
+        !llvm::isa<llvm::AllocaInst>(
+            llvm::getUnderlyingObject(store.getPointerOperand())))
+      leaves(store, value);
     for (const TypedField *field : fields) {
       llvm::IRBuilder<> builder(&store);
       builder.SetCurrentDebugLocation(store.getDebugLoc());
@@ -2148,12 +2534,926 @@ private:
       convertString(ret, value);
       return;
     }
+    // RFC 0056 (B3): a stepped pointer returned with no declared bound.
+    if (!result.bounded()) {
+      leaves(ret, value);
+      return;
+    }
     const llvm::SmallVector<llvm::Value *, 8> arguments =
         sourceArguments(function, table->parameters.size());
     llvm::IRBuilder<> builder(&ret);
     builder.SetCurrentDebugLocation(ret.getDebugLoc());
     if (llvm::Value *bytes = bytesOf(result, value, builder, arguments))
       convert(ret, value, bytes);
+  }
+
+  //===--- RFC 0056: found bounds
+  //------------------------------------------===//
+
+  /// The table's entry for the parameter `value` is, or null.
+  const PointerBounds *parameterOf(const llvm::Value *value) {
+    if (table == nullptr || !llvm::isa<llvm::Argument>(value))
+      return nullptr;
+    const llvm::SmallVector<llvm::Value *, 8> arguments =
+        sourceArguments(function, table->parameters.size());
+    for (std::size_t i = 0; i < arguments.size(); ++i)
+      if (arguments[i] == value)
+        return &table->parameters[i];
+    return nullptr;
+  }
+
+  /// §1: a pointer the function gets with no declared and no known bound: a
+  /// parameter, a pointer loaded from memory, the result of a call.
+  bool arrives(const llvm::Value *value) {
+    if (!value->getType()->isPointerTy())
+      return false;
+    if (const auto *argument = llvm::dyn_cast<llvm::Argument>(value)) {
+      // (A reference and `this` are one object by the language.)
+      if (argument->hasStructRetAttr() ||
+          argument->getDereferenceableBytes() != 0)
+        return false;
+      const PointerBounds *bounds = parameterOf(argument);
+      return bounds == nullptr || (!bounds->bounded() && !bounds->guarded);
+    }
+    if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
+      const TypedField *field = typedFieldOf(module, load->getPointerOperand());
+      return field == nullptr ||
+             (!field->count && field->field.kind == FieldBounds::Kind::Single);
+    }
+    if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value)) {
+      if (llvm::isa<llvm::IntrinsicInst>(call) ||
+          ModuleContext::markerOf(*call) || checkedObject(*call) ||
+          allocationSize(*call).has_value())
+        return false;
+      const llvm::Function *callee = call->getCalledFunction();
+      if (callee != nullptr && ModuleContext::isRuntimeName(callee->getName()))
+        return false;
+      const FunctionBounds *bounds = calleeBounds(module, *call);
+      return bounds == nullptr ||
+             (!bounds->result.bounded() && !bounds->result.guarded);
+    }
+    return false;
+  }
+
+  /// The bytes of the one object `value`, an arrival, is believed to point
+  /// to where its bound is not found (what `singleBounds` is given): 0 when
+  /// nothing is believed and its accesses keep their guards.
+  std::uint64_t believedObject(const llvm::Value *value) {
+    if (const PointerBounds *bounds = parameterOf(value))
+      return function.hasFnAttribute(BodyAttribute) &&
+                     bounds->kind == PointerBounds::Kind::Single
+                 ? bounds->pointeeSize
+                 : 0;
+    if (const TypedField *field = boundedField(value))
+      return field->field.kind == FieldBounds::Kind::Single
+                 ? static_cast<std::uint64_t>(field->field.elementSize)
+                 : 0;
+    if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value)) {
+      const FunctionBounds *callee = calleeBounds(module, *call);
+      if (callee != nullptr &&
+          callee->result.kind == PointerBounds::Kind::Single &&
+          sourceArguments(*call, callee->parameters.size()).size() ==
+              callee->parameters.size())
+        return callee->result.pointeeSize;
+    }
+    return 0;
+  }
+
+  /// Whether `gep` steps its pointer, to `size` bytes, off its first object
+  /// (an index, a constant of one or more or below zero); selecting a member
+  /// or an element of the object does not.
+  bool steps(const llvm::GetElementPtrInst &gep, std::uint64_t size) const {
+    llvm::APInt offset(64, 0);
+    if (gep.accumulateConstantOffset(module.layout, offset))
+      return offset.isNegative() || offset.uge(size);
+    const auto *first = llvm::dyn_cast<llvm::ConstantInt>(gep.getOperand(1));
+    if (first == nullptr || !first->isZero())
+      return true;
+    // An index into a member: inside the object unless the pointer was
+    // converted to a type larger than what it is believed to point to
+    // (`(struct header *)bytes`), whose members lie past it.
+    return module.layout.getTypeAllocSize(gep.getSourceElementType())
+               .getFixedValue() > size;
+  }
+
+  /// Whether `gep` selects a member of the first object of a pointer whose
+  /// bound was found and which is believed to point to one.
+  bool entersFound(const llvm::GetElementPtrInst &gep) const {
+    const llvm::Value *from = gep.getPointerOperand();
+    const auto first = constantSizes.find(from);
+    return first != constantSizes.end() && foundRoots.contains(from) &&
+           !steps(gep, first->second.bytes);
+  }
+
+  /// The one root whose bound was found that `value`, a phi, derives from
+  /// by steps alone (through phis, selects and arithmetic); null when it
+  /// has another root, or a member of the root's first object.
+  llvm::Value *onlyRoot(llvm::Value *value) {
+    llvm::Value *root = nullptr;
+    llvm::SmallVector<llvm::Value *, 8> work{value};
+    llvm::SmallPtrSet<const llvm::Value *, 8> seen{value};
+    while (!work.empty()) {
+      llvm::Value *next = work.pop_back_val();
+      if (llvm::isa<llvm::UndefValue>(next))
+        continue;
+      if (next != value && isRoot(next)) {
+        if (!foundRoots.contains(next) || (root != nullptr && root != next))
+          return nullptr;
+        root = next;
+        continue;
+      }
+      if (const auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(next);
+          gep != nullptr && entersFound(*gep))
+        return nullptr;
+      const llvm::SmallVector<const llvm::Value *, 4> from = derivedFrom(next);
+      if (from.empty())
+        return nullptr;
+      for (const llvm::Value *each : from)
+        if (seen.insert(each).second)
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          work.push_back(const_cast<llvm::Value *>(each));
+    }
+    return root;
+  }
+
+  /// §2: whether the bound of the arrival `leaf`, a pointer to objects of
+  /// `size` bytes, is needed: the function steps it, hands it to a library
+  /// call that reads past its first object, or passes, stores or returns it
+  /// where a declaration gives a bound. A member of its first object, and
+  /// what is made of one, needs nothing (its bound is the object's).
+  bool needed(const llvm::Value *leaf, std::uint64_t size) {
+    llvm::SmallVector<const llvm::Value *, 16> work{leaf};
+    llvm::SmallPtrSet<const llvm::Value *, 16> seen{leaf};
+    llvm::SmallPtrSet<const llvm::Value *, 16> inside;
+    // Where a value is in the first object, when that is a constant.
+    llvm::SmallDenseMap<const llvm::Value *, std::uint64_t, 16> offsets;
+    offsets[leaf] = 0;
+    // An access of `type` at `value` that ends past the first object (the
+    // pointer was converted to a larger type): its bytes are the bound's.
+    const auto past = [&](const llvm::Value *value, llvm::Type *type) {
+      const auto at = offsets.find(value);
+      return at != offsets.end() && type->isSized() &&
+             at->second + module.layout.getTypeStoreSize(type).getFixedValue() >
+                 size;
+    };
+    while (!work.empty()) {
+      const llvm::Value *value = work.pop_back_val();
+      const bool member = inside.contains(value);
+      for (const llvm::Use &use : value->uses()) {
+        const auto *user = llvm::dyn_cast<llvm::Instruction>(use.getUser());
+        if (user == nullptr)
+          continue;
+        if (const auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
+          // (A flexible last member's elements keep their guards.)
+          if (gep->getPointerOperand() != value || !isDerived(gep))
+            continue;
+          const bool stepped = steps(*gep, size);
+          if (!member && stepped)
+            return true;
+          if (seen.insert(gep).second) {
+            if (member || !stepped)
+              inside.insert(gep);
+            llvm::APInt offset(64, 0);
+            if (const auto at = offsets.find(value);
+                at != offsets.end() && !stepped &&
+                gep->accumulateConstantOffset(module.layout, offset))
+              offsets[gep] = at->second + offset.getZExtValue();
+            work.push_back(gep);
+          }
+          continue;
+        }
+        if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(user);
+            load != nullptr && past(value, load->getType()))
+          return true;
+        if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+            store != nullptr && store->getPointerOperand() == value &&
+            past(value, store->getValueOperand()->getType()))
+          return true;
+        if (llvm::isa<llvm::PHINode>(user) ||
+            (llvm::isa<llvm::SelectInst>(user) && use.getOperandNo() != 0)) {
+          if (seen.insert(user).second) {
+            if (member)
+              inside.insert(user);
+            work.push_back(user);
+          }
+          continue;
+        }
+        if (member)
+          continue;
+        if (const auto *call = llvm::dyn_cast<llvm::CallBase>(user)) {
+          const auto marker = ModuleContext::markerOf(*call);
+          if (marker == MarkerString && use.getOperandNo() == 0)
+            return true;
+          // (A guard as wide as a memory intrinsic's length: amendment
+          // 34.)
+          if ((marker == MarkerRange || marker == MarkerGuard) &&
+              use.getOperandNo() == 0) {
+            const auto *length =
+                llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
+            if ((value != leaf && marker == MarkerRange) || length == nullptr ||
+                length->getZExtValue() > size)
+              return true;
+          }
+          if (marker || call->isCallee(&use) ||
+              llvm::isa<llvm::IntrinsicInst>(call))
+            continue;
+          // §5: a library call that accesses a range or a string through
+          // it.
+          if (const std::optional<LibraryUse> library = libraryUse(*call)) {
+            for (unsigned i = 0; i < library->arguments.size(); ++i)
+              if (std::cmp_equal(library->arguments[i], use.getOperandNo()) &&
+                  libraryAccess(*library, i) != LibraryAccess::None)
+                return true;
+            continue;
+          }
+          const FunctionBounds *callee = calleeBounds(module, *call);
+          if (callee == nullptr)
+            continue;
+          const llvm::SmallVector<llvm::Value *, 8> arguments =
+              sourceArguments(*call, callee->parameters.size());
+          for (std::size_t i = 0; i < arguments.size(); ++i)
+            if (arguments[i] == value && callee->parameters[i].bounded())
+              return true;
+          continue;
+        }
+        if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user)) {
+          if (store->getValueOperand() != value)
+            continue;
+          llvm::SmallVector<const TypedField *, 2> fields;
+          bool other = false;
+          typedFieldsOf(module, store->getPointerOperand(), fields, other);
+          if (llvm::any_of(fields, [](const TypedField *field) {
+                return !field->count &&
+                       field->field.kind != FieldBounds::Kind::Single;
+              }))
+            return true;
+          continue;
+        }
+        if (llvm::isa<llvm::ReturnInst>(user) && table != nullptr &&
+            table->result.bounded())
+          return true;
+      }
+    }
+    return false;
+  }
+
+  /// §2: gives each arrival the type the checker marked a read of it (or of
+  /// what the function made of it) with, and finds those whose bound is
+  /// needed.
+  void findArrivals() {
+    const SafeUnit &safe = *module.options.safe;
+    if (!safe.foundBounds || module.arrivals.empty())
+      return;
+    const auto note = [&](llvm::Value *marked) {
+      const auto found = module.arrivals.find(marked);
+      if (found == module.arrivals.end())
+        return;
+      llvm::SmallVector<const llvm::Value *, 8> work{marked};
+      llvm::SmallPtrSet<const llvm::Value *, 8> seen{marked};
+      while (!work.empty()) {
+        const llvm::Value *next = work.pop_back_val();
+        const llvm::SmallVector<const llvm::Value *, 4> from =
+            derivedFrom(next);
+        if (from.empty()) {
+          // The pass asks about the values it names; they are its own.
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          auto *leaf = const_cast<llvm::Value *>(next);
+          if (arrives(leaf) &&
+              arrivalOf.try_emplace(leaf, found->second).second)
+            arrived.push_back(leaf);
+          continue;
+        }
+        for (const llvm::Value *each : from)
+          if (seen.insert(each).second)
+            work.push_back(each);
+      }
+    };
+    for (llvm::Argument &argument : function.args())
+      note(&argument);
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      note(&instruction);
+    for (const llvm::Value *leaf : arrived) {
+      const auto layout =
+          safe.layouts.find(safe.arrivals[arrivalOf.lookup(leaf)].layout);
+      if (layout == safe.layouts.end() || !needed(leaf, layout->second.size))
+        continue;
+      foundRoots.insert(leaf);
+      // The pointer is still believed to point to one object of its type
+      // where it is today: an access inside it at a constant offset asks
+      // nothing of the bound.
+      if (const std::uint64_t size = believedObject(leaf))
+        constantSizes[leaf] = {.bytes = size, .mayBeNull = true};
+    }
+  }
+
+  /// §8: the record of a question, which the runtime counts and the
+  /// reports name: the site, the element's type as the runtime resolved it,
+  /// the function and the declaration.
+  llvm::Constant *questionRecord(const SafeUnit::Arrival &arrival,
+                                 const llvm::DebugLoc &at) {
+    llvm::Type *i16 = llvm::Type::getInt16Ty(module.context);
+    llvm::StructType *site = llvm::StructType::get(
+        module.context, {module.i64, module.i32, i16, i16});
+    llvm::StructType *type = llvm::StructType::get(
+        module.context, {site, module.i32, module.i32, module.i64, module.i64,
+                         module.i64, module.ptr});
+    auto *record = new llvm::GlobalVariable(
+        module.module, type, /*isConstant=*/false,
+        llvm::GlobalValue::PrivateLinkage, nullptr, "__weavec.question");
+    llvm::Constant *file = llvm::ConstantInt::get(module.i64, 0);
+    unsigned line = 0;
+    unsigned column = 0;
+    if (at) {
+      const ModuleContext::Position position = module.positionOf(at);
+      line = position.line;
+      column = position.column;
+      if (!position.file.empty())
+        file = module.relative(module.text(position.file), record, {0, 0, 0});
+    }
+    llvm::StringRef name = function.getName();
+    if (function.hasFnAttribute(BodyAttribute))
+      name = function.getFnAttribute(BodyAttribute).getValueAsString();
+    record->setInitializer(llvm::ConstantStruct::get(
+        type,
+        {llvm::ConstantStruct::get(
+             site, {file, llvm::ConstantInt::get(module.i32, line),
+                    llvm::ConstantInt::get(i16, std::min(column, 0xFFFFU)),
+                    llvm::ConstantInt::get(i16, 0)}),
+         llvm::ConstantInt::get(module.i32, 0),
+         llvm::ConstantInt::get(module.i32, 0),
+         module.relative(module.text(name), record, {0, 3}),
+         module.relative(module.text(arrival.text), record, {0, 4}),
+         llvm::ConstantInt::get(module.i64, 0),
+         llvm::ConstantPointerNull::get(module.ptr)}));
+    return record;
+  }
+
+  /// §2: the question about the arrival `value`, placed where it arrives
+  /// (placeQuestions moves it to where its answer is used); its bound.
+  Bounds ask(llvm::Value *value) {
+    const SafeUnit &safe = *module.options.safe;
+    const SafeUnit::Arrival &arrival = safe.arrivals[arrivalOf.lookup(value)];
+    auto *instruction = llvm::dyn_cast<llvm::Instruction>(value);
+    llvm::Instruction *at =
+        instruction != nullptr ? instruction->getNextNode() : entryPoint();
+    const llvm::DebugLoc where =
+        instruction != nullptr && instruction->getDebugLoc()
+            ? instruction->getDebugLoc()
+            : location;
+    llvm::IRBuilder<> builder(at);
+    builder.SetCurrentDebugLocation(where);
+    llvm::Constant *layout = layoutGlobal(module, arrival.layout);
+    // One record for a declaration in a function: two questions about one
+    // pointer are then the same call, which the optimizer merges.
+    llvm::Constant *&record = records[arrivalOf.lookup(value)];
+    if (record == nullptr)
+      record = questionRecord(arrival, where);
+    // §6: the bound a safe caller held, when it held one.
+    llvm::Value *heldLow = llvm::ConstantInt::get(module.i64, 0);
+    llvm::Value *heldHigh = heldLow;
+    if (const auto held = ownHeld(value)) {
+      heldLow = held->first;
+      heldHigh = held->second;
+    }
+    Question question;
+    question.call = builder.CreateCall(
+        module.markerBound(),
+        {value,
+         layout != nullptr ? layout
+                           : llvm::ConstantPointerNull::get(module.ptr),
+         record, heldLow, heldHigh},
+        "weavec.bound");
+    question.arrival = at->getParent();
+    for (const unsigned part : {0U, 1U}) {
+      auto *word = llvm::cast<llvm::Instruction>(
+          builder.CreateExtractValue(question.call, part));
+      question.answer.push_back(word);
+      question.answer.push_back(
+          llvm::cast<llvm::Instruction>(builder.CreateIntToPtr(
+              word, module.ptr, part == 0 ? "weavec.low" : "weavec.high")));
+    }
+    Bounds bounds{.lo = question.answer[1], .hi = question.answer[3]};
+    questions.push_back(std::move(question));
+    questionOf[bounds.lo] = record;
+    llvm::OptimizationRemark remark("weavec-safe", "FoundBound", where,
+                                    at->getParent());
+    remark << "the bound of '" << arrival.text << "' is found when '"
+           << llvm::demangle(function.hasFnAttribute(BodyAttribute)
+                                 ? function.getFnAttribute(BodyAttribute)
+                                       .getValueAsString()
+                                       .str()
+                                 : function.getName().str())
+           << "' runs; " << proposalOf(arrival)
+           << " compares with a count instead";
+    module.context.diagnose(remark);
+    if (module.options.ledger)
+      ++module.options.ledger->foundBounds;
+    return bounds;
+  }
+
+  /// RFC 0056 §8: what the unit's list proposes to declare for the
+  /// declaration `arrival` is read from, quoted; "a declared bound" when it
+  /// proposes nothing the compiler would write.
+  std::string proposalOf(const SafeUnit::Arrival &arrival) {
+    if (!arrival.declared.empty())
+      for (const FoundBound &found : module.options.safe->boundsFound)
+        if (!found.fixes.empty() && found.fixes.front().level != "choice" &&
+            !found.fixes.front().text.empty() &&
+            found.file + ":" + std::to_string(found.line) + ":" +
+                    std::to_string(found.column) ==
+                arrival.declared)
+          return "'" + found.fixes.front().text + "'";
+    return "a declared bound";
+  }
+
+  /// Whether `value` is made from a pointer whose bound was found, or (with
+  /// `members`) from a member the checker bounded (amendment 29), whose end
+  /// is the next member's start.
+  bool fromFound(const llvm::Value *value, bool members = false) const {
+    llvm::SmallVector<const llvm::Value *, 8> work{value};
+    llvm::SmallPtrSet<const llvm::Value *, 8> seen{value};
+    while (!work.empty()) {
+      const llvm::Value *next = work.pop_back_val();
+      if (foundRoots.contains(next) ||
+          (members && checkedObject(*next).has_value()))
+        return true;
+      for (const llvm::Value *each : derivedFrom(next))
+        if (seen.insert(each).second)
+          work.push_back(each);
+    }
+    return false;
+  }
+
+  /// The bytes of one element of what `value`, made by arithmetic, points
+  /// to: the element its last step selects.
+  std::uint64_t elementOf(const llvm::Value *value) const {
+    std::uint64_t least = 0;
+    llvm::SmallVector<const llvm::Value *, 8> work{value};
+    llvm::SmallPtrSet<const llvm::Value *, 8> seen{value};
+    while (!work.empty()) {
+      const llvm::Value *next = work.pop_back_val();
+      if (const auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(next)) {
+        llvm::Type *element = gep->getResultElementType();
+        const std::uint64_t size =
+            element->isSized()
+                ? module.layout.getTypeAllocSize(element).getFixedValue()
+                : 1;
+        least = least == 0 ? size : std::min(least, size);
+        continue;
+      }
+      if (llvm::isa<llvm::PHINode, llvm::SelectInst>(next))
+        for (const llvm::Value *each : derivedFrom(next))
+          if (seen.insert(each).second)
+            work.push_back(each);
+    }
+    return std::max<std::uint64_t>(least, 1);
+  }
+
+  /// §5: a call of the library table as this pass sees it: the program's
+  /// call of a row with a checked version (which GuardExpand redirects or
+  /// guards after the optimizer), or the checked version GuardLibrary made
+  /// of one (WrappedMetadata).
+  struct LibraryUse {
+    const core::LibraryEntry *entry = nullptr;
+    /// The call's argument for each of the row's, or -1.
+    llvm::SmallVector<int, 8> arguments;
+    /// The call's argument that limits what the row writes first, or -1.
+    int limit = -1;
+  };
+
+  static std::optional<LibraryUse> libraryUse(const llvm::CallBase &call) {
+    const llvm::Function *callee = call.getCalledFunction();
+    if (callee == nullptr)
+      return std::nullopt;
+    const core::LibrarySpec &spec = core::LibrarySpec::shipped();
+    LibraryUse use;
+    if (const llvm::MDNode *wrapped = call.getMetadata(WrappedMetadata)) {
+      const auto number = [&](unsigned operand) {
+        return llvm::mdconst::extract<llvm::ConstantInt>(
+                   wrapped->getOperand(operand))
+            ->getSExtValue();
+      };
+      const auto named = static_cast<unsigned>(number(1));
+      const std::optional<core::LibraryMatch> match = spec.lookup(
+          llvm::cast<llvm::MDString>(wrapped->getOperand(0))->getString(),
+          named);
+      if (!match || match->entry == nullptr ||
+          match->entry->params.size() != named)
+        return std::nullopt;
+      use.entry = match->entry;
+      for (unsigned i = 0; i < named; ++i)
+        use.arguments.push_back(static_cast<int>(number(2)) +
+                                static_cast<int>(i));
+      use.limit = static_cast<int>(number(3));
+      return use;
+    }
+    if (!callee->isDeclarationForLinker() ||
+        ModuleContext::isRuntimeName(callee->getName()))
+      return std::nullopt;
+    llvm::StringRef name = libraryName(callee->getName());
+    name.consume_back(".inline");
+    const std::optional<core::LibraryMatch> match =
+        spec.lookup(name, call.arg_size());
+    // (A row with no checked version is guarded inline, by markers.)
+    if (!match || match->entry == nullptr || !match->entry->wrapper)
+      return std::nullopt;
+    use.entry = match->entry;
+    for (unsigned i = 0; i < match->entry->params.size(); ++i) {
+      const int at = match->callArgument(i);
+      use.arguments.push_back(
+          at >= 0 && static_cast<unsigned>(at) < call.arg_size() ? at : -1);
+    }
+    return use;
+  }
+
+  /// What a row does through its argument `index` that a found bound is
+  /// compared with: it writes there what the call's limit bounds, reads a
+  /// string, accesses a number of bytes the call's other arguments give, or
+  /// nothing the pass can say before the call (the checked version's own
+  /// guards remain).
+  enum class LibraryAccess : std::uint8_t { None, Limited, String, Bytes };
+
+  static bool hasLength(const core::LibTerm &term) {
+    return term.kind == core::LibTerm::Kind::StringLength ||
+           llvm::any_of(term.operands, hasLength);
+  }
+
+  static LibraryAccess libraryAccess(const LibraryUse &use, unsigned index) {
+    using Param = core::LibraryParam;
+    const Param &param = use.entry->params[index];
+    if (use.entry->wide || param.type != Param::Type::Pointer ||
+        param.access == Param::Access::None ||
+        param.effect != Param::Effect::Borrow || param.owner || param.scan)
+      return LibraryAccess::None;
+    const bool writes = param.access != Param::Access::Read;
+    if (writes && use.limit >= 0) {
+      // (The limit is of the first argument the row writes.)
+      for (unsigned i = 0; i < index; ++i)
+        if (use.entry->params[i].type == Param::Type::Pointer &&
+            use.entry->params[i].access != Param::Access::Read &&
+            use.entry->params[i].access != Param::Access::None)
+          return LibraryAccess::None;
+      return LibraryAccess::Limited;
+    }
+    if (param.string || (param.bytes && measures(*param.bytes, index)))
+      return writes ? LibraryAccess::None : LibraryAccess::String;
+    if (param.bytes && !hasLength(*param.bytes))
+      return LibraryAccess::Bytes;
+    return LibraryAccess::None;
+  }
+
+  /// The most `term` can be over the call's arguments, as an unsigned
+  /// 64-bit integer that saturates: a string's length is taken as
+  /// unbounded. Null when an argument it names is no integer.
+  llvm::Value *mostOf(const core::LibTerm &term, const LibraryUse &use,
+                      llvm::CallBase &call, llvm::IRBuilder<> &builder) {
+    using Kind = core::LibTerm::Kind;
+    llvm::Value *all = llvm::ConstantInt::getAllOnesValue(module.i64);
+    const auto operand = [&](unsigned i) {
+      return mostOf(term.operands[i], use, call, builder);
+    };
+    switch (term.kind) {
+    case Kind::Constant:
+      return llvm::ConstantInt::get(
+          module.i64,
+          static_cast<std::uint64_t>(std::max<std::int64_t>(term.value, 0)));
+    case Kind::Argument: {
+      const int at =
+          term.arg < use.arguments.size() ? use.arguments[term.arg] : -1;
+      if (at < 0 || !call.getArgOperand(static_cast<unsigned>(at))
+                         ->getType()
+                         ->isIntegerTy())
+        return nullptr;
+      return builder.CreateSExtOrTrunc(
+          call.getArgOperand(static_cast<unsigned>(at)), module.i64);
+    }
+    case Kind::StringLength:
+      return all;
+    case Kind::Sum: {
+      llvm::Value *left = operand(0);
+      llvm::Value *right = operand(1);
+      return left != nullptr && right != nullptr
+                 ? builder.CreateBinaryIntrinsic(llvm::Intrinsic::uadd_sat,
+                                                 left, right)
+                 : nullptr;
+    }
+    case Kind::Product: {
+      llvm::Value *left = operand(0);
+      llvm::Value *right = operand(1);
+      if (left == nullptr || right == nullptr)
+        return nullptr;
+      llvm::Value *product = builder.CreateBinaryIntrinsic(
+          llvm::Intrinsic::umul_with_overflow, left, right);
+      return builder.CreateSelect(builder.CreateExtractValue(product, 1), all,
+                                  builder.CreateExtractValue(product, 0));
+    }
+    case Kind::Min: {
+      llvm::Value *left = operand(0);
+      llvm::Value *right = operand(1);
+      return left != nullptr && right != nullptr
+                 ? builder.CreateBinaryIntrinsic(llvm::Intrinsic::umin, left,
+                                                 right)
+                 : nullptr;
+    }
+    case Kind::Difference: {
+      llvm::Value *left = operand(0);
+      return left != nullptr
+                 ? builder.CreateBinaryIntrinsic(
+                       llvm::Intrinsic::usub_sat, left,
+                       llvm::ConstantInt::get(
+                           module.i64,
+                           static_cast<std::uint64_t>(
+                               std::max<std::int64_t>(term.value, 0))))
+                 : nullptr;
+    }
+    case Kind::Quotient: {
+      llvm::Value *left = operand(0);
+      return left != nullptr && term.value > 0
+                 ? builder.CreateUDiv(
+                       left,
+                       llvm::ConstantInt::get(
+                           module.i64, static_cast<std::uint64_t>(term.value)))
+                 : nullptr;
+    }
+    }
+    return nullptr;
+  }
+
+  /// §5: before a call of the library table, what its row accesses through
+  /// a pointer whose bound was found is compared with the bound: bytes the
+  /// call's arguments count (`pointer-out-of-bounds`), a string that ends
+  /// inside it (`unterminated-string`), and what a checked version writes
+  /// by the limit it is given (`intra-object-overflow`, as a field's).
+  void boundLibraryCalls() {
+    if (foundRoots.empty())
+      return;
+    std::vector<llvm::CallBase *> calls;
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+          call != nullptr && !llvm::isa<llvm::IntrinsicInst>(call) &&
+          !ModuleContext::markerOf(*call))
+        calls.push_back(call);
+    for (llvm::CallBase *call : calls) {
+      const std::optional<LibraryUse> use = libraryUse(*call);
+      if (!use)
+        continue;
+      for (unsigned index = 0; index < use->arguments.size(); ++index) {
+        const LibraryAccess access = libraryAccess(*use, index);
+        if (access == LibraryAccess::None || use->arguments[index] < 0)
+          continue;
+        llvm::Value *pointer =
+            call->getArgOperand(static_cast<unsigned>(use->arguments[index]));
+        if (!pointer->getType()->isPointerTy() || !fromFound(pointer) ||
+            !rooted(pointer))
+          continue;
+        boundLibraryAccess(*call, *use, index, access, pointer);
+      }
+    }
+  }
+
+  void boundLibraryAccess(llvm::CallBase &call, const LibraryUse &use,
+                          unsigned index, LibraryAccess access,
+                          llvm::Value *pointer) {
+    using Param = core::LibraryParam;
+    const Param &param = use.entry->params[index];
+    const Bounds bounds = boundsOf(pointer);
+    llvm::Value *zero = llvm::ConstantInt::get(module.i64, 0);
+    const bool writes = param.access != Param::Access::Read;
+    if (access == LibraryAccess::Limited) {
+      // The pointer is inside its bound (or null, whose bound is empty),
+      // and the call writes no more than the bound has from there.
+      check(call, pointer, zero, bounds, /*write=*/true);
+      llvm::IRBuilder<> builder(&call);
+      builder.SetCurrentDebugLocation(call.getDebugLoc());
+      llvm::Value *room =
+          builder.CreateSub(builder.CreatePtrToInt(bounds.hi, module.i64),
+                            builder.CreatePtrToInt(pointer, module.i64));
+      const auto at = static_cast<unsigned>(use.limit);
+      call.setArgOperand(
+          at, builder.CreateBinaryIntrinsic(llvm::Intrinsic::umin,
+                                            call.getArgOperand(at), room));
+      // A string the call appends to ends inside the bound too.
+      if (!param.string || param.access != Param::Access::ReadWrite)
+        return;
+      access = LibraryAccess::String;
+    }
+    if (access == LibraryAccess::Bytes) {
+      llvm::IRBuilder<> builder(&call);
+      builder.SetCurrentDebugLocation(call.getDebugLoc());
+      llvm::Value *bytes = mostOf(*param.bytes, use, call, builder);
+      if (bytes == nullptr)
+        return;
+      // (A null pointer the row allows is not accessed.)
+      if (param.null != Param::Null::Forbidden)
+        bytes =
+            builder.CreateSelect(builder.CreateIsNull(pointer), zero, bytes);
+      check(call, pointer, bytes, bounds, writes);
+      return;
+    }
+    // A string: inside the bound, and a zero byte is too, unless the call
+    // reads no more bytes than the bound has.
+    check(call, pointer, zero, bounds, /*write=*/false);
+    llvm::IRBuilder<> builder(&call);
+    builder.SetCurrentDebugLocation(call.getDebugLoc());
+    llvm::Value *address = builder.CreatePtrToInt(pointer, module.i64);
+    llvm::Value *high = builder.CreatePtrToInt(bounds.hi, module.i64);
+    llvm::Instruction *scan = &call;
+    if (param.bytes && !param.string) {
+      llvm::Value *most = mostOf(*param.bytes, use, call, builder);
+      if (most == nullptr)
+        return;
+      scan = llvm::SplitBlockAndInsertIfThen(
+          builder.CreateICmpUGT(most, builder.CreateSub(high, address)),
+          call.getIterator(), /*Unreachable=*/false);
+    }
+    llvm::IRBuilder<> scanner(scan);
+    scanner.SetCurrentDebugLocation(call.getDebugLoc());
+    scanner.CreateCall(module.convertStringFunction(),
+                       {address, high, module.site(call.getDebugLoc(), 0)});
+    scanned.insert({&call, static_cast<unsigned>(use.arguments[index])});
+  }
+
+  /// (B3): `value`, made by arithmetic from a pointer whose bound was
+  /// found, is about to be stored, passed or returned where no declaration
+  /// bounds it: it points to one element inside the bound, or is null
+  /// (`bounds-conversion`), so that what receives it may believe it.
+  void leaves(llvm::Instruction &before, llvm::Value *value) {
+    if (!value->getType()->isPointerTy() ||
+        !llvm::isa<llvm::GetElementPtrInst, llvm::PHINode, llvm::SelectInst>(
+            value) ||
+        !fromFound(value, /*members=*/true) || !rooted(value))
+      return;
+    convert(before, value,
+            llvm::ConstantInt::get(module.i64, elementOf(value)));
+  }
+
+  /// (B3) for the arguments of the function's calls: those of the program's
+  /// own functions and of functions the unit knows nothing of (a library
+  /// function's row guards what it accesses), invokes too; and of a call
+  /// through a pointer (a function pointer, a virtual function), which may
+  /// be safe code that believes what it is passed (amendment 31).
+  void leaveCalls() {
+    std::vector<llvm::CallBase *> calls;
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+          call != nullptr && !llvm::isa<llvm::IntrinsicInst>(call) &&
+          !ModuleContext::markerOf(*call))
+        calls.push_back(call);
+    for (llvm::CallBase *call : calls) {
+      const llvm::Function *callee = call->getCalledFunction();
+      if (callee == nullptr && !call->isInlineAsm()) {
+        for (unsigned i = 0; i < call->arg_size(); ++i)
+          leaves(*call, call->getArgOperand(i));
+        continue;
+      }
+      if (callee != nullptr &&
+          (ModuleContext::isRuntimeName(callee->getName()) ||
+           (callee->isDeclarationForLinker() &&
+            core::LibrarySpec::shipped()
+                .lookup(libraryName(callee->getName()), call->arg_size())
+                .has_value())))
+        continue;
+      const FunctionBounds *bounds = calleeBounds(module, *call);
+      // A safe callee believes what it is passed points to an object; code
+      // that is not safe checks its own accesses (and a trusted library
+      // function is given its range as the library says: an end is one).
+      if (bounds == nullptr || !(bounds->safe || bounds->declaredTyped))
+        continue;
+      const llvm::SmallVector<llvm::Value *, 8> arguments =
+          sourceArguments(*call, bounds->parameters.size());
+      for (unsigned i = 0; i < call->arg_size(); ++i) {
+        llvm::Value *argument = call->getArgOperand(i);
+        // (A declared bound is checked where it is: an end may be one.)
+        if (const auto *found = llvm::find(arguments, argument);
+            found != arguments.end() &&
+            bounds
+                ->parameters[static_cast<std::size_t>(found -
+                                                      arguments.begin())]
+                .bounded())
+          continue;
+        leaves(*call, argument);
+      }
+    }
+  }
+
+  /// §5: a library call reads the string at a pointer whose bound was
+  /// found: the pointer is inside the bound and a zero byte is too, unless
+  /// the call reads at most as many bytes as the bound has
+  /// (`unterminated-string`).
+  void foundString(llvm::CallInst &marker) {
+    llvm::Value *pointer = marker.getArgOperand(0);
+    const auto *flags = llvm::cast<llvm::ConstantInt>(marker.getArgOperand(2));
+    // (A call that takes a null string and uses its length keeps its scan.)
+    if (!rooted(pointer) ||
+        ((flags->getZExtValue() & MarkerNullOk) != 0 && !marker.use_empty()))
+      return;
+    const auto *row = llvm::cast<llvm::ConstantInt>(marker.getArgOperand(3));
+    llvm::Value *max = marker.getArgOperand(1);
+    const Bounds bounds = boundsOf(pointer);
+    // (A null string, where the call takes one, is not read.)
+    llvm::Instruction *at = &marker;
+    if ((flags->getZExtValue() & MarkerNullOk) != 0) {
+      llvm::IRBuilder<> builder(&marker);
+      at = llvm::SplitBlockAndInsertIfThen(builder.CreateIsNotNull(pointer),
+                                           marker.getIterator(),
+                                           /*Unreachable=*/false);
+      at->setDebugLoc(marker.getDebugLoc());
+    }
+    check(*at, pointer, llvm::ConstantInt::get(module.i64, 0), bounds,
+          /*write=*/false);
+    {
+      llvm::IRBuilder<> builder(at);
+      builder.SetCurrentDebugLocation(marker.getDebugLoc());
+      llvm::Value *address = builder.CreatePtrToInt(pointer, module.i64);
+      llvm::Value *high = builder.CreatePtrToInt(bounds.hi, module.i64);
+      const auto *limit = llvm::dyn_cast<llvm::ConstantInt>(max);
+      llvm::Instruction *scan = at;
+      if (limit == nullptr || !limit->isAllOnesValue())
+        scan = llvm::SplitBlockAndInsertIfThen(
+            builder.CreateICmpUGT(max, builder.CreateSub(high, address)),
+            at->getIterator(), /*Unreachable=*/false);
+      llvm::IRBuilder<> scanner(scan);
+      scanner.SetCurrentDebugLocation(marker.getDebugLoc());
+      scanner.CreateCall(module.convertStringFunction(),
+                         {address, high, module.site(marker.getDebugLoc(), 0)});
+    }
+    if (module.options.safe->full)
+      return;
+    if (module.verify()) {
+      marker.setArgOperand(
+          2, llvm::ConstantInt::get(module.i32,
+                                    flags->getZExtValue() | MarkerProven));
+      return;
+    }
+    module.copy(static_cast<unsigned>(row->getZExtValue()), false, "typed");
+    if (!marker.use_empty()) {
+      llvm::IRBuilder<> builder(&marker);
+      llvm::FunctionCallee length =
+          module.module.getOrInsertFunction("strlen", module.i64, module.ptr);
+      marker.replaceAllUsesWith(builder.CreateBinaryIntrinsic(
+          llvm::Intrinsic::umin, builder.CreateCall(length, {pointer}), max));
+    }
+    marker.eraseFromParent();
+  }
+
+  /// §2: moves each question from where its pointer arrived to the nearest
+  /// point that dominates every use of its answer and is inside no loop
+  /// that does not contain the arrival; one nothing uses is removed.
+  void placeQuestions() {
+    if (questions.empty())
+      return;
+    llvm::DominatorTree tree(function);
+    llvm::LoopInfo loops(tree);
+    for (Question &question : questions) {
+      llvm::SmallPtrSet<const llvm::Instruction *, 8> own(
+          question.answer.begin(), question.answer.end());
+      llvm::BasicBlock *nearest = nullptr;
+      bool used = false;
+      for (llvm::Instruction *part : question.answer)
+        for (const llvm::Use &use : part->uses()) {
+          auto *user = llvm::cast<llvm::Instruction>(use.getUser());
+          if (own.contains(user))
+            continue;
+          used = true;
+          llvm::BasicBlock *block = user->getParent();
+          if (const auto *phi = llvm::dyn_cast<llvm::PHINode>(user))
+            block = phi->getIncomingBlock(use);
+          nearest = nearest == nullptr
+                        ? block
+                        : tree.findNearestCommonDominator(nearest, block);
+        }
+      if (!used) {
+        for (llvm::Instruction *part : llvm::reverse(question.answer))
+          part->eraseFromParent();
+        question.call->eraseFromParent();
+        continue;
+      }
+      // (Unreachable code has no place in the tree.)
+      if (nearest == nullptr || !tree.isReachableFromEntry(nearest) ||
+          !tree.isReachableFromEntry(question.arrival))
+        continue;
+      // Out of the loops the arrival is not in: asked once, before them.
+      for (const llvm::Loop *loop = loops.getLoopFor(nearest);
+           loop != nullptr && !loop->contains(question.arrival);
+           loop = loops.getLoopFor(nearest)) {
+        const llvm::DomTreeNode *above =
+            tree.getNode(loop->getHeader())->getIDom();
+        if (above == nullptr)
+          break;
+        nearest = above->getBlock();
+      }
+      if (nearest == question.call->getParent() ||
+          !tree.dominates(question.call->getParent(), nearest))
+        continue;
+      // Before the block's first use of the answer: its first instruction
+      // that is no phi (the pointer is defined above the block).
+      const llvm::BasicBlock::iterator at = nearest->getFirstInsertionPt();
+      if (at == nearest->end())
+        continue;
+      question.call->moveBefore(at);
+      for (llvm::Instruction *part : question.answer)
+        part->moveBefore(at);
+    }
   }
 
   /// Replaces the guard `marker` by a check against its pointer's bounds,
@@ -2167,7 +3467,9 @@ private:
     const auto *row =
         llvm::cast<llvm::ConstantInt>(marker.getArgOperand(rowArgument));
     const bool guard = ModuleContext::markerOf(marker) == MarkerGuard;
-    if (!rooted(pointer) && typedAccess(marker)) {
+    // (RFC 0056: a pointer whose bound is found is believed where it would
+    // be with no found bound.)
+    if ((!rooted(pointer) || fromFound(pointer)) && typedAccess(marker)) {
       removeMarker(marker, *flags, *row);
       return;
     }
@@ -2279,6 +3581,7 @@ private:
         continue;
       }
       if (llvm::isa<llvm::ConstantPointerNull>(next) || known.contains(next) ||
+          (llvm::isa<llvm::Argument>(next) && foundRoots.contains(next)) ||
           checkedObject(*next))
         continue;
       const auto *call = llvm::dyn_cast<llvm::CallBase>(next);
@@ -2375,6 +3678,166 @@ private:
 
 void boundSafe(ModuleContext &module, llvm::Function &function) {
   SafeBounds(module, function).run();
+}
+
+/// The slot of a `held` array that `pointer`, the array or a constant step
+/// into it, is in; nothing when it is anything else.
+static std::optional<unsigned> heldSlot(const ModuleContext &module,
+                                        const llvm::Value *array,
+                                        const llvm::Value *pointer) {
+  llvm::APInt offset(64, 0);
+  if (pointer->stripAndAccumulateConstantOffsets(
+          module.layout, offset, /*AllowNonInbounds=*/false) != array ||
+      offset.isNegative())
+    return std::nullopt;
+  return static_cast<unsigned>(offset.getZExtValue() / 16);
+}
+
+/// Every instruction that reads or writes the array `array` through a
+/// constant step, with its slot; false when something else uses it.
+template <typename Callback>
+static bool heldUses(const ModuleContext &module, llvm::Value *array,
+                     const Callback &each) {
+  llvm::SmallVector<llvm::Value *, 8> work{array};
+  while (!work.empty()) {
+    llvm::Value *next = work.pop_back_val();
+    for (llvm::User *user : llvm::make_early_inc_range(next->users())) {
+      if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
+        if (!heldSlot(module, array, gep))
+          return false;
+        work.push_back(gep);
+        continue;
+      }
+      auto *instruction = llvm::dyn_cast<llvm::Instruction>(user);
+      const auto slot = heldSlot(module, array, next);
+      if (instruction == nullptr || !slot || !each(*instruction, *slot))
+        return false;
+    }
+  }
+  return true;
+}
+
+void pruneHeld(ModuleContext &module) {
+  // A slot's bounds are often only passed on, from a caller's array to a
+  // callee's (or to the function itself, when it recurses): a slot is live
+  // when its body reads it for something else, or passes it to a live one.
+  struct Body {
+    unsigned count = 0;
+    llvm::SmallBitVector live;
+    // The loads of each slot.
+    llvm::SmallVector<llvm::SmallVector<llvm::LoadInst *, 2>, 4> loads;
+  };
+  struct Passed {
+    llvm::StoreInst *store;
+    llvm::Function *callee;
+    unsigned slot;
+  };
+  llvm::DenseMap<llvm::Function *, Body> bodies;
+  for (llvm::Function &function : module.module) {
+    unsigned count = 0;
+    if (function.isDeclaration() || function.isInterposable() ||
+        !function.hasFnAttribute(HeldAttribute) ||
+        function.getFnAttribute(HeldAttribute)
+            .getValueAsString()
+            .getAsInteger(10, count) ||
+        count == 0)
+      continue;
+    Body body;
+    body.count = count;
+    body.live.resize(count);
+    body.loads.resize(count);
+    if (heldUses(module, std::prev(function.arg_end()),
+                 [&](llvm::Instruction &use, unsigned slot) {
+                   auto *load = llvm::dyn_cast<llvm::LoadInst>(&use);
+                   if (load == nullptr || slot >= count)
+                     return false;
+                   body.loads[slot].push_back(load);
+                   return true;
+                 }))
+      bodies.try_emplace(&function, std::move(body));
+  }
+  // The stores that fill the arrays of the calls to those bodies.
+  llvm::SmallVector<Passed, 32> passed;
+  llvm::DenseSet<const llvm::StoreInst *> passing;
+  llvm::SmallVector<std::pair<llvm::CallBase *, llvm::AllocaInst *>, 32> arrays;
+  for (auto &[function, body] : bodies)
+    for (const llvm::Use &use : function->uses()) {
+      auto *call = llvm::dyn_cast<llvm::CallBase>(use.getUser());
+      if (call == nullptr || !call->isCallee(&use) ||
+          call->arg_size() != function->arg_size())
+        continue;
+      auto *array = llvm::dyn_cast<llvm::AllocaInst>(
+          call->getArgOperand(call->arg_size() - 1));
+      if (array == nullptr)
+        continue;
+      llvm::SmallVector<Passed, 8> stores;
+      const unsigned count = body.count;
+      llvm::Function *callee = function;
+      if (!heldUses(module, array, [&](llvm::Instruction &user, unsigned slot) {
+            if (&user == call)
+              return true;
+            auto *store = llvm::dyn_cast<llvm::StoreInst>(&user);
+            if (store == nullptr || slot >= count ||
+                heldSlot(module, array, store->getPointerOperand()) != slot ||
+                heldSlot(module, array, store->getValueOperand()))
+              return false;
+            stores.push_back({.store = store, .callee = callee, .slot = slot});
+            return true;
+          }))
+        continue;
+      for (const Passed &each : stores) {
+        passed.push_back(each);
+        passing.insert(each.store);
+      }
+      arrays.emplace_back(call, array);
+    }
+  // What reads a slot for itself.
+  for (auto &[function, body] : bodies)
+    for (unsigned slot = 0; slot < body.count; ++slot)
+      for (const llvm::LoadInst *load : body.loads[slot])
+        for (const llvm::User *user : load->users()) {
+          const auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+          if (store == nullptr || !passing.contains(store))
+            body.live.set(slot);
+        }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (const Passed &each : passed) {
+      if (!bodies[each.callee].live.test(each.slot))
+        continue;
+      auto *load =
+          llvm::dyn_cast<llvm::LoadInst>(each.store->getValueOperand());
+      if (load == nullptr)
+        continue;
+      const auto from = bodies.find(load->getFunction());
+      if (from == bodies.end())
+        continue;
+      for (unsigned slot = 0; slot < from->second.count; ++slot)
+        if (!from->second.live.test(slot) &&
+            llvm::is_contained(from->second.loads[slot], load)) {
+          from->second.live.set(slot);
+          changed = true;
+        }
+    }
+  }
+  for (const Passed &each : passed) {
+    if (bodies[each.callee].live.test(each.slot))
+      continue;
+    llvm::Value *value = each.store->getValueOperand();
+    llvm::Value *pointer = each.store->getPointerOperand();
+    each.store->eraseFromParent();
+    llvm::RecursivelyDeleteTriviallyDeadInstructions(value);
+    if (!llvm::isa<llvm::AllocaInst>(pointer))
+      llvm::RecursivelyDeleteTriviallyDeadInstructions(pointer);
+  }
+  for (auto &[call, array] : arrays) {
+    if (!array->hasOneUse())
+      continue;
+    const unsigned count =
+        bodies[llvm::cast<llvm::Function>(call->getCalledOperand())].count;
+    call->setArgOperand(call->arg_size() - 1, noneHeld(module, count));
+    array->eraseFromParent();
+  }
 }
 
 } // namespace weavec::frontend::guard

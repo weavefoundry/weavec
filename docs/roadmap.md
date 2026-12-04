@@ -4,7 +4,7 @@ Rough ordering of the major pieces of work. This page is the one-screen view;
 the design detail and the reasoning live in the [RFCs](rfcs/README.md) each
 milestone links to. Everything here is subject to change as we learn.
 
-The design today is [RFC 0055](rfcs/0055-a-heap-for-safe-code.md) for the heap of fast safe code (the threads' entries and the short paths, typed `realloc`, one contract for both languages), [RFC 0054](rfcs/0054-one-of-several-types.md) for values of one of several types (tagged unions, checked conversions and downcasts), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md) for callables and containers by their loans and [RFC 0052](rfcs/0052-what-a-call-may-reach.md) for what a call may reach in safe C++ (reach by types, results, views, callables, values built from borrows), [RFC 0051](rfcs/0051-nothing-undefined.md) for what a safe function may not leave undefined (the list of the two languages' undefined behavior, the definitions and the stops, the rules that reject what asserts, the comparison of safe units at the link), [RFC 0050](rfcs/0050-checked-once.md) for what a fast safe unit checks once (views, the typed allocator's paths, Safe C's library calls), [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md) for the fixes errors carry and `--weavec-fix`, [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md) for what a fast safe unit checks and believes, [RFC 0047](rfcs/0047-conversion-in-place.md) for converting existing C++, [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0045](rfcs/0045-type-stable-memory.md) and [RFC 0044](rfcs/0044-safe-cxx.md) for safe C++, [RFC 0043](rfcs/0043-ownership.md), [RFC 0042](rfcs/0042-typed-memory.md) and [RFC 0041](rfcs/0041-safe-c.md) for safe C, and [RFC 0038](rfcs/0038-drop-in-everywhere.md), over the
+The design today is [RFC 0056](rfcs/0056-bounds-without-declarations.md) for the bounds of pointers with no declaration (found from the runtime's records when a safe function runs, passed by a safe caller that holds them, listed for `--weavec-fix-bounds`), [RFC 0055](rfcs/0055-a-heap-for-safe-code.md) for the heap of fast safe code (the threads' entries and the short paths, typed `realloc`, one contract for both languages), [RFC 0054](rfcs/0054-one-of-several-types.md) for values of one of several types (tagged unions, checked conversions and downcasts), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md) for callables and containers by their loans and [RFC 0052](rfcs/0052-what-a-call-may-reach.md) for what a call may reach in safe C++ (reach by types, results, views, callables, values built from borrows), [RFC 0051](rfcs/0051-nothing-undefined.md) for what a safe function may not leave undefined (the list of the two languages' undefined behavior, the definitions and the stops, the rules that reject what asserts, the comparison of safe units at the link), [RFC 0050](rfcs/0050-checked-once.md) for what a fast safe unit checks once (views, the typed allocator's paths, Safe C's library calls), [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md) for the fixes errors carry and `--weavec-fix`, [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md) for what a fast safe unit checks and believes, [RFC 0047](rfcs/0047-conversion-in-place.md) for converting existing C++, [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0045](rfcs/0045-type-stable-memory.md) and [RFC 0044](rfcs/0044-safe-cxx.md) for safe C++, [RFC 0043](rfcs/0043-ownership.md), [RFC 0042](rfcs/0042-typed-memory.md) and [RFC 0041](rfcs/0041-safe-c.md) for safe C, and [RFC 0038](rfcs/0038-drop-in-everywhere.md), over the
 sweep and colors of [RFC 0037](rfcs/0037-complete-sweep-and-colors.md), the
 reuse after a sweep of [RFC 0036](rfcs/0036-deterministic-heap-reuse.md)
 and the guards of [RFC 0035](rfcs/0035-guard-by-default.md). The
@@ -12,7 +12,39 @@ milestones before it are summarized under _History_; their RFCs keep the
 detail, and the per-RFC validation records of the milestones before RFC
 0030 remain in the repository history at tag `v0.10.0`.
 
-## Now: RFC 0055 — A heap for safe code
+## Now: RFC 0056 — Bounds without declarations
+
+Design: [RFC 0056 — Bounds without declarations](rfcs/0056-bounds-without-declarations.md)
+(Accepted, built; its _Implementation amendments_ and _Measured gates_ say
+how). A safe function may index or step a pointer with no declared bound:
+where the pointer arrives the compiler asks the runtime's records once for
+the run of objects of its type around it (a heap block, a global, a
+recorded local; memory with no record is one object), a safe caller that
+holds the bound passes it, and every access is compared with the answer.
+`index-single` and most of `call-args` go; every declaration that would
+make a bound a comparison with a count is listed, and
+`weavec-cc --weavec-fix-bounds` writes them. Runtime ABI 52, ledger 16,
+audit 11.
+
+- [x] **The RFC**, accepted as drafted on 2026-12-03.
+- [ ] **S0**: (a), (b), (c), (e) met; (d) missed, the Safe C json port with
+      every bound removed 1.375 of the annotated port (asks 1.25); the
+      owner went on.
+- [x] **The survey** (G2): `index-single` 4,313 → 0, `call-args` 351 → 28,
+      functions with no error 61.5% → 71.8%.
+- [x] **As written** (G3): cJSON, sds, http-parser, inih and tinyxml2 with
+      every function that has no error safe pass their tests in both
+      builds with no stop.
+- [ ] **New code** (G5): all-safe in 6 minutes, but the port 1.07 of RFC
+      0055's (asks 1.05).
+- [ ] **A round** (G7): every C hole closed; 7 of 21 C++ holes open in
+      every build (library routes, byte views of plain structs) and 7 more
+      in the checked build.
+- [ ] **Nothing slower** (G8): within 1.01 of main but the C++ json port
+      (1.03) and the interpreter's checked build (1.03) on a busy machine.
+- [ ] **A conversion** (G4): not run.
+
+## Before: RFC 0055 — A heap for safe code
 
 Design: [RFC 0055 — A heap for safe code](rfcs/0055-a-heap-for-safe-code.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say

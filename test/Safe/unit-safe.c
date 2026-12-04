@@ -1,8 +1,10 @@
 // RFC 0041 §10: -fweavec-safe makes every function the unit defines safe,
 // but WEAVEC_GUARDED and WEAVEC_UNSAFE ones; without it only WEAVEC_SAFE.
-// RUN: %weavec_cc -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
-// RUN: %weavec_cc -fsyntax-only %s
-// RUN: %weavec_cc -fsyntax-only -fweavec-checks=none -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared %s
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fweavec-checks=none -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stdlib.h>
 #include <string.h>
