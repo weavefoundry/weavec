@@ -426,11 +426,6 @@ public:
       : ast(ast), diagnostics(diagnostics), preprocessor(preprocessor),
         report(std::move(report)) {}
 
-  /// RFC 0056 §6: whether the unit finds bounds, so that a pointer parameter
-  /// with no declaration has an element of `held`
-  /// (`-fweavec-safe-bounds=declared`: none has).
-  bool foundBounds = false;
-
   PointerBounds boundsOf(const clang::FunctionDecl &function,
                          clang::QualType type, clang::SourceLocation at) {
     PointerBounds bounds;
@@ -540,8 +535,12 @@ public:
               ->getType()
               ->isSignedIntegerType();
     }
-    bounds.held = foundBounds && bounds.kind == PointerBounds::Kind::Single &&
-                  bounds.pointeeSize != 0;
+    // RFC 0056 §6, §9: from the declaration alone, whatever the unit's
+    // `-fweavec-safe-bounds`, so that a body and its callers in units of
+    // either mode agree on its parameters (a unit that finds no bound passes
+    // and reads none).
+    bounds.held =
+        bounds.kind == PointerBounds::Kind::Single && bounds.pointeeSize != 0;
     return bounds;
   }
 
@@ -3771,7 +3770,6 @@ private:
           [this](clang::SourceLocation at, llvm::StringRef rule,
                  llvm::StringRef message,
                  llvm::StringRef fix) { report(at, rule, message, fix); });
-    unitDeclarations->foundBounds = out->foundBounds;
     return *unitDeclarations;
   }
 

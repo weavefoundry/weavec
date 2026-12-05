@@ -2569,6 +2569,42 @@ static void testBoundShortPath(void) {
   /* A released block is empty on either path. */
   bounds = __weavec_rt_bound(second, &circleLayout.head, &question);
   CHECK(bounds.high == bounds.low);
+  /* A type whose last member is one element, after a plain header, is not
+   * remembered: a larger block of it is one object and its trailing
+   * elements, not an array of it, on either path. */
+  memset(&question, 0, sizeof question);
+  first = (char *)opaque(malloc(16));
+  second = (char *)opaque(malloc(32));
+  __weavec_rt_note_type(first, &oldType);
+  __weavec_rt_note_type(second, &oldType);
+  bounds = __weavec_rt_bound(first, &oldLayout.head, &question);
+  CHECK(bounds.low == (uintptr_t)first && bounds.high == (uintptr_t)first + 16);
+  CHECK(question.type == 0);
+  bounds = __weavec_rt_bound(second, &oldLayout.head, &question);
+  CHECK(bounds.low == (uintptr_t)second &&
+        bounds.high == (uintptr_t)second + 16);
+  free(first);
+  free(second);
+}
+
+static void testBoundEmptyElement(void) {
+  /* An element of no bytes (a GNU C empty struct) has no run, and asking
+   * for it does not divide by its size. */
+  static struct __weavec_rt_layout emptyLayout;
+  struct __weavec_rt_question question;
+  struct __weavec_rt_bounds bounds;
+  char *block;
+  makeBoundLayouts();
+  emptyLayout.identity = 0x510d;
+  emptyLayout.size = 0;
+  emptyLayout.flags = WeavecRtLayoutPlain;
+  memset(&question, 0, sizeof question);
+  block = (char *)opaque(malloc(32));
+  bounds = __weavec_rt_bound(block + 16, &emptyLayout, &question);
+  CHECK(bounds.low == (uintptr_t)block + 16 && bounds.high == bounds.low);
+  bounds = __weavec_rt_bound(block + 16, &emptyLayout, &question);
+  CHECK(bounds.low == (uintptr_t)block + 16 && bounds.high == bounds.low);
+  free(block);
 }
 
 static void testBoundMembers(void) {
@@ -2726,6 +2762,15 @@ static void testBoundLocals(void) {
   CHECK(boundIs(opaque(storage), &tallyLayout.head, storage, 40));
   __weavec_rt_frame_pop(depth);
   CHECK(boundIs(opaque(&storage[1]), &longLayout, &storage[1], 8));
+  /* Two recorded locals, one ending where the other begins, the lower one
+   * recorded last: a pointer to the upper one's start is in that one, not
+   * one past the other. */
+  depth = __weavec_rt_frame_push(&storage[2], &longLayout, 16);
+  (void)__weavec_rt_frame_push(storage, &longLayout, 16);
+  CHECK(boundIs(opaque(&storage[2]), &longLayout, &storage[2], 16));
+  CHECK(boundIs(opaque(&storage[1]), &longLayout, storage, 16));
+  CHECK(boundIs(opaque(&storage[4]), &longLayout, &storage[2], 16));
+  __weavec_rt_frame_pop(depth);
   mapped = (char *)mmap(NULL, 4096, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   CHECK(mapped != MAP_FAILED);
@@ -2742,6 +2787,45 @@ static const struct {
   struct __weavec_rt_frame head;
   struct __weavec_rt_frame_object object[1];
 } staleFrame = {{0, 1, 128}, {{32, 64, 0}}};
+
+/* Two locals that share bytes (RFC 0036 section 2), the one out of scope
+ * listed first: smaller than the one in scope, and larger. */
+static const struct {
+  struct __weavec_rt_frame head;
+  struct __weavec_rt_frame_object object[2];
+} sharedSmall = {{0, 2, 128}, {{64, 16, 0}, {64, 40, 0}}};
+static const struct {
+  struct __weavec_rt_frame head;
+  struct __weavec_rt_frame_object object[2];
+} sharedLarge = {{0, 2, 128}, {{64, 48, 0}, {64, 16, 0}}};
+
+static void testBoundSharedFrames(void) {
+  /* Of the locals of a guarded frame that hold the address, the one in
+   * scope gives the bound. */
+  unsigned char memory[256] __attribute__((aligned(32)));
+  const uintptr_t base = (uintptr_t)opaque(memory);
+  const struct __weavec_rt_frame *frames[2] = {&sharedSmall.head,
+                                               &sharedLarge.head};
+  uintptr_t *words = (uintptr_t *)memory;
+  makeBoundLayouts();
+  __weavec_rt_globals_register(NULL, 0, frames, 2);
+  weavecRtShadowSet(base, 64, WeavecRtShadowStackLeft);
+  words[0] = WeavecRtFrameMagic;
+  /* The larger is in scope: 40 bytes, then the right redzone. */
+  words[1] = (uintptr_t)&sharedSmall.head;
+  weavecRtShadowSet(base + 64, 192, WeavecRtShadowStackRight);
+  weavecRtShadowObject(base + 64, 40, WeavecRtShadowStackRight, 0);
+  CHECK(boundIs(opaque(memory + 72), &byteLayout, memory + 64, 40));
+  CHECK(boundIs(opaque(memory + 100), &byteLayout, memory + 64, 40));
+  /* The smaller is in scope: 16 bytes, then the larger's poison. */
+  words[1] = (uintptr_t)&sharedLarge.head;
+  weavecRtShadowSet(base + 64, 192, WeavecRtShadowStackRight);
+  weavecRtShadowSet(base + 80, 32, WeavecRtShadowStackScope);
+  weavecRtShadowObject(base + 64, 16, WeavecRtShadowStackScope, 0);
+  CHECK(boundIs(opaque(memory + 72), &byteLayout, memory + 64, 16));
+  weavecRtShadowSet(base, 256, WeavecRtShadowAddressable);
+  __weavec_rt_globals_unregister(NULL, 0, frames, 2);
+}
 
 static void testBoundGuardedFrames(void) {
   /* Section 3: a local of a guarded frame answers from the frame's
@@ -2896,6 +2980,8 @@ static const struct {
     {"bound-arguments", testBoundArguments},
     {"bound-locals", testBoundLocals},
     {"bound-guarded-frames", testBoundGuardedFrames},
+    {"bound-shared-frames", testBoundSharedFrames},
+    {"bound-empty-element", testBoundEmptyElement},
     {"bound-reports", testBoundReports},
 };
 

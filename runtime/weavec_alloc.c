@@ -3054,8 +3054,10 @@ struct __weavec_rt_bounds
 __weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
                   struct __weavec_rt_question *question) {
   const uintptr_t address = (uintptr_t)pointer;
+  /* (An element of no bytes, a GNU C empty struct's, is the general
+   * path's: no whole number of them makes a block.) */
   if (__builtin_expect(inArena(address) && slotTypes != NULL, 1) &&
-      !weavecRtStatsOn) {
+      !weavecRtStatsOn && element != NULL && element->size != 0) {
     const SlotRef ref = slotOf(address);
     const uint32_t word = wordOf(ref);
     const uint32_t type =

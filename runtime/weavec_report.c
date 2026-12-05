@@ -623,6 +623,21 @@ static int describeGlobal(uintptr_t address) {
   return 1;
 }
 
+/* Whether every byte of the frame object of `size` bytes at `base` is
+ * addressable: whole granules, and a last one that holds its tail. */
+static int frameObjectInScope(uintptr_t base, uint64_t size) {
+  uintptr_t at;
+  for (at = base; at < base + size; at += 16) {
+    const unsigned char value = *weavecRtShadowOf(at);
+    if (weavecRtShadowPoison(value))
+      return 0;
+    if (!weavecRtShadowFull(value) &&
+        base + size - at > weavecRtShadowBytes(value))
+      return 0;
+  }
+  return 1;
+}
+
 /* RFC 0056 section 3: the local of a guarded frame of this thread that
  * holds `address` or ends there, found as describeFrame finds it. */
 int weavecRtFrameLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
@@ -665,15 +680,37 @@ int weavecRtFrameLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
   }
   if (frame == NULL)
     return 0;
-  for (i = 0; i < frame->objects; ++i) {
-    const uintptr_t lo = at + frame->object[i].offset;
-    if (address >= lo && address - lo <= frame->object[i].size) {
-      *base = lo;
-      *size = frame->object[i].size;
-      return 1;
+  {
+    /* Locals whose lifetimes never overlap share bytes (RFC 0036 section 2),
+     * so more than one may hold the address: the one in scope, which is the
+     * largest whose bytes are all addressable (one out of scope that is
+     * larger reaches into a scope's poison or a redzone, and one that is
+     * smaller lies inside it). With none in scope, the first. */
+    unsigned count = 0;
+    int live = 0;
+    for (i = 0; i < frame->objects; ++i) {
+      const uintptr_t lo = at + frame->object[i].offset;
+      if (address < lo || address - lo > frame->object[i].size)
+        continue;
+      if (count++ == 0) {
+        *base = lo;
+        *size = frame->object[i].size;
+      }
     }
+    if (count <= 1)
+      return count != 0;
+    for (i = 0; i < frame->objects; ++i) {
+      const uintptr_t lo = at + frame->object[i].offset;
+      const uint64_t extent = frame->object[i].size;
+      if (address < lo || address - lo > extent || (live && extent <= *size) ||
+          !frameObjectInScope(lo, extent))
+        continue;
+      *base = lo;
+      *size = extent;
+      live = 1;
+    }
+    return 1;
   }
-  return 0;
 }
 
 /* RFC 0056 section 3.1: an object a unit defines with no redzone. */

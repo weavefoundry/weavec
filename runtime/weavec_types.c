@@ -451,6 +451,21 @@ static int plainHeader(const struct __weavec_rt_layout *object, uint64_t end) {
   return 1;
 }
 
+/* Whether a block of `object`'s type may be one object and its trailing
+ * elements rather than an array of the type (runIn's `flexible`): a last
+ * member of one element or none, unless it is one element and the header
+ * holds a pointer (B-A2). The short path's answer of the whole block is
+ * then not always the general path's, so the question does not remember
+ * the type. */
+static int mayExtend(const struct __weavec_rt_layout *object) {
+  const struct __weavec_rt_part *trailing;
+  if (object == NULL)
+    return 0;
+  trailing = trailingOf(object);
+  return trailing != NULL && trailing->elements <= 1 &&
+         !(trailing->elements == 1 && !plainHeader(object, trailing->offset));
+}
+
 /* The run around `offset` in an object of `extent` bytes whose record is
  * `object` (null: no type), for elements of `element`: section 3's table.
  * An empty run at `offset` when no object of the type can be there. */
@@ -668,8 +683,8 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
     bounds.high = block.base + run.high;
     /* (What the short path answers: the whole of a block with no type, or
      * of one whose type the question then remembers.) */
-    *whole = run.whole;
-    if (run.whole)
+    *whole = run.whole && !mayExtend(weavecRtTypeLayout(block.type));
+    if (*whole)
       *wholeType = block.type;
     return bounds;
   }
@@ -681,19 +696,28 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
       uint32_t i = frameDepth;
       uintptr_t base = 0;
       uint64_t size = 0;
-      /* A recorded local, or one past it. */
+      const struct FrameRecord *holder = NULL;
+      /* A recorded local, or one past it when no recorded local holds the
+       * address: a local may end where another begins. */
       while (i != 0) {
         const struct FrameRecord *local = &frameRecords[--i];
-        if (local->address < sp)
+        if (local->address < sp || address < local->address ||
+            address - local->address > local->size)
           continue;
-        if (address >= local->address &&
-            address - local->address <= local->size) {
-          run = runIn(local->layout, local->size, address - local->address,
-                      element);
-          bounds.low = local->address + run.low;
-          bounds.high = local->address + run.high;
-          return bounds;
+        if (address - local->address == local->size) {
+          if (holder == NULL)
+            holder = local;
+          continue;
         }
+        holder = local;
+        break;
+      }
+      if (holder != NULL) {
+        run = runIn(holder->layout, holder->size, address - holder->address,
+                    element);
+        bounds.low = holder->address + run.low;
+        bounds.high = holder->address + run.high;
+        return bounds;
       }
       /* A local of a guarded frame, from the frame's descriptor or its
        * redzone. */

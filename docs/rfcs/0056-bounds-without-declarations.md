@@ -870,9 +870,12 @@ building it and from what S0 and the gates found. They override the body.
 7. **`held` is an array of bounds,** one element per pointer parameter
    with no declaration (`"weavec-held"` on the body), and a caller that
    holds none passes a zero array (`__weavec.held.none.N`) that the callee
-   reads as "ask". An entry point passes the zero array. A body whose
-   every element is unused loses the parameter (`pruneHeld`). It is added
-   only under `-fweavec-safe-bounds=found`.
+   reads as "ask". An entry point passes the zero array. The callers that
+   see a body stop filling the elements it never reads (`pruneHeld`); the
+   parameter stays, since callers in other units pass it. It is added in
+   either mode of `-fweavec-safe-bounds`, from the declaration alone
+   (§6, §9: the two modes link together); a unit compiled with
+   `declared` passes zeros and reads nothing of it.
 8. **B3 at a call is checked only for a safe callee.** A pointer a safe
    function steps and passes to a guarded or library function is guarded
    by the callee as before; to a safe one it is compared with the bound

@@ -5,7 +5,8 @@
 // callers hold, last, and uses an element that is not zero in place of the
 // question; a caller that holds a bound passes it, and one that holds none
 // passes the array of zeros. `-fweavec-safe-bounds=declared` asks nothing
-// and adds no parameter.
+// and reads nothing of `held`, which the body still takes (its parameters
+// follow from the declaration, so that units of either mode link).
 // RUN: %weavec_cc -O2 -S -emit-llvm %s -o - | FileCheck %s
 // RUN: %weavec_cc -O2 -fweavec-safe-bounds=declared -DDECLARED -S -emit-llvm %s -o - | FileCheck %s --check-prefix=DECLARED
 #include <stddef.h>
@@ -79,7 +80,9 @@ WEAVEC_SAFE __attribute__((noinline)) int handed(const int *p, size_t i) { retur
 // CHECK: call {{.*}}i32 @two.weavec.safe(ptr {{.*}}, i64 {{.*}}, i64 {{.*}}, ptr {{.*}}@__weavec.held.none
 #else
 // DECLARED-NOT: __weavec_rt_bound
-// DECLARED-NOT: weavec.held
+// DECLARED-LABEL: define {{.*}}i32 @second.weavec.safe(ptr {{.*}}%n, ptr {{.*}}%weavec.held)
+// DECLARED-NOT: load {{.*}}%weavec.held
+// DECLARED: ret i32
 // DECLARED-LABEL: define {{.*}}i32 @counted
 // DECLARED-NOT: weavec.held
 WEAVEC_SAFE int second(const struct node *n) { return n->next->value; }
