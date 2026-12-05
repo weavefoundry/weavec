@@ -1,6 +1,25 @@
 # CHANGELOG
 
 
+## [0.26.0](https://github.com/weavefoundry/weavec/compare/v0.25.0...v0.26.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* find the bounds of pointers with no declaration ([#86](https://github.com/weavefoundry/weavec/issues/86))
+* bound a checked conversion by its run of objects ([#83](https://github.com/weavefoundry/weavec/issues/83))
+* give fast safe code a heap of per-thread pool entries ([#82](https://github.com/weavefoundry/weavec/issues/82))
+
+### Features
+
+* find the bounds of pointers with no declaration ([#86](https://github.com/weavefoundry/weavec/issues/86)) ([528733c](https://github.com/weavefoundry/weavec/commit/528733cb408cb463f2730959383e9c4425ec3efd))
+* give fast safe code a heap of per-thread pool entries ([#82](https://github.com/weavefoundry/weavec/issues/82)) ([207bebd](https://github.com/weavefoundry/weavec/commit/207bebd0d4fc18d86a53ca24ab3bb3a816649624))
+
+
+### Bug Fixes
+
+* bound a checked conversion by its run of objects ([#83](https://github.com/weavefoundry/weavec/issues/83)) ([1f47ae9](https://github.com/weavefoundry/weavec/commit/1f47ae9cb82fb3cad7adb47f9adecf923ffacfc8))
+
 ## [0.25.0](https://github.com/weavefoundry/weavec/compare/v0.24.0...v0.25.0) (2026-11-25)
 
 
