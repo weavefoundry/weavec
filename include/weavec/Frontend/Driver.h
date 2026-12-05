@@ -64,6 +64,10 @@ struct DriverOptions {
   /// `-f[no-]weavec-safe-survey` (RFC 0047 §7): the rules also run over the
   /// functions that are not safe, and the ledger counts their errors.
   bool survey = false;
+  /// `-fweavec-contracts=<header>` (RFC 0057 §3.1): headers of contracts
+  /// (`WEAVEC_FOREIGN` declarations) included in every C and C++ unit,
+  /// after the command line's own `-include` files, in the order given.
+  std::vector<std::string> contracts;
   /// `-fweavec-ledger=<path>` (RFC 0035 §9).
   std::string ledger;
   /// RFC 0049 §5: `-fweavec-fix-wants=<file>`, which `--weavec-fix` passes

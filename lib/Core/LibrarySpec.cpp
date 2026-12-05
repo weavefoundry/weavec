@@ -41,6 +41,17 @@ LibTerm LibTerm::stringLength(unsigned index) {
                  .arg = static_cast<std::uint8_t>(index)};
 }
 
+LibTerm LibTerm::pointee(unsigned index) {
+  return LibTerm{.kind = Kind::Pointee,
+                 .arg = static_cast<std::uint8_t>(index)};
+}
+
+LibTerm LibTerm::distance(unsigned end, unsigned start) {
+  return LibTerm{.kind = Kind::Distance,
+                 .value = static_cast<std::int64_t>(start),
+                 .arg = static_cast<std::uint8_t>(end)};
+}
+
 static LibTerm binary(LibTerm::Kind kind, LibTerm left, LibTerm right) {
   LibTerm term{.kind = kind};
   term.operands.push_back(std::move(left));
@@ -74,7 +85,8 @@ LibTerm LibTerm::quotient(LibTerm left, std::int64_t divisor) {
 
 static bool isAdditive(const LibTerm &term) {
   return term.kind == LibTerm::Kind::Sum ||
-         term.kind == LibTerm::Kind::Difference;
+         term.kind == LibTerm::Kind::Difference ||
+         term.kind == LibTerm::Kind::Distance;
 }
 
 static std::string parenthesised(const LibTerm &term, bool needed) {
@@ -89,6 +101,10 @@ std::string LibTerm::str() const {
     return "a" + std::to_string(arg);
   case Kind::StringLength:
     return "strlen(a" + std::to_string(arg) + ")";
+  case Kind::Pointee:
+    return "*a" + std::to_string(arg);
+  case Kind::Distance:
+    return "a" + std::to_string(arg) + "-a" + std::to_string(value);
   case Kind::Product:
     return parenthesised(operands[0], isAdditive(operands[0])) + "*" +
            parenthesised(operands[1], isAdditive(operands[1]) ||
@@ -147,6 +163,11 @@ std::optional<std::int64_t> LibTerm::evaluate(const Values &values) const {
     return ask(values.argument, arg);
   case Kind::StringLength:
     return ask(values.stringLength, arg);
+  case Kind::Pointee:
+    return ask(values.pointee, arg);
+  // Two addresses, which only the running program has.
+  case Kind::Distance:
+    return std::nullopt;
   case Kind::Difference: {
     const auto left = operands[0].evaluate(values);
     if (!left || value == std::numeric_limits<std::int64_t>::min())
@@ -338,6 +359,17 @@ private:
           return std::nullopt;
         left = LibTerm::sum(std::move(*left), std::move(*right));
       } else if (accept("-")) {
+        // RFC 0057 amendment 4: `aE-aS`, the bytes from one pointer
+        // argument to another.
+        skipSpace();
+        if (pos + 1 < text.size() && text[pos] == 'a' &&
+            isDigit(text[pos + 1])) {
+          const auto start = argumentIndex();
+          if (!start || left->kind != LibTerm::Kind::Argument)
+            return fail("expected 'aN-aM' of two pointer arguments in a term");
+          left = LibTerm::distance(left->arg, *start);
+          continue;
+        }
         const auto right = number();
         if (!right)
           return fail("expected an integer after '-' in a term");
@@ -407,6 +439,15 @@ private:
       if (!index)
         return fail("argument index out of range in a term");
       return LibTerm::argument(*index);
+    }
+    // RFC 0057 §4.2: the integer an argument points to.
+    if (text[pos] == '*' && pos + 2 < text.size() && text[pos + 1] == 'a' &&
+        isDigit(text[pos + 2])) {
+      ++pos;
+      const auto index = argumentIndex();
+      if (!index)
+        return fail("argument index out of range in a term");
+      return LibTerm::pointee(*index);
     }
     return fail("expected a term");
   }
@@ -572,6 +613,11 @@ std::optional<LibraryParam> LibrarySpecParser::parseParam() {
     param.access = LibraryParam::Access::ReadWrite;
   } else if (head == "none") {
     param.access = LibraryParam::Access::None;
+  } else if (head == "handle") {
+    // RFC 0057 §4.2: no byte of the caller's, and null is allowed.
+    param.access = LibraryParam::Access::None;
+    param.null = LibraryParam::Null::Allowed;
+    param.handle = true;
   } else {
     fail("expected a parameter, found '" + head + "'");
     return std::nullopt;
@@ -614,6 +660,8 @@ std::optional<LibraryParam> LibrarySpecParser::parseParam() {
       param.effect = LibraryParam::Effect::Realloc;
     } else if (flag == "owner") {
       param.owner = true;
+    } else if (flag == "kept") {
+      param.kept = true;
     } else {
       fail("unknown parameter flag '" + flag + "'");
       return std::nullopt;
@@ -625,6 +673,12 @@ std::optional<LibraryParam> LibrarySpecParser::parseParam() {
   }
   if (param.bytes && param.count) {
     fail("'bytes' and 'count' exclude each other");
+    return std::nullopt;
+  }
+  if (param.handle &&
+      (param.bytes || param.count || param.string || param.scan ||
+       seen.contains("null-ok") || seen.contains("null-if-zero"))) {
+    fail("'handle' takes no bytes, string or null flag");
     return std::nullopt;
   }
   if (param.string && param.access != LibraryParam::Access::Read &&
@@ -645,11 +699,37 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
     entry.result = LibraryEntry::Result::Void;
   } else if (kind == "ptr") {
     entry.result = LibraryEntry::Result::Pointer;
-    if (accept(':')) {
-      if (word() != "owned")
-        return fail("expected 'owned' after 'ptr:'");
-      entry.owned = true;
+    // RFC 0057 §4.2: `ptr:str`, `ptr:bytes(t)`, `ptr:of(aN)`, in any
+    // order after `owned`.
+    std::set<std::string> seen;
+    while (accept(':')) {
+      const std::string flag = word();
+      if (!seen.insert(flag).second)
+        return fail("duplicate result flag '" + flag + "'");
+      if (flag == "owned") {
+        entry.owned = true;
+      } else if (flag == "str") {
+        entry.resultString = true;
+      } else if (flag == "bytes") {
+        entry.resultBytes = parenthesisedTerm("bytes");
+        if (!entry.resultBytes)
+          return false;
+      } else if (flag == "of") {
+        if (!expect('(', "after 'of'") || !accept('a'))
+          return fail("expected 'of(aN)' after 'ptr:'");
+        const auto argument = index("an argument index");
+        if (!argument || !expect(')', "after 'of(aN'"))
+          return false;
+        entry.resultOf = argument;
+      } else {
+        return fail("expected 'owned', 'str', 'bytes(…)' or 'of(aN)' after "
+                    "'ptr:'");
+      }
     }
+    if (entry.resultString && entry.resultBytes)
+      return fail("'ptr:str' and 'ptr:bytes' exclude each other");
+    if (entry.owned && entry.resultOf)
+      return fail("'ptr:owned' and 'ptr:of' exclude each other");
   } else if (kind == "int") {
     entry.result = LibraryEntry::Result::Int;
     if (accept(':')) {
@@ -817,10 +897,40 @@ bool LibrarySpecParser::validateTerm(const LibraryEntry &entry,
                                      const LibTerm &value,
                                      std::string_view where) {
   if ((value.kind == LibTerm::Kind::Argument ||
-       value.kind == LibTerm::Kind::StringLength) &&
+       value.kind == LibTerm::Kind::StringLength ||
+       value.kind == LibTerm::Kind::Pointee ||
+       value.kind == LibTerm::Kind::Distance) &&
       value.arg >= entry.params.size())
     return fail("argument a" + std::to_string(value.arg) + " of " +
                 std::string(where) + " is past the row's parameters");
+  // RFC 0057 §4.2: `*aN` reads an integer of the width `bytes(W)` gives.
+  if (value.kind == LibTerm::Kind::Pointee) {
+    const LibraryParam &pointer = entry.params[value.arg];
+    const bool readable = pointer.type == LibraryParam::Type::Pointer &&
+                          (pointer.access == LibraryParam::Access::Read ||
+                           pointer.access == LibraryParam::Access::ReadWrite);
+    const bool width =
+        pointer.bytes && pointer.bytes->kind == LibTerm::Kind::Constant &&
+        (pointer.bytes->value == 1 || pointer.bytes->value == 2 ||
+         pointer.bytes->value == 4 || pointer.bytes->value == 8);
+    if (!readable || !width)
+      return fail("*a" + std::to_string(value.arg) + " of " +
+                  std::string(where) +
+                  " needs a read pointer with 'bytes(1)', 'bytes(2)', "
+                  "'bytes(4)' or 'bytes(8)'");
+  }
+  // RFC 0057 amendment 4: a difference of two pointer arguments.
+  if (value.kind == LibTerm::Kind::Distance) {
+    const auto start = static_cast<std::uint64_t>(value.value);
+    if (start >= entry.params.size())
+      return fail("argument a" + std::to_string(start) + " of " +
+                  std::string(where) + " is past the row's parameters");
+    if (entry.params[value.arg].type != LibraryParam::Type::Pointer ||
+        entry.params[start].type != LibraryParam::Type::Pointer)
+      return fail("a" + std::to_string(value.arg) + "-a" +
+                  std::to_string(start) + " of " + std::string(where) +
+                  " names a non-pointer");
+  }
   if (value.kind == LibTerm::Kind::StringLength &&
       entry.params[value.arg].type != LibraryParam::Type::Pointer)
     return fail("strlen(a" + std::to_string(value.arg) + ") of " +
@@ -843,6 +953,14 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
   }
   if (entry.value && !validateTerm(entry, *entry.value, "the result"))
     return false;
+  if (entry.resultBytes &&
+      !validateTerm(entry, *entry.resultBytes, "the result"))
+    return false;
+  if (entry.resultOf &&
+      (*entry.resultOf >= entry.params.size() ||
+       entry.params[*entry.resultOf].type != LibraryParam::Type::Pointer))
+    return fail("'ptr:of(a" + std::to_string(*entry.resultOf) +
+                ")' names no pointer parameter");
   if (entry.fills && !validateTerm(entry, *entry.fills, "'fills'"))
     return false;
   if ((entry.fills || entry.permutes) &&
@@ -990,6 +1108,25 @@ bool LibrarySpecParser::parseEntry() {
     return false;
   if ((*rowName == "class" || *rowName == "function") && !accept('('))
     return parseClass(*rowName == "function");
+  // RFC 0057 §3.4: `global NAME : handle;` and the other kinds, the table's
+  // contract for a global of the C library through which a pointer
+  // crosses.
+  if (*rowName == "global" && !accept('(')) {
+    auto global = name("a global's name");
+    if (!global || !expect(':', "after the name"))
+      return false;
+    entryName = *global;
+    const std::string kind = word();
+    if (kind != "handle" && kind != "str" && kind != "strings" &&
+        kind != "object")
+      return fail("expected 'handle', 'str', 'strings' or 'object'");
+    if (!spec.globals.emplace(*global, kind).second)
+      return fail("two rows for the global");
+    if (!expect(';', "at the end of the entry") || !atEnd())
+      return fail("unexpected text after the entry");
+    entryName.clear();
+    return true;
+  }
   entry.name = *rowName;
   entryName = entry.name;
   if (!expect('(', "after the function name"))
@@ -1105,6 +1242,14 @@ bool LibrarySpec::functionIs(std::string_view qualified,
                              std::string_view trait) const {
   return functions.contains(
       std::pair(std::string(qualified), std::string(trait)));
+}
+
+std::optional<std::string_view>
+LibrarySpec::global(std::string_view name) const {
+  const auto found = globals.find(name);
+  if (found == globals.end())
+    return std::nullopt;
+  return found->second;
 }
 
 const LibraryEntry *LibrarySpec::find(std::string_view name) const {

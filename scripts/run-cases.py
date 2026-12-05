@@ -60,7 +60,7 @@ RESOURCE_INCLUDE = ROOT / "resources" / "include"
 # ---------------------------------------------------------------------------
 
 # The `version` of the enforcement ledger this runner reads.
-LEDGER_VERSION = 16
+LEDGER_VERSION = 17
 # Run-time report kinds (runtime/weavec_report.c).
 KINDS = (
     "heap-buffer-overflow", "heap-use-after-free", "stack-buffer-overflow",
@@ -75,6 +75,8 @@ KINDS = (
     "stack-exhaustion",
     # RFC 0054: one of several types, checked where it is chosen.
     "bad-cast", "union-member",
+    # RFC 0057 section 6: a foreign function wrote past what its contract gives.
+    "foreign-overflow",
 )
 LEDGER_REASONS = {
     "GUARDED": ("access", "range", "string", "checked-call", "loop-range",

@@ -36,6 +36,8 @@ __weavec_rt_escape_check
 __weavec_rt_extents_register
 __weavec_rt_extents_unregister
 __weavec_rt_fast_program
+__weavec_rt_foreign_after
+__weavec_rt_foreign_before
 __weavec_rt_found_fail
 __weavec_rt_fprintf
 __weavec_rt_frame_escape

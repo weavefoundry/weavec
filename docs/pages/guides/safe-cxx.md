@@ -116,6 +116,7 @@ A safe unit has no behavior the language leaves undefined ([RFC 0051](/rfcs/0051
 - nothing the code asserts is believed: `[[assume]]`, `__builtin_assume`, `[[gnu::pure]]` and their kin are errors ([`assumed`](/reference/rules/#assumed)), whose certain fix `--weavec-fix` applies, and `-ffast-math` and the other flags that assume are refused;
 - bytes do not become a `bool` or a pointer ([`pointer-bytes`](/reference/rules/#pointer-bytes)), a handler the system runs between any two instructions is registered by code that is not safe ([`signal-handler`](/reference/rules/#signal-handler)), and `-Wreturn-type`, `-Winvalid-noreturn`, `-Wformat`, `-Wformat-security` and `-Wunsequenced` are errors;
 - the units of a program agree: two files that each define a `struct Entry` of their own, or a header compiled with two values of a macro, do not link ([`definition-mismatch`](/reference/rules/#definition-mismatch)). Put a type one file uses in an unnamed namespace.
+- the program is closed: a safe function calls code WeaveC did not compile only through a contract, a row of the library table or a `WEAVEC_FOREIGN` declaration that says what the function does with what it is given, and a call with none does not link ([`foreign-call`](/reference/rules/#foreign-call), [the guide](/guides/foreign-code/)). The C++ standard library is not foreign.
 
 ## Building blocks
 

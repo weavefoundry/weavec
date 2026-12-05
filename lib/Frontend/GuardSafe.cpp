@@ -3129,6 +3129,28 @@ private:
     }
     case Kind::StringLength:
       return all;
+    // RFC 0057 §4.2: read where the call's own guards are made.
+    case Kind::Pointee:
+      return nullptr;
+    // RFC 0057 amendment 4: an end before its start is more than any
+    // bound.
+    case Kind::Distance: {
+      const auto pointerAt = [&](std::uint64_t index) -> llvm::Value * {
+        const int at = index < use.arguments.size() ? use.arguments[index] : -1;
+        if (at < 0)
+          return nullptr;
+        llvm::Value *value = call.getArgOperand(static_cast<unsigned>(at));
+        return value->getType()->isPointerTy()
+                   ? builder.CreatePtrToInt(value, module.i64)
+                   : nullptr;
+      };
+      llvm::Value *end = pointerAt(term.arg);
+      llvm::Value *start = pointerAt(static_cast<std::uint64_t>(term.value));
+      if (end == nullptr || start == nullptr)
+        return nullptr;
+      return builder.CreateSelect(builder.CreateICmpULT(end, start), all,
+                                  builder.CreateSub(end, start));
+    }
     case Kind::Sum: {
       llvm::Value *left = operand(0);
       llvm::Value *right = operand(1);
@@ -3309,8 +3331,7 @@ private:
       if (callee != nullptr &&
           (ModuleContext::isRuntimeName(callee->getName()) ||
            (callee->isDeclarationForLinker() &&
-            core::LibrarySpec::shipped()
-                .lookup(libraryName(callee->getName()), call->arg_size())
+            libraryRow(module, libraryName(callee->getName()), call->arg_size())
                 .has_value())))
         continue;
       const FunctionBounds *bounds = calleeBounds(module, *call);

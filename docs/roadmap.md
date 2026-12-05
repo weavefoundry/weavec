@@ -4,7 +4,7 @@ Rough ordering of the major pieces of work. This page is the one-screen view;
 the design detail and the reasoning live in the [RFCs](rfcs/README.md) each
 milestone links to. Everything here is subject to change as we learn.
 
-The design today is [RFC 0056](rfcs/0056-bounds-without-declarations.md) for the bounds of pointers with no declaration (found from the runtime's records when a safe function runs, passed by a safe caller that holds them, listed for `--weavec-fix-bounds`), [RFC 0055](rfcs/0055-a-heap-for-safe-code.md) for the heap of fast safe code (the threads' entries and the short paths, typed `realloc`, one contract for both languages), [RFC 0054](rfcs/0054-one-of-several-types.md) for values of one of several types (tagged unions, checked conversions and downcasts), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md) for callables and containers by their loans and [RFC 0052](rfcs/0052-what-a-call-may-reach.md) for what a call may reach in safe C++ (reach by types, results, views, callables, values built from borrows), [RFC 0051](rfcs/0051-nothing-undefined.md) for what a safe function may not leave undefined (the list of the two languages' undefined behavior, the definitions and the stops, the rules that reject what asserts, the comparison of safe units at the link), [RFC 0050](rfcs/0050-checked-once.md) for what a fast safe unit checks once (views, the typed allocator's paths, Safe C's library calls), [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md) for the fixes errors carry and `--weavec-fix`, [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md) for what a fast safe unit checks and believes, [RFC 0047](rfcs/0047-conversion-in-place.md) for converting existing C++, [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0045](rfcs/0045-type-stable-memory.md) and [RFC 0044](rfcs/0044-safe-cxx.md) for safe C++, [RFC 0043](rfcs/0043-ownership.md), [RFC 0042](rfcs/0042-typed-memory.md) and [RFC 0041](rfcs/0041-safe-c.md) for safe C, and [RFC 0038](rfcs/0038-drop-in-everywhere.md), over the
+The design today is [RFC 0057](rfcs/0057-foreign-code-by-contract.md) for code WeaveC did not compile (a safe function reaches it only through a contract: a row of the library table or a `WEAVEC_FOREIGN` declaration, checked at the call, with the link refusing a call that has none), [RFC 0056](rfcs/0056-bounds-without-declarations.md) for the bounds of pointers with no declaration (found from the runtime's records when a safe function runs, passed by a safe caller that holds them, listed for `--weavec-fix-bounds`), [RFC 0055](rfcs/0055-a-heap-for-safe-code.md) for the heap of fast safe code (the threads' entries and the short paths, typed `realloc`, one contract for both languages), [RFC 0054](rfcs/0054-one-of-several-types.md) for values of one of several types (tagged unions, checked conversions and downcasts), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md) for callables and containers by their loans and [RFC 0052](rfcs/0052-what-a-call-may-reach.md) for what a call may reach in safe C++ (reach by types, results, views, callables, values built from borrows), [RFC 0051](rfcs/0051-nothing-undefined.md) for what a safe function may not leave undefined (the list of the two languages' undefined behavior, the definitions and the stops, the rules that reject what asserts, the comparison of safe units at the link), [RFC 0050](rfcs/0050-checked-once.md) for what a fast safe unit checks once (views, the typed allocator's paths, Safe C's library calls), [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md) for the fixes errors carry and `--weavec-fix`, [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md) for what a fast safe unit checks and believes, [RFC 0047](rfcs/0047-conversion-in-place.md) for converting existing C++, [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0045](rfcs/0045-type-stable-memory.md) and [RFC 0044](rfcs/0044-safe-cxx.md) for safe C++, [RFC 0043](rfcs/0043-ownership.md), [RFC 0042](rfcs/0042-typed-memory.md) and [RFC 0041](rfcs/0041-safe-c.md) for safe C, and [RFC 0038](rfcs/0038-drop-in-everywhere.md), over the
 sweep and colors of [RFC 0037](rfcs/0037-complete-sweep-and-colors.md), the
 reuse after a sweep of [RFC 0036](rfcs/0036-deterministic-heap-reuse.md)
 and the guards of [RFC 0035](rfcs/0035-guard-by-default.md). The
@@ -12,7 +12,50 @@ milestones before it are summarized under _History_; their RFCs keep the
 detail, and the per-RFC validation records of the milestones before RFC
 0030 remain in the repository history at tag `v0.10.0`.
 
-## Now: RFC 0056 — Bounds without declarations
+## Now: RFC 0057 — Foreign code by contract
+
+Design: [RFC 0057 — Foreign code by contract](rfcs/0057-foreign-code-by-contract.md)
+(Accepted, built; its _Implementation amendments_ and _Measured gates_ say
+how). A safe function reaches code WeaveC did not compile (the C library, a
+system library, a unit built with `-fno-weavec`) only through a _contract_:
+a row of the library table, which now has one for every function and global
+of the covered headers through which a pointer crosses, or a declaration
+the program marks `WEAVEC_FOREIGN` (with `*p` counts and
+`WEAVEC_FOREIGN_FIELD` for a foreign struct's members). The call is checked
+against the contract before it is made, the rules cross it (owners, borrows,
+kept addresses), a link in which safe code calls a foreign function with no
+contract fails (`foreign-call`, with the contract proposed), the checked
+build watches the bytes after what a contract lets foreign code write
+(`foreign-overflow`), and the ledger and the audit list every contract and
+say whether the program is `closed`. Runtime ABI 53, ledger 17, audit 12,
+records 3.
+
+- [x] **The RFC**, accepted as drafted on 2026-12-05.
+- [x] **S0**: every limit met (2 calls through `...` left to code that is
+      not safe; the link's check 0.03% to 0.5%; the monitor 14.6 to 18.8 ns
+      a watched argument).
+- [x] **The probes** (G2): each of the motivation's programs does not link
+      without a contract, and with one is a compile error or stops at the
+      call in both builds.
+- [x] **Nothing breaks** (G3): the fifteen surveyed projects have
+      `foreign-call` at those two sites and no other rule's count higher;
+      RFC 0056's projects pass as written; the corpus quick tier is main's
+      but for two more guarded accesses in lua.
+- [x] **Unmodified code** (G5): libpng against the system's zlib with a
+      zlib contract passes its tests at 1.0004 of the time without it.
+- [x] **Wrong contracts** (G6): nine of nine reported by the checked build.
+- [x] **Nothing slower** (G8): fast builds within noise of main, checked
+      builds at most 1.017, compiles 1.013.
+- [ ] **New code** (G4): a fresh agent's archive tool over zlib and sqlite3
+      is all-safe and closed in 7 minutes in Safe C and 6.5 in safe C++,
+      1.56 and 1.44 of the Rust agent's 4.5 (asks 1.25). Injected boundary
+      bugs: 10 of 11 caught in Safe C, 6 of 10 in safe C++, which has no
+      owner for a C handle.
+- [ ] **A round** (G7): two holes found (a contract's `WEAVEC_ENDED_BY`
+      checked for its first byte; a counted member stored by an initializer
+      in a checked C++ unit), both closed; the gate asks for none.
+
+## Before: RFC 0056 — Bounds without declarations
 
 Design: [RFC 0056 — Bounds without declarations](rfcs/0056-bounds-without-declarations.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say

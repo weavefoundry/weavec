@@ -382,6 +382,29 @@ static bool plainCall(const ModuleContext &module, const llvm::CallBase &call) {
          callee->getName().ends_with(".weavec.safe");
 }
 
+/// RFC 0057 §5.1: whether `use` is an argument of `call` for a pointer
+/// parameter that the declared contract of the function called borrows
+/// and does not keep.
+static bool lentByContract(const ModuleContext &module,
+                           const llvm::CallBase &call, const llvm::Use &use) {
+  const llvm::Function *callee = call.getCalledFunction();
+  if (callee == nullptr || !callee->isDeclarationForLinker() ||
+      !call.isArgOperand(&use))
+    return false;
+  const llvm::StringRef name = libraryName(callee->getName());
+  if (contractOf(module, name) == nullptr)
+    return false;
+  const std::optional<core::LibraryMatch> match =
+      libraryRow(module, name, call.arg_size());
+  if (!match || match->entry == nullptr || match->alias != nullptr)
+    return false;
+  const core::LibraryParam *param =
+      match->entry->param(call.getArgOperandNo(&use));
+  return param != nullptr && param->type == core::LibraryParam::Type::Pointer &&
+         !param->kept && !param->handle &&
+         param->effect == core::LibraryParam::Effect::Borrow;
+}
+
 static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
                     bool typed, bool plain) {
   llvm::SmallVector<const llvm::Value *, 8> work{&alloca};
@@ -425,6 +448,12 @@ static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
             call->getCalledFunction()->getName().ends_with(".weavec.safe"))
           continue;
         if (plain && !call->isCallee(&use) && plainCall(module, *call))
+          continue;
+        // RFC 0057 §5.1: a function with a declared contract is given the
+        // local's bytes for the call and no longer, unless the parameter
+        // says it is kept.
+        if (plain && !call->isCallee(&use) &&
+            lentByContract(module, *call, use))
           continue;
         if (const auto *intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call);
             intrinsic &&
@@ -938,6 +967,53 @@ static void reportLibraryTraps(ModuleContext &module,
   }
 }
 
+/// RFC 0057 §8: the monitor's two calls are made only where the bytes the
+/// contract gives end at a redzone. `before` is called if the granule the
+/// byte after them lies in is not wholly addressable (inside an object, and
+/// in memory with no record, it is); its answer, or zero, is what decides
+/// `after`.
+static void gateWatches(FunctionContext &context) {
+  ModuleContext &module = context.module;
+  llvm::SmallVector<llvm::CallInst *, 8> befores;
+  llvm::SmallVector<llvm::CallInst *, 8> afters;
+  for (llvm::BasicBlock &block : context.function)
+    for (llvm::Instruction &instruction : block)
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction))
+        if (const llvm::Function *callee = call->getCalledFunction()) {
+          if (callee->getName() == "__weavec_rt_foreign_before")
+            befores.push_back(call);
+          else if (callee->getName() == "__weavec_rt_foreign_after")
+            afters.push_back(call);
+        }
+  for (llvm::CallInst *before : befores) {
+    llvm::IRBuilder<> builder(before);
+    llvm::Value *end = builder.CreateAdd(
+        builder.CreatePtrToInt(before->getArgOperand(0), module.i64),
+        before->getArgOperand(1));
+    llvm::Value *granule =
+        builder.CreateLoad(module.i8, context.shadowAddress(builder, end));
+    llvm::Value *redzone =
+        builder.CreateICmpUGT(granule, llvm::ConstantInt::get(module.i8, 0x7F));
+    llvm::BasicBlock *skipped = before->getParent();
+    llvm::Instruction *then = llvm::SplitBlockAndInsertIfThen(
+        redzone, before, false,
+        llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
+    llvm::PHINode *watched = llvm::PHINode::Create(module.i32, 2, "");
+    watched->insertBefore(before->getIterator());
+    before->replaceAllUsesWith(watched);
+    before->moveBefore(then->getIterator());
+    watched->addIncoming(before, then->getParent());
+    watched->addIncoming(llvm::ConstantInt::get(module.i32, 0), skipped);
+  }
+  for (llvm::CallInst *after : afters) {
+    llvm::IRBuilder<> builder(after);
+    llvm::Instruction *then = llvm::SplitBlockAndInsertIfThen(
+        builder.CreateIsNotNull(after->getArgOperand(2)), after, false,
+        llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
+    after->moveBefore(then->getIterator());
+  }
+}
+
 void expandGuards(ModuleContext &module, llvm::Function &function,
                   llvm::FunctionAnalysisManager &analyses) {
   const llvm::DataLayout &layout = module.layout;
@@ -1103,6 +1179,7 @@ void expandGuards(ModuleContext &module, llvm::Function &function,
   for (const Access &access : accesses)
     if (access.kind == Access::Kind::String)
       expand(context, access);
+  gateWatches(context);
   unpoisonBeforeNoReturn(context);
 }
 

@@ -90,9 +90,9 @@ static std::string invalidValue(llvm::StringRef arg, llvm::StringRef value,
 /// then says what is wrong with it, if anything.
 static bool consumeValueFlag(DriverOptions &options, llvm::StringRef arg,
                              std::string &error) {
-  static constexpr std::array<llvm::StringLiteral, 5> Names{
-      "-fweavec-checks", "-fweavec-ledger", "-fweavec-safe-checks",
-      "-fweavec-fix-wants", "-fweavec-safe-bounds"};
+  static constexpr std::array<llvm::StringLiteral, 6> Names{
+      "-fweavec-checks",    "-fweavec-ledger",      "-fweavec-safe-checks",
+      "-fweavec-fix-wants", "-fweavec-safe-bounds", "-fweavec-contracts"};
   const auto [flag, value] = arg.split('=');
   if (!llvm::is_contained(Names, flag))
     return false;
@@ -125,6 +125,8 @@ static bool consumeValueFlag(DriverOptions &options, llvm::StringRef arg,
       error = invalidValue(arg, value, "found or declared");
   } else if (flag == "-fweavec-fix-wants") {
     options.fixWants = value.str();
+  } else if (flag == "-fweavec-contracts") {
+    options.contracts.push_back(value.str());
   } else {
     options.ledger = value.str();
   }
@@ -230,6 +232,11 @@ llvm::StringRef driverFlagsHelp() {
       it (found, the default; RFC 0056): the ledger and --weavec-audit list
       these bounds. With declared such a use is an error ('index-single',
       'call-args') and every bound is written.
+  -fweavec-contracts=<header>
+      Include <header> in every C and C++ unit, after the command line's
+      own -include files: the contracts (WEAVEC_FOREIGN declarations) of a
+      library WeaveC did not compile, for a build whose sources are not
+      edited (RFC 0057). May be given more than once.
   -fweavec-safe-survey, -fno-weavec-safe-survey
       Also run the rules over the functions that are not safe, without
       printing or failing on their errors: the ledger counts them by rule,
@@ -677,6 +684,21 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
   buffer->FlushDiagnostics(compiler->getDiagnostics());
   if (!success)
     return 1;
+  // RFC 0057 §3.1: the contracts' headers, in every unit of C or C++ that
+  // is preprocessed here, after the command line's own `-include` files.
+  if (weavec.enabled && !weavec.contracts.empty()) {
+    const auto &inputs = compiler->getFrontendOpts().Inputs;
+    const bool source = llvm::all_of(inputs, [](const auto &input) {
+      const clang::InputKind kind = input.getKind();
+      return !kind.isPreprocessed() &&
+             kind.getFormat() == clang::InputKind::Source &&
+             (kind.getLanguage() == clang::Language::C ||
+              kind.getLanguage() == clang::Language::CXX);
+    });
+    if (source && !inputs.empty())
+      for (const std::string &header : weavec.contracts)
+        compiler->getPreprocessorOpts().Includes.push_back(header);
+  }
   // RFC 0051 §4.4 (D5): four of Clang's warnings are errors in a safe unit,
   // under Clang's own names and words.
   if (weavec.enabled && weavec.safe)
@@ -775,6 +797,11 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
     target.errors = std::move(safe->errors);
     target.evidence = std::move(safe->evidence);
     target.found = safe->boundsFound;
+    target.foreign = safe->foreign;
+    target.expects = safe->expects;
+    target.uncrossed = safe->uncrossed;
+    target.unchecked = safe->unchecked;
+    target.defines = safe->definedGlobals;
     target.files = std::move(safe->files);
     for (const SafeUnit::Field &field : safe->fields)
       target.fields.push_back({.record = field.record,
@@ -1250,14 +1277,242 @@ static bool addRuntimeLibraries(clang::driver::Compilation &compilation,
   return true;
 }
 
+/// RFC 0057 §7.2: the libraries a link names with `-l` that the command
+/// line's own `-L` directories hold, as the linker would find them (a
+/// directory's shared library before its archive, but in a static link):
+/// they may be code WeaveC compiled. One the toolchain's directories hold
+/// is the system's, and foreign.
+static std::vector<std::string>
+namedLibraries(llvm::ArrayRef<const char *> args, const llvm::Triple &target,
+               bool linkStatic) {
+  std::vector<std::string> directories;
+  std::vector<std::string> names;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const llvm::StringRef arg(args[i]);
+    if (arg == "-L" || arg == "-l") {
+      if (i + 1 < args.size())
+        (arg == "-L" ? directories : names).emplace_back(args[++i]);
+    } else if (arg.starts_with("-L")) {
+      directories.push_back(arg.drop_front(2).str());
+    } else if (arg.starts_with("-l") && arg != "-lto_library") {
+      names.push_back(arg.drop_front(2).str());
+    }
+  }
+  std::vector<std::string> found;
+  for (const std::string &name : names) {
+    std::vector<std::string> files;
+    if (llvm::StringRef(name).starts_with(":")) {
+      files.push_back(name.substr(1));
+    } else {
+      if (!linkStatic || target.isOSDarwin()) {
+        if (target.isOSDarwin()) {
+          files.push_back("lib" + name + ".dylib");
+          files.push_back("lib" + name + ".tbd");
+        }
+        files.push_back("lib" + name + ".so");
+      }
+      files.push_back("lib" + name + ".a");
+    }
+    bool settled = false;
+    for (const std::string &directory : directories) {
+      for (const std::string &file : files) {
+        llvm::SmallString<256> path(directory);
+        llvm::sys::path::append(path, file);
+        if (!llvm::sys::fs::exists(path))
+          continue;
+        // (A text stub names a system library's symbols: foreign.)
+        if (!llvm::StringRef(file).ends_with(".tbd"))
+          found.emplace_back(path.str());
+        settled = true;
+        break;
+      }
+      if (settled)
+        break;
+    }
+  }
+  return found;
+}
+
+/// A relocatable ELF object of one section with `contents` (and an empty
+/// `.note.GNU-stack`, so that the image's stack stays non-executable), for
+/// the 64-bit little-endian targets whose objects need no flags; empty for
+/// another target.
+static std::string elfObject(const llvm::Triple &target, llvm::StringRef name,
+                             std::uint32_t type, std::uint64_t flags,
+                             llvm::StringRef contents) {
+  if (!target.isOSBinFormatELF() || !target.isLittleEndian() ||
+      (target.getArch() != llvm::Triple::x86_64 &&
+       target.getArch() != llvm::Triple::aarch64))
+    return {};
+  std::string bytes;
+  const auto put = [&bytes](std::uint64_t value, unsigned count) {
+    for (unsigned i = 0; i < count; ++i)
+      bytes.push_back(static_cast<char>((value >> (8 * i)) & 0xFFU));
+  };
+  std::string names(1, '\0');
+  const auto named = [&names](llvm::StringRef text) {
+    const auto at = static_cast<std::uint32_t>(names.size());
+    names += text;
+    names.push_back('\0');
+    return at;
+  };
+  const std::uint32_t own = named(name);
+  const std::uint32_t stack = named(".note.GNU-stack");
+  const std::uint32_t strings = named(".shstrtab");
+  constexpr std::uint64_t Header = 64;
+  const std::uint64_t contentsAt = Header;
+  const std::uint64_t namesAt = contentsAt + contents.size();
+  const std::uint64_t sectionsAt = (namesAt + names.size() + 7) & ~7ULL;
+  bytes.append("\x7f"
+               "ELF\2\1\1",
+               7);
+  bytes.append(9, '\0');
+  put(1, 2); // ET_REL
+  put(target.getArch() == llvm::Triple::x86_64 ? 62 : 183, 2);
+  put(1, 4);
+  put(0, 8);
+  put(0, 8);
+  put(sectionsAt, 8);
+  put(0, 4);
+  put(Header, 2);
+  put(0, 2);
+  put(0, 2);
+  put(64, 2);
+  put(4, 2);
+  put(3, 2);
+  bytes += contents;
+  bytes += names;
+  bytes.resize(sectionsAt, '\0');
+  const auto section = [&](std::uint32_t label, std::uint32_t kind,
+                           std::uint64_t sectionFlags, std::uint64_t offset,
+                           std::uint64_t size, std::uint64_t align) {
+    put(label, 4);
+    put(kind, 4);
+    put(sectionFlags, 8);
+    put(0, 8);
+    put(offset, 8);
+    put(size, 8);
+    put(0, 4);
+    put(0, 4);
+    put(align, 8);
+    put(0, 8);
+  };
+  section(0, 0, 0, 0, 0, 0);
+  section(own, type, flags, contentsAt, contents.size(), 4);
+  section(stack, 1 /*SHT_PROGBITS*/, 0, namesAt, 0, 1);
+  section(strings, 3 /*SHT_STRTAB*/, 0, namesAt, names.size(), 1);
+  return bytes;
+}
+
+/// A temporary file of the compilation with `bytes`, or null.
+static const char *temporaryFile(clang::driver::Compilation &compilation,
+                                 llvm::StringRef suffix,
+                                 llvm::StringRef bytes) {
+  llvm::SmallString<128> path;
+  int descriptor = -1;
+  if (llvm::sys::fs::createTemporaryFile("weavec-link", suffix, descriptor,
+                                         path))
+    return nullptr;
+  {
+    llvm::raw_fd_ostream out(descriptor, /*shouldClose=*/true);
+    out << bytes;
+  }
+  return compilation.addTempFile(
+      compilation.getArgs().MakeArgString(path.str()));
+}
+
+/// RFC 0057 §7.3: the mark of an image whose every object carries a
+/// record, as arguments for its link: on Darwin a section of its own (an
+/// empty one with Apple's linker, which needs no file and so costs the
+/// link nothing: the image's dependency on the runtime's library already
+/// says the ABI; with another linker, one made from a file that holds the
+/// ABI), on ELF an object that holds a note. Empty where it cannot be
+/// made: the image is then foreign to another's safe code, which reaches
+/// it through contracts.
+static llvm::opt::ArgStringList
+imageMark(clang::driver::Compilation &compilation, const llvm::Triple &target) {
+  llvm::opt::ArgStringList added;
+  std::string abi;
+  for (unsigned i = 0; i < 4; ++i)
+    abi.push_back(static_cast<char>(
+        (static_cast<std::uint32_t>(WEAVEC_RUNTIME_ABI) >> (8 * i)) & 0xFFU));
+  if (target.isOSDarwin()) {
+    const llvm::opt::ArgList &arguments = compilation.getArgs();
+    if (!arguments.hasArg(clang::options::OPT_fuse_ld_EQ,
+                          clang::options::OPT_ld_path_EQ)) {
+      added.push_back("-add_empty_section");
+      added.push_back(arguments.MakeArgString(ImageMarkSegmentMachO));
+      added.push_back(arguments.MakeArgString(ImageMarkSectionMachO));
+      return added;
+    }
+    if (const char *file = temporaryFile(compilation, "bin", abi)) {
+      added.push_back("-sectcreate");
+      added.push_back(arguments.MakeArgString(ImageMarkSegmentMachO));
+      added.push_back(arguments.MakeArgString(ImageMarkSectionMachO));
+      added.push_back(file);
+    }
+    return added;
+  }
+  // A note of the owner `WeaveC`, type 1, whose description is the ABI.
+  std::string note;
+  note.append("\7\0\0\0\4\0\0\0\1\0\0\0WeaveC\0\0", 20);
+  note += abi;
+  const std::string object = elfObject(target, ImageMarkSectionELF,
+                                       7 /*SHT_NOTE*/, 2 /*SHF_ALLOC*/, note);
+  if (!object.empty())
+    if (const char *file = temporaryFile(compilation, "o", object))
+      added.push_back(file);
+  return added;
+}
+
+/// RFC 0057 (amendment): what a partial link (`-r`) is given so that its
+/// object says what its inputs did. Mach-O's linker drops the inputs'
+/// records, so the object gets them joined, in a section made from a
+/// file; ELF's joins them itself. Where an input carries no record, the
+/// object gets one more record that says so: its definitions are then not
+/// taken for WeaveC's.
+static llvm::opt::ArgStringList
+partialRecords(clang::driver::Compilation &compilation,
+               const llvm::Triple &target, const LinkRead &read) {
+  llvm::opt::ArgStringList added;
+  const bool mixed = !read.foreign.whole;
+  if (target.isOSDarwin()) {
+    const std::string records =
+        read.joined + (mixed ? mixedRecord() : std::string());
+    if (records.empty())
+      return added;
+    if (const char *file = temporaryFile(compilation, "bin", records)) {
+      added.push_back("-sectcreate");
+      added.push_back("__DWARF");
+      added.push_back(
+          compilation.getArgs().MakeArgString(DefinitionsSectionName));
+      added.push_back(file);
+    }
+    return added;
+  }
+  if (!mixed || read.joined.empty())
+    return added;
+  const std::string object =
+      elfObject(target, DefinitionsSectionELF, 1 /*SHT_PROGBITS*/,
+                0x80000000ULL /*SHF_EXCLUDE*/, mixedRecord());
+  if (!object.empty())
+    if (const char *file = temporaryFile(compilation, "o", object))
+      added.push_back(file);
+  return added;
+}
+
 /// The checks a link's inputs get before the linker runs, from one read of
 /// each (RFC 0051 §5.2): a program that defines the allocator keeps it (the
 /// loader binds `malloc` to the program's definition before the runtime's),
 /// which is said once, naming the first input, an object or an archive,
 /// that defines `malloc` strongly; and the records of the link's safe units
-/// are compared. False when two disagree, and the link does not run.
-static bool checkLinkInputs(const clang::driver::Command &link,
+/// are compared. RFC 0057 §7.2: and what safe code uses that its unit does
+/// not define is found among the inputs WeaveC compiled. False when two
+/// units disagree or a use is foreign, and the link does not run.
+static bool checkLinkInputs(clang::driver::Compilation &compilation,
+                            clang::driver::Command &link,
                             const DriverOptions &weavec,
+                            llvm::ArrayRef<const char *> commandLine,
                             const llvm::Triple &target) {
   if (!weavec.definitions)
     llvm::errs() << "weavec-cc: note: -fno-weavec-definitions: the safe units "
@@ -1266,9 +1521,24 @@ static bool checkLinkInputs(const clang::driver::Command &link,
   for (const clang::driver::InputInfo &input : link.getInputInfos())
     if (input.isFilename())
       inputs.emplace_back(input.getFilename());
+  for (std::string &library :
+       namedLibraries(commandLine, target, linksStatically(commandLine)))
+    inputs.push_back(std::move(library));
+  const llvm::opt::ArgStringList &old = link.getArguments();
+  const auto has = [&old](llvm::StringRef flag) {
+    return llvm::is_contained(old, flag);
+  };
+  const bool partial = has("-r");
   const LinkRead read =
-      readLink(inputs, weavec.definitions,
-               target.isOSDarwin() ? "_malloc" : "malloc", llvm::errs());
+      readLink(inputs,
+               {.compare = weavec.definitions,
+                .counts = weavec.summary.value_or(false),
+                // (Mach-O's partial link carries the joined records; ELF's
+                // reads them only to know that an input has one.)
+                .join = partial,
+                .partial = partial,
+                .allocator = target.isOSDarwin() ? "_malloc" : "malloc"},
+               llvm::errs());
   if (!read.allocator.empty())
     llvm::errs() << "weavec-cc: note: '" << read.allocator
                  << "' defines the allocator, which serves the program "
@@ -1276,17 +1546,43 @@ static bool checkLinkInputs(const clang::driver::Command &link,
                     "untracked, guards pass on it and releases are not "
                     "validated\n";
   const DefinitionsCompared &found = read.definitions;
+  const ForeignChecked &foreign = read.foreign;
   if (found.safe != 0 && weavec.summary.value_or(false) &&
-      found.mismatches == 0) {
+      found.mismatches == 0 && foreign.missing == 0) {
     const std::string output = link.getOutputFilenames().empty()
                                    ? std::string("a.out")
                                    : link.getOutputFilenames().front();
     llvm::errs() << "weavec: " << output << ": " << found.objects
-                 << " objects, " << found.safe << " safe; " << found.types
-                 << " types, " << found.functions << " functions and "
-                 << found.globals << " globals agree\n";
+                 << " objects, " << found.safe << " safe; ";
+    if (weavec.definitions)
+      llvm::errs() << found.types << " types, " << found.functions
+                   << " functions and " << found.globals << " globals agree; ";
+    // RFC 0057 §9: what leaves the code WeaveC compiled.
+    llvm::errs() << foreign.contracts << " foreign function"
+                 << (foreign.contracts == 1 ? "" : "s") << " by contract, "
+                 << foreign.uncrossed << " with nothing crossing; ";
+    if (foreign.unchecked == 0)
+      llvm::errs() << "closed\n";
+    else
+      llvm::errs() << foreign.unchecked
+                   << " called from code that is not safe with no contract\n";
   }
-  return found.mismatches == 0;
+  if (found.mismatches != 0 || foreign.missing != 0)
+    return false;
+  // RFC 0057 §7.3: a shared library whose every object WeaveC compiled says
+  // so, for the links that name it; and a partial link's object carries
+  // its inputs' records.
+  llvm::opt::ArgStringList more;
+  if (partial)
+    more = partialRecords(compilation, target, read);
+  else if (foreign.whole && (has("-shared") || has("-dylib") || has("-bundle")))
+    more = imageMark(compilation, target);
+  if (!more.empty()) {
+    llvm::opt::ArgStringList args(old.begin(), old.end());
+    args.append(more.begin(), more.end());
+    link.replaceArguments(args);
+  }
+  return true;
 }
 
 int runCc1(llvm::ArrayRef<const char *> argv, const char *argv0) {
@@ -1555,7 +1851,7 @@ int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress) {
   }
 
   int status = 0;
-  for (const clang::driver::Command &job : compilation->getJobs()) {
+  for (clang::driver::Command &job : compilation->getJobs()) {
     // After a failure the other inputs are still compiled, as Clang's driver
     // does (an agent's round sees every file's errors); nothing else runs.
     const bool compile = !job.getArguments().empty() &&
@@ -1566,7 +1862,7 @@ int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress) {
     // and a program-defined allocator is visible.
     if (job.getSource().getKind() == clang::driver::Action::LinkJobClass &&
         weavec.enforces() &&
-        !checkLinkInputs(job, weavec,
+        !checkLinkInputs(*compilation, job, weavec, clangArgs,
                          compilation->getDefaultToolChain().getTriple())) {
       status = 1;
       continue;

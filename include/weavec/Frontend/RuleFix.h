@@ -110,6 +110,49 @@ struct FoundBound {
   std::vector<RuleFix> fixes;
 };
 
+/// RFC 0057 §9: a function with a contract (a row of the library table,
+/// or a declaration marked `WEAVEC_FOREIGN`) that a unit calls.
+struct ForeignFunction {
+  std::string function;
+  /// `table` or `declared`.
+  std::string contract;
+  /// A declared contract: where it is written. A table row: the header
+  /// that declares the function.
+  std::string file;
+  unsigned line = 0;
+  unsigned column = 0;
+  /// The row (a declared contract's as it was lowered: §4.1).
+  std::string row;
+  /// The calls from safe and from guarded functions.
+  unsigned safeCalls = 0;
+  unsigned guardedCalls = 0;
+  /// A global's contract (§3.4).
+  bool global = false;
+};
+
+/// RFC 0057 §7.1, §9: a function or a global with no body, no row and no
+/// contract in the unit. `expects`: safe code calls it, takes its address
+/// or names it, and a pointer crosses (the link must find it in code
+/// WeaveC compiled). `uncrossed`: safe code uses it and nothing crosses.
+/// `unchecked`: code that is not safe calls it and a pointer crosses.
+struct ForeignUse {
+  /// The source's name and the linker's symbol (without Mach-O's `_`).
+  std::string function;
+  std::string symbol;
+  /// `call`, `address` or `global`.
+  std::string use;
+  /// The first place, its function, and how many places there are.
+  std::string file;
+  unsigned line = 0;
+  unsigned column = 0;
+  std::string caller;
+  unsigned places = 0;
+  /// The contract the planner proposes (§10); empty where nothing crosses.
+  std::string proposal;
+  /// Under the survey: of code that is not safe yet.
+  bool surveyed = false;
+};
+
 /// A file of the project a unit read (§6): to refuse to edit one that
 /// changed since.
 struct ReadFile {

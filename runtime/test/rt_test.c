@@ -2900,6 +2900,139 @@ static void testBoundReports(void) {
                      "released\n") != NULL);
 }
 
+/*===-- RFC 0057: the monitor of foreign calls -----------------------------===*/
+
+static char *volatile watchedBlock;
+static char watchedFunction[] = "lib_fill";
+/* What a foreign function does between the two calls: writes `past` bytes
+ * after the `bytes` its contract gives argument 1. */
+static void foreignCall(char *block, uint64_t bytes, unsigned past) {
+  volatile char *out = block;
+  unsigned i;
+  (void)__weavec_rt_foreign_before(block, bytes, &trapSite, watchedFunction, 1);
+  for (i = 0; i < past; ++i)
+    out[bytes + i] = 'y';
+  __weavec_rt_foreign_after(block, 1, 1);
+}
+static void foreignWritesPast(void) { foreignCall(watchedBlock, 24, 1); }
+static void foreignWritesFar(void) { foreignCall(watchedBlock, 32, 3); }
+static void foreignNestedPast(void) {
+  /* The callee called back, and the code it reached made a call of its
+   * own that kept its contract; the outer one did not. */
+  volatile char *out = watchedBlock;
+  char *inner = (char *)opaque(malloc(40));
+  (void)__weavec_rt_foreign_before(watchedBlock, 24, &trapSite, watchedFunction, 1);
+  foreignCall(inner, 40, 0);
+  out[24] = 'y';
+  __weavec_rt_foreign_after(watchedBlock, 1, 1);
+}
+/* Nine calls that never came back (each left by a `longjmp`): the ninth
+ * finds the stack of watches full and empties it, putting back the bytes
+ * of the eight, and is watched itself. */
+static void foreignNine(char *blocks[9]) {
+  unsigned i;
+  for (i = 0; i < 9; ++i) {
+    blocks[i] = (char *)opaque(malloc(24));
+    memset(blocks[i] + 24, 0, 8);
+    (void)__weavec_rt_foreign_before(blocks[i], 24, &trapSite, watchedFunction, 1);
+  }
+}
+static void foreignAfterFull(void) {
+  char *blocks[9];
+  volatile char *out;
+  foreignNine(blocks);
+  out = blocks[8];
+  out[24] = 'y';
+  __weavec_rt_foreign_after(blocks[8], 1, 1);
+}
+static void foreignAfterStale(void) {
+  /* A call that never came back, and then the call under it returns: the
+   * stale watch is dropped with no report though its bytes changed (the
+   * memory may be another object's by then), and the bytes stay. */
+  char *stale = (char *)opaque(malloc(24));
+  volatile char *out = stale;
+  (void)__weavec_rt_foreign_before(watchedBlock, 24, &trapSite, watchedFunction, 1);
+  (void)__weavec_rt_foreign_before(stale, 24, &trapSite, watchedFunction, 2);
+  out[24] = 'y';
+  __weavec_rt_foreign_after(watchedBlock, 1, 1);
+  if (out[24] != 'y')
+    abort();
+  /* Nothing is left of either: an `after` with no watch does nothing. */
+  __weavec_rt_foreign_after(stale, 2, 1);
+  free(stale);
+}
+
+static void testForeignWatch(void) {
+  /* A call that keeps its contract leaves the bytes after the block, and
+   * the block's shadow, as they were; one that writes the byte after what
+   * the contract gives stops when it returns, at the call. */
+  char text[4096];
+  unsigned char before[8];
+  char *block = (char *)opaque(malloc(24));
+  watchedBlock = block;
+  memcpy(before, block + 24, sizeof before);
+  CHECK(weavecRtShadowBytes(shadowAt(block + 16)) == 8);
+  foreignCall(block, 24, 0);
+  CHECK(memcmp(before, block + 24, sizeof before) == 0);
+  CHECK(weavecRtShadowBytes(shadowAt(block + 16)) == 8);
+  CHECK(shadowAt(block + 32) == WeavecRtShadowHeapTail);
+  CHECK(trapsIn(foreignWritesPast));
+  outputOf(foreignWritesPast, text, sizeof text);
+  CHECK(strstr(text, "weavec: foreign-overflow at rt_test.c:1:2: 'lib_fill' "
+                     "wrote past the 24 bytes its contract gives argument 1, "
+                     "at 0x") == text);
+  CHECK(strstr(text, " is 0 bytes after the 24-byte heap object at 0x") !=
+        NULL);
+  CHECK(strstr(text, "weavec: the contract is a row of the library table\n") !=
+        NULL);
+  CHECK(strstr(text, "weavec: summary: foreign-overflow at rt_test.c:1:2") !=
+        NULL);
+  free(block);
+  /* A block that ends on a granule: the redzone that follows is watched. */
+  block = (char *)opaque(malloc(32));
+  watchedBlock = block;
+  foreignCall(block, 32, 0);
+  CHECK(trapsIn(foreignWritesFar));
+  /* A count that ends inside the object watches nothing: the bytes after
+   * it are the program's, and a write to them is no report. */
+  foreignCall(block, 8, 4);
+  CHECK(block[8] == 'y' && block[11] == 'y');
+  /* Nothing to watch: a null pointer, memory with no shadow record. */
+  (void)__weavec_rt_foreign_before(NULL, 8, &trapSite, watchedFunction, 1);
+  __weavec_rt_foreign_after(NULL, 1, 1);
+  free(block);
+}
+
+static void testForeignWatchNested(void) {
+  char *block = (char *)opaque(malloc(24));
+  watchedBlock = block;
+  char *blocks[9];
+  unsigned char zeros[8] = {0};
+  unsigned i;
+  CHECK(trapsIn(foreignNestedPast));
+  CHECK(trapsIn(foreignAfterFull));
+  CHECK(!trapsIn(foreignAfterStale));
+  foreignNine(blocks);
+  for (i = 0; i < 8; ++i)
+    CHECK(memcmp(blocks[i] + 24, zeros, sizeof zeros) == 0);
+  CHECK(memcmp(blocks[8] + 24, zeros, sizeof zeros) != 0);
+  __weavec_rt_foreign_after(blocks[8], 1, 1);
+  CHECK(memcmp(blocks[8] + 24, zeros, sizeof zeros) == 0);
+  __weavec_rt_foreign_after(blocks[0], 1, 1);
+  for (i = 0; i < 9; ++i)
+    free(blocks[i]);
+  /* The same pointer watched twice, as when a call is inlined into a
+   * watched one: each `after` takes the newest. */
+  memset(block + 24, 0, 8);
+  (void)__weavec_rt_foreign_before(block, 24, &trapSite, watchedFunction, 1);
+  (void)__weavec_rt_foreign_before(block, 24, &trapSite, watchedFunction, 1);
+  __weavec_rt_foreign_after(block, 1, 1);
+  CHECK((unsigned char)block[24] == 0xA5);
+  __weavec_rt_foreign_after(block, 1, 1);
+  CHECK(memcmp(block + 24, zeros, sizeof zeros) == 0);
+  free(block);
+}
+
 static const struct {
   const char *name;
   void (*run)(void);
@@ -2983,6 +3116,8 @@ static const struct {
     {"bound-shared-frames", testBoundSharedFrames},
     {"bound-empty-element", testBoundEmptyElement},
     {"bound-reports", testBoundReports},
+    {"foreign-watch", testForeignWatch},
+    {"foreign-watch-nested", testForeignWatchNested},
 };
 
 int main(int argc, char **argv) {

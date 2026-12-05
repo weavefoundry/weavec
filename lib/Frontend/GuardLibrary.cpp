@@ -38,6 +38,7 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/Support/xxhash.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
 #include <limits>
@@ -261,6 +262,21 @@ struct LibraryCall {
       return stringLength(builder, pointer, bound,
                           nullOk(term.arg) ? MarkerNullOk : 0);
     }
+    case Kind::Pointee:
+      return pointee(term.arg, builder);
+    // RFC 0057 amendment 4: the bytes from one pointer argument to
+    // another; an end before its start is more than any object has.
+    case Kind::Distance: {
+      llvm::Value *end = argument(term.arg);
+      llvm::Value *start = argument(static_cast<unsigned>(term.value));
+      if (end == nullptr || start == nullptr ||
+          !end->getType()->isPointerTy() || !start->getType()->isPointerTy())
+        return nullptr;
+      end = builder.CreatePtrToInt(end, i64);
+      start = builder.CreatePtrToInt(start, i64);
+      return builder.CreateSelect(builder.CreateICmpULT(end, start), max,
+                                  builder.CreateSub(end, start));
+    }
     case Kind::Product:
     case Kind::Sum: {
       llvm::Value *left = evaluate(term.operands[0], builder, bound);
@@ -307,6 +323,53 @@ struct LibraryCall {
     return nullptr;
   }
 
+  /// RFC 0057 §3.2, §4.2: `*aN`, the unsigned integer row argument `index`
+  /// points to when the call is made, of the width its `bytes(W)` gives,
+  /// read once behind its own guard; zero when the pointer is null.
+  llvm::Value *pointee(unsigned index, llvm::IRBuilder<> &builder) const {
+    llvm::Value *pointer = argument(index);
+    const core::LibraryParam *param = match.entry->param(index);
+    if (pointer == nullptr || !pointer->getType()->isPointerTy() ||
+        pointer->getType()->getPointerAddressSpace() != 0 || param == nullptr ||
+        !param->bytes || param->bytes->kind != core::LibTerm::Kind::Constant)
+      return nullptr;
+    const auto found = pointees.find(index);
+    if (found != pointees.end())
+      return found->second;
+    const auto width = static_cast<unsigned>(param->bytes->value);
+    llvm::Type *type = llvm::IntegerType::get(module().context, width * 8);
+    llvm::Value *zero = llvm::ConstantInt::get(module().i64, 0);
+    llvm::Value *value = nullptr;
+    if (llvm::isa<llvm::ConstantPointerNull>(pointer)) {
+      value = zero;
+    } else {
+      llvm::BasicBlock *before = call.getParent();
+      llvm::Instruction *read = llvm::SplitBlockAndInsertIfThen(
+          builder.CreateIsNotNull(pointer), call.getIterator(),
+          /*Unreachable=*/false);
+      module().insertGuard(read, pointer, width, llvm::Align(1), 0, nullptr,
+                           record("range", width));
+      llvm::IRBuilder<> at(read);
+      at.SetCurrentDebugLocation(call.getDebugLoc());
+      llvm::Value *loaded = at.CreateZExt(
+          at.CreateAlignedLoad(type, pointer, llvm::Align(1)), module().i64);
+      llvm::PHINode *joined =
+          llvm::PHINode::Create(module().i64, 2, "", call.getParent()->begin());
+      joined->addIncoming(zero, before);
+      joined->addIncoming(loaded, read->getParent());
+      value = joined;
+      // The builder's block was split under it.
+      builder.SetInsertPoint(&call);
+    }
+    pointees[index] = value;
+    return value;
+  }
+  /// The `*aN` values read for this call, each once.
+  // (An aggregate with a designated initializer: the member is named last
+  // and takes no initializer of its own.)
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  mutable std::map<unsigned, llvm::Value *> pointees = {};
+
   /// Guards `bytes` (an i64) at `pointer` before the call.
   void guardBytes(llvm::Value *pointer, llvm::Value *bytes, bool write) const {
     const unsigned flags = write ? MarkerWrite : 0;
@@ -326,6 +389,43 @@ struct LibraryCall {
 
   /// Guards each pointer argument the row reads or writes.
   void guardArguments() const;
+
+  /// RFC 0057 §8: in a checked safe unit, and in verify mode, the runtime
+  /// watches the redzone after the `bytes` the row lets the callee write
+  /// through `pointer` (the row's argument `index`) while the call runs;
+  /// for a contract the program declares, after the bytes it reads too.
+  /// Only a function with no body in the unit is watched (a library's
+  /// inline function, or one the optimizer may inline from the body its
+  /// header gives, is code WeaveC compiles where it lands), and only a call
+  /// that returns to the next instruction. `after` names the watch by the
+  /// pointer and the argument alone: a site made before inlining is made
+  /// again after it (`resiteInlinedCalls`), and the optimizer merges the
+  /// `after` calls of two paths. `before` answers whether it watches, and
+  /// `after` is given the answer, so that the expansion can make both calls
+  /// only where the bytes end at a redzone (`gateWatches`).
+  void monitor(llvm::Value *pointer, llvm::Value *bytes, unsigned index) const {
+    const SafeUnit *unit = module().options.safe.get();
+    const bool checked = unit != nullptr && unit->full &&
+                         (unit->defined || !unit->definedSafe.empty());
+    if (!module().verify() && !checked)
+      return;
+    const llvm::Function *callee = call.getCalledFunction();
+    if (callee == nullptr || !callee->isDeclaration() ||
+        !llvm::isa<llvm::CallInst>(call) || call.doesNotReturn() ||
+        call.isMustTailCall())
+      return;
+    llvm::Constant *at = site(true);
+    llvm::Constant *argument = llvm::ConstantInt::get(module().i32, index + 1);
+    llvm::IRBuilder<> before(&call);
+    llvm::Value *watched = before.CreateCall(
+        module().foreignBeforeFunction(),
+        {pointer, before.CreateZExtOrTrunc(bytes, module().i64), at,
+         module().text(name), argument});
+    llvm::IRBuilder<> after(call.getNextNode());
+    after.SetCurrentDebugLocation(call.getDebugLoc());
+    after.CreateCall(module().foreignAfterFunction(),
+                     {pointer, argument, watched});
+  }
 
   /// RFC 0038 §2: before the call, a `scan` argument's null check and its
   /// first byte, which every search reads (none when its count is zero).
@@ -443,6 +543,10 @@ void LibraryCall::guardArguments() const {
   const core::LibraryEntry &entry = *match.entry;
   llvm::Value *const limit = objectSize();
   const std::optional<unsigned> limited = firstWritten();
+  // RFC 0057 §8: the table's rows are held to the platform's headers; a
+  // contract the program declares is checked by nothing, so the monitor
+  // watches what it says is only read too (a `const` that is wrong).
+  const bool declared = contractOf(module(), entry.name) != nullptr;
   llvm::SmallVector<unsigned, 2> scans;
   for (unsigned index = 0; index < entry.params.size(); ++index) {
     const core::LibraryParam &param = entry.params[index];
@@ -472,11 +576,20 @@ void LibraryCall::guardArguments() const {
     const bool write = param.access == core::LibraryParam::Access::Write ||
                        param.access == core::LibraryParam::Access::ReadWrite;
     llvm::IRBuilder<> builder(&call);
-    if (param.string)
-      (void)stringLength(builder, pointer, nullptr,
-                         nullOk(index) ? MarkerNullOk : 0);
     const std::optional<core::LibTerm> &term =
         param.bytes ? param.bytes : param.count;
+    if (param.string) {
+      llvm::Value *length = stringLength(builder, pointer, nullptr,
+                                         nullOk(index) ? MarkerNullOk : 0);
+      // A string the program's contract says is only read is watched past
+      // its terminator.
+      if (declared && !term && length != nullptr)
+        monitor(
+            pointer,
+            builder.CreateAdd(builder.CreateZExtOrTrunc(length, module().i64),
+                              llvm::ConstantInt::get(module().i64, 1)),
+            index);
+    }
     // `min(t, strlen(a<self>) + 1)`: the bytes a bounded scan of the string
     // reads, which its string guard checks.
     if (term && term->kind == core::LibTerm::Kind::Min &&
@@ -508,6 +621,8 @@ void LibraryCall::guardArguments() const {
           builder.CreateSelect(builder.CreateIsNull(pointer),
                                llvm::ConstantInt::get(module().i64, 0), bytes);
     guardBytes(pointer, bytes, write);
+    if (write || declared)
+      monitor(pointer, bytes, index);
     // The object a fortified form writes is the first it writes; its bytes
     // are addressable by now, so a failure is within an object. (A first
     // written argument whose bytes are not known here, `strtok_r`'s string,
@@ -863,9 +978,28 @@ static bool callsLibrary(const llvm::Function &callee) {
          (callee.getName().starts_with("_Z") && callee.hasLinkOnceODRLinkage());
 }
 
+std::optional<core::LibraryMatch>
+libraryRow(const ModuleContext &module, llvm::StringRef name,
+           std::optional<unsigned> arguments) {
+  std::optional<core::LibraryMatch> match =
+      core::LibrarySpec::shipped().lookup(name, arguments);
+  if ((!match || match->entry == nullptr) && module.options.safe &&
+      module.options.safe->contractRows)
+    match = module.options.safe->contractRows->lookup(name, arguments);
+  return match;
+}
+
+const SafeUnit::Contract *contractOf(const ModuleContext &module,
+                                     llvm::StringRef name) {
+  if (!module.options.safe)
+    return nullptr;
+  const auto found = module.options.safe->contracts.find(name);
+  return found == module.options.safe->contracts.end() ? nullptr
+                                                       : &found->second;
+}
+
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late) {
-  const core::LibrarySpec &spec = core::LibrarySpec::shipped();
   std::vector<llvm::CallBase *> calls;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block)
@@ -892,9 +1026,13 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
       continue;
     }
     const std::optional<core::LibraryMatch> match =
-        spec.lookup(name, call->arg_size());
+        libraryRow(module, name, call->arg_size());
     if (!match || match->entry == nullptr)
       continue;
+    // RFC 0057 §5.1: a report at the call names its declared contract.
+    if (const SafeUnit::Contract *contract =
+            contractOf(module, match->entry->name))
+      module.contractAt(call->getDebugLoc(), *contract);
     LibraryCall library{.context = module,
                         .function = function,
                         .call = *call,
@@ -956,14 +1094,13 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
 }
 
 void thunkLibraryAddresses(ModuleContext &module, llvm::Module &ir) {
-  const core::LibrarySpec &spec = core::LibrarySpec::shipped();
   for (llvm::Function &function : llvm::make_early_inc_range(ir)) {
     if (!function.isDeclaration() || function.isIntrinsic() ||
         function.isVarArg() || ModuleContext::isRuntimeName(function.getName()))
       continue;
     const llvm::StringRef name = libraryName(function.getName());
     const std::optional<core::LibraryMatch> match =
-        spec.lookup(name, function.arg_size());
+        libraryRow(module, name, function.arg_size());
     if (!match || match->entry == nullptr || !guardsAnArgument(*match->entry))
       continue;
     // The uses that take the address: any but the callee of a call.
@@ -975,7 +1112,12 @@ void thunkLibraryAddresses(ModuleContext &module, llvm::Module &ir) {
       continue;
     // One thunk per function, the same in every unit (`linkonce_odr`), so
     // that its address compares equal across units built by weavec-cc.
-    const std::string thunkName = (ThunkPrefix + name).str();
+    // RFC 0057 §5.3: a contract's thunk is named for its row too, so that
+    // units that declare the same contract share it and no other does.
+    std::string thunkName = (ThunkPrefix + name).str();
+    if (const SafeUnit::Contract *contract = contractOf(module, name))
+      thunkName +=
+          "." + llvm::utohexstr(llvm::xxh3_64bits(contract->row), true);
     llvm::Function *thunk = ir.getFunction(thunkName);
     if (thunk == nullptr) {
       thunk = llvm::Function::Create(function.getFunctionType(),

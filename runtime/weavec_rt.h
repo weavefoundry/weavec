@@ -476,6 +476,9 @@ struct weavecRtHeapObject {
   uint32_t type;
 };
 struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address);
+/* The end of the arena slot `address` lies in (the bytes after it are
+ * another slot's, whatever their shadow says), or 0 outside the arena. */
+uintptr_t weavecRtHeapSlotEnd(uintptr_t address);
 /* RFC 0054 section 1: the block's type (index + 1 in the table of types),
  * set once an allocation or a conversion gives it one. */
 void weavecRtSetBlockType(uintptr_t base, uint32_t type);
@@ -509,7 +512,11 @@ enum {
   WeavecRtSiteBelieved = 32,
   /* RFC 0056 section 5: a found bound's conversion to a declared one
    * (`bounds-conversion`). */
-  WeavecRtSiteConvert = 64
+  WeavecRtSiteConvert = 64,
+  /* RFC 0057 section 5.1: the site is a call of a function with a declared
+   * contract, and a second record follows it: the place the contract is
+   * declared at, which a report at the site names. */
+  WeavecRtSiteContract = 128
 };
 /* RFC 0037 section 11: the file name lies `file` bytes from the record (0:
  * none), so that the records and the names are read-only data without a
@@ -533,7 +540,8 @@ static inline void weavecRtSiteSet(struct __weavec_rt_site *site,
   site->file = file != NULL ? (int64_t)((intptr_t)file - (intptr_t)site) : 0;
   site->line = line;
   site->column = (unsigned short)(column > 0xFFFF ? 0xFFFF : column);
-  site->flags = (unsigned short)flags;
+  /* (A copy is one record: the contract's place does not follow it.) */
+  site->flags = (unsigned short)(flags & ~(unsigned)WeavecRtSiteContract);
 }
 
 /* The slow path of an inline guard of `width` bytes at `address`: returns
@@ -966,6 +974,31 @@ WEAVEC_RT_API WEAVEC_RT_SLOW void
 __weavec_rt_found_fail(uintptr_t address, uint64_t width, uintptr_t lo,
                        uintptr_t hi, const struct __weavec_rt_site *site,
                        const struct __weavec_rt_question *question);
+/* RFC 0057 section 8, the monitor of a checked build: around a call of a
+ * function WeaveC did not compile, for each argument its contract (or row)
+ * lets it write `bytes` bytes through. `before` looks at what follows the
+ * bytes: where they end at their object's end (a heap block's, a guarded
+ * frame's local's, a global's), the redzone after it, which is the
+ * runtime's own memory, gets a pattern in its first bytes (at most 32; a
+ * global's is only remembered). `after`, given the same pointer and
+ * argument, compares them: a changed byte is `foreign-overflow`, a report
+ * at the call's `site` that names `function` and the argument (`argument`,
+ * from 1). Bytes that end inside their object, memory with no redzone and
+ * a fast unit's plain frames are not monitored. `before` answers 1, and
+ * `after` does nothing when its `watched` is 0: compiled code calls
+ * `before` only where the byte after the bytes is in no whole granule of
+ * an object, and gives `after` its answer, or 0 where it made no call. */
+WEAVEC_RT_API uint32_t
+__weavec_rt_foreign_before(const void *pointer, uint64_t bytes,
+                           const struct __weavec_rt_site *site,
+                           const char *function, uint32_t argument);
+WEAVEC_RT_API void __weavec_rt_foreign_after(const void *pointer,
+                                             uint32_t argument,
+                                             uint32_t watched);
+/* The report (weavec_report.c): the first byte changed is at `address`. */
+void weavecRtFailForeign(const char *function, uint64_t bytes,
+                         uint32_t argument, uintptr_t address,
+                         const struct __weavec_rt_site *site);
 /* Section 3.1: the objects a unit defines that have no redzone (a string
  * literal, a constant the linker may merge, a global with a section): each
  * record is the object's address as an offset from the record, and its
@@ -1114,7 +1147,7 @@ void weavecRtSymbolize(const uintptr_t *pcs, unsigned count,
 /* The library's interface version (libweavec_rt.so.<abi>,
  * libweavec_rt.<abi>.dylib), raised whenever an entry point, the shadow
  * encoding or a site record changes. */
-#define WEAVEC_RT_ABI 52
+#define WEAVEC_RT_ABI 53
 
 /*===-- Internal -----------------------------------------------------------===*/
 

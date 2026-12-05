@@ -942,6 +942,184 @@ __weavec_rt_found_fail(uintptr_t address, uint64_t width, uintptr_t lo,
   weavecRtFailFound(address, width, lo, hi, site, question);
 }
 
+/*===-- The monitor of foreign calls (RFC 0057 section 8) -------------------===*/
+
+/* A contract is what nothing checks: the checked build tests the bytes
+ * that follow what a foreign function may write. The watches of a thread
+ * are a short stack, since a foreign function may call back into code that
+ * calls another: `before` pushes one for every call (an empty one when the
+ * bytes have no redzone after them) and `after` takes the newest of its
+ * pointer and argument, which is the top unless a call above it never came
+ * back (a `longjmp` or an exception out of it). The site is no part of the
+ * name: the compiler makes a call's site again after inlining, and joins
+ * the `after` calls of two paths. A watch a call never came back to is
+ * dropped without a report; its bytes are put back only if they are still
+ * the pattern in a redzone (the memory may be another object's by then). A
+ * full stack is emptied the same way before the next watch. */
+enum { ForeignWatches = 8, ForeignBytes = 32 };
+
+struct ForeignWatch {
+  uintptr_t pointer;
+  /* The first byte after the bytes the contract gives. */
+  uintptr_t end;
+  uint64_t bytes;
+  const struct __weavec_rt_site *site;
+  const char *function;
+  uint32_t argument;
+  /* The redzone bytes watched, and whether they hold the pattern (a
+   * global's are only remembered: its memory may be read-only). */
+  uint8_t count;
+  uint8_t patterned;
+  unsigned char saved[ForeignBytes];
+};
+
+/* (One thread-local object: a call finds its thread's state once.) */
+struct ForeignState {
+  unsigned depth;
+  struct ForeignWatch watch[ForeignWatches];
+};
+static __thread struct ForeignState foreignState;
+
+/* The pattern: byte i is 0xA5 ^ (i * 29). */
+static const unsigned char foreignPattern[ForeignBytes] = {
+    0xA5, 0xB8, 0x9F, 0xF2, 0xD1, 0x34, 0x0B, 0x6E, 0x4D, 0xA0, 0x87,
+    0x9A, 0xF9, 0xDC, 0x33, 0x16, 0x75, 0x48, 0xAF, 0x82, 0xE1, 0xC4,
+    0xDB, 0x3E, 0x1D, 0x70, 0x57, 0xAA, 0x89, 0xEC, 0xC3, 0x26};
+
+/* The bytes from `end` that belong to no object and are the runtime's: the
+ * rest of the granule an object ends in, and the redzone that follows (a
+ * heap slot's tail, a frame's, a global's); 0 when `end` is not where an
+ * object ends. `*writable`: a heap's or a frame's. */
+static unsigned foreignRedzone(uintptr_t end, uint64_t bytes, int *writable) {
+  const unsigned offset = (unsigned)(end & 15U);
+  unsigned count = 0;
+  uintptr_t slot;
+  uintptr_t at;
+  *writable = 1;
+  if (!weavecRtShadowReady() || !weavecRtInWindow(end) || end < 16)
+    return 0;
+  if (offset != 0) {
+    const unsigned char last = *weavecRtShadowOf(end);
+    if (weavecRtShadowFull(last) || weavecRtShadowPoison(last) ||
+        weavecRtShadowBytes(last) != offset)
+      return 0;
+    count = 16 - offset;
+  } else if (bytes != 0 && !weavecRtShadowFull(*weavecRtShadowOf(end - 1))) {
+    return 0;
+  }
+  for (at = end + count; count < ForeignBytes; at += 16) {
+    const unsigned char next = *weavecRtShadowOf(at);
+    if (next == WeavecRtShadowGlobal)
+      *writable = 0;
+    else if (next != WeavecRtShadowHeapTail && next != WeavecRtShadowStackMid &&
+             next != WeavecRtShadowStackRight &&
+             next != WeavecRtShadowStackDynamic)
+      break;
+    count += 16;
+  }
+  if (count == 0)
+    return 0;
+  /* A slot of the arena ends where the next begins, and a slot not handed
+   * out yet has a tail's shadow: the bytes past this one's end are not
+   * its redzone (another thread may allocate them while the call runs). */
+  slot = bytes != 0 ? weavecRtHeapSlotEnd(end - 1) : 0;
+  if (slot != 0) {
+    if (end + count > slot)
+      count = slot > end ? (unsigned)(slot - end) : 0;
+    return count > ForeignBytes ? ForeignBytes : count;
+  }
+  /* (The granule's rest alone says nothing of whose it is: a global's
+   * padding may be read-only.) */
+  if (count != 0 && count < 16 && weavecRtHeapObjectAt(end - 1).found == 0)
+    *writable = 0;
+  return count > ForeignBytes ? ForeignBytes : count;
+}
+
+/* The first byte of the watch that is not what `before` left, or 0. */
+static uintptr_t foreignChanged(const struct ForeignWatch *watch) {
+  const unsigned char *at = (const unsigned char *)watch->end;
+  const unsigned char *left = watch->patterned ? foreignPattern : watch->saved;
+  unsigned i;
+  if (memcmp(at, left, watch->count) == 0)
+    return 0;
+  for (i = 0; at[i] == left[i]; ++i)
+    ;
+  return watch->end + i;
+}
+
+/* Drops the watches from `depth` up, which belong to calls that did not
+ * return to their `after`. */
+static __attribute__((noinline)) void foreignDrop(struct ForeignState *state,
+                                                  unsigned depth) {
+  while (state->depth > depth) {
+    const struct ForeignWatch *watch = &state->watch[--state->depth];
+    int writable = 0;
+    if (watch->count != 0 && watch->patterned &&
+        foreignRedzone(watch->end, watch->bytes, &writable) >= watch->count &&
+        writable && foreignChanged(watch) == 0)
+      memcpy((void *)watch->end, watch->saved, watch->count);
+  }
+}
+
+uint32_t __weavec_rt_foreign_before(const void *pointer, uint64_t bytes,
+                                    const struct __weavec_rt_site *site,
+                                    const char *function, uint32_t argument) {
+  struct ForeignState *state = &foreignState;
+  const uintptr_t end = (uintptr_t)pointer + (uintptr_t)bytes;
+  struct ForeignWatch *watch;
+  int writable = 0;
+  unsigned count;
+  if (state->depth >= ForeignWatches)
+    foreignDrop(state, 0);
+  count = pointer == NULL || end < (uintptr_t)pointer
+              ? 0
+              : foreignRedzone(end, bytes, &writable);
+  watch = &state->watch[state->depth++];
+  watch->pointer = (uintptr_t)pointer;
+  watch->argument = argument;
+  watch->count = (uint8_t)count;
+  if (count == 0)
+    return 1;
+  watch->end = end;
+  watch->bytes = bytes;
+  watch->site = site;
+  watch->function = function;
+  watch->patterned = (uint8_t)writable;
+  memcpy(watch->saved, (const void *)end, count);
+  if (writable)
+    memcpy((void *)end, foreignPattern, count);
+  return 1;
+}
+
+void __weavec_rt_foreign_after(const void *pointer, uint32_t argument,
+                               uint32_t watched) {
+  struct ForeignState *state;
+  unsigned depth;
+  const struct ForeignWatch *watch;
+  uintptr_t changed;
+  if (watched == 0)
+    return;
+  state = &foreignState;
+  depth = state->depth;
+  /* The call's watch: the newest of this argument. */
+  while (depth != 0 && (state->watch[depth - 1].pointer != (uintptr_t)pointer ||
+                        state->watch[depth - 1].argument != argument))
+    --depth;
+  if (depth == 0)
+    return;
+  if (depth != state->depth)
+    foreignDrop(state, depth);
+  watch = &state->watch[--state->depth];
+  if (watch->count == 0)
+    return;
+  changed = foreignChanged(watch);
+  if (watch->patterned)
+    memcpy((void *)watch->end, watch->saved, watch->count);
+  if (changed != 0)
+    weavecRtFailForeign(watch->function, watch->bytes, watch->argument,
+                        changed, watch->site);
+}
+
 WEAVEC_RT_SLOW void
 __weavec_rt_convert_fail(uintptr_t address, uint64_t width, uintptr_t lo,
                          uintptr_t hi, const struct __weavec_rt_site *site) {

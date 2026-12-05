@@ -256,6 +256,64 @@ bool readFound(const llvm::json::Value &value, FoundBound &found) {
   return true;
 }
 
+llvm::json::Value foreignJson(const ForeignFunction &function) {
+  return llvm::json::Object{{.K = "function", .V = function.function},
+                            {.K = "contract", .V = function.contract},
+                            {.K = "file", .V = function.file},
+                            {.K = "line", .V = function.line},
+                            {.K = "column", .V = function.column},
+                            {.K = "row", .V = function.row},
+                            {.K = "safeCalls", .V = function.safeCalls},
+                            {.K = "guardedCalls", .V = function.guardedCalls},
+                            {.K = "global", .V = function.global}};
+}
+
+bool readForeign(const llvm::json::Value &value, ForeignFunction &function) {
+  const llvm::json::Object *object = value.getAsObject();
+  if (object == nullptr)
+    return false;
+  function.function = text(*object, "function");
+  function.contract = text(*object, "contract");
+  function.file = text(*object, "file");
+  function.line = number(*object, "line");
+  function.column = number(*object, "column");
+  function.row = text(*object, "row");
+  function.safeCalls = number(*object, "safeCalls");
+  function.guardedCalls = number(*object, "guardedCalls");
+  function.global = object->getBoolean("global").value_or(false);
+  return !function.function.empty();
+}
+
+llvm::json::Value foreignUseJson(const ForeignUse &use) {
+  return llvm::json::Object{{.K = "function", .V = use.function},
+                            {.K = "symbol", .V = use.symbol},
+                            {.K = "use", .V = use.use},
+                            {.K = "file", .V = use.file},
+                            {.K = "line", .V = use.line},
+                            {.K = "column", .V = use.column},
+                            {.K = "caller", .V = use.caller},
+                            {.K = "places", .V = use.places},
+                            {.K = "proposal", .V = use.proposal},
+                            {.K = "surveyed", .V = use.surveyed}};
+}
+
+bool readForeignUse(const llvm::json::Value &value, ForeignUse &use) {
+  const llvm::json::Object *object = value.getAsObject();
+  if (object == nullptr)
+    return false;
+  use.function = text(*object, "function");
+  use.symbol = text(*object, "symbol");
+  use.use = text(*object, "use");
+  use.file = text(*object, "file");
+  use.line = number(*object, "line");
+  use.column = number(*object, "column");
+  use.caller = text(*object, "caller");
+  use.places = number(*object, "places");
+  use.proposal = text(*object, "proposal");
+  use.surveyed = object->getBoolean("surveyed").value_or(false);
+  return !use.function.empty();
+}
+
 bool isLedgerDirectory(llvm::StringRef value) {
   if (value.empty())
     return false;
@@ -378,6 +436,16 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
   llvm::json::Array found;
   for (const FoundBound &each : ledger.found)
     found.push_back(foundJson(each));
+  // RFC 0057 §9.
+  llvm::json::Array foreign;
+  for (const ForeignFunction &each : ledger.foreign)
+    foreign.push_back(foreignJson(each));
+  const auto usesOf = [](const std::vector<ForeignUse> &uses) {
+    llvm::json::Array list;
+    for (const ForeignUse &each : uses)
+      list.push_back(foreignUseJson(each));
+    return list;
+  };
   llvm::json::Array files;
   for (const ReadFile &file : ledger.files)
     files.push_back(llvm::json::Object{{.K = "path", .V = file.path},
@@ -477,6 +545,11 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
            {.K = "errors", .V = std::move(errors)},
            {.K = "evidence", .V = std::move(evidence)},
            {.K = "found", .V = std::move(found)},
+           {.K = "foreign", .V = std::move(foreign)},
+           {.K = "expects", .V = usesOf(ledger.expects)},
+           {.K = "defines", .V = llvm::json::Array(ledger.defines)},
+           {.K = "uncrossed", .V = usesOf(ledger.uncrossed)},
+           {.K = "unchecked", .V = usesOf(ledger.unchecked)},
            {.K = "library", .V = std::move(library)},
            {.K = "rows", .V = std::move(rows)},
        }}},
@@ -561,6 +634,13 @@ std::string enforcementSummary(const EnforcementLedger &ledger,
   if (!ledger.found.empty())
     os << "; " << ledger.found.size()
        << (ledger.found.size() == 1 ? " bound found" : " bounds found");
+  // RFC 0057 §7.1.
+  const auto expected = llvm::count_if(
+      ledger.expects, [](const ForeignUse &use) { return !use.surveyed; });
+  if (expected != 0)
+    os << "; " << expected
+       << (expected == 1 ? " call the link must find"
+                         : " calls the link must find");
   return text;
 }
 
@@ -631,6 +711,15 @@ struct Audit {
   /// header's is listed by each unit that includes it), with every unit's
   /// functions that need it and what any unit proposes.
   std::map<std::string, FoundBound> found;
+  /// RFC 0057 §9: the functions the program calls by a contract or a row,
+  /// by name; what its units use and do not define, by symbol; and the
+  /// names every unit defines (a function another unit of the program
+  /// defines is not foreign).
+  std::map<std::string, ForeignFunction> foreign;
+  std::map<std::string, ForeignUse> expects;
+  std::map<std::string, ForeignUse> uncrossed;
+  std::map<std::string, ForeignUse> foreignUnchecked;
+  std::set<std::string> defined;
 };
 } // namespace
 
@@ -689,6 +778,7 @@ static bool auditLedger(llvm::StringRef path, Audit &audit) {
         const std::string tier = function->getString("tier").value_or("").str();
         tiers[name] = tier;
         ++audit.functions;
+        audit.defined.insert(name);
         {
           Audit::Surveyed &entry = audit.converted[{
               function->getString("file").value_or("").str(),
@@ -756,6 +846,39 @@ static bool auditLedger(llvm::StringRef path, Audit &audit) {
                                    error.rule + " " + error.message,
                                std::move(error));
       }
+    // RFC 0057 §9.
+    if (const llvm::json::Array *foreign = unit->getArray("foreign"))
+      for (const llvm::json::Value &value : *foreign) {
+        ForeignFunction entry;
+        if (!readForeign(value, entry))
+          continue;
+        const auto [at, added] =
+            audit.foreign.try_emplace(entry.function, entry);
+        if (added)
+          continue;
+        at->second.safeCalls += entry.safeCalls;
+        at->second.guardedCalls += entry.guardedCalls;
+      }
+    const auto uses = [&](llvm::StringRef list,
+                          std::map<std::string, ForeignUse> &into) {
+      if (const llvm::json::Array *entries = unit->getArray(list))
+        for (const llvm::json::Value &value : *entries) {
+          ForeignUse entry;
+          if (!readForeignUse(value, entry))
+            continue;
+          const auto [at, added] = into.try_emplace(
+              entry.symbol.empty() ? entry.function : entry.symbol, entry);
+          if (!added)
+            at->second.places += entry.places;
+        }
+    };
+    uses("expects", audit.expects);
+    if (const llvm::json::Array *defines = unit->getArray("defines"))
+      for (const llvm::json::Value &value : *defines)
+        if (const auto name = value.getAsString())
+          audit.defined.insert(name->str());
+    uses("uncrossed", audit.uncrossed);
+    uses("unchecked", audit.foreignUnchecked);
     if (const llvm::json::Array *found = unit->getArray("found"))
       for (const llvm::json::Value &value : *found) {
         FoundBound entry;
@@ -965,6 +1088,35 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
   std::ranges::stable_sort(found, [](const FoundBound *a, const FoundBound *b) {
     return a->functions.size() > b->functions.size();
   });
+  // RFC 0057 §9: what leaves the code WeaveC compiled. A function a unit
+  // of these ledgers defines is the program's own; the ledgers do not say
+  // what a library compiled by weavec-cc defines, which the link knows.
+  const auto leaves = [&](const std::map<std::string, ForeignUse> &uses) {
+    std::vector<const ForeignUse *> left;
+    for (const auto &[symbol, use] : uses)
+      if (!audit.defined.contains(use.function) &&
+          !audit.defined.contains(symbol))
+        left.push_back(&use);
+    return left;
+  };
+  const std::vector<const ForeignUse *> expects = leaves(audit.expects);
+  const std::vector<const ForeignUse *> foreignUnchecked =
+      leaves(audit.foreignUnchecked);
+  const std::vector<const ForeignUse *> uncrossed = leaves(audit.uncrossed);
+  unsigned declared = 0;
+  unsigned tabled = 0;
+  std::map<std::string, unsigned> headers;
+  for (const auto &[name, function] : audit.foreign) {
+    if (function.contract == "declared") {
+      ++declared;
+      continue;
+    }
+    ++tabled;
+    ++headers[function.file.empty()
+                  ? std::string("(no header)")
+                  : llvm::sys::path::filename(function.file).str()];
+  }
+  const bool closed = expects.empty() && foreignUnchecked.empty();
   if (json) {
     llvm::json::Array files;
     for (FilePlan &plan : plans)
@@ -987,12 +1139,35 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
     llvm::json::Array foundList;
     for (const FoundBound *entry : found)
       foundList.push_back(foundJson(*entry));
+    llvm::json::Array contracts;
+    for (const auto &[name, function] : audit.foreign)
+      if (function.contract == "declared")
+        contracts.push_back(foreignJson(function));
+    llvm::json::Object byHeader;
+    for (const auto &[header, count] : headers)
+      byHeader[header] = count;
+    const auto usesJson = [](const std::vector<const ForeignUse *> &uses) {
+      llvm::json::Array list;
+      for (const ForeignUse *use : uses)
+        list.push_back(foreignUseJson(*use));
+      return list;
+    };
+    llvm::json::Object foreignObject{
+        {.K = "closed", .V = closed},
+        {.K = "declared", .V = declared},
+        {.K = "table", .V = tabled},
+        {.K = "contracts", .V = std::move(contracts)},
+        {.K = "tableByHeader", .V = std::move(byHeader)},
+        {.K = "expects", .V = usesJson(expects)},
+        {.K = "unchecked", .V = usesJson(foreignUnchecked)},
+        {.K = "uncrossed", .V = static_cast<std::int64_t>(uncrossed.size())}};
     llvm::outs()
         << llvm::formatv(
                "{0:2}",
                llvm::json::Value(llvm::json::Object{
                    {.K = "schema", .V = "weavec-audit"},
-                   {.K = "version", .V = 11},
+                   {.K = "version", .V = 12},
+                   {.K = "foreign", .V = std::move(foreignObject)},
                    {.K = "undefined",
                     .V = llvm::json::Object{{.K = "units",
                                              .V = llvm::json::Value(
@@ -1050,6 +1225,26 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
       out << '\n';
     }
   };
+  // RFC 0057 §9: the program's edge, first.
+  if (closed) {
+    out << "closed: every call that leaves the code WeaveC compiled has a "
+           "contract ("
+        << declared << " declared, " << tabled << " of the table)\n";
+  } else {
+    out << "not closed:";
+    if (!expects.empty())
+      out << ' ' << expects.size()
+          << (expects.size() == 1 ? " function" : " functions")
+          << " safe code uses with no contract, which no unit of these "
+             "ledgers defines (the link reports each as foreign-call unless "
+             "a library weavec-cc compiled defines it)";
+    if (!foreignUnchecked.empty())
+      out << (expects.empty() ? " " : "; ") << foreignUnchecked.size()
+          << (foreignUnchecked.size() == 1 ? " foreign function"
+                                           : " foreign functions")
+          << " called from code that is not safe with no contract";
+    out << " (" << declared << " declared, " << tabled << " of the table)\n";
+  }
   out << audit.safe << " of " << audit.functions << " functions safe\n";
   // RFC 0051 §8: what the guarantee that nothing is undefined rests on.
   if (audit.safe == audit.functions && audit.functions != 0 &&
@@ -1146,9 +1341,49 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
       out << '\n';
     }
   }
-  list("functions that are not safe (safe code trusts them; 'owns': a "
-       "parameter or the result is WEAVEC_OWNED)",
+  list("guarded functions (safe code that calls them trusts them; 'owns': "
+       "a parameter or the result is WEAVEC_OWNED)",
        audit.trusted, "function", "tier");
+  // RFC 0057 §9: the contracts, and what has none.
+  out << "\ncontracts (what the program promises of code WeaveC did not "
+         "compile):\n";
+  for (const auto &[name, function] : audit.foreign)
+    if (function.contract == "declared")
+      out << "  " << function.file << ':' << function.line << ':'
+          << function.column << ": " << llvm::StringRef(function.row).rtrim(';')
+          << "; " << function.safeCalls << " safe and " << function.guardedCalls
+          << " guarded " << (function.global ? "uses" : "calls") << "\n";
+  if (tabled != 0) {
+    out << "  rows of the library table: " << tabled << " (";
+    bool first = true;
+    for (const auto &[header, count] : headers) {
+      out << (first ? "" : ", ") << header << ' ' << count;
+      first = false;
+    }
+    out << ")\n";
+  }
+  const auto listUses = [&](llvm::StringRef title,
+                            const std::vector<const ForeignUse *> &uses) {
+    out << '\n' << title << ":\n";
+    for (const ForeignUse *use : uses) {
+      out << "  " << use->file << ':' << use->line << ':' << use->column << ": "
+          << use->function << " (" << use->places
+          << (use->places == 1 ? " place" : " places");
+      if (!use->caller.empty())
+        out << ", first in " << use->caller;
+      out << ")";
+      if (!use->proposal.empty())
+        out << ": '" << use->proposal << "'";
+      out << '\n';
+    }
+  };
+  listUses("foreign calls with no contract (from code that is not safe; "
+           "each with the contract proposed)",
+           foreignUnchecked);
+  if (!expects.empty())
+    listUses("what safe code uses with no contract (the link must find a "
+             "definition WeaveC compiled)",
+             expects);
   list("accesses of safe functions that keep a guard", audit.guarded,
        "operation", "reason");
   list("library calls of safe functions that keep a checked wrapper",

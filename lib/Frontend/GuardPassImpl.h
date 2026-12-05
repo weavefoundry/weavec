@@ -18,6 +18,7 @@
 #ifndef WEAVEC_LIB_FRONTEND_GUARDPASSIMPL_H
 #define WEAVEC_LIB_FRONTEND_GUARDPASSIMPL_H
 
+#include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/GuardPass.h"
 #include "weavec/Frontend/SafeCheck.h"
 
@@ -55,6 +56,9 @@ inline constexpr unsigned SiteBelieved = 32;
 /// RFC 0056 §5: a found bound's comparison where a pointer is stored,
 /// passed or returned (`bounds-conversion`), not at an access.
 inline constexpr unsigned SiteConvert = 64;
+/// RFC 0057 §5.1: a call of a function with a declared contract; a second
+/// record follows the site's, the place the contract is declared at.
+inline constexpr unsigned SiteContract = 128;
 
 /// The markers GuardInsert puts before accesses and GuardExpand turns into
 /// checks:
@@ -274,6 +278,14 @@ public:
   /// The site record of an access at `location` (section 2.3), with the
   /// mode's flags added to `flags`.
   llvm::Constant *site(const llvm::DebugLoc &location, unsigned flags);
+  /// RFC 0057 §5.1: says that the call at `location` is of a function with
+  /// the declared contract `contract`: every site made there afterwards
+  /// names it (SiteContract).
+  void contractAt(const llvm::DebugLoc &location,
+                  const SafeUnit::Contract &contract);
+  /// RFC 0057 §8: the monitor of a checked build.
+  llvm::FunctionCallee foreignBeforeFunction();
+  llvm::FunctionCallee foreignAfterFunction();
 
   /// The source location of an instruction, for the ledger and the unsafe
   /// regions: its file (absolute where the debug information says), line
@@ -320,6 +332,10 @@ private:
            llvm::Constant *>
       sites;
   llvm::StructType *siteType = nullptr;
+  /// The calls of functions with declared contracts, by place.
+  std::map<std::tuple<llvm::Constant *, unsigned, unsigned>,
+           const SafeUnit::Contract *>
+      contractSites;
   llvm::GlobalVariable *descriptor = nullptr;
 };
 
@@ -520,6 +536,16 @@ inline constexpr llvm::StringLiteral ThunkPrefix = "__weavec_thunk_";
 /// RFC 0037 §5: replaces each address the unit takes of a library function
 /// whose calls guard an argument with that of a thunk that calls it.
 void thunkLibraryAddresses(ModuleContext &module, llvm::Module &ir);
+/// RFC 0057 §4.1: the row of the callee `name`: the table's, or the row a
+/// contract the unit declares was lowered to (a function has one or the
+/// other: a contract for a function of the table is `bad-annotation`).
+std::optional<core::LibraryMatch>
+libraryRow(const ModuleContext &module, llvm::StringRef name,
+           std::optional<unsigned> arguments = std::nullopt);
+/// The contract `name`'s row was lowered from, or null for a row of the
+/// table.
+const SafeUnit::Contract *contractOf(const ModuleContext &module,
+                                     llvm::StringRef name);
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late);
 

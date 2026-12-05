@@ -502,6 +502,41 @@ public:
         bounds.constant = constant;
         continue;
       }
+      // RFC 0057 §3.2: `*p`, the integer a parameter of a contract points
+      // to when the call is made.
+      if (llvm::StringRef pointed = annotation.argument;
+          pointed.consume_front("*")) {
+        const int pointer = parameterNamed(function, pointed.trim());
+        const clang::QualType counted =
+            pointer < 0 ? clang::QualType()
+                        : function.getParamDecl(static_cast<unsigned>(pointer))
+                              ->getType();
+        const bool contract = contractDeclaration(function) != nullptr &&
+                              type != function.getReturnType();
+        if (!contract || counted.isNull() || !counted->isPointerType() ||
+            !counted->getPointeeType()->isIntegerType()) {
+          report(at, rule::BadAnnotation,
+                 !contract
+                     ? "'" + annotation.argument +
+                           "' in the bound is a count read through a pointer, "
+                           "which only a parameter of a contract (a "
+                           "WEAVEC_FOREIGN declaration with no body) may have"
+                     : "'" + annotation.argument +
+                           "' in the bound names no parameter of '" +
+                           function.getName().str() +
+                           "' that points to an integer",
+                 !contract ? "take the count by value: a function of the "
+                             "program reads it where its caller can see it"
+                           : "name a parameter of the declaration whose type "
+                             "is a pointer to an integer");
+          bounds.kind = PointerBounds::Kind::Single;
+          continue;
+        }
+        bounds.countPointee = pointer;
+        bounds.pointeeWidth =
+            static_cast<unsigned>(sizeOf(counted->getPointeeType()));
+        continue;
+      }
       if (parameter < 0) {
         if (ambiguousMacro(annotation.argument)) {
           reportAmbiguous(at, annotation.argument);
@@ -739,6 +774,22 @@ public:
           return f->getType()->isPointerType() && counted(f->getType());
         }))
       return;
+    for (clang::FieldDecl *field : record.fields())
+      annotateField(record, field, cxx);
+  }
+
+  /// One field of `annotateFields`: `field` of `record`, whose bound its
+  /// type states (RFC 0057 §3.3: a type a contract gave it).
+  void annotateField(clang::RecordDecl &record, clang::FieldDecl *field,
+                     bool cxx) {
+    const auto counted = [&](clang::QualType type) {
+      return llvm::any_of(annotationsOf(type, ast), [](const auto &each) {
+        return each.name == CountedByAnnotation ||
+               each.name == CountedByOrNullAnnotation ||
+               each.name == SizedByAnnotation ||
+               each.name == SizedByOrNullAnnotation;
+      });
+    };
     const clang::ASTRecordLayout &layout = ast.getASTRecordLayout(&record);
     auto offsetOf = [&](const clang::FieldDecl &field) {
       return static_cast<std::int64_t>(
@@ -747,94 +798,192 @@ public:
                   layout.getFieldOffset(field.getFieldIndex())))
               .getQuantity());
     };
-    for (clang::FieldDecl *field : record.fields()) {
-      if (field->isBitField() || field->isInvalidDecl())
-        continue;
-      clang::QualType type = field->getType();
-      FieldBounds bounds;
-      if (const auto *array = ast.getAsConstantArrayType(type)) {
-        type = array->getElementType();
-        bounds.flags |= FieldBounds::Array;
-      }
-      // A reference member is a pointer to one object that is never null.
-      const bool reference =
-          ast.getLangOpts().CPlusPlus && type->isReferenceType();
-      if ((!type->isPointerType() && !reference) ||
-          (cxx && ((bounds.flags & FieldBounds::Array) != 0 || !counted(type))))
-        continue;
-      bounds.elementSize =
-          static_cast<std::int64_t>(sizeOf(type->getPointeeType()));
-      clang::FieldDecl *count = nullptr;
-      bool known = true;
-      for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
-        const llvm::StringRef name = annotation.name;
-        if (name == OwnedAnnotation)
-          bounds.flags |= FieldBounds::Owner;
-        if (name == BorrowedAnnotation)
-          bounds.flags |= FieldBounds::Borrowed;
-        if (name == EscapesAnnotation || name == BorrowedAnnotation ||
-            name == OwnedAnnotation || name == DropsAnnotation)
-          continue;
-        if (name == NullTerminatedAnnotation ||
-            name == NullTerminatedOrNullAnnotation) {
-          bounds.kind = FieldBounds::Kind::NullTerminated;
-          if (name == NullTerminatedOrNullAnnotation)
-            bounds.flags |= FieldBounds::OrNull;
-          continue;
-        }
-        if (name == EndedByAnnotation ||
-            (bounds.flags & FieldBounds::Array) != 0) {
-          known = false;
-          continue;
-        }
-        bounds.kind = FieldBounds::Kind::Counted;
-        if (name == SizedByAnnotation || name == SizedByOrNullAnnotation)
-          bounds.elementSize = 1;
-        if (name == CountedByOrNullAnnotation ||
-            name == SizedByOrNullAnnotation)
-          bounds.flags |= FieldBounds::OrNull;
-        unsigned long long literal = 0;
-        if (!llvm::StringRef(annotation.argument).getAsInteger(0, literal)) {
-          bounds.countOffset = static_cast<std::int64_t>(literal);
-          continue;
-        }
-        if (const auto value = macroConstant(annotation.argument)) {
-          bounds.countOffset = static_cast<std::int64_t>(*value);
-          continue;
-        }
-        count = nullptr;
-        for (clang::FieldDecl *other : record.fields())
-          if (other->getName() == annotation.argument && !other->isBitField() &&
-              other->getType()->isIntegerType())
-            count = other;
-        if (count == nullptr) {
-          known = false;
-          continue;
-        }
-        bounds.countOffset = offsetOf(*count) - offsetOf(*field);
-        bounds.countWidth = static_cast<std::int64_t>(sizeOf(count->getType()));
-        if (count->getType()->isSignedIntegerType())
-          bounds.flags |= FieldBounds::CountSigned;
-      }
-      if (!known || (bounds.kind == FieldBounds::Kind::Counted &&
-                     bounds.elementSize == 0))
-        continue;
-      // A pointee completed later: its size is the end of the unit's.
-      if (bounds.kind == FieldBounds::Kind::Single && bounds.elementSize == 0 &&
-          type->getPointeeType()->isIncompleteType() &&
-          type->getPointeeType()->isRecordType()) {
-        laterPointees.push_back(type->getPointeeType());
-        bounds.pointee = static_cast<std::int64_t>(laterPointees.size());
-      }
-      addAnnotation(*field, FieldAnnotation,
-                    {static_cast<std::int64_t>(bounds.kind), bounds.elementSize,
-                     bounds.countOffset, bounds.countWidth,
-                     static_cast<std::int64_t>(bounds.flags), bounds.pointee});
-      if (count != nullptr)
-        addAnnotation(*count, CountAnnotation,
-                      {offsetOf(*field) - offsetOf(*count), bounds.elementSize,
-                       static_cast<std::int64_t>(bounds.flags)});
+    if (field->isBitField() || field->isInvalidDecl())
+      return;
+    clang::QualType type = field->getType();
+    FieldBounds bounds;
+    if (const auto *array = ast.getAsConstantArrayType(type)) {
+      type = array->getElementType();
+      bounds.flags |= FieldBounds::Array;
     }
+    // A reference member is a pointer to one object that is never null.
+    const bool reference =
+        ast.getLangOpts().CPlusPlus && type->isReferenceType();
+    if ((!type->isPointerType() && !reference) ||
+        (cxx && ((bounds.flags & FieldBounds::Array) != 0 || !counted(type))))
+      return;
+    bounds.elementSize =
+        static_cast<std::int64_t>(sizeOf(type->getPointeeType()));
+    clang::FieldDecl *count = nullptr;
+    bool known = true;
+    for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
+      const llvm::StringRef name = annotation.name;
+      if (name == OwnedAnnotation)
+        bounds.flags |= FieldBounds::Owner;
+      if (name == BorrowedAnnotation)
+        bounds.flags |= FieldBounds::Borrowed;
+      if (name == EscapesAnnotation || name == BorrowedAnnotation ||
+          name == OwnedAnnotation || name == DropsAnnotation)
+        continue;
+      if (name == NullTerminatedAnnotation ||
+          name == NullTerminatedOrNullAnnotation) {
+        bounds.kind = FieldBounds::Kind::NullTerminated;
+        if (name == NullTerminatedOrNullAnnotation)
+          bounds.flags |= FieldBounds::OrNull;
+        continue;
+      }
+      if (name == EndedByAnnotation ||
+          (bounds.flags & FieldBounds::Array) != 0) {
+        known = false;
+        continue;
+      }
+      bounds.kind = FieldBounds::Kind::Counted;
+      if (name == SizedByAnnotation || name == SizedByOrNullAnnotation)
+        bounds.elementSize = 1;
+      if (name == CountedByOrNullAnnotation || name == SizedByOrNullAnnotation)
+        bounds.flags |= FieldBounds::OrNull;
+      unsigned long long literal = 0;
+      if (!llvm::StringRef(annotation.argument).getAsInteger(0, literal)) {
+        bounds.countOffset = static_cast<std::int64_t>(literal);
+        continue;
+      }
+      if (const auto value = macroConstant(annotation.argument)) {
+        bounds.countOffset = static_cast<std::int64_t>(*value);
+        continue;
+      }
+      count = nullptr;
+      for (clang::FieldDecl *other : record.fields())
+        if (other->getName() == annotation.argument && !other->isBitField() &&
+            other->getType()->isIntegerType())
+          count = other;
+      if (count == nullptr) {
+        known = false;
+        continue;
+      }
+      bounds.countOffset = offsetOf(*count) - offsetOf(*field);
+      bounds.countWidth = static_cast<std::int64_t>(sizeOf(count->getType()));
+      if (count->getType()->isSignedIntegerType())
+        bounds.flags |= FieldBounds::CountSigned;
+    }
+    if (!known ||
+        (bounds.kind == FieldBounds::Kind::Counted && bounds.elementSize == 0))
+      return;
+    // A pointee completed later: its size is the end of the unit's.
+    if (bounds.kind == FieldBounds::Kind::Single && bounds.elementSize == 0 &&
+        type->getPointeeType()->isIncompleteType() &&
+        type->getPointeeType()->isRecordType()) {
+      laterPointees.push_back(type->getPointeeType());
+      bounds.pointee = static_cast<std::int64_t>(laterPointees.size());
+    }
+    addAnnotation(*field, FieldAnnotation,
+                  {static_cast<std::int64_t>(bounds.kind), bounds.elementSize,
+                   bounds.countOffset, bounds.countWidth,
+                   static_cast<std::int64_t>(bounds.flags), bounds.pointee});
+    if (count != nullptr)
+      addAnnotation(*count, CountAnnotation,
+                    {offsetOf(*field) - offsetOf(*count), bounds.elementSize,
+                     static_cast<std::int64_t>(bounds.flags)});
+  }
+
+  /// RFC 0057 §3.3: `WEAVEC_FOREIGN_FIELD(type, field, annotations)`, a
+  /// typedef of the member's type with the annotations: from here the
+  /// member's type is the typedef's, so that every rule and the passes
+  /// read the annotations as if the member's declaration carried them.
+  /// With `annotate`, the member gets its implicit annotation for the
+  /// passes too.
+  void foreignField(const clang::TypedefNameDecl &contract, bool annotate,
+                    bool fast) {
+    if (contract.isInvalidDecl())
+      return;
+    const clang::QualType stated = contract.getUnderlyingType();
+    clang::FieldDecl *field = nullptr;
+    clang::QualType current = stated;
+    for (unsigned depth = 0; depth < 16 && field == nullptr; ++depth) {
+      if (const auto *of =
+              llvm::dyn_cast<clang::TypeOfExprType>(current.getTypePtr())) {
+        if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+                of->getUnderlyingExpr()->IgnoreParens()))
+          field = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+        break;
+      }
+      const clang::QualType next = current.getSingleStepDesugaredType(ast);
+      if (next == current)
+        break;
+      current = next;
+    }
+    std::string named = "the member";
+    for (const auto *attribute : contract.specific_attrs<clang::AnnotateAttr>())
+      if (attribute->getAnnotation() == ForeignFieldAnnotation &&
+          attribute->args_size() == 2) {
+        const auto *record = llvm::dyn_cast<clang::StringLiteral>(
+            (*attribute->args_begin())->IgnoreParenCasts());
+        const auto *member = llvm::dyn_cast<clang::StringLiteral>(
+            (*(attribute->args_begin() + 1))->IgnoreParenCasts());
+        if (record != nullptr && member != nullptr)
+          named = "'" + member->getString().str() + "' of '" +
+                  record->getString().str() + "'";
+      }
+    // (The typedef's name is the macro's own text: the errors are at the
+    // line that uses the macro.)
+    const clang::SourceLocation at =
+        ast.getSourceManager().getExpansionLoc(contract.getLocation());
+    if (field == nullptr || field->isBitField() ||
+        !field->getType()->isPointerType()) {
+      report(at, rule::BadAnnotation,
+             "WEAVEC_FOREIGN_FIELD names " + named +
+                 ", which is no pointer member of a struct or a union",
+             "name a member whose type is a pointer: WEAVEC_FOREIGN_FIELD("
+             "struct iovec, iov_base, WEAVEC_SIZED_BY(iov_len))");
+      return;
+    }
+    std::string text;
+    for (const TypeAnnotation &annotation : annotationsOf(stated, ast)) {
+      const llvm::StringRef name = annotation.name;
+      if (name == EscapesAnnotation || name == DropsAnnotation ||
+          name == SendsAnnotation) {
+        report(at, rule::BadAnnotation,
+               "WEAVEC_FOREIGN_FIELD gives " + named +
+                   " an annotation that is a parameter's",
+               "a member's contract is a bound (WEAVEC_COUNTED_BY, "
+               "WEAVEC_SIZED_BY, WEAVEC_NULL_TERMINATED), WEAVEC_OWNED or "
+               "WEAVEC_BORROWED");
+        return;
+      }
+      text += (name + "(" + annotation.argument + ")").str();
+    }
+    const auto earlier = foreignFields.find(field);
+    if (earlier != foreignFields.end()) {
+      if (earlier->second != text)
+        report(at, rule::BadAnnotation,
+               "a second WEAVEC_FOREIGN_FIELD for " + named +
+                   " says something else than the first",
+               "keep one contract for the member, in one header");
+      return;
+    }
+    if (!annotationsOf(field->getType(), ast).empty()) {
+      report(at, rule::BadAnnotation,
+             "WEAVEC_FOREIGN_FIELD names " + named +
+                 ", whose own declaration has an annotation",
+             "a member of a struct the program defines is annotated where "
+             "it is declared");
+      return;
+    }
+    foreignFields.try_emplace(field, text);
+    field->setType(stated);
+    clang::RecordDecl *record = field->getParent();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (!annotate || record == nullptr || record->isInvalidDecl() ||
+        record->isDependentType())
+      return;
+    // What the struct's own definition gave the member (one object) goes.
+    if (field->hasAttrs())
+      llvm::erase_if(field->getAttrs(), [](const clang::Attr *attribute) {
+        const auto *annotation = llvm::dyn_cast<clang::AnnotateAttr>(attribute);
+        return annotation != nullptr &&
+               annotation->getAnnotation() == FieldAnnotation;
+      });
+    annotateField(*record, field, ast.getLangOpts().CPlusPlus && !fast);
   }
 
   /// The sizes of the pointees `annotateFields` left to the end of the
@@ -849,6 +998,8 @@ public:
 
 private:
   std::vector<clang::QualType> laterPointees;
+  /// RFC 0057 §3.3: the members a contract gave annotations, with them.
+  llvm::DenseMap<const clang::FieldDecl *, std::string> foreignFields;
   clang::ASTContext &ast;
   [[maybe_unused]] clang::DiagnosticsEngine &diagnostics;
   const clang::Preprocessor *preprocessor;
@@ -919,6 +1070,12 @@ private:
 
   static int parameterNamed(const clang::FunctionDecl &function,
                             llvm::StringRef name) {
+    // RFC 0057 §3.1: a declaration that took its contract's types names
+    // parameters as the contract does.
+    if (const clang::FunctionDecl *contract = contractDeclaration(function);
+        contract != nullptr && contract != &function &&
+        contract->getNumParams() == function.getNumParams())
+      return parameterNamed(*contract, name);
     for (unsigned i = 0; i < function.getNumParams(); ++i)
       if (function.getParamDecl(i)->getName() == name)
         return static_cast<int>(i);
@@ -1226,7 +1383,11 @@ public:
       passesString(*call->getArg(i), *callee->getParamDecl(i), *callee);
     const auto *prototype =
         callee->getType()->getAs<clang::FunctionProtoType>();
+    // RFC 0057 §3.6: a variadic function with no body in the unit is the
+    // foreign rules' (SafeForeign.cpp): what its call passes through `...`
+    // decides.
     if (prototype != nullptr && prototype->isVariadic() &&
+        callee->isDefined() &&
         !core::LibrarySpec::shipped()
              .lookup(callee->getName().str(), call->getNumArgs())
              .has_value())
@@ -1327,6 +1488,26 @@ public:
     return true;
   }
 
+  /// RFC 0057 amendment 22: an initializer stores a member with a bound
+  /// without naming it, and a checked C++ unit compares that store too (a
+  /// contract may give the struct to foreign code, which believes the
+  /// member's bound).
+  void storesBounded(const clang::RecordDecl *record) {
+    if (record == nullptr)
+      return;
+    usedBounds =
+        usedBounds ||
+        llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+          return boundedBy(annotationsOf(field->getType(), ast));
+        });
+  }
+
+  bool VisitCXXParenListInitExpr(clang::CXXParenListInitExpr *list) {
+    if (cxx)
+      storesBounded(list->getType()->getAsRecordDecl());
+    return true;
+  }
+
   bool VisitInitListExpr(clang::InitListExpr *visited) {
     // A local aggregate's WEAVEC_BORROWED fields may take borrowed pointers.
     const clang::InitListExpr *list =
@@ -1336,8 +1517,10 @@ public:
     const clang::RecordDecl *record = list->getType()->getAsRecordDecl();
     if (record != nullptr && list == visited)
       checkCountedInit(ast, *list, *record, report);
-    if (cxx)
+    if (cxx) {
+      storesBounded(record);
       return true;
+    }
     const bool local = initializesLocal(*list) || initializesLocal(*visited);
     unsigned index = 0;
     llvm::SmallVector<const clang::FieldDecl *, 8> fields;
@@ -3207,6 +3390,8 @@ public:
   /// A function, or those of a namespace, made as the namespace closes.
   void markIn(clang::Decl &declaration) {
     if (auto *function = llvm::dyn_cast<clang::FunctionDecl>(&declaration)) {
+      // RFC 0057 §3.1: before the code of any function that follows.
+      adoptContract(*function);
       markPlaced(*function);
       markTypes(*function);
     } else if (llvm::isa<clang::NamespaceDecl, clang::LinkageSpecDecl,
@@ -3214,6 +3399,17 @@ public:
       for (clang::Decl *each :
            llvm::cast<clang::DeclContext>(declaration).decls())
         markIn(*each);
+    } else if (const auto *contract =
+                   llvm::dyn_cast<clang::TypedefNameDecl>(&declaration);
+               contract != nullptr &&
+               hasAnnotateAttr(*contract, ForeignFieldAnnotation)) {
+      // RFC 0057 §3.3: before the code of any function that follows.
+      clang::ASTContext &ast = contract->getASTContext();
+      declarationsFor(ast).foreignField(
+          *contract,
+          out->annotates &&
+              ast.getTargetInfo().getPointerWidth(clang::LangAS::Default) == 64,
+          out->fast);
     }
   }
   void HandleInlineFunctionDefinition(clang::FunctionDecl *function) override {
@@ -3750,6 +3946,27 @@ private:
           << printedFixes << printed
           << (compiler.getLangOpts().CPlusPlus ? "weavec-c++" : "weavec-cc");
     }
+    // RFC 0057: the unit's contracts, as rows for the passes, and what its
+    // code calls that it does not define.
+    if (compiler.hasASTContext()) {
+      ForeignRules foreign;
+      foreign.tableOf = [this](const clang::FunctionDecl &function) {
+        return declarationsFor(compiler.getASTContext()).tableOf(function);
+      };
+      foreign.report = [this](clang::SourceLocation at, llvm::StringRef rule,
+                              llvm::StringRef message, llvm::StringRef fix) {
+        report(at, rule, message, fix);
+      };
+      foreign.owner = [this](const clang::FunctionDecl *function,
+                             bool surveyed) {
+        owner = function == nullptr
+                    ? std::nullopt
+                    : std::optional(ownerOf(*function, surveyed));
+      };
+      foreign.fixes = &fixes();
+      checkForeign(compiler.getASTContext(), *out, foreign);
+      owner.reset();
+    }
     fixes().evidence(out->wants, out->evidence);
     if (out->survey)
       fixes().files(out->files);
@@ -3828,6 +4045,11 @@ private:
         records.push_back(record);
       const auto *function = llvm::dyn_cast<clang::FunctionDecl>(declaration);
       if (function == nullptr || function->getName().empty())
+        continue;
+      // RFC 0057 §3.1: a function with a contract is what its contract
+      // says, read once, where the contract is.
+      if (const clang::FunctionDecl *contract = contractDeclaration(*function);
+          contract != nullptr && contract != function)
         continue;
       const FunctionBounds table = declarations.tableOf(*function);
       const bool annotated =

@@ -10,13 +10,15 @@
 // area it reads only to report a mismatch, so that a link touches little of
 // each object:
 //
-//   "weavec-defs 2\n"  u32 count  u32 string bytes
+//   "weavec-defs 3\n"  u32 count  u32 string bytes  u32 flags
 //   count entries of 40 bytes, little-endian:
 //     u8 kind, 3 bytes of zero, u32 name, u64 key, u64 hash, u32 place,
 //     u32 description, u32 users, 4 bytes of zero
 //   the strings, each ending in a zero byte (the u32s are their offsets)
 //
-// The kinds:
+// Flag 1 says the unit is a safe unit; a unit of guarded code alone has a
+// record too (RFC 0057 §7.2), which marks its object as code WeaveC
+// compiled. The kinds:
 //
 //   T  a C++ class, struct, union or enumeration other units can name (its
 //      qualified name): Clang's ODR hash of its definition, its layout (size,
@@ -31,6 +33,18 @@
 //      names in its type, with those declarations (`users`, comma-separated):
 //      C has no one-definition rule, so two units' differ only where they
 //      share a user
+//   X  RFC 0057 §7.1: a function or global safe code uses that the unit
+//      does not define, that has no row and no contract, and through which
+//      a pointer crosses (its symbol, without Mach-O's `_`): the first
+//      place, the contract the planner proposes (the description), and in
+//      `users`, separated by tabs, the use (`call`, `address`, `global`),
+//      the function it is in, the number of places and the source's name.
+//      The link finds its definition in an input that carries a record, or
+//      reports `foreign-call`
+//   K  a function the unit calls by a contract or a row of the table
+//      (hash 1 for a declared contract), N one through which nothing
+//      crosses, U one that code that is not safe calls with no contract:
+//      what the link's summary counts
 //
 // `key` is a hash of the kind and the name, `hash` of what the units must
 // agree on. Records follow one another with nothing between them (an ELF
@@ -90,6 +104,24 @@ namespace weavec::frontend {
 // The record (§5.1)
 //===----------------------------------------------------------------------===//
 
+/// The header's flags: the unit is a safe unit; the object holds code
+/// WeaveC did not compile too (a partial link's: RFC 0057, amendment).
+static constexpr std::uint32_t DefinitionsSafeUnit = 1;
+static constexpr std::uint32_t DefinitionsMixed = 2;
+
+std::string mixedRecord() {
+  std::string record = DefinitionsHeader.str();
+  const auto put = [&record](std::uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i)
+      record.push_back(static_cast<char>((value >> (8 * i)) & 0xFFU));
+  };
+  put(0);
+  put(1);
+  put(DefinitionsMixed);
+  record.push_back('\0');
+  return record;
+}
+
 /// The WeaveC annotations of a type, as text.
 static std::string annotationText(clang::QualType type,
                                   const clang::ASTContext &ast) {
@@ -128,6 +160,10 @@ struct Entry {
   std::string place;
   std::string description;
   std::set<std::string> users;
+  /// `X`: the users' text as it is.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::string usersText = {};
 };
 
 class Recorder final : public clang::RecursiveASTVisitor<Recorder> {
@@ -189,6 +225,15 @@ public:
       if (!function->isReferenced())
         return true;
       chosen = function->getFirstDecl();
+      // RFC 0057 §3: a contract is the declaration units agree on.
+      for (const clang::FunctionDecl *each : function->redecls())
+        if (!attributeText(*each).empty() &&
+            llvm::any_of(each->specific_attrs<clang::AnnotateAttr>(),
+                         [](const clang::AnnotateAttr *annotate) {
+                           return annotate->getAnnotation() ==
+                                  ForeignAnnotation;
+                         }))
+          chosen = each;
     }
     const std::string symbol = symbolOf(*chosen);
     if (symbol.empty() || !seen.insert("F" + symbol).second)
@@ -270,9 +315,44 @@ public:
   }
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
 
+  /// RFC 0057 §7.1: what the unit calls that it does not define.
+  void foreign(const SafeUnit &unit) {
+    for (const ForeignUse &use : unit.expects) {
+      // (Under the survey nothing is an error yet: the ledger lists it.)
+      if (use.surveyed || use.symbol.empty())
+        continue;
+      add({.kind = 'X',
+           .name = use.symbol,
+           .hash = 0,
+           .place = use.file + ":" + std::to_string(use.line) + ":" +
+                    std::to_string(use.column),
+           .description = use.proposal,
+           .users = {},
+           .usersText = use.use + "\t" + use.caller + "\t" +
+                        std::to_string(use.places) + "\t" + use.function});
+    }
+    const auto listed = [&](char kind, const std::string &name,
+                            std::uint64_t hash) {
+      if (!name.empty() && seen.insert(std::string(1, kind) + name).second)
+        add({.kind = kind,
+             .name = name,
+             .hash = hash,
+             .place = {},
+             .description = {},
+             .users = {}});
+    };
+    for (const ForeignFunction &each : unit.foreign)
+      if (each.safeCalls + each.guardedCalls != 0)
+        listed('K', each.function, each.contract == "declared" ? 1 : 0);
+    for (const ForeignUse &use : unit.uncrossed)
+      listed('N', use.symbol, 0);
+    for (const ForeignUse &use : unit.unchecked)
+      listed('U', use.symbol, 0);
+  }
+
   /// The record: its header, then the entries, and (C) the tags the
   /// recorded declarations name.
-  std::string text() {
+  std::string text(std::uint32_t flags) {
     for (const auto &[tag, users] : tagUsers) {
       const auto found = tags.find(tag);
       if (found == tags.end())
@@ -299,7 +379,7 @@ public:
         into.push_back(static_cast<char>((value >> (8 * i)) & 0xFFU));
     };
     for (const Entry &entry : entries) {
-      std::string users;
+      std::string users = entry.usersText;
       for (const std::string &user : entry.users) {
         if (!users.empty())
           users += ',';
@@ -315,9 +395,14 @@ public:
       put(table, string(users), 4);
       put(table, 0, 4);
     }
+    // (A record's strings are never empty: the reader tells a whole record
+    // by their last byte.)
+    if (strings.empty())
+      strings.push_back('\0');
     std::string out = DefinitionsHeader.str();
     put(out, entries.size(), 4);
     put(out, strings.size(), 4);
+    put(out, flags, 4);
     return out + table + strings;
   }
 
@@ -469,11 +554,15 @@ private:
 std::string recordDefinitions(clang::ASTContext &ast, const SafeUnit &unit) {
   // A unit compiled with -fweavec-safe is a safe unit with or without a
   // function (a file of globals), and a WEAVEC_SAFE function makes one.
-  if (unit.definedSafe.empty() && !unit.defined)
+  const bool safe = !unit.definedSafe.empty() || unit.defined;
+  // (A unit of guarded code has a record where it has an object.)
+  if (!safe && !unit.annotates)
     return {};
   Recorder recorder(ast);
-  recorder.TraverseDecl(ast.getTranslationUnitDecl());
-  return recorder.text();
+  if (safe)
+    recorder.TraverseDecl(ast.getTranslationUnitDecl());
+  recorder.foreign(unit);
+  return recorder.text(safe ? DefinitionsSafeUnit : 0);
 }
 
 //===----------------------------------------------------------------------===//
@@ -537,11 +626,25 @@ struct Records {
   DefinitionsCompared found;
   /// The input defines the allocator's symbol strongly.
   bool allocator = false;
+  /// RFC 0057 §7.2: the files WeaveC compiled (a relocatable object or an
+  /// LTO module with a record, a linked image with the mark of §7.3),
+  /// whose symbols are read if a record names a foreign use; and the
+  /// number of relocatable objects with no record.
+  std::vector<const llvm::object::SymbolicFile *> ours;
+  std::vector<std::unique_ptr<llvm::LLVMContext>> contexts;
+  std::vector<std::unique_ptr<llvm::object::IRObjectFile>> modules;
+  unsigned foreign = 0;
+  /// The bytes of each record section read, for a partial link to join.
+  std::vector<llvm::StringRef> sections;
 };
+
+/// What a read of records found: one that is whole; one that says its
+/// object holds foreign code too.
+constexpr unsigned RecordRead = 1;
+constexpr unsigned RecordMixed = 2;
 
 /// What one read of a link's inputs looks for.
 struct Wanted {
-  bool compare = true;
   llvm::StringRef allocator;
 };
 
@@ -556,18 +659,22 @@ static std::uint64_t little(const char *at, unsigned bytes) {
   return value;
 }
 
-/// The records of a section's contents.
-static void readRecords(llvm::StringRef contents, unsigned from,
-                        Records &records) {
-  constexpr std::size_t Header = DefinitionsHeader.size() + 8;
+/// The records of a section's contents; what it found (`RecordRead`,
+/// `RecordMixed`).
+static unsigned readRecords(llvm::StringRef contents, unsigned from,
+                            Records &records) {
+  constexpr std::size_t Header = DefinitionsHeader.size() + 12;
   constexpr std::size_t EntryBytes = 40;
+  unsigned any = 0;
+  records.sections.push_back(contents);
   while (contents.size() >= Header && contents.starts_with(DefinitionsHeader)) {
     const char *at = contents.data() + DefinitionsHeader.size();
     const std::uint64_t count = little(at, 4);
     const std::uint64_t bytes = little(at + 4, 4);
+    const std::uint64_t flags = little(at + 8, 4);
     const std::uint64_t size = Header + (count * EntryBytes) + bytes;
     if (contents.size() < size)
-      return;
+      return any;
     const char *table = contents.data() + Header;
     const char *strings = table + (count * EntryBytes);
     // Every string ends inside the area, and every offset is into it: a
@@ -582,8 +689,12 @@ static void readRecords(llvm::StringRef contents, unsigned from,
               inside(entry, 32);
     }
     if (!whole)
-      return;
-    ++records.found.safe;
+      return any;
+    any |= RecordRead;
+    if ((flags & DefinitionsMixed) != 0)
+      any |= RecordMixed;
+    if ((flags & DefinitionsSafeUnit) != 0)
+      ++records.found.safe;
     for (std::uint64_t i = 0; i < count; ++i) {
       const char *entry = table + (i * EntryBytes);
       records.entries.push_back(
@@ -597,20 +708,35 @@ static void readRecords(llvm::StringRef contents, unsigned from,
            .users = static_cast<std::uint32_t>(little(entry + 32, 4)),
            .from = from});
     }
-    contents = contents.drop_front(size);
+    // (A partial link pads between its inputs' sections to the alignment
+    // of the next one.)
+    contents = contents.drop_front(size).ltrim('\0');
   }
+  return any;
 }
 
-/// The records in the definitions section of `object`, if it has one.
-static void readObject(const llvm::object::ObjectFile &object, std::string from,
+/// The records in the definitions section of `object`, if it has one;
+/// whether WeaveC compiled it: it has a record, or (a linked image) the
+/// mark of an image whose every object had one (RFC 0057 §7.3).
+static bool readObject(const llvm::object::ObjectFile &object, std::string from,
                        Records &records) {
+  // (A record that says its object is a partial link of foreign code too
+  // is read for what its safe units use; the object's definitions are not
+  // WeaveC's.)
+  const auto ours = [](unsigned read) {
+    return (read & RecordRead) != 0 && (read & RecordMixed) == 0;
+  };
   ++records.found.objects;
+  const bool image = !object.isRelocatableObject();
   for (const llvm::object::SectionRef &section : object.sections()) {
     llvm::Expected<llvm::StringRef> name = section.getName();
     if (!name) {
       llvm::consumeError(name.takeError());
       continue;
     }
+    if (image &&
+        (*name == ImageMarkSectionMachO || *name == ImageMarkSectionELF))
+      return true;
     if (*name != DefinitionsSectionName && *name != DefinitionsSectionELF)
       continue;
     llvm::Expected<llvm::StringRef> contents = section.getContents();
@@ -619,10 +745,10 @@ static void readObject(const llvm::object::ObjectFile &object, std::string from,
       continue;
     }
     records.names.push_back(std::move(from));
-    readRecords(*contents, static_cast<unsigned>(records.names.size() - 1),
-                records);
-    return;
+    return ours(readRecords(
+        *contents, static_cast<unsigned>(records.names.size() - 1), records));
   }
+  return false;
 }
 
 /// Whether `file` defines `symbol` as a strong global.
@@ -663,8 +789,12 @@ static void readFile(const llvm::object::Binary &binary, std::string from,
   if (!wanted.allocator.empty() && !records.allocator &&
       (object == nullptr || object->isRelocatableObject()))
     records.allocator = definesStrongly(*file, wanted.allocator);
-  if (wanted.compare && object != nullptr)
-    readObject(*object, std::move(from), records);
+  if (object == nullptr)
+    return;
+  if (readObject(*object, std::move(from), records))
+    records.ours.push_back(file);
+  else if (object->isRelocatableObject())
+    ++records.foreign;
 }
 
 /// An LTO object (bitcode): what it defines, from its symbol table, and its
@@ -672,17 +802,16 @@ static void readFile(const llvm::object::Binary &binary, std::string from,
 /// its functions' code is not).
 static void readBitcode(llvm::MemoryBufferRef buffer, const std::string &from,
                         const Wanted &wanted, Records &records) {
-  llvm::LLVMContext context;
+  auto context = std::make_unique<llvm::LLVMContext>();
   llvm::Expected<std::unique_ptr<llvm::object::IRObjectFile>> file =
-      llvm::object::IRObjectFile::create(buffer, context);
+      llvm::object::IRObjectFile::create(buffer, *context);
   if (!file) {
     llvm::consumeError(file.takeError());
     return;
   }
   readFile(**file, from, wanted, records);
-  if (!wanted.compare)
-    return;
   ++records.found.objects;
+  bool recorded = false;
   for (const llvm::Module &module : (*file)->modules())
     for (const llvm::GlobalVariable &global : module.globals()) {
       const llvm::StringRef section = global.getSection();
@@ -697,9 +826,18 @@ static void readBitcode(llvm::MemoryBufferRef buffer, const std::string &from,
       records.copies.push_back(
           std::make_unique<std::string>(data->getRawDataValues()));
       records.names.push_back(from);
-      readRecords(*records.copies.back(),
-                  static_cast<unsigned>(records.names.size() - 1), records);
+      recorded |= readRecords(*records.copies.back(),
+                              static_cast<unsigned>(records.names.size() - 1),
+                              records) == RecordRead;
     }
+  if (!recorded) {
+    ++records.foreign;
+    return;
+  }
+  // RFC 0057 §7.2: its symbols may be asked for.
+  records.ours.push_back(file->get());
+  records.modules.push_back(std::move(*file));
+  records.contexts.push_back(std::move(context));
 }
 
 /// Reads `path`: an object, a linked image or each member of an archive.
@@ -764,7 +902,13 @@ static void readInput(const std::string &path, const Wanted &wanted,
 
 /// The comparison of what each input's read found.
 static DefinitionsCompared compareRecords(std::vector<Records> &each,
+                                          bool compare,
                                           llvm::raw_ostream &errors);
+/// RFC 0057 §7.2: the foreign uses of the inputs' records, each looked for
+/// among what the inputs WeaveC compiled define.
+static ForeignChecked checkForeignUses(const std::vector<Records> &each,
+                                       bool counts, bool partial,
+                                       llvm::raw_ostream &errors);
 
 /// Compares one entry with those met before of its kind and name.
 static void compareEntry(
@@ -792,11 +936,14 @@ static bool shareUser(llvm::StringRef a, llvm::StringRef b) {
   return false;
 }
 
-LinkRead readLink(llvm::ArrayRef<std::string> inputs, bool compare,
-                  llvm::StringRef allocator, llvm::raw_ostream &errors) {
+LinkRead readLink(llvm::ArrayRef<std::string> inputs, const LinkWanted &want,
+                  llvm::raw_ostream &errors) {
+  const bool compare = want.compare;
+  const bool counts = want.counts;
+  const llvm::StringRef allocator = want.allocator;
   // Each input read once, on its own (in parallel: reading is the cost),
   // then their entries in the link's order.
-  const Wanted wanted{.compare = compare, .allocator = allocator};
+  const Wanted wanted{.allocator = allocator};
   std::vector<Records> each(inputs.size());
   llvm::parallelFor(0, inputs.size(), [&](std::size_t i) {
     readInput(inputs[i], wanted, each[i]);
@@ -807,13 +954,187 @@ LinkRead readLink(llvm::ArrayRef<std::string> inputs, bool compare,
       read.allocator = inputs[i];
       break;
     }
-  if (!compare)
-    return read;
-  read.definitions = compareRecords(each, errors);
+  read.definitions = compareRecords(each, compare, errors);
+  read.foreign = checkForeignUses(each, counts, want.partial, errors);
+  if (want.join)
+    for (const Records &one : each)
+      for (const llvm::StringRef section : one.sections)
+        read.joined += section;
   return read;
 }
 
+/// The symbols of `file` that are defined and global, each without the
+/// `_` Mach-O puts before a C name, given to `defined`.
+static void definedSymbols(const llvm::object::SymbolicFile &file,
+                           llvm::function_ref<void(llvm::StringRef)> defined) {
+  bool underscore = false;
+  if (const auto *object = llvm::dyn_cast<llvm::object::ObjectFile>(&file))
+    underscore = object->isMachO();
+  else if (const auto *ir = llvm::dyn_cast<llvm::object::IRObjectFile>(&file))
+    underscore = llvm::Triple(ir->getTargetTriple()).isOSBinFormatMachO();
+  std::string name;
+  for (const llvm::object::BasicSymbolRef &each : file.symbols()) {
+    llvm::Expected<std::uint32_t> flags = each.getFlags();
+    if (!flags) {
+      llvm::consumeError(flags.takeError());
+      continue;
+    }
+    if ((*flags & llvm::object::BasicSymbolRef::SF_Undefined) != 0 ||
+        (*flags & llvm::object::BasicSymbolRef::SF_Global) == 0)
+      continue;
+    name.clear();
+    llvm::raw_string_ostream os(name);
+    if (llvm::Error error = each.printName(os)) {
+      llvm::consumeError(std::move(error));
+      continue;
+    }
+    llvm::StringRef symbol = name;
+    if (underscore)
+      symbol.consume_front("_");
+    // (An ELF symbol's version is not part of the name a unit uses.)
+    defined(symbol.split('@').first);
+  }
+}
+
+static ForeignChecked checkForeignUses(const std::vector<Records> &each,
+                                       bool counts, bool partial,
+                                       llvm::raw_ostream &errors) {
+  ForeignChecked checked;
+  // The uses by symbol, in the link's order; the first names the input.
+  struct Use {
+    const Recorded *first = nullptr;
+    llvm::StringRef input;
+    std::uint64_t places = 0;
+    bool defined = false;
+    /// What a unit's code that is not checked for it says of the symbol:
+    /// nothing crosses (`N`), or a pointer does and it is called from code
+    /// that is not safe (`U`).
+    bool uncrossed = false;
+    bool unchecked = false;
+  };
+  llvm::StringMap<Use> uses;
+  std::vector<llvm::StringRef> order;
+  llvm::StringSet<> contracts;
+  unsigned foreign = 0;
+  std::size_t ours = 0;
+  // (The comparison made each entry's `from` an index into the inputs'
+  // names joined in the link's order.)
+  std::vector<llvm::StringRef> names;
+  for (const Records &one : each)
+    names.insert(names.end(), one.names.begin(), one.names.end());
+  for (const Records &one : each) {
+    foreign += one.foreign;
+    ours += one.ours.size();
+    for (const Recorded &entry : one.entries) {
+      const llvm::StringRef name = entry.text(entry.name);
+      if (entry.kind == 'K') {
+        contracts.insert(name);
+      } else if (entry.kind == 'N' || entry.kind == 'U') {
+        // (Counted only for the summary line: another unit of the link may
+        // define the function, which its symbols say.)
+        if (counts)
+          (entry.kind == 'N' ? uses[name].uncrossed : uses[name].unchecked) =
+              true;
+      } else if (entry.kind == 'X') {
+        const auto [found, added] = uses.try_emplace(name);
+        if (found->second.first == nullptr) {
+          found->second.first = &entry;
+          found->second.input =
+              entry.from < names.size() ? names[entry.from] : "";
+          order.push_back(found->first());
+        }
+        llvm::SmallVector<llvm::StringRef, 4> fields;
+        entry.text(entry.users).split(fields, '\t');
+        std::uint64_t places = 1;
+        if (fields.size() > 2)
+          (void)fields[2].getAsInteger(10, places);
+        found->second.places += places;
+      }
+    }
+  }
+  checked.expected = static_cast<unsigned>(order.size());
+  checked.contracts = contracts.size();
+  checked.whole = foreign == 0 && ours != 0;
+  // (A partial link's object carries its inputs' records: the link of the
+  // image looks for what they use.)
+  if (uses.empty() || partial)
+    return checked;
+  // Only now are symbols read, and only those of the inputs WeaveC
+  // compiled: a definition anywhere else is foreign, as none is.
+  std::vector<const llvm::object::SymbolicFile *> files;
+  for (const Records &one : each)
+    files.insert(files.end(), one.ours.begin(), one.ours.end());
+  std::vector<std::vector<llvm::StringRef>> definedBy(files.size());
+  llvm::parallelFor(0, files.size(), [&](std::size_t i) {
+    definedSymbols(*files[i], [&](llvm::StringRef symbol) {
+      const auto found = uses.find(symbol);
+      if (found != uses.end())
+        definedBy[i].push_back(found->first());
+    });
+  });
+  for (const std::vector<llvm::StringRef> &symbols : definedBy)
+    for (const llvm::StringRef symbol : symbols)
+      uses[symbol].defined = true;
+  for (const auto &use : uses) {
+    if (use.second.defined || use.second.first != nullptr)
+      continue;
+    if (use.second.unchecked)
+      ++checked.unchecked;
+    else if (use.second.uncrossed)
+      ++checked.uncrossed;
+  }
+  for (const llvm::StringRef symbol : order) {
+    const Use &use = uses[symbol];
+    if (use.defined)
+      continue;
+    ++checked.missing;
+    const Recorded &entry = *use.first;
+    llvm::SmallVector<llvm::StringRef, 4> fields;
+    entry.text(entry.users).split(fields, '\t');
+    const llvm::StringRef kind = !fields.empty() ? fields[0] : "call";
+    const llvm::StringRef caller = fields.size() > 1 ? fields[1] : "";
+    const llvm::StringRef shown = fields.size() > 3 ? fields[3] : symbol;
+    const llvm::StringRef place = entry.text(entry.place);
+    const llvm::StringRef proposal = entry.text(entry.description);
+    errors << use.input << ": error: ";
+    if (kind == "global")
+      errors << "'" << shown << "' is named by safe code";
+    else if (kind == "address")
+      errors << "the address of '" << shown << "' is taken by safe code";
+    else
+      errors << "'" << shown << "' is called by safe code";
+    errors << " and no code WeaveC compiled defines it "
+              "[weavec-safe:foreign-call]\n";
+    llvm::StringRef done = "called";
+    llvm::StringRef verb = "call";
+    if (kind == "global") {
+      done = "named";
+      verb = "name";
+    } else if (kind == "address") {
+      done = "taken";
+      verb = "take";
+    }
+    errors << place << ": note: " << done << " here";
+    if (!caller.empty())
+      errors << ", in '" << caller << "'";
+    if (use.places > 1)
+      errors << " (and " << (use.places - 1) << " more place"
+             << (use.places == 2 ? "" : "s") << ")";
+    errors << "\n"
+           << place << ": note: "
+           << (kind == "global" ? "say what it points to"
+                                : "say what it does with what it is given")
+           << ": '" << proposal
+           << "'; or compile its library with weavec-cc; or " << verb
+           << " it from a function that is not safe\n";
+    errors << "note: 'weavec-cc --weavec-explain foreign-call' explains "
+              "this rule\n";
+  }
+  return checked;
+}
+
 static DefinitionsCompared compareRecords(std::vector<Records> &each,
+                                          bool compare,
                                           llvm::raw_ostream &errors) {
   // The entries stay where each input's read put them: the comparison
   // walks them in the link's order, naming their inputs from `names`.
@@ -839,8 +1160,14 @@ static DefinitionsCompared compareRecords(std::vector<Records> &each,
   llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> more;
   llvm::DenseSet<std::uint64_t> reported;
   llvm::SmallVector<const Recorded *, 4> seen;
+  if (!compare)
+    return found;
   for (const Records &one : each)
     for (const Recorded &entry : one.entries) {
+      // (RFC 0057: the foreign uses are the link check's.)
+      if (entry.kind != 'T' && entry.kind != 'F' && entry.kind != 'G' &&
+          entry.kind != 'C')
+        continue;
       const auto [met, inserted] = first.try_emplace(entry.key, &entry);
       if (inserted) {
         if (entry.kind == 'T' || entry.kind == 'C')
