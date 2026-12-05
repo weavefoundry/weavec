@@ -2,7 +2,9 @@
 // after it, whoever includes the file, without -fweavec-safe; the file that
 // includes it is not reached. An unknown `#pragma weavec` is
 // `bad-annotation`. Under a compiler that is not WeaveC it is nothing.
-// RUN: %weavec_cxx -std=c++20 -fsyntax-only -w -I%S/Inputs -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -w -I%S/Inputs -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -w -fno-weavec -I%S/Inputs -I%S/../../resources/include -DPLAIN %s
 #include "safe-file.h"
 

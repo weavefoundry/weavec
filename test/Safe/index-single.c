@@ -1,7 +1,9 @@
 // RFC 0041 §3, rule index-single: a pointer that points to one object is
 // dereferenced, not indexed or offset; a bound, an array, an allocation or
 // a local computed from one may be.
-// RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stddef.h>
 #include <stdlib.h>

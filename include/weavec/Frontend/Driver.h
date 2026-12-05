@@ -56,6 +56,11 @@ struct DriverOptions {
   /// unset, a unit compiled without optimization is checked (`full`).
   bool safeFull = false;
   bool safeChecksGiven = false;
+  /// `-fweavec-safe-bounds=found|declared` (RFC 0056 §9): whether a safe
+  /// function may index and step a pointer with no declared bound, whose
+  /// bound is then found when it runs (the default), or is rejected
+  /// (`index-single`, `call-args`).
+  bool foundBounds = true;
   /// `-f[no-]weavec-safe-survey` (RFC 0047 §7): the rules also run over the
   /// functions that are not safe, and the ledger counts their errors.
   bool survey = false;
@@ -116,8 +121,11 @@ int runCc1(llvm::ArrayRef<const char *> argv, const char *argv0);
 
 /// RFC 0049 §6: `weavec-cc --weavec-fix [options] <ledger>...` or
 /// `weavec-cc --weavec-fix [options] --` followed by a compile command.
+/// RFC 0056 §8: with `bounds` (`certain` or `likely`),
+/// `--weavec-fix-bounds`: the declarations proposed for the bounds that are
+/// found, to that level, and no error's fix.
 int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
-             void *mainAddress);
+             void *mainAddress, llvm::StringRef bounds = "");
 
 /// RFC 0040 §4.2: `weavec-cc --weavec-symbolize [<log>...]`, the runtime's
 /// symbolizer (no operand) or a saved report's rewriter.

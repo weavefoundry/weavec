@@ -514,6 +514,41 @@ void __weavec_rt_alloca_poison(uintptr_t address, uint64_t size) {
     return;
   weavecRtShadowObject(address, size, WeavecRtShadowStackDynamic, 0);
   weavecRtShadowSet(address + used, padded - used, WeavecRtShadowStackDynamic);
+  /* RFC 0056 section 3: the object's extent, in the 32 bytes or more of
+   * its redzone that no access reaches. */
+  {
+    uint64_t *const words = (uint64_t *)(address + used);
+    words[0] = WeavecRtDynamicMagic;
+    words[1] = (uint64_t)address;
+    words[2] = size;
+  }
+}
+
+int weavecRtDynamicLocalAt(uintptr_t address, uintptr_t *base,
+                           uint64_t *size) {
+  const uintptr_t top = weavecRtStackTop();
+  uintptr_t at = address & ~(uintptr_t)15;
+  unsigned long steps;
+  if (top == 0 || address < (uintptr_t)__builtin_frame_address(0) ||
+      address >= top || !weavecRtShadowReady() || !weavecRtInWindow(address))
+    return 0;
+  /* Up through the object's granules to its redzone (a gigabyte at most,
+   * as `__weavec_rt_alloca_poison` writes). */
+  for (steps = 0; steps < ((unsigned long)1 << 26) && at < top;
+       ++steps, at += 16) {
+    const unsigned char value = *weavecRtShadowOf(at);
+    const uint64_t *words = (const uint64_t *)at;
+    if (value < 0xF0)
+      continue;
+    if (value != WeavecRtShadowStackDynamic || words[0] != WeavecRtDynamicMagic ||
+        address < words[1] || address - words[1] > words[2] ||
+        ((words[2] + 15) & ~(uint64_t)15) != at - words[1])
+      return 0;
+    *base = (uintptr_t)words[1];
+    *size = words[2];
+    return 1;
+  }
+  return 0;
 }
 
 void __weavec_rt_alloca_unpoison(uintptr_t low, uintptr_t high) {
@@ -537,6 +572,9 @@ static Unit *units;
 static size_t unitCount;
 static size_t unitRoom;
 static WeavecRtLock unitLock;
+/* RFC 0056 section 3: raised when what the units define changes, so that
+ * the index of it (below) is made again. */
+static uint64_t definedGeneration = 1;
 
 static void addUnit(const Unit *unit) {
   weavecRtLock(&unitLock);
@@ -558,6 +596,7 @@ static void addUnit(const Unit *unit) {
   }
   units[unitCount] = *unit;
   __atomic_store_n(&unitCount, unitCount + 1, __ATOMIC_RELEASE);
+  __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
   weavecRtUnlock(&unitLock);
 }
 
@@ -599,6 +638,7 @@ void __weavec_rt_globals_unregister(const struct __weavec_rt_global *globals,
       --unitCount;
       break;
     }
+  __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
   weavecRtUnlock(&unitLock);
   for (i = 0; i < n; ++i)
     weavecRtShadowClear(globals[i].address,
@@ -630,6 +670,252 @@ int weavecRtFrameKnown(const struct __weavec_rt_frame *frame) {
   return 0;
 }
 
+/*===-- What the units define (RFC 0056 section 3) -------------------------===*/
+
+/* Section 3.1: the lists of extents the units registered, and the objects
+ * the runtime records for the process (its arguments and environment). */
+typedef struct {
+  const struct __weavec_rt_extent *extents;
+  uint64_t n;
+} ExtentList;
+static ExtentList *extentLists;
+static size_t extentListCount;
+static size_t extentListRoom;
+typedef struct {
+  uintptr_t address;
+  uint64_t size;
+} ProcessExtent;
+static ProcessExtent *processExtents;
+static size_t processExtentCount;
+static size_t processExtentRoom;
+
+/* Room for one more element of `size` bytes in the table `*table` of
+ * `*room`, which holds `count`; 0 when it cannot be mapped. */
+static int growTable(void **table, size_t *room, size_t count, size_t size) {
+  if (count == *room) {
+    const size_t wanted = *room != 0 ? *room * 2 : 256;
+    void *grown = mmap(NULL, wanted * size, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (grown == MAP_FAILED)
+      return 0;
+    weavecRtExcluded(grown, wanted * size);
+    if (count != 0)
+      memcpy(grown, *table, count * size);
+    /* (The old table stays mapped: a reader may hold it.) */
+    *table = grown;
+    *room = wanted;
+  }
+  return 1;
+}
+
+void __weavec_rt_extents_register(const struct __weavec_rt_extent *extents,
+                                  uint64_t n) {
+  (void)weavecRtInitialize();
+  weavecRtLock(&unitLock);
+  if (growTable((void **)&extentLists, &extentListRoom, extentListCount,
+                sizeof(ExtentList))) {
+    extentLists[extentListCount].extents = extents;
+    extentLists[extentListCount].n = n;
+    ++extentListCount;
+    __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
+  }
+  weavecRtUnlock(&unitLock);
+}
+
+void __weavec_rt_extents_unregister(const struct __weavec_rt_extent *extents,
+                                    uint64_t n) {
+  size_t i;
+  (void)n;
+  weavecRtLock(&unitLock);
+  for (i = 0; i < extentListCount; ++i)
+    if (extentLists[i].extents == extents) {
+      extentLists[i] = extentLists[extentListCount - 1];
+      --extentListCount;
+      break;
+    }
+  __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
+  weavecRtUnlock(&unitLock);
+}
+
+void weavecRtAddExtent(uintptr_t address, uint64_t size) {
+  weavecRtLock(&unitLock);
+  if (growTable((void **)&processExtents, &processExtentRoom,
+                processExtentCount, sizeof(ProcessExtent))) {
+    processExtents[processExtentCount].address = address;
+    processExtents[processExtentCount].size = size;
+    ++processExtentCount;
+    __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
+  }
+  weavecRtUnlock(&unitLock);
+}
+
+/* The index: every registered global and extent, sorted by address, made
+ * again when a unit comes or goes. A reader takes the current one without
+ * a lock; one that was replaced stays mapped. */
+typedef struct {
+  uintptr_t address;
+  uint64_t size;
+  const struct __weavec_rt_global *global;
+} Defined;
+typedef struct {
+  uint64_t generation;
+  size_t count;
+  Defined entries[];
+} DefinedIndex;
+static DefinedIndex *definedIndex;
+
+static void siftDefined(Defined *entries, size_t root, size_t count) {
+  for (;;) {
+    size_t child = 2 * root + 1;
+    Defined swap;
+    if (child >= count)
+      return;
+    if (child + 1 < count &&
+        entries[child].address < entries[child + 1].address)
+      ++child;
+    if (entries[root].address >= entries[child].address)
+      return;
+    swap = entries[root];
+    entries[root] = entries[child];
+    entries[child] = swap;
+    root = child;
+  }
+}
+
+static void sortDefined(Defined *entries, size_t count) {
+  size_t i;
+  for (i = count / 2; i-- > 0;)
+    siftDefined(entries, i, count);
+  for (i = count; i-- > 1;) {
+    const Defined swap = entries[0];
+    entries[0] = entries[i];
+    entries[i] = swap;
+    siftDefined(entries, 0, i);
+  }
+}
+
+/* The current index, made if a unit came or went since the last; null
+ * when it cannot be mapped. */
+static const DefinedIndex *definedNow(void) {
+  DefinedIndex *index = __atomic_load_n(&definedIndex, __ATOMIC_ACQUIRE);
+  const uint64_t generation =
+      __atomic_load_n(&definedGeneration, __ATOMIC_ACQUIRE);
+  size_t count = 0;
+  size_t at = 0;
+  size_t bytes;
+  size_t i;
+  uint64_t j;
+  if (index != NULL && index->generation == generation)
+    return index;
+  weavecRtLock(&unitLock);
+  index = definedIndex;
+  if (index != NULL && index->generation == definedGeneration) {
+    weavecRtUnlock(&unitLock);
+    return index;
+  }
+  for (i = 0; i < unitCount; ++i)
+    count += units[i].n;
+  for (i = 0; i < extentListCount; ++i)
+    count += extentLists[i].n;
+  count += processExtentCount;
+  bytes = sizeof(DefinedIndex) + (count + 1) * sizeof(Defined);
+  index = (DefinedIndex *)mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (index == MAP_FAILED) {
+    weavecRtUnlock(&unitLock);
+    return NULL;
+  }
+  weavecRtExcluded(index, bytes);
+  for (i = 0; i < unitCount; ++i)
+    for (j = 0; j < units[i].n; ++j) {
+      index->entries[at].address = units[i].globals[j].address;
+      index->entries[at].size = units[i].globals[j].size;
+      index->entries[at].global = &units[i].globals[j];
+      ++at;
+    }
+  for (i = 0; i < extentListCount; ++i)
+    for (j = 0; j < extentLists[i].n; ++j) {
+      const struct __weavec_rt_extent *extent = &extentLists[i].extents[j];
+      index->entries[at].address =
+          (uintptr_t)((intptr_t)(uintptr_t)extent + (intptr_t)extent->address);
+      index->entries[at].size = extent->size;
+      index->entries[at].global = NULL;
+      ++at;
+    }
+  for (i = 0; i < processExtentCount; ++i) {
+    index->entries[at].address = processExtents[i].address;
+    index->entries[at].size = processExtents[i].size;
+    index->entries[at].global = NULL;
+    ++at;
+  }
+  sortDefined(index->entries, at);
+  index->count = at;
+  index->generation = definedGeneration;
+  __atomic_store_n(&definedIndex, index, __ATOMIC_RELEASE);
+  weavecRtUnlock(&unitLock);
+  return index;
+}
+
+int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
+                      const struct __weavec_rt_global **global) {
+  const DefinedIndex *index = definedNow();
+  size_t low = 0;
+  size_t high;
+  if (index == NULL || index->count == 0)
+    return 0;
+  /* The last entry that starts at or before the address. */
+  high = index->count;
+  while (low < high) {
+    const size_t middle = low + (high - low) / 2;
+    if (index->entries[middle].address <= address)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  /* (Two literals the linker merged share their end: the one before may
+   * hold an address the later one starts after.) */
+  for (high = 0; low != 0 && high < 4; ++high) {
+    const Defined *entry = &index->entries[--low];
+    /* One past the object is its end, and in no other: the next entry
+     * starts after it. */
+    if (address - entry->address <= entry->size) {
+      *base = entry->address;
+      *size = entry->size;
+      *global = entry->global;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The program's arguments and environment, as the process got them: the
+ * two arrays and each string. */
+static void recordStrings(char **strings, size_t limit) {
+  size_t count = 0;
+  if (strings == NULL)
+    return;
+  while (count < limit && strings[count] != NULL) {
+    weavecRtAddExtent((uintptr_t)strings[count], strlen(strings[count]) + 1);
+    ++count;
+  }
+  weavecRtAddExtent((uintptr_t)strings, (count + 1) * sizeof(char *));
+}
+
+#if defined(__APPLE__) || defined(__GLIBC__)
+/* (Both pass a constructor what `main` gets.) */
+__attribute__((constructor)) static void recordArguments(int argc, char **argv,
+                                                         char **envp) {
+  if (argc > 0 && argc < (1 << 20) && argv != NULL)
+    recordStrings(argv, (size_t)argc);
+  recordStrings(envp, (size_t)1 << 16);
+}
+#else
+extern char **environ;
+__attribute__((constructor)) static void recordArguments(void) {
+  recordStrings(environ, (size_t)1 << 16);
+}
+#endif
+
 /*===-- Fortified sizes (RFC 0036 section 6) ------------------------------===*/
 
 WEAVEC_RT_SLOW void __weavec_rt_limit_fail(uintptr_t address, uint64_t width,
@@ -646,6 +932,14 @@ WEAVEC_RT_SLOW void __weavec_rt_bounds_fail(uintptr_t address, uint64_t width,
                                             const struct __weavec_rt_site *site) {
   weavecRtFailObject("pointer-out-of-bounds", "bounds of the pointer", address,
                      width, lo, hi, site);
+}
+
+/* RFC 0056 section 5: outside a found bound. */
+WEAVEC_RT_SLOW void
+__weavec_rt_found_fail(uintptr_t address, uint64_t width, uintptr_t lo,
+                       uintptr_t hi, const struct __weavec_rt_site *site,
+                       const struct __weavec_rt_question *question) {
+  weavecRtFailFound(address, width, lo, hi, site, question);
 }
 
 WEAVEC_RT_SLOW void

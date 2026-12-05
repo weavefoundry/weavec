@@ -205,6 +205,17 @@ void keptAddresses(clang::ASTContext &ast, const clang::FunctionDecl &function,
 void checkCxx(clang::ASTContext &ast, bool unitSafe, SafeUnit &unit,
               const RuleReport &report, const BoundsRules &bounds);
 
+/// RFC 0056 §8: where a declaration is, as the list of found bounds and an
+/// arrival name it: its file's absolute path, its line and its column.
+struct DeclarationPlace {
+  std::string file;
+  unsigned line = 0;
+  unsigned column = 0;
+  [[nodiscard]] std::string text() const {
+    return file + ":" + std::to_string(line) + ":" + std::to_string(column);
+  }
+};
+
 /// RFC 0049: the fixes of a unit's errors. A rule says what it wants just
 /// before it reports; the report takes the want, and the planner turns it
 /// into fixes, from what the declarations and the functions that use them
@@ -233,6 +244,23 @@ public:
   /// note to print with it, if any fix was found.
   std::optional<Note> attach(clang::SourceLocation at, RuleError &error,
                              const clang::FunctionDecl *function);
+  /// RFC 0056 §8: the declaration whose bound the error `attach` filled
+  /// last wanted (its key, name, kind and place), if it wanted one of a
+  /// declaration of the program.
+  struct Target {
+    std::string declaration;
+    std::string name;
+    std::string of;
+    std::string kind;
+    std::string file;
+    unsigned line = 0;
+    unsigned column = 0;
+  };
+  [[nodiscard]] std::optional<Target> boundTarget() const;
+  /// Where the declaration a fix of `declaration` is written on is (a
+  /// template's for an instantiation's, the first of a function's).
+  [[nodiscard]] static DeclarationPlace
+  placeOf(const clang::Decl &declaration, const clang::SourceManager &sources);
   /// C2: the bounds `other` gives that `first` (an earlier declaration of
   /// the same function) does not, written on `other`, and back.
   std::optional<Note> agree(const clang::FunctionDecl &first,

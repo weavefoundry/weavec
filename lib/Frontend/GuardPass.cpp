@@ -439,6 +439,42 @@ llvm::FunctionCallee ModuleContext::convertStringFunction() {
                                          {i64, i64, ptr}, false));
 }
 
+llvm::FunctionCallee ModuleContext::markerBound() {
+  llvm::StructType *answer = llvm::StructType::get(context, {i64, i64});
+  llvm::FunctionCallee callee = module.getOrInsertFunction(
+      BoundMarker,
+      llvm::FunctionType::get(answer, {ptr, ptr, ptr, i64, i64}, false));
+  // (Not `keep`: two questions about one pointer are one.)
+  if (auto *function = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+    function->setDoesNotThrow();
+    function->setMemoryEffects(
+        llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::Ref));
+    function->addFnAttr(llvm::Attribute::WillReturn);
+    if (options.cheapMarkers)
+      function->addFnAttr("call-inline-cost", "5");
+    for (llvm::Argument &argument : function->args())
+      if (argument.getType()->isPointerTy())
+        argument.addAttr(llvm::Attribute::getWithCaptureInfo(
+            context, llvm::CaptureInfo::none()));
+  }
+  return callee;
+}
+
+llvm::FunctionCallee ModuleContext::boundFunction() {
+  return runtime("bound", llvm::FunctionType::get(
+                              llvm::StructType::get(context, {i64, i64}),
+                              {ptr, ptr, ptr}, false));
+}
+
+llvm::FunctionCallee ModuleContext::foundFailFunction() {
+  llvm::FunctionCallee callee =
+      runtime("found_fail",
+              llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                      {i64, i64, i64, i64, ptr, ptr}, false));
+  slowPath(callee, module);
+  return callee;
+}
+
 llvm::FunctionCallee ModuleContext::escapeCheckFunction() {
   return runtime("escape_check",
                  llvm::FunctionType::get(llvm::Type::getVoidTy(context),
@@ -1117,6 +1153,9 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
   if (module.getDataLayout().getPointerSizeInBits() != 64)
     return llvm::PreservedAnalyses::all();
   guard::ModuleContext context(module, options);
+  // RFC 0056 §2: the checker's arrival marks, before anything replaces the
+  // values they name.
+  guard::readArrivals(context, module);
   // RFC 0051: nothing undefined in a safe function, before anything else
   // reads its code.
   for (llvm::Function &function : module)
@@ -1159,6 +1198,7 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
         guard::boundSafe(context, function);
       guard::verified(function);
     }
+  guard::pruneHeld(context);
   return llvm::PreservedAnalyses::none();
 }
 
@@ -1194,6 +1234,8 @@ GuardExpandPass::run(llvm::Module &module,
   guard::ModuleContext context(module, options);
   // RFC 0054 §2.2: the checked objects are their pointers again.
   guard::dropObjects(module);
+  // RFC 0056 §2: each question is the runtime's call.
+  guard::expandBounds(context, module);
   auto &functions =
       analyses.getResult<llvm::FunctionAnalysisManagerModuleProxy>(module)
           .getManager();

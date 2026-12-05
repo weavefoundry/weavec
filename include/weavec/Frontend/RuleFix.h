@@ -82,6 +82,34 @@ struct RuleError {
   std::vector<RuleFix> fixes;
 };
 
+/// RFC 0056 §8: a declaration with no bound whose bound safe functions
+/// need, so that it is found when they run: what
+/// `-fweavec-safe-bounds=declared` asks to be declared.
+struct FoundBound {
+  /// The declaration's key (a fix's `declaration`); empty for a local
+  /// whose value comes from no one declaration of the program (a library
+  /// function's result, several places).
+  std::string declaration;
+  /// A parameter's or a local's name, `Class::member`, a function (its
+  /// result), a global; and the function a parameter or a local is of.
+  std::string name;
+  std::string of;
+  /// `parameter`, `member`, `result`, `global` or `local`.
+  std::string kind;
+  /// Where it is declared (a local: where its bound is first needed).
+  std::string file;
+  unsigned line = 0;
+  unsigned column = 0;
+  /// The safe functions that need the bound, and in how many places.
+  std::vector<std::string> functions;
+  unsigned places = 0;
+  /// The rules `declared` reports at those places (`index-single`,
+  /// `call-args`).
+  std::vector<std::string> rules;
+  /// What RFC 0049's evidence proposes to declare, with its level.
+  std::vector<RuleFix> fixes;
+};
+
 /// A file of the project a unit read (§6): to refuse to edit one that
 /// changed since.
 struct ReadFile {

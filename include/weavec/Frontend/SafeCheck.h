@@ -105,6 +105,26 @@ inline constexpr llvm::StringLiteral TagMarker = "__weavec.tag";
 /// it: `ptr __weavec.object(ptr returned, i64 size)`, one object of the
 /// target's size.
 inline constexpr llvm::StringLiteral ObjectMarker = "__weavec.object";
+/// RFC 0056 §2: `ptr __weavec.arrival(ptr value, i64 arrival)`, which the
+/// checker puts around each pointer a safe function reads (from a variable,
+/// from memory, a call's result) while the unit's bounds are found: the
+/// value itself, with the index of what the unit knows of it
+/// (SafeUnit::arrivals: its element's layout and its text). GuardInsert
+/// reads the marks and takes them out before anything else sees the code.
+inline constexpr llvm::StringLiteral ArrivalMarker = "__weavec.arrival";
+/// RFC 0056 §3 (B2), amendment 29: `ptr __weavec.extent(ptr value, i64
+/// bytes)`, which the checker puts around an array a safe function converts
+/// to a pointer when the array is a member (not one its struct may extend)
+/// or a row of an array: the pointer, one object of `bytes`. GuardInsert
+/// makes it a checked object (`__weavec.object`), so that the function's
+/// accesses and the bound it passes on are the array's, not its struct's.
+inline constexpr llvm::StringLiteral ExtentMarker = "__weavec.extent";
+/// RFC 0056 §2: `{ptr, ptr} __weavec.bound(ptr pointer, ptr element, ptr
+/// question, i64 low, i64 high)`: the question GuardSafe places for an
+/// arrival whose bound is needed. `low` and `high` are the bound a safe
+/// caller held for it (§6; zero: none); GuardExpand makes it the runtime's
+/// call when they are zero.
+inline constexpr llvm::StringLiteral BoundMarker = "__weavec.bound";
 
 /// RFC 0042 §5: the compiler's own field annotations (not spellings a
 /// program writes).
@@ -196,6 +216,14 @@ struct PointerBounds {
   /// the first argument (`this`); -1 when the count is not a member.
   std::int64_t memberOffset = -1;
   std::uint64_t memberWidth = 0;
+  /// RFC 0056 §6: a parameter with no declared bound that points to an
+  /// object type: its function's body takes the bound a safe caller holds
+  /// for it. (From the declaration alone, in every mode.)
+  bool held = false;
+  /// RFC 0047 amendments 3 and 17, in a checked C++ unit: a declared bound
+  /// left to the pointer's guards. RFC 0056: not a pointer whose bound is
+  /// found (amendment 37).
+  bool guarded = false;
 
   [[nodiscard]] bool bounded() const {
     return kind == Kind::Counted || kind == Kind::Ended ||
@@ -384,6 +412,30 @@ struct SafeUnit {
     std::string baseInfo;
   };
   std::vector<CheckedCast> casts;
+  /// RFC 0056 §9: `-fweavec-safe-bounds=found` (the default): a pointer
+  /// with no declared bound is bounded by what the runtime's records show
+  /// where a safe function indexes or steps it; `declared` (false) keeps
+  /// `index-single` and `call-args` for it.
+  bool foundBounds = true;
+  /// RFC 0056 §2: what a `__weavec.arrival` mark names: the layout of the
+  /// pointer's element (a key of `layouts`) and the text of the expression
+  /// (`p`, `b->data`), which a report and the statistics print.
+  struct Arrival {
+    std::string layout;
+    std::string text;
+    /// Where the declaration the pointer is read from is (`<file>:<line>:
+    /// <column>`, as a `FoundBound` gives it), for the remark to say what
+    /// the list proposes; empty when it is read from none.
+    // A designated initializer may leave it out.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::string declared = {};
+  };
+  std::vector<Arrival> arrivals;
+  /// RFC 0056 §8: the declarations with no bound whose bound a safe
+  /// function needs, each with the functions that need it and the fixes
+  /// the evidence proposes (what `-fweavec-safe-bounds=declared` reports
+  /// as errors).
+  std::vector<FoundBound> boundsFound;
   /// RFC 0054 §3: each access of a tagged union's member in safe code.
   struct TaggedAccess {
     /// The tag's offset in its struct, its width in bytes, its mask.

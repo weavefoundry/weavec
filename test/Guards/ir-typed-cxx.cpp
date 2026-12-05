@@ -4,8 +4,8 @@
 // virtual call's vtable and slot; a string position stepped over bytes a
 // call compared is checked where it is stepped, and its reads have no
 // guard; a C library call on strings it holds is the library's own; a
-// local only safe code sees is in a plain frame. The checked build keeps
-// every guard.
+// local only its function sees is in a plain frame. The checked build
+// keeps every guard.
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -fweavec-safe-checks=full -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FULL
 #include <cstring>
@@ -68,8 +68,11 @@ __attribute__((noinline)) int sum(const int *WEAVEC_COUNTED_BY(n) a, int n) {
   return s;
 }
 
+// RFC 0056 §4: a local array passed to a function of the program has a
+// record (the function may hand it to code that asks for its bound), so it
+// is in a frame with a descriptor; one the function alone indexes is not.
 // CHECK-LABEL: define {{.*}}@_Z4filli(
-// CHECK-NOT: weavec.frame
+// CHECK: %weavec.frame = alloca
 // CHECK: call {{.*}}@_Z3sumPKii.weavec.safe(
 // CHECK: {{^}$}}
 // FULL-LABEL: define {{.*}}@_Z4filli(
@@ -79,4 +82,19 @@ int fill(int k) {
   for (int i = 0; i < 16; ++i)
     a[i] = i * k;
   return sum(a, 16);
+}
+
+// CHECK-LABEL: define {{.*}}@_Z5totali(
+// CHECK-NOT: weavec.frame
+// CHECK: {{^}$}}
+// FULL-LABEL: define {{.*}}@_Z5totali(
+// FULL: {{^}$}}
+int total(int k) {
+  int a[16];
+  for (int i = 0; i < 16; ++i)
+    a[i] = i * k;
+  int all = 0;
+  for (int i = 0; i < 16; ++i)
+    all += a[(i * k) & 15];
+  return all;
 }

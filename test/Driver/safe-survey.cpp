@@ -5,14 +5,16 @@
 // safe in every unit that includes it. The audit prints the plan: the files
 // ready to mark and those blocked, fewest errors first; the members with a
 // bound and the aliased classes.
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
 // RUN: rm -rf %t && mkdir -p %t/ledger
-// RUN: %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fweavec-safe-survey -fno-weavec-summary -fweavec-ledger=%t/ledger/ -c %s -o %t/survey.o 2>&1 | count 0
-// RUN: %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fweavec-safe-survey -fno-weavec-summary -fweavec-ledger=%t/ledger/ -c %S/Inputs/survey-other.cpp -o %t/other.o 2>&1 | count 0
+// RUN: %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fweavec-safe-survey -fweavec-safe-bounds=declared -fno-weavec-summary -fweavec-ledger=%t/ledger/ -c %s -o %t/survey.o 2>&1 | count 0
+// RUN: %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fweavec-safe-survey -fweavec-safe-bounds=declared -fno-weavec-summary -fweavec-ledger=%t/ledger/ -c %S/Inputs/survey-other.cpp -o %t/other.o 2>&1 | count 0
 // RUN: FileCheck %s --check-prefix=LEDGER < %t/ledger/survey.o.ledger.json
 // RUN: %weavec_cc --weavec-audit %t/ledger | FileCheck %s --check-prefix=AUDIT
 // RUN: %weavec_cc --weavec-audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
 // Without the survey, the ledger has no counts and the audit no plan.
-// RUN: rm -rf %t/plain && %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fno-weavec-summary -fweavec-ledger=%t/plain/ -c %s -o %t/plain.o
+// RUN: rm -rf %t/plain && %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fweavec-safe-bounds=declared -fno-weavec-summary -fweavec-ledger=%t/plain/ -c %s -o %t/plain.o
 // RUN: %weavec_cc --weavec-audit %t/plain | FileCheck %s --check-prefix=PLAIN
 #include "survey-slice.h"
 
@@ -46,7 +48,7 @@ int hits = 0; // a global that is not safe to share: its error is in the plan
 // LEDGER: "function": "first"
 // LEDGER: "surveyed": true
 // LEDGER: "partial": false
-// LEDGER: "version": 15
+// LEDGER: "version": 16
 
 // AUDIT: conversion: 3 of 7 functions safe (43%); 2 more have no error
 // AUDIT-NEXT: fixes: 0 certain, 1 likely ('weavec-cc --weavec-fix <ledger>' applies them)
@@ -61,7 +63,7 @@ int hits = 0; // a global that is not safe to share: its error is in the plan
 // AUDIT: aliased classes
 // AUDIT-NEXT: survey-slice.h:{{[0-9]+}}: Slice
 
-// JSON-DAG: "version": 10
+// JSON-DAG: "version": 11
 // JSON-DAG: "conversion": {
 // JSON-DAG: "choices": []
 // JSON-DAG: "likely": 1

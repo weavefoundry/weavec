@@ -90,9 +90,9 @@ static std::string invalidValue(llvm::StringRef arg, llvm::StringRef value,
 /// then says what is wrong with it, if anything.
 static bool consumeValueFlag(DriverOptions &options, llvm::StringRef arg,
                              std::string &error) {
-  static constexpr std::array<llvm::StringLiteral, 4> Names{
+  static constexpr std::array<llvm::StringLiteral, 5> Names{
       "-fweavec-checks", "-fweavec-ledger", "-fweavec-safe-checks",
-      "-fweavec-fix-wants"};
+      "-fweavec-fix-wants", "-fweavec-safe-bounds"};
   const auto [flag, value] = arg.split('=');
   if (!llvm::is_contained(Names, flag))
     return false;
@@ -118,6 +118,11 @@ static bool consumeValueFlag(DriverOptions &options, llvm::StringRef arg,
     } else {
       error = invalidValue(arg, value, "bounds or full");
     }
+  } else if (flag == "-fweavec-safe-bounds") {
+    if (value == "found" || value == "declared")
+      options.foundBounds = value == "found";
+    else
+      error = invalidValue(arg, value, "found or declared");
   } else if (flag == "-fweavec-fix-wants") {
     options.fixWants = value.str();
   } else {
@@ -218,6 +223,13 @@ llvm::StringRef driverFlagsHelp() {
       the default with -O1 and above), or keep their guards as well, so
       that a use after free in safe code is reported as in guarded code
       (full, the default without optimization; RFC 0048).
+  -fweavec-safe-bounds=found|declared
+      A pointer with no declared bound that a safe function indexes, steps
+      or gives to a call that reads past its first object is bounded when
+      the function runs, by the objects the runtime's records show around
+      it (found, the default; RFC 0056): the ledger and --weavec-audit list
+      these bounds. With declared such a use is an error ('index-single',
+      'call-args') and every bound is written.
   -fweavec-safe-survey, -fno-weavec-safe-survey
       Also run the rules over the functions that are not safe, without
       printing or failing on their errors: the ledger counts them by rule,
@@ -246,7 +258,16 @@ llvm::StringRef driverFlagsHelp() {
       agree are written, the rules run again on the units an edit reached,
       a likely fix that brings an error with no fix is taken out, and it
       repeats until nothing changes; files left with no error are marked
-      WEAVEC_SAFE_FILE. What is left needs judgment (--weavec-audit).
+      WEAVEC_SAFE_FILE. What is left needs judgment (--weavec-audit). It
+      writes no bound for a pointer whose bound is found (RFC 0056).
+  --weavec-fix-bounds[=certain|likely] [--dry-run] [--only=<path>,...]
+              [--rounds=<n>] [-j<n>] <ledger>...
+  --weavec-fix-bounds[=certain|likely] [options] -- <a compile command>
+      Declare the bounds that are found when safe functions run (RFC 0056):
+      the declarations the ledgers' 'found' lists propose, those the
+      evidence makes certain (the default) or the likely ones too, written
+      and checked as --weavec-fix does. A declared bound compares with a
+      count where a found one asks the runtime.
   --weavec-explain [<rule>... | all]
       Safe C's rules (RFC 0041, RFC 0042, RFC 0043): what each rejects, why,
       a rejected example and its accepted rewrite; alone, the list of rules.
@@ -704,6 +725,7 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
   // too, so that an agent can iterate on them with -fsyntax-only.
   auto safe = std::make_shared<SafeUnit>();
   safe->full = weavec.safeFull;
+  safe->foundBounds = weavec.foundBounds;
   safe->annotates = weavec.enforces() && codegen;
   safe->fast = safe->annotates && weavec.fastSafe();
   safe->cxx = lang.CPlusPlus;
@@ -752,6 +774,7 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
            .adapter = definition.adapter});
     target.errors = std::move(safe->errors);
     target.evidence = std::move(safe->evidence);
+    target.found = safe->boundsFound;
     target.files = std::move(safe->files);
     for (const SafeUnit::Field &field : safe->fields)
       target.fields.push_back({.record = field.record,
@@ -1308,6 +1331,19 @@ int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress) {
       return runExplain(argv.drop_front(2));
     if (mode == "--weavec-fix")
       return runFixer(argv.drop_front(2), argv[0], mainAddress);
+    // RFC 0056 §8.
+    if (llvm::StringRef level = mode;
+        level.consume_front("--weavec-fix-bounds")) {
+      if (level.empty() || level == "=certain")
+        return runFixer(argv.drop_front(2), argv[0], mainAddress, "certain");
+      if (level == "=likely")
+        return runFixer(argv.drop_front(2), argv[0], mainAddress, "likely");
+      llvm::errs() << "weavec-cc: error: '" << mode
+                   << "': expected '--weavec-fix-bounds', "
+                      "'--weavec-fix-bounds=certain' or "
+                      "'--weavec-fix-bounds=likely'\n";
+      return 1;
+    }
     if (mode.starts_with("-cc1")) {
       llvm::errs() << "weavec-cc: error: '" << mode
                    << "' is Clang's tool, which weavec-cc does not include; "

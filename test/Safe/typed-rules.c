@@ -1,7 +1,9 @@
 // RFC 0042 §3: the rules typed memory adds to Safe C's, each with an
 // accepted and a rejected form: counted-pair, string-write, string-index,
 // field-address, and pointer-cast and pointer-bytes tightened.
-// RUN: %weavec_cc -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stdlib.h>
 #include <string.h>

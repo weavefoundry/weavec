@@ -2404,6 +2404,502 @@ static void testUnionMember(void) {
                      "while 'kind' is 1\n") == 0);
 }
 
+/*===-- RFC 0056: the bound of a pointer with no declaration --------------===*/
+
+/* Everything `body` printed on standard error. */
+static void outputOf(void (*body)(void), char *text, size_t size) {
+  char path[] = "/tmp/weavec_rt_test_XXXXXX";
+  const int fd = mkstemp(path);
+  FILE *file;
+  text[0] = 0;
+  if (fd < 0)
+    return;
+  close(fd);
+  (void)endOf(body, path);
+  file = fopen(path, "r");
+  if (file != NULL) {
+    text[fread(text, 1, size - 1, file)] = 0;
+    fclose(file);
+  }
+  unlink(path);
+}
+
+static char byteName[] = "char";
+static struct __weavec_rt_layout byteLayout;
+/* `struct packet { long n; long data[]; }` and `struct old { long n; long
+ * data[1]; }`: a flexible array member, and the form older code gives one. */
+static char packetName[] = "struct packet";
+static char oldName[] = "struct old";
+static struct TestLayout1 packetLayout;
+static struct TestLayout1 oldLayout;
+static struct __weavec_rt_type packetType = {0x6109, 0, &packetLayout.head, 0};
+static struct __weavec_rt_type oldType = {0x610a, 0, &oldLayout.head, 0};
+static struct __weavec_rt_question aQuestion;
+static char questionFunction[] = "third";
+static char questionDeclaration[] = "p";
+
+static void makeBoundLayouts(void) {
+  static int made;
+  makeLayouts();
+  makeRowLayouts();
+  makeTallyLayout();
+  if (made)
+    return;
+  made = 1;
+  byteLayout.identity = 0x5109;
+  byteLayout.size = 1;
+  byteLayout.flags = WeavecRtLayoutPlain | WeavecRtLayoutScalar;
+  byteLayout.name = (int64_t)((intptr_t)byteName - (intptr_t)&byteLayout.name);
+  packetLayout.head.identity = 0x510a;
+  packetLayout.head.size = 8;
+  packetLayout.head.flags = WeavecRtLayoutPlain;
+  packetLayout.head.count = 1;
+  packetLayout.head.name =
+      (int64_t)((intptr_t)packetName - (intptr_t)&packetLayout.head.name);
+  packetLayout.parts[0].identity = 0x5104;
+  packetLayout.parts[0].offset = 8;
+  packetLayout.parts[0].stride = 8;
+  packetLayout.parts[0].elements = 0;
+  packetLayout.parts[0].flags = WeavecRtPartTrailing;
+  oldLayout = packetLayout;
+  oldLayout.head.identity = 0x510b;
+  oldLayout.head.size = 16;
+  oldLayout.head.name =
+      (int64_t)((intptr_t)oldName - (intptr_t)&oldLayout.head.name);
+  oldLayout.parts[0].elements = 1;
+  weavecRtSiteSet(&aQuestion.site, "rt_test.c", 5, 6, 0);
+  aQuestion.function =
+      (int64_t)((intptr_t)questionFunction - (intptr_t)&aQuestion.function);
+  aQuestion.declaration = (int64_t)((intptr_t)questionDeclaration -
+                                    (intptr_t)&aQuestion.declaration);
+}
+
+/* Whether the bound of `pointer` for elements of `element` is the `size`
+ * bytes at `low`. */
+static int boundIs(const void *pointer,
+                   const struct __weavec_rt_layout *element, const void *low,
+                   size_t size) {
+  struct __weavec_rt_question question;
+  struct __weavec_rt_bounds bounds;
+  memset(&question, 0, sizeof question);
+  bounds = __weavec_rt_bound(pointer, element, &question);
+  if (bounds.low != (uintptr_t)low || bounds.high - bounds.low != size)
+    fprintf(stderr, "rt_test: the bound of %p is %zu bytes at %p\n", pointer,
+            (size_t)(bounds.high - bounds.low), (void *)bounds.low);
+  return bounds.low == (uintptr_t)low && bounds.high - bounds.low == size;
+}
+
+static void testBoundHeap(void) {
+  /* Section 3: a block that is an array of the element's type is the run,
+   * from any element and from one past the last; a block with no type is
+   * whole elements on the pointer's alignment; a released block and null
+   * are empty. */
+  char *block;
+  struct __weavec_rt_bounds bounds;
+  makeBoundLayouts();
+  block = (char *)opaque(malloc(64));
+  __weavec_rt_note_type(block, &circleType);
+  CHECK(boundIs(block, &circleLayout.head, block, 64));
+  CHECK(boundIs(block + 32, &circleLayout.head, block, 64));
+  CHECK(boundIs(block + 64, &circleLayout.head, block, 64));
+  /* A pointer inside an element is at no object of the type. */
+  CHECK(boundIs(block + 8, &circleLayout.head, block + 8, 0));
+  /* The struct each element begins with: one object, where it is. */
+  CHECK(boundIs(block + 16, &shapeLayout, block + 16, 4));
+  free(block);
+  CHECK(boundIs(block, &circleLayout.head, block, 0));
+  CHECK(boundIs(block + 16, &circleLayout.head, block + 16, 0));
+  /* A block whose size is a multiple of its type's may be one object and
+   * its data: scalars past the first object, at no member that is an array
+   * or a record, run to the block's end and never into the first object. */
+  block = (char *)opaque(malloc(48));
+  __weavec_rt_note_type(block, &holderType);
+  CHECK(boundIs(block + 16, &longLayout, block + 16, 32));
+  CHECK(boundIs(block + 24, &longLayout, block + 16, 32));
+  CHECK(boundIs(block + 48, &longLayout, block + 16, 32));
+  CHECK(boundIs(block + 16, &holderLayout.head, block, 48));
+  free(block);
+  block = (char *)opaque(malloc(24));
+  CHECK(boundIs(block, &longLayout, block, 24));
+  CHECK(boundIs(block + 16, &longLayout, block, 24));
+  CHECK(boundIs(block + 24, &longLayout, block, 24));
+  CHECK(boundIs(block + 4, &longLayout, block + 4, 16));
+  CHECK(boundIs(block + 5, &byteLayout, block, 24));
+  free(block);
+  /* A huge block. */
+  block = (char *)opaque(malloc((size_t)40 << 20));
+  CHECK(boundIs(block + 4096, &longLayout, block, (size_t)40 << 20));
+  free(block);
+  bounds = __weavec_rt_bound(NULL, &longLayout, &aQuestion);
+  CHECK(bounds.low == 0 && bounds.high == 0);
+}
+
+static void testBoundShortPath(void) {
+  /* Section 7: a question remembers the type of a block it was given the
+   * whole of, and the next block of that type is answered from its slot
+   * alone, with the same answer. */
+  struct __weavec_rt_question question;
+  struct __weavec_rt_bounds bounds;
+  char *first;
+  char *second;
+  makeBoundLayouts();
+  memset(&question, 0, sizeof question);
+  first = (char *)opaque(malloc(48));
+  second = (char *)opaque(malloc(80));
+  __weavec_rt_note_type(first, &circleType);
+  __weavec_rt_note_type(second, &circleType);
+  bounds = __weavec_rt_bound(first + 16, &circleLayout.head, &question);
+  CHECK(bounds.low == (uintptr_t)first && bounds.high == (uintptr_t)first + 48);
+  CHECK(question.type != 0 &&
+        (question.flags & WeavecRtQuestionResolved) != 0);
+  bounds = __weavec_rt_bound(second + 64, &circleLayout.head, &question);
+  CHECK(bounds.low == (uintptr_t)second &&
+        bounds.high == (uintptr_t)second + 80);
+  /* Not on an element's boundary: the general path's answer. */
+  bounds = __weavec_rt_bound(second + 8, &circleLayout.head, &question);
+  CHECK(bounds.low == (uintptr_t)second + 8 && bounds.high == bounds.low);
+  /* A block of another type is not believed to be of this one. */
+  free(first);
+  first = (char *)opaque(malloc(48));
+  __weavec_rt_note_type(first, &rowType);
+  bounds = __weavec_rt_bound(first, &circleLayout.head, &question);
+  CHECK(bounds.low == (uintptr_t)first && bounds.high == (uintptr_t)first + 16);
+  free(first);
+  free(second);
+  /* A released block is empty on either path. */
+  bounds = __weavec_rt_bound(second, &circleLayout.head, &question);
+  CHECK(bounds.high == bounds.low);
+  /* A type whose last member is one element, after a plain header, is not
+   * remembered: a larger block of it is one object and its trailing
+   * elements, not an array of it, on either path. */
+  memset(&question, 0, sizeof question);
+  first = (char *)opaque(malloc(16));
+  second = (char *)opaque(malloc(32));
+  __weavec_rt_note_type(first, &oldType);
+  __weavec_rt_note_type(second, &oldType);
+  bounds = __weavec_rt_bound(first, &oldLayout.head, &question);
+  CHECK(bounds.low == (uintptr_t)first && bounds.high == (uintptr_t)first + 16);
+  CHECK(question.type == 0);
+  bounds = __weavec_rt_bound(second, &oldLayout.head, &question);
+  CHECK(bounds.low == (uintptr_t)second &&
+        bounds.high == (uintptr_t)second + 16);
+  free(first);
+  free(second);
+}
+
+static void testBoundEmptyElement(void) {
+  /* An element of no bytes (a GNU C empty struct) has no run, and asking
+   * for it does not divide by its size. */
+  static struct __weavec_rt_layout emptyLayout;
+  struct __weavec_rt_question question;
+  struct __weavec_rt_bounds bounds;
+  char *block;
+  makeBoundLayouts();
+  emptyLayout.identity = 0x510d;
+  emptyLayout.size = 0;
+  emptyLayout.flags = WeavecRtLayoutPlain;
+  memset(&question, 0, sizeof question);
+  block = (char *)opaque(malloc(32));
+  bounds = __weavec_rt_bound(block + 16, &emptyLayout, &question);
+  CHECK(bounds.low == (uintptr_t)block + 16 && bounds.high == bounds.low);
+  bounds = __weavec_rt_bound(block + 16, &emptyLayout, &question);
+  CHECK(bounds.low == (uintptr_t)block + 16 && bounds.high == bounds.low);
+  free(block);
+}
+
+static void testBoundMembers(void) {
+  /* (B2): a pointer into an array member runs to the member's last
+   * element, from any element and from one past the last; a record nested
+   * in each element of an array member is one object. */
+  char *block;
+  makeBoundLayouts();
+  block = (char *)opaque(malloc(40));
+  __weavec_rt_note_type(block, &tallyType);
+  CHECK(boundIs(block, &longLayout, block, 32));
+  CHECK(boundIs(block + 16, &longLayout, block, 32));
+  CHECK(boundIs(block + 32, &longLayout, block, 32));
+  /* A byte in the array is one byte: the struct holds a pointer, which no
+   * view of bytes may cover. */
+  CHECK(boundIs(block + 3, &byteLayout, block + 3, 1));
+  CHECK(boundIs(block + 33, &byteLayout, block + 33, 0));
+  free(block);
+  block = (char *)opaque(malloc(48));
+  __weavec_rt_note_type(block, &rowType);
+  CHECK(boundIs(block + 24, &cellLayout.head, block, 48));
+  CHECK(boundIs(block + 24, &circleLayout.head, block + 24, 16));
+  free(block);
+  /* An array of the struct: the member of the element the pointer is in. */
+  block = (char *)opaque(malloc(80));
+  __weavec_rt_note_type(block, &tallyType);
+  CHECK(boundIs(block + 48, &longLayout, block + 40, 32));
+  CHECK(boundIs(block + 40, &tallyLayout.head, block, 80));
+  free(block);
+}
+
+static void testBoundTrailing(void) {
+  /* A flexible array member, or a last member that is an array, in a block
+   * larger than its type runs from its first element to the block's end;
+   * the data after a header runs from the header's end. Where what comes
+   * before holds no pointer, the run starts at the block's start: the data
+   * reads its header back (sds's `s[-1]`); where it holds one, never into
+   * the header. */
+  char *block;
+  makeBoundLayouts();
+  block = (char *)opaque(malloc(40));
+  __weavec_rt_note_type(block, &packetType);
+  CHECK(boundIs(block + 8, &longLayout, block, 40));
+  CHECK(boundIs(block + 24, &longLayout, block, 40));
+  CHECK(boundIs(block + 40, &longLayout, block, 40));
+  /* The member before it is one object. */
+  CHECK(boundIs(block, &longLayout, block, 8));
+  CHECK(boundIs(block, &packetLayout.head, block, 8));
+  free(block);
+  block = (char *)opaque(malloc(48));
+  __weavec_rt_note_type(block, &oldType);
+  CHECK(boundIs(block + 8, &longLayout, block, 48));
+  CHECK(boundIs(block + 32, &longLayout, block, 48));
+  free(block);
+  /* An array member of more than one element in a block that is a multiple
+   * of its type is the member of one of an array of the type. */
+  block = (char *)opaque(malloc(80));
+  __weavec_rt_note_type(block, &tallyType);
+  CHECK(boundIs(block + 8, &longLayout, block, 32));
+  free(block);
+  /* A header and its data: `(char *)(circle + 1)`. */
+  block = (char *)opaque(malloc(40));
+  __weavec_rt_note_type(block, &circleType);
+  CHECK(boundIs(block + 16, &longLayout, block, 40));
+  CHECK(boundIs(block + 21, &byteLayout, block, 40));
+  CHECK(boundIs(block + 40, &byteLayout, block, 40));
+  CHECK(boundIs(block, &circleLayout.head, block, 16));
+  free(block);
+  /* A header that holds a pointer: its data never reaches into it. */
+  block = (char *)opaque(malloc(40));
+  __weavec_rt_note_type(block, &holderType);
+  CHECK(boundIs(block + 16, &longLayout, block + 16, 24));
+  CHECK(boundIs(block + 21, &byteLayout, block + 16, 24));
+  CHECK(boundIs(block + 40, &byteLayout, block + 16, 24));
+  free(block);
+}
+
+static char extentText[24] = "a constant of the unit";
+static long extentWords[4];
+static struct __weavec_rt_extent someExtents[2];
+static long aTypedGlobal[8] __attribute__((aligned(32)));
+
+static void testBoundDefined(void) {
+  /* Section 3.1: an object a unit defines with no redzone has its extent,
+   * while its unit is loaded; a registered global its layout. */
+  struct TestGlobal {
+    struct __weavec_rt_global global;
+  } typed;
+  makeBoundLayouts();
+  someExtents[0].address =
+      (int64_t)((intptr_t)extentText - (intptr_t)&someExtents[0]);
+  someExtents[0].size = sizeof extentText;
+  someExtents[1].address =
+      (int64_t)((intptr_t)extentWords - (intptr_t)&someExtents[1]);
+  someExtents[1].size = sizeof extentWords;
+  CHECK(boundIs(extentText + 4, &byteLayout, extentText + 4, 1));
+  __weavec_rt_extents_register(someExtents, 2);
+  CHECK(boundIs(extentText + 4, &byteLayout, extentText, sizeof extentText));
+  CHECK(boundIs(extentText + sizeof extentText, &byteLayout, extentText,
+                sizeof extentText));
+  CHECK(boundIs(&extentWords[2], &longLayout, extentWords,
+                sizeof extentWords));
+  __weavec_rt_extents_unregister(someExtents, 2);
+  CHECK(boundIs(&extentWords[2], &longLayout, &extentWords[2], 8));
+  /* A global of two tallies with no pointer of its own to hide: the array
+   * member of the one the pointer is in. */
+  memset(&typed, 0, sizeof typed);
+  typed.global.address = (uintptr_t)aTypedGlobal;
+  typed.global.size = sizeof aTypedGlobal;
+  typed.global.padded = sizeof aTypedGlobal;
+  __weavec_rt_globals_register(&typed.global, 1, NULL, 0);
+  CHECK(boundIs(&aTypedGlobal[3], &longLayout, aTypedGlobal,
+                sizeof aTypedGlobal));
+  CHECK(boundIs(&aTypedGlobal[8], &longLayout, aTypedGlobal,
+                sizeof aTypedGlobal));
+  __weavec_rt_globals_unregister(&typed.global, 1, NULL, 0);
+  CHECK(boundIs(&aTypedGlobal[3], &longLayout, &aTypedGlobal[3], 8));
+}
+
+static void testBoundArguments(void) {
+  /* The program's arguments and environment are recorded when it starts:
+   * each string, and the two vectors. */
+  extern char **environ;
+  char **vector = environ;
+  size_t count = 0;
+  static struct __weavec_rt_layout pointerLayout;
+  makeBoundLayouts();
+  pointerLayout.identity = 0x510c;
+  pointerLayout.size = sizeof(char *);
+  pointerLayout.flags = WeavecRtLayoutScalar;
+  if (vector == NULL || vector[0] == NULL)
+    return;
+  while (vector[count] != NULL)
+    ++count;
+  CHECK(boundIs(vector[0] + 1, &byteLayout, vector[0],
+                strlen(vector[0]) + 1));
+  /* (A program that called setenv has another vector: its own block.) */
+  if (!inArena(vector))
+    CHECK(boundIs(&vector[1], &pointerLayout, vector,
+                  (count + 1) * sizeof(char *)));
+}
+
+static void testBoundLocals(void) {
+  /* Section 4: a recorded local answers with its layout for its scope; a
+   * local with no record, and memory of another allocator, is one
+   * object. */
+  long storage[5]; /* a tally */
+  uint32_t depth;
+  char *mapped;
+  makeBoundLayouts();
+  CHECK(boundIs(opaque(&storage[1]), &longLayout, &storage[1], 8));
+  depth = __weavec_rt_frame_push(storage, &tallyLayout.head, sizeof storage);
+  CHECK(boundIs(opaque(&storage[1]), &longLayout, storage, 32));
+  CHECK(boundIs(opaque(&storage[4]), &longLayout, storage, 32));
+  CHECK(boundIs(opaque(storage), &tallyLayout.head, storage, 40));
+  __weavec_rt_frame_pop(depth);
+  CHECK(boundIs(opaque(&storage[1]), &longLayout, &storage[1], 8));
+  /* Two recorded locals, one ending where the other begins, the lower one
+   * recorded last: a pointer to the upper one's start is in that one, not
+   * one past the other. */
+  depth = __weavec_rt_frame_push(&storage[2], &longLayout, 16);
+  (void)__weavec_rt_frame_push(storage, &longLayout, 16);
+  CHECK(boundIs(opaque(&storage[2]), &longLayout, &storage[2], 16));
+  CHECK(boundIs(opaque(&storage[1]), &longLayout, storage, 16));
+  CHECK(boundIs(opaque(&storage[4]), &longLayout, &storage[2], 16));
+  __weavec_rt_frame_pop(depth);
+  mapped = (char *)mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(mapped != MAP_FAILED);
+  CHECK(boundIs(mapped + 16, &longLayout, mapped + 16, 8));
+  (void)munmap(mapped, 4096);
+}
+
+/* A guarded frame's descriptor: one 24-byte local at offset 64. */
+static const struct {
+  struct __weavec_rt_frame head;
+  struct __weavec_rt_frame_object object[1];
+} guardedFrame = {{0, 1, 128}, {{64, 24, 0}}};
+static const struct {
+  struct __weavec_rt_frame head;
+  struct __weavec_rt_frame_object object[1];
+} staleFrame = {{0, 1, 128}, {{32, 64, 0}}};
+
+/* Two locals that share bytes (RFC 0036 section 2), the one out of scope
+ * listed first: smaller than the one in scope, and larger. */
+static const struct {
+  struct __weavec_rt_frame head;
+  struct __weavec_rt_frame_object object[2];
+} sharedSmall = {{0, 2, 128}, {{64, 16, 0}, {64, 40, 0}}};
+static const struct {
+  struct __weavec_rt_frame head;
+  struct __weavec_rt_frame_object object[2];
+} sharedLarge = {{0, 2, 128}, {{64, 48, 0}, {64, 16, 0}}};
+
+static void testBoundSharedFrames(void) {
+  /* Of the locals of a guarded frame that hold the address, the one in
+   * scope gives the bound. */
+  unsigned char memory[256] __attribute__((aligned(32)));
+  const uintptr_t base = (uintptr_t)opaque(memory);
+  const struct __weavec_rt_frame *frames[2] = {&sharedSmall.head,
+                                               &sharedLarge.head};
+  uintptr_t *words = (uintptr_t *)memory;
+  makeBoundLayouts();
+  __weavec_rt_globals_register(NULL, 0, frames, 2);
+  weavecRtShadowSet(base, 64, WeavecRtShadowStackLeft);
+  words[0] = WeavecRtFrameMagic;
+  /* The larger is in scope: 40 bytes, then the right redzone. */
+  words[1] = (uintptr_t)&sharedSmall.head;
+  weavecRtShadowSet(base + 64, 192, WeavecRtShadowStackRight);
+  weavecRtShadowObject(base + 64, 40, WeavecRtShadowStackRight, 0);
+  CHECK(boundIs(opaque(memory + 72), &byteLayout, memory + 64, 40));
+  CHECK(boundIs(opaque(memory + 100), &byteLayout, memory + 64, 40));
+  /* The smaller is in scope: 16 bytes, then the larger's poison. */
+  words[1] = (uintptr_t)&sharedLarge.head;
+  weavecRtShadowSet(base + 64, 192, WeavecRtShadowStackRight);
+  weavecRtShadowSet(base + 80, 32, WeavecRtShadowStackScope);
+  weavecRtShadowObject(base + 64, 16, WeavecRtShadowStackScope, 0);
+  CHECK(boundIs(opaque(memory + 72), &byteLayout, memory + 64, 16));
+  weavecRtShadowSet(base, 256, WeavecRtShadowAddressable);
+  __weavec_rt_globals_unregister(NULL, 0, frames, 2);
+}
+
+static void testBoundGuardedFrames(void) {
+  /* Section 3: a local of a guarded frame answers from the frame's
+   * descriptor, found at the lowest frame word of its 64-byte left redzone
+   * (whose upper half may hold the word of a frame that began there
+   * before), and a dynamic object from the words its redzone begins with. */
+  unsigned char memory[256] __attribute__((aligned(32)));
+  const uintptr_t base = (uintptr_t)opaque(memory);
+  const struct __weavec_rt_frame *frames[2] = {&guardedFrame.head,
+                                               &staleFrame.head};
+  uintptr_t *words = (uintptr_t *)memory;
+  makeBoundLayouts();
+  __weavec_rt_globals_register(NULL, 0, frames, 2);
+  weavecRtShadowSet(base, 64, WeavecRtShadowStackLeft);
+  weavecRtShadowSet(base + 64, 32, WeavecRtShadowAddressable);
+  weavecRtShadowSet(base + 96, 160, WeavecRtShadowStackRight);
+  words[0] = WeavecRtFrameMagic;
+  words[1] = (uintptr_t)&guardedFrame.head;
+  words[4] = WeavecRtFrameMagic;
+  words[5] = (uintptr_t)&staleFrame.head;
+  CHECK(boundIs(opaque(memory + 72), &longLayout, memory + 64, 24));
+  CHECK(boundIs(opaque(memory + 64), &byteLayout, memory + 64, 24));
+  weavecRtShadowSet(base, 256, WeavecRtShadowAddressable);
+  __weavec_rt_globals_unregister(NULL, 0, frames, 2);
+  /* A variable-length array of 13 bytes. */
+  __weavec_rt_alloca_poison(base + 32, 13);
+  CHECK(boundIs(opaque(memory + 32), &byteLayout, memory + 32, 13));
+  CHECK(boundIs(opaque(memory + 44), &byteLayout, memory + 32, 13));
+  __weavec_rt_alloca_unpoison(base, base + sizeof memory);
+  CHECK(boundIs(opaque(memory + 44), &byteLayout, memory + 44, 1));
+}
+
+static char *volatile foundBlock;
+static void foundInBlock(void) {
+  __weavec_rt_found_fail((uintptr_t)foundBlock + 24, 4, (uintptr_t)foundBlock,
+                         (uintptr_t)foundBlock + 24, &trapSite, &aQuestion);
+}
+static void foundNowhere(void) {
+  static long nowhere[2];
+  __weavec_rt_found_fail((uintptr_t)nowhere + 8, 8, (uintptr_t)nowhere,
+                         (uintptr_t)nowhere + 8, &trapSite, &aQuestion);
+}
+static void foundReleased(void) {
+  __weavec_rt_found_fail((uintptr_t)foundBlock, 1, (uintptr_t)foundBlock,
+                         (uintptr_t)foundBlock, &trapSite, &aQuestion);
+}
+
+static void testBoundReports(void) {
+  /* The three forms of a found bound's report: the object the records
+   * gave, memory with no record and the declaration to bound, a released
+   * block. */
+  char text[4096];
+  makeBoundLayouts();
+  foundBlock = (char *)opaque(malloc(24));
+  CHECK(trapsIn(foundInBlock));
+  outputOf(foundInBlock, text, sizeof text);
+  CHECK(strstr(text, "weavec: pointer-out-of-bounds at rt_test.c:1:2: read "
+                     "of 4 bytes at 0x") == text);
+  CHECK(strstr(text, " is 0 bytes after the 24-byte bounds of the pointer "
+                     "at 0x") != NULL);
+  CHECK(strstr(text, "weavec: the bounds were found: 0x") != NULL);
+  CHECK(strstr(text, "the 24-byte heap object at 0x") != NULL);
+  outputOf(foundNowhere, text, sizeof text);
+  CHECK(strstr(text, "weavec: the pointer has no declared bound and 0x") !=
+        NULL);
+  CHECK(strstr(text, " has no record (memory WeaveC did not allocate or "
+                     "define): one object; declare the bound of 'p'\n") !=
+        NULL);
+  free(foundBlock);
+  outputOf(foundReleased, text, sizeof text);
+  CHECK(strstr(text, "weavec: the bounds were found: the block was "
+                     "released\n") != NULL);
+}
+
 static const struct {
   const char *name;
   void (*run)(void);
@@ -2476,6 +2972,17 @@ static const struct {
     {"type-at-untyped", testTypeAtUntyped},
     {"frame-records", testFrameRecords},
     {"union-member", testUnionMember},
+    {"bound-heap", testBoundHeap},
+    {"bound-short-path", testBoundShortPath},
+    {"bound-members", testBoundMembers},
+    {"bound-trailing", testBoundTrailing},
+    {"bound-defined", testBoundDefined},
+    {"bound-arguments", testBoundArguments},
+    {"bound-locals", testBoundLocals},
+    {"bound-guarded-frames", testBoundGuardedFrames},
+    {"bound-shared-frames", testBoundSharedFrames},
+    {"bound-empty-element", testBoundEmptyElement},
+    {"bound-reports", testBoundReports},
 };
 
 int main(int argc, char **argv) {

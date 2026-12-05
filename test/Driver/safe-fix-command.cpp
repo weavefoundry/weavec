@@ -2,11 +2,13 @@
 // command itself (with -fsyntax-only, writing no object), then fixes and
 // marks as with ledgers. The file left with no error is marked safe and
 // then compiles with the rules on.
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
 // RUN: rm -rf %t && mkdir -p %t && cp %s %t/one.cpp
-// RUN: cd %t && %weavec_cxx --weavec-fix -- %weavec_cxx -std=c++20 -c one.cpp -o one.o | FileCheck %s
+// RUN: cd %t && %weavec_cxx --weavec-fix -- %weavec_cxx -std=c++20 -fweavec-safe-bounds=declared -c one.cpp -o one.o | FileCheck %s
 // RUN: test ! -e %t/one.o
 // RUN: FileCheck %s --check-prefix=FILE < %t/one.cpp
-// RUN: cd %t && %weavec_cxx -std=c++20 -fsyntax-only one.cpp
+// RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-bounds=declared -fsyntax-only one.cpp
 #include <cstddef>
 
 int pair(const int *p) { return p[0] + p[1]; }

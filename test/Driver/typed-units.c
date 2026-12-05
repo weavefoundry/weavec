@@ -60,7 +60,7 @@ int viewed(const struct view *w) { return total(w->of); }
 // RFC 0055 §2 (D2): a fast unit tests no reference (O4 is the checked
 // build's).
 // LEDGER-NOT: "reason": "reference"
-// LEDGER: "version": 15
+// LEDGER: "version": 16
 
 // AUDIT: 2 of 3 functions safe
 // AUDIT: functions that are not safe (safe code trusts them
@@ -73,7 +73,7 @@ int viewed(const struct view *w) { return total(w->of); }
 // TWICE-NOT: view.of
 // JSON-DAG: "schema": "weavec-audit"
 // JSON-DAG: "safe": 2
-// JSON-DAG: "version": 10
+// JSON-DAG: "version": 11
 
 // TYPED: '-fweavec-typed' was removed: -fweavec-safe makes a unit safe, with typed memory and ownership (RFC 0043)
 WEAVEC_GUARDED int main(void) {

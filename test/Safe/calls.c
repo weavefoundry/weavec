@@ -1,7 +1,9 @@
 // RFC 0041 §3, rules call-args and variadic: a bounded parameter takes a
 // pointer with bounds; a variadic call is to a function the library table
 // describes, and a safe function reads no variadic arguments.
-// RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stdarg.h>
 #include <stddef.h>

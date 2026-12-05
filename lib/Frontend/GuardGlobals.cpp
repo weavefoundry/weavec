@@ -62,8 +62,84 @@ static std::string definitionOf(const llvm::GlobalVariable &global) {
   return global.getParent()->getSourceFileName();
 }
 
+/// RFC 0056 §3.1: whether the unit records the extent of `global`, which
+/// gets no redzone: a mergeable constant (every string literal), a common
+/// symbol, or a global with a section or in a group, of a size every
+/// definition of it has. (A `thread_local`'s address is each thread's.)
+static bool hasExtent(const llvm::GlobalVariable &global,
+                      const llvm::DataLayout &layout) {
+  if (global.isDeclaration() || !global.hasInitializer() ||
+      global.hasAppendingLinkage() || global.isThreadLocal() ||
+      global.getAddressSpace() != 0 || isTracked(global, layout))
+    return false;
+  if (!global.hasExactDefinition() && !global.hasCommonLinkage() &&
+      !global.hasLinkOnceODRLinkage() && !global.hasWeakODRLinkage())
+    return false;
+  const llvm::StringRef name = global.getName();
+  if (name.starts_with("llvm.") || name.starts_with("__weavec") ||
+      name.starts_with("__llvm"))
+    return false;
+  // (The compiler's own metadata is not emitted, and a section the loader
+  // reads, as Darwin's `__DATA,__objc_*`, is not the program's memory.)
+  if (global.hasSection() && (global.getSection().contains("__objc") ||
+                              global.getSection().starts_with("llvm.")))
+    return false;
+  const llvm::TypeSize size = layout.getTypeAllocSize(global.getValueType());
+  return !size.isScalable() && size.getFixedValue() != 0;
+}
+
+/// §3.1: the unit's list of `{address, size}`, the address as an offset
+/// from its field, registered when the image is loaded.
+static void recordExtents(ModuleContext &module) {
+  std::vector<llvm::GlobalVariable *> globals;
+  for (llvm::GlobalVariable &global : module.module.globals())
+    if (hasExtent(global, module.layout))
+      globals.push_back(&global);
+  if (globals.empty())
+    return;
+  llvm::LLVMContext &context = module.context;
+  auto *recordType = llvm::StructType::get(context, {module.i64, module.i64});
+  auto *arrayType = llvm::ArrayType::get(recordType, globals.size());
+  auto *array = new llvm::GlobalVariable(
+      module.module, arrayType, /*isConstant=*/true,
+      llvm::GlobalValue::PrivateLinkage, nullptr, "__weavec.extents");
+  std::vector<llvm::Constant *> records;
+  for (llvm::GlobalVariable *global : globals) {
+    const auto index = static_cast<unsigned>(records.size());
+    records.push_back(llvm::ConstantStruct::get(
+        recordType,
+        {module.relative(global, array, {0, index, 0}),
+         llvm::ConstantInt::get(
+             module.i64, module.layout.getTypeAllocSize(global->getValueType())
+                             .getFixedValue())}));
+  }
+  array->setInitializer(llvm::ConstantArray::get(arrayType, records));
+  llvm::Type *voidType = llvm::Type::getVoidTy(context);
+  auto *entryType =
+      llvm::FunctionType::get(voidType, {module.ptr, module.i64}, false);
+  const auto makeHook = [&](llvm::StringRef name, llvm::StringRef entry) {
+    auto *hook = llvm::Function::Create(
+        llvm::FunctionType::get(voidType, false),
+        llvm::GlobalValue::InternalLinkage, name, module.module);
+    hook->setDoesNotThrow();
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(context, "", hook));
+    builder.CreateCall(
+        module.runtime(entry, entryType),
+        {array, llvm::ConstantInt::get(module.i64, records.size())});
+    builder.CreateRetVoid();
+    return hook;
+  };
+  llvm::appendToGlobalCtors(
+      module.module, makeHook("__weavec.extents.register", "extents_register"),
+      1);
+  llvm::appendToGlobalDtors(
+      module.module,
+      makeHook("__weavec.extents.unregister", "extents_unregister"), 1);
+}
+
 void instrumentGlobals(ModuleContext &module) {
   const llvm::DataLayout &layout = module.layout;
+  recordExtents(module);
   std::vector<llvm::GlobalVariable *> globals;
   for (llvm::GlobalVariable &global : module.module.globals())
     if (isTracked(global, layout))

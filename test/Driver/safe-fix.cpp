@@ -6,8 +6,10 @@
 // error WEAVEC_SAFE_FILE; writes its log; and refuses a file that changed
 // since its ledger was written, writing nothing and its log. A dry run
 // writes nothing.
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
 // RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/fix-buffer.h %S/Inputs/fix-count.cpp %t/ && cp %s %t/main.cpp
-// RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-ledger=%t/ledger/ -fsyntax-only main.cpp fix-count.cpp
+// RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-safe-bounds=declared -fweavec-ledger=%t/ledger/ -fsyntax-only main.cpp fix-count.cpp
 // RUN: cd %t && %weavec_cxx --weavec-fix --dry-run %t/ledger | FileCheck %s --check-prefix=DRY
 // RUN: cmp %S/Inputs/fix-buffer.h %t/fix-buffer.h
 // An earlier run's ledger left in the fixer's run directory is not read.
@@ -21,11 +23,11 @@
 // functions left to decide guarded), and runs.
 // RUN: cd %t && %weavec_cxx -std=c++20 -O1 main.cpp fix-count.cpp -o %t/prog && %t/prog | FileCheck %s --check-prefix=OUT
 // A second survey and fixer apply nothing.
-// RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-ledger=%t/again/ -fsyntax-only main.cpp fix-count.cpp
+// RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-safe-bounds=declared -fweavec-ledger=%t/again/ -fsyntax-only main.cpp fix-count.cpp
 // RUN: cd %t && %weavec_cxx --weavec-fix %t/again | FileCheck %s --check-prefix=AGAIN
 // A file edited after the survey is not written.
 // RUN: mkdir -p %t/s && cd %t/s && echo 'int pair(const int *p) { return p[0] + p[1]; }' > stale.cpp
-// RUN: cd %t/s && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-ledger=%t/s/ledger/ -fsyntax-only stale.cpp && echo "// edited" >> stale.cpp
+// RUN: cd %t/s && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-safe-bounds=declared -fweavec-ledger=%t/s/ledger/ -fsyntax-only stale.cpp && echo "// edited" >> stale.cpp
 // RUN: cd %t/s && not %weavec_cxx --weavec-fix %t/s/ledger 2>&1 | FileCheck %s --check-prefix=STALE
 // RUN: FileCheck %s --check-prefix=STALELOG < %t/s/weavec-fix/weavec-fix.json
 #include "fix-buffer.h"

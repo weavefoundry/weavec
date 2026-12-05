@@ -1,7 +1,9 @@
 // RFC 0041 §3: every error carries a note with the accepted form. RFC 0049
 // §2: when the compiler can write the form, the note says the text at the
 // declaration; when it cannot, it gives the rule's form.
-// RUN: not %weavec_cc -fsyntax-only -fno-caret-diagnostics %s 2>&1 | FileCheck %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: not %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fno-caret-diagnostics %s 2>&1 | FileCheck %s
 #include <weavec.h>
 
 WEAVEC_SAFE int first(const int *p) {

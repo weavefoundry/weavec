@@ -31,6 +31,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/ValueMap.h"
 
 #include <cstdint>
 #include <map>
@@ -51,6 +52,9 @@ inline constexpr unsigned SiteNullOk = 8;
 /// passes.
 inline constexpr unsigned SiteTyped = 16;
 inline constexpr unsigned SiteBelieved = 32;
+/// RFC 0056 §5: a found bound's comparison where a pointer is stored,
+/// passed or returned (`bounds-conversion`), not at an access.
+inline constexpr unsigned SiteConvert = 64;
 
 /// The markers GuardInsert puts before accesses and GuardExpand turns into
 /// checks:
@@ -94,6 +98,13 @@ inline constexpr unsigned MarkerBelieved = 1U << 18U;
 /// RFC 0048 §6.4: a read-only library call of a safe function whose
 /// arguments are strings it holds: called as it is, not redirected.
 inline constexpr llvm::StringLiteral InHandMetadata = "weavec.inhand";
+/// RFC 0056 §5: on a call GuardLibrary redirected to the runtime's checked
+/// version in a safe function whose unit finds bounds: the row's name and
+/// the number of its arguments, the call argument its first became, and the
+/// call argument that
+/// is the limit of what the call writes (-1: none), so that GuardSafe can
+/// compare what the row accesses through a pointer whose bound was found.
+inline constexpr llvm::StringLiteral WrappedMetadata = "weavec.wrapped";
 /// RFC 0048 §3: a string marker at a fast unit's entry: in constant time
 /// when the string is in a live heap block.
 inline constexpr unsigned MarkerHeapString = 1U << 19U;
@@ -231,6 +242,28 @@ public:
   /// heap block (`heap-use-after-free`).
   llvm::FunctionCallee referenceFailFunction();
   llvm::FunctionCallee convertStringFunction();
+  /// RFC 0056 §2: the question a safe function asks once where a pointer
+  /// with no declared bound arrives and its bound is needed,
+  ///
+  ///   {i64, i64} __weavec.bound(ptr pointer, ptr layout, ptr question,
+  ///                             i64 heldLow, i64 heldHigh)
+  ///
+  /// whose answer is the bound a caller held (§6) when `heldLow` is not
+  /// zero and the runtime's otherwise. It reads only memory the program
+  /// cannot name, does not unwind and returns, so that the optimizer merges
+  /// two questions about one pointer and moves one out of a loop that calls
+  /// nothing; GuardExpand makes it `__weavec_rt_bound`.
+  llvm::FunctionCallee markerBound();
+  /// §3: `{low, high} __weavec_rt_bound(pointer, layout, question)`.
+  llvm::FunctionCallee boundFunction();
+  /// An access or a conversion outside a found bound: `bounds_fail`'s
+  /// arguments and the question, for the report's lines.
+  llvm::FunctionCallee foundFailFunction();
+  /// §2: the pointers the checker marked where a safe function reads them
+  /// (`__weavec.arrival`), with the index of their record in
+  /// SafeUnit::arrivals; a value that replaces one (a promoted local's)
+  /// takes its entry.
+  llvm::ValueMap<llvm::Value *, unsigned> arrivals;
 
   /// RFC 0042: the field annotations' state.
   TypedState typedState;
@@ -351,6 +384,11 @@ void placeLocals(ModuleContext &module, llvm::Function &function);
 [[nodiscard]] std::uint64_t typeKey(const ModuleContext &module,
                                     llvm::StringRef name, bool array);
 void boundSafe(ModuleContext &module, llvm::Function &function);
+/// RFC 0056 §6: once every safe function has its comparisons, a body that
+/// reads nothing of a slot of its `held` array is passed none for it by the
+/// callers that see the body, and a caller that only passed its own
+/// parameter's bound on stops reading it in turn.
+void pruneHeld(ModuleContext &module);
 
 /// RFC 0042 (GuardTyped.cpp). Reads the field annotations of the module's
 /// functions into `module.typedState` (those of typed functions) and
@@ -611,6 +649,12 @@ bool arrayNew(const llvm::CallBase &call);
 void expandTypeMarkers(ModuleContext &module, llvm::Function &function);
 /// Clang's declarations of the markers, once none is called.
 void dropTypeMarkerDeclarations(const llvm::Module &ir);
+/// RFC 0056 §2: reads the checker's arrival marks into `module.arrivals`
+/// and removes them; first, before anything replaces a marked value.
+void readArrivals(ModuleContext &module, const llvm::Module &ir);
+/// In GuardExpand: each question is the runtime's call, or the bound a
+/// caller held.
+void expandBounds(ModuleContext &module, const llvm::Module &ir);
 /// §2.2: what a checked conversion gives, `__weavec.object(p, size,
 /// extent)`, is one object of `size` bytes: its size, when `value` is one.
 [[nodiscard]] std::optional<std::uint64_t>

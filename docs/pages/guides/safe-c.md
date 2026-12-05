@@ -31,11 +31,11 @@ The first error of a compile names the command that explains its rule: `weavec-c
 
 ## Bounds
 
-A pointer in a safe function points to **one object** unless its declaration says how many. The annotations go after the `*` of a pointer type, on parameters, results, fields and globals:
+A pointer in a safe function is indexed and stepped inside its **bound**. Its declaration may say how many elements it points to; when it says nothing, the bound is **found** when the function runs, from what the runtime knows of the object the pointer points into ([found bounds](#found-bounds), [RFC 0056](/rfcs/0056-bounds-without-declarations/)). The annotations go after the `*` of a pointer type, on parameters, results, fields and globals:
 
 | Annotation                                                   | The pointer points to                                                                                  |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| none                                                         | one object of its type                                                                                 |
+| none                                                         | the objects of its type around it that the runtime's records give, found when the function runs        |
 | `WEAVEC_COUNTED_BY(n)`                                       | `n` elements; `n` names an integer parameter, or is an integer constant or a macro that expands to one |
 | `WEAVEC_SIZED_BY(n)`                                         | `n` bytes                                                                                              |
 | `WEAVEC_ENDED_BY(e)`                                         | the elements before `e`, another pointer parameter                                                     |
@@ -69,6 +69,42 @@ WEAVEC_SAFE size_t length(const char *WEAVEC_NULL_TERMINATED s) {
   return n;
 }
 ```
+
+### Found bounds
+
+A safe function that indexes a pointer with no declared bound compiles. Where the pointer arrives (a parameter, a load of a field, a call's result, a global) and is then indexed or stepped, the compiler asks the runtime once for its bound, and every access is compared with the answer as with a declared count:
+
+```c
+struct buffer { char *data; size_t length; };   /* no annotation */
+
+WEAVEC_SAFE void put(struct buffer *b, size_t i, char c) {
+  b->data[i] = c;              /* outside the block data points into: stops */
+}
+```
+
+The runtime knows the extent and the type of every heap block, every global of a unit `weavec-cc` compiled, and every local array a safe function passes on. Its answer is the run of objects of the pointer's type around the pointer: a whole `int` array, the array member a pointer points into (not the rest of its struct), the data after a struct header, a string literal. Memory it has no record of (another allocator's, a mapping, a library's static buffer) is one object. A released block has no bytes. A pointer the function makes where it names a member (`s->items`, `grid[1]`, `&s->count`) is bounded by that member, wherever it goes next. A safe caller that holds a pointer's bound (an array it sees, a declared count, a bound it found) passes it with the call, so the callee asks nothing.
+
+An access outside the bound stops, and the report says where the bound came from:
+
+```text
+weavec: pointer-out-of-bounds at put.c:4:16: write of 1 bytes at 0xbc80000040
+weavec: 0xbc80000040 is 0 bytes after the 64-byte bounds of the pointer at 0xbc80000000
+weavec: the bounds were found: 0xbc80000000 is 0 bytes inside the 64-byte heap block of type 'char' at 0xbc80000000, allocated by thread T0:
+```
+
+A found bound is the object's extent, not what the program means: a read of `data[length]` in a block of 64 bytes passes. A declared bound (`char *WEAVEC_COUNTED_BY(length) data`) stops it, asks nothing when the function runs, and documents the interface. So a found bound is listed, not hidden:
+
+- `-fweavec-summary` ends the unit's line with `…; 4 bounds found`, and `-Rpass=weavec-safe` gives a remark for each, with the declaration that would compare with a count instead:
+
+  ```text
+  list.c:10:1: remark: the bound of 'values' is found when 'sum' runs; 'const int *WEAVEC_COUNTED_BY(n) values' compares with a count instead [-Rpass=weavec-safe]
+  ```
+
+- The ledger lists each declaration once, with the functions that need it and the bound its uses propose; `weavec-cc --weavec-audit` prints the list, the declaration most functions need first.
+- `weavec-cc --weavec-fix-bounds <ledger>...` (after a survey, `-fweavec-safe-survey`) writes the proposals the evidence makes certain; `--weavec-fix-bounds=likely` writes the likely ones too. A likely bound that is too small stops a program that ran, so run the tests after it.
+- `WEAVEC_RT_STATS=1` prints how many bounds were found, how many had no record, and the sites that asked most.
+
+`-fweavec-safe-bounds=declared` is the language before RFC 0056: a pointer with no bound points to one object, it is not indexed or stepped (`index-single`), and it is not passed where a declaration gives a bound or to a library call that may access more (`call-args`). Use it for code whose list is empty and should stay so. The two modes link together.
 
 ### Borrowed and escaping pointers
 
@@ -312,13 +348,13 @@ Each error ends with `[weavec-safe:<rule>]`. The [rules reference](/reference/ru
 
 | Rule             | Rejects                                                                                                                                                 |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `index-single`   | indexing or offsetting a pointer to one object (`p[1]`, `p + 2`, `p++`); `p[0]` is `*p`                                                                 |
+| `index-single`   | stepping a pointer with no element type (`void *`), reading a pointer declared to no element; under `declared`, indexing a pointer to one object        |
 | `int-to-pointer` | an integer converted to a pointer, other than the constant null                                                                                         |
 | `pointer-cast`   | a conversion that could forge a pointer and is not one the runtime checks (a `void *` to a struct, a struct to one that begins with it, `container_of`) |
 | `pointer-bytes`  | writing an object that holds pointers as bytes, or copying or zeroing part of one                                                                       |
 | `union-pointer`  | reading a member that holds a pointer of a union without a tag; a tagged union's member's address, or the union apart from its struct                   |
 | `escape`         | keeping a pointer parameter after the call (stored in memory, returned) unless it is `WEAVEC_ESCAPES` or `WEAVEC_LIFETIMEBOUND`                         |
-| `call-args`      | a pointer to one object passed, stored or returned where a declaration gives a bound, or given to a library call that may access more                   |
+| `call-args`      | a local or member taken by `&` given to a library call that may access more; under `declared`, a pointer to one object where a bound is declared        |
 | `variadic`       | a variadic call the [library table](https://github.com/weavefoundry/weavec/blob/main/lib/Core/LibrarySpec.txt) does not describe                        |
 | `no-asm`         | inline assembly, `setjmp`, `longjmp`, `__builtin_frame_address`, computed `goto`                                                                        |
 | `unsafe-block`   | a `WEAVEC_UNSAFE` block inside a safe function                                                                                                          |
@@ -340,11 +376,11 @@ A rule never tries to prove something about the code: it rejects a construct. Wh
 
 ## What runs
 
-- An access through a pointer with bounds is compared against them; outside, the program stops with `pointer-out-of-bounds`. A pointer loaded from a field is bounded by the field's declaration (`WEAVEC_ENDED_BY` fields, and counts in another struct, are not used: those loads keep their guards). An access at a constant offset inside one object needs no check; an element at an index is one comparison of the index with the count, which the optimizer hoists out of loops and removes where the loop's own test implies it.
+- An access through a pointer with bounds, declared or found, is compared against them; outside, the program stops with `pointer-out-of-bounds`. A pointer loaded from a field is bounded by the field's declaration (`WEAVEC_ENDED_BY` fields, and counts in another struct, are not used: those loads keep their guards). An access at a constant offset inside one object needs no check; an element at an index is one comparison of the index with the count, which the optimizer hoists out of loops and removes where the loop's own test implies it.
 - A store of a pointer into a field is compared with the field's bound (`bounds-conversion` when it does not cover it), and so are arguments of safe functions and the results they return. A count that grows alone (`n++`) is checked against the shadow.
 - A string is read at its current byte and stepped forward where a test showed the byte was not zero (the loop's own test in `while (*s) s++;`): no check at all. In a fast unit (RFC 0048) a step no test covers (`p += 4` after `strncmp(p, "<!--", 4)`) tests the bytes it steps over where it is made, a load of each up to the terminator, and is then a string position too: it is handed on and returned with no search, and a read-only library call on strings the function holds (`strncmp`, `strlen`) calls the C library itself. A string that code which is not safe hands in is taken in constant time when it lies in a live heap block.
 - Calls between safe functions, in one file or in another file that declares the callee `WEAVEC_SAFE`, go to the callee's body with no check of the shadow. Code that is not safe calls the function's entry, which checks each pointer argument against the shadow once, a bounded one over its bounds; an escaping or owned argument must not point into a stack (`stack-escape`, reported at the call). In a fast unit a local placed on the heap takes a block of its type's pool (RFC 0048 §5.1).
-- Library calls whose accesses are given by sizes (`memcpy`, `memset`, `fread`, …) compare the sizes with their arguments' bounds. A pointer to one object given to one with a size that may be more than the object is `call-args` when the function compiles (RFC 0050 §5.1), not a stop in a test: declare it with its count.
+- Library calls whose accesses are given by sizes (`memcpy`, `memset`, `fread`, …) compare the sizes with their arguments' bounds. A pointer with no declared bound is compared with its found bound; the address of a local or a member given to one with a size that may be more than the object is `call-args` when the function compiles (RFC 0050 §5.1).
 - In the checked build, a reference loaded from a field and used is tested not to point into a released block (`heap-use-after-free`).
 - An access through a pointer whose bound is unknown (loaded from a place no declaration bounds, such as `*pp` or an array of pointers outside a struct, or through `void *`) keeps its guard.
 
@@ -400,8 +436,8 @@ size_t length_of(struct object *o) {
 ## Converting a module
 
 1. Compile the file with `-fsyntax-only -fweavec-safe` and read the errors (`--weavec-explain` for any rule that is new to you); mark functions that need inline assembly or `setjmp` `WEAVEC_GUARDED` first.
-2. Let the compiler write what it can: `weavec-cc --weavec-fix -- <the file's compile command>` gives indexed pointers the bounds their uses agree on (a `memcpy`'s count, a loop's comparison, a byte tested against zero), marks the parameters a function keeps `WEAVEC_ESCAPES` and the ones it returns `WEAVEC_LIFETIMEBOUND`, runs the rules again and repeats ([`fix`](/reference/rules/#fix), RFC 0049). Each error it cannot fix says in its note what to write. For a whole project, survey the build (`-fweavec-safe-survey -fweavec-ledger=ledger/`) and give `--weavec-fix` the ledger directory.
-3. Give the pointers the fixer left a bound, and new `call-args` errors show the callers that pass pointers without bounds.
+2. Let the compiler write what it can: `weavec-cc --weavec-fix -- <the file's compile command>` marks the parameters a function keeps `WEAVEC_ESCAPES` and the ones it returns `WEAVEC_LIFETIMEBOUND`, and writes the other fixes errors carry, runs the rules again and repeats ([`fix`](/reference/rules/#fix), RFC 0049). Each error it cannot fix says in its note what to write. For a whole project, survey the build (`-fweavec-safe-survey -fweavec-ledger=ledger/`) and give `--weavec-fix` the ledger directory. Bounds are not errors: a pointer the file indexes with no declared bound has its bound [found](#found-bounds) when it runs.
+3. Read the list of found bounds (`weavec-cc --weavec-audit ledger/`) and declare the ones that are interfaces: `weavec-cc --weavec-fix-bounds ledger/` writes the certain proposals (a `memcpy`'s count, a loop's comparison, a byte tested against zero), `=likely` the rest it can propose. Run the tests after each round. A declared bound stops an index past what the program means, and asks nothing when it runs.
 4. Declare the owners: each pointer field that owns its block, each function that returns a block for the caller to release (its result), and each one that takes a block from its caller (its parameter) `WEAVEC_OWNED`. Annotate the function pointer types of allocation hooks too. Pointer fields that do not own stay references. Then fix the ownership errors: a release on each early return, a destructor that releases each owner field, `realloc` into a local, `NULL` after a release from a struct the caller owns, `const` on parameters a callee only reads.
 5. Say each union's tag (`--weavec-fix` writes `WEAVEC_TAGGED_BY` and `WEAVEC_WHEN` when every read of the union's members is under a test of one field) and keep the conversions as they are: a `void *` callback context, a struct taken as the struct that begins with it and `container_of` are checked when they run. Keep what cannot be typed (a release through a back pointer, ownership that depends on a flag) in a few `WEAVEC_GUARDED` helpers.
 6. String helpers that edit in place (trimming, splitting) take a counted buffer; struct initialization allocates into locals first.
@@ -411,7 +447,7 @@ An `owner-leak` or `owner-moved` error in code that used to compile is often a r
 
 ## Writing new code, or porting from another language
 
-Safe C reads like the C an agent would write anyway, with the bounds and the ownership a Rust port would carry in its types written as annotations:
+Safe C reads like the C an agent would write anyway, with the bounds and the ownership a Rust port would carry in its types written as annotations. A bound need not be written for the code to compile (it is [found](#found-bounds)), but declare the bounds of interfaces, the parameters and fields others index: a declared count is the length the program means, it costs nothing to look up, and it is what a reader and the next agent see. `-fweavec-safe-bounds=declared` makes the compiler insist on it.
 
 - **A vector of values** is a struct with a `WEAVEC_OWNED WEAVEC_COUNTED_BY(cap)` pointer, its length and its capacity, grown as `grow` above.
 - **A vector of owners** is `T *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap)`: push takes the element `WEAVEC_OWNED`, pop and take move out with `x = v->data[i]; v->data[i] = NULL;`, and swap-remove moves the last element into the hole the same way.

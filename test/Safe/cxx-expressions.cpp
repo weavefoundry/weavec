@@ -2,7 +2,9 @@
 // raw-owner, index-single, pointer-cast, pointer-bytes, union-pointer,
 // int-to-pointer, variadic, no-asm, unsafe-block, bad-annotation and
 // not-modeled, each with accepted and rejected forms.
-// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
+// where a pointer with no declared bound is one object.
+// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <array>
 #include <bit>
 #include <coroutine>

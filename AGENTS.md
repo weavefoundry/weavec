@@ -143,9 +143,25 @@ target type is there (`bad-cast`); the runtime keeps the type of every
 heap block, registered global and recorded local, from layouts the checker
 computes (`lib/Frontend/SafeTypes.cpp` marks the forms in the AST before
 code is made, `GuardTypes.cpp` expands the marks, `runtime/weavec_types.c`
-answers). Full picture:
+answers). Since RFC 0056 a safe function indexes a pointer with no
+declared bound: where such a pointer arrives (a parameter, a load, a
+call's result, a global) and is indexed or stepped, the checker marks it
+(`__weavec.arrival`, `Arrivals` in `SafeTypes.cpp`), the pass asks the
+runtime for its bound once (`__weavec_rt_bound`, the run of objects of its
+type the records give: a heap block, a registered global's extent, a
+recorded local; memory with no record is one object), a safe caller that
+holds the bound passes it in the hidden last parameter `held` of the
+callee's body, and every access is compared with the answer
+(`pointer-out-of-bounds`, its report saying where the bound came from);
+the checker lists each such declaration (`found`, ledger 16, audit 11) with
+the bound the planner proposes, `weavec-cc --weavec-fix-bounds` writes
+them, and `-fweavec-safe-bounds=declared` keeps the language before it
+(`index-single`, `call-args`). Full picture:
 `docs/architecture.md`. Design and the reasoning behind it: `docs/rfcs/`.
-Read `0055-a-heap-for-safe-code.md` first (the entries and the short
+Read `0056-bounds-without-declarations.md` first (found bounds: the
+arrivals and their questions, the records' answers, `held`, the list and
+`--weavec-fix-bounds`; its *Implementation amendments* and *Measured
+gates*), then `0055-a-heap-for-safe-code.md` (the entries and the short
 paths, typed `realloc`, one contract for both languages; its
 *Implementation amendments* and *Measured gates*), then
 `0054-one-of-several-types.md` (tagged unions, checked
@@ -264,7 +280,8 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 2. WeaveC's only compile-time diagnostics are Safe C's and Safe C++'s
    errors (RFC 0041, RFC 0044), each ending in `[weavec-safe:<rule>]` with
    a note, and each pinned by a `test/Safe/` test (`cxx-*.cpp` for C++);
-   RFC 0051's one exception: in a unit compiled with `-fweavec-safe`,
+   under RFC 0056 a found bound is a remark (`-Rpass=weavec-safe`), not a
+   diagnostic; RFC 0051's one exception: in a unit compiled with `-fweavec-safe`,
    Clang's `-Wreturn-type`, `-Winvalid-noreturn`, `-Wformat`,
    `-Wformat-security` and `-Wunsequenced` (and in C
    `-Wdeprecated-non-prototype`) are errors under Clang's own names
@@ -358,6 +375,7 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 | Change what a callable or a container holds (callables by their loans, the narrowing, binders and pointers to member functions, the library's containers of views, out parameters, polymorphic objects, globals, `mutable`, `= default`, results a type does not show; RFC 0053) | `anyCallable`, `reachOf`, `lambdaReach`, `changedBy`, `deepen`, `holdsCallable`, `closures`, `keptCallable`, `heldIn`, `outStored`, `onlyPolymorphic`, `known`, `shows`, `changesGlobals`, `referencesIn`, the `Global` roots and the `escape` cases of `returned` in `lib/Frontend/SafeCxxFlow.cpp`; `libraryOfViews`, `readsOnly`, `polymorphicHolder`, `mutableOwners`, `runsProgram`, `ownsBlocks`, `changesOnly` in `SafeCxxKinds.h`; tests `test/Safe/cxx-loans-*.cpp` |
 | Change what a call may reach (reach by types, results, views' shallow `const`, lambdas' changes, `call-alias` for callables, kept callables, values built from borrows; RFC 0052) | `reaches`, `writesThrough`, `pointsAt`, `borrowing`, `mayBorrow`, `keptCapture` in `lib/Frontend/SafeCxxKinds.h`; `result`, `fit`, `lambdaChanges`, `lambdaObjects`, `closures`, `keptCallable`, `keptLambdas`, the `Reached` and `Runs` ends in `lib/Frontend/SafeCxxFlow.cpp`; `keptDefault` in `SafeCxx.cpp`; E8 in `lifetime` (`SafeFix.cpp`); tests `test/Safe/cxx-reach-*.cpp` |
 | Change one of several types (tagged unions, checked conversions and downcasts, the type records, `bad-cast`, `union-member`; RFC 0054) | `lib/Frontend/SafeTypes.cpp` (`taggedUnion`, `checkedConversion`, `TypeLayouts`, `TypeMarks`: the AST marks undone while the rules run, the rules `UnionRules`, E9 `tagWant`), the gates in `SafeCheck.cpp` (`checkPointerCast`, `byteViewAllowed`, `checkGlobalInits`), `SafeCxx.cpp`, `SafeUndefined.cpp`, `clearTagged` in `SafeOwnership.cpp`; `lib/Frontend/GuardTypes.cpp` (the markers' expansion, `layoutGlobal`, `typeRecord`, `recordLocals`, `noteAllocations`, `dropObjects`), the checked object as a root in `GuardSafe.cpp` and `GuardFast.cpp`; `runtime/weavec_types.c`, the slot types in `weavec_alloc.c`; tests `test/Safe/tagged-union*.c`, `cxx-tagged-union-uses.cpp`, `checked-cast.c`, `cxx-checked-cast.cpp`, `fix-tagged.c`, `test/Guards/union-member.c`, `bad-cast.c*`, `ir-tagged.c`, `ir-cast.c*`, cases `test/cases/sum/`, `rt_test` `type-at-*`, `frame-records`, `union-member` |
+| Change found bounds (pointers with no declared bound in safe code, their questions, the records' answers, `held`, the list, `--weavec-fix-bounds`, `-fweavec-safe-bounds`; RFC 0056) | `Arrivals` and `arrivalDeclared` in `lib/Frontend/SafeTypes.cpp`; the `found` reports and `listFound` in `SafeCheck.cpp` (`libraryAccess`, the `held` flag in `Declarations`), `lambdasOf` in `SafeCxx.cpp`; `boundTarget` and `placeOf` in `SafeFix.cpp`; `findArrivals`, `placeQuestions`, `boundLibraryCalls`, `heldParameters`, `addHeld`, `pruneHeld`, `proposalOf` in `GuardSafe.cpp`, `readArrivals` and `recordLocals` in `GuardTypes.cpp`, the extents in `GuardGlobals.cpp`; the ledger's `found` list in `EnforcementLedger.cpp`, the bounds mode of `lib/Frontend/Fixer.cpp`, `-fweavec-safe-bounds` in `Driver.cpp`; `__weavec_rt_bound` in `runtime/weavec_alloc.c`, `boundOf`, `runIn`, `weavecRtBoundSlow`, `weavecRtBoundRecord` in `weavec_types.c`, the extents and `__weavec_rt_found_fail` in `weavec_guard.c`, the report's bounds line and the statistics in `weavec_report.c`; tests `test/Safe/found-bounds.c`, `bounds-declared.c`, `cxx-found-bounds.cpp`, `test/Guards/found-bounds*.c*`, `ir-found-bounds.c`, `test/Driver/found-bounds.c`, cases `test/cases/bounds/`, `rt_test` `bound-*`; the guide's "Found bounds", `docs/pages/reference/guarantees.md` (B1)–(B3) |
 | Add an annotation                    | Don't, without an RFC: `WEAVEC_UNSAFE` and Safe C's are the only ones (`UnsafeRegions.h`, `SafeCheck.h`, `weavec.h`, `docs/annotations.md`) |
 | Change build flags / warnings        | `cmake/WeaveCWarnings.cmake`, `cmake/WeaveCLLVM.cmake` |
 | Add a CI job                         | `.github/workflows/ci.yml`                             |

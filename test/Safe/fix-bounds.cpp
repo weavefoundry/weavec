@@ -6,7 +6,7 @@
 // at the declaration and carries it as a fix-it. Uses that disagree make a
 // choice, which carries none; an end is WEAVEC_COUNTED_BY(0) (C3), and a
 // constructor's initializer is checked as an assignment is (§4).
-// RUN: not %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s
+// RUN: not %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -w -ferror-limit=0 -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s
 #include <cstddef>
 #include <cstring>
 #include <string>

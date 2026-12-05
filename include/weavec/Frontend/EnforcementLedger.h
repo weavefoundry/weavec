@@ -34,7 +34,7 @@
 namespace weavec::frontend {
 
 /// The version of the `weavec-ledger` JSON this writes.
-inline constexpr unsigned EnforcementLedgerVersion = 15;
+inline constexpr unsigned EnforcementLedgerVersion = 16;
 
 /// What the pass decided for one access.
 struct LedgerRow {
@@ -143,6 +143,10 @@ struct EnforcementLedger {
   std::uint64_t typedReleases = 0;
   /// RFC 0048 §5.1: the locals placed in typed memory.
   std::uint64_t placedLocals = 0;
+  /// RFC 0056 §8: the declarations whose bound the unit's safe functions
+  /// find when they run, and the questions those functions ask.
+  std::vector<FoundBound> found;
+  std::uint64_t foundBounds = 0;
   /// RFC 0054 §5: the checked conversions and the checked accesses of a
   /// tagged union's members in safe code.
   std::uint64_t checkedCasts = 0;
@@ -227,6 +231,9 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
 [[nodiscard]] llvm::json::Value errorJson(const RuleError &error);
 bool readFix(const llvm::json::Value &value, RuleFix &fix);
 bool readError(const llvm::json::Value &value, RuleError &error);
+/// RFC 0056 §8: an entry of a unit's `found` list.
+[[nodiscard]] llvm::json::Value foundJson(const FoundBound &found);
+bool readFound(const llvm::json::Value &value, FoundBound &found);
 
 /// RFC 0042 §10, RFC 0043 §11: `weavec-cc --weavec-audit [--format=json]
 /// <ledger>...`: what a program's safe functions trust, from its ledgers

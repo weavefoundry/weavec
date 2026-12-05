@@ -3043,6 +3043,45 @@ struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address) {
   return object;
 }
 
+/*===-- Found bounds (RFC 0056 section 7) ----------------------------------===*/
+
+/* The short path: a live slot with no type, or whose type is the one the
+ * question's last general answer gave the whole block for (an array of the
+ * element's type, or bytes a plain scalar of the same size views), with
+ * the pointer on an element boundary. No lock, no layout and no counter; everything else is
+ * the general path's. */
+struct __weavec_rt_bounds
+__weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
+                  struct __weavec_rt_question *question) {
+  const uintptr_t address = (uintptr_t)pointer;
+  /* (An element of no bytes, a GNU C empty struct's, is the general
+   * path's: no whole number of them makes a block.) */
+  if (__builtin_expect(inArena(address) && slotTypes != NULL, 1) &&
+      !weavecRtStatsOn && element != NULL && element->size != 0) {
+    const SlotRef ref = slotOf(address);
+    const uint32_t word = wordOf(ref);
+    const uint32_t type =
+        __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+    /* (A block with no type is whole elements on the pointer's
+     * alignment, whatever the element.) */
+    if ((word & WeavecRtWordState) == WeavecRtLive &&
+        (type == 0 ||
+         type == __atomic_load_n(&question->type, __ATOMIC_RELAXED))) {
+      const uint32_t size = weavecRtLiveSize(word);
+      const uint32_t offset = (uint32_t)(address - ref.base);
+      const uint32_t shift = (question->flags >> WeavecRtQuestionShift) & 0xFF;
+      const uint32_t each = (uint32_t)element->size;
+      if (offset <= size &&
+          (shift != 0 ? ((offset | size) & ((1U << (shift - 1)) - 1)) == 0
+                      : offset % each == 0 && size % each == 0)) {
+        const struct __weavec_rt_bounds bounds = {ref.base, ref.base + size};
+        return bounds;
+      }
+    }
+  }
+  return weavecRtBoundSlow(address, element, question);
+}
+
 /*===-- fork ----------------------------------------------------------------===*/
 
 void weavecRtLockAll(void) {

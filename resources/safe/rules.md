@@ -79,9 +79,25 @@ Or give it a compile command: `weavec-c++ --weavec-fix -- weavec-c++ -std=c++20 
 
 ## index-single
 
-A pointer without a bound points to one object: it is dereferenced (`*p`, `p->f`, `p[0]`) but not indexed or offset (`p[i]`, `p + 2`, `p++`).
+A pointer is indexed or stepped (`p[i]`, `p + 2`, `p++`) only where the compiler knows what it points to: an element type to count by, and at least one element. A pointer with no element type (`void *`, a pointer to a function) is not stepped; a pointer declared to point to no element (`WEAVEC_COUNTED_BY(0)`, an end) is compared and subtracted but not read.
 
 ```c rejected
+void skip(void *p) { p = p + 1; }
+```
+
+```c accepted
+void skip(unsigned char *p) { p = p + 1; }
+```
+
+A pointer with an element type and no declared bound is indexed freely ([RFC 0056](/rfcs/0056-bounds-without-declarations/)): its bound is found when the function runs, from the runtime's records of the object it points into (a heap block, a global, a recorded local), or passed by a safe caller that holds it; an access outside stops with `pointer-out-of-bounds`. Memory with no record is one object. The audit lists every declaration whose bound is found, with the bound its uses propose, and `weavec-cc --weavec-fix-bounds` writes them: a declared bound compares with a count, asks nothing, and stops an index past what the program means rather than past the object.
+
+```c accepted
+int third(const int *p) { return p[2]; }
+```
+
+Under `-fweavec-safe-bounds=declared` a pointer with no bound points to one object, as before RFC 0056: it is dereferenced (`*p`, `p->f`, `p[0]`) but not indexed or offset.
+
+```c rejected declared
 int second(const int *p) { return p[1]; }
 ```
 
@@ -94,12 +110,12 @@ int second(const int *WEAVEC_COUNTED_BY(n) p, size_t n) {
 Give the declaration a bound (`WEAVEC_COUNTED_BY(n)`, `WEAVEC_SIZED_BY(n)`, `WEAVEC_ENDED_BY(e)`, `WEAVEC_NULL_TERMINATED`), or index an array or an allocation. A struct's pointer field takes the same annotations, naming a sibling field.
 
 
-_Fix_ ([`fix`](#fix)): the bound the uses agree on, on the pointer's declaration (a local's, on the parameter, member or result it comes from): `WEAVEC_COUNTED_BY(n)` when a library call or a loop's comparison counts it by `n`, `WEAVEC_ENDED_BY(e)` when it is compared with `e`, `WEAVEC_NULL_TERMINATED` when a byte of it is tested against zero, `WEAVEC_COUNTED_BY(k + 1)` when only `p[0]` to `p[k]` are read.
+_Fix_ ([`fix`](#fix)): the bound the uses agree on, on the pointer's declaration (a local's, on the parameter, member or result it comes from): `WEAVEC_COUNTED_BY(n)` when a library call or a loop's comparison counts it by `n`, `WEAVEC_ENDED_BY(e)` when it is compared with `e`, `WEAVEC_NULL_TERMINATED` when a byte of it is tested against zero, `WEAVEC_COUNTED_BY(k + 1)` when only `p[0]` to `p[k]` are read. Under the default the same proposals are the list's, written by `--weavec-fix-bounds`.
 ### In C++
 
-As in C: a raw pointer without a bound points to one object and is not indexed or stepped (the difference and the comparison of two pointers are allowed). It has a bound when its declaration gives one, when it is an array or was made from one, when it is a container's `data()` (`std::vector`, `std::string`, `std::array`, `std::span`, `std::string_view`), `main`'s `argv`, or a local assigned only such pointers. A lambda's copy of a pointer points to one object: capture a `std::span`. An iterator a library class spells as a pointer (`std::array<T, N>::iterator`) is the library's.
+As in C: a raw pointer with no element type is not stepped, a pointer declared to no element is not read, and a raw pointer with no declared bound has its bound found when the function runs (a member, a capture, an element of a container, a parameter); under `-fweavec-safe-bounds=declared` it points to one object and is not indexed or stepped (the difference and the comparison of two pointers are allowed). It has a bound when its declaration gives one, when it is an array or was made from one, when it is a container's `data()` (`std::vector`, `std::string`, `std::array`, `std::span`, `std::string_view`), `main`'s `argv`, or a local assigned only such pointers. A lambda's copy of a pointer points to one object: capture a `std::span`. An iterator a library class spells as a pointer (`std::array<T, N>::iterator`) is the library's.
 
-```cpp rejected
+```cpp rejected declared
 int third(const int *p) { return p[2]; }
 ```
 
@@ -722,9 +738,9 @@ struct Holder {
 
 ## call-args
 
-An argument for a parameter with a bound has bounds that cover it; a pointer to one object is not passed, stored or returned where a declaration gives a bound.
+An argument for a parameter with a bound has bounds that cover it, checked where the call runs; under `-fweavec-safe-bounds=declared` a pointer to one object is not passed, stored or returned where a declaration gives a bound.
 
-```c rejected
+```c rejected declared
 int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
 int one(const int *p) { return sum(p, 4); }
 ```
@@ -736,9 +752,18 @@ int four(const int *WEAVEC_COUNTED_BY(4) p) { return sum(p, 4); }
 
 Pass a pointer with bounds (an array, an allocation, a counted parameter), or declare the parameter with the same bound.
 
-Nor does a C library function access, through a pointer to one object, more bytes than the object has ([RFC 0050](/rfcs/0050-checked-once/) §5.1): `memcpy(out, in, n)` needs both declared with their count. A count that stays inside the object (`memset(p, 0, sizeof *p)`) is accepted. What a string function reads is checked when it runs.
+Nor does a C library function access, through a pointer to one object the compiler knows (a local or a member taken by `&`), more bytes than the object has ([RFC 0050](/rfcs/0050-checked-once/) §5.1). A count that stays inside the object (`memset(p, 0, sizeof *p)`) is accepted. What a string function reads is checked when it runs.
 
 ```c rejected
+void clear(void) {
+  int one = 0;
+  memset(&one, 0, 8);
+}
+```
+
+A pointer with no declared bound has its bound found where the call runs ([RFC 0056](/rfcs/0056-bounds-without-declarations/)), and a parameter declared with a bound receives the found bound, compared with the declaration's count: `memcpy(out, in, n)` and `sum(p, 4)` are accepted, stop when `n` passes either object, and are listed with the declarations they propose. Under `-fweavec-safe-bounds=declared` such a pointer is one object, and the call is rejected unless both are declared with their count.
+
+```c rejected declared
 void copy(char *out, const char *in, size_t n) { memcpy(out, in, n); }
 ```
 
@@ -753,9 +778,9 @@ void copy(char *WEAVEC_COUNTED_BY(n) out, const char *WEAVEC_COUNTED_BY(n) in,
 _Fix_ ([`fix`](#fix)): the argument's bound, from its uses, on its declaration; for a stored or returned end of its own bound (`data_ + size_`), `WEAVEC_COUNTED_BY(0)` on where it goes (certain).
 ### In C++
 
-The same for a function's, a constructor's or a member function's parameters with a bound, and for the library's that take a pointer and a count, or two pointers: `std::span(p, n)`, `std::string_view(p, n)`, `std::string(p, n)`, `append(p, n)`, `assign(p, n)`, `std::vector(first, last)`. Their pointer has a bound that covers the count, checked when it runs; in a fast unit a `std::span` or a `std::string_view` made from a pointer, or from an iterator, is checked once where it is made, since its index is checked by the library alone (RFC 0050 §2.3).
+The same for a function's, a constructor's or a member function's parameters with a bound (a pointer with no declared bound passes the bound found for it, under the default), and for the library's that take a pointer and a count, or two pointers: `std::span(p, n)`, `std::string_view(p, n)`, `std::string(p, n)`, `append(p, n)`, `assign(p, n)`, `std::vector(first, last)`. Their pointer has a bound that covers the count, checked when it runs; in a fast unit a `std::span` or a `std::string_view` made from a pointer, or from an iterator, is checked once where it is made, since its index is checked by the library alone (RFC 0050 §2.3).
 
-```cpp rejected
+```cpp rejected declared
 std::string_view view(const char *p, std::size_t n) { return std::string_view(p, n); }
 ```
 
@@ -765,9 +790,9 @@ std::string_view view(const char *WEAVEC_COUNTED_BY(n) p, std::size_t n) {
 }
 ```
 
-A raw pointer without a bound points to one object (RFC 0048), so a position is not one: a pointer computed by arithmetic from a bounded one is not returned, stored or passed where a plain pointer is declared. Declare an end `WEAVEC_COUNTED_BY(0)`, a cursor `WEAVEC_ENDED_BY(limit)` or with a count, or take `&p[i]`, which is compared with the bound. A C library function's access is checked as in C, above.
+A position is not a plain pointer (RFC 0048): a pointer computed by arithmetic from a bounded one and returned, stored or passed where a plain pointer is declared must point to an element of its bound. Under the default that is checked where it leaves, and an end stops there with `bounds-conversion` (RFC 0056 (B3)); under `-fweavec-safe-bounds=declared` it is rejected. Declare an end `WEAVEC_COUNTED_BY(0)`, a cursor `WEAVEC_ENDED_BY(limit)` or with a count, or take `&p[i]`, which is compared with the bound. A C library function's access is checked as in C, above.
 
-```cpp rejected
+```cpp rejected declared
 class Buffer {
   const char *WEAVEC_COUNTED_BY(size_) data_ = nullptr;
   std::size_t size_ = 0;

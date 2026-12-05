@@ -268,7 +268,13 @@ enum {
 /* A part inside a union; a pointer (or `bool`) of the type's own bytes,
  * whose identity is 0: what a view of the bytes as a scalar must not
  * cover. */
-enum { WeavecRtPartUnion = 1, WeavecRtPartPointer = 2 };
+enum {
+  WeavecRtPartUnion = 1,
+  WeavecRtPartPointer = 2,
+  /* RFC 0056 section 3: the type's last member, an array (of any number
+   * of elements: `T data[]`, `T data[1]`, `T data[n]`). */
+  WeavecRtPartTrailing = 4
+};
 struct __weavec_rt_part {
   uint64_t identity;
   uint32_t offset;
@@ -367,6 +373,7 @@ WEAVEC_RT_API uint32_t
 __weavec_rt_frame_push(const void *address,
                        const struct __weavec_rt_layout *layout, uint64_t size);
 WEAVEC_RT_API void __weavec_rt_frame_pop(uint32_t depth);
+
 /* Typed allocations (section 3): a block of `form` from the pool of its
  * type and size class, reused at once after a typed release. */
 WEAVEC_RT_API void *__weavec_rt_alloc_typed(size_t size, unsigned form,
@@ -499,7 +506,10 @@ enum {
   WeavecRtSiteTyped = 16,
   /* Section 10: verify mode's monitor of a believed access, which a released
    * heap block passes (its pointer reaches memory of its type). */
-  WeavecRtSiteBelieved = 32
+  WeavecRtSiteBelieved = 32,
+  /* RFC 0056 section 5: a found bound's conversion to a declared one
+   * (`bounds-conversion`). */
+  WeavecRtSiteConvert = 64
 };
 /* RFC 0037 section 11: the file name lies `file` bytes from the record (0:
  * none), so that the records and the names are read-only data without a
@@ -888,6 +898,10 @@ struct __weavec_rt_frame {
   struct __weavec_rt_frame_object object[];
 };
 #define WeavecRtFrameMagic (0x5745415645430000ULL | WEAVEC_RT_ABI)
+/* RFC 0056 section 3: the words a dynamic stack object's right redzone
+ * begins with ({WeavecRtDynamicMagic, address, size}), which say its extent
+ * to a found bound. */
+#define WeavecRtDynamicMagic (0x5745415644590000ULL | WEAVEC_RT_ABI)
 /* A unit's globals and its frames' descriptors (`m` pointers). */
 WEAVEC_RT_API void
 __weavec_rt_globals_register(const struct __weavec_rt_global *globals,
@@ -903,6 +917,95 @@ __weavec_rt_globals_unregister(const struct __weavec_rt_global *globals,
  * whether `frame` is a registered descriptor. */
 const struct __weavec_rt_global *weavecRtGlobalAt(uintptr_t address);
 int weavecRtFrameKnown(const struct __weavec_rt_frame *frame);
+
+/* RFC 0056 section 3: the bound of a pointer that has no declared bound.
+ * `[low, high)` is the run: the largest range around the pointer that the
+ * record of what holds it shows to be whole objects of the element's type,
+ * one after another, with the pointer at the start of one of them (or one
+ * past the last). Memory with no record is one object, a released block
+ * and null are empty. */
+struct __weavec_rt_bounds {
+  uintptr_t low;
+  uintptr_t high;
+};
+/* A question's record: its site, the index + 1 of the element's type in
+ * the table of types once the first question resolved it (section 7), the
+ * function and the declaration it asks for (offsets from their fields; 0:
+ * none), and, under WEAVEC_RT_STATS=1, how often it asked and the list of
+ * the questions that have. */
+enum {
+  WeavecRtQuestionResolved = 1,
+  /* The element is a plain scalar, which views the bytes of a plain
+   * object. */
+  WeavecRtQuestionPlain = 2,
+  /* Bits 8 to 15: 1 + log2 of the element's size when it is a power of
+   * two. */
+  WeavecRtQuestionShift = 8
+};
+struct __weavec_rt_question {
+  struct __weavec_rt_site site;
+  uint32_t type;
+  uint32_t flags;
+  int64_t function;
+  int64_t declaration;
+  uint64_t asked;
+  struct __weavec_rt_question *next;
+};
+WEAVEC_RT_API struct __weavec_rt_bounds
+__weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
+                  struct __weavec_rt_question *question);
+/* The general path (weavec_types.c): every row of section 3's table. */
+struct __weavec_rt_bounds
+weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
+                  struct __weavec_rt_question *question);
+/* Section 5: an access of `width` bytes at `address` outside the found
+ * bound `[lo, hi)` (`pointer-out-of-bounds`), or a conversion to a declared
+ * bound that the found one does not cover (`bounds-conversion`, when the
+ * site says SiteConvert); the report says where the bound came from. */
+WEAVEC_RT_API WEAVEC_RT_SLOW void
+__weavec_rt_found_fail(uintptr_t address, uint64_t width, uintptr_t lo,
+                       uintptr_t hi, const struct __weavec_rt_site *site,
+                       const struct __weavec_rt_question *question);
+/* Section 3.1: the objects a unit defines that have no redzone (a string
+ * literal, a constant the linker may merge, a global with a section): each
+ * record is the object's address as an offset from the record, and its
+ * size. */
+struct __weavec_rt_extent {
+  int64_t address;
+  uint64_t size;
+};
+WEAVEC_RT_API void
+__weavec_rt_extents_register(const struct __weavec_rt_extent *extents,
+                             uint64_t n);
+WEAVEC_RT_API void
+__weavec_rt_extents_unregister(const struct __weavec_rt_extent *extents,
+                               uint64_t n);
+/* What the units registered hold at `address`: a global with its record,
+ * or an extent (`*global` null); 0 when nothing does. `*base` and `*size`
+ * are the object's. An address one past an object and in no other finds
+ * that object. */
+int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
+                      const struct __weavec_rt_global **global);
+/* An object the runtime records for the process: the program's arguments
+ * and environment. */
+void weavecRtAddExtent(uintptr_t address, uint64_t size);
+void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
+                       uintptr_t hi, const struct __weavec_rt_site *site,
+                       const struct __weavec_rt_question *question);
+/* Which of section 3's rows holds `address`, for a report: 1 a record, 0
+ * none, 2 a released block; and the questions that asked under
+ * WEAVEC_RT_STATS=1. */
+int weavecRtBoundRecord(uintptr_t address);
+struct __weavec_rt_question *weavecRtQuestions(void);
+/* The local of a guarded frame of the calling thread that holds `address`
+ * (or ends there), from the frame's descriptor: 1 with its extent; 0 when
+ * the address is in no live guarded frame's local. */
+int weavecRtFrameLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size);
+/* The dynamic stack object (a variable-length array, an `alloca`) of a
+ * guarded frame of the calling thread that holds `address` (or ends there),
+ * from the words its redzone begins with: 1 with its extent; 0 when none
+ * does. */
+int weavecRtDynamicLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size);
 
 /* RFC 0040 sections 5.5, 9: a guarded call's release, with its site. */
 WEAVEC_RT_API void __weavec_rt_free_at(void *p,
@@ -1011,7 +1114,7 @@ void weavecRtSymbolize(const uintptr_t *pcs, unsigned count,
 /* The library's interface version (libweavec_rt.so.<abi>,
  * libweavec_rt.<abi>.dylib), raised whenever an entry point, the shadow
  * encoding or a site record changes. */
-#define WEAVEC_RT_ABI 51
+#define WEAVEC_RT_ABI 52
 
 /*===-- Internal -----------------------------------------------------------===*/
 
@@ -1099,6 +1202,11 @@ enum {
    * the memory has no record of its type. */
   WeavecRtStatCasts,
   WeavecRtStatBelieved,
+  /* RFC 0056 section 8: bounds found, those the short path answered, and
+   * those of memory with no record. */
+  WeavecRtStatBounds,
+  WeavecRtStatBoundsShort,
+  WeavecRtStatBoundsNone,
   WeavecRtStatCount
 };
 extern unsigned long long weavecRtStats[WeavecRtStatCount];

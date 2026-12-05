@@ -55,6 +55,8 @@ struct Unit {
   std::vector<ReadFile> files;
   std::vector<RuleError> errors;
   std::vector<RuleFix> evidence;
+  /// RFC 0056 §8: the declarations whose bound is found.
+  std::vector<FoundBound> found;
   /// Each function: file (absolute), line, name; safe, or surveyed.
   struct Function {
     std::string file;
@@ -85,6 +87,9 @@ struct Fixer {
   bool dryRun = false;
   bool certainOnly = false;
   bool mark = true;
+  /// RFC 0056 §8: `--weavec-fix-bounds`: what is written is what the
+  /// units' lists of found bounds propose, not the errors' fixes.
+  bool bounds = false;
   std::vector<std::string> only;
   unsigned rounds = 16;
   unsigned jobs = 1;
@@ -179,6 +184,12 @@ struct Fixer {
           RuleFix fix;
           if (readFix(each, fix))
             unit.evidence.push_back(std::move(fix));
+        }
+      if (const llvm::json::Array *found = object->getArray("found"))
+        for (const llvm::json::Value &each : *found) {
+          FoundBound entry;
+          if (readFound(each, entry))
+            unit.found.push_back(std::move(entry));
         }
       if (const llvm::json::Array *functions = object->getArray("functions"))
         for (const llvm::json::Value &each : *functions)
@@ -316,11 +327,17 @@ struct Fixer {
   /// say what it sees of them.
   std::string wantsFile() const {
     std::set<std::string> wanted;
-    for (const auto &[key, unit] : units)
+    for (const auto &[key, unit] : units) {
       for (const RuleError &error : unit.errors)
         for (const RuleFix &fix : error.fixes)
           if (fix.aspect == "bound")
             wanted.insert(fix.declaration);
+      // RFC 0056 §8: and those whose bound is found.
+      if (bounds)
+        for (const FoundBound &found : unit.found)
+          if (!found.declaration.empty())
+            wanted.insert(found.declaration);
+    }
     const std::string path = work + "/wants.txt";
     std::error_code ec;
     llvm::raw_fd_ostream out(path, ec);
@@ -353,15 +370,26 @@ struct Fixer {
   std::map<std::string, RuleFix>
   merge(std::map<std::string, std::string> &choices) {
     std::map<std::string, std::vector<const RuleFix *>> proposed;
-    for (const auto &[key, unit] : units)
+    const auto propose = [&](const std::vector<RuleFix> &fixes) {
+      if (fixes.empty())
+        return;
+      const RuleFix &first = fixes.front();
+      if (first.level != "choice" && !withdrawn.contains(keyOf(first)) &&
+          !applied.contains(keyOf(first)) &&
+          (!certainOnly || first.level == "certain"))
+        proposed[keyOf(first)].push_back(&first);
+    };
+    for (const auto &[key, unit] : units) {
+      // RFC 0056 §8: a found bound is no error, and `--weavec-fix` writes
+      // none; `--weavec-fix-bounds` writes those and nothing else.
+      if (bounds) {
+        for (const FoundBound &found : unit.found)
+          propose(found.fixes);
+        continue;
+      }
       for (const RuleError &error : unit.errors)
-        if (!error.fixes.empty()) {
-          const RuleFix &first = error.fixes.front();
-          if (first.level != "choice" && !withdrawn.contains(keyOf(first)) &&
-              !applied.contains(keyOf(first)) &&
-              (!certainOnly || first.level == "certain"))
-            proposed[keyOf(first)].push_back(&first);
-        }
+        propose(error.fixes);
+    }
     // Every unit's evidence, once every proposal is known (§5).
     for (const auto &[key, unit] : units)
       for (const RuleFix &fix : unit.evidence)
@@ -626,6 +654,17 @@ struct Fixer {
     return all;
   }
 
+  /// RFC 0056 §8: the declarations whose bound is found, each once.
+  std::set<std::string> foundBounds() const {
+    std::set<std::string> all;
+    for (const auto &[key, unit] : units)
+      for (const FoundBound &found : unit.found)
+        all.insert(found.declaration.empty()
+                       ? found.file + "\n" + found.of + "\n" + found.name
+                       : found.declaration);
+    return all;
+  }
+
   /// An error's identity across edits, which move lines and columns.
   static std::string identity(const RuleError &error) {
     return error.rule + "|" + error.message + "|" + error.owner + "|" +
@@ -793,9 +832,16 @@ struct Fixer {
 } // namespace
 
 int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
-             void *mainAddress) {
+             void *mainAddress, llvm::StringRef bounds) {
   Fixer fixer;
   fixer.executable = llvm::sys::fs::getMainExecutable(argv0, mainAddress);
+  // RFC 0056 §8: the bounds the evidence makes certain, or the likely
+  // ones too; no file is marked, since no function's tier changes.
+  if (!bounds.empty()) {
+    fixer.bounds = true;
+    fixer.certainOnly = bounds == "certain";
+    fixer.mark = false;
+  }
   std::vector<std::string> paths;
   std::vector<std::string> command;
   for (std::size_t i = 0; i < operands.size(); ++i) {
@@ -809,7 +855,8 @@ int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
     unsigned n = 0;
     if (arg == "--dry-run") {
       fixer.dryRun = true;
-    } else if (arg == "--level=certain" || arg == "--level=likely") {
+    } else if (!fixer.bounds &&
+               (arg == "--level=certain" || arg == "--level=likely")) {
       fixer.certainOnly = arg == "--level=certain";
     } else if (arg == "--no-mark") {
       fixer.mark = false;
@@ -881,6 +928,7 @@ int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
     return 1;
   }
   const std::size_t before = fixer.errors().size();
+  const std::size_t foundBefore = fixer.foundBounds().size();
   std::map<std::string, std::string> choices;
   // §6: on every exit once a round may have written, the units as the
   // rules last left them (one ledger the audit reads) and the log.
@@ -1024,7 +1072,11 @@ int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
                  << " certain, " << fixes.size() - certain << " likely)";
     if (!blame.empty())
       llvm::outs() << ", " << blame.size() << " withdrawn";
-    llvm::outs() << "; " << fixer.errors().size() << " errors after\n";
+    if (fixer.bounds)
+      llvm::outs() << "; " << fixer.foundBounds().size()
+                   << " bounds found after\n";
+    else
+      llvm::outs() << "; " << fixer.errors().size() << " errors after\n";
   }
   if (fixer.mark) {
     const std::set<std::string> changed = fixer.markReady();
@@ -1045,10 +1097,20 @@ int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
     if (!record.empty())
       files.insert(file);
   }
-  llvm::outs() << "weavec: fix: " << edits << " edits in " << files.size()
-               << " files; " << before << " errors before, " << after.size()
-               << " after: " << choice << " have a choice or a fix withdrawn, "
-               << none << " have no fix\n";
+  if (fixer.bounds) {
+    // What is left: a choice, a likely bound not asked for or withdrawn,
+    // or no proposal.
+    llvm::outs() << "weavec: fix: " << edits << " edits in " << files.size()
+                 << " files; " << foundBefore << " bounds found before, "
+                 << fixer.foundBounds().size() << " after; " << before
+                 << " errors before, " << after.size() << " after\n";
+  } else {
+    llvm::outs() << "weavec: fix: " << edits << " edits in " << files.size()
+                 << " files; " << before << " errors before, " << after.size()
+                 << " after: " << choice
+                 << " have a choice or a fix withdrawn, " << none
+                 << " have no fix\n";
+  }
   llvm::outs() << "weavec: fix: '" << llvm::sys::path::filename(argv0)
                << " --weavec-audit " << fixer.work << "/ledger"
                << "' prints what is left; " << log << " is the log\n";
