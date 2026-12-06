@@ -983,8 +983,10 @@ __weavec_rt_found_fail(uintptr_t address, uint64_t width, uintptr_t lo,
  * global's is only remembered). `after`, given the same pointer and
  * argument, compares them: a changed byte is `foreign-overflow`, a report
  * at the call's `site` that names `function` and the argument (`argument`,
- * from 1). Bytes that end inside their object, memory with no redzone and
- * a fast unit's plain frames are not monitored. `before` answers 1, and
+ * from 1), made only while the bytes are still the redzone `before`
+ * watched (a callback may grow or release the block during the call).
+ * Bytes that end inside their object, memory with no redzone and a fast
+ * unit's plain frames are not monitored. `before` answers 1, and
  * `after` does nothing when its `watched` is 0: compiled code calls
  * `before` only where the byte after the bytes is in no whole granule of
  * an object, and gives `after` its answer, or 0 where it made no call. */

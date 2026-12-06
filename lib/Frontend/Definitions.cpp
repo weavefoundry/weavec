@@ -631,6 +631,10 @@ struct Records {
   /// whose symbols are read if a record names a foreign use; and the
   /// number of relocatable objects with no record.
   std::vector<const llvm::object::SymbolicFile *> ours;
+  /// The bytes of the LTO objects kept in `modules` that are files of
+  /// their own (an archive's members are its mapping's, in `binaries`):
+  /// a module is read lazily from them.
+  std::vector<std::unique_ptr<llvm::MemoryBuffer>> buffers;
   std::vector<std::unique_ptr<llvm::LLVMContext>> contexts;
   std::vector<std::unique_ptr<llvm::object::IRObjectFile>> modules;
   unsigned foreign = 0;
@@ -852,7 +856,11 @@ static void readInput(const std::string &path, const Wanted &wanted,
     return;
   if (llvm::identify_magic((*buffer)->getBuffer()) ==
       llvm::file_magic::bitcode) {
+    const std::size_t kept = records.modules.size();
     readBitcode((*buffer)->getMemBufferRef(), path, wanted, records);
+    // (A module kept for its symbols reads them from these bytes.)
+    if (records.modules.size() != kept)
+      records.buffers.push_back(std::move(*buffer));
     return;
   }
   llvm::Expected<std::unique_ptr<llvm::object::Binary>> binary =

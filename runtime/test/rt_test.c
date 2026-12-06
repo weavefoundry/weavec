@@ -2962,6 +2962,54 @@ static void foreignAfterStale(void) {
   free(stale);
 }
 
+/* A callback grows the watched block in its slot while the call runs: the
+ * bytes `before` watched are the block's now, and its own. */
+static void foreignCallbackGrows(void) {
+  char *block = (char *)opaque(malloc(40));
+  volatile char *out;
+  (void)__weavec_rt_foreign_before(block, 40, &trapSite, watchedFunction, 1);
+  if ((char *)realloc(block, 44) != block)
+    abort();
+  out = block;
+  out[40] = 'z';
+  __weavec_rt_foreign_after(block, 1, 1);
+  if (out[40] != 'z' || out[41] != 0)
+    abort();
+  free(block);
+}
+/* A callback releases the watched block while the call runs. */
+static void foreignCallbackReleases(void) {
+  char *block = (char *)opaque(malloc(40));
+  unsigned char saved[8];
+  memcpy(saved, block + 40, sizeof saved);
+  (void)__weavec_rt_foreign_before(block, 40, &trapSite, watchedFunction, 1);
+  free(block);
+  __weavec_rt_foreign_after(block, 1, 1);
+  /* (The pattern is taken back out of the released slot.) */
+  if (memcmp(saved, block + 40, sizeof saved) != 0)
+    abort();
+}
+
+static void testForeignWatchChanges(void) {
+  /* A watch of no bytes stays in its slot: the slot after a `malloc(0)`
+   * block, whose shadow is a tail too when it was never handed out, is not
+   * touched. */
+  char *empty = (char *)opaque(malloc(0));
+  const uintptr_t end = weavecRtHeapSlotEnd((uintptr_t)empty);
+  unsigned char next[32];
+  CHECK(end > (uintptr_t)empty);
+  memcpy(next, (const void *)end, sizeof next);
+  (void)__weavec_rt_foreign_before(empty, 0, &trapSite, watchedFunction, 1);
+  CHECK(memcmp(next, (const void *)end, sizeof next) == 0);
+  __weavec_rt_foreign_after(empty, 1, 1);
+  CHECK(memcmp(next, (const void *)end, sizeof next) == 0);
+  free(empty);
+  /* Bytes that stopped being a redzone during the call are not compared:
+   * no report, and the program's bytes stay. */
+  CHECK(!stopsIn(foreignCallbackGrows));
+  CHECK(!stopsIn(foreignCallbackReleases));
+}
+
 static void testForeignWatch(void) {
   /* A call that keeps its contract leaves the bytes after the block, and
    * the block's shadow, as they were; one that writes the byte after what
@@ -3118,6 +3166,7 @@ static const struct {
     {"bound-reports", testBoundReports},
     {"foreign-watch", testForeignWatch},
     {"foreign-watch-nested", testForeignWatchNested},
+    {"foreign-watch-changes", testForeignWatchChanges},
 };
 
 int main(int argc, char **argv) {

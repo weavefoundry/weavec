@@ -1021,8 +1021,11 @@ static unsigned foreignRedzone(uintptr_t end, uint64_t bytes, int *writable) {
     return 0;
   /* A slot of the arena ends where the next begins, and a slot not handed
    * out yet has a tail's shadow: the bytes past this one's end are not
-   * its redzone (another thread may allocate them while the call runs). */
-  slot = bytes != 0 ? weavecRtHeapSlotEnd(end - 1) : 0;
+   * its redzone (another thread may allocate them while the call runs).
+   * With no bytes the slot is `end`'s own: a pointer into an object (or
+   * past its last byte, which is never its slot's last) lies in its slot,
+   * and so does a `malloc(0)` block's. */
+  slot = weavecRtHeapSlotEnd(bytes != 0 ? end - 1 : end);
   if (slot != 0) {
     if (end + count > slot)
       count = slot > end ? (unsigned)(slot - end) : 0;
@@ -1097,6 +1100,8 @@ void __weavec_rt_foreign_after(const void *pointer, uint32_t argument,
   unsigned depth;
   const struct ForeignWatch *watch;
   uintptr_t changed;
+  int writable = 0;
+  int still;
   if (watched == 0)
     return;
   state = &foreignState;
@@ -1113,9 +1118,15 @@ void __weavec_rt_foreign_after(const void *pointer, uint32_t argument,
   if (watch->count == 0)
     return;
   changed = foreignChanged(watch);
-  if (watch->patterned)
+  /* Code the call ran may have changed whose the bytes are (a callback
+   * that grew the block in its slot with `realloc`, or released it): they
+   * are compared only while they are still the redzone `before` watched,
+   * and put back only then or while they still hold the pattern. */
+  still = foreignRedzone(watch->end, watch->bytes, &writable) >= watch->count &&
+          writable == watch->patterned;
+  if (watch->patterned && (still || changed == 0))
     memcpy((void *)watch->end, watch->saved, watch->count);
-  if (changed != 0)
+  if (still && changed != 0)
     weavecRtFailForeign(watch->function, watch->bytes, watch->argument,
                         changed, watch->site);
 }
