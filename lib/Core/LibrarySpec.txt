@@ -20,13 +20,16 @@
 #
 # ENTRIES
 #   entry    ::= NAME '(' params ')' '->' result { clause } ';'
+#              | 'global' NAME ':' gkind ';'
 #   params   ::= [ param { ',' param } ] [ ',' '...' ]
 #   param    ::= 'int' | 'other' | 'fn' | access { ':' pflag }
-#   access   ::= 'r' | 'w' | 'rw' | 'none'
+#   access   ::= 'r' | 'w' | 'rw' | 'none' | 'handle'
 #   pflag    ::= 'bytes(' term ')' | 'count(' term ')' | 'str' | 'null-ok'
 #              | 'null-if-zero(' term ')' | 'release' | 'realloc'
-#              | 'scan' | 'scan(' term ')' | 'owner'
-#   result   ::= 'void' | 'int' [ ':value(' term ')' ] | 'ptr' [ ':owned' ]
+#              | 'scan' | 'scan(' term ')' | 'owner' | 'kept'
+#   result   ::= 'void' | 'int' [ ':value(' term ')' ]
+#              | 'ptr' [ ':owned' | ':str' | ':bytes(' term ')' | ':of(a' N ')' ]
+#   gkind    ::= 'handle' | 'str' | 'strings' | 'object'
 #   clause   ::= 'disjoint(' INT ',' INT ',' term ')' | 'wide'
 #              | 'printf(' INT ',' INT ')' | 'scanf(' INT ',' INT ')'
 #              | 'chk(' NAME ':' carg { ',' carg } ')'
@@ -34,8 +37,8 @@
 #              | 'permutes'
 #              | 'exits' | 'unwinds' | 'typed(' NAME ',' INT ')'
 #   carg     ::= INT | '_' | 'size'
-#   term     ::= INT | 'a' N | 'strlen(a' N ')' | term '*' term
-#              | term '+' term | term '-' INT | term '/' INT
+#   term     ::= INT | 'a' N | '*a' N | 'strlen(a' N ')' | 'a' N '-' 'a' N
+#              | term '*' term | term '+' term | term '-' INT | term '/' INT
 #              | 'min(' term ',' term ')' | '(' term ')'
 #
 # PARAMETERS
@@ -66,11 +69,23 @@
 #                    the call consumes (realloc: when its result is not null).
 #   owner            the pointer points to a place the call stores an owner
 #                    in (RFC 0043 section 2): asprintf's first argument.
+#   handle           (RFC 0057 section 4.2) the call accesses no byte of the
+#                    caller's through the pointer (a FILE *, a pointer to a
+#                    type the library keeps to itself, a locale): nothing is
+#                    guarded and null is allowed.
+#   kept             (RFC 0057 section 4.2) the callee keeps the pointer past
+#                    its return, as a parameter declared WEAVEC_ESCAPES does.
 #
 # RESULTS
 #   void, int, ptr   no result, any non-pointer result, a pointer.
 #   ptr:owned        the caller owns the block the result points to (RFC
 #                    0043 section 2); the allocations' blocks are zero.
+#   ptr:str, ptr:bytes(t), ptr:of(aN)
+#                    (RFC 0057 section 4.2) the result points to a string,
+#                    to t bytes, or into what argument N points to or owns.
+#                    These are what a declared contract's result lowers to
+#                    (WEAVEC_FOREIGN, section 4.1); a row of this file says
+#                    them where they hold.
 #   value(t)         the result equals t (strlen: strlen(a0)); a call whose
 #                    result only a value computes from what it reads is
 #                    replaced by the guards that compute t.
@@ -132,10 +147,19 @@
 #
 # TERMS
 #   aN               the value of argument N.
+#   *aN              (RFC 0057 section 4.2) the unsigned integer argument N
+#                    points to when the call is made, of the width the
+#                    parameter's bytes(W) gives; zero when the argument is
+#                    null. An in-out count: w:bytes(*a2) beside rw:bytes(8).
 #   strlen(aN)       the length of argument N's string, in elements. Under
 #                    min(t, e) a strlen(aN) in e is bounded by t, as
 #                    strnlen(aN, t), and needs no terminator within t
 #                    elements: min(a2,strlen(a1)+1) is what strncpy reads.
+#   aE-aS            (RFC 0057 amendment 4) the bytes from pointer argument
+#                    S to pointer argument E, when the call is made: what a
+#                    function accesses that takes a start and an end,
+#                    rw:bytes(a1-a0). An end before its start is no range,
+#                    and no access through the start is in bounds.
 #   t / N            t divided by the positive integer N, rounded down.
 #   Terms are mathematical integers; a value that leaves 64 bits saturates.
 #   '*' and '/' bind tighter than '+' and '-'.
@@ -192,6 +216,19 @@
 #   row clause handler, the function registers code the system runs between
 #   any two instructions of the program (a signal handler), which a safe
 #   function does not call (but signal with SIG_IGN or SIG_DFL).
+#
+# CONTRACTS (RFC 0057)
+#   A safe function calls a function that no code WeaveC compiled defines
+#   only where a contract says what crosses: a row of this file, or the
+#   function's prototype declared WEAVEC_FOREIGN, which is lowered to a row
+#   of this grammar (section 4.1). So this file has a row for every
+#   function through which a pointer crosses that ISO C's and POSIX's
+#   headers declare on the two platforms, whether or not a guard needs it
+#   (section 4.3), and a global row for each of their globals that is or
+#   holds a pointer: handle (a pointer safe code passes on, stdout), str (a
+#   string or null, optarg), strings (an array of strings, environ) or
+#   object (an object of its type). scripts/check-table.py compares the
+#   file with the platform's headers; the hygiene gate runs it.
 #
 # OVERLOADS
 #   A name may have several rows; a call uses the first whose arity it
@@ -255,7 +292,7 @@ vasprintf (w:bytes(8):owner, r:str, other) -> int printf(1,2) \
 # after a failed read: it is freed on every path.
 getline (rw:null-ok:bytes(8):owner, rw:null-ok, rw) -> int wrapper(getline);
 getdelim (rw:null-ok:bytes(8):owner, rw:null-ok, int, rw) -> int \
-    wrapper(getdelim);
+    wrapper(getdelim) chk(__getdelim:0,1,2,3);
 tempnam (r:str:null-ok, r:str:null-ok) -> ptr:owned;
 
 # getcwd(NULL, n) allocates (glibc, BSD, macOS).
@@ -305,11 +342,12 @@ strncpy (w:bytes(a2):null-if-zero(a2), \
     chk(__builtin___strncpy_chk:0,1,2,size) chk(__strncpy_chk:0,1,2,size);
 stpcpy (w:bytes(strlen(a1)+1), r:str) -> ptr disjoint(0,1,strlen(a1)+1) \
     wrapper(stpcpy) chk(__builtin___stpcpy_chk:0,1,size) \
-    chk(__stpcpy_chk:0,1,size);
+    chk(__stpcpy_chk:0,1,size) chk(__stpcpy:0,1);
 stpncpy (w:bytes(a2):null-if-zero(a2), \
     r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
-    chk(__builtin___stpncpy_chk:0,1,2,size) chk(__stpncpy_chk:0,1,2,size);
+    chk(__builtin___stpncpy_chk:0,1,2,size) chk(__stpncpy_chk:0,1,2,size) \
+    chk(__stpncpy:0,1,2);
 strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr \
     disjoint(0,1,strlen(a0)+strlen(a1)+1) wrapper(strcat) \
     chk(__builtin___strcat_chk:0,1,size) chk(__strcat_chk:0,1,size);
@@ -347,7 +385,7 @@ strpbrk (r:scan, r:str) -> ptr;
 strspn (r:scan, r:str) -> int;
 strcspn (r:scan, r:str) -> int;
 strtok (rw:str:null-ok, r:str) -> ptr unshared;
-strtok_r (rw:str:null-ok, r:str, rw:bytes(8)) -> ptr;
+strtok_r (rw:str:null-ok, r:str, rw:bytes(8)) -> ptr chk(__strtok_r:0,1,2);
 strsep (rw, r:str) -> ptr;
 # GNU: the message is in buf or in static storage. XSI: an int result.
 # RFC 0046 section 1: strerror's result is a buffer every caller shares.
@@ -363,7 +401,7 @@ bzero (w:bytes(a1):null-if-zero(a1), int) -> void fills(0);
 bcopy (r:bytes(a2):null-if-zero(a2), w:bytes(a2):null-if-zero(a2), int) -> \
     void;
 bcmp (r:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    int;
+    int chk(__memcmpeq:0,1,2);
 index (r:str:scan, int) -> ptr;
 rindex (r:str, int) -> ptr;
 strcasecmp (r:str, r:str) -> int wrapper(strcasecmp);
@@ -387,9 +425,11 @@ open_memstream (w:null-ok:bytes(8), w:null-ok) -> ptr;
 popen (r:str, r:str) -> ptr;
 fflush (rw:null-ok) -> int;
 fpurge (rw) -> int;
-setvbuf (rw, w:bytes(a3):null-ok, int, int) -> int;
-setbuf (rw, w:null-ok) -> void;
-setbuffer (rw, w:bytes(a2):null-ok, int) -> void;
+# The stream keeps the buffer until it is closed or given another. setbuf's
+# is BUFSIZ bytes: 1024 on Darwin, the smaller of the two.
+setvbuf (rw, w:bytes(a3):null-ok:kept, int, int) -> int;
+setbuf (rw, w:bytes(1024):null-ok:kept) -> void;
+setbuffer (rw, w:bytes(a2):null-ok:kept, int) -> void;
 setlinebuf (rw) -> void;
 fileno (r) -> int;
 fileno_unlocked (r) -> int;
@@ -507,7 +547,8 @@ secure_getenv (r:str) -> ptr;
 setenv (r:str:null-ok, r:str, int) -> int unshared;
 unsetenv (r:str:null-ok) -> int unshared;
 # The string itself becomes part of the environment.
-putenv (r:str:null-ok) -> int unshared;
+# The string becomes part of the environment.
+putenv (r:str:null-ok:kept) -> int unshared;
 system (r:str:null-ok) -> int;
 qsort (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn) -> void permutes;
 # glibc (and C2y): compar(a, b, arg). BSD and macOS: compar(thunk, a, b).
@@ -534,8 +575,9 @@ mkdtemp (rw:str) -> ptr;
 mktemp (rw:str) -> ptr;
 rand_r (rw) -> int;
 # The library keeps using the state array after the call.
-initstate (int, w:bytes(a2), int) -> ptr;
-setstate (rw) -> ptr;
+# The generator keeps the state array.
+initstate (int, w:bytes(a2):kept, int) -> ptr;
+setstate (rw:kept) -> ptr;
 erand48 (rw:bytes(6)) -> int;
 nrand48 (rw:bytes(6)) -> int;
 jrand48 (rw:bytes(6)) -> int;
@@ -765,7 +807,8 @@ error (int, int, r:str, ...) -> void printf(2,3);
 error_at_line (int, int, r:str:null-ok, int, r:str, ...) -> void printf(4,5);
 
 # glibc and BSD keep the ident pointer, not a copy.
-openlog (r:str:null-ok, int, int) -> void;
+# The identifier is kept, not copied.
+openlog (r:str:null-ok:kept, int, int) -> void;
 syslog (int, r:str, ...) -> void printf(1,2) chk(__syslog_chk:0,_,1,2);
 vsyslog (int, r:str, other) -> void printf(1,2) chk(__vsyslog_chk:0,_,1,2);
 
@@ -906,7 +949,8 @@ sem_timedwait (none, r) -> int;
 sem_getvalue (none, w) -> int;
 
 # The tree keeps the key; comparisons see the key and the tree's keys.
-tsearch (none:null-ok, rw:null-ok, fn) -> ptr;
+# A key that is not found is kept as the new node's.
+tsearch (none:null-ok:kept, rw:null-ok, fn) -> ptr;
 tfind (none:null-ok, r:null-ok, fn) -> ptr;
 tdelete (none:null-ok, rw:null-ok, fn) -> ptr;
 # The element count is behind a pointer, which no term can read.
@@ -1031,8 +1075,9 @@ mq_send (int, r:bytes(a2):null-if-zero(a2), int, int) -> int;
 mq_receive (int, w:bytes(a2), int, w:null-ok) -> int;
 
 # The control block and its buffer are used until the operation completes.
-aio_read (rw) -> int;
-aio_write (rw) -> int;
+# The control block is the request's until it completes.
+aio_read (rw:kept) -> int;
+aio_write (rw:kept) -> int;
 aio_error (r) -> int;
 aio_return (rw) -> int;
 aio_suspend (r:bytes(a1*8), int, r:null-ok) -> int;
@@ -1109,7 +1154,8 @@ wcstold (r:str, w:null-ok:bytes(8)) -> int wide;
 mbsinit (r:null-ok) -> int wide;
 # Their strings are multibyte (narrow): not 'wide' (RFC 0037 §5 scans wide
 # strings in elements).
-mbrlen (r:bytes(min(a1,strlen(a0)+1)):null-ok, int, rw:null-ok) -> int;
+mbrlen (r:bytes(min(a1,strlen(a0)+1)):null-ok, int, rw:null-ok) -> int \
+    chk(__mbrlen:0,1,2);
 mbrtowc (w:null-ok, r:bytes(min(a2,strlen(a1)+1)):null-ok, int, rw:null-ok) \
     -> int;
 wcrtomb (w:null-ok, int, rw:null-ok) -> int chk(__wcrtomb_chk:0,1,2,size) \
@@ -1173,22 +1219,337 @@ c32rtomb (w:null-ok, int, rw:null-ok) -> int;
 # <math.h>, <errno.h>, <ctype.h>
 #============================================================================
 
-frexp (other, w) -> int;
-frexpf (other, w) -> int;
-frexpl (other, w) -> int;
-modf (other, w) -> int;
-modff (other, w) -> int;
-modfl (other, w) -> int;
-remquo (other, other, w) -> int;
-remquof (other, other, w) -> int;
-remquol (other, other, w) -> int;
-nan (r:str) -> int;
-nanf (r:str) -> int;
-nanl (r:str) -> int;
+frexp (other, w) -> int chk(__frexp:0,1);
+frexpf (other, w) -> int chk(__frexpf:0,1);
+frexpl (other, w) -> int chk(__frexpl:0,1);
+modf (other, w) -> int chk(__modf:0,1);
+modff (other, w) -> int chk(__modff:0,1);
+modfl (other, w) -> int chk(__modfl:0,1);
+remquo (other, other, w) -> int chk(__remquo:0,1,2);
+remquof (other, other, w) -> int chk(__remquof:0,1,2);
+remquol (other, other, w) -> int chk(__remquol:0,1,2);
+nan (r:str) -> int chk(__nan:0);
+nanf (r:str) -> int chk(__nanf:0);
+nanl (r:str) -> int chk(__nanl:0);
 sincos (other, w, w) -> void;
 sincosf (other, w, w) -> void;
 sincosl (other, w, w) -> void;
 lgamma_r (other, w) -> int;
+
+#============================================================================
+# Functions no guard needed a row for (RFC 0057 section 4.3)
+#============================================================================
+
+# <stdio.h>. Darwin's getc and putc call __srget and __swbuf, glibc's
+# __uflow and __overflow.
+fclose (handle) -> int;
+pclose (handle) -> int;
+tmpfile () -> ptr;
+__srget (handle) -> int;
+__swbuf (int, handle) -> int;
+__svfscanf (handle, r:str, other) -> int scanf(1,2);
+__uflow (handle) -> int;
+__overflow (handle, int) -> int;
+
+# <stdlib.h>, <unistd.h>, <string.h>, <malloc.h>
+atexit (fn) -> int;
+at_quick_exit (fn) -> int;
+ecvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared;
+fcvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared;
+l64a (int) -> ptr:str unshared;
+ptsname (int) -> ptr:str unshared;
+setkey (r:bytes(64)) -> void unshared;
+encrypt (rw:bytes(64), int) -> void unshared;
+crypt (r:str, r:str) -> ptr:str unshared;
+getlogin () -> ptr:str unshared;
+ttyname (int) -> ptr:str unshared;
+strsignal (int) -> ptr:str unshared;
+strerror_l (int, handle) -> ptr:str;
+strfromd (w:bytes(a1):null-if-zero(a1), int, r:str, other) -> int;
+strfromf (w:bytes(a1):null-if-zero(a1), int, r:str, other) -> int;
+strfroml (w:bytes(a1):null-if-zero(a1), int, r:str, other) -> int;
+memalign (int, int) -> ptr:owned;
+pvalloc (int) -> ptr:owned;
+malloc_usable_size (handle) -> int;
+malloc_info (int, handle) -> int;
+
+# errno, and glibc's tables of <ctype.h>.
+__error () -> ptr;
+__errno_location () -> ptr;
+__ctype_b_loc () -> ptr;
+__ctype_tolower_loc () -> ptr;
+__ctype_toupper_loc () -> ptr;
+
+# <setjmp.h>: glibc's setjmp is _setjmp, its sigsetjmp __sigsetjmp.
+setjmp (w) -> int;
+_setjmp (w) -> int;
+sigsetjmp (w, int) -> int;
+__sigsetjmp (w, int) -> int;
+longjmp (r, int) -> void;
+_longjmp (r, int) -> void;
+siglongjmp (r, int) -> void;
+
+# <fenv.h>: glibc's FE_DFL_ENV and FE_DFL_MODE are not addresses.
+fegetenv (w) -> int;
+feholdexcept (w) -> int;
+fesetenv (handle) -> int;
+feupdateenv (handle) -> int;
+fegetexceptflag (w, int) -> int;
+fesetexceptflag (r, int) -> int;
+fetestexceptflag (r, int) -> int;
+fegetmode (w) -> int;
+fesetmode (handle) -> int;
+canonicalize (w, r) -> int;
+canonicalizef (w, r) -> int;
+canonicalizel (w, r) -> int;
+
+# <locale.h>, <langinfo.h>, <nl_types.h>: a locale_t is a handle.
+localeconv () -> ptr unshared;
+duplocale (handle) -> ptr;
+freelocale (handle) -> int;
+uselocale (handle) -> ptr;
+nl_langinfo (int) -> ptr:str unshared;
+nl_langinfo_l (int, handle) -> ptr:str;
+catopen (r:str, int) -> ptr;
+catgets (handle, int, int, r:str) -> ptr:str;
+catclose (handle) -> int;
+
+# <ctype.h>, <wctype.h>, <wchar.h> with a locale.
+isalnum_l (int, handle) -> int;
+isalpha_l (int, handle) -> int;
+isblank_l (int, handle) -> int;
+iscntrl_l (int, handle) -> int;
+isdigit_l (int, handle) -> int;
+isgraph_l (int, handle) -> int;
+islower_l (int, handle) -> int;
+isprint_l (int, handle) -> int;
+ispunct_l (int, handle) -> int;
+isspace_l (int, handle) -> int;
+isupper_l (int, handle) -> int;
+isxdigit_l (int, handle) -> int;
+tolower_l (int, handle) -> int;
+toupper_l (int, handle) -> int;
+__tolower_l (int, handle) -> int;
+__toupper_l (int, handle) -> int;
+iswalnum_l (int, handle) -> int;
+iswalpha_l (int, handle) -> int;
+iswblank_l (int, handle) -> int;
+iswcntrl_l (int, handle) -> int;
+iswdigit_l (int, handle) -> int;
+iswgraph_l (int, handle) -> int;
+iswlower_l (int, handle) -> int;
+iswprint_l (int, handle) -> int;
+iswpunct_l (int, handle) -> int;
+iswspace_l (int, handle) -> int;
+iswupper_l (int, handle) -> int;
+iswxdigit_l (int, handle) -> int;
+iswctype_l (int, int, handle) -> int;
+towlower_l (int, handle) -> int;
+towupper_l (int, handle) -> int;
+# glibc's wctrans_t is a pointer to its table.
+towctrans (int, handle) -> int;
+towctrans_l (int, handle, handle) -> int;
+wctrans_l (r:str, handle) -> ptr;
+wctype_l (r:str, handle) -> int;
+wcscasecmp_l (r:str, r:str, handle) -> int wide;
+wcsncasecmp_l (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int, handle) -> int wide;
+wcscoll_l (r:str, r:str, handle) -> int wide;
+wcsxfrm_l (w:count(a2):null-if-zero(a2), r:str, int, handle) -> int wide;
+wcswcs (r:scan(strlen(a1)), r:str) -> ptr wide;
+wcstoimax (r:str, w:null-ok:bytes(8), int) -> int \
+    chk(__isoc23_wcstoimax:0,1,2) wide;
+wcstoumax (r:str, w:null-ok:bytes(8), int) -> int \
+    chk(__isoc23_wcstoumax:0,1,2) wide;
+
+# <dirent.h>, <dlfcn.h>, <sys/mman.h>, <iconv.h>, <time.h>, <sys/times.h>
+closedir (handle) -> int;
+fdopendir (int) -> ptr;
+dlclose (handle) -> int;
+dlerror () -> ptr:str unshared;
+mlock (handle, int) -> int;
+munlock (handle, int) -> int;
+mprotect (handle, int, int) -> int;
+msync (handle, int, int) -> int;
+posix_madvise (handle, int, int) -> int;
+iconv_close (handle) -> int;
+getdate (r:str) -> ptr unshared;
+times (w:null-ok) -> int;
+clock_getcpuclockid (int, w:bytes(4)) -> int;
+timer_delete (handle) -> int;
+timer_getoverrun (handle) -> int;
+
+# <pwd.h>, <grp.h>, <netdb.h>, <arpa/inet.h>, <net/if.h>, <ifaddrs.h>
+getpwent () -> ptr unshared;
+getpwuid (int) -> ptr unshared;
+getgrent () -> ptr unshared;
+getgrgid (int) -> ptr unshared;
+freeaddrinfo (handle) -> void;
+gai_strerror (int) -> ptr:str;
+gethostent () -> ptr unshared;
+getnetbyaddr (int, int) -> ptr unshared;
+getnetbyname (r:str) -> ptr unshared;
+getnetent () -> ptr unshared;
+getprotobynumber (int) -> ptr unshared;
+getprotoent () -> ptr unshared;
+getservent () -> ptr unshared;
+inet_ntoa (other) -> ptr:str unshared;
+if_nameindex () -> ptr;
+if_freenameindex (handle) -> void;
+freeifaddrs (handle) -> void;
+getifmaddrs (w:bytes(8)) -> int;
+freeifmaddrs (handle) -> void;
+# CMSG_NXTHDR.
+__cmsg_nxthdr (r, r) -> ptr;
+
+# <search.h>: insque links the element it is given into the caller's list.
+hsearch (other, int) -> ptr unshared;
+insque (handle:kept, handle) -> void;
+remque (handle) -> void;
+twalk (handle, fn) -> void;
+
+# <glob.h>, <dirent.h>: Darwin's forms that take blocks.
+glob_b (r:str, int, fn, rw) -> int;
+scandir_b (r:str, w:bytes(8), fn, fn) -> int;
+
+# <err.h>, <execinfo.h>, <sys/select.h>: Darwin's.
+errc (int, int, r:str:null-ok, ...) -> void printf(2,3) exits;
+verrc (int, int, r:str:null-ok, other) -> void printf(2,3) exits;
+warnc (int, r:str:null-ok, ...) -> void printf(1,2);
+vwarnc (int, r:str:null-ok, other) -> void printf(1,2);
+err_set_exit (fn) -> void;
+err_set_exit_b (fn) -> void;
+err_set_file (handle) -> void;
+backtrace_from_fp (handle, w:bytes(a2*8), int) -> int;
+backtrace_async (w:bytes(a1*8), int, w:null-ok:bytes(4)) -> int;
+backtrace_image_offsets (r:bytes(a2*8), w:bytes(a2*20), int) -> void;
+__darwin_check_fd_set_overflow (int, handle, int) -> int;
+kevent64 (int, r:bytes(a2*48):null-if-zero(a2), int, \
+    w:bytes(a4*48):null-if-zero(a4), int, int, r:null-ok) -> int;
+
+# <sys/epoll.h>, <sys/eventfd.h>
+epoll_pwait2 (int, w:bytes(a2*12):null-if-zero(a2), int, r:null-ok, \
+    r:null-ok) -> int;
+eventfd_read (int, w:bytes(8)) -> int;
+
+# <spawn.h>
+posix_spawn_file_actions_init (w) -> int;
+posix_spawn_file_actions_destroy (rw) -> int;
+posix_spawn_file_actions_addclose (rw, int) -> int;
+posix_spawn_file_actions_adddup2 (rw, int, int) -> int;
+posix_spawn_file_actions_addopen (rw, int, r:str, int, int) -> int;
+posix_spawn_file_actions_addchdir (rw, r:str) -> int;
+posix_spawn_file_actions_addfchdir (rw, int) -> int;
+posix_spawnattr_init (w) -> int;
+posix_spawnattr_destroy (rw) -> int;
+posix_spawnattr_getflags (r, w:bytes(2)) -> int;
+posix_spawnattr_getpgroup (r, w:bytes(4)) -> int;
+posix_spawnattr_getsigdefault (r, w) -> int;
+posix_spawnattr_getsigmask (r, w) -> int;
+posix_spawnattr_getschedparam (r, w) -> int;
+posix_spawnattr_getschedpolicy (r, w:bytes(4)) -> int;
+posix_spawnattr_setflags (rw, int) -> int;
+posix_spawnattr_setpgroup (rw, int) -> int;
+posix_spawnattr_setsigdefault (rw, r) -> int;
+posix_spawnattr_setsigmask (rw, r) -> int;
+posix_spawnattr_setschedparam (rw, r) -> int;
+posix_spawnattr_setschedpolicy (rw, int) -> int;
+
+# <pthread.h>, <sched.h>, <semaphore.h>, <signal.h>, <threads.h>. A value
+# given to pthread_setspecific, tss_set or pthread_exit is kept for the
+# thread.
+pthread_self () -> int;
+pthread_equal (other, other) -> int;
+pthread_detach (other) -> int;
+pthread_cancel (other) -> int;
+pthread_kill (other, int) -> int;
+pthread_exit (handle:kept) -> void;
+pthread_getspecific (int) -> ptr;
+pthread_setspecific (int, handle:kept) -> int;
+tss_get (int) -> ptr;
+tss_set (int, handle:kept) -> int;
+pthread_atfork (fn, fn, fn) -> int;
+pthread_getschedparam (other, w:null-ok:bytes(4), w:null-ok) -> int;
+pthread_setschedparam (other, int, r) -> int;
+pthread_getcpuclockid (other, w:bytes(4)) -> int;
+pthread_attr_getguardsize (r, w:bytes(8)) -> int;
+pthread_attr_getinheritsched (r, w:bytes(4)) -> int;
+pthread_attr_getschedparam (r, w) -> int;
+pthread_attr_getschedpolicy (r, w:bytes(4)) -> int;
+pthread_attr_getscope (r, w:bytes(4)) -> int;
+pthread_attr_getstack (r, w:bytes(8), w:bytes(8)) -> int;
+pthread_attr_getstackaddr (r, w:bytes(8)) -> int;
+pthread_attr_setguardsize (rw, int) -> int;
+pthread_attr_setinheritsched (rw, int) -> int;
+pthread_attr_setschedparam (rw, r) -> int;
+pthread_attr_setschedpolicy (rw, int) -> int;
+pthread_attr_setscope (rw, int) -> int;
+pthread_attr_setstackaddr (rw, handle) -> int;
+pthread_condattr_getpshared (r, w:bytes(4)) -> int;
+pthread_condattr_setpshared (rw, int) -> int;
+pthread_condattr_getclock (r, w:bytes(4)) -> int;
+pthread_mutex_consistent (rw) -> int;
+pthread_mutex_getprioceiling (r, w:bytes(4)) -> int;
+pthread_mutex_setprioceiling (rw, int, w:null-ok:bytes(4)) -> int;
+pthread_mutexattr_getprioceiling (r, w:bytes(4)) -> int;
+pthread_mutexattr_getprotocol (r, w:bytes(4)) -> int;
+pthread_mutexattr_getpshared (r, w:bytes(4)) -> int;
+pthread_mutexattr_getrobust (r, w:bytes(4)) -> int;
+pthread_mutexattr_getpolicy_np (r, w:bytes(4)) -> int;
+pthread_mutexattr_setprioceiling (rw, int) -> int;
+pthread_mutexattr_setprotocol (rw, int) -> int;
+pthread_mutexattr_setrobust (rw, int) -> int;
+pthread_mutexattr_setpolicy_np (rw, int) -> int;
+pthread_rwlock_timedrdlock (rw, r) -> int;
+pthread_rwlock_timedwrlock (rw, r) -> int;
+pthread_rwlockattr_init (w) -> int;
+pthread_rwlockattr_destroy (rw) -> int;
+pthread_rwlockattr_getpshared (r, w:bytes(4)) -> int;
+pthread_rwlockattr_setpshared (rw, int) -> int;
+pthread_rwlockattr_getkind_np (r, w:bytes(4)) -> int;
+pthread_rwlockattr_setkind_np (rw, int) -> int;
+pthread_barrierattr_init (w) -> int;
+pthread_barrierattr_destroy (rw) -> int;
+pthread_barrierattr_getpshared (r, w:bytes(4)) -> int;
+pthread_barrierattr_setpshared (rw, int) -> int;
+# glibc's pthread_cleanup_push and pthread_cleanup_pop.
+__pthread_register_cancel (handle) -> void;
+__pthread_unregister_cancel (handle) -> void;
+__pthread_unwind_next (handle) -> void;
+sched_rr_get_interval (int, w) -> int;
+# glibc's CPU_ALLOC, CPU_FREE and CPU_COUNT.
+__sched_cpualloc (int) -> ptr;
+__sched_cpufree (handle) -> void;
+__sched_cpucount (int, r:bytes(a0)) -> int;
+sem_close (none) -> int;
+sem_destroy (none) -> int;
+sem_post (none) -> int;
+sem_trywait (none) -> int;
+sem_wait (none) -> int;
+sigqueue (int, int, other) -> int;
+__sysv_signal (int, none:null-ok) -> ptr handler;
+
+# Globals of the C library that are, or hold, a pointer (RFC 0057 section
+# 3.4): Darwin's standard streams are __stdinp and its neighbors.
+global stdin : handle;
+global stdout : handle;
+global stderr : handle;
+global __stdinp : handle;
+global __stdoutp : handle;
+global __stderrp : handle;
+global environ : strings;
+global __environ : strings;
+global tzname : strings;
+global __tzname : strings;
+global optarg : str;
+global suboptarg : str;
+global program_invocation_name : str;
+global program_invocation_short_name : str;
+global sys_errlist : strings;
+global sys_siglist : strings;
+global sys_signame : strings;
+global _CurrentRuneLocale : object;
+global _DefaultRuneLocale : object;
 
 #============================================================================
 # Generic atomics (RFC 0037 section 4)

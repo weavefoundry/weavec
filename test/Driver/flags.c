@@ -38,6 +38,7 @@
 // HELP: -fweavec-ledger=<path>
 // HELP: -fweavec-asan-compat
 // HELP: -fweavec-colors
+// HELP: -fweavec-contracts=<header>
 // HELP-NOT: -fweavec-diagnose
 // JOBS: "-cc1"
 // JOBS-SAME: "-fweavec-checks=verify" "-fno-weavec-zero-init" "-fweavec-ledger={{.*}}ledgers/" "-fno-weavec-asan-compat"

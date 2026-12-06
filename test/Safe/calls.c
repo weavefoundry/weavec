@@ -1,6 +1,7 @@
 // RFC 0041 §3, rules call-args and variadic: a bounded parameter takes a
-// pointer with bounds; a variadic call is to a function the library table
-// describes, and a safe function reads no variadic arguments.
+// pointer with bounds; a variadic call of a function the unit defines is to
+// one the library table describes (one it does not define is RFC 0057's:
+// foreign-call.c), and a safe function reads no variadic arguments.
 // The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
 // where a pointer with no declared bound is one object.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
@@ -10,7 +11,7 @@
 #include <stdio.h>
 
 int total(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
-int logf_(const char *format, ...);
+int logf_(const char *format, ...) { return format != 0; }
 
 WEAVEC_SAFE int args(const int *one, const int *WEAVEC_COUNTED_BY(n) v,
                      size_t n) {

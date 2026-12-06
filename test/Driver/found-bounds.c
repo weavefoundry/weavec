@@ -1,9 +1,9 @@
 // RFC 0056 §8: what a unit that finds bounds tells its author. The summary
 // line counts the declarations whose bounds are found; -Rpass=weavec-safe
 // names each arrival and the declaration that would compare with a count
-// instead; the ledger (version 16) lists each declaration once, with the
+// instead; the ledger (version 17) lists each declaration once, with the
 // functions that need it and the fixes the planner proposes, and counts the
-// questions placed in the code; the audit (version 11) prints the list,
+// questions placed in the code; the audit (version 12) prints the list,
 // most needed first. `--weavec-fix-bounds` writes the certain declarations
 // (none here), `=likely` the likely ones too, after which only the bound with no
 // proposal is found;
@@ -61,7 +61,7 @@
 // LEDGER: "summary": {
 // LEDGER: "boundQuestions": {{[1-9][0-9]*}},
 // LEDGER: "foundBounds": 5,
-// LEDGER: "version": 16
+// LEDGER: "version": 17
 
 // AUDIT: bounds found when safe functions run (a declared bound compares with a count instead; 'weavec-cc --weavec-fix-bounds <ledger>' writes the certain ones), most needed first:
 // AUDIT-NEXT: {{.*}}list.c:8: member 'buffer::data', needed by 2 functions; likely: 'int *WEAVEC_COUNTED_BY(count) data'
@@ -73,7 +73,7 @@
 // JSON: "declaration": "{{.*}}list.c|buffer::data",
 // JSON: "level": "likely",
 // JSON: "text": "int *WEAVEC_COUNTED_BY(count) data"
-// JSON: "version": 11
+// JSON: "version": 12
 
 // BAD: error: '--weavec-fix-bounds=some': expected '--weavec-fix-bounds', '--weavec-fix-bounds=certain' or '--weavec-fix-bounds=likely'
 

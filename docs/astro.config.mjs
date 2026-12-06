@@ -67,6 +67,7 @@ export default defineConfig({
             item('Safe C', 'guides/safe-c'),
             item('Safe C++', 'guides/safe-cxx'),
             item('Convert C++ in place', 'guides/convert-cxx'),
+            item('Foreign code', 'guides/foreign-code'),
           ],
         },
         {

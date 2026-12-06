@@ -24,6 +24,8 @@ weavec_add_library(
           SafeCheck.cpp
           # RFC 0051 §4: what a safe function may not assert.
           SafeUndefined.cpp
+          # RFC 0057: contracts for code WeaveC did not compile.
+          SafeForeign.cpp
           # RFC 0049: the fixes of the rules' errors, and --weavec-fix.
           SafeFix.cpp
           Fixer.cpp

@@ -106,5 +106,6 @@ decision is a new RFC that supersedes the relevant section.
 | [0054](0054-one-of-several-types.md) | One of several types | Accepted |
 | [0055](0055-a-heap-for-safe-code.md) | A heap for safe code | Accepted |
 | [0056](0056-bounds-without-declarations.md) | Bounds without declarations | Accepted |
+| [0057](0057-foreign-code-by-contract.md) | Foreign code by contract | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

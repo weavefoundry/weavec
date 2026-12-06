@@ -28,7 +28,7 @@
 #define WEAVEC_H
 
 #define WEAVEC_H_VERSION_MAJOR 3
-#define WEAVEC_H_VERSION_MINOR 5
+#define WEAVEC_H_VERSION_MINOR 6
 
 #if defined(__has_attribute)
 #if __has_attribute(annotate)
@@ -222,5 +222,51 @@
 /** After a member of a tagged union: the constant values of the tag the
  * member is for. A member without one is never used by safe code. */
 #define WEAVEC_WHEN(...) WEAVEC_ANNOTATE_ARGS_("weavec.when", __VA_ARGS__)
+
+/**
+ * Before the declaration of a function WeaveC does not compile (a library
+ * the program links): the declaration is the function's contract, what it
+ * does with what it is given, said with the annotations above. A safe
+ * function may call a function no code WeaveC compiled defines only with
+ * a contract (or a row of the library table), and every caller's
+ * arguments are checked against it. In a contract a count may also be
+ * `*p`, the integer a pointer parameter `p` points to when the call is
+ * made (`WEAVEC_SIZED_BY(*destLen)`). Before the declaration of a global
+ * such code defines, it says the same of the global's type.
+ *
+ *   WEAVEC_FOREIGN int compress(
+ *       unsigned char *WEAVEC_SIZED_BY(*destLen) dest, unsigned long *destLen,
+ *       const unsigned char *WEAVEC_SIZED_BY(sourceLen) source,
+ *       unsigned long sourceLen);
+ */
+#define WEAVEC_FOREIGN WEAVEC_ANNOTATE_("weavec.foreign")
+
+/**
+ * At file scope, as a declaration of its own: the contract of a pointer
+ * member of a struct a foreign header defines, which the program cannot
+ * annotate where it is declared. The annotations are a member's (a bound
+ * that names another member, WEAVEC_OWNED, WEAVEC_BORROWED):
+ *
+ *   WEAVEC_FOREIGN_FIELD(struct iovec, iov_base, WEAVEC_SIZED_BY(iov_len));
+ */
+#if defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(annotate)
+/* Two declarations, since C++ takes no attribute after `__typeof__(...)`:
+ * the member's type under a name, then that name with the annotations. */
+#define WEAVEC_FOREIGN_FIELD_2_(type, field, n, ...)                           \
+  typedef __typeof__(((type *)0)->field) weavec_foreign_member_##n##_;         \
+  typedef weavec_foreign_member_##n##_ __VA_ARGS__                             \
+      weavec_foreign_field_##n##_ WEAVEC_ANNOTATE_ARGS_(                       \
+          "weavec.foreign_field", #type, #field)
+#define WEAVEC_FOREIGN_FIELD_1_(type, field, n, ...)                           \
+  WEAVEC_FOREIGN_FIELD_2_(type, field, n, __VA_ARGS__)
+#define WEAVEC_FOREIGN_FIELD(type, field, ...)                                 \
+  WEAVEC_FOREIGN_FIELD_1_(type, field, __COUNTER__, __VA_ARGS__)
+#endif
+#endif
+#ifndef WEAVEC_FOREIGN_FIELD
+#define WEAVEC_FOREIGN_FIELD(type, field, ...)                                 \
+  typedef int weavec_foreign_field_unused_
+#endif
 
 #endif /* WEAVEC_H */

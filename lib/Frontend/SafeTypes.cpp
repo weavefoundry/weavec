@@ -1095,7 +1095,8 @@ public:
     // conversion through a pointer variable.
     // (In C++ only an address that becomes a `void *`, or a local seen as
     // its base: a typed pointer converts down only by a class's rules.)
-    if (op->getOpcode() == clang::UO_AddrOf && !ast.getLangOpts().CPlusPlus)
+    if (op->getOpcode() == clang::UO_AddrOf && !ast.getLangOpts().CPlusPlus &&
+        !lent.contains(op))
       record(*op->getSubExpr());
     return true;
   }
@@ -1109,7 +1110,8 @@ public:
     case clang::CK_ArrayToPointerDecay:
       // (In C++ an array given as a typed pointer stays in its plain frame:
       // one that becomes a `void *` is recorded there.)
-      if (!subscripted.contains(cast) && !ast.getLangOpts().CPlusPlus)
+      if (!subscripted.contains(cast) && !lent.contains(cast) &&
+          !ast.getLangOpts().CPlusPlus)
         record(*cast->getSubExpr());
       break;
     case clang::CK_DerivedToBase:
@@ -1127,6 +1129,7 @@ public:
   /// from (without virtual functions: those are checked by their vtable),
   /// bound to a reference or given as a pointer, may be converted down.
   bool VisitCallExpr(clang::CallExpr *call) {
+    lends(*call);
     recordsPassed(*call);
     // (In C every address taken is recorded where it is taken.)
     if (!ast.getLangOpts().CPlusPlus)
@@ -1158,6 +1161,8 @@ private:
   clang::ASTContext &ast;
   llvm::DenseSet<const clang::Expr *> writes;
   llvm::DenseSet<const clang::Expr *> subscripted;
+  /// RFC 0057 §5.1: the arguments lent to a function with a contract.
+  llvm::DenseSet<const clang::Expr *> lent;
 
   /// Whether a class the unit has parsed derives from `type`, a class
   /// without virtual functions (a downcast's source).
@@ -1248,6 +1253,43 @@ private:
     });
   }
 
+  /// RFC 0057 §5.1: the contract of the function called, when the argument
+  /// at `index` is lent to it for the call: a typed pointer its parameter
+  /// does not keep. Code WeaveC did not compile asks for no bound and
+  /// makes no checked conversion.
+  [[nodiscard]] bool lentTo(const clang::FunctionDecl *contract,
+                            unsigned index) const {
+    if (contract == nullptr || index >= contract->getNumParams())
+      return false;
+    const clang::QualType type = contract->getParamDecl(index)->getType();
+    return type->isPointerType() && !type->isVoidPointerType() &&
+           !type->isFunctionPointerType() &&
+           !hasAnnotation(annotationsOf(type, ast), EscapesAnnotation);
+  }
+
+  /// (Visited before its arguments: an address lent for the call is none
+  /// that §1.2 records.)
+  void lends(const clang::CallExpr &call) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    const clang::FunctionDecl *contract =
+        callee != nullptr ? contractDeclaration(*callee) : nullptr;
+    if (contract == nullptr)
+      return;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      if (!lentTo(contract, i))
+        continue;
+      const clang::Expr *argument = call.getArg(i)->IgnoreParens();
+      // (A conversion that only adds `const`.)
+      while (const auto *cast =
+                 llvm::dyn_cast<clang::ImplicitCastExpr>(argument)) {
+        if (cast->getCastKind() != clang::CK_NoOp)
+          break;
+        argument = cast->getSubExpr()->IgnoreParens();
+      }
+      lent.insert(argument);
+    }
+  }
+
   /// RFC 0056 §4: a local array, or a local that holds one, whose address
   /// is passed to a function of the program (which may hand it to code
   /// that asks for its bound and holds none): recorded for its scope.
@@ -1299,8 +1341,17 @@ private:
           holdsArray(variable->getType()))
         record(*object);
     };
-    for (const clang::Expr *argument : call.arguments())
+    // RFC 0057 §5.1: what a function with a contract is lent for the call
+    // needs no record (what it keeps may come back through a callback).
+    const clang::FunctionDecl *contract =
+        callee != nullptr ? contractDeclaration(*callee) : nullptr;
+    unsigned index = 0;
+    for (const clang::Expr *argument : call.arguments()) {
+      const unsigned at = index++;
+      if (lentTo(contract, at))
+        continue;
       passed(*argument);
+    }
     // (A member function is passed its object.)
     if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call))
       if (const clang::Expr *object = member->getImplicitObjectArgument();

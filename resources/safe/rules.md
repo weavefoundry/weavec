@@ -452,6 +452,28 @@ void keep(struct holder *h, int *WEAVEC_ESCAPES p) { h->kept = p; }
 
 `WEAVEC_ESCAPES` after the `*` if the function keeps a reference (callers then cannot pass a stack address); `WEAVEC_LIFETIMEBOUND` after the parameter's name if the function returns it; `WEAVEC_OWNED` if the function takes the block and is responsible for releasing it (see `owner-source`); a `WEAVEC_BORROWED` field of a local struct to carry it down a call tree.
 
+A local whose address a function of the program keeps is placed in typed memory for its scope, and the code that uses the pointer later is checked. Code WeaveC did not compile is not, so the address of a local is not given to a parameter a foreign function keeps: a `WEAVEC_ESCAPES` parameter of a contract, or one a row of the library table says is kept ([`foreign-call`](#foreign-call)). Give the library a global, a static local, or a block the program allocates and releases after the library lets go.
+
+```c rejected
+struct app { int events; };
+WEAVEC_FOREIGN void lib_listen(void (*callback)(void *user), void *WEAVEC_ESCAPES user);
+void seen(void *user) { (void)user; }
+void listen(void) {
+  struct app app = {0};
+  lib_listen(seen, &app);
+}
+```
+
+```c accepted
+struct app { int events; };
+WEAVEC_FOREIGN void lib_listen(void (*callback)(void *user), void *WEAVEC_ESCAPES user);
+void seen(void *user) { (void)user; }
+void listen(void) {
+  static struct app app;
+  lib_listen(seen, &app);
+}
+```
+
 
 _Fix_ ([`fix`](#fix)): `WEAVEC_ESCAPES` on the parameter, or after the parameter list for `this`, on every declaration (certain); a returned parameter that every return gives, `WEAVEC_LIFETIMEBOUND` (likely); a pointer member of a class of plain values, `WEAVEC_BORROWED` first (likely).
 ### In C++
@@ -775,7 +797,23 @@ void copy(char *WEAVEC_COUNTED_BY(n) out, const char *WEAVEC_COUNTED_BY(n) in,
 ```
 
 
-_Fix_ ([`fix`](#fix)): the argument's bound, from its uses, on its declaration; for a stored or returned end of its own bound (`data_ + size_`), `WEAVEC_COUNTED_BY(0)` on where it goes (certain).
+A function passed where a contract's function-pointer type declares a bound ([`foreign-call`](#foreign-call), [RFC 0057](/rfcs/0057-foreign-code-by-contract/) §3.5) declares the same bound for that parameter: the library calls it with memory WeaveC has no record of, and the declaration is what says how much of it there is.
+
+```c rejected
+typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
+WEAVEC_FOREIGN void lib_listen(on_data callback, void *user);
+void seen(void *user, const char *data, size_t n) { (void)user; (void)data; (void)n; }
+void listen(void) { lib_listen(seen, NULL); }
+```
+
+```c accepted
+typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
+WEAVEC_FOREIGN void lib_listen(on_data callback, void *user);
+void seen(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n) { (void)user; (void)data; (void)n; }
+void listen(void) { lib_listen(seen, NULL); }
+```
+
+_Fix_ ([`fix`](#fix)): the argument's bound, from its uses, on its declaration; for a stored or returned end of its own bound (`data_ + size_`), `WEAVEC_COUNTED_BY(0)` on where it goes (certain); for a function passed to a contract, the bound the contract's type declares, on the function's parameter (certain).
 ### In C++
 
 The same for a function's, a constructor's or a member function's parameters with a bound (a pointer with no declared bound passes the bound found for it, under the default), and for the library's that take a pointer and a count, or two pointers: `std::span(p, n)`, `std::string_view(p, n)`, `std::string(p, n)`, `append(p, n)`, `assign(p, n)`, `std::vector(first, last)`. Their pointer has a bound that covers the count, checked when it runs; in a fast unit a `std::span` or a `std::string_view` made from a pointer, or from an iterator, is checked once where it is made, since its index is checked by the library alone (RFC 0050 §2.3).
@@ -819,14 +857,27 @@ void copy(char *WEAVEC_COUNTED_BY(n) out, const char *WEAVEC_COUNTED_BY(n) in, s
 
 ## variadic
 
-A variadic call is only to a function of the library table whose row describes its format (`printf` is described); `va_start` is not used, nor `va_arg` of a type that holds pointers.
+A safe function reads no variadic arguments: `va_start` is not used, nor `va_arg` of a type that holds pointers. So a variadic function the unit defines is not called from safe code, since it could not read what it is given.
 
 ```c rejected
-int total(int count, ...);
+int total(int count, ...) { return count; }
 int call(void) { return total(2, 1, 2); }
 ```
 
 Take the arguments by type: a counted array and its length.
+
+A variadic function the unit only declares is another's code ([RFC 0057](/rfcs/0057-foreign-code-by-contract/) §3.6). Its call is accepted when the library table's row or a `format` attribute describes its format (`printf` is described, and the arguments are checked against it), and when no variadic argument is or holds a pointer (`open(path, flags, 0644)`). A pointer through `...` with no format is rejected: nothing says how the function reads it. The error is this rule's when the program's own header declares the function, and [`foreign-call`](#foreign-call)'s when a system header or a contract does.
+
+```c rejected
+int report(int level, const char *WEAVEC_NULL_TERMINATED text, ...);
+int call(const char *WEAVEC_NULL_TERMINATED name) { return report(2, "%s", name); }
+```
+
+```c accepted
+int total(int count, ...);
+int report(int level, const char *WEAVEC_NULL_TERMINATED text, ...) __attribute__((format(printf, 2, 3)));
+int call(const char *WEAVEC_NULL_TERMINATED name) { return total(2, 1, 2) + report(2, "%s", name); }
+```
 
 ### In C++
 
@@ -964,6 +1015,16 @@ int sum(const int *WEAVEC_COUNTED_BY(count) v, size_t n);
 
 ```c accepted
 int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
+```
+
+A contract ([`foreign-call`](#foreign-call)) is a declaration of code WeaveC did not compile, and nothing else: `WEAVEC_FOREIGN` is not written on a definition (a function's or a global's) or on a member function, nor for a function or a global the library table has a row for (the table is WeaveC's contract for the C library; a row that is wrong is a bug to report). A count `*p` names a parameter that points to an integer, bounds a parameter and not the result, and is written only in a contract. `WEAVEC_FOREIGN_FIELD` names a pointer member that has no annotation of its own, and two for one member say the same. A contract gives foreign code no struct with a member that `WEAVEC_ENDED_BY` bounds (as a parameter, a result or a global, directly or through a pointer): typed memory keeps a count beside a member's pointer and no end, so the member takes `WEAVEC_COUNTED_BY` or `WEAVEC_SIZED_BY` instead. On a parameter of the contract itself an end is fine: the call compares the bytes from the pointer to it.
+
+```c rejected
+WEAVEC_FOREIGN char *getenv(const char *WEAVEC_NULL_TERMINATED name);
+```
+
+```c rejected
+int fill(char *WEAVEC_COUNTED_BY(*n) out, size_t *n) { return out != NULL && n != NULL; }
 ```
 
 
@@ -1966,3 +2027,175 @@ weavec-cc: note: a program has one definition of each name: put a type only one 
 ```
 
 Put a type only one file uses in an unnamed namespace (C: give it a name of its own), and compile a header every unit includes with the same macros. `-fno-weavec-definitions` links without comparing, and says so; it is for bisecting a build.
+
+## foreign-call
+
+A safe function reaches code WeaveC did not compile only through a contract ([RFC 0057](/rfcs/0057-foreign-code-by-contract/)). Code is _foreign_ when no object, archive member or shared library of the link that `weavec-cc` compiled defines it: the C library, a system library, a unit built with `-fno-weavec` or by another compiler, assembly, another language's archive. A foreign function through which a pointer crosses (a pointer, function-pointer or array parameter or result, or a struct passed by value that holds one), and a foreign global that holds a pointer, needs one of:
+
+- a row of the library table, which WeaveC ships for the C library and the POSIX headers it covers (`fclose`, `memcpy`, `getenv`, `pthread_create` and about a thousand more need nothing from the program);
+- a contract the program declares: the function's prototype again, marked `WEAVEC_FOREIGN`, with the annotations that say what the function does with what it is given;
+- nothing, when no pointer crosses (`int helper(int)`).
+
+A unit that calls a function with none of these compiles, since another unit of the program may define it; its summary line counts the calls (`2 calls the link must find`). The link looks for the definition before the linker runs, and stops when code WeaveC did not compile, or no input at all, defines it:
+
+```text
+main.o: error: 'lib_fill' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
+main.c:10:24: note: called here, in 'main'
+main.c:10:24: note: say what it does with what it is given: 'WEAVEC_FOREIGN int lib_fill(char *WEAVEC_COUNTED_BY(n) out, int n);'; or compile its library with weavec-cc; or call it from a function that is not safe
+note: 'weavec-cc --weavec-explain foreign-call' explains this rule
+```
+
+There are three ways out, and no flag that turns the rule off:
+
+1. **Write the contract**, in a header of the program's own that includes the library's header (the language then checks the contract against the library's prototype), and include it where the function is called, or give it to every unit with `-fweavec-contracts=<header>`.
+2. **Compile the library with `weavec-cc`.** Its functions are then guarded code, which safe code calls as it calls the program's own.
+3. **Make the call from a function that is not safe** (`WEAVEC_GUARDED`). The call is not checked, and `weavec-cc --weavec-audit` lists it with the contract it lacks.
+
+The note proposes a contract from the prototype's names and types. It is a guess about code the compiler cannot see: read the library's documentation and correct it. It never proposes the two annotations that matter most, because nothing in a prototype shows them: who owns a handle, and what a result points into.
+
+**A contract says what the function does with each pointer.** The annotations mean what they mean on a function of the program:
+
+- _Access._ Through a pointer parameter the function reads, and writes unless the pointee is `const`, at most what the bound gives: `WEAVEC_COUNTED_BY(n)` elements, `WEAVEC_SIZED_BY(n)` bytes, up to `WEAVEC_ENDED_BY(end)`, the string of a `WEAVEC_NULL_TERMINATED`, and with no annotation one object of the pointee's type. A pointer to an incomplete type or to `void` with no bound is a _handle_: the function is given no bytes of the caller's through it.
+- _Keeping._ The function keeps no pointer past its return unless the parameter is `WEAVEC_ESCAPES`.
+- _Owning._ The function releases only what a `WEAVEC_OWNED` parameter gives it, and the caller owns only a `WEAVEC_OWNED` result, or what the function stores through a pointer to an owner (`struct stmt *WEAVEC_OWNED *out`).
+- _Results._ A pointer result has the bound its declaration states, and points to memory that lives until the parameter it is bound to (`WEAVEC_LIFETIMEBOUND`, after the parameter's name) is changed, moved or released.
+
+With those, the rules of ownership and borrows hold for a library's handles as for the program's own blocks: a statement used after it is finalized is [`stale-borrow`](#stale-borrow), one never finalized is [`owner-leak`](#owner-leak), a second release is [`owner-moved`](#owner-moved).
+
+```c accepted
+struct db;
+struct stmt;
+WEAVEC_FOREIGN int db_prepare(struct db *db, const char *WEAVEC_NULL_TERMINATED sql,
+                              struct stmt *WEAVEC_OWNED *out);
+WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL
+db_text(struct stmt *stmt WEAVEC_LIFETIMEBOUND, int column);
+WEAVEC_FOREIGN int db_finalize(struct stmt *WEAVEC_OWNED stmt);
+
+int first(struct db *db) {
+  struct stmt *WEAVEC_OWNED stmt = NULL;
+  int result = -1;
+  if (db_prepare(db, "select name from t", &stmt) == 0 && stmt != NULL) {
+    const char *text = db_text(stmt, 0);
+    result = text != NULL ? text[0] : 0;
+  }
+  db_finalize(stmt);
+  return result;
+}
+```
+
+**A count the function is given by reference.** Many C functions take a capacity through a pointer and store the length back. In a contract, and only there, a count may be `*p`, where `p` is a parameter that points to an integer: the count is what `p` points to when the call is made.
+
+```c accepted
+WEAVEC_FOREIGN int pack(unsigned char *WEAVEC_COUNTED_BY(*out_len) out, unsigned long *out_len,
+                        const unsigned char *WEAVEC_COUNTED_BY(in_len) in, unsigned long in_len);
+
+unsigned long packed(const unsigned char *WEAVEC_COUNTED_BY(n) in, unsigned long n) {
+  unsigned char out[64];
+  unsigned long len = sizeof(out);
+  return pack(out, &len, in, n) == 0 ? len : 0;
+}
+```
+
+**Members of the library's struct, and its globals.** `WEAVEC_FOREIGN_FIELD(type, member, annotations)`, at file scope, gives a member of a struct the program does not define the bound or the owner its declaration would carry; from there it is a member of typed memory ([`counted-pair`](#counted-pair)). A foreign global that holds a pointer is declared again with `WEAVEC_FOREIGN extern`.
+
+```c accepted
+struct stream { const unsigned char *next_in; unsigned avail_in; unsigned char *next_out; unsigned avail_out; };
+WEAVEC_FOREIGN_FIELD(struct stream, next_in, WEAVEC_COUNTED_BY(avail_in));
+WEAVEC_FOREIGN_FIELD(struct stream, next_out, WEAVEC_COUNTED_BY(avail_out));
+WEAVEC_FOREIGN int stream_step(struct stream *s);
+WEAVEC_FOREIGN extern const char *WEAVEC_NULL_TERMINATED lib_version;
+
+unsigned fill(struct stream *s) {
+  unsigned char out[256];
+  s->next_out = out;
+  s->avail_out = sizeof(out);
+  int status = stream_step(s);
+  s->next_out = NULL;
+  s->avail_out = 0;
+  return status == 0 && lib_version[0] == '1' ? out[0] : 0;
+}
+```
+
+**Callbacks.** A function-pointer parameter's type says the bounds of what the library passes; the function the program passes declares the same ([`call-args`](#call-args), with a fix that writes them), and the `void *` that travels with it is `WEAVEC_ESCAPES` when the library keeps it.
+
+```c accepted
+struct loop;
+struct app { int events; };
+typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
+WEAVEC_FOREIGN void loop_listen(struct loop *loop, on_data callback, void *WEAVEC_ESCAPES user);
+
+void count(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n) {
+  struct app *app = (struct app *)user;
+  if (n != 0 && data[n - 1] == '\n')
+    app->events++;
+}
+void listen(struct loop *loop, struct app *WEAVEC_ESCAPES app) { loop_listen(loop, count, app); }
+```
+
+**What the contract buys when the program runs.** Before the call, the bytes the contract lets the function use through each pointer are compared with the bound the caller holds, and a count past it stops at the call (`pointer-out-of-bounds`; in a guarded caller the guard's own kind), with a line that names the contract's declaration. A result arrives with the bound the contract declares, compared with the memory's record where WeaveC has one. A contract is trusted: nothing proves the library does no more than it says. The checked build (`-fweavec-safe-checks=full`) watches the bytes after each buffer the function may write and stops with `foreign-overflow` when the call returns and they have changed. `weavec-cc --weavec-audit` lists every contract with its callers; that list is what a review of the program reads.
+
+**A pointer through `...`** is the one case reported when the unit compiles. No contract can say what a variadic function does with a pointer it has no format for. A variadic call is accepted when the declaration has a `format` attribute (its arguments are checked as `printf`'s are) or when no variadic argument is or holds a pointer. (In C, the same call of a function the program's own header declares with no contract is [`variadic`](#variadic)'s error: it may be another unit's function.)
+
+```c rejected
+struct device;
+WEAVEC_FOREIGN int device_control(struct device *device, int request, ...);
+int name(struct device *device, char *WEAVEC_COUNTED_BY(n) out, size_t n) {
+  return device_control(device, 7, out, n);
+}
+```
+
+```c accepted
+struct device;
+WEAVEC_FOREIGN int device_control(struct device *device, int request, ...);
+int mode(struct device *device, int flags) { return device_control(device, 3, flags); }
+WEAVEC_GUARDED int name(struct device *device, char *WEAVEC_COUNTED_BY(n) out, size_t n) {
+  return device_control(device, 7, out, n);
+}
+```
+
+A contract for a function or a global the library table has a row for, `WEAVEC_FOREIGN` on a definition or on a member function, and `*p` outside a contract are [`bad-annotation`](#bad-annotation).
+
+### In C++
+
+An `extern "C"` function, and a function with C++ linkage that is not a member, is declared again with `WEAVEC_FOREIGN` as in C (in its namespace). A reference to a complete object type and a class whose kind the rules derive (an owner, a view, a value) need no contract: the type says its bound and its kind. A raw pointer crosses as in C, and a container's `data()` has the bound of its `size()`.
+
+```cpp accepted
+extern "C" {
+WEAVEC_FOREIGN int pack(unsigned char *WEAVEC_COUNTED_BY(*out_len) out, unsigned long *out_len,
+                        const unsigned char *WEAVEC_COUNTED_BY(in_len) in, unsigned long in_len);
+}
+std::vector<unsigned char> packed(const std::vector<unsigned char> &in) {
+  std::vector<unsigned char> out(in.size() + 16);
+  unsigned long len = out.size();
+  if (pack(out.data(), &len, in.data(), in.size()) != 0)
+    len = 0;
+  out.resize(len);
+  return out;
+}
+```
+
+Safe C++ has no `WEAVEC_OWNED` ([`raw-owner`](#raw-owner)): a C handle is owned by a `std::unique_ptr` whose deleter makes the releasing call, and the deleter, and the function that first takes the handle from the library, are `WEAVEC_GUARDED`. Everything else uses the owner, and a result bound to the handle is a borrow of it.
+
+```cpp accepted
+struct stmt;
+extern "C" {
+WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL db_text(stmt *statement WEAVEC_LIFETIMEBOUND, int column);
+WEAVEC_FOREIGN int db_finalize(stmt *statement);
+}
+struct Finalize {
+  WEAVEC_GUARDED void operator()(stmt *statement) const { db_finalize(statement); }
+};
+using Statement = std::unique_ptr<stmt, Finalize>;
+std::string first(Statement &statement) {
+  const char *text = db_text(statement.get(), 0);
+  return text != nullptr ? std::string(text) : std::string();
+}
+```
+
+A member function of a foreign class cannot be declared again outside its class. Where a raw pointer crosses one, call it from a function that is not safe, or compile the class's library with `weavec-c++`. The C++ standard library is not foreign: what is trusted of it is the library table's class rows and [`safe-cxx`](#safe-cxx).
+
+```cpp rejected
+struct device;
+extern "C" int device_control(device *d, int request, ...);
+int name(device *d, std::span<char> out) { return device_control(d, 7, out.data(), out.size()); }
+```

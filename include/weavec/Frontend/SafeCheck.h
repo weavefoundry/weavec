@@ -48,6 +48,10 @@ class ASTConsumer;
 class CompilerInstance;
 } // namespace clang
 
+namespace weavec::core {
+class LibrarySpec;
+} // namespace weavec::core
+
 namespace weavec::frontend {
 
 /// The annotations of `resources/include/weavec.h` (§1, §2, §5), which spells
@@ -81,6 +85,14 @@ inline constexpr llvm::StringLiteral SafeFilePragmaNamespace = "weavec";
 inline constexpr llvm::StringLiteral SafeFilePragmaWord = "safe";
 /// RFC 0043 §2: the one pointer responsible for releasing its block.
 inline constexpr llvm::StringLiteral OwnedAnnotation = "weavec.owned";
+/// RFC 0057 §3: `WEAVEC_FOREIGN`, on a declaration with no body: the
+/// contract of a function or a global that code WeaveC did not compile
+/// defines. `WEAVEC_FOREIGN_FIELD(type, field, annotations)`: a typedef,
+/// never used, of the member's type with the annotations, marked with the
+/// names (§3.3).
+inline constexpr llvm::StringLiteral ForeignAnnotation = "weavec.foreign";
+inline constexpr llvm::StringLiteral ForeignFieldAnnotation =
+    "weavec.foreign_field";
 /// RFC 0043 amendment: the function leaves every owner below the parameter
 /// null (a destructor of a struct the caller keeps).
 inline constexpr llvm::StringLiteral DropsAnnotation = "weavec.drops";
@@ -194,6 +206,11 @@ struct PointerBounds {
   int count = -1;
   /// Counted: the count's type is signed (a negative count is empty).
   bool countSigned = false;
+  /// RFC 0057 §3.2, in a contract: the count is the integer of
+  /// `pointeeWidth` bytes that parameter `countPointee` points to when the
+  /// call is made (`WEAVEC_COUNTED_BY(*p)`); `count` is then -1.
+  int countPointee = -1;
+  unsigned pointeeWidth = 0;
   std::uint64_t constant = 0;
   /// Counted: the bytes of one element (1 for `WEAVEC_SIZED_BY`).
   std::uint64_t elementSize = 1;
@@ -436,6 +453,26 @@ struct SafeUnit {
   /// the evidence proposes (what `-fweavec-safe-bounds=declared` reports
   /// as errors).
   std::vector<FoundBound> boundsFound;
+  /// RFC 0057 §4.1: the unit's contracts as rows, which the passes read
+  /// before the table's (null when it declares none), and each contract by
+  /// its row's name (the function's symbol as the IR names it, without
+  /// Darwin's variant suffix) with where it is declared.
+  std::shared_ptr<const core::LibrarySpec> contractRows;
+  struct Contract {
+    std::string file;
+    unsigned line = 0;
+    unsigned column = 0;
+    std::string row;
+  };
+  llvm::StringMap<Contract> contracts;
+  /// RFC 0057 §9: what the unit calls that it does not define.
+  std::vector<ForeignFunction> foreign;
+  std::vector<ForeignUse> expects;
+  std::vector<ForeignUse> uncrossed;
+  std::vector<ForeignUse> unchecked;
+  /// The globals the unit defines that other units can name (their
+  /// symbols): the audit finds another unit's `expects` among them.
+  std::vector<std::string> definedGlobals;
   /// RFC 0054 §3: each access of a tagged union's member in safe code.
   struct TaggedAccess {
     /// The tag's offset in its struct, its width in bytes, its mask.

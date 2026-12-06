@@ -42,6 +42,11 @@ Six checks, the rules of AGENTS.md that a script can hold the tree to:
                      WEAVEC_RT_REPLACEABLE, WEAVEC_RT_WEAK or WEAVEC_ASAN_API: a name on one side
                      only is a violation, and so is a missing list when such
                      declarations exist.
+  table-row          the table has a row for every function, and a global row
+                     for every global, through which a pointer crosses that
+                     ISO C's and POSIX's headers declare on this platform (RFC
+                     0057 section 4.3): what scripts/check-table.py lists.
+                     Skipped where no compiler can read the headers.
 
 It also counts the lines of the library (lib/, include/ and tools/, without
 lib/Core/LibrarySpec.txt, a declarative table) and of the C runtime
@@ -123,6 +128,7 @@ RUNTIME_SOURCE_SUFFIXES = (".c", ".h")
 RUNTIME_PREFIX = "__weavec_rt_"
 # runtime-export (RFC 0038, section 1)
 RUNTIME_EXPORTS = "runtime/weavec_rt.exports"
+TABLE_CHECK = "scripts/check-table.py"
 EXPORT_MACROS = ("WEAVEC_RT_API", "WEAVEC_RT_WEAK", "WEAVEC_ASAN_API", "WEAVEC_RT_REPLACEABLE")
 # Macros whose first argument names an exported definition (RFC 0039 §4:
 # the C++ allocation functions of weavec_cxx.c).
@@ -141,6 +147,7 @@ CHECKS = (
     ("runtime-include", "a WeaveC header other than weavec_rt.h included by runtime/"),
     ("runtime-entry", "a runtime entry point the passes name that runtime/weavec_rt.h does not declare"),
     ("runtime-export", "runtime/weavec_rt.exports and the runtime's WEAVEC_RT_API declarations differ"),
+    ("table-row", "a function or global of the platform's C headers through which a pointer crosses, with no row"),
 )
 
 # ---------------------------------------------------------------------------
@@ -706,8 +713,31 @@ def count_runtime_lines(tree: Tree, result: Result) -> None:
         result.runtime_code += file.code_lines
 
 
+def check_table_rows(tree: Tree, result: Result) -> None:
+    """RFC 0057 section 4.3: scripts/check-table.py over the platform's
+    headers. A tree without the script or the table, or a machine without a
+    compiler to read the headers, has nothing to compare."""
+    script = tree.root / TABLE_CHECK
+    if not script.is_file() or not (tree.root / LIBRARY_SPEC).is_file():
+        return
+    try:
+        ran = subprocess.run([sys.executable, str(script), "--if-available", "--table",
+                              str(tree.root / LIBRARY_SPEC)],
+                             capture_output=True, text=True, check=False, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        result.add("table-row", TABLE_CHECK, None, f"could not run: {error}")
+        return
+    for line in ran.stdout.splitlines():
+        if line.startswith(("check-table: no row: ", "check-table: no global row: ")):
+            result.add("table-row", LIBRARY_SPEC, None, line.removeprefix("check-table: "))
+    if ran.returncode != 0 and result.count("table-row") == 0:
+        result.add("table-row", TABLE_CHECK, None,
+                   (ran.stderr.strip() or ran.stdout.strip() or "failed").splitlines()[-1])
+
+
 CHECK_FUNCTIONS = (check_library_name_tests, check_corpus_words, check_core_includes, check_runtime_includes,
-                   check_runtime_entries, check_runtime_exports, count_library_lines, count_runtime_lines)
+                   check_runtime_entries, check_runtime_exports, check_table_rows, count_library_lines,
+                   count_runtime_lines)
 
 
 # ---------------------------------------------------------------------------

@@ -293,6 +293,12 @@ static struct Report {
   uintptr_t foundHi;
   const char *foundDeclaration;
   const char *message;
+  /* RFC 0057: the place the contract of the call at the site is declared
+   * at (a second record after the site's), and whether the report is of a
+   * contract at all (`foreign-overflow`, whose contract may be a row of
+   * the library table). */
+  const struct __weavec_rt_site *contract;
+  int foreign;
   struct Stack stack;
   /* The object paragraphs. */
   int memory;
@@ -849,6 +855,18 @@ static void writeText(struct Line *line) {
   } else if (report.memory == StackMemory) {
     putFrameLocals(line);
   }
+  /* RFC 0057: what the callee was promised to do, and where. */
+  if (report.contract != NULL) {
+    const char *file = weavecRtSiteFile(report.contract);
+    put(line, "weavec: the contract is declared at ");
+    put(line, file != NULL ? file : "<unknown>");
+    putNumber(line, ":", report.contract->line);
+    if (report.contract->column != 0)
+      putNumber(line, ":", report.contract->column);
+    put(line, "\n");
+  } else if (report.foreign) {
+    put(line, "weavec: the contract is a row of the library table\n");
+  }
   put(line, "weavec: summary: ");
   put(line, report.kind);
   put(line, " at ");
@@ -898,6 +916,16 @@ static void writeJson(struct Line *line) {
     put(line, ",\"declaration\":");
     putJson(line, report.foundDeclaration);
     put(line, "}");
+  }
+  /* RFC 0057: the contract of the call at the site. */
+  if (report.contract != NULL) {
+    put(line, ",\"contract\":{\"file\":");
+    putJson(line, weavecRtSiteFile(report.contract));
+    putNumber(line, ",\"line\":", report.contract->line);
+    putNumber(line, ",\"column\":", report.contract->column);
+    put(line, "}");
+  } else if (report.foreign) {
+    put(line, ",\"contract\":\"table\"");
   }
   if (report.memory == HeapMemory) {
     putJsonHex(line, ",\"object\":{\"memory\":\"heap\",\"base\":", report.heap.base);
@@ -983,6 +1011,8 @@ static int begin(const char *kind, const struct __weavec_rt_site *site) {
     report.file = weavecRtSiteFile(site);
     report.line = site->line;
     report.column = site->column;
+    if ((site->flags & WeavecRtSiteContract) != 0)
+      report.contract = site + 1;
   }
   return 1;
 }
@@ -1262,6 +1292,38 @@ void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
       }
     }
     *found.at = 0;
+    finish();
+  }
+  stop(site);
+}
+
+/* RFC 0057 section 8: a foreign function wrote past what its contract
+ * gives an argument; the paragraph is the object the bytes are in. */
+void weavecRtFailForeign(const char *function, uint64_t bytes,
+                         uint32_t argument, uintptr_t address,
+                         const struct __weavec_rt_site *site) {
+  static const char kind[] = "foreign-overflow";
+  if (reportsOnce(site) && seenSite(kind, site))
+    return;
+  if (begin(kind, site)) {
+    struct Line line = {report.what, report.what + sizeof report.what - 1};
+    report.foreign = 1;
+    report.address = address;
+    report.width = bytes;
+    report.op = "write";
+    put(&line, "'");
+    putFunction(&line, function != NULL ? function : "?");
+    put(&line, "' wrote past the ");
+    putUnsigned(&line, bytes, 10);
+    put(&line, bytes == 1 ? " byte" : " bytes");
+    put(&line, " its contract gives argument ");
+    putUnsigned(&line, argument, 10);
+    put(&line, ", at ");
+    putHex(&line, address);
+    *line.at = 0;
+    captureAccess();
+    if (!describeHeap(address) && !describeGlobal(address))
+      (void)describeFrame(address);
     finish();
   }
   stop(site);

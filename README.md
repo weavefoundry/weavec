@@ -242,6 +242,7 @@ Other presets are `dev-asan`, `dev-tidy`, `release` and `relwithdebinfo`; see [`
 | Guarantees and scope | [docs/pages/reference/guarantees.md](docs/pages/reference/guarantees.md) |
 | Safe C | [docs/pages/guides/safe-c.md](docs/pages/guides/safe-c.md), [its rules](resources/safe/rules.md) |
 | Safe C++ | [docs/pages/guides/safe-cxx.md](docs/pages/guides/safe-cxx.md), [the same rules page](resources/safe/rules.md) |
+| Calling code WeaveC did not compile | [docs/pages/guides/foreign-code.md](docs/pages/guides/foreign-code.md) |
 | Unsafe regions | [docs/pages/guides/unsafe.md](docs/pages/guides/unsafe.md) |
 | Architecture | [docs/architecture.md](docs/architecture.md) |
 | Design decisions (RFCs) | [docs/rfcs/](docs/rfcs/) |

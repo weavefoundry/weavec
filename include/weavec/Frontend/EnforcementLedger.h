@@ -34,7 +34,7 @@
 namespace weavec::frontend {
 
 /// The version of the `weavec-ledger` JSON this writes.
-inline constexpr unsigned EnforcementLedgerVersion = 16;
+inline constexpr unsigned EnforcementLedgerVersion = 17;
 
 /// What the pass decided for one access.
 struct LedgerRow {
@@ -147,6 +147,19 @@ struct EnforcementLedger {
   /// find when they run, and the questions those functions ask.
   std::vector<FoundBound> found;
   std::uint64_t foundBounds = 0;
+  /// RFC 0057 §9: the functions with a row or a contract the unit calls;
+  /// what safe code uses that the link must find (`expects`); the
+  /// functions with no body in the unit that safe code calls and through
+  /// which nothing crosses; and the calls from functions that are not safe
+  /// of functions with no body, no row and no contract through which a
+  /// pointer crosses.
+  std::vector<ForeignFunction> foreign;
+  std::vector<ForeignUse> expects;
+  std::vector<ForeignUse> uncrossed;
+  std::vector<ForeignUse> unchecked;
+  /// The globals the unit defines that other units can name (`defines`),
+  /// among which the audit finds what another unit expects.
+  std::vector<std::string> defines;
   /// RFC 0054 §5: the checked conversions and the checked accesses of a
   /// tagged union's members in safe code.
   std::uint64_t checkedCasts = 0;
@@ -231,6 +244,13 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
 [[nodiscard]] llvm::json::Value errorJson(const RuleError &error);
 bool readFix(const llvm::json::Value &value, RuleFix &fix);
 bool readError(const llvm::json::Value &value, RuleError &error);
+/// RFC 0057 §9: an entry of a unit's `foreign` list, and one of its
+/// `expects`, `uncrossed` and `unchecked` lists.
+[[nodiscard]] llvm::json::Value foreignJson(const ForeignFunction &function);
+bool readForeign(const llvm::json::Value &value, ForeignFunction &function);
+[[nodiscard]] llvm::json::Value foreignUseJson(const ForeignUse &use);
+bool readForeignUse(const llvm::json::Value &value, ForeignUse &use);
+
 /// RFC 0056 §8: an entry of a unit's `found` list.
 [[nodiscard]] llvm::json::Value foundJson(const FoundBound &found);
 bool readFound(const llvm::json::Value &value, FoundBound &found);

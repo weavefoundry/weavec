@@ -3001,6 +3001,14 @@ int weavecRtInLiveBlock(uintptr_t address) {
          address - ref.base <= weavecRtLiveSize(word);
 }
 
+uintptr_t weavecRtHeapSlotEnd(uintptr_t address) {
+  if (inArena(address)) {
+    const SlotRef ref = slotOf(address);
+    return ref.base + __weavec_rt_heap.table[ref.region].size;
+  }
+  return 0;
+}
+
 struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address) {
   struct weavecRtHeapObject object = {0, 0, 0, 0, 0, 0, 0, 0};
   if (inArena(address)) {

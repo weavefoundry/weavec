@@ -184,6 +184,52 @@ struct BoundsRules {
   FixPlanner *fixes = nullptr;
 };
 
+/// RFC 0057 (SafeForeign.cpp): what the unit's checker gives the rules of
+/// foreign code.
+struct ForeignRules {
+  /// The bounds a declaration's annotations give (a contract's `*p` counts
+  /// with them).
+  std::function<FunctionBounds(const clang::FunctionDecl &)> tableOf;
+  std::function<void(clang::SourceLocation, llvm::StringRef, llvm::StringRef,
+                     llvm::StringRef)>
+      report;
+  /// Whose code the errors reported until the next call are in; null ends
+  /// that.
+  std::function<void(const clang::FunctionDecl *, bool surveyed)> owner;
+  FixPlanner *fixes = nullptr;
+};
+/// RFC 0057 §3, §4.1, §7.1, §9: reads the unit's contracts (the
+/// declarations marked `WEAVEC_FOREIGN`), lowers each function's to a row
+/// (`SafeUnit::contractRows`), and lists what the unit's functions call,
+/// take the address of or name that the unit does not define: with a row or
+/// a contract (`foreign`), with neither where a pointer crosses (`expects`
+/// from safe code, `unchecked` from other code) and where nothing crosses
+/// (`uncrossed`). Reports `bad-annotation` for a contract that says what it
+/// cannot, `foreign-call` for a pointer passed through `...` (§3.6), and
+/// `call-args` for a callback that does not declare the bound its
+/// contract's function-pointer type declares (§3.5).
+void checkForeign(clang::ASTContext &ast, SafeUnit &unit,
+                  const ForeignRules &rules);
+/// RFC 0057 §3.1: the declaration that is `function`'s contract (the first
+/// that wrote WEAVEC_FOREIGN and has no body), or null when it has none or
+/// the unit defines it.
+[[nodiscard]] const clang::FunctionDecl *
+contractDeclaration(const clang::FunctionDecl &function);
+/// RFC 0057 §3.1: makes every declaration of a function with a contract say
+/// what the contract says, whichever came first and whichever a call names:
+/// the library's own prototype then has the contract's types (in C a later
+/// declaration takes the type of the earlier one, which would drop what a
+/// contract says of the result) and its `lifetimebound` parameters.
+void adoptContract(const clang::FunctionDecl &function);
+/// RFC 0057 §10 (E10): the contract the planner proposes for `function`,
+/// from its prototype: the declaration's text.
+[[nodiscard]] std::string proposeContract(const clang::FunctionDecl &function);
+/// RFC 0057 §2: whether a pointer crosses a value of `type` (it is, or
+/// holds, a pointer; in C++ a reference to a complete object type and a
+/// class that is no C struct do not need a contract).
+[[nodiscard]] bool pointerCrosses(clang::QualType type,
+                                  const clang::ASTContext &ast);
+
 /// RFC 0048 §2.2, §4: the local pointer an expression names; the values
 /// each local pointer of a statement is given, and those stepped in place.
 using LocalValues =

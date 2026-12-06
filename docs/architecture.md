@@ -581,6 +581,67 @@ trailing array), one object where nothing is recorded, nothing in a
 released block; a heap block of the element's type takes a short path in
 `__weavec_rt_bound`.
 
+## Foreign code
+
+Code no input of the link that `weavec-cc` compiled defines is *foreign*
+(RFC 0057): the C library, a system library, a unit built with
+`-fno-weavec`. A safe function reaches it only through a *contract*, and
+`lib/Frontend/SafeForeign.cpp` is where a unit's contracts are read and
+its uses of foreign code are sorted.
+
+A contract is a row. The library table has one for every function and
+global of the headers it covers through which a pointer crosses
+(`scripts/check-table.py` compares it with the platform's headers, and the
+hygiene gate runs it). A program declares the others: a prototype marked
+`WEAVEC_FOREIGN`, with Safe C's annotations, a `*p` count where the callee
+takes a capacity by reference, and `WEAVEC_FOREIGN_FIELD` for the members
+of a struct a foreign header defines. `contractsIn` collects the
+declarations, `adoptContract` gives every declaration of the function the
+contract's types (so that it may come before or after the library's own
+prototype), and `lowerContracts` writes for each the row its annotations
+state (`SafeUnit::contractRows`, parsed by `core::LibrarySpec` with the
+table's parser). The ownership and borrow rules read the annotations from
+the AST, as for any declared function; everything that reads the table
+reads the rows: the guards of a guarded caller (`GuardLibrary.cpp`), the
+comparison of a safe caller's arguments with the bounds it holds
+(`boundLibraryCalls`, a `pointer-out-of-bounds` whose report names the
+contract), the thunk of a function whose address is taken, and the checked
+build's monitor. An argument lent to a contract call (a parameter that is
+not `WEAVEC_ESCAPES`) is not a reason to record a local or to give it a
+guarded frame (`lent` in `SafeTypes.cpp`, `lentByContract` in
+`GuardExpand.cpp`).
+
+For every function with no body, no row and no contract that safe code
+calls or takes the address of, and every such global it names, the unit's
+record (RFC 0051 §5, `weavec-defs 3`) gains an `X` entry: the symbol, the
+first place, and the contract `proposeContract` writes from the prototype.
+`checkForeignUses` (`lib/Frontend/Definitions.cpp`), in the driver's read
+of a link's inputs, looks for an input that defines each: an object or an
+archive member that carries a record, or a shared library with the image
+mark `weavec-cc` gives an image it links whole from its own objects
+(`__DATA,__weavec_img`, `.note.weavec`). Any other symbol is
+`foreign-call`, and the linker is not run. The one case decided when a
+unit compiles is a pointer passed through `...` to a function with no
+format.
+
+In a checked safe unit, and in guarded code under verify mode, each
+argument a row lets the callee write (and each a contract the program
+declares says is only read, since a `const` may be wrong) is bracketed by
+`__weavec_rt_foreign_before` and `__weavec_rt_foreign_after`
+(`runtime/weavec_guard.c`), for a callee with no body in the unit: where
+the bytes end at the end of an object the runtime laid out, the redzone
+that follows gets a pattern (a global's is only remembered, and a heap
+block's stops at its slot's end), and a byte changed when the call returns
+is `foreign-overflow`, reported at the call with the contract's
+declaration. `before` answers whether it watches and `after` takes the
+answer; `gateWatches` (`GuardExpand.cpp`) makes both calls only where the
+shadow of the byte after the contract's bytes is a redzone's, so a buffer
+that ends inside its object costs one load. The watches are a per-thread
+stack of eight, since a foreign function may call back into code that
+makes a call of its own; `after` finds its watch by the pointer and the
+argument, and a watch left by a call that never returned (`longjmp`, an
+exception) is dropped with no report.
+
 ## The enforcement ledger
 
 GuardInsert records each access it collected, before any rule removes its
@@ -947,7 +1008,8 @@ accesses are not guarded`.
 
 When an input of the link, an object or a member of an archive, defines
 `malloc` strongly, `checkLinkInputs` prints a note (the same read of the
-inputs compares their safe units' definitions, RFC 0051 §5): the loader binds
+inputs compares their safe units' definitions, RFC 0051 §5, and looks for
+the definitions of what safe code calls with no contract, RFC 0057 §7): the loader binds
 `malloc` to the program's definition first, so the program keeps its
 allocator, its heap is untracked (unless it poisons it through ASan's
 interface), guards pass on it, and releases are not validated. Stack and

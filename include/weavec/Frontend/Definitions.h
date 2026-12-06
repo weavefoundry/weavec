@@ -43,10 +43,18 @@ inline constexpr llvm::StringLiteral DefinitionsSectionMachO =
 inline constexpr llvm::StringLiteral DefinitionsSectionName = "__weavec_defs";
 inline constexpr llvm::StringLiteral DefinitionsSectionELF = ".weavec.defs";
 /// The bytes each unit's record starts with.
-inline constexpr llvm::StringLiteral DefinitionsHeader = "weavec-defs 2\n";
+inline constexpr llvm::StringLiteral DefinitionsHeader = "weavec-defs 3\n";
+/// RFC 0057 §7.3: the section that marks an image every object of which
+/// carries a record (it holds the runtime's ABI, a 32-bit integer; ELF's
+/// is a note of the owner `WeaveC`).
+inline constexpr llvm::StringLiteral ImageMarkSegmentMachO = "__DATA";
+inline constexpr llvm::StringLiteral ImageMarkSectionMachO = "__weavec_img";
+inline constexpr llvm::StringLiteral ImageMarkSectionELF = ".note.weavec";
 
-/// §5.1: the record of a unit with safe functions, from its AST at the end
-/// of the unit; empty when it has none.
+/// §5.1: the record of a unit, from its AST at the end of the unit: what a
+/// safe unit shares, and (RFC 0057 §7.1) what every unit calls that it
+/// does not define. A unit with no safe function has a record too, which
+/// marks its object as code WeaveC compiled.
 [[nodiscard]] std::string recordDefinitions(clang::ASTContext &ast,
                                             const SafeUnit &unit);
 
@@ -60,22 +68,73 @@ struct DefinitionsCompared {
   unsigned mismatches = 0;
 };
 
+/// RFC 0057 §7.2: what a link's records say of the code WeaveC did not
+/// compile.
+struct ForeignChecked {
+  /// The functions and globals safe code uses that their units do not
+  /// define (`X`), and those of them no input WeaveC compiled defines:
+  /// each is a `foreign-call` error.
+  unsigned expected = 0;
+  unsigned missing = 0;
+  /// The functions the link's units call by a contract or a row; with
+  /// the read's `counts`, those no input WeaveC compiled defines through
+  /// which nothing crosses, and those code that is not safe calls with no
+  /// contract.
+  unsigned contracts = 0;
+  unsigned uncrossed = 0;
+  unsigned unchecked = 0;
+  /// Every relocatable object and archive member read carries a record
+  /// (and there is one): the image is WeaveC's whole (§7.3).
+  bool whole = false;
+};
+
 /// What one read of a link's inputs found.
 struct LinkRead {
   DefinitionsCompared definitions;
+  ForeignChecked foreign;
   /// The first input that is (or, an archive, holds) a relocatable object
   /// defining the allocator's symbol strongly: the program's own allocator
   /// (RFC 0032 §2.6); empty for none.
   std::string allocator;
+  /// With `LinkWanted::join`: the records of every input, one after
+  /// another.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::string joined = {};
+};
+
+/// What a read of a link's inputs is to do: compare the safe units'
+/// records (§5.2); count, for the summary line, the functions the link's
+/// units call that no input WeaveC compiled defines; keep the bytes of
+/// every record read (`joined`), for a partial link to carry; and find the
+/// input that defines the `allocator` symbol.
+struct LinkWanted {
+  bool compare = true;
+  bool counts = false;
+  bool join = false;
+  /// The link is a partial one (`-r`): what its records use is looked for
+  /// by the link of the image.
+  bool partial = false;
+  llvm::StringRef allocator;
 };
 
 /// §5.2: reads each of `inputs` (objects, archives, linked images) once, in
 /// parallel: with `compare`, compares the safe units' records, writing an
 /// error and its notes to `errors` for each name two disagree on; with an
-/// `allocator` symbol, finds the input that defines it.
+/// `allocator` symbol, finds the input that defines it. RFC 0057 §7.2:
+/// whatever `compare` says, each function or global safe code uses that
+/// no input WeaveC compiled defines is an error (`foreign-call`); the
+/// inputs' symbols are read only when a record names one, or for the
+/// counts.
 [[nodiscard]] LinkRead readLink(llvm::ArrayRef<std::string> inputs,
-                                bool compare, llvm::StringRef allocator,
+                                const LinkWanted &want,
                                 llvm::raw_ostream &errors);
+
+/// A record that says the object it is in holds code WeaveC did not
+/// compile too: what a partial link of such inputs adds, so that the
+/// object's definitions are not taken for WeaveC's by the link that
+/// follows.
+[[nodiscard]] std::string mixedRecord();
 
 } // namespace weavec::frontend
 

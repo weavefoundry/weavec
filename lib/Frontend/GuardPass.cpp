@@ -544,6 +544,14 @@ llvm::Constant *ModuleContext::site(const llvm::DebugLoc &location,
     column = at->getColumn();
     file = text(at->getFilename());
   }
+  // RFC 0057 §5.1: a site at a call of a function with a declared contract
+  // is followed by the place of the contract.
+  const SafeUnit::Contract *contract = nullptr;
+  if (const auto found = contractSites.find({file, line, column});
+      found != contractSites.end()) {
+    contract = found->second;
+    flags |= SiteContract;
+  }
   llvm::Constant *&record = sites[{file, line, column, flags}];
   if (record != nullptr)
     return record;
@@ -552,21 +560,60 @@ llvm::Constant *ModuleContext::site(const llvm::DebugLoc &location,
   llvm::Type *i16 = llvm::Type::getInt16Ty(context);
   if (siteType == nullptr)
     siteType = llvm::StructType::get(context, {i64, i32, i16, i16});
-  auto *global = new llvm::GlobalVariable(module, siteType, /*isConstant=*/true,
+  llvm::Type *type = siteType;
+  if (contract != nullptr)
+    type = llvm::ArrayType::get(siteType, 2);
+  auto *global = new llvm::GlobalVariable(module, type, /*isConstant=*/true,
                                           llvm::GlobalValue::PrivateLinkage,
                                           nullptr, "__weavec.site");
-  llvm::Constant *offset =
-      file->isNullValue() ? llvm::ConstantInt::get(i64, 0)
-                          : llvm::ConstantExpr::getSub(
-                                llvm::ConstantExpr::getPtrToInt(file, i64),
-                                llvm::ConstantExpr::getPtrToInt(global, i64));
-  global->setInitializer(llvm::ConstantStruct::get(
-      siteType, {offset, llvm::ConstantInt::get(i32, line),
-                 llvm::ConstantInt::get(i16, std::min(column, 0xFFFFU)),
-                 llvm::ConstantInt::get(i16, flags)}));
+  const auto recordOf = [&](llvm::Constant *name, unsigned atLine,
+                            unsigned atColumn, unsigned atFlags,
+                            unsigned index) {
+    // (The second record's file is an offset from that record.)
+    llvm::Constant *self =
+        llvm::ConstantExpr::getAdd(llvm::ConstantExpr::getPtrToInt(global, i64),
+                                   llvm::ConstantInt::get(i64, index * 16ULL));
+    llvm::Constant *offset =
+        name->isNullValue()
+            ? llvm::ConstantInt::get(i64, 0)
+            : llvm::ConstantExpr::getSub(
+                  llvm::ConstantExpr::getPtrToInt(name, i64), self);
+    return llvm::ConstantStruct::get(
+        siteType, {offset, llvm::ConstantInt::get(i32, atLine),
+                   llvm::ConstantInt::get(i16, std::min(atColumn, 0xFFFFU)),
+                   llvm::ConstantInt::get(i16, atFlags)});
+  };
+  llvm::Constant *own = recordOf(file, line, column, flags, 0);
+  if (contract != nullptr)
+    global->setInitializer(llvm::ConstantArray::get(
+        llvm::ArrayType::get(siteType, 2),
+        {own, recordOf(text(contract->file), contract->line, contract->column,
+                       0, 1)}));
+  else
+    global->setInitializer(own);
   global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
   record = global;
   return record;
+}
+
+void ModuleContext::contractAt(const llvm::DebugLoc &location,
+                               const SafeUnit::Contract &contract) {
+  if (!location)
+    return;
+  const llvm::DILocation *at = reportedAt(location.get());
+  contractSites[{text(at->getFilename()), at->getLine(), at->getColumn()}] =
+      &contract;
+}
+
+llvm::FunctionCallee ModuleContext::foreignBeforeFunction() {
+  return runtime("foreign_before", llvm::FunctionType::get(
+                                       i32, {ptr, i64, ptr, ptr, i32}, false));
+}
+
+llvm::FunctionCallee ModuleContext::foreignAfterFunction() {
+  return runtime("foreign_after",
+                 llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                         {ptr, i32, i32}, false));
 }
 
 unsigned ModuleContext::row(const llvm::Function &function,

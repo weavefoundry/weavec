@@ -43,15 +43,19 @@ namespace weavec::core {
 
 /// A small expression over a call's arguments:
 ///
-///   term ::= INT | 'a' N | 'strlen(a' N ')' | term '*' term
-///          | term '+' term | term '-' INT | term '/' INT
+///   term ::= INT | 'a' N | '*a' N | 'strlen(a' N ')' | 'a' N '-' 'a' N
+///          | term '*' term | term '+' term | term '-' INT | term '/' INT
 ///          | 'min(' term ',' term ')' | '(' term ')'
 ///
 /// `*` and `/` bind tighter than `+` and `-`; all associate to the left.
 /// `strlen(aN)` counts the elements of argument N's string before its
 /// terminator; inside `min(t, …)` it is the bounded length `strnlen(aN, t)`
-/// and requires no terminator within `t` elements. Terms are mathematical
-/// integers.
+/// and requires no terminator within `t` elements. `*aN` (RFC 0057 §4.2) is
+/// the unsigned integer argument N points to when the call is made, of the
+/// width the parameter's `bytes(W)` gives (zero when the argument is null).
+/// `aE-aS` (RFC 0057 amendment 4) is the bytes from pointer argument S to
+/// pointer argument E; an end before its start is more than any object has.
+/// Terms are mathematical integers.
 struct LibTerm {
   enum class Kind : std::uint8_t {
     Constant,     ///< `value`
@@ -62,6 +66,8 @@ struct LibTerm {
     Difference,   ///< `operands[0] - value`
     Min,          ///< `min(operands[0], operands[1])`
     Quotient,     ///< `operands[0] / value`, rounded down
+    Pointee,      ///< `*a<arg>`
+    Distance, ///< `a<arg> - a<value>`: the bytes from one pointer to another
   };
   Kind kind = Kind::Constant;
   std::int64_t value = 0;
@@ -72,6 +78,10 @@ struct LibTerm {
   [[nodiscard]] static LibTerm constant(std::int64_t value);
   [[nodiscard]] static LibTerm argument(unsigned index);
   [[nodiscard]] static LibTerm stringLength(unsigned index);
+  [[nodiscard]] static LibTerm pointee(unsigned index);
+  /// RFC 0057 amendment 4: the bytes from pointer argument `start` to
+  /// pointer argument `end`.
+  [[nodiscard]] static LibTerm distance(unsigned end, unsigned start);
   [[nodiscard]] static LibTerm product(LibTerm left, LibTerm right);
   [[nodiscard]] static LibTerm sum(LibTerm left, LibTerm right);
   [[nodiscard]] static LibTerm difference(LibTerm left, std::int64_t right);
@@ -89,6 +99,9 @@ struct LibTerm {
   struct Values {
     std::function<std::optional<std::int64_t>(unsigned)> argument;
     std::function<std::optional<std::int64_t>(unsigned)> stringLength;
+    // A designated initializer may leave it out.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::function<std::optional<std::int64_t>(unsigned)> pointee = {};
   };
   /// Evaluates the term, or `std::nullopt` when a leaf is unknown or the
   /// value leaves the range of `std::int64_t`.
@@ -172,6 +185,13 @@ struct LibraryParam {
   /// `owner` (RFC 0043 §2): the pointer points to a place the call stores
   /// an owner in (`asprintf`'s first argument).
   bool owner = false;
+  /// `kept` (RFC 0057 §4.2): the callee keeps the pointer past its return
+  /// (`WEAVEC_ESCAPES` to the rules).
+  bool kept = false;
+  /// `handle` (RFC 0057 §4.2): the access of a pointer through which the
+  /// callee is given no byte of the caller's (a `FILE *`, a pointer to an
+  /// incomplete type). Its `access` is `None` and null is allowed.
+  bool handle = false;
 
   friend bool operator==(const LibraryParam &, const LibraryParam &) = default;
 };
@@ -208,6 +228,12 @@ struct LibraryEntry {
   bool owned = false;
   /// `value(t)` (Int): the result equals `t` (`strlen` is `strlen(a0)`).
   std::optional<LibTerm> value;
+  /// RFC 0057 §4.2: `ptr:str`, the result points to a terminated string;
+  /// `ptr:bytes(t)`, to `t` bytes; `ptr:of(aN)`, into what argument N
+  /// points to or owns (a borrow of it).
+  bool resultString = false;
+  std::optional<LibTerm> resultBytes;
+  std::optional<std::uint8_t> resultOf;
   /// `fills(t)` (RFC 0051 amendment 18): every byte the call writes into its
   /// first written argument is `t` (`memset`'s `fills(a1)`, `bzero`'s
   /// `fills(0)`), so that a fill with zero is known for one.
@@ -324,6 +350,16 @@ public:
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
 
+  /// RFC 0057 §3.4: the kind of the table's row for the global `name`
+  /// (`global NAME : KIND;`): `handle` (a pointer safe code passes on and
+  /// does not read through, `stdout`), `str` (a string or null, `optarg`),
+  /// `strings` (an array of strings, `environ`) or `object` (an object of
+  /// its type); `std::nullopt` when the table has none.
+  [[nodiscard]] std::optional<std::string_view>
+  global(std::string_view name) const;
+  /// How many global rows the table has.
+  [[nodiscard]] std::size_t globalCount() const { return globals.size(); }
+
   /// The row named exactly `name` (the first, if it has overloads).
   [[nodiscard]] const LibraryEntry *find(std::string_view name) const;
   /// Resolves a callee name: the row's own name, a `chk` alias, or either
@@ -345,6 +381,8 @@ private:
   std::set<std::pair<std::string, std::string>> traits;
   std::set<std::tuple<std::string, std::string, std::string>> members;
   std::set<std::pair<std::string, std::string>> functions;
+  /// RFC 0057 §3.4: the global rows, each with its kind.
+  std::map<std::string, std::string, std::less<>> globals;
   /// RFC 0047: (class, member) to its count's member; to its arguments'
   /// bounds.
   std::map<std::pair<std::string, std::string>, std::string> counts;

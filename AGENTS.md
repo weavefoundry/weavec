@@ -156,9 +156,28 @@ callee's body, and every access is compared with the answer
 the checker lists each such declaration (`found`, ledger 16, audit 11) with
 the bound the planner proposes, `weavec-cc --weavec-fix-bounds` writes
 them, and `-fweavec-safe-bounds=declared` keeps the language before it
-(`index-single`, `call-args`). Full picture:
+(`index-single`, `call-args`). Since RFC 0057 a safe function reaches code
+WeaveC did not compile (*foreign* code: the C library, a system library, a
+unit built with `-fno-weavec`) only through a *contract*: a row of the
+library table, which has one for every function and global of the covered
+headers through which a pointer crosses (`scripts/check-table.py` holds it
+to the platform's headers), or a declaration the program marks
+`WEAVEC_FOREIGN` (with `*p` counts and `WEAVEC_FOREIGN_FIELD` for a foreign
+struct's members), which the checker lowers to a row
+(`lib/Frontend/SafeForeign.cpp`) so that the guards, the comparisons and
+the thunks read it as they read the table; each safe unit records what it
+calls with no contract, and the driver refuses a link in which no input
+WeaveC compiled defines one (`foreign-call`, with the contract proposed);
+the checked build watches the bytes after what a contract lets foreign code
+write (`__weavec_rt_foreign_before`, `__weavec_rt_foreign_after`,
+`foreign-overflow`); and the ledger and the audit list every contract and
+say whether the program is `closed`. Full picture:
 `docs/architecture.md`. Design and the reasoning behind it: `docs/rfcs/`.
-Read `0056-bounds-without-declarations.md` first (found bounds: the
+Read `0057-foreign-code-by-contract.md` first (the three kinds of code,
+what crosses, contracts and their rows, the checks at the call, the link's
+check and the image mark, the monitor, the lists; its *Implementation
+amendments* and *Measured gates*), then
+`0056-bounds-without-declarations.md` (found bounds: the
 arrivals and their questions, the records' answers, `held`, the list and
 `--weavec-fix-bounds`; its *Implementation amendments* and *Measured
 gates*), then `0055-a-heap-for-safe-code.md` (the entries and the short
@@ -286,12 +305,14 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
    `-Wformat-security` and `-Wunsequenced` (and in C
    `-Wdeprecated-non-prototype`) are errors under Clang's own names
    (`test/Safe/defined.cpp`, `defined.c`), and a link's
-   `definition-mismatch` ends in the rule's tag. A new run-time report
+   `definition-mismatch` and `foreign-call` (RFC 0057,
+   `test/Driver/foreign-link.c`) end in the rule's tag. A new run-time report
    kind gets a `test/Guards/` test that pins its exact report line, and an
    entry in the command-line reference's list of kinds
    (`docs/pages/reference/cli.md`); the case runner's list of kinds
    (`scripts/run-cases.py`) must know it too.
-3. The annotations are `WEAVEC_UNSAFE` and Safe C's (RFC 0041). Each
+3. The annotations are `WEAVEC_UNSAFE`, Safe C's (RFC 0041) and the
+   contracts' `WEAVEC_FOREIGN` and `WEAVEC_FOREIGN_FIELD` (RFC 0057). Each
    spelling lives in exactly two places that must agree:
    `resources/include/weavec.h`, and `UnsafeAnnotation` in
    `include/weavec/Frontend/UnsafeRegions.h` (`annotate("weavec.unsafe")`)
@@ -376,6 +397,7 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 | Change what a call may reach (reach by types, results, views' shallow `const`, lambdas' changes, `call-alias` for callables, kept callables, values built from borrows; RFC 0052) | `reaches`, `writesThrough`, `pointsAt`, `borrowing`, `mayBorrow`, `keptCapture` in `lib/Frontend/SafeCxxKinds.h`; `result`, `fit`, `lambdaChanges`, `lambdaObjects`, `closures`, `keptCallable`, `keptLambdas`, the `Reached` and `Runs` ends in `lib/Frontend/SafeCxxFlow.cpp`; `keptDefault` in `SafeCxx.cpp`; E8 in `lifetime` (`SafeFix.cpp`); tests `test/Safe/cxx-reach-*.cpp` |
 | Change one of several types (tagged unions, checked conversions and downcasts, the type records, `bad-cast`, `union-member`; RFC 0054) | `lib/Frontend/SafeTypes.cpp` (`taggedUnion`, `checkedConversion`, `TypeLayouts`, `TypeMarks`: the AST marks undone while the rules run, the rules `UnionRules`, E9 `tagWant`), the gates in `SafeCheck.cpp` (`checkPointerCast`, `byteViewAllowed`, `checkGlobalInits`), `SafeCxx.cpp`, `SafeUndefined.cpp`, `clearTagged` in `SafeOwnership.cpp`; `lib/Frontend/GuardTypes.cpp` (the markers' expansion, `layoutGlobal`, `typeRecord`, `recordLocals`, `noteAllocations`, `dropObjects`), the checked object as a root in `GuardSafe.cpp` and `GuardFast.cpp`; `runtime/weavec_types.c`, the slot types in `weavec_alloc.c`; tests `test/Safe/tagged-union*.c`, `cxx-tagged-union-uses.cpp`, `checked-cast.c`, `cxx-checked-cast.cpp`, `fix-tagged.c`, `test/Guards/union-member.c`, `bad-cast.c*`, `ir-tagged.c`, `ir-cast.c*`, cases `test/cases/sum/`, `rt_test` `type-at-*`, `frame-records`, `union-member` |
 | Change found bounds (pointers with no declared bound in safe code, their questions, the records' answers, `held`, the list, `--weavec-fix-bounds`, `-fweavec-safe-bounds`; RFC 0056) | `Arrivals` and `arrivalDeclared` in `lib/Frontend/SafeTypes.cpp`; the `found` reports and `listFound` in `SafeCheck.cpp` (`libraryAccess`, the `held` flag in `Declarations`), `lambdasOf` in `SafeCxx.cpp`; `boundTarget` and `placeOf` in `SafeFix.cpp`; `findArrivals`, `placeQuestions`, `boundLibraryCalls`, `heldParameters`, `addHeld`, `pruneHeld`, `proposalOf` in `GuardSafe.cpp`, `readArrivals` and `recordLocals` in `GuardTypes.cpp`, the extents in `GuardGlobals.cpp`; the ledger's `found` list in `EnforcementLedger.cpp`, the bounds mode of `lib/Frontend/Fixer.cpp`, `-fweavec-safe-bounds` in `Driver.cpp`; `__weavec_rt_bound` in `runtime/weavec_alloc.c`, `boundOf`, `runIn`, `weavecRtBoundSlow`, `weavecRtBoundRecord` in `weavec_types.c`, the extents and `__weavec_rt_found_fail` in `weavec_guard.c`, the report's bounds line and the statistics in `weavec_report.c`; tests `test/Safe/found-bounds.c`, `bounds-declared.c`, `cxx-found-bounds.cpp`, `test/Guards/found-bounds*.c*`, `ir-found-bounds.c`, `test/Driver/found-bounds.c`, cases `test/cases/bounds/`, `rt_test` `bound-*`; the guide's "Found bounds", `docs/pages/reference/guarantees.md` (B1)–(B3) |
-| Add an annotation                    | Don't, without an RFC: `WEAVEC_UNSAFE` and Safe C's are the only ones (`UnsafeRegions.h`, `SafeCheck.h`, `weavec.h`, `docs/annotations.md`) |
+| Change foreign code by contract (what crosses, `WEAVEC_FOREIGN` declarations and their rows, `*p` counts, `WEAVEC_FOREIGN_FIELD`, foreign globals, callbacks, the link's `foreign-call`, the image mark, the monitor, the table's completeness, `-fweavec-contracts`; RFC 0057) | `lib/Frontend/SafeForeign.cpp` (`crosses`, `contractsIn`, `lowerContracts`, `contractDeclaration`, `adoptContract`, `proposeContract` (evidence E10), the `...` case of `foreign-call`, `givesEnded` for a struct with a member an end bounds, `keptLocals`); `markIn`, `parameterNamed`, the `*p` checks and `storesBounded` (a member's pair stored by an initializer in a checked C++ unit) in `SafeCheck.cpp`; `lent` in `SafeTypes.cpp` and `lentByContract` in `GuardExpand.cpp` (a local lent to a contract call keeps its plain frame); `keeps` in `SafeCxxFlow.cpp` (a table row's `kept`); the unit rows in `lib/Core/LibrarySpec.cpp` (`*aN`, `aE-aS` for a bound that is an end, `handle`, `kept`, `ptr:str`, `ptr:bytes`, `ptr:of`, `global` rows) and the rows of `lib/Core/LibrarySpec.txt`; the comparisons, guards, thunks and the monitor's calls in `GuardLibrary.cpp` and `GuardSafe.cpp`; the records' `X`, `K`, `N`, `U` entries, the image mark and `checkForeignUses` in `lib/Frontend/Definitions.cpp`, `-fweavec-contracts` and the link summary in `Driver.cpp`; the ledger's `foreign`, `expects`, `uncrossed`, `unchecked` and the audit's `closed` in `EnforcementLedger.cpp`; the monitor's calls (`monitor` in `GuardLibrary.cpp`, made only at a redzone by `gateWatches` in `GuardExpand.cpp`), `__weavec_rt_foreign_before`, `__weavec_rt_foreign_after` in `runtime/weavec_guard.c` (`weavecRtHeapSlotEnd` in `weavec_alloc.c`), `weavecRtFailForeign` and the contract line in `weavec_report.c`; `scripts/check-table.py` (the hygiene gate's `table-row`); tests `test/Safe/foreign-*.c`, `cxx-foreign-call.cpp`, `test/Guards/foreign-*.c`, `foreign-member.cpp`, `ir-foreign.c`, `test/Driver/foreign-link.c`, `foreign-audit.c`, `contracts-flag.c`, cases `test/cases/foreign/`, `rt_test` `foreign-watch*`, `unittests/Core/LibrarySpecTest.cpp` (`ContractGrammar`, the contract rows); the rule's page `foreign-call`, the guide `docs/pages/guides/foreign-code.md`, `docs/pages/reference/guarantees.md` (F1)–(F4) |
+| Add an annotation                    | Don't, without an RFC: `WEAVEC_UNSAFE`, Safe C's and RFC 0057's `WEAVEC_FOREIGN` are the only ones (`UnsafeRegions.h`, `SafeCheck.h`, `weavec.h`, `docs/annotations.md`) |
 | Change build flags / warnings        | `cmake/WeaveCWarnings.cmake`, `cmake/WeaveCLLVM.cmake` |
 | Add a CI job                         | `.github/workflows/ci.yml`                             |

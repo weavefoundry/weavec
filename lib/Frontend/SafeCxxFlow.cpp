@@ -1488,6 +1488,19 @@ private:
     if (hasAnnotation(annotationsOf(type, ast), EscapesAnnotation) ||
         hasAnnotation(annotationsOf(type, ast), SendsAnnotation))
       return true;
+    // RFC 0057 §4.2: a row of the table says the C library keeps it
+    // (`kept`: the value given to pthread_setspecific).
+    if (const auto *declared =
+            llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
+        declared != nullptr && declared->getIdentifier() != nullptr &&
+        declared->isExternC() && !declared->hasBody())
+      if (const auto row = core::LibrarySpec::shipped().lookup(
+              declared->getName(), declared->getNumParams());
+          row && row->entry != nullptr && row->alias == nullptr)
+        if (const core::LibraryParam *kept =
+                row->entry->param(parameter->getFunctionScopeIndex());
+            kept != nullptr && kept->kept)
+          return true;
     if (type->isLValueReferenceType() || !kinds.erased(type))
       return false;
     // A template's parameter that an instantiation gave such a type was
