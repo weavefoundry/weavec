@@ -160,9 +160,9 @@ void __weavec_rt_fast_program(void) {
   __weavec_rt_typed_program();
 }
 /* RFC 0050 section 3.1, RFC 0055 section 2 (D2): a unit compiled
- * -fweavec-checks=verify, or a checked safe unit: pooled slots are marked
- * released, so that its monitors and the reference test (O4) see them, and
- * the calling thread's entries go off. */
+ * -fweavec-checks=verify: pooled slots are marked released, so that its
+ * monitors see them, the calling thread's entries go off, and a typed block
+ * released with no mark waits for a sweep, watched (RFC 0058 section 8). */
 void __weavec_rt_tests_released(void) {
   weavecRtTestsReleased = 1;
   weavecRtSettleEntries();

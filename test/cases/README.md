@@ -26,6 +26,7 @@ messages; these cases pin what must be reported and what must stop.
 | `sum/` | RFC 0054's values of one of several types: tagged unions and checked conversions, each bug with a `_ok` twin |
 | `bounds/` | RFC 0056's found bounds: code with no bounds declarations compiled with `-fweavec-safe`, one bug per kind of object a bound is found for (heap, member, global, local, string, range), each with a `_ok` twin |
 | `foreign/` | RFC 0057's foreign code by contract: a library built with `-fno-weavec` (`Inputs/lib.c`) called through contracts (`Inputs/contracts.h`): a count past the caller's bound, an in-out count, a foreign struct's member, a short result, a guarded caller, and a library that writes past its contract in the checked build (`foreign-overflow`), each with a `_ok` twin |
+| `refs/` | RFC 0058's references: a pointer kept in a member, an element, a global, a `std::vector`, a `std::map` and a `std::unordered_map`, by another thread, to a placed local and into a block `realloc` moved; the fast build reads the dead object, zeroed (or stops where the access keeps its guard), and the `-full` cases stop in the checked build |
 
 A file under an `Inputs/` directory is never a case: it holds units,
 headers and input files that cases share.
@@ -115,7 +116,7 @@ Report kinds are those of the runtime (`runtime/weavec_report.c`, RFC 0035
 `stack-use-after-return` and `memory-fault`, RFC 0039's
 `container-overflow` and `library-assertion`, and RFC 0040's bad releases,
 `double-free`, `invalid-free` and `alloc-release-mismatch`, which replace
-`invalid-release`, and RFC 0057's `foreign-overflow`.
+`invalid-release`, RFC 0057's `foreign-overflow`, and RFC 0058's `unmarked-reference` (verify mode only).
 
 Rules the grammar leaves implicit, as the runner enforces them:
 

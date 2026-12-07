@@ -610,6 +610,15 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
         element->isBlockPointerType()) {
       const auto width = static_cast<std::uint32_t>(
           ast.getTypeSizeInChars(element).getQuantity());
+      // RFC 0058 §8: a link (an owner, or a member of a library owner's
+      // structure) is one the monitor does not ask for a mark.
+      const bool link =
+          llvm::any_of(field->specific_attrs<clang::AnnotateAttr>(),
+                       [](const clang::AnnotateAttr *attribute) {
+                         return attribute->getAnnotation() == LinkAnnotation;
+                       }) ||
+          hasAnnotation(annotationsOf(element, ast), OwnedAnnotation);
+      const std::uint32_t pointerFlags = flags | inside | 2U | (link ? 8U : 0U);
       if (stride == 0)
         // (An array of one, or of none, is an array: RFC 0056 §3's
         // trailing members.)
@@ -617,13 +626,13 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
                              .offset = static_cast<std::uint32_t>(at),
                              .stride = element != fieldType ? width : 0,
                              .elements = count,
-                             .flags = flags | inside | 2U});
+                             .flags = pointerFlags});
       else
         out.parts.push_back({.identity = 0,
                              .offset = static_cast<std::uint32_t>(at),
                              .stride = stride,
                              .elements = elements,
-                             .flags = flags | inside | 2U});
+                             .flags = pointerFlags});
       trailing();
       continue;
     }

@@ -8,7 +8,7 @@
 // allocation and release stay as they are; -fweavec-safe-checks=full types
 // nothing. The unit tells the runtime it is fast.
 // RUN: %weavec_cc -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --implicit-check-not=__weavec_rt_tests_released
-// RUN: %weavec_cc -O2 -fweavec-safe -fweavec-safe-checks=full -S -emit-llvm %s -o - | FileCheck %s --check-prefixes=FULL,CHECKED
+// RUN: %weavec_cc -O2 -fweavec-safe -fweavec-safe-checks=full -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FULL --implicit-check-not=__weavec_rt_tests_released
 // RUN: %weavec_cc -O2 -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FULL
 #include <stdlib.h>
 #include <weavec.h>
@@ -19,10 +19,9 @@ struct node {
 };
 
 // RFC 0055 §2 (D2): a fast unit of Safe C keeps its pooled slots' shadow,
-// as one of Safe C++ does (it calls no `tests_released`); a checked unit,
-// whose reference test reads a released block's shadow, tells the runtime
-// to mark pooled slots released.
-// CHECKED: @llvm.global_ctors = {{.*}}@weavec.released
+// as one of Safe C++ does (it calls no `tests_released`); since RFC 0058
+// §9 a checked unit does not tell the runtime otherwise either (a pooled
+// slot is a block nobody referenced): only a unit in verify mode does.
 // CHECK-DAG: @[[TYPE:__weavec.type[.0-9]*]] = private global { i64, i64, ptr, i64 } { i64 {{-?[0-9]+}}, i64 0, ptr @__weavec.layout.{{[0-9A-F]+}}, i64 0 }, align 16
 // CHECK-DAG: @[[TYPED:__weavec.site[.0-9]*]] = private unnamed_addr constant { i64, i32, i16, i16 } {{.*}}, i16 16 }
 // CHECK-LABEL: define {{.*}} @make.weavec.safe(

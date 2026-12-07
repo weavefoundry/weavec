@@ -1836,6 +1836,110 @@ static void testEntriesOnAndOff(void) {
   shortPathsBack(saved);
 }
 
+/* RFC 0058: the mark a store makes, as GuardRefs.cpp makes it: the byte of
+ * the pointer's granule in the map, inside the window. */
+static void markAt(const void *p) {
+  const uintptr_t at = (uintptr_t)p - __weavec_rt_heap.base;
+  if (__weavec_rt_heap.marks != 0 && at < __weavec_rt_heap.marked)
+    ((unsigned char *)__weavec_rt_heap.marks)[at >> 4] = 1;
+}
+static void unmarkAt(const void *p) {
+  const uintptr_t at = (uintptr_t)p - __weavec_rt_heap.base;
+  if (__weavec_rt_heap.marks != 0 && at < __weavec_rt_heap.marked)
+    ((unsigned char *)__weavec_rt_heap.marks)[at >> 4] = 0;
+}
+
+static struct __weavec_rt_type poolMarks = {0x0058005800580051ULL, 0};
+static struct __weavec_rt_type poolMarksLarge = {0x0058005800580052ULL, 0};
+
+static void testMarksReferencedWaits(void) {
+  /* RFC 0058 section 7: a typed block with a mark (a pointer into its
+   * middle was stored) is not the next block of its type: its release
+   * zeroes it and sends it through the quarantine, and counts it. One with
+   * no mark is, at once. */
+  const ShortPaths saved = shortPathsOn();
+  const int stats = weavecRtStatsOn;
+  unsigned long long before;
+  unsigned char *p =
+      (unsigned char *)opaque(__weavec_rt_take(40, &poolMarks, WeavecRtFormMalloc));
+  unsigned char *q;
+  CHECK(p != NULL && inArena(p));
+  CHECK(__weavec_rt_heap.marks != 0 && __weavec_rt_heap.marked != 0);
+  CHECK(!weavecRtReferenced((uintptr_t)p, 40));
+  markAt(p + 24);
+  CHECK(weavecRtReferenced((uintptr_t)p, 40));
+  weavecRtStatsOn = 1;
+  before = weavecRtStats[WeavecRtStatReferenced];
+  memset(p, 0x5a, 40);
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  CHECK(weavecRtStats[WeavecRtStatReferenced] == before + 1);
+  weavecRtStatsOn = stats;
+  CHECK(!addressable(p, 1));
+  q = (unsigned char *)opaque(__weavec_rt_take(40, &poolMarks, WeavecRtFormMalloc));
+  CHECK(q != p);
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  CHECK(opaque(__weavec_rt_take(40, &poolMarks, WeavecRtFormMalloc)) == q);
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  /* The release through the checked entry tests the same bytes. */
+  p = (unsigned char *)opaque(
+      __weavec_rt_alloc_typed(40, WeavecRtFormMalloc, &poolMarks));
+  markAt(p);
+  __weavec_rt_free_at(p, &typedRelease);
+  CHECK(opaque(__weavec_rt_take(40, &poolMarks, WeavecRtFormMalloc)) != p);
+  shortPathsBack(saved);
+}
+
+static void testMarksLargeBlocks(void) {
+  /* A block of more than eight granules is tested in words: a mark in any
+   * granule of it, the last included, and none past its end. */
+  const ShortPaths saved = shortPathsOn();
+  unsigned char *p = (unsigned char *)opaque(
+      __weavec_rt_take(1000, &poolMarksLarge, WeavecRtFormMalloc));
+  CHECK(p != NULL && inArena(p));
+  CHECK(!weavecRtReferenced((uintptr_t)p, 1000));
+  markAt(p + 50 * 16);
+  CHECK(weavecRtReferenced((uintptr_t)p, 1000));
+  unmarkAt(p + 50 * 16);
+  markAt(p + 999);
+  CHECK(weavecRtReferenced((uintptr_t)p, 1000));
+  unmarkAt(p + 999);
+  CHECK(!weavecRtReferenced((uintptr_t)p, 1000));
+  markAt(p + 3);
+  CHECK(weavecRtReferenced((uintptr_t)p, 1000));
+  unmarkAt(p + 3);
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  CHECK(opaque(__weavec_rt_take(1000, &poolMarksLarge, WeavecRtFormMalloc)) == p);
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  shortPathsBack(saved);
+}
+
+static __attribute__((noinline)) uintptr_t referencedRelease(void) {
+  unsigned char *p =
+      (unsigned char *)opaque(__weavec_rt_take(40, &poolMarks, WeavecRtFormMalloc));
+  const uintptr_t hidden = (uintptr_t)p ^ Hidden;
+  markAt(p);
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  return hidden;
+}
+
+static void testMarksClearedBySweep(void) {
+  /* A referenced block a sweep recycles loses its mark with it: the next
+   * object in its slot starts unreferenced. (A sweep may find a stale copy
+   * of the pointer and keep the block; one of the rounds recycles it.) */
+  const ShortPaths saved = shortPathsOn();
+  unsigned round;
+  int cleared = 0;
+  for (round = 0; round < 16 && !cleared; ++round) {
+    const uintptr_t hidden = referencedRelease();
+    CHECK(weavecRtReferenced(hidden ^ Hidden, 40));
+    scrubStack();
+    weavecRtSweep();
+    cleared = !weavecRtReferenced(hidden ^ Hidden, 40);
+  }
+  CHECK(cleared);
+  shortPathsBack(saved);
+}
+
 static void testEntriesRefillAndFlush(void) {
   /* More slots of one pool than an entry holds go to the pool's shared
    * list and come back: every block of the second round is one of the
@@ -3142,6 +3246,9 @@ static const struct {
     {"entries-odd-room", testEntriesOddRoom},
     {"entries-across-threads", testEntriesAcrossThreads},
     {"realloc-keeps-type", testReallocKeepsType},
+    {"marks-referenced-waits", testMarksReferencedWaits},
+    {"marks-large-blocks", testMarksLargeBlocks},
+    {"marks-cleared-by-sweep", testMarksClearedBySweep},
     {"fork", testFork},
     {"fault-handler-restored", testFaultHandlerRestored},
     {"unwinder", testUnwinder},

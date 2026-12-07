@@ -816,6 +816,13 @@ public:
         static_cast<std::int64_t>(sizeOf(type->getPointeeType()));
     clang::FieldDecl *count = nullptr;
     bool known = true;
+    // RFC 0058 §4.1: an array of owners the field points to.
+    if (type->isPointerType() && type->getPointeeType()->isPointerType() &&
+        llvm::any_of(annotationsOf(type->getPointeeType(), ast),
+                     [](const TypeAnnotation &each) {
+                       return each.name == OwnedAnnotation;
+                     }))
+      bounds.flags |= FieldBounds::ElementOwner;
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
       const llvm::StringRef name = annotation.name;
       if (name == OwnedAnnotation)
@@ -3374,6 +3381,129 @@ private:
   }
 };
 
+/// RFC 0058 §4.1: the structure of the library's owners, whose members the
+/// passes take as links. Its roots are the library classes Clang marks
+/// `gsl::Owner` and the table's `shared` classes; it holds the library's
+/// classes their members contain or point to, and their bases. A pointer
+/// member of a root is structure unless the library's template writes its
+/// type as one of its type arguments (`std::pair<Session *, int>::first`, a
+/// node's value); a pointer member of another class of the structure only
+/// when it points to a library class or to a pointer (a node's links, a
+/// bucket array), so that a pointer to the program's object that a library
+/// class merely holds (`std::reference_wrapper`) is the program's. A class
+/// the structure reaches before it is complete is marked when it is. A
+/// class a root holds by value (a member, a base, a union of its
+/// representation) is part of the root's object and taken as a root.
+class LibraryStructure {
+public:
+  explicit LibraryStructure(clang::ASTContext &ast) : ast(ast) {}
+
+  /// `record`'s definition is complete.
+  void defined(const clang::CXXRecordDecl &record) {
+    if (!isLibrary(record) || record.isDependentType() ||
+        record.isInvalidDecl())
+      return;
+    const auto *canonical = record.getCanonicalDecl();
+    // (An owner the structure reached before it was complete, through
+    // another class's pointer, is a root still: `std::unique_ptr<T>` after
+    // `std::vector<std::unique_ptr<T>>`.)
+    const bool owner = record.hasAttr<clang::OwnerAttr>() || shared(record);
+    const auto pending = waiting.find(canonical);
+    if (pending != waiting.end()) {
+      const bool root = pending->second || owner;
+      waiting.erase(pending);
+      reach(record, root);
+      return;
+    }
+    if (owner)
+      reach(record, /*root=*/true);
+  }
+
+private:
+  clang::ASTContext &ast;
+  /// The classes marked (as roots, or not), and those reached incomplete.
+  llvm::DenseMap<const clang::CXXRecordDecl *, bool> marked;
+  llvm::DenseMap<const clang::CXXRecordDecl *, bool> waiting;
+
+  [[nodiscard]] static bool shared(const clang::CXXRecordDecl &record) {
+    return core::LibrarySpec::shipped().classIs(CxxKinds::qualifiedName(record),
+                                                "shared");
+  }
+
+  /// The library class `type` names, or one a pointer (or an array) of it
+  /// points to: what the structure reaches through a member of that type.
+  [[nodiscard]] static const clang::CXXRecordDecl *
+  libraryClass(clang::QualType type) {
+    type = type.getCanonicalType();
+    while (type->isPointerType() || type->isArrayType())
+      type = type->isPointerType()
+                 ? type->getPointeeType()
+                 : clang::QualType(type->getPointeeOrArrayElementType(), 0);
+    const auto *record = type->getAsCXXRecordDecl();
+    return record != nullptr && isLibrary(*record) ? record : nullptr;
+  }
+
+  /// Whether the template `record` was made from writes `field`'s type as
+  /// one of its type arguments.
+  [[nodiscard]] static bool argumentType(const clang::CXXRecordDecl &record,
+                                         const clang::FieldDecl &field) {
+    const clang::CXXRecordDecl *pattern =
+        record.getTemplateInstantiationPattern();
+    if (pattern == nullptr)
+      return false;
+    unsigned index = 0;
+    for (const clang::FieldDecl *each : pattern->fields()) {
+      if (index++ != field.getFieldIndex())
+        continue;
+      clang::QualType written = each->getType().getCanonicalType();
+      while (written->isArrayType())
+        written = clang::QualType(written->getPointeeOrArrayElementType(), 0)
+                      .getCanonicalType();
+      return llvm::isa<clang::TemplateTypeParmType>(written.getTypePtr());
+    }
+    return true;
+  }
+
+  void reach(const clang::CXXRecordDecl &record, bool root) {
+    const auto *canonical = record.getCanonicalDecl();
+    const auto at = marked.find(canonical);
+    if (at != marked.end() && (at->second || !root))
+      return;
+    marked[canonical] = root;
+    for (clang::FieldDecl *field : record.fields()) {
+      if (field->isBitField() || field->isInvalidDecl() ||
+          argumentType(record, *field))
+        continue;
+      clang::QualType type = field->getType().getCanonicalType();
+      while (type->isArrayType())
+        type = clang::QualType(type->getPointeeOrArrayElementType(), 0)
+                   .getCanonicalType();
+      const clang::CXXRecordDecl *next = libraryClass(type);
+      if (type->isPointerType() &&
+          (root || next != nullptr ||
+           type->getPointeeType()->isPointerType()) &&
+          !hasAnnotate(*field, LinkAnnotation))
+        field->addAttr(clang::AnnotateAttr::CreateImplicit(ast, LinkAnnotation,
+                                                           nullptr, 0));
+      if (next != nullptr)
+        visit(*next, root && !type->isPointerType());
+    }
+    for (const clang::CXXBaseSpecifier &base : record.bases())
+      if (const clang::CXXRecordDecl *each = libraryClass(base.getType()))
+        visit(*each, root);
+  }
+
+  void visit(const clang::CXXRecordDecl &record, bool root) {
+    const clang::CXXRecordDecl *definition = record.getDefinition();
+    if (definition == nullptr || definition->isBeingDefined()) {
+      bool &waits = waiting[record.getCanonicalDecl()];
+      waits = waits || root;
+      return;
+    }
+    reach(*definition, root);
+  }
+};
+
 class SafeChecker final : public clang::ASTConsumer {
 public:
   SafeChecker(clang::CompilerInstance &compiler, std::shared_ptr<SafeUnit> out,
@@ -3421,6 +3551,16 @@ public:
   /// is complete, before the code of any function that uses it is made.
   void HandleTagDeclDefinition(clang::TagDecl *tag) override {
     auto *record = llvm::dyn_cast<clang::RecordDecl>(tag);
+    // RFC 0058 §4.1: the structure of the library's owners, before the
+    // code of any function that stores into it is made.
+    if (const auto *cxx = llvm::dyn_cast_or_null<clang::CXXRecordDecl>(record);
+        cxx != nullptr && out->annotates &&
+        tag->getASTContext().getTargetInfo().getPointerWidth(
+            clang::LangAS::Default) == 64) {
+      if (!structure)
+        structure = std::make_unique<LibraryStructure>(tag->getASTContext());
+      structure->defined(*cxx);
+    }
     // Only the guard passes, on a 64-bit target, remove the annotations.
     if (record == nullptr || !out->annotates ||
         tag->getASTContext().getTargetInfo().getPointerWidth(
@@ -3596,6 +3736,8 @@ public:
 private:
   /// RFC 0054 §2.3: the marks of the unit's safe functions.
   std::unique_ptr<TypeMarks> typeMarks;
+  /// RFC 0058 §4.1: the library's structure, as its classes are defined.
+  std::unique_ptr<LibraryStructure> structure;
 
   [[nodiscard]] TypeRuleReport typeReport() {
     return [this](clang::SourceLocation at, llvm::StringRef rule,
@@ -3990,9 +4132,55 @@ private:
     return *unitDeclarations;
   }
 
+  /// RFC 0058 amendment 3: in a fast unit, the parameters of a library
+  /// function that point to an object of the library: a pointer or a
+  /// reference to a class of the library, which the function's template
+  /// does not write as one of its type parameters (`vector &` in a member
+  /// of `vector`, a node's pointer; not `const _Tp &` or `_Args &&...`).
+  void markLibraryParameters(clang::FunctionDecl &function) {
+    clang::ASTContext &ast = function.getASTContext();
+    if (!ast.getLangOpts().CPlusPlus || !out->annotates || !out->fast ||
+        ast.getTargetInfo().getPointerWidth(clang::LangAS::Default) != 64 ||
+        !function.doesThisDeclarationHaveABody() ||
+        function.isDependentContext() || !isLibrary(function))
+      return;
+    const clang::FunctionDecl *pattern =
+        function.getTemplateInstantiationPattern();
+    if (pattern != nullptr &&
+        (pattern->getNumParams() != function.getNumParams() ||
+         llvm::any_of(pattern->parameters(),
+                      [](const clang::ParmVarDecl *each) {
+                        return each->isParameterPack();
+                      })))
+      return;
+    for (unsigned index = 0; index < function.getNumParams(); ++index) {
+      clang::ParmVarDecl *parameter = function.getParamDecl(index);
+      const clang::QualType type = parameter->getType().getCanonicalType();
+      if ((!type->isPointerType() && !type->isReferenceType()) ||
+          hasAnnotate(*parameter, LibraryObjectAnnotation))
+        continue;
+      const clang::CXXRecordDecl *record =
+          type->getPointeeType()->getAsCXXRecordDecl();
+      if (record == nullptr || !isLibrary(*record))
+        continue;
+      if (pattern != nullptr) {
+        clang::QualType written =
+            pattern->getParamDecl(index)->getType().getCanonicalType();
+        if (written->isPointerType() || written->isReferenceType())
+          written = written->getPointeeType().getCanonicalType();
+        if (llvm::isa<clang::TemplateTypeParmType>(
+                written.getUnqualifiedType().getTypePtr()))
+          continue;
+      }
+      parameter->addAttr(clang::AnnotateAttr::CreateImplicit(
+          ast, LibraryObjectAnnotation, nullptr, 0));
+    }
+  }
+
   /// RFC 0048 §5.1: the placed locals of a C++ function the unit makes
   /// code for (keptAddresses).
   void markPlaced(clang::FunctionDecl &function) {
+    markLibraryParameters(function);
     clang::ASTContext &ast = function.getASTContext();
     const clang::SourceManager &sources = ast.getSourceManager();
     if (!ast.getLangOpts().CPlusPlus || !out->annotates ||

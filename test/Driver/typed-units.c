@@ -60,7 +60,7 @@ int viewed(const struct view *w) { return total(w->of); }
 // RFC 0055 §2 (D2): a fast unit tests no reference (O4 is the checked
 // build's).
 // LEDGER-NOT: "reason": "reference"
-// LEDGER: "version": 17
+// LEDGER: "version": 18
 
 // RFC 0057 §9: the callee's ledger is not among these, so the audit cannot
 // say the program is closed.
@@ -68,15 +68,15 @@ int viewed(const struct view *w) { return total(w->of); }
 // AUDIT: 2 of 3 functions safe
 // AUDIT: guarded functions (safe code that calls them trusts them
 // AUDIT-NEXT: typed-units.c:{{[0-9]+}}: main (guarded)
-// AUDIT: reference fields (tested where checked safe code loads them):
-// AUDIT-NEXT: typed-units.c:{{[0-9]+}}: view.of
+// AUDIT: reference fields (a pointer stored into one marks its target, which waits for a sweep when it is released; the stores that mark):
+// AUDIT-NEXT: typed-units.c:{{[0-9]+}}: view.of ({{[0-9]+}} mark{{s?}})
 // A header's struct, in two units' ledgers, is listed once.
 // TWICE: reference fields
 // TWICE-NEXT: view.of
 // TWICE-NOT: view.of
 // JSON-DAG: "schema": "weavec-audit"
 // JSON-DAG: "safe": 2
-// JSON-DAG: "version": 12
+// JSON-DAG: "version": 13
 
 // TYPED: '-fweavec-typed' was removed: -fweavec-safe makes a unit safe, with typed memory and ownership (RFC 0043)
 WEAVEC_GUARDED int main(void) {

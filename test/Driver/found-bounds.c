@@ -61,7 +61,7 @@
 // LEDGER: "summary": {
 // LEDGER: "boundQuestions": {{[1-9][0-9]*}},
 // LEDGER: "foundBounds": 5,
-// LEDGER: "version": 17
+// LEDGER: "version": 18
 
 // AUDIT: bounds found when safe functions run (a declared bound compares with a count instead; 'weavec-cc --weavec-fix-bounds <ledger>' writes the certain ones), most needed first:
 // AUDIT-NEXT: {{.*}}list.c:8: member 'buffer::data', needed by 2 functions; likely: 'int *WEAVEC_COUNTED_BY(count) data'
@@ -73,7 +73,7 @@
 // JSON: "declaration": "{{.*}}list.c|buffer::data",
 // JSON: "level": "likely",
 // JSON: "text": "int *WEAVEC_COUNTED_BY(count) data"
-// JSON: "version": 12
+// JSON: "version": 13
 
 // BAD: error: '--weavec-fix-bounds=some': expected '--weavec-fix-bounds', '--weavec-fix-bounds=certain' or '--weavec-fix-bounds=likely'
 

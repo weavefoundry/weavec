@@ -242,9 +242,6 @@ public:
   /// cover its destination's (`bounds-conversion`); a string with no zero
   /// byte in its bounds (`unterminated-string`).
   llvm::FunctionCallee convertFailFunction();
-  /// RFC 0043 §7: a reference loaded from a field points into a released
-  /// heap block (`heap-use-after-free`).
-  llvm::FunctionCallee referenceFailFunction();
   llvm::FunctionCallee convertStringFunction();
   /// RFC 0056 §2: the question a safe function asks once where a pointer
   /// with no declared bound arrives and its bound is needed,
@@ -602,6 +599,24 @@ using RootCache = llvm::DenseMap<llvm::Value *, llvm::Value *>;
 /// kept while the function's IR is not changed, spares a search the nodes
 /// another looked through.
 llvm::Value *colorRoot(llvm::Value *base, RootCache *cache = nullptr);
+
+/// RFC 0058 (GuardRefs.cpp). §4: in GuardInsert, before the field
+/// annotations are read and removed, the records that exempt a store from
+/// its mark: links and copied references from the checker's annotations,
+/// and in a fast C++ unit the library's moves and its own addresses.
+void recordReferences(ModuleContext &module, llvm::Module &ir);
+/// Amendment 2: at the peephole points, before the function is inlined
+/// into the program, a library function's scope on the library code
+/// inlined into it.
+void widenScopes(llvm::Function &function);
+/// §3: at the vectorizers' start (or in GuardExpand), the marks of the
+/// pointers `function` stores into memory that is not a private local.
+void markReferences(ModuleContext &module, llvm::Function &function);
+/// RFC 0058 §3: the mark's call (`__weavec.mark`, of the stored address as
+/// an i64), which `expandMarks` makes the inline mark once every guard of
+/// the module is expanded.
+llvm::FunctionCallee markFunction(llvm::Module &ir);
+void expandMarks(llvm::Module &ir);
 
 /// GuardExpand on one function.
 void expandGuards(ModuleContext &module, llvm::Function &function,
