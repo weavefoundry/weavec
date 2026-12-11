@@ -1004,9 +1004,10 @@ building it and from what S0 and the gates found. They override the body.
     into a `std::vector<std::unique_ptr<T>>` marks the object (5,000 of a
     test program's 11,750 releases, none of the trees it builds through
     member assignments). Telling the two apart needs the link to be the
-    access's, not the member's; `ir-refs.cpp` pins the mark on Linux and
-    its absence on Darwin. A cost, as amendment 15's patterns are, not a
-    reuse.
+    access's, not the member's; `ir-refs.cpp` pins its absence on Darwin
+    and leaves Linux open (LLVM 23.1.8's optimizer, in CI, leaves no mark
+    in that test where 23.1.x's in the container did). A cost, as
+    amendment 15's patterns are, not a reuse.
 
 ## Measured gates
 

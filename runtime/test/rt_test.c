@@ -1925,12 +1925,14 @@ static __attribute__((noinline)) uintptr_t referencedRelease(void) {
 static void testMarksClearedBySweep(void) {
   /* A referenced block a sweep recycles loses its mark with it: the next
    * object in its slot starts unreferenced. (A sweep may find a stale copy
-   * of the pointer and keep the block; one of the rounds recycles it.) */
+   * of the pointer and keep the block; one of the rounds recycles it. The
+   * hidden address is volatile, so that the optimizer does not keep the
+   * address it computes from it in a register across the sweep.) */
   const ShortPaths saved = shortPathsOn();
   unsigned round;
   int cleared = 0;
   for (round = 0; round < 16 && !cleared; ++round) {
-    const uintptr_t hidden = referencedRelease();
+    const volatile uintptr_t hidden = referencedRelease();
     CHECK(weavecRtReferenced(hidden ^ Hidden, 40));
     scrubStack();
     weavecRtSweep();
