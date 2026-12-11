@@ -2,6 +2,7 @@
 // pointers (a std::vector<Session *>'s buffer), whose layout is one pointer
 // that is not a link at every element. The store here is one the compiler
 // cannot see (an asm statement in a guarded function).
+// UNSUPPORTED: libcxx-before-20
 // RUN: %weavec_cxx -std=c++20 -O2 -g -fweavec-safe -fweavec-checks=verify %s -o %t
 // RUN: env WEAVEC_RT_QUARANTINE=1 %t 2>&1 | FileCheck %s
 #include <weavec.h>

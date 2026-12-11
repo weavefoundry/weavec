@@ -9,8 +9,10 @@
 // growth and a hash table's nodes at run time.) Amendment 18: libstdc++'s
 // std::unique_ptr keeps its pointer in a std::tuple's member, which is no
 // link, so `owns` may mark with it (the residual the amendment records;
-// whether it does depends on what the optimizer leaves, so it is not pinned).
-// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --allow-unused-prefixes --check-prefixes=CHECK,%if host-darwin %{LIBCXX%} %else %{LIBSTDCXX%}
+// whether it does depends on what the optimizer leaves, so it is not pinned),
+// and so does a libc++ before LLVM 20, whose std::unique_ptr keeps its pointer
+// in a `__compressed_pair` element.
+// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --allow-unused-prefixes --check-prefixes=CHECK,%if host-darwin && !libcxx-before-20 %{LIBCXX%} %else %{OTHER%}
 #include <weavec.h>
 #include <atomic>
 #include <memory>

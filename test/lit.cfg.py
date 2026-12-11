@@ -89,3 +89,26 @@ def jthread_flags():
 
 
 config.substitutions.append(("%cxx_threads", jthread_flags()))
+
+# RFC 0058 amendment 18: a libc++ older than LLVM 20 (the Xcode 16 SDK's)
+# allocates a container's blocks through an untyped `__libcpp_allocate(size,
+# align)`, so they have no type and go through the sweep, not a pool, and
+# keeps a std::unique_ptr's pointer in a `__compressed_pair` element, which is
+# no link; the tests of typed library blocks and their marks need a newer one
+# (or libstdc++).
+def libcxx_before_20():
+    probe = "#include <cstddef>\n"
+    defined = subprocess.run(
+        [os.path.join(config.weavec_tools_dir, "weavec-c++"), "-std=c++20", "-E", "-dM",
+         "-x", "c++", "-"],
+        input=probe, capture_output=True, text=True, check=False,
+    )
+    for line in defined.stdout.splitlines():
+        words = line.split()
+        if len(words) == 3 and words[:2] == ["#define", "_LIBCPP_VERSION"]:
+            return words[2].isdigit() and int(words[2]) < 200000
+    return False
+
+
+if libcxx_before_20():
+    config.available_features.add("libcxx-before-20")

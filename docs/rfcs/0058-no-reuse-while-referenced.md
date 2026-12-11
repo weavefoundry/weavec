@@ -1007,7 +1007,16 @@ building it and from what S0 and the gates found. They override the body.
     access's, not the member's; `ir-refs.cpp` pins its absence on Darwin
     and leaves Linux open (LLVM 23.1.8's optimizer, in CI, leaves no mark
     in that test where 23.1.x's in the container did). A cost, as
-    amendment 15's patterns are, not a reuse.
+    amendment 15's patterns are, not a reuse. A libc++ older than LLVM 20
+    (the Xcode 16 SDK's, CI's macOS runner) allocates a container's blocks
+    through an untyped `__libcpp_allocate(size, align)`, from which Clang
+    infers no type, so those blocks have none (RFC 0045 §2, as on main):
+    they go through the sweep, not a pool, and are neither marked nor
+    watched as typed blocks are; and its `std::unique_ptr` keeps its pointer
+    in a `__compressed_pair` element, as libstdc++'s does in a tuple. The
+    tests of typed library blocks (`refs-moves.cpp`, `refs-library.cpp`,
+    `refs-monitor-array.cpp`, and `ir-refs.cpp`'s `owns`) need a newer one:
+    lit's feature `libcxx-before-20` names the older.
 
 ## Measured gates
 

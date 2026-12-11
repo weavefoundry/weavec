@@ -4,6 +4,7 @@
 // view's constructor copies (std::span over a std::vector's buffer), are
 // not moved by the library: each marks its block. The fast build reads the
 // dead objects, zeroed, never the new ones.
+// UNSUPPORTED: libcxx-before-20
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t
 // RUN: %t | FileCheck %s
 #include <weavec.h>

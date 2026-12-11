@@ -6,6 +6,7 @@
 // so with libstdc++, whose classes of `std` are `St<name>` and whose hash
 // table rehashes each node of its chain into the buckets it allocated. (Not pinned:
 // the two patterns the amendment lists as marking still.)
+// UNSUPPORTED: libcxx-before-20
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t
 // RUN: env WEAVEC_RT_STATS=1 %t 2>&1 | FileCheck %s
 // CHECK: sum 4950 2450 99
