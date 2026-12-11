@@ -56,13 +56,6 @@
 
 namespace weavec::frontend::guard {
 
-// RFC 0043 G7: measures what the reference tests cost (`-mllvm
-// -weavec-reference-tests=0`); not a user's switch.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-static llvm::cl::opt<bool> referenceTests("weavec-reference-tests",
-                                          llvm::cl::init(true),
-                                          llvm::cl::Hidden);
-
 /// Amendment 18: a safe function with validated parameters is split into
 /// its body (internal, `weavec-safe-body` naming the public symbol) and an
 /// entry with the public symbol that validates them and calls the body.
@@ -905,7 +898,6 @@ public:
     for (llvm::CallInst *call : calls)
       callBody(*call);
     inHand();
-    testReferences();
     placeQuestions();
   }
 
@@ -2228,81 +2220,6 @@ private:
          builder.CreatePtrToInt(bounds.lo, module.i64),
          builder.CreatePtrToInt(bounds.hi, module.i64),
          module.site(before.getDebugLoc(), write ? SiteWrite : 0)});
-  }
-
-  /// Whether a loaded pointer is used for more than a comparison or a copy
-  /// into memory.
-  static bool usedBeyondCopies(const llvm::LoadInst &load) {
-    return llvm::any_of(load.users(), [&](const llvm::User *user) {
-      // The bounds this pass built beside it and nothing used.
-      if (const auto *instruction = llvm::dyn_cast<llvm::Instruction>(user);
-          instruction != nullptr && instruction->use_empty() &&
-          !instruction->mayHaveSideEffects())
-        return false;
-      if (llvm::isa<llvm::ICmpInst>(user))
-        return false;
-      const auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
-      return store == nullptr || store->getValueOperand() != &load;
-    });
-  }
-
-  /// RFC 0043 §7: a pointer loaded from a field that is neither an owner nor
-  /// borrowed is a reference; before it is used, its shadow byte is tested
-  /// not to say "released heap block" (`heap-use-after-free`). A released
-  /// block is not reused while something refers to it, so the test is
-  /// exact for the heap.
-  void testReferences() {
-    // RFC 0048 §2.1, RFC 0055 §2 (D2): a fast unit believes what it loads,
-    // in C as in C++ (by Y2 it reaches memory of its type); the checked
-    // build tests it (O4), and so does a unit in verify mode.
-    if (!referenceTests || (shadowless(module) && !module.verify()))
-      return;
-    std::vector<llvm::LoadInst *> loads;
-    for (llvm::Instruction &instruction : llvm::instructions(function)) {
-      auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction);
-      if (load == nullptr || !load->getType()->isPointerTy())
-        continue;
-      const TypedField *field = typedFieldOf(module, load->getPointerOperand());
-      if (field == nullptr || field->count ||
-          (field->field.flags & (FieldBounds::Owner | FieldBounds::Borrowed)) !=
-              0 ||
-          (field->field.kind == FieldBounds::Kind::Single &&
-           field->field.elementSize == 0 && field->field.pointee == 0) ||
-          !usedBeyondCopies(*load))
-        continue;
-      loads.push_back(load);
-    }
-    if (loads.empty())
-      return;
-    FunctionContext context(module, function);
-    const bool trap = module.options.mode != GuardOptions::Mode::Report;
-    for (llvm::LoadInst *load : loads) {
-      llvm::IRBuilder<> builder(load->getNextNode());
-      const llvm::DebugLoc at = load->getDebugLoc();
-      builder.SetCurrentDebugLocation(at);
-      llvm::Value *address = builder.CreatePtrToInt(load, module.i64);
-      llvm::Value *nonNull = builder.CreateIsNotNull(load);
-      // Null's shadow is not read: the field's own is, in its place.
-      llvm::Value *probe = builder.CreateSelect(
-          nonNull, address,
-          builder.CreatePtrToInt(load->getPointerOperand(), module.i64));
-      llvm::Value *shadow =
-          builder.CreateLoad(module.i8, context.shadowAddress(builder, probe));
-      llvm::Value *released = builder.CreateAnd(
-          nonNull,
-          builder.CreateICmpEQ(
-              shadow, llvm::ConstantInt::get(module.i8, ShadowHeapReleased)));
-      llvm::Instruction *then = llvm::SplitBlockAndInsertIfThen(
-          released, builder.GetInsertPoint(), /*Unreachable=*/trap,
-          llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
-      llvm::IRBuilder<> fail(then);
-      fail.SetCurrentDebugLocation(at);
-      ModuleContext::callSlow(fail, module.referenceFailFunction(),
-                              {address, module.site(at, 0)});
-      module.copy(module.row(function, at, "reference", 8,
-                             LedgerRow::Outcome::Guarded, "reference"),
-                  /*stays=*/true, "reference");
-    }
   }
 
   /// Traps (`pointer-out-of-bounds`) before `before` unless `bytes` bytes at

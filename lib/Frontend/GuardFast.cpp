@@ -365,15 +365,13 @@ static void announce(ModuleContext &module, llvm::Module &ir,
 
 void prepareFast(ModuleContext &module, llvm::Module &ir) {
   // RFC 0050 §3.1, RFC 0055 §2 (D2): a program with a unit in verify mode,
-  // whose monitors read a released block's shadow, or with a checked safe
-  // unit, whose reference test does (O4), marks pooled slots released and
-  // takes no short path; a program of fast units keeps its pooled slots'
-  // shadow whichever language released them.
-  if (module.verify() ||
-      (module.options.safe != nullptr && !module.options.safe->fast &&
-       llvm::any_of(ir, [&](const llvm::Function &function) {
-         return isSafe(module, function);
-       })))
+  // whose monitors read a released block's shadow, marks pooled slots
+  // released and takes no short path, and its typed releases with no mark
+  // wait for a sweep, watched (RFC 0058 §8); a program of fast and checked
+  // units keeps its pooled slots' shadow whichever language released them
+  // (RFC 0058 §9: the checked build's reference test is gone, and its
+  // guards stop an access through a stale pointer at its own release).
+  if (module.verify())
     announce(module, ir, "released", "tests_released");
   if (!fastUnit(module))
     return;

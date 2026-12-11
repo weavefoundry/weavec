@@ -84,6 +84,31 @@ const struct __weavec_rt_layout *weavecRtTypeLayout(uint32_t type) {
              : NULL;
 }
 
+/* RFC 0058 section 8: whether `layout` has a link (1) or a pointer that is
+ * not one (0) at `offset`, into an array of the type; -1 when no pointer
+ * part is there (a union, a word of no pointer, a type of no parts). */
+int weavecRtLinkAt(const struct __weavec_rt_layout *layout, uint64_t offset) {
+  uint32_t i;
+  if (layout == NULL || layout->size == 0)
+    return -1;
+  offset %= layout->size;
+  for (i = 0; i < layout->count; ++i) {
+    const struct __weavec_rt_part *part = &layout->parts[i];
+    uint64_t in;
+    if ((part->flags & WeavecRtPartPointer) == 0 ||
+        (part->flags & WeavecRtPartUnion) != 0 || offset < part->offset)
+      continue;
+    in = offset - part->offset;
+    if (part->stride == 0 ? in != 0
+                          : in % part->stride != 0 ||
+                                (part->elements != 0 &&
+                                 in / part->stride >= part->elements))
+      continue;
+    return (part->flags & WeavecRtPartLink) != 0;
+  }
+  return -1;
+}
+
 /*===-- Frame records -----------------------------------------------------===*/
 
 /* RFC 0054 section 1.2: the locals of a safe function whose address leaves

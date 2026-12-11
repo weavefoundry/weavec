@@ -207,6 +207,13 @@ struct __weavec_rt_heap_t {
   uintptr_t base;
   /* WeavecRtRegionCount << shift. */
   uintptr_t bytes;
+  /* RFC 0058 section 2: the map of marks, one byte for each granule of the
+   * arena (the byte of `p` is at marks + ((p - base) >> 4)), and the window
+   * a store marks in: the arena's bytes once a pool exists (no block can be
+   * pooled before), 0 until then, so that a program of guarded code pays a
+   * compare. */
+  uintptr_t marks;
+  uintptr_t marked;
   /* Region r's slot words start at meta + (r << (shift - 2)). */
   uintptr_t meta;
   uint32_t shift;
@@ -273,7 +280,10 @@ enum {
   WeavecRtPartPointer = 2,
   /* RFC 0056 section 3: the type's last member, an array (of any number
    * of elements: `T data[]`, `T data[1]`, `T data[n]`). */
-  WeavecRtPartTrailing = 4
+  WeavecRtPartTrailing = 4,
+  /* RFC 0058 section 8: a pointer the checker calls a link (an owner's
+   * member, a member of a library owner's structure). */
+  WeavecRtPartLink = 8
 };
 struct __weavec_rt_part {
   uint64_t identity;
@@ -412,9 +422,10 @@ void weavecRtAltStackDrop(void);
 WEAVEC_RT_API void __weavec_rt_fast_program(void);
 extern int weavecRtFastProgram;
 /* RFC 0050 section 3.1, RFC 0055 section 2 (D2): called by each unit
- * compiled with -fweavec-checks=verify and each checked safe unit, which
- * read a released block's shadow: a pooled slot's shadow says released, and
- * the short paths are off. */
+ * compiled with -fweavec-checks=verify, whose monitors read a released
+ * block's shadow: a pooled slot's shadow says released, the short paths
+ * are off, and the monitor of RFC 0058 section 8 watches the typed blocks
+ * released with no mark. */
 WEAVEC_RT_API void __weavec_rt_tests_released(void);
 extern int weavecRtTestsReleased;
 /* RFC 0055 section 4: the calling thread's entries off, when the short
@@ -425,6 +436,27 @@ void *weavecRtAllocTyped(size_t size, unsigned form,
                          struct __weavec_rt_type *type);
 /* WEAVEC_RT_STATS=1: the pools made, and the free bytes they hold. */
 void weavecRtPoolStats(size_t *count, size_t *bytes);
+/* RFC 0058 section 10: with WEAVEC_RT_STATS=1, the typed releases that
+ * found a mark, by type: the count of the type of index + 1 `type` (0: of
+ * no recorded type), or null when none was counted. */
+const unsigned long long *weavecRtReferencedByType(void);
+/* RFC 0058 section 7: whether the block of `size` bytes at the slot start
+ * `base` has a mark (0 without a map). */
+int weavecRtReferenced(uintptr_t base, size_t size);
+/* RFC 0058 section 8: after a sweep, the findings of the monitor: each
+ * watched block (released unmarked under verify mode) a word of a heap
+ * block's or a global's type that is not a link pointed to, once per
+ * holder type and offset. */
+void weavecRtReportWatched(void);
+/* Whether `layout` has a link (1) or another pointer (0) at `offset` (into
+ * an array of the type), or -1: nothing says (weavec_types.c). */
+int weavecRtLinkAt(const struct __weavec_rt_layout *layout, uint64_t offset);
+/* The report (weavec_report.c): `unmarked-reference`, always
+ * `weavec.proven`, at the site of the release; the program goes on. */
+void weavecRtFailUnmarked(uintptr_t target, size_t size, const char *type,
+                          uintptr_t holder, const char *holderType,
+                          uint64_t offset,
+                          const struct __weavec_rt_site *site);
 /* The requested size of a live block; of any other pointer, what the next
  * allocator says, or 0. */
 WEAVEC_RT_API size_t __weavec_rt_size(const void *p);
@@ -844,11 +876,6 @@ __weavec_rt_bounds_fail(uintptr_t address, uint64_t width, uintptr_t lo,
 WEAVEC_RT_API WEAVEC_RT_SLOW void
 __weavec_rt_convert_fail(uintptr_t address, uint64_t width, uintptr_t lo,
                          uintptr_t hi, const struct __weavec_rt_site *site);
-/* RFC 0043 section 7: a safe function loaded a reference from a field that
- * points into a released heap block (`heap-use-after-free`). */
-WEAVEC_RT_API WEAVEC_RT_SLOW void
-__weavec_rt_reference_fail(uintptr_t address,
-                           const struct __weavec_rt_site *site);
 /* RFC 0042 section 6: a pointer with bounds [address, hi) converted to a
  * string has a zero byte in them (`unterminated-string` otherwise). */
 WEAVEC_RT_API void
@@ -1074,10 +1101,6 @@ void weavecRtFail(const char *kind, uintptr_t address, uint64_t width,
  * access was computed from, in another object. */
 void weavecRtFailJump(const char *kind, uintptr_t address, uint64_t width,
                       uintptr_t root, const struct __weavec_rt_site *site);
-/* RFC 0043 section 7: a reference loaded from a field, into a released
- * block. */
-void weavecRtFailReference(uintptr_t address,
-                           const struct __weavec_rt_site *site);
 /* As weavecRtFail, with a second line that places `address` relative to
  * [lo, hi), which `what` names ("destination": RFC 0036 section 6; "bounds
  * of the pointer": RFC 0041 section 4). */
@@ -1149,7 +1172,7 @@ void weavecRtSymbolize(const uintptr_t *pcs, unsigned count,
 /* The library's interface version (libweavec_rt.so.<abi>,
  * libweavec_rt.<abi>.dylib), raised whenever an entry point, the shadow
  * encoding or a site record changes. */
-#define WEAVEC_RT_ABI 53
+#define WEAVEC_RT_ABI 54
 
 /*===-- Internal -----------------------------------------------------------===*/
 
@@ -1242,6 +1265,8 @@ enum {
   WeavecRtStatBounds,
   WeavecRtStatBoundsShort,
   WeavecRtStatBoundsNone,
+  /* RFC 0058 section 10: typed releases that found a mark. */
+  WeavecRtStatReferenced,
   WeavecRtStatCount
 };
 extern unsigned long long weavecRtStats[WeavecRtStatCount];

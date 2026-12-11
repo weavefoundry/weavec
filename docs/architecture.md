@@ -540,10 +540,10 @@ safe functions through those annotations and the bounds table:
 `lib/Frontend/GuardSafe.cpp` turns their guards into comparisons with the
 bounds their pointers declare, gives each an entry for callers that are not
 safe (which checks pointer arguments against the shadow, and escaping and
-owned ones against the stack), places on the heap the locals whose address
-may outlive their scope, and tests each reference a safe function loads
-from a field and uses against the shadow (`__weavec_rt_reference_fail`, a
-`heap-use-after-free` report); `lib/Frontend/GuardTyped.cpp` reads the
+owned ones against the stack), and places on the heap the locals whose address
+may outlive their scope (a reference a safe function loads is not tested
+since RFC 0058: its block is not reused while it exists, see
+[References](#references)); `lib/Frontend/GuardTyped.cpp` reads the
 fields' annotations, count reads and store pairs. Accesses whose pointer has
 no known bound keep their guards (`typed-unbounded`).
 
@@ -580,6 +580,47 @@ pointer (`runIn`: an array member's elements, the data after a header, a
 trailing array), one object where nothing is recorded, nothing in a
 released block; a heap block of the element's type takes a short path in
 `__weavec_rt_bound`.
+
+## References
+
+A typed block safe code releases goes back to its type's pool at once only
+if no pointer to it was ever written into memory as anything but its
+owner's link (RFC 0058). The runtime keeps a byte for each 16-byte granule
+of the arena (`__weavec_rt_heap.marks`, mapped beside the shadow), and
+`lib/Frontend/GuardRefs.cpp` writes the byte of the stored pointer's
+granule after every store of a pointer into memory that is not a private
+local of the storing function (a local whose alloca only its own loads and
+stores use), in every function the compiler makes: an inline compare of
+the pointer with the arena's marked range and a store of 1, also after an
+atomic exchange, a compare-and-swap, a masked store or scatter, a store
+of an integer made from a pointer, and a pointer handed to foreign code
+for a parameter its contract says is kept. `recordReferences`, at the start of GuardInsert, records the
+four facts that exempt a store (an owner's link, a move by the standard
+library, the library's own address, a copy loaded from a reference member)
+as alias scopes of the domain `weavec.refs`, which no access lists as
+`noalias`, so the optimizer keeps them through the passes that rebuild an
+access and clones them when it inlines; `markReferences` (the pass
+`GuardRefsPass`, at `VectorizerStartEP`, or in GuardExpand at `-O0`) reads
+them and places the marks, each a call `__weavec.mark` that `expandMarks`
+makes the inline mark after GuardExpand (so that its branch splits no block
+whose guards rule 6.3 merges). A store the optimizer rebuilt with no record
+marks. The ledger counts the marks and each exemption, by function and by
+reference member (`referenceMarks`, `linkStores`, `movedStores`,
+`ownStores`, `copiedStores`, `marks`), and the audit lists the members
+whose stores mark.
+
+A release (`release`, `poolGive` in `runtime/weavec_alloc.c`) tests the
+block's bytes of the map with one or two word loads (`referencedMapped`):
+a block with no mark goes to its pool; a block with a mark is zeroed and
+sent through the quarantine, where it waits for a sweep that finds no
+pointer to it (counted, by type, in `WEAVEC_RT_STATS`). The sweep clears
+the marks of the blocks it recycles. Under `-fweavec-checks=verify` a
+released block with no mark is *watched* instead of pooled (its byte of
+the map is 2): the sweep's mark (`markAddress`) notes each pointer to it
+from a live heap block or a registered global whose layout part there is
+a pointer that is not a link (`WeavecRtPartLink`, from `flatten` in
+`SafeTypes.cpp`), and `weavecRtReportWatched` reports each as
+`weavec.proven: unmarked-reference` after the sweep.
 
 ## Foreign code
 

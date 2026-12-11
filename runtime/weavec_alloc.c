@@ -71,7 +71,8 @@ struct __weavec_rt_shadow_t __weavec_rt_shadow = {(uintptr_t)scratchShadow, 0,
                                                   64};
 
 /* Until the arena exists `bytes` is 0, so every pointer is outside it. */
-struct __weavec_rt_heap_t __weavec_rt_heap = {0, 0, 0, 0, 0, 0, {{0, 0, 0, 0}}};
+struct __weavec_rt_heap_t __weavec_rt_heap = {0, 0, 0, 0, 0,
+                                              0, 0, 0, {{0, 0, 0, 0}}};
 
 /*===-- State ---------------------------------------------------------------===*/
 
@@ -429,6 +430,67 @@ static inline uintptr_t regionStart(unsigned region) {
   return __weavec_rt_heap.base + ((uintptr_t)region << __weavec_rt_heap.shift);
 }
 
+/*===-- Marks (RFC 0058 section 2) ----------------------------------------===*/
+
+/* The marks of the arena address `base`. */
+static inline unsigned char *marksOf(uintptr_t base) {
+  return (unsigned char *)__weavec_rt_heap.marks +
+         ((base - __weavec_rt_heap.base) >> 4);
+}
+
+/* RFC 0058 section 7: whether a pointer to the block of `size` bytes at the
+ * slot start `base` was stored as a reference: a byte of the map set for a
+ * granule of the block or the one past its end (a pointer one past the end
+ * marks it, and a slot is larger than its block, so that granule is the
+ * slot's). The map is read a word at a time, in line: a block of up to 112
+ * bytes is one load, and the release's short path makes no call (which
+ * would cost it a frame of saved registers). The map has a page more than
+ * the arena's granules, so the last word read is in it. The map exists
+ * (mapped): the short paths are on only when it does. */
+static inline __attribute__((always_inline)) int
+referencedMapped(uintptr_t base, size_t size) {
+  const unsigned char *at = marksOf(base);
+  size_t n = (size >> 4) + 1;
+  uint64_t word;
+  if (__builtin_expect(n > 8, 0)) {
+    uint64_t any = 0;
+    /* (Not vectorized: a loop of vector registers costs the short path
+     * its shrink-wrapped frame.) */
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (; n > 8; n -= 8, at += 8) {
+      __builtin_memcpy(&word, at, sizeof word);
+      any |= word;
+    }
+    if (any != 0)
+      return 1;
+  }
+  __builtin_memcpy(&word, at, sizeof word);
+  /* (The first n bytes of the word: its low ones, or its high ones.) */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  return (word >> ((64 - 8 * n) & 63)) != 0;
+#else
+  return (word << ((64 - 8 * n) & 63)) != 0;
+#endif
+}
+
+/* The same, where the map may be missing: then every block is
+ * referenced. */
+static inline __attribute__((always_inline)) int referenced(uintptr_t base,
+                                                            size_t size) {
+  return __builtin_expect(__weavec_rt_heap.marks == 0, 0) ||
+         referencedMapped(base, size);
+}
+
+/* The marks of the slot of `bytes` at `base`, cleared: it is recycled. */
+static void clearMarks(uintptr_t base, size_t bytes) {
+  if (__weavec_rt_heap.marks != 0)
+    memset(marksOf(base), 0, bytes >> 4);
+}
+
+int weavecRtReferenced(uintptr_t base, size_t size) {
+  return __weavec_rt_heap.marks != 0 && referenced(base, size);
+}
+
 /*===-- The shadow (RFC 0034, section 2) -----------------------------------===*/
 
 /* Whether a core dump includes [p, p + bytes). The shadow and the arena's
@@ -709,6 +771,19 @@ static int reserve(unsigned shift) {
     if (stacks != MAP_FAILED) {
       weavecRtExcluded(stacks, meta);
       slotTypes = (uint32_t *)stacks;
+    }
+  }
+  /* RFC 0058 section 2: the map of marks, a byte for each granule of the
+   * arena and one page more (the release reads a word at a time), zero
+   * until a store marks it; not the sweep's to scan. */
+  {
+    const size_t markBytes = (data >> 4) + pageBytes;
+    void *marks = mmap(NULL, markBytes, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (marks != MAP_FAILED) {
+      dumpable(marks, markBytes, 0);
+      weavecRtExcluded(marks, markBytes);
+      __weavec_rt_heap.marks = (uintptr_t)marks;
     }
   }
   __weavec_rt_heap.meta = start + data;
@@ -1747,6 +1822,173 @@ badHuge(const void *p, const HugeBlock *block, const char *by,
 /* RFC 0039 section 4: `form` allocated what the release takes (or any). */
 
 static void poolRelease(SlotRef ref, unsigned c, uint32_t index, size_t size);
+static inline void zeroObject(uintptr_t base, size_t size);
+static void *mapInternal(size_t bytes);
+
+/* RFC 0058 section 10: the typed releases that found a mark, by the index
+ * of the block's type (WEAVEC_RT_STATS=1). */
+static unsigned long long *referencedTypes;
+enum { ReferencedTypes = 1u << 16 };
+
+static void weavecRtCountReferenced(SlotRef ref) {
+  weavecRtCount(WeavecRtStatReferenced);
+  if (!weavecRtStatsOn)
+    return;
+  if (referencedTypes == NULL)
+    referencedTypes = (unsigned long long *)mapInternal(
+        ReferencedTypes * sizeof(unsigned long long));
+  if (referencedTypes != NULL) {
+    const uint32_t type =
+        slotTypes != NULL ? *typeOf(ref.region, ref.slot) : 0;
+    ++referencedTypes[type < ReferencedTypes ? type : 0];
+  }
+}
+
+const unsigned long long *weavecRtReferencedByType(void) {
+  return referencedTypes;
+}
+
+/*===-- The monitor (RFC 0058 section 8) ------------------------------------===*/
+
+/* In a program with a verify unit (weavecRtTestsReleased), a typed block
+ * released with no mark is queued as a marked one is, watched: the byte of
+ * the map for its first granule is WatchedMark, and the site of its release
+ * is kept by its address. A sweep's mark that reaches a watched block from
+ * a word of a live heap block or a registered global, where the type of
+ * what holds the word has a pointer that is not a link, is a finding; the
+ * findings are reported once per holder type and offset after the sweep
+ * (weavecRtReportWatched), when the threads run again. A word on a stack or
+ * in a register may be a borrow or a dead value, and is not one. */
+enum { WatchedMark = 2, WatchedSites = 1u << 12, Findings = 64 };
+struct Watched {
+  uintptr_t base;
+  const struct __weavec_rt_site *site;
+};
+static struct Watched *watchedSites;
+static unsigned long watchedCount;
+struct Finding {
+  uintptr_t target;
+  size_t size;
+  uint32_t targetType;
+  uintptr_t holder;
+  const struct __weavec_rt_layout *holderType;
+  uint64_t offset;
+};
+static struct Finding findings[Findings];
+static unsigned findingCount;
+
+static void watch(SlotRef ref, const struct __weavec_rt_site *site) {
+  if (__weavec_rt_heap.marks == 0)
+    return;
+  *marksOf(ref.base) = WatchedMark;
+  if (watchedSites == NULL)
+    watchedSites = (struct Watched *)mapInternal(WatchedSites *
+                                                 sizeof(struct Watched));
+  if (watchedSites != NULL) {
+    struct Watched *at = &watchedSites[(ref.base >> 4) & (WatchedSites - 1)];
+    __atomic_store_n(&at->site, site, __ATOMIC_RELAXED);
+    __atomic_store_n(&at->base, ref.base, __ATOMIC_RELAXED);
+  }
+  __atomic_fetch_add(&watchedCount, 1, __ATOMIC_RELAXED);
+}
+
+/* During a sweep, every lock held: the watched block `target` (a released
+ * slot) is pointed to by the word at `holder`. */
+/* Section 8: whether offset `offset` of an object of type `type` holds a
+ * pointer that is not a link: a pointer part without the link bit, or an
+ * element of an array of pointers (a holder whose type is a pointer, such
+ * as a `std::vector<T *>`'s buffer or a `T **` array; amendment 14). */
+static int referenceAt(const struct __weavec_rt_layout *type,
+                       uint64_t offset) {
+  const int link = weavecRtLinkAt(type, offset);
+  if (link >= 0)
+    return link == 0;
+  return type->count == 0 && (type->flags & WeavecRtLayoutScalar) != 0 &&
+         (type->flags & WeavecRtLayoutPlain) == 0 &&
+         type->size == sizeof(void *) && offset % sizeof(void *) == 0;
+}
+
+static __attribute__((noinline)) void noteWatched(SlotRef target,
+                                                  uintptr_t holder) {
+  const struct __weavec_rt_layout *type = NULL;
+  uint64_t offset = 0;
+  if (*marksOf(target.base) != WatchedMark)
+    return;
+  if (inArena(holder)) {
+    const SlotRef ref = slotOf(holder);
+    const uint32_t word = wordOf(ref);
+    if ((word & WeavecRtWordState) != WeavecRtLive || slotTypes == NULL)
+      return;
+    type = weavecRtTypeLayout(
+        __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED));
+    offset = holder - ref.base;
+  } else {
+    const struct __weavec_rt_global *global = weavecRtGlobalAt(holder);
+    if (global == NULL || global->layout == 0)
+      return;
+    type = (const struct __weavec_rt_layout *)((const char *)&global->layout +
+                                               global->layout);
+    offset = holder - global->address;
+  }
+  if (type == NULL || !referenceAt(type, offset))
+    return;
+  {
+    const unsigned i = __atomic_fetch_add(&findingCount, 1, __ATOMIC_RELAXED);
+    if (i < Findings) {
+      findings[i].target = target.base;
+      findings[i].targetType =
+          slotTypes != NULL ? *typeOf(target.region, target.slot) : 0;
+      /* (The released slot's word keeps no size: its type's, or the
+       * slot's.) */
+      findings[i].size =
+          weavecRtTypeLayout(findings[i].targetType) != NULL &&
+                  weavecRtTypeLayout(findings[i].targetType)->size != 0
+              ? weavecRtTypeLayout(findings[i].targetType)->size
+              : __weavec_rt_heap.table[target.region].size;
+      findings[i].holder = holder;
+      findings[i].holderType = type;
+      findings[i].offset = offset;
+    }
+  }
+}
+
+void weavecRtReportWatched(void) {
+  static struct {
+    const struct __weavec_rt_layout *type;
+    uint64_t offset;
+  } said[Findings];
+  static unsigned saidCount;
+  unsigned count = __atomic_exchange_n(&findingCount, 0, __ATOMIC_RELAXED);
+  unsigned i;
+  if (count > Findings)
+    count = Findings;
+  for (i = 0; i < count; ++i) {
+    const struct Finding *finding = &findings[i];
+    const struct Watched *watched =
+        watchedSites != NULL
+            ? &watchedSites[(finding->target >> 4) & (WatchedSites - 1)]
+            : NULL;
+    unsigned j;
+    int seen = 0;
+    for (j = 0; j < saidCount; ++j)
+      seen |= said[j].type == finding->holderType &&
+              said[j].offset == finding->offset;
+    if (seen)
+      continue;
+    if (saidCount < Findings) {
+      said[saidCount].type = finding->holderType;
+      said[saidCount].offset = finding->offset;
+      ++saidCount;
+    }
+    weavecRtFailUnmarked(
+        finding->target, finding->size,
+        weavecRtLayoutName(weavecRtTypeLayout(finding->targetType)),
+        finding->holder, weavecRtLayoutName(finding->holderType),
+        finding->offset,
+        watched != NULL && watched->base == finding->target ? watched->site
+                                                             : NULL);
+  }
+}
 
 static void release(void *p, unsigned form, size_t bytes, const void *caller,
                     uint32_t stack, const struct __weavec_rt_site *site) {
@@ -1776,9 +2018,22 @@ static void release(void *p, unsigned form, size_t bytes, const void *caller,
     if (slotPools != NULL) {
       uint32_t *pool = poolOf(ref.region, ref.slot);
       if (*pool != 0) {
+        if (site != NULL && (site->flags & WeavecRtSiteTyped) != 0 &&
+            !referenced(ref.base, weavecRtLiveSize(word))) {
+          /* Section 8: under the monitor it waits for a sweep, watched. */
+          if (!weavecRtTestsReleased) {
+            poolRelease(ref, c, *pool, weavecRtLiveSize(word));
+            return;
+          }
+          watch(ref, site);
+        } else
+        /* RFC 0058 section 7: a typed block a pointer to which was stored
+         * as a reference is zeroed, so that a stale reference reads an
+         * empty object, and waits for a sweep to find no pointer to it;
+         * it leaves its pool. */
         if (site != NULL && (site->flags & WeavecRtSiteTyped) != 0) {
-          poolRelease(ref, c, *pool, weavecRtLiveSize(word));
-          return;
+          zeroObject(ref.base, weavecRtLiveSize(word));
+          weavecRtCountReferenced(ref);
         }
         *pool = 0;
       }
@@ -2141,6 +2396,11 @@ static uint32_t findPool(uint64_t key, unsigned c) {
                PoolSlots * sizeof(uint64_t))) != NULL) {
         pools[poolCount].key = key;
         pools[poolCount].cls = c;
+        /* RFC 0058 section 2: from the first pool on, stores mark (no
+         * block was pooled before it, so none could need a mark). */
+        if (poolCount == 0 && __weavec_rt_heap.marks != 0)
+          __atomic_store_n(&__weavec_rt_heap.marked, __weavec_rt_heap.bytes,
+                           __ATOMIC_SEQ_CST);
         found = poolCount + 1;
         __atomic_store_n(&poolCount, found, __ATOMIC_RELEASE);
         __atomic_store_n(&poolHash[at], found, __ATOMIC_RELEASE);
@@ -2338,10 +2598,10 @@ static void giveEntries(ThreadCache *cache) {
 /* RFC 0050 section 3.1 (D3): in a fast program a slot that safe code
  * releases into its pool keeps the shadow of the object it held, so that
  * its next object of the same size writes none; the slot's word says
- * released. RFC 0055 section 2 (D2): a program with a verify or a checked
- * unit marks it released, so that the monitors and the reference test
- * (O4) see it; a program of fast units keeps it whichever language
- * released it. */
+ * released. RFC 0055 section 2 (D2): a program with a verify unit marks it
+ * released, so that the monitors see it; a program of fast and checked
+ * units keeps it whichever language released it (RFC 0058 section 9: a
+ * pooled slot is a block nobody referenced). */
 static inline int keepsShadow(void) {
   return weavecRtFastProgram && !weavecRtTestsReleased;
 }
@@ -2357,7 +2617,8 @@ int weavecRtForeign;
 
 static inline int shortPaths(void) {
   return keepsShadow() && !weavecRtHeapStacks && !weavecRtStatsOn &&
-         !weavecRtForeign && slotPools != NULL;
+         !weavecRtForeign && slotPools != NULL &&
+         __weavec_rt_heap.marks != 0;
 }
 
 /* The room of a thread's entry for pool `index`: 128 slots, or as many as
@@ -2726,6 +2987,9 @@ poolGive(void *p, unsigned form, size_t bytes,
   entry = &self->entries[index];
   count = entry->count;
   if (count == entry->capacity)
+    return 0;
+  /* RFC 0058 section 7: a referenced block is the slow path's. */
+  if (referencedMapped(address, size))
     return 0;
   /* (No compare-and-swap, D4: two threads that release one block at the
    * same instant may both push it; Safe C++'s thread rules reject such a
@@ -3187,8 +3451,9 @@ int weavecRtPrepareMarks(void) {
   return 1;
 }
 
-/* Marks the quarantined slot or released huge block `value` points into. */
-static inline void markAddress(uintptr_t value) {
+/* Marks the quarantined slot or released huge block `value`, the word at
+ * `holder`, points into. */
+static inline void markAddress(uintptr_t value, uintptr_t holder) {
   if (value - __weavec_rt_heap.base < __weavec_rt_heap.bytes) {
     /* A class with nothing in its quarantine needs no slot index. */
     const RegionState *quick =
@@ -3199,9 +3464,13 @@ static inline void markAddress(uintptr_t value) {
     ref = slotOf(value);
     /* Atomic: mark workers set bits of one word at once (RFC 0037
      * section 3). */
-    if ((wordOf(ref) & WeavecRtWordState) == WeavecRtDead)
+    if ((wordOf(ref) & WeavecRtWordState) == WeavecRtDead) {
       (void)__atomic_fetch_or(&regionState[ref.region].marks[ref.slot >> 6],
                               (uint64_t)1 << (ref.slot & 63), __ATOMIC_RELAXED);
+      /* RFC 0058 section 8: a watched block's holder. */
+      if (__builtin_expect(watchedCount != 0, 0))
+        noteWatched(ref, holder);
+    }
     return;
   }
   if (hugeDeadCount != 0 && value >= hugeLow && value < hugeHigh) {
@@ -3216,7 +3485,7 @@ void weavecRtMarkWords(uintptr_t low, uintptr_t high) {
   const uintptr_t *word = (const uintptr_t *)((low + 7) & ~(uintptr_t)7);
   const uintptr_t *end = (const uintptr_t *)(high & ~(uintptr_t)7);
   for (; word < end; ++word)
-    markAddress(*word);
+    markAddress(*word, (uintptr_t)word);
 }
 
 void weavecRtMarkSlots(unsigned region, uint32_t first, uint32_t last) {
@@ -3362,6 +3631,8 @@ void weavecRtRecycle(struct weavecRtSweepCounts *counts, int recycle) {
         storeWord(&words[slot],
                   (state->freeHead << WeavecRtWordShift) | WeavecRtFree);
         state->freeHead = slot + 1;
+        /* RFC 0058 section 2: a recycled slot is unmarked. */
+        clearMarks(regionStart(region) + (uintptr_t)slot * size, size);
         quarantineBytes -= size;
         ++counts->recycled;
         weavecRtCount(WeavecRtStatRecycled);

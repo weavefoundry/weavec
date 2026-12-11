@@ -107,5 +107,6 @@ decision is a new RFC that supersedes the relevant section.
 | [0055](0055-a-heap-for-safe-code.md) | A heap for safe code | Accepted |
 | [0056](0056-bounds-without-declarations.md) | Bounds without declarations | Accepted |
 | [0057](0057-foreign-code-by-contract.md) | Foreign code by contract | Accepted |
+| [0058](0058-no-reuse-while-referenced.md) | No reuse while referenced | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

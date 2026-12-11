@@ -27,7 +27,7 @@
 // LEDGER: "function": "printf"
 // LEDGER: "safeCalls": 1
 // LEDGER: "unchecked": []
-// LEDGER: "version": 17
+// LEDGER: "version": 18
 //
 // RUN: cd %t && %weavec_cc --weavec-audit open/ | FileCheck %s --check-prefix=OPEN
 // OPEN: not closed: 2 functions safe code uses with no contract, which no unit of these ledgers defines (the link reports each as foreign-call unless a library weavec-cc compiled defines it) (0 declared, 1 of the table)
@@ -100,4 +100,4 @@
 // JSON: "caller": "through"
 // JSON: "proposal": "WEAVEC_FOREIGN int lib_fill(char *WEAVEC_COUNTED_BY(n) out, int n);"
 // JSON: "schema": "weavec-audit"
-// JSON: "version": 12
+// JSON: "version": 13

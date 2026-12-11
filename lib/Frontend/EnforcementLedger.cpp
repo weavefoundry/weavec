@@ -410,6 +410,10 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
     // RFC 0054 §4.
     if (function.adapter)
       entry["adapter"] = true;
+    // RFC 0058 §10.
+    if (const auto marks = ledger.functionMarks.find(function.function);
+        marks != ledger.functionMarks.end())
+      entry["marks"] = static_cast<std::int64_t>(marks->second);
     functions.push_back(std::move(entry));
   }
   llvm::json::Array fields;
@@ -423,6 +427,11 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
       entry["sendable"] = field.sendable;
       entry["shareable"] = field.shareable;
     }
+    // RFC 0058 §10: the stores that mark through a reference member.
+    if (const auto marks = ledger.memberMarks.find(
+            (field.file + ":" + llvm::Twine(field.line)).str());
+        marks != ledger.memberMarks.end() && field.kind != "owner")
+      entry["marks"] = static_cast<std::int64_t>(marks->second);
     fields.push_back(std::move(entry));
   }
   // RFC 0049 §7.
@@ -497,6 +506,25 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
                        {.K = "placedLocals",
                         .V =
                             static_cast<std::int64_t>(ledger.placedLocals)},
+                       // RFC 0058 §10: the stores that mark, and those
+                       // exempt by each fact.
+                       {
+                           .K =
+                               "referenceMarks",
+                           .V =
+                               static_cast<std::int64_t>(ledger.referenceMarks)},
+                       {.K = "linkStores",
+                        .V =
+                            static_cast<std::int64_t>(ledger.linkStores)},
+                       {.K = "movedStores",
+                        .V =
+                            static_cast<std::int64_t>(ledger.movedStores)},
+                       {.K = "ownStores",
+                        .V =
+                            static_cast<std::int64_t>(ledger.ownStores)},
+                       {.K = "copiedStores",
+                        .V =
+                            static_cast<std::int64_t>(ledger.copiedStores)},
                        // RFC 0056 §8: the declarations whose bound is
                        // found, and the questions asked of them.
                        {
@@ -626,6 +654,9 @@ std::string enforcementSummary(const EnforcementLedger &ledger,
   // RFC 0048 §9.
   if (ledger.placedLocals != 0)
     os << "; " << ledger.placedLocals << " placed locals";
+  // RFC 0058 §10.
+  if (ledger.referenceMarks != 0)
+    os << "; " << ledger.referenceMarks << " reference marks";
   // RFC 0054 §5.
   if (ledger.checkedCasts != 0 || ledger.checkedMembers != 0)
     os << "; " << ledger.checkedCasts << " checked conversions, "
@@ -657,9 +688,12 @@ struct Audit {
   llvm::json::Array guarded;
   /// Library calls of safe functions that kept a checked wrapper.
   llvm::json::Array wrapped;
-  /// Reference fields, tested where checked safe code loads them (RFC 0055
-  /// §2).
+  /// Reference fields: a store of a pointer into one marks its target,
+  /// which waits for a sweep when it is released (RFC 0058 §10), with the
+  /// stores that mark through each (summed over the units, by the member's
+  /// entry without them).
   llvm::json::Array references;
+  std::map<std::string, std::int64_t> memberMarks;
   /// RFC 0044 §12: members that share an object safe C++ may change, and
   /// members that erase the type of what they hold.
   llvm::json::Array shared;
@@ -810,11 +844,20 @@ static bool auditLedger(llvm::StringRef path, Audit &audit) {
           {.K = "line", .V = 0},
           {.K = "source", .V = unit->getString("source").value_or("").str()}});
     if (const llvm::json::Array *fields = unit->getArray("fields"))
-      for (const llvm::json::Value &value : *fields)
-        if (const llvm::json::Object *field = value.getAsObject();
-            field != nullptr &&
-            // A header's struct is listed by each unit that includes it.
-            audit.fields.insert(llvm::formatv("{0}", value).str()).second) {
+      for (const llvm::json::Value &listed : *fields) {
+        const llvm::json::Object *withMarks = listed.getAsObject();
+        if (withMarks == nullptr)
+          continue;
+        // RFC 0058 §10: a member's marks are the sum of each unit's.
+        llvm::json::Object entry(*withMarks);
+        const std::int64_t marks = entry.getInteger("marks").value_or(0);
+        entry.erase("marks");
+        const llvm::json::Value value = llvm::json::Object(entry);
+        const std::string key = llvm::formatv("{0}", value).str();
+        audit.memberMarks[key] += marks;
+        const llvm::json::Object *field = value.getAsObject();
+        // A header's struct is listed by each unit that includes it.
+        if (audit.fields.insert(key).second) {
           const auto kind = field->getString("kind");
           const std::pair<std::string, std::string> member{
               field->getString("record").value_or("").str(),
@@ -837,6 +880,7 @@ static bool auditLedger(llvm::StringRef path, Audit &audit) {
           else if (kind == "aliased")
             audit.aliased.push_back(llvm::json::Object(*field));
         }
+      }
     if (const llvm::json::Array *errors = unit->getArray("errors"))
       for (const llvm::json::Value &value : *errors) {
         RuleError error;
@@ -922,11 +966,9 @@ static bool auditLedger(llvm::StringRef path, Audit &audit) {
       continue;
     for (const llvm::json::Value &value : *rows) {
       const llvm::json::Object *row = value.getAsObject();
-      // An entry's checks are the boundary with code that is not safe; a
-      // reference's test is listed by its field.
+      // An entry's checks are the boundary with code that is not safe.
       if (row == nullptr || row->getString("outcome") != "guarded" ||
-          row->getString("operation") == "entry" ||
-          row->getString("reason") == "reference")
+          row->getString("operation") == "entry")
         continue;
       llvm::StringRef name = row->getString("function").value_or("");
       name.consume_back(".weavec.safe");
@@ -1060,6 +1102,15 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
   bool ok = true;
   for (const std::string &path : paths)
     ok = auditLedger(path, audit) && ok;
+  // RFC 0058 §10: each reference member's marks, and the members whose
+  // targets take the quarantine (a store marked through them).
+  std::size_t quarantined = 0;
+  for (llvm::json::Value &value : audit.references) {
+    const std::string key = llvm::formatv("{0}", value).str();
+    const std::int64_t marks = audit.memberMarks[key];
+    value.getAsObject()->try_emplace("marks", marks);
+    quarantined += marks != 0 ? 1 : 0;
+  }
   std::vector<FilePlan> plans = conversionPlan(audit);
   const bool surveyed = llvm::any_of(
       audit.converted, [](const auto &entry) { return entry.second.surveyed; });
@@ -1166,7 +1217,7 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
                "{0:2}",
                llvm::json::Value(llvm::json::Object{
                    {.K = "schema", .V = "weavec-audit"},
-                   {.K = "version", .V = 12},
+                   {.K = "version", .V = 13},
                    {.K = "foreign", .V = std::move(foreignObject)},
                    {.K = "undefined",
                     .V = llvm::json::Object{{.K = "units",
@@ -1218,10 +1269,14 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
       out << entry.getString(what).value_or("");
       if (what == "operation")
         out << " in " << entry.getString("function").value_or("");
-      if (!why.empty())
+      if (why == "marks") {
+        const std::int64_t marks = entry.getInteger("marks").value_or(0);
+        out << " (" << marks << (marks == 1 ? " mark)" : " marks)");
+      } else if (!why.empty()) {
         out << " (" << entry.getString(why).value_or("")
             << (entry.getBoolean("owns").value_or(false) ? ", owns" : "")
             << ")";
+      }
       out << '\n';
     }
   };
@@ -1388,8 +1443,15 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
        "operation", "reason");
   list("library calls of safe functions that keep a checked wrapper",
        audit.wrapped, "operation", "");
-  list("reference fields (tested where checked safe code loads them)",
-       audit.references, "field", "");
+  list("reference fields (a pointer stored into one marks its target, which "
+       "waits for a sweep when it is released; the stores that mark)",
+       audit.references, "field", "marks");
+  // (The list to read when sweeps cost more than expected: make each an
+  // owner, a view that does not outlive its scope, or an index.)
+  out << quarantined
+      << (quarantined == 1 ? " reference member's" : " reference members'")
+      << " targets take the quarantine (a store marks through "
+      << (quarantined == 1 ? "it" : "them") << ")\n";
   list("bounds on members that code which is not safe can write (nothing "
        "compares them where it does: T-A1, V-A1)",
        unchecked, "field", "");

@@ -3,8 +3,7 @@
 // In a program with typed code the sweep clears a released block that
 // something still refers to, so its pointers read null: the chain never
 // reaches a block reused meanwhile, however many sweeps reuse blocks of the
-// same size (each written -1). (Through owners, which are believed: a
-// reference would be tested where it is loaded, RFC 0043 §7.)
+// same size (each written -1). (Through owners, which are believed.)
 // CLEAN
 // FLAGS: -O1 -fweavec-safe
 #include <weavec.h>

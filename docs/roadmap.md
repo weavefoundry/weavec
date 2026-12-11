@@ -4,7 +4,7 @@ Rough ordering of the major pieces of work. This page is the one-screen view;
 the design detail and the reasoning live in the [RFCs](rfcs/README.md) each
 milestone links to. Everything here is subject to change as we learn.
 
-The design today is [RFC 0057](rfcs/0057-foreign-code-by-contract.md) for code WeaveC did not compile (a safe function reaches it only through a contract: a row of the library table or a `WEAVEC_FOREIGN` declaration, checked at the call, with the link refusing a call that has none), [RFC 0056](rfcs/0056-bounds-without-declarations.md) for the bounds of pointers with no declaration (found from the runtime's records when a safe function runs, passed by a safe caller that holds them, listed for `--weavec-fix-bounds`), [RFC 0055](rfcs/0055-a-heap-for-safe-code.md) for the heap of fast safe code (the threads' entries and the short paths, typed `realloc`, one contract for both languages), [RFC 0054](rfcs/0054-one-of-several-types.md) for values of one of several types (tagged unions, checked conversions and downcasts), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md) for callables and containers by their loans and [RFC 0052](rfcs/0052-what-a-call-may-reach.md) for what a call may reach in safe C++ (reach by types, results, views, callables, values built from borrows), [RFC 0051](rfcs/0051-nothing-undefined.md) for what a safe function may not leave undefined (the list of the two languages' undefined behavior, the definitions and the stops, the rules that reject what asserts, the comparison of safe units at the link), [RFC 0050](rfcs/0050-checked-once.md) for what a fast safe unit checks once (views, the typed allocator's paths, Safe C's library calls), [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md) for the fixes errors carry and `--weavec-fix`, [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md) for what a fast safe unit checks and believes, [RFC 0047](rfcs/0047-conversion-in-place.md) for converting existing C++, [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0045](rfcs/0045-type-stable-memory.md) and [RFC 0044](rfcs/0044-safe-cxx.md) for safe C++, [RFC 0043](rfcs/0043-ownership.md), [RFC 0042](rfcs/0042-typed-memory.md) and [RFC 0041](rfcs/0041-safe-c.md) for safe C, and [RFC 0038](rfcs/0038-drop-in-everywhere.md), over the
+The design today is [RFC 0058](rfcs/0058-no-reuse-while-referenced.md) for references (a block is not reused while a pointer to it is kept in memory: every store of a pointer marks its block unless a fact recorded before inlining exempts it, and a typed release that finds a mark waits for a sweep), [RFC 0057](rfcs/0057-foreign-code-by-contract.md) for code WeaveC did not compile (a safe function reaches it only through a contract: a row of the library table or a `WEAVEC_FOREIGN` declaration, checked at the call, with the link refusing a call that has none), [RFC 0056](rfcs/0056-bounds-without-declarations.md) for the bounds of pointers with no declaration (found from the runtime's records when a safe function runs, passed by a safe caller that holds them, listed for `--weavec-fix-bounds`), [RFC 0055](rfcs/0055-a-heap-for-safe-code.md) for the heap of fast safe code (the threads' entries and the short paths, typed `realloc`, one contract for both languages), [RFC 0054](rfcs/0054-one-of-several-types.md) for values of one of several types (tagged unions, checked conversions and downcasts), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md) for callables and containers by their loans and [RFC 0052](rfcs/0052-what-a-call-may-reach.md) for what a call may reach in safe C++ (reach by types, results, views, callables, values built from borrows), [RFC 0051](rfcs/0051-nothing-undefined.md) for what a safe function may not leave undefined (the list of the two languages' undefined behavior, the definitions and the stops, the rules that reject what asserts, the comparison of safe units at the link), [RFC 0050](rfcs/0050-checked-once.md) for what a fast safe unit checks once (views, the typed allocator's paths, Safe C's library calls), [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md) for the fixes errors carry and `--weavec-fix`, [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md) for what a fast safe unit checks and believes, [RFC 0047](rfcs/0047-conversion-in-place.md) for converting existing C++, [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0045](rfcs/0045-type-stable-memory.md) and [RFC 0044](rfcs/0044-safe-cxx.md) for safe C++, [RFC 0043](rfcs/0043-ownership.md), [RFC 0042](rfcs/0042-typed-memory.md) and [RFC 0041](rfcs/0041-safe-c.md) for safe C, and [RFC 0038](rfcs/0038-drop-in-everywhere.md), over the
 sweep and colors of [RFC 0037](rfcs/0037-complete-sweep-and-colors.md), the
 reuse after a sweep of [RFC 0036](rfcs/0036-deterministic-heap-reuse.md)
 and the guards of [RFC 0035](rfcs/0035-guard-by-default.md). The
@@ -12,7 +12,46 @@ milestones before it are summarized under _History_; their RFCs keep the
 detail, and the per-RFC validation records of the milestones before RFC
 0030 remain in the repository history at tag `v0.10.0`.
 
-## Now: RFC 0057 — Foreign code by contract
+## Now: RFC 0058 — No reuse while referenced
+
+Design: [RFC 0058 — No reuse while referenced](rfcs/0058-no-reuse-while-referenced.md)
+(Accepted, built; its _Implementation amendments_ and _Measured gates_ say
+how). The fast build reused a released block at once for the next object
+of its type, so a stale pointer kept in memory read another live object.
+Now every store of a pointer into memory, in every function the compiler
+makes, marks the pointer's granule in a map of one byte per 16 bytes of the
+heap, unless a fact recorded before inlining exempts it (an owner's link, a
+move by the standard library, the library's own address, a copy of a
+reference); a typed release that finds a mark zeroes the block and sends it
+through the quarantine and a sweep, so a stale reference reads its own
+dead block, zeroed, and never another object. The reference test of RFC
+0043 is gone; verify mode reports a pointer the sweep finds to a block
+released with no mark (`unmarked-reference`). Runtime ABI 54, ledger 18,
+audit 13.
+
+- [x] **The RFC**, accepted as drafted on 2026-12-05.
+- [ ] **S0**: (a) met by the C++ json ports (0.34%, 0.75%), missed by the
+      Safe C json port (1.8%) and the interpreter (2.2%); (d) the fast
+      builds 1.029 to 1.061 of main's instructions (asks 1.02), tinyxml2
+      1.116 (asks 1.10); (f) memory up to 2.2 times for the interpreter and
+      7.8 for tinyxml2, whose own pools' blocks all wait for a sweep;
+      (g) compiles 1.023. The owner went on.
+- [x] **The probes** (G2): both stop with `heap-use-after-free` in both
+      builds; the reduced programs read the dead session, zeroed.
+- [x] **Nothing breaks** (G3): the lit tests, the cases and the corpus
+      quick tier pass; the quick tier found the marks splitting merged
+      guards, now marked after the guards are expanded.
+- [ ] **A round** (G4): two holes in C and three causes in C++ found, all
+      closed and pinned, and one gap in the monitor; the gate asks for none.
+- [ ] **Seeded compilers** (G5): not built; the monitor reported every
+      unmarked store the tests and the round made.
+- [ ] **Linux** (G7): aarch64 with libstdc++ passes G1 to G3's tests
+      after amendment 18 (libstdc++'s `St<name>` classes and its hash
+      table's rehash); a `std::unique_ptr` pushed into a vector after an
+      inlined `make_unique` still marks with libstdc++. x86-64 and the
+      ports' (a) were not measured.
+
+## Before: RFC 0057 — Foreign code by contract
 
 Design: [RFC 0057 — Foreign code by contract](rfcs/0057-foreign-code-by-contract.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
