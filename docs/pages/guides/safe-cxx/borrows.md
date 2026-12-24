@@ -153,6 +153,11 @@ The compiler looks at one function at a time, so it reads what a call could do f
 - A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see, and one that only reads ends nothing.
 - A **global** that is not `const` may be changed by any function of yours. A borrow from one does not survive a call.
 
+Two mistakes in today's compiler make it stricter than this:
+
+- A `std::vector` passed where a `std::span<const T>` is expected counts as changed ([issue 100](https://github.com/weavefoundry/weavec/issues/100)). Pass `std::as_const(v)`.
+- In a map whose keys and values have the same type, such as `std::map<std::string, std::string>`, the result of `m["key"]` counts as pointing into the key ([issue 101](https://github.com/weavefoundry/weavec/issues/101)). Put the key in a local first.
+
 [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) give the full rules.
 
 ## Pointers with a length
