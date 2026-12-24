@@ -107,6 +107,9 @@ public:
       lambdaGuards;
   /// `-mllvm -weavec-thread-rules=0`: RFC 0046's rules are off.
   bool threadRules = true;
+  /// §8: the lambdas called with, or passed beside, what a lock guards that
+  /// hides what it holds, whose reference parameters may name it.
+  llvm::DenseSet<const clang::CXXRecordDecl *> givenHidden;
   /// RFC 0049 §3: the unit's fix planner, which a rule tells what it wants
   /// before it reports.
   FixPlanner *fixes = nullptr;
@@ -202,6 +205,25 @@ public:
   /// from what may be sent.
   [[nodiscard]] bool sendableMember(clang::QualType type) {
     return fact(Fact::SendableMember, type);
+  }
+  /// §8: a type that holds a callable, or another erased value, which does
+  /// not say what it captured, and nothing else that keeps an object of it
+  /// from being sent.
+  [[nodiscard]] bool hides(clang::QualType type) {
+    type = type.getNonReferenceType();
+    return !sendable(type) && sendableMember(type) && !anyLambda(type);
+  }
+  [[nodiscard]] static bool anyLambda(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return record != nullptr && record->isLambda();
+  }
+  /// What the pointers and references in a view of `type` name, in `named`;
+  /// false when it holds one its type does not say.
+  [[nodiscard]] bool pointsTo(clang::QualType type,
+                              llvm::SmallVectorImpl<clang::QualType> &named) {
+    Seen seen;
+    return pointees(type, named, seen, 0, false);
   }
   /// §2: two threads may use one object of `type` at once.
   [[nodiscard]] bool shareable(clang::QualType type) {
@@ -392,6 +414,36 @@ public:
                   erased(argument.getAsType());
     erasures[record] = erases;
     return erases;
+  }
+
+  /// An object of `type` is erased, or a class of the program with a base or
+  /// a member that is.
+  [[nodiscard]] bool holdsErased(clang::QualType type, unsigned depth = 0) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (erased(type))
+      return true;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr || depth > 8)
+      return false;
+    record = record->getDefinition();
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return specialization != nullptr &&
+             llvm::any_of(typeArguments(*specialization),
+                          [&](clang::QualType argument) {
+                            return holdsErased(argument, depth + 1);
+                          });
+    }
+    return llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return holdsErased(base.getType(), depth + 1);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return !field->getType()->isReferenceType() &&
+                    holdsErased(field->getType(), depth + 1);
+           });
   }
 
   /// Whether an object of type `given` can be what a reference or pointer

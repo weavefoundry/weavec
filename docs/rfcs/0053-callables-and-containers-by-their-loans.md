@@ -790,6 +790,13 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     of writable borrows read its first type argument, which is not
     `const`, and ended every view of a string that a parameter owns at the
     next call of the program. It reads what `data()` points to.
+30. **A copy of a kept callable (RFC 0052 §5.3, §8).** A callable in a
+    member or a global was checked where it was stored, and owns what it
+    uses. So a member function may return a copy of one, or of an object
+    that holds one, which was rejected as a capture of the member. A local
+    may hold a callable that borrows (`Handler h([&x] {…})`), and a
+    function that copies one out of its object or an argument gives its
+    caller that borrow, which was missed: `return h.callback();` dangled.
 
 ## Measured gates
 

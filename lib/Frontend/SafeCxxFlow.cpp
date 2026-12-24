@@ -202,6 +202,10 @@ struct Flow {
   Lends lends;
   /// §6: the guards held on every path.
   llvm::SmallVector<HeldGuard, 2> guards;
+  /// §8: the locals and parameters whose type hides what they hold
+  /// (`CxxKinds::hides`) and that hold, on every path, only what may be
+  /// handed to another thread.
+  llvm::SmallVector<const clang::VarDecl *, 2> sent;
   /// A thread may have started on some path (a constructor that started
   /// one is no longer alone with its object).
   bool started = false;
@@ -253,7 +257,11 @@ static bool join(Flow &into, const Flow &from) {
   llvm::erase_if(into.guards, [&](const HeldGuard &guard) {
     return !llvm::is_contained(from.guards, guard);
   });
-  return changed || into.guards.size() != guards;
+  const std::size_t sent = into.sent.size();
+  llvm::erase_if(into.sent, [&](const clang::VarDecl *variable) {
+    return !llvm::is_contained(from.sent, variable);
+  });
+  return changed || into.guards.size() != guards || into.sent.size() != sent;
 }
 
 static const clang::Expr *strip(const clang::Expr *expression) {
@@ -949,8 +957,27 @@ private:
           variable != nullptr && !variable->getType()->isReferenceType() &&
           variable->hasLocalStorage())
         return borrowOf(flow, *variable);
-    if (expression->isGLValue())
-      return viewOf(flow, object(flow, expression));
+    if (expression->isGLValue()) {
+      Value value = viewOf(flow, object(flow, expression));
+      // A callable kept in a member or a global owns what it uses (RFC 0052
+      // §5.3, checked where it is stored), and so does a copy of it.
+      if (kinds.erased(type) && !kinds.view(type)) {
+        llvm::erase_if(value.loans, [](const Loan &loan) {
+          return loan.root.beyond && (loan.root.kind == RootKind::This ||
+                                      loan.root.kind == RootKind::Guard ||
+                                      loan.root.kind == RootKind::Global);
+        });
+        // One in an object a call returned holds what that one does.
+        const clang::Expr *base = expression;
+        while (const auto *member =
+                   llvm::dyn_cast_or_null<clang::MemberExpr>(base))
+          base = member->isArrow() ? nullptr : strip(member->getBase());
+        if (const auto *made =
+                llvm::dyn_cast_or_null<clang::MaterializeTemporaryExpr>(base))
+          value.add(keptBy(flow, made->getSubExpr()));
+      }
+      return value;
+    }
     return {};
   }
 
@@ -1154,6 +1181,10 @@ private:
       // returns borrows its object only if its type could.
       value.add(through(flow, call.object, namesView));
     }
+    // §7: but what it copies out of a local that was given a callable with a
+    // borrow, it takes from its caller.
+    if (owning)
+      value.add(givenLocals(flow, call));
     bool views = false;
     for (const Call::Argument &argument : call.arguments) {
       const clang::QualType given = argument.expression->getType();
@@ -3439,6 +3470,8 @@ private:
     if (type->isFunctionType() || type->isFunctionPointerType() ||
         type->isMemberPointerType())
       return;
+    if (kinds.hides(type) && !unsent(flow, given).has_value())
+      return;
     if (kinds.erased(type) && !kinds.view(type)) {
       if (sendsParameter(given) || kinds.sendable(type))
         return;
@@ -4055,6 +4088,9 @@ private:
   /// guard parameter), and those a lambda inherits from where it is
   /// written.
   void entryGuards(Flow &flow) {
+    for (const clang::ParmVarDecl *parameter : function.parameters())
+      if (sends(parameter) && kinds.hides(parameter->getType()))
+        flow.sent.push_back(parameter->getCanonicalDecl());
     if (writtenAs != nullptr) {
       if (const auto found = kinds.lambdaGuards.find(writtenAs);
           found != kinds.lambdaGuards.end())
@@ -4279,63 +4315,414 @@ private:
             moveLends(flow, argument.expression, holder);
       }
     }
-    // §8: what a WEAVEC_SENDS parameter is given, and what an erased
-    // member of a shareable class is.
-    const bool erasedMember =
-        call.object != nullptr && call.method != nullptr &&
-        !call.method->isConst() && erasedLocked(call.object);
+    // §8: what a WEAVEC_SENDS parameter is given, and what is stored in
+    // what other threads take it from.
     for (const Call::Argument &argument : call.arguments)
-      if ((sends(argument.parameter) ||
-           (erasedMember && (kinds.erased(argument.expression->getType()) ||
-                             lambdaOf(argument.expression) != nullptr))) &&
-          !sendsParameter(argument.expression))
-        sendsArgument(flow, argument,
-                      sends(argument.parameter) ? nullptr : call.object);
+      if (sends(argument.parameter))
+        if (const std::optional<Unsent> why = unsent(flow, argument.expression))
+          unsentValue(flow, *why, "");
+    storedHidden(flow, call, expression);
   }
 
-  /// §8: a locked member of erased type (or holding erased values), which
-  /// other threads may take a callable from.
-  [[nodiscard]] bool erasedLocked(const clang::Expr *object) {
-    const auto *member =
-        llvm::dyn_cast<clang::MemberExpr>(object->IgnoreParenImpCasts());
-    const auto *field =
-        member == nullptr
+  /// §8: why a value may hold what must not be handed to another thread:
+  /// the lambda whose captures say so, or the expression, `typed` when its
+  /// own type says so.
+  struct Unsent {
+    const clang::Expr *given = nullptr;
+    const clang::LambdaExpr *closure = nullptr;
+    bool typed = false;
+    /// It is a callable called with the member, which may store there.
+    bool called = false;
+  };
+
+  /// §8: a value of a type that hides what it holds may be sent when it is
+  /// made from what may: a WEAVEC_SENDS parameter, a lambda whose captures
+  /// are sendable, a local that holds only such, what a lock already
+  /// guards, or parts that are each one of these (`Entry{1, task}`).
+  [[nodiscard]] std::optional<Unsent>
+  unsent(const Flow &flow, const clang::Expr *given, unsigned depth = 0) {
+    const clang::Expr *shown = given;
+    const clang::Expr *e = strip(given);
+    if (e == nullptr)
+      return std::nullopt;
+    const auto each = [&](auto &&parts) -> std::optional<Unsent> {
+      for (const clang::Expr *part : parts)
+        if (std::optional<Unsent> found = unsent(flow, part, depth + 1))
+          return found;
+      return std::nullopt;
+    };
+    const Unsent unknown{.given = shown};
+    if (depth > 32)
+      return unknown;
+    if (const auto *closure = llvm::dyn_cast<clang::LambdaExpr>(e)) {
+      if (sentClosure(flow, *closure))
+        return std::nullopt;
+      return Unsent{.given = shown, .closure = closure};
+    }
+    if (const auto *temporary =
+            llvm::dyn_cast<clang::MaterializeTemporaryExpr>(e))
+      return unsent(flow, temporary->getSubExpr(), depth + 1);
+    if (const auto *list = llvm::dyn_cast<clang::CXXStdInitializerListExpr>(e))
+      return unsent(flow, list->getSubExpr(), depth + 1);
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e))
+      return each(list->inits());
+    if (const auto *list = llvm::dyn_cast<clang::CXXParenListInitExpr>(e))
+      return each(list->getInitExprs());
+    if (const auto *init = llvm::dyn_cast<clang::CXXDefaultInitExpr>(e))
+      return unsent(flow, init->getExpr(), depth + 1);
+    if (const auto *init = llvm::dyn_cast<clang::CXXDefaultArgExpr>(e))
+      return unsent(flow, init->getExpr(), depth + 1);
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e);
+        cast != nullptr && cast->getCastKind() != clang::CK_LValueToRValue &&
+        !cast->getSubExpr()->getType()->isPointerType())
+      return unsent(flow, cast->getSubExpr(), depth + 1);
+    const clang::QualType type = e->getType().getNonReferenceType();
+    if (CxxKinds::anyLambda(type)) {
+      if (const clang::VarDecl *variable = movedName(e);
+          variable != nullptr && ownLocal(*variable)) {
+        if (llvm::is_contained(flow.sent, variable->getCanonicalDecl()))
+          return std::nullopt;
+        if (const clang::LambdaExpr *closure = lambdaOf(e))
+          return Unsent{.given = shown, .closure = closure};
+      }
+      if (sentCaptures(*type->getAsCXXRecordDecl()))
+        return std::nullopt;
+      return unknown;
+    }
+    if (kinds.sendable(type) || type->isFunctionType() ||
+        type->isFunctionPointerType() || type->isMemberPointerType() ||
+        type->isNullPtrType())
+      return std::nullopt;
+    // A borrow of what hides it (a range to copy from).
+    if (type->isPointerType() || kinds.view(type)) {
+      llvm::SmallVector<clang::QualType, 4> named;
+      if (type->isPointerType())
+        named.push_back(type->getPointeeType());
+      if (type->isPointerType() || kinds.pointsTo(type, named))
+        if (llvm::none_of(named,
+                          [&](clang::QualType of) { return kinds.hides(of); }))
+          return std::nullopt;
+      if (sentPlaces(flow, type->isPointerType() ? pointee(flow, e)
+                                                 : points(flow, e)))
+        return std::nullopt;
+      return unknown;
+    }
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
+      if (std::optional<Unsent> found =
+              unsent(flow, conditional->getTrueExpr(), depth + 1))
+        return found;
+      return unsent(flow, conditional->getFalseExpr(), depth + 1);
+    }
+    const bool hidden = kinds.hides(type);
+    if (const auto *construct = llvm::dyn_cast<clang::CXXConstructExpr>(e)) {
+      const auto passed =
+          llvm::make_range(construct->arg_begin(), construct->arg_end());
+      // (A copy: what is copied, shown as it is written.)
+      if (construct->getConstructor()->isCopyOrMoveConstructor() &&
+          construct->getNumArgs() != 0) {
+        std::optional<Unsent> found =
+            unsent(flow, construct->getArg(0), depth + 1);
+        return found;
+      }
+      if (std::optional<Unsent> found = each(passed))
+        return found;
+      if (!hidden)
+        return Unsent{.given = shown, .typed = true};
+      return madeUnsent(flow, *construct->getConstructor())
+                 ? std::optional<Unsent>(unknown)
+                 : std::nullopt;
+    }
+    if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(e)) {
+      if (passesThrough(*plain)) {
+        std::optional<Unsent> found = unsent(flow, plain->getArg(0), depth + 1);
+        if (found.has_value() && found->closure == nullptr)
+          found->given = shown;
+        return found;
+      }
+      // What the standard library returns is of what it is given.
+      const clang::FunctionDecl *callee = plain->getDirectCallee();
+      const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
+      if (hidden && callee != nullptr && isStandard(*callee) &&
+          (method == nullptr ||
+           method->getOverloadedOperator() != clang::OO_Call)) {
+        if (const auto *member =
+                llvm::dyn_cast<clang::CXXMemberCallExpr>(plain))
+          if (const clang::Expr *object = member->getImplicitObjectArgument())
+            if (std::optional<Unsent> found = unsent(flow, object, depth + 1))
+              return found;
+        return each(plain->arguments());
+      }
+    }
+    if (!hidden)
+      return Unsent{.given = shown, .typed = true};
+    // A captured parameter of the function around the lambda.
+    if (const clang::VarDecl *variable = movedName(e);
+        variable != nullptr && !ownLocal(*variable) &&
+        sends(llvm::dyn_cast<clang::ParmVarDecl>(variable)))
+      return std::nullopt;
+    if (e->isGLValue() && sentPlaces(flow, object(flow, e)))
+      return std::nullopt;
+    if (const clang::LambdaExpr *closure = lambdaOf(e);
+        closure != nullptr && !sentClosure(flow, *closure))
+      return Unsent{.given = shown, .closure = closure};
+    return unknown;
+  }
+
+  /// Every object `value` names is a local that holds only what may be sent,
+  /// or is guarded by a lock.
+  [[nodiscard]] bool sentPlaces(const Flow &flow, const Value &value) {
+    return !value.reference && !value.loans.empty() &&
+           llvm::all_of(value.loans, [&](const Loan &loan) {
+             const clang::VarDecl *variable = loan.root.variable();
+             return hiddenMember(loan) ||
+                    (variable != nullptr && !loan.root.beyond &&
+                     llvm::is_contained(flow.sent,
+                                        variable->getCanonicalDecl()));
+           });
+  }
+
+  /// A loan of a member a lock guards whose type hides what it holds, or of
+  /// a lambda's parameter that may name one.
+  [[nodiscard]] bool hiddenMember(const Loan &loan) {
+    if (loan.root.field != nullptr) {
+      const LockedClass *info = lockedMember(*loan.root.field);
+      if (info != nullptr && info->locked.contains(loan.root.field) &&
+          kinds.hides(loan.root.field->getType()))
+        return true;
+    }
+    const auto *parameter =
+        llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
+    const auto *method =
+        parameter == nullptr
             ? nullptr
-            : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
-    const LockedClass *info = field == nullptr ? nullptr : lockedMember(*field);
-    return info != nullptr && info->locked.contains(field) &&
-           kinds.erased(field->getType());
+            : llvm::dyn_cast<clang::CXXMethodDecl>(parameter->getDeclContext());
+    return method != nullptr && parameter->getType()->isReferenceType() &&
+           kinds.givenHidden.contains(
+               method->getParent()->getCanonicalDecl()) &&
+           kinds.hides(parameter->getType());
   }
 
-  /// §8: the argument for a WEAVEC_SENDS parameter is a callable of
-  /// sendable type that is no view.
-  void sendsArgument(Flow &flow, const Call::Argument &argument,
-                     const clang::Expr *member = nullptr) {
-    const clang::Expr *given = argument.expression;
-    const clang::LambdaExpr *closure = lambdaOf(given);
-    if (closure == nullptr) {
-      const clang::QualType type = given->getType().getNonReferenceType();
-      if (type->isFunctionPointerType() || type->isFunctionType())
+  /// The captures of a lambda may each be handed to another thread, and are
+  /// copies.
+  [[nodiscard]] bool sentClosure(const Flow &flow,
+                                 const clang::LambdaExpr &closure) {
+    const auto *init = closure.capture_init_begin();
+    return llvm::all_of(closure.captures(),
+                        [&](const clang::LambdaCapture &capture) {
+                          return sentCapture(flow, capture, *init++);
+                        });
+  }
+  [[nodiscard]] bool sentCapture(const Flow &flow,
+                                 const clang::LambdaCapture &capture,
+                                 const clang::Expr *init) {
+    if (capture.capturesThis() || capture.getCaptureKind() == clang::LCK_ByRef)
+      return false;
+    if (!capture.capturesVariable() || init == nullptr)
+      return true;
+    const clang::QualType type = capture.getCapturedVar()->getType();
+    if (type->isPointerType() || kinds.view(type))
+      return false;
+    return kinds.sendable(type) ||
+           ((kinds.hides(type) || CxxKinds::anyLambda(type)) &&
+            !unsent(flow, init).has_value());
+  }
+  /// The same of a lambda known only by its type (a template's callable).
+  [[nodiscard]] bool sentCaptures(const clang::CXXRecordDecl &closure) {
+    return llvm::all_of(closure.fields(), [&](const clang::FieldDecl *field) {
+      const clang::QualType type = field->getType();
+      if (type->isReferenceType() || type->isPointerType() || kinds.view(type))
+        return false;
+      if (CxxKinds::anyLambda(type))
+        return sentCaptures(*type->getAsCXXRecordDecl());
+      return kinds.sendable(type);
+    });
+  }
+
+  /// A constructor of the program gives a member that hides what it holds
+  /// something other than its parameters, which its call is checked for.
+  [[nodiscard]] bool madeUnsent(const Flow &flow,
+                                const clang::CXXConstructorDecl &constructor) {
+    const clang::FunctionDecl *defined = nullptr;
+    if (isLibrary(constructor) || constructor.isImplicit() ||
+        !constructor.hasBody(defined))
+      return false;
+    Flow given = flow;
+    for (const clang::ParmVarDecl *parameter : defined->parameters())
+      given.sent.push_back(parameter->getCanonicalDecl());
+    return llvm::any_of(
+        llvm::cast<clang::CXXConstructorDecl>(defined)->inits(),
+        [&](const clang::CXXCtorInitializer *initializer) {
+          const clang::FieldDecl *field = initializer->getMember();
+          if (field == nullptr || !kinds.hides(field->getType()) ||
+              initializer->getInit() == nullptr)
+            return false;
+          const clang::VarDecl *named = movedName(initializer->getInit());
+          return (named == nullptr ||
+                  !llvm::is_contained(given.sent, named->getCanonicalDecl())) &&
+                 unsent(given, initializer->getInit(), 1).has_value();
+        });
+  }
+
+  /// §8 at a call that may store what it is given in what other threads
+  /// take it from, or in a local that held only what may be sent.
+  void storedHidden(Flow &flow, const Call &call,
+                    const clang::Expr &expression) {
+    Value into;
+    const clang::Expr *member = nullptr;
+    llvm::SmallPtrSet<const clang::Expr *, 4> changed;
+    const auto add = [&](const clang::Expr *target) {
+      const clang::QualType type = target->getType().getNonReferenceType();
+      const bool borrow = type->isPointerType() || kinds.view(type);
+      if (borrow && readOnlyView(type))
         return;
-      if (member != nullptr)
-        error(given->getExprLoc(), rule::ThreadSend,
-              spell(given, ast) + " is stored in " + spell(member, ast) +
-                  ", which another thread may run, and what it captured is "
-                  "not in its type",
-              given->getExprLoc(),
-              "take the callable as a WEAVEC_SENDS parameter "
-              "('std::function<void()> WEAVEC_SENDS task'), so that callers "
-              "give one that captures by value");
-      else
-        error(given->getExprLoc(), rule::ThreadSend,
-              spell(given, ast) +
-                  " is handed to a WEAVEC_SENDS parameter, and what it "
-                  "captured is not in its type",
-              given->getExprLoc(),
-              "pass a lambda written there that captures by value, or the "
-              "function's own WEAVEC_SENDS parameter");
+      const Value value = type->isPointerType() ? pointee(flow, target)
+                          : borrow              ? points(flow, target)
+                                                : object(flow, target);
+      const bool guarded = (borrow || kinds.hides(type)) &&
+                           llvm::any_of(value.loans, [&](const Loan &loan) {
+                             return hiddenMember(loan);
+                           });
+      if (!guarded && llvm::none_of(value.loans, [&](const Loan &loan) {
+            const clang::VarDecl *variable = loan.root.variable();
+            return variable != nullptr && !loan.root.beyond &&
+                   llvm::is_contained(flow.sent, variable->getCanonicalDecl());
+          }))
+        return;
+      if (guarded && member == nullptr)
+        member = target;
+      changed.insert(target);
+      into.add(value);
+    };
+    const bool runs = call.method != nullptr &&
+                      call.method->getOverloadedOperator() == clang::OO_Call &&
+                      call.functionObject == nullptr;
+    const bool constructs = llvm::isa<clang::CXXConstructExpr>(expression);
+    if (call.object != nullptr && call.method != nullptr && !constructs &&
+        !runs && !call.method->isConst())
+      add(call.object);
+    for (const Call::Argument &argument : call.arguments)
+      if (const clang::QualType type = argument.expression->getType();
+          (changes(argument.parameter) || type->isPointerType() ||
+           kinds.view(type)) &&
+          !movedFrom(argument.expression).has_value() && !constructs)
+        add(argument.expression);
+    if (changed.empty())
+      return;
+    std::optional<Unsent> why;
+    // A callable that is given it may store what it captured.
+    if (runs && call.object != nullptr) {
+      if (const clang::LambdaExpr *written = lambdaOf(call.object))
+        kinds.givenHidden.insert(written->getLambdaClass()->getCanonicalDecl());
+      else if (why = unsent(flow, call.object); why.has_value())
+        why->called = true;
+    }
+    for (const Call::Argument &argument : call.arguments) {
+      if (why.has_value())
+        break;
+      if (changed.contains(argument.expression))
+        continue;
+      if (CxxKinds::anyLambda(argument.expression->getType()) &&
+          takesHidden(call, argument)) {
+        if (const clang::LambdaExpr *written = lambdaOf(argument.expression))
+          kinds.givenHidden.insert(
+              written->getLambdaClass()->getCanonicalDecl());
+        else
+          why = unsent(flow, argument.expression);
+        continue;
+      }
+      why = unsent(flow, argument.expression);
+    }
+    if (!why.has_value())
+      return;
+    if (member != nullptr)
+      unsentValue(flow, *why, spell(member, ast));
+    for (const Loan &loan : into.loans)
+      if (const clang::VarDecl *variable = loan.root.variable())
+        llvm::erase(flow.sent, variable->getCanonicalDecl());
+  }
+
+  /// A lambda passed to be called with the elements (a predicate), and not
+  /// to be stored as one: it can take one.
+  [[nodiscard]] bool takesHidden(const Call &call,
+                                 const Call::Argument &argument) {
+    if (call.method != nullptr && call.functionObject == nullptr &&
+        (call.method->isOverloadedOperator() ||
+         listed(*call.method, objectType(call), "makes")))
+      return false;
+    const auto takes = [&](const clang::FunctionDecl &called) {
+      return llvm::any_of(
+          called.parameters(), [&](const clang::ParmVarDecl *parameter) {
+            const clang::QualType type = parameter->getType();
+            return type->isDependentType() || type->isUndeducedAutoType() ||
+                   kinds.hides(type) ||
+                   (type->isPointerType() &&
+                    kinds.hides(type->getPointeeType()));
+          });
+    };
+    const clang::CXXRecordDecl *closure =
+        argument.expression->getType()->getAsCXXRecordDecl();
+    if (const clang::CXXMethodDecl *called = closure->getLambdaCallOperator())
+      return takes(*called);
+    return false;
+  }
+
+  /// Reports `why`: for a WEAVEC_SENDS parameter, or for what is stored in
+  /// `member`, when it is not empty.
+  void unsentValue(Flow &flow, const Unsent &why, const std::string &member) {
+    if (why.closure != nullptr) {
+      sendsClosure(flow, *why.closure, member);
       return;
     }
+    const clang::Expr *given = why.given;
+    if (member.empty()) {
+      error(given->getExprLoc(), rule::ThreadSend,
+            spell(given, ast) +
+                " is handed to a WEAVEC_SENDS parameter, and what it "
+                "captured is not in its type",
+            given->getExprLoc(),
+            "pass a lambda written there that captures by value, or the "
+            "function's own WEAVEC_SENDS parameter");
+      return;
+    }
+    if (why.called) {
+      error(given->getExprLoc(), rule::ThreadSend,
+            spell(given, ast) + " is called with " + member +
+                ", where it may store a callable that another thread runs, "
+                "and what it captured is not in its type",
+            given->getExprLoc(),
+            "give it a 'const' reference or a copy, or store in a member "
+            "function that takes the callable as a WEAVEC_SENDS parameter");
+      return;
+    }
+    if (why.typed) {
+      const clang::QualType type = given->getType();
+      error(given->getExprLoc(), rule::ThreadSend,
+            spell(given, ast) + " is stored in " + member +
+                ", which another thread may use, and " +
+                typeName(subject(type)) +
+                " can be changed by two threads at once",
+            given->getExprLoc(), this->why(type, false));
+      return;
+    }
+    error(given->getExprLoc(), rule::ThreadSend,
+          spell(given, ast) + " is stored in " + member +
+              ", which another thread may run, and what it captured is "
+              "not in its type",
+          given->getExprLoc(),
+          "take the callable as a WEAVEC_SENDS parameter "
+          "('std::function<void()> WEAVEC_SENDS task'), so that callers "
+          "give one that captures by value");
+  }
+
+  /// §8: the captures of a lambda given to a WEAVEC_SENDS parameter, or
+  /// stored in `member`, are copies of sendable type.
+  void sendsClosure(Flow &flow, const clang::LambdaExpr &written,
+                    const std::string &member) {
+    const clang::LambdaExpr *closure = &written;
+    const std::string where = member.empty()
+                                  ? "handed to a WEAVEC_SENDS parameter"
+                                  : "stored in " + member;
     const auto *init = closure->capture_init_begin();
     for (const clang::LambdaCapture &capture : closure->captures()) {
       const clang::Expr *expression = *init++;
@@ -4350,9 +4737,9 @@ private:
                 capture.capturesThis()
                     ? "'this'"
                     : "'" + capture.getCapturedVar()->getNameAsString() + "'") +
-                " is captured by reference by a callable handed to a "
-                "WEAVEC_SENDS parameter, which may run it on another "
-                "thread after this function returns",
+                " is captured by reference by a callable " + where +
+                ", which may run it on another thread after this function "
+                "returns",
             at,
             "capture by value what the callable needs ('[name]', '[p = "
             "std::move(p)]'), or a 'std::shared_ptr' to an object that is "
@@ -4362,17 +4749,14 @@ private:
       if (!capture.capturesVariable() || expression == nullptr)
         continue;
       const clang::QualType type = capture.getCapturedVar()->getType();
-      if (type->isPointerType() || kinds.view(type) ||
-          (kinds.erased(type) && !sendsParameter(expression)) ||
-          !kinds.sendable(type)) {
+      if (!sentCapture(flow, capture, expression)) {
         crossCopy(flow, expression, type, at,
                   "'" + capture.getCapturedVar()->getNameAsString() + "'",
                   Start{});
         if (type->isPointerType() || kinds.view(type))
           error(at, rule::ThreadSend,
                 "'" + capture.getCapturedVar()->getNameAsString() +
-                    "' is a borrow, copied into a callable handed to a "
-                    "WEAVEC_SENDS parameter",
+                    "' is a borrow, copied into a callable " + where,
                 at, "capture what owns its data, or a 'std::shared_ptr'");
         return;
       }
@@ -4791,6 +5175,18 @@ private:
       if (given == nullptr)
         return false;
       const clang::Expr *source = strip(given);
+      // A copy holds what the callable it copies does, but one of a
+      // reference parameter, whose caller did not see it kept.
+      if (const auto *copy = llvm::dyn_cast<clang::CXXConstructExpr>(source);
+          copy != nullptr && copy->getNumArgs() == 1 &&
+          copy->getConstructor()->isCopyOrMoveConstructor()) {
+        const clang::Expr *copied =
+            strip(copy->getArg(0)->IgnoreParenImpCasts());
+        const clang::VarDecl *variable = movedName(copied);
+        if (variable == nullptr || !ownLocal(*variable) ||
+            !variable->getType()->isReferenceType())
+          source = copied;
+      }
       if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(source);
           plain != nullptr && passesThrough(*plain))
         source = plain->getArg(0);
@@ -5418,6 +5814,13 @@ private:
       if (kinds.holdsThread(variable.getType()) &&
           variable.getInit() != nullptr)
         moveLends(flow, variable.getInit(), canonical);
+      const clang::QualType type = variable.getType();
+      llvm::erase(flow.sent, canonical);
+      if (!type->isReferenceType() &&
+          (kinds.hides(type) || CxxKinds::anyLambda(type)) &&
+          (variable.getInit() == nullptr ||
+           !unsent(flow, variable.getInit()).has_value()))
+        flow.sent.push_back(canonical);
     }
     // RFC 0052 §5.3: a copy or a move of a local keeper keeps its lambdas.
     if (const clang::Expr *init = variable.getInit())
@@ -5446,6 +5849,34 @@ private:
     flow.borrows[canonical] = std::move(borrow);
   }
 
+  /// What the locals a call is given hold, when they can hold a callable
+  /// that captured it (`Handler h([&x] {…}); h.callback()`).
+  [[nodiscard]] Value givenLocals(const Flow &flow, const Call &call) {
+    Value value;
+    const auto add = [&](const clang::Expr *given) {
+      const clang::QualType type = given->getType();
+      if (!kinds.holdsErased(type->isPointerType()
+                                 ? type->getPointeeType()
+                                 : type.getNonReferenceType()))
+        return;
+      const Value named =
+          type->isPointerType() ? pointee(flow, given) : object(flow, given);
+      for (const Loan &loan : named.loans)
+        if (const clang::VarDecl *variable = loan.root.variable();
+            variable != nullptr && !loan.root.beyond && localRoot(loan.root) &&
+            !CxxKinds::pointerLike(variable->getType()))
+          if (const auto found = flow.borrows.find(variable);
+              found != flow.borrows.end())
+            for (const Loan &inner : found->second.loans)
+              value.add(inner);
+    };
+    if (call.object != nullptr)
+      add(call.object);
+    for (const Call::Argument &argument : call.arguments)
+      add(argument.expression);
+    return value;
+  }
+
   /// The arguments a construction passes for parameters that keep them;
   /// a copy or a move of a local that kept some (`b = a`, `auto b =
   /// std::move(a)`) holds what that local holds.
@@ -5455,6 +5886,11 @@ private:
       if (const auto found = flow.borrows.find(keeper);
           found != flow.borrows.end())
         kept.loans = found->second.loans;
+    if (const auto *plain =
+            llvm::dyn_cast_or_null<clang::CallExpr>(strip(init));
+        plain != nullptr && plain->isPRValue() && !passesThrough(*plain) &&
+        kinds.holdsErased(plain->getType()))
+      kept.add(givenLocals(flow, describe(*plain)));
     const auto *construct =
         llvm::dyn_cast_or_null<clang::CXXConstructExpr>(strip(init));
     if (construct == nullptr)
@@ -5644,6 +6080,13 @@ private:
       value = keptBy(flow, returnedName(expression));
     }
     // §7: a callable returned in a type that hides its captures owns them.
+    // (So does a copy of one that a parameter's object holds: a caller reads
+    // the result as holding what its locals were given.)
+    const clang::Expr *source = returnedName(expression);
+    const bool copies = source != nullptr && source->isGLValue() &&
+                        kinds.erased(source->getType()) &&
+                        !kinds.view(source->getType()) &&
+                        !llvm::isa<clang::DeclRefExpr>(source);
     if (!type->isReferenceType() && kinds.erased(type) && !kinds.view(type))
       for (const Loan &loan : value.loans) {
         // A callable the function was handed and passes on is the
@@ -5651,7 +6094,7 @@ private:
         const bool handed = loan.root.beyond &&
                             loan.root.variable() != nullptr &&
                             kinds.erased(loan.root.variable()->getType());
-        if (localRoot(loan.root) || handed)
+        if (localRoot(loan.root) || handed || copies)
           continue;
         error(statement.getReturnLoc(), rule::Escape,
               "the callable that is returned captures " + nameOf(loan.root) +
@@ -5823,6 +6266,13 @@ private:
     if (field == nullptr || initializer.getInit() == nullptr)
       return;
     const clang::QualType type = field->getType();
+    // RFC 0046 §8: a constructor stores in a member too.
+    if (kinds.threadRules && kinds.hides(type))
+      if (const LockedClass *info = lockedMember(*field);
+          info != nullptr && info->locked.contains(field))
+        if (const std::optional<Unsent> why =
+                unsent(flow, initializer.getInit()))
+          unsentValue(flow, *why, "'" + field->getNameAsString() + "'");
     if (keepsCallables(type) &&
         keptCallable(flow, initializer.getInit(),
                      initializer.getSourceLocation(),
