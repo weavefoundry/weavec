@@ -596,6 +596,7 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
         "std::counting_semaphore"})
     EXPECT_TRUE(table.classIs(name, "shareable")) << name;
   EXPECT_FALSE(table.classIs("std::vector", "shareable"));
+  EXPECT_TRUE(table.classIs("weavec::cell", "unsynchronized"));
   std::string error;
   const auto parsed =
       LibrarySpec::parse("class a : thread, joins(j, k), detaches(d);\n"

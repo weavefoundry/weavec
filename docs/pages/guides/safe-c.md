@@ -105,9 +105,9 @@ The rules look at one function at a time and never try to prove your algorithm r
 
 This is a mistake in the compiler, with a way around it:
 
-| What is rejected                                                                                                                  | Until it is fixed                                      |
-| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `printf("%p", (void *)p)`, where `p` points to something `const` ([issue 116](https://github.com/weavefoundry/weavec/issues/116)) | `(const void *)p`                                      |
+| What is rejected                                                                                                                  | Until it is fixed |
+| --------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `printf("%p", (void *)p)`, where `p` points to something `const` ([issue 116](https://github.com/weavefoundry/weavec/issues/116)) | `(const void *)p` |
 
 ## When code cannot be safe
 

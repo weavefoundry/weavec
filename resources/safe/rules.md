@@ -1862,7 +1862,27 @@ struct Doc { std::variant<std::vector<long>, std::string> data; };
 void replace(std::shared_ptr<Doc> &doc) { doc = std::make_shared<Doc>(); }
 ```
 
-There are four ways out: own the object, take it as a parameter, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`.
+There are five ways out: own the object, take it as a parameter, put what changes in a `weavec::cell`, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`.
+
+#### Shared by one thread
+
+`weavec::cell<T>`, from `<weavec/cell.h>`, is a value that any of its owners may change. It is Rust's `RefCell`:
+
+```cpp accepted
+#include <weavec/cell.h>
+struct Doc { std::variant<std::vector<long>, std::string> data; };
+using Shared = std::shared_ptr<weavec::cell<Doc>>;
+void clobber(const Shared &doc) { doc->write()->data = std::string("A"); }
+std::size_t size(const Shared &doc) {
+  const auto now = doc->read();
+  const auto *text = std::get_if<std::string>(&now->data);
+  return text != nullptr ? text->size() : 0;
+}
+```
+
+`read()` and `write()` return a view of the value. Many may read at once, or one may write. The cell counts them when the program runs, and a `write()` while another function still reads stops it: `library-assertion … a weavec::cell is written while it is read`. So keep the view in a local for as long as you use what you take from it, and no longer. `get()` copies the value and `set(v)` replaces it.
+
+A cell is for one thread. Between threads, use a class that locks its members ([`lock-held`](#lock-held)).
 
 #### Classes that are shared on purpose
 
@@ -2835,6 +2855,30 @@ public:
     std::unique_lock lock(mu_);
     items_.push_back(std::move(item));
     trim(lock);
+  }
+};
+```
+
+In a class with many helpers, put what the lock guards into a struct of its own, and let the helpers take that struct. No helper can forget the lock, and none can take it twice, which would stop the program for good.
+
+```cpp accepted
+class Queue {
+  struct State {
+    std::vector<std::string> items;
+    std::size_t pushed = 0;
+  };
+  std::mutex mu_;
+  State state_;
+  static void trim(State &state) {
+    if (state.items.size() > 100)
+      state.items.clear();
+  }
+public:
+  void push(std::string item) {
+    const std::lock_guard lock(mu_);
+    state_.items.push_back(std::move(item));
+    ++state_.pushed;
+    trim(state_);
   }
 };
 ```

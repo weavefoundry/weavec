@@ -135,6 +135,7 @@ class Checker:
         shared = "libweavec_rt.dylib" if sys.platform == "darwin" else "libweavec_rt.so"
         self.check((runtime / shared).exists(), f"lib/weavec/{shared} is there")
         self.check((runtime / "include" / "weavec.h").is_file(), "lib/weavec/include/weavec.h is there")
+        self.check((runtime / "include" / "weavec" / "cell.h").is_file(), "lib/weavec/include/weavec/cell.h is there")
         headers = list((self.prefix / "lib" / "clang").glob("*/include/stddef.h"))
         self.check(bool(headers), "lib/clang/<major>/include holds Clang's resource headers")
         if sys.platform == "darwin":

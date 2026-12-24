@@ -1730,6 +1730,9 @@ private:
       return synchronized && all(Fact::Sendable);
     if (synchronized)
       return which == Fact::Frozen || all(Fact::Sendable);
+    // RFC 0060 §4: its `const` functions change it.
+    if (which == Fact::Frozen && tableIs(type, "unsynchronized"))
+      return false;
     if (guardClass(type))
       return false;
     if (shared(&record)) {

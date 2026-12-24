@@ -163,7 +163,7 @@ Write the changes that rule errors propose into your source, check again, and re
 weavec explain owner-moved
 ```
 
-Print the page of a rule, or of every rule with `all`. Alone, it lists them. The same pages are [on this site](/reference/rules/).
+Print the page of a rule, or of every rule with `all`. Alone, it lists them. A long page prints its beginning and numbers its other parts: `weavec explain escape 3` prints the third, and `weavec explain escape all` every one. The same pages are [on this site](/reference/rules/).
 
 ## weavec audit
 

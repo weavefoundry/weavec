@@ -193,7 +193,7 @@
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
 #              | 'lock' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
-#              | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
+#              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
 #   Safe C++ treats one made from a view as a view. shared (section 8): a
@@ -209,7 +209,9 @@
 #   it is destroyed or reset; guard(shared) holds it to read; locks(...),
 #   the member functions that take it again after a reset. shareable:
 #   two threads may use one object of the class at once (an atomic, a
-#   condition variable). spawns, on a class: an argument of it makes a
+#   condition variable). unsynchronized: its const functions change what
+#   it holds, so that not even two readers may (RFC 0060). spawns, on a
+#   class: an argument of it makes a
 #   library function run its callable on several threads at once (an
 #   execution policy). makes(...): the member functions of a container
 #   that construct an element from their arguments (emplace_back), which
@@ -1940,6 +1942,8 @@ class std::stop_token : shareable;
 class std::latch : shareable;
 class std::barrier : shareable;
 class std::counting_semaphore : shareable;
+# weavec/cell.h (RFC 0060): `const` functions count the uses.
+class weavec::cell : unsynchronized;
 # Written when the object is made; shared_from_this() only reads it.
 class std::enable_shared_from_this : shareable;
 # An argument of these classes makes an algorithm run its callable on

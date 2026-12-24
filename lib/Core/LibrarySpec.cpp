@@ -1052,8 +1052,8 @@ bool LibrarySpecParser::parseClass(bool function) {
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "shareable" ||
-               clause == "spawns" || clause == "checked" ||
-               clause == "inserts") {
+               clause == "unsynchronized" || clause == "spawns" ||
+               clause == "checked" || clause == "inserts") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);

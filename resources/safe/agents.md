@@ -24,9 +24,11 @@ Write modern C++ (C++20 or later) in which values own things and references are 
 - A function may return a reference or a view into an argument or into `*this`. It may not return one into a local.
 - Do not keep a reference, `std::string_view` or `std::span` in an object that lives longer than one call: keep a `std::string`, a `std::vector`, an index or a `std::shared_ptr<const T>`. If a function must keep the address of what a parameter refers to, its declaration says `WEAVEC_ESCAPES` (`#include <weavec.h>`).
 - For graphs, trees with cross links, and arenas, keep the nodes in one `std::vector` and refer to them by index.
+- Through a `std::shared_ptr<T>` you may only read. What several owners change is a `std::shared_ptr<weavec::cell<T>>` (`#include <weavec/cell.h>`), which works as Rust's `Rc<RefCell<T>>`: `list->write()->push_back(x)`, and `const auto items = list->read();` before a loop over `*items`.
 - One of several types is a `std::variant` with `std::visit` or `std::get_if`, or a class hierarchy. Not a `union`, and not `reinterpret_cast`.
 - A callable used during a call may capture by reference (take it as a template parameter or `const std::function<…> &`). One that is kept captures by value.
 - Between threads, pass values. What two threads share is `const`, atomic, or a class that owns its `std::mutex` and locks it in every member function. A `std::jthread` or a `std::thread` that is joined in the same function may borrow a local.
+- In a class that owns its mutex, put what the lock guards into one `struct State`, and write private helpers as functions of `State &`: the public function locks once and passes `state_`. Never lock again in a helper. A thread that is a member is the last member, and starts in the constructor.
 - To read or write bytes, use `std::memcpy` or `std::bit_cast` on integers and floating-point values.
 
 ### Safe C
@@ -37,8 +39,12 @@ Write C11 or later, `#include <weavec.h>`, and declare what the compiler cannot 
 - `WEAVEC_NULL_TERMINATED`: a string, read with `*p`, `p++`, `strlen` and the C library. To index it, take its `strlen` first.
 - `WEAVEC_OWNED`: whoever has the pointer must release it once. Put it on a field, a result or a parameter that takes the block. `malloc` returns an owner and `free` takes one, and so does a function you write that says `WEAVEC_OWNED`.
 - `WEAVEC_DROPS`: the function releases what the struct it is given owns, and leaves it empty. Put it on the parameter of a destructor of a struct that is not itself on the heap: `void words_free(struct words *WEAVEC_DROPS list)`.
-- `WEAVEC_ESCAPES`: the function keeps the pointer it is given.
+- `WEAVEC_ESCAPES`: the function keeps the pointer it is given, for longer than the call.
+- `WEAVEC_BORROWED`, on a field: the struct is a view (a slice, a parser's context) that lives no longer than what the field points into. Use it in a local or pass it on; do not store it.
+- `WEAVEC_LIFETIMEBOUND`, after a parameter's name: the result points into what the parameter points to, as in `struct entry *map_find(struct map *m WEAVEC_LIFETIMEBOUND, …)`.
 - `WEAVEC_TAGGED_BY(kind)` on a union in a struct, and `WEAVEC_WHEN(KIND_A)` on its members: read a member only under a test of the tag, and set the tag before the member.
+
+Free a list by taking each owner out before its node goes: `while (n) { struct node *WEAVEC_OWNED next = n->next; free(n); n = next; }`. Store a new block in a field only after the old one was freed, moved out or known to be null.
 
 Change a counted pointer and its count in adjacent statements. After `free(s->data)`, assign `s->data` before you return. Arithmetic on integers wraps, shifts are defined, and a division by zero stops the program.
 

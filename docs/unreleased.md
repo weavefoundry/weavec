@@ -7,6 +7,8 @@ These come with the next version. The pages they changed say so. To use them now
 
 - **`weavec check` checks a project.** One command, [`weavec`](/reference/weavec/), checks every file of a project against the rules in seconds, without a build, and prints each cause once, as text or JSON. `weavec fix`, `weavec audit` and `weavec explain` take the place of `weavec-cc --weavec-fix`, `--weavec-audit` and `--weavec-explain`, and find the project themselves. `weavec new` starts one.
 - **Instructions for coding agents** come with the compiler: `weavec agents` [prints them](/guides/agents/), and `weavec check --deny-exempt` keeps an agent from switching the rules off.
+- **Shared state in one thread.** [`weavec::cell<T>`](/guides/safe-cxx/patterns/), in `<weavec/cell.h>`, is a value that any of its owners may change, checked when the program runs. It is Rust's `RefCell`.
+- **More correct code is accepted**, and less that is wrong. Safe C follows owners through structs, arrays of structs, tagged unions, and loops that free them. See [ownership](/guides/safe-c/ownership/).
 - **`--coverage`, `-fprofile-generate`, `-fsanitize=undefined` and `-fsanitize=fuzzer`** link with a downloaded toolchain.
 - **Code from other compilers is reached through a contract.** Safe code no longer calls a library that WeaveC did not compile and that nothing describes. The C library is described already; for others, [write a contract](/guides/foreign-code/).
 - **Bounds you do not declare are found.** Safe code can index a pointer that says nothing about its bound. The program [looks the bound up](/guides/safe-c/bounds/#when-you-declare-nothing) when it runs, and `weavec fix --bounds` can declare it for you.
