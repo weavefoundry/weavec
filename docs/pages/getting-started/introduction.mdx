@@ -59,7 +59,7 @@ Everything starts guarded. Move a function or a file up when the stronger promis
 
 ## If you use AddressSanitizer
 
-The idea will be familiar, and much of the behavior is compatible: code sees `__SANITIZE_ADDRESS__`, honors `no_sanitize("address")` and can poison its own memory through ASan's interface. Three things differ. WeaveC never reuses a freed block that a pointer still reaches, it checks an access against the object its pointer came from rather than whatever is at the address, and it is built to ship: it runs faster and uses less memory than ASan on [the programs measured so far](/guides/performance/).
+The idea will be familiar, and much of the behavior is compatible: code sees `__SANITIZE_ADDRESS__`, honors `no_sanitize("address")` and can poison its own memory through ASan's interface. Three things differ. WeaveC never reuses a freed block that a pointer still reaches, it checks an access against the object its pointer came from rather than whatever is at the address, and it is built to ship: it runs faster than ASan on [the programs measured so far](/guides/performance/).
 
 ## Where it stands
 

@@ -1,6 +1,122 @@
 ---
-title: reference/runtime
-description: STUB
+title: Runtime and environment
+description: The library that guarded programs load, the environment variables that tune it, when it sweeps freed memory, and what its counters mean.
+lead: The library every guarded program loads, and the environment variables that change what it does.
 ---
 
-Stub.
+The runtime holds the shadow memory, the allocator, the checked versions of C library functions, and the code that prints reports. It is one shared library, and everything WeaveC linked in a process shares it.
+
+|                  | Library                    |
+| ---------------- | -------------------------- |
+| Linux            | `libweavec_rt.so.%ABI%`    |
+| Linux, `-static` | `libweavec_rt.a`           |
+| macOS            | `libweavec_rt.%ABI%.dylib` |
+
+The number is the version of its interface. It changes when objects compiled for one runtime cannot use another. [Ship a guarded program](/guides/deploy/) covers how a program finds it.
+
+## Reports
+
+### `WEAVEC_RT_REPORT_LOG`
+
+`WEAVEC_RT_REPORT_LOG=<path>` appends reports to a file instead of printing them on standard error. A set-user-ID program ignores it.
+
+### `WEAVEC_RT_REPORT_FORMAT`
+
+`WEAVEC_RT_REPORT_FORMAT=json` writes each report as [one line of JSON](/reference/reports/#json).
+
+### `WEAVEC_RT_ABORT`
+
+`WEAVEC_RT_ABORT=1` makes a program built with `-fweavec-checks=report` stop at its first failure.
+
+### `WEAVEC_RT_HEAP_STACKS`
+
+`WEAVEC_RT_HEAP_STACKS=<n>` sets how many frames are kept for each allocation and each `free`: 8 by default, at most 32, and `0` for none.
+
+Keeping them costs a program that allocates constantly some CPU time, so `0` is worth trying in production. A program with [fast safe code](/guides/builds/) keeps none unless you set this.
+
+### `WEAVEC_RT_SYMBOLIZE`
+
+`WEAVEC_RT_SYMBOLIZE=0` leaves addresses in a report as a module and an offset. `weavec-cc --weavec-symbolize <log>` can name them later. A set-user-ID program always does this.
+
+### `WEAVEC_RT_SYMBOLIZER`
+
+`WEAVEC_RT_SYMBOLIZER=<path>` names the program that turns addresses into lines, instead of `weavec-cc` on Linux and `atos` on macOS. It has to speak `llvm-symbolizer`'s protocol.
+
+### `WEAVEC_RT_NOTES`
+
+`WEAVEC_RT_NOTES=0` silences the note that the program's allocator is not WeaveC's.
+
+## Memory
+
+### `WEAVEC_RT_QUARANTINE`
+
+`WEAVEC_RT_QUARANTINE=<bytes>` sets how much memory may be freed before a sweep looks for blocks to reuse: 64 MiB by default. A smaller value holds less memory and sweeps more often. No value lets a block be reused without a sweep, so this does not change what is caught.
+
+### `WEAVEC_RT_SWEEP_THREADS`
+
+`WEAVEC_RT_SWEEP_THREADS=<n>` sets how many threads of its own the runtime uses to sweep a large heap, at most 7. `0` leaves the work to the thread that started the sweep. By default it uses one fewer than the number of processors, and none while the heap is under 64 MiB.
+
+### `WEAVEC_RT_SWEEP_SIGNAL`
+
+`WEAVEC_RT_SWEEP_SIGNAL=<n>` sets the signal that stops threads for a sweep. Linux only. The default is `SIGPWR`, or `SIGXCPU` when the program handles `SIGPWR`. The program must not use the signal itself.
+
+## Checks
+
+### `WEAVEC_RT_CONTAINERS`
+
+`WEAVEC_RT_CONTAINERS=0` turns off `container-overflow`, for a program where code WeaveC did not compile changes the size of a standard container. They are off by default in a program with fast safe C++ code, and `1` turns them on.
+
+### `WEAVEC_RT_FAULTS`
+
+`WEAVEC_RT_FAULTS=0` installs no handlers for `SIGSEGV` and `SIGBUS`, so there are no `memory-fault` reports.
+
+## When a sweep runs
+
+A freed block is reused once a _sweep_ finds no pointer to it. A sweep stops the program's threads, looks through their registers and stacks, the program's writable memory and every live heap block, and returns the freed blocks that nothing points to. Blocks something still points to wait for a later one.
+
+One runs when both are true:
+
+- the program has freed more than `WEAVEC_RT_QUARANTINE` bytes, and more than a quarter of the live heap, since the last;
+- the last ended at least eight times as long ago as it took.
+
+The second keeps sweeps to about a ninth of the run time. Past twice the first limit, and half the live heap, a sweep runs at once.
+
+## Counters
+
+`WEAVEC_RT_STATS=1` prints the runtime's counters when the program exits. This is a program that allocated three million 128-byte blocks and freed most of them, with the lines that were zero left out:
+
+```text
+weavec: runtime: 3000007 allocations
+weavec: runtime: 2970007 releases
+weavec: runtime: 2542981 recycled slots
+weavec: runtime: 6 sweeps
+weavec: runtime: sweeps took 34 ms (longest 7 ms); the last retained 1 blocks (160 bytes)
+weavec: runtime: at most 4 MiB of live slots and 68 MiB of released ones waiting for a sweep
+weavec: runtime: 4 stacks recorded (0 KiB)
+weavec: runtime: 1 MiB of writable memory the runtime does not track (mappings the program or its libraries made: objects an allocator of their own carves from them are not checked)
+```
+
+| Counter                       | Tells you                                                                                                                               |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| recycled slots                | Freed blocks that a sweep cleared for reuse                                                                                             |
+| slow guards                   | Guards the inline check could not decide. A high share of all accesses is a cost                                                        |
+| range guards, string guards   | Checks of a run of memory or of a string                                                                                                |
+| sweeps took …                 | The total and longest pause                                                                                                             |
+| the last retained …           | Freed blocks something still points to. A number that grows is memory held by stale pointers                                            |
+| at most … waiting for a sweep | The memory that delayed reuse cost                                                                                                      |
+| does not track                | Memory the program mapped itself. A large number means it has an allocator of its own, whose objects are not checked against each other |
+| pools, typed allocations      | [Fast safe code's](/guides/builds/) allocations                                                                                         |
+| typed releases referenced     | Safe code's freed blocks that another object still pointed to, so they had to wait for a sweep                                          |
+| bounds found                  | How often safe code looked up [the bound of a pointer](/guides/safe-c/bounds/) that declares none, with the places that asked most      |
+
+The counters are not synchronized between threads, so treat them as estimates. In a program with fast safe code, counting also turns off its shortest allocation paths.
+
+## AddressSanitizer's interface
+
+The runtime implements these functions of ASan's, with ASan's meaning:
+
+- `__asan_poison_memory_region` and `__asan_unpoison_memory_region`, which `ASAN_POISON_MEMORY_REGION` and its opposite call. Whole groups of 16 bytes inside the region are marked;
+- `__asan_address_is_poisoned`, `__asan_region_is_poisoned` and `__asan_describe_address`;
+- `__sanitizer_annotate_contiguous_container` and its double-ended form, with their `verify` and `find_bad_address` queries.
+
+It accepts and ignores `__asan_handle_no_return`, the fake-stack queries, `__sanitizer_print_stack_trace`, `__sanitizer_set_report_path`, the fiber hooks and LeakSanitizer's `__lsan_*` functions. WeaveC does not look for leaks when a program runs.

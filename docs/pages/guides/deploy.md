@@ -1,6 +1,86 @@
 ---
-title: guides/deploy
-description: STUB
+title: Ship a guarded program
+description: Install the WeaveC runtime with your program, choose an rpath or a static link, collect reports from production, and name their stack frames afterwards.
+lead: A guarded program needs one library beside it. This covers how to ship that, and what to do when a program stops on someone else's machine.
 ---
 
-Stub.
+## Ship the runtime with it
+
+A program WeaveC links loads `libweavec_rt` when it starts, and looks for it where the toolchain was. On another machine, put the library where the program can find it.
+
+**Beside the program.** Link with a path relative to the program, and copy the library:
+
+```sh
+weavec-cc -O2 server.c -o server -fweavec-rpath='$ORIGIN/../lib'
+cp /opt/weavec/lib/weavec/libweavec_rt.so.%ABI% dist/lib/
+```
+
+On macOS use `@loader_path` in place of `$ORIGIN`, and copy `libweavec_rt.%ABI%.dylib`. The quotes keep the shell from expanding `$ORIGIN`.
+
+**In a system package.** Install the library in a directory the loader already searches, and link with `-fno-weavec-rpath`.
+
+**In the program itself.** On Linux, `-static` links the runtime in with everything else:
+
+```sh
+weavec-cc -O2 -static server.c -o server
+```
+
+If the library is missing, the program does not start:
+
+```text
+./server: error while loading shared libraries: libweavec_rt.so.%ABI%: cannot open shared object file: No such file or directory
+```
+
+Ship the library from the same toolchain that built the program.
+
+## When it stops
+
+A failed check prints a report on standard error and ends the process with a signal. A service manager sees a crash and can restart the program. The bad access has not happened.
+
+Send reports somewhere you will see them:
+
+```ini title="server.service"
+[Service]
+ExecStart=/opt/server/bin/server
+Environment=WEAVEC_RT_REPORT_LOG=/var/log/server/weavec.log
+Environment=WEAVEC_RT_REPORT_FORMAT=json
+Restart=on-failure
+```
+
+Without the log, reports are in the service's journal with the rest of its errors.
+
+## Read a report from the field
+
+The first line always has the file and line. The stack below it needs the toolchain to name its frames, and a production machine does not have one, so it shows modules and offsets:
+
+```text
+weavec: heap-buffer-overflow at vec.c:9:43: read of 4 bytes at 0x76c780000010
+    #0 0x55cc35694494 in ? (/opt/server/bin/server+0x1494)
+```
+
+Copy the log to a machine with the toolchain and the same binaries at the same paths, and name them there:
+
+```console
+$ weavec-cc --weavec-symbolize weavec.log
+weavec: heap-buffer-overflow at vec.c:9:43: read of 4 bytes at 0x76c780000010
+    #0 0x55cc35694494 in get vec.c:9:43
+```
+
+So keep the unstripped binary of every release. On macOS keep its `.dSYM` too.
+
+## Tune it for production
+
+The defaults are meant for production. Three settings are worth knowing:
+
+| Setting                                                                | Effect                                                                                                                                       |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`WEAVEC_RT_HEAP_STACKS=0`](/reference/runtime/#weavec_rt_heap_stacks) | Stops recording where each block was allocated and freed. Saves CPU time in programs that allocate a lot, and heap reports lose those stacks |
+| [`WEAVEC_RT_QUARANTINE`](/reference/runtime/#weavec_rt_quarantine)     | Trades memory for fewer sweeps, or the reverse                                                                                               |
+| [`WEAVEC_RT_SWEEP_SIGNAL`](/reference/runtime/#weavec_rt_sweep_signal) | Moves the sweep to another signal, if your program uses `SIGPWR` on Linux                                                                    |
+
+None of them weakens what is checked.
+
+## Containers and sandboxes
+
+- The runtime reserves a large range of addresses and uses little of it. Limit memory with cgroups, as container runtimes do, and not with `ulimit -v`.
+- On Linux a sweep reads `/proc/self` and signals the program's own threads. In a sandbox that allows neither, sweeps cannot finish, and freed memory is never reused. Run with `WEAVEC_RT_STATS=1` under the sandbox you ship, and look for `recycled slots`.

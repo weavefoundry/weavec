@@ -47,7 +47,7 @@ A guarded file sees what it would see under ASan: `__SANITIZE_ADDRESS__` is defi
 
 A sanitizer that brings its own allocator cannot share a program with WeaveC's runtime: `address`, `hwaddress`, `memory`, `thread`, `leak` and `kernel-address`. With one of them, or with `-ffreestanding`, `-nostdlib`, `-nodefaultlibs` or `-nolibc`, `weavec-cc` compiles without guards and prints a note that says so.
 
-`-fsanitize=undefined` and the rest work beside the guards.
+`-fsanitize=undefined` and the rest work beside the guards. A release toolchain does not carry their libraries, so add `-fsanitize-trap=undefined`, which needs none, or use a WeaveC built against a full LLVM installation. The same goes for `--coverage` and profile-guided builds ([issue 93](https://github.com/weavefoundry/weavec/issues/93)).
 
 ## The allocator
 
@@ -93,7 +93,7 @@ Some code reads outside an object on purpose, and works on every machine it was 
 - an index past an inner array's bound: `m[0][k]` in `int m[4][4]` with `k` of 4 or more;
 - `new + (p - old)`, to move a pointer into a block `realloc` has moved, while the old block is still held. `-fno-weavec-colors` allows it.
 
-If the code already avoids this under ASan, it needs no change. Otherwise mark the function [`WEAVEC_UNSAFE`](/guides/unsafe/). [Safety guarantees](/reference/guarantees/#false-traps) lists every case.
+If the code already avoids this under ASan, it needs no change. Otherwise mark the function [`WEAVEC_UNSAFE`](/guides/unsafe/). [Safety guarantees](/reference/guarantees/#correct-programs-keep-running) lists every case.
 
 ## Versions
 

@@ -27,6 +27,15 @@ for (const [url, { $ }] of pages) {
   if (!canonical?.startsWith('https://weavec.com/')) missing('missing canonical domain');
   if ($('a[href*=".generated"],a[href*="/src/content/"]').length)
     missing('generated source leaked into links');
+  // Anchors that moved to another page (the `moved` frontmatter).
+  const moved = JSON.parse($('#moved-anchors').text() || '{}');
+  for (const [anchor, target] of Object.entries(moved)) {
+    const { pathname, hash } = new URL(target, 'https://weavec.com');
+    if ($(`[id="${anchor}"]`).length) missing(`anchor #${anchor} is still on the page`);
+    const page = pages.get(pathname);
+    if (!page || (hash && !page.$(`[id="${decodeURIComponent(hash.slice(1))}"]`).length))
+      missing(`moved anchor #${anchor} leads nowhere: ${target}`);
+  }
   for (const element of $('a[href],img[src],script[src],link[href]').toArray()) {
     const attribute = ['img', 'script'].includes(element.tagName) ? 'src' : 'href';
     const raw = $(element).attr(attribute);
@@ -73,6 +82,9 @@ for (const file of [
   'favicon.svg',
   'pagefind/pagefind.js',
   '404.html',
+  'llms.txt',
+  'llms-full.txt',
+  'getting-started/introduction.md',
 ]) {
   try {
     await stat(path.join(directory, file));
