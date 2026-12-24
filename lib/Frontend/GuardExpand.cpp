@@ -927,20 +927,35 @@ static void resiteInlinedCalls(ModuleContext &module,
 /// `__builtin_verbose_trap`, a trap whose debug location is inlined at an
 /// artificial function named `__clang_trap_msg$<category>$<message>`: the
 /// runtime reports the message, at the trap's site, before the trap.
+/// Returns the name after its prefix; empty for any other instruction.
+static llvm::StringRef trapMessage(const llvm::Instruction &instruction) {
+  const auto *trap = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+  if (trap == nullptr || trap->getIntrinsicID() != llvm::Intrinsic::trap ||
+      !trap->getDebugLoc())
+    return {};
+  const llvm::DISubprogram *scope =
+      trap->getDebugLoc()->getScope()->getSubprogram();
+  llvm::StringRef name = scope != nullptr ? scope->getName() : "";
+  return name.consume_front("__clang_trap_msg$") ? name : llvm::StringRef();
+}
+
+void keepLibraryTraps(llvm::Function &function) {
+  for (llvm::BasicBlock &block : function)
+    for (llvm::Instruction &instruction : block)
+      if (!trapMessage(instruction).empty())
+        llvm::cast<llvm::CallInst>(instruction)
+            .addFnAttr(llvm::Attribute::NoMerge);
+}
+
 static void reportLibraryTraps(ModuleContext &module,
                                llvm::Function &function) {
   llvm::SmallVector<std::pair<llvm::IntrinsicInst *, llvm::StringRef>, 2> traps;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block) {
-      auto *trap = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
-      if (trap == nullptr || trap->getIntrinsicID() != llvm::Intrinsic::trap ||
-          !trap->getDebugLoc())
+      const llvm::StringRef name = trapMessage(instruction);
+      if (name.empty())
         continue;
-      const llvm::DISubprogram *scope =
-          trap->getDebugLoc()->getScope()->getSubprogram();
-      llvm::StringRef name = scope != nullptr ? scope->getName() : "";
-      if (!name.consume_front("__clang_trap_msg$"))
-        continue;
+      auto *trap = llvm::cast<llvm::IntrinsicInst>(&instruction);
       // libc++'s message starts with the header's `<file>:<line>: ` (the
       // report names the caller) and ends in a newline.
       llvm::StringRef message = name.split('$').second.rtrim();
