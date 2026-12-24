@@ -171,7 +171,7 @@ Write declarations for the bounds that safe code [finds when it runs](/guides/sa
 weavec-cc --weavec-symbolize [<log>...]
 ```
 
-Print saved reports with functions and lines in place of module offsets. Run it where the same binaries are. It passes JSON reports through [as they are](/guides/deploy/#read-a-report-from-the-field).
+Print saved reports with functions and lines in place of module offsets. Run it where the same binaries are. It names the frames of JSON reports too, and leaves the rest of each line as it is.
 
 ### `--help-weavec`
 

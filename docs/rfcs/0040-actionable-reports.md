@@ -958,6 +958,12 @@ override the body.
     recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its stack)`, and name
     the variable's value only when it is set. RFC 0045 §9's note promises
     the checked build's exact use-after-free reports, not its stacks.
+17. **`--weavec-symbolize` names a JSON report's frames too (§4.4, §6,
+    issue 109).** It passed them through. A frame with no `file` gets its
+    names from its `module` and `offset`, one object for each call that was
+    inlined there, and the rest of the line is not rewritten. A frame whose
+    module has symbols and no line table gets its function in both forms,
+    and a module that is not on the machine is warned about once.
 
 ## Measured gates
 
