@@ -5,6 +5,8 @@
 // RUN: %weavec_cc -fsyntax-only -Wno-return-stack-address -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 
 struct node { struct node *next; int v; };
 struct list { struct node *head; };
@@ -133,4 +135,72 @@ WEAVEC_SAFE int *cleared_result(int x) {
 WEAVEC_SAFE long offset_result(int i) {
   int v[4] = {0};
   return &v[i & 3] - v;
+}
+
+// What is borrowed stays so on its way: in another parameter, in a local
+// whose address was taken, in an array of what a parameter points to, and in
+// what the C library returns or stores.
+#define TEXT const char *WEAVEC_NULL_TERMINATED
+static const char *kept;
+struct name { char text[8]; int length; };
+
+WEAVEC_SAFE const char *swapped(TEXT a WEAVEC_LIFETIMEBOUND, TEXT b) {
+  a = b;
+  return a;                       // expected-error {{'b' is borrowed for this call and cannot be returned}}
+}
+WEAVEC_SAFE void swapped_kept(const char *WEAVEC_ESCAPES WEAVEC_NULL_TERMINATED a, TEXT b) {
+  a = b;
+  kept = a;                       // expected-error {{'b' is borrowed for this call and cannot be stored}}
+}
+void point(const char **at);
+WEAVEC_SAFE void addressed(TEXT a) {
+  const char *at = a;
+  point(&at);
+  kept = at;                      // expected-error {{'a' is borrowed for this call and cannot be stored}}
+}
+WEAVEC_SAFE const char *array_of(struct name *n) {
+  return n->text;                 // expected-error {{'n' is borrowed for this call and cannot be returned}}
+}
+WEAVEC_SAFE const char *array_bound(struct name *n WEAVEC_LIFETIMEBOUND) {
+  return n->text;
+}
+WEAVEC_SAFE const char *array_static(void) {
+  static struct name one = {"one", 3};
+  return one.text;
+}
+WEAVEC_SAFE void found(TEXT a, TEXT set) {
+  kept = strchr(a, 'x');          // expected-error {{'a' is borrowed for this call and cannot be stored}}
+  kept = strpbrk("a,b", set);     // (nothing of 'set')
+}
+WEAVEC_SAFE const char *found_bound(TEXT a WEAVEC_LIFETIMEBOUND, TEXT b) {
+  const char *at = strstr(a, b);
+  return at ? at : strrchr(a, '/');
+}
+WEAVEC_SAFE long parsed(TEXT a) {
+  char *end;
+  long v = strtol(a, &end, 10);
+  if (*end == 0)
+    return v;
+  kept = end;                     // expected-error {{'a' is borrowed for this call and cannot be stored}}
+  return -1;
+}
+WEAVEC_SAFE const char *token(char *WEAVEC_COUNTED_BY(n) line, char *WEAVEC_COUNTED_BY(n) WEAVEC_ESCAPES other, size_t n) {
+  char *save = NULL;
+  kept = strtok_r(other, ",", &save);
+  kept = strtok_r(NULL, ",", &save);
+  char *more = NULL;
+  strtok_r(line, ",", &more);
+  return strtok_r(NULL, ",", &more); // expected-error {{'line' is borrowed for this call and cannot be returned}}
+}
+WEAVEC_SAFE char *filled(char *WEAVEC_COUNTED_BY(n) out, size_t n) {
+  return memset(out, 0, n);       // expected-error {{'out' is borrowed for this call and cannot be returned}}
+}
+// The environment's strings are nobody's.
+WEAVEC_SAFE const char *home(void) { return getenv("HOME"); }
+
+struct view { const char *WEAVEC_BORROWED text; };
+static struct view kept_view;
+WEAVEC_SAFE void by_value(struct view v) {
+  kept_view = v;                  // expected-error {{'v' is borrowed for this call and cannot be stored}}
+  kept = v.text;                  // expected-error {{'v' is borrowed for this call and cannot be stored}}
 }

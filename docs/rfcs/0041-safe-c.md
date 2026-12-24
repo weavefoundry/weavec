@@ -1105,6 +1105,19 @@ They override the body.
       result is not known to be something else: a guarded function may have
       given back what it was passed.
     Tests: `test/Safe/escape.c`, `test/Guards/stack-escape-local.c`.
+21. **What a borrowed parameter reaches (§5).** The origins of a pointer
+    were followed through locals, arithmetic, casts and `lifetimebound`
+    calls, and no further, so that a borrowed parameter could be kept or
+    returned and a caller's local read after its frame returned. They are now
+    followed through every other way a function has of naming the pointer: a
+    parameter assigned another (`a = b; return a;`), a local whose address
+    was taken, an array in what a parameter points to (`return p->name;`, as
+    `&p->name[0]` was), a struct with `WEAVEC_BORROWED` fields taken by value,
+    and the C library: `strchr(p, c)` and every other function whose result
+    points into an argument (`ptr:of(aN)` in the table), and the pointers it
+    stores (`strtol`'s end and `strtok_r`'s place: a new clause of a
+    parameter, `into(aN)`). The ownership rules read the same rows, so that
+    `strchr(o->name, ':')` is a borrow of what `o->name` owns.
 
 ## Measured gates
 

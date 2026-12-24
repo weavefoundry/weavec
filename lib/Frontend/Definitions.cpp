@@ -466,7 +466,11 @@ private:
     text += attributeText(function);
     for (const clang::ParmVarDecl *parameter : function.parameters())
       text += "|" + annotationText(parameter->getType(), ast) +
-              attributeText(*parameter);
+              attributeText(*parameter) +
+              // (A caller that does not see it takes the result to point
+              // elsewhere, and keeps a local it gave in its own frame.)
+              (parameter->hasAttr<clang::LifetimeBoundAttr>() ? "lifetimebound"
+                                                              : "");
     return text;
   }
 
