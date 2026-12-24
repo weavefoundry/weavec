@@ -107,7 +107,6 @@ These are mistakes in the compiler, each with a way around it:
 
 | What is rejected                                                                                                                  | Until it is fixed                                      |
 | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| The loop that frees what each struct in an array owns ([issue 94](https://github.com/weavefoundry/weavec/issues/94))              | An array of pointers to the structs                    |
 | An owner in the initializer of a tagged union ([issue 115](https://github.com/weavefoundry/weavec/issues/115))                    | Initialize the tag alone, then assign the member       |
 | `printf("%p", (void *)p)`, where `p` points to something `const` ([issue 116](https://github.com/weavefoundry/weavec/issues/116)) | `(const void *)p`                                      |
 

@@ -1206,6 +1206,24 @@ conversion agents reported (S7). They override the body.
     - The audit lists a field once, however many units' ledgers name it,
       and two different errors of ownership's rules at one place are both
       reported (other rules still report one error per place).
+18. **From programs written for it (issues 94, 97 and 112 to 115, and ten
+    containers written as a C programmer writes them).**
+    - **Arrays of structs (§4).** The fields of the block of an array (a
+      pointer with a declared bound, or one the function indexes) are not
+      those of its first element. Releasing such a block is `owner-leak` only
+      when its elements may own blocks and the function gives up the owners
+      of none of them: no loop releases or moves one, and no call that could
+      have was made. A loop that releases some elements and not all is still
+      a leak the rules do not see.
+    - **Null owners (§3).** Where paths join, the fields below an owner that
+      is null, moved or released on one path take their state from the other
+      path: `if (it) free(it->name); free(it);`. So do those below a
+      parameter a test found null.
+    - **Pointers to owners (§6).** `f(&p)`, for a parameter `T *WEAVEC_OWNED
+      *`, lends the owner: `p` may hold a block before the call and after it,
+      and is not moved or released before it. The callee is checked not to
+      store over what it finds. Only a table row may say that a call drops
+      what was there (`asprintf`).
 
 ## Measured gates
 

@@ -241,6 +241,10 @@ struct Flow {
   std::map<const clang::VarDecl *, BorrowState> borrows;
   /// The pointer parameters a test found null, on every path here.
   std::set<const clang::VarDecl *> nulls;
+  /// Where the function gave up owners it does not name, on some path here:
+  /// arrays (the owner of one, whose elements it released or moved), or
+  /// everything below a place a call could change.
+  std::set<Place> emptied;
 };
 
 } // namespace
@@ -303,6 +307,8 @@ static bool join(Flow &into, const Flow &from,
                             return !from.nulls.contains(parameter);
                           }) != 0 ||
             changed;
+  for (const Place &place : from.emptied)
+    changed = into.emptied.insert(place).second || changed;
   for (const auto &[variable, state] : from.borrows) {
     auto [found, inserted] = into.borrows.try_emplace(variable);
     BorrowState &mine = found->second;
@@ -380,6 +386,9 @@ private:
   llvm::DenseSet<const clang::VarDecl *> reassigned;
   /// Variables whose address the body takes: something else may assign them.
   llvm::DenseSet<const clang::VarDecl *> addressed;
+  /// Pointer variables and fields the body indexes or steps: each points to
+  /// an array.
+  llvm::DenseSet<const clang::ValueDecl *> indexed;
   bool emit = false;
   /// Caches of the two type questions asked most.
   mutable llvm::DenseMap<const void *, bool> ownerTypes;
@@ -605,6 +614,18 @@ private:
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(bare))
       return member->getMemberDecl()->getName().str();
     return "the value";
+  }
+
+  /// A place's path from its step `from`: '.name', '.pair.left'.
+  [[nodiscard]] static std::string text(const Place &place, std::size_t from) {
+    std::string out;
+    bool deref = false;
+    for (const std::uintptr_t step : llvm::drop_begin(place.path, from)) {
+      if (step != StepDeref && step != StepIndex)
+        out += cat(deref ? "->" : ".", fieldOf(step)->getName().str());
+      deref = step == StepDeref;
+    }
+    return out;
   }
 
   [[nodiscard]] static std::string text(const Place &place) {
@@ -1009,6 +1030,15 @@ private:
           if (const auto *variable =
                   llvm::dyn_cast<clang::VarDecl>(reference->getDecl()))
             addressed.insert(variable);
+      if (const auto *subscript =
+              llvm::dyn_cast<clang::ArraySubscriptExpr>(statement))
+        noteIndexed(subscript->getBase());
+      if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(statement);
+          binary != nullptr && binary->isAdditiveOp() &&
+          binary->getType()->isPointerType())
+        noteIndexed(binary->getLHS()->getType()->isPointerType()
+                        ? binary->getLHS()
+                        : binary->getRHS());
       if (const auto *declaration =
               llvm::dyn_cast<clang::DeclStmt>(statement)) {
         for (const clang::Decl *decl : declaration->decls())
@@ -1089,6 +1119,35 @@ private:
           }
       }
     }
+  }
+
+  void noteIndexed(const clang::Expr *pointer) {
+    const clang::Expr *base = pointer->IgnoreParenCasts();
+    if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(base))
+      indexed.insert(reference->getDecl());
+    else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(base))
+      indexed.insert(member->getMemberDecl());
+  }
+
+  /// Whether the block an owner holds is an array: its declaration counts
+  /// it, or the function indexes it.
+  [[nodiscard]] bool holdsArray(const Located &owner) const {
+    const clang::ValueDecl *declared = owner.place.root;
+    if (!owner.place.path.empty()) {
+      const std::uintptr_t last = owner.place.path.back();
+      declared =
+          last == StepDeref || last == StepIndex ? nullptr : fieldOf(last);
+    }
+    if (declared != nullptr && indexed.contains(declared))
+      return true;
+    return llvm::any_of(annotationsOf(owner.type, ast),
+                        [](const TypeAnnotation &annotation) {
+                          return annotation.name == CountedByAnnotation ||
+                                 annotation.name == CountedByOrNullAnnotation ||
+                                 annotation.name == SizedByAnnotation ||
+                                 annotation.name == SizedByOrNullAnnotation ||
+                                 annotation.name == EndedByAnnotation;
+                        });
   }
 
   /// `c ? &a->p : &b->q` is on a path when both arms are.
@@ -1257,6 +1316,35 @@ private:
       if (hit)
         endBorrow(borrow, how, by, located.place);
     }
+  }
+
+  /// The function gives up owners at `located`, which it does not name: the
+  /// array that holds them, or what the borrow it went through points below.
+  static void noteEmptied(Flow &flow, const Located &located) {
+    if (located.storage && !located.storage->below) {
+      flow.emptied.insert(located.storage->place);
+      return;
+    }
+    const auto via = located.storageVia != nullptr
+                         ? flow.borrows.find(located.storageVia)
+                         : flow.borrows.end();
+    if (via == flow.borrows.end()) {
+      flow.emptied.insert(Place{.root = located.place.root});
+      return;
+    }
+    for (const Anchor &anchor : via->second.anchors)
+      flow.emptied.insert(anchor.place);
+    if (via->second.anchors.empty())
+      for (const clang::VarDecl *root : via->second.roots)
+        flow.emptied.insert(Place{.root = root});
+  }
+
+  /// Whether the elements of the array `owner` holds, or some of them, were
+  /// given up: a loop's, whose count the flow does not follow.
+  [[nodiscard]] static bool wasEmptied(const Flow &flow, const Place &owner) {
+    return llvm::any_of(flow.emptied, [&](const Place &place) {
+      return place.covers(owner) || owner.covers(place);
+    });
   }
 
   /// Where a pointer argument can reach: the places at or below which a
@@ -1517,6 +1605,7 @@ private:
       return;
     if (!located.named) {
       checkSlot(expr, by);
+      noteEmptied(flow, located);
       endUnnamed(flow, located, how, by);
       return;
     }
@@ -1525,14 +1614,29 @@ private:
         (stateOf(flow, located.place).bits & (StateHolds | StatePending)) !=
             0) {
       const std::string name = text(located.place);
+      // The fields of an array's block are its first element's alone.
+      const bool array = holdsArray(located);
       llvm::SmallVector<Place, 8> fields;
-      ownerFields(located.type->isPointerType() ? located.type->getPointeeType()
-                                                : located.type,
-                  located.place.with(StepDeref), fields);
+      if (!array || !wasEmptied(flow, located.place))
+        ownerFields(located.type->isPointerType()
+                        ? located.type->getPointeeType()
+                        : located.type,
+                    located.place.with(StepDeref), fields);
       for (const Place &field : fields) {
         const OwnerState state = stateOf(flow, field);
         if ((state.bits & (StateHolds | StatePending)) == 0)
           continue;
+        if (array) {
+          const std::string inner =
+              cat(name, "[i]", text(field, located.place.path.size() + 1));
+          error(expr->getExprLoc(), rule::OwnerLeak,
+                cat("the elements of '", name, "' may still own blocks when '",
+                    name, "' is released: '", inner, "'"),
+                {},
+                cat("release each element's first: 'free(", inner, "); ", inner,
+                    " = NULL;' for every 'i'"));
+          continue;
+        }
         const std::string inner = text(field);
         error(expr->getExprLoc(), rule::OwnerLeak,
               cat("'", inner, "' may still own its block when '", name,
@@ -2216,6 +2320,14 @@ private:
                        calleeName(call), "'");
           });
         if (argument.changing) {
+          if (argument.value.kind == Value::Kind::Address &&
+              argument.value.place.storage &&
+              !argument.value.place.storage->below &&
+              !argument.value.place.named)
+            flow.emptied.insert(argument.value.place.storage->place);
+          else
+            for (const Anchor &reach : argument.reach)
+              flow.emptied.insert(reach.place);
           // M6: a callee given a reference cannot change owners through it.
           if (argument.value.kind == Value::Kind::Load &&
               !argument.value.place.owner &&
