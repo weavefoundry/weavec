@@ -2568,7 +2568,20 @@ void run(std::function<void()> WEAVEC_SENDS task) {
 }
 ```
 
-A function that queues work for another thread, such as a pool's `submit`, takes it the same way.
+A function that queues work for another thread, such as a pool's `submit`, takes it the same way. So does one that keeps a callable in a class with a mutex, which any thread may run, whether it is kept as it is or inside a struct or a map:
+
+```cpp rejected
+struct Entry { int id; std::function<void()> run; };
+class Bus {
+  std::mutex mu_;
+  std::vector<Entry> entries_;
+public:
+  void add(int id, std::function<void()> f) {
+    const std::lock_guard lock(mu_);
+    entries_.push_back(Entry{id, std::move(f)});
+  }
+};
+```
 
 Design: [RFC 0046](/rfcs/0046-thread-safety/).
 

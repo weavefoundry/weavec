@@ -1031,7 +1031,7 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
 
 /// RFC 0044 §2, §5, RFC 0046 §1: `class NAME : erased;`, `class NAME :
 /// resets(f, g);` and the other class clauses, NAME qualified with `::`;
-/// `function NAME : spawns;` and `: fresh;`.
+/// `function NAME : spawns;`, `: fresh`, `: makes` and `: reads`.
 bool LibrarySpecParser::parseClass(bool function) {
   std::string qualified;
   do {
@@ -1046,12 +1046,14 @@ bool LibrarySpecParser::parseClass(bool function) {
   do {
     std::string clause = word();
     if (function) {
-      if (clause != "spawns" && clause != "fresh")
-        return fail("expected 'spawns' or 'fresh'");
+      if (clause != "spawns" && clause != "fresh" && clause != "makes" &&
+          clause != "reads")
+        return fail("expected 'spawns', 'fresh', 'makes' or 'reads'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "shareable" ||
-               clause == "spawns" || clause == "checked") {
+               clause == "spawns" || clause == "checked" ||
+               clause == "inserts") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1105,11 +1107,12 @@ bool LibrarySpecParser::parseClass(bool function) {
       if (!expect(')', "after the member functions"))
         return false;
     } else {
-      return fail("expected 'erased', 'shared', 'thread', 'lock', 'guard', "
-                  "'shareable', 'checked', 'resets(...)', 'joins(...)', "
-                  "'detaches(...)', "
-                  "'locks(...)', 'makes(...)', 'counts(...)', 'counted(...)', "
-                  "'ended(...)' or 'strings(...)'");
+      return fail(
+          "expected 'erased', 'shared', 'thread', 'lock', 'guard', "
+          "'shareable', 'checked', 'inserts', 'resets(...)', 'joins(...)', "
+          "'detaches(...)', "
+          "'locks(...)', 'makes(...)', 'counts(...)', 'counted(...)', "
+          "'ended(...)' or 'strings(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

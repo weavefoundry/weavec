@@ -1302,6 +1302,28 @@ building it and from what the gates found. They override the body.
     object with no other handle. `unsetenv`, `putenv`, `gethostbyaddr` and
     `getservbyname` are `unshared` like their siblings; a C function the
     table has no row for is not judged, as in RFC 0044.
+20. **What is stored under a lock is checked wherever it is stored (§8).**
+    The rule looked at a call on the locked member itself with an erased
+    argument, and missed `entries_.push_back(Entry{1, std::move(f)})`,
+    `named_[key] = f`, an assignment through a reference, an iterator or a
+    member of the member, `std::swap`, a constructor's initializer, and a
+    `std::shared_ptr<int>` put in a `std::any`. A member a lock guards whose
+    type is sendable but for what it erases (a struct, a container, a
+    `std::any`) now holds only values _made from what may be sent_, however
+    the store reaches it: a `WEAVEC_SENDS` parameter, a lambda whose
+    captures are sendable copies, what a lock already guards, parts that
+    are each one of these, and a local or parameter that on every path
+    holds only such (a second assignment is seen, also at a `WEAVEC_SENDS`
+    argument and a thread start). A predicate that is called with the
+    elements is not stored; the body of one that takes an element it can
+    change is checked as the function's own code. A callable of a template
+    that is called with the member itself (`f(tasks_)`) is refused if its
+    captures could not be sent, and so is an argument beside the member of
+    a function of the program that may change it. What such a function
+    makes itself and stores through its parameter is not followed.
+21. **`WEAVEC_SENDS` on a value that holds a callable (§8).** The parameter
+    may be of any type that hides what it holds and is sendable otherwise
+    (`Entry WEAVEC_SENDS entry`), not only of an erased class.
 
 ## Measured gates
 

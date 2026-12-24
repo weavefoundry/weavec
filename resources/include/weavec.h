@@ -177,7 +177,8 @@
 #define WEAVEC_DROPS WEAVEC_TYPE_ANNOTATE_("weavec.drops")
 /**
  * C++ only (RFC 0046 §8). After the type of a parameter that is a
- * type-erased callable (`std::function<void()> WEAVEC_SENDS task`): the
+ * type-erased callable (`std::function<void()> WEAVEC_SENDS task`), or a
+ * struct or a container that holds one: the
  * function may keep the callable and run it on another thread, so a safe
  * caller passes one that captures by value only what may be sent.
  */

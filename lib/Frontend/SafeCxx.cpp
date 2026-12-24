@@ -790,7 +790,7 @@ private:
     // RFC 0046 §8: WEAVEC_SENDS is for a callable whose type hides what it
     // captured.
     if (hasAnnotation(annotationsOf(type, ast), SendsAnnotation) &&
-        !kinds.erased(type)) {
+        !kinds.erased(type) && !kinds.hides(type)) {
       error(at, rule::BadAnnotation,
             "WEAVEC_SENDS is on a parameter whose type is not a callable "
             "that hides what it captured",

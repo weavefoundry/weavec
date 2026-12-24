@@ -248,9 +248,22 @@ void log_all(Pool &pool, std::vector<std::string> lines) {
 }
 ```
 
-:::caution[Mark these parameters yourself]
-The compiler asks for `WEAVEC_SENDS` when a class with a mutex puts a callable straight into a vector, and misses it when the callable goes into a struct first, or into a map ([issue 103](https://github.com/weavefoundry/weavec/issues/103)). Without the mark, a caller can capture a local by reference and have two threads change it. Put `WEAVEC_SENDS` on every callable that such a class keeps.
-:::
+The compiler asks for `WEAVEC_SENDS` wherever a class with a mutex keeps a callable it was given, also inside a struct, a map or a `std::any`. It goes on a struct that holds one too:
+
+```cpp accepted
+struct Job { int id; std::function<void()> run; };
+
+class Jobs {
+public:
+  void add(Job WEAVEC_SENDS job) {
+    const std::lock_guard lock(mu_);
+    jobs_[job.id] = std::move(job);
+  }
+private:
+  std::mutex mu_;
+  std::map<int, Job> jobs_;
+};
+```
 
 ## Snapshots, and `Locked<T>`
 
