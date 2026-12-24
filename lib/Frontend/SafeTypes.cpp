@@ -2390,6 +2390,8 @@ private:
     const clang::FieldDecl *tag = nullptr;
     clang::SourceLocation at;
     const clang::Stmt *statement = nullptr;
+    /// What is stored.
+    const clang::Expr *value = nullptr;
     /// A store of null or zero: what a clear of the member writes.
     bool clears = false;
   };
@@ -2411,6 +2413,7 @@ private:
     Store out;
     out.at = target->getMemberLoc();
     out.statement = statement;
+    out.value = assign->getRHS();
     out.clears = assign->getRHS()->isNullPointerConstant(
                      target->getMemberDecl()->getASTContext(),
                      clang::Expr::NPC_ValueDependentIsNotNull) !=
@@ -2496,34 +2499,125 @@ private:
     fixes->want(member.at, std::move(wanted));
   }
 
+  /// Whether control leaves the block at `statement`, never reaching the
+  /// one after it.
+  static bool leaves(const clang::Stmt &statement) {
+    if (llvm::isa<clang::ReturnStmt, clang::BreakStmt, clang::ContinueStmt,
+                  clang::GotoStmt, clang::IndirectGotoStmt>(statement))
+      return true;
+    if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(&statement))
+      return !block->body_empty() && leaves(*block->body_back());
+    if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(&statement))
+      return branch->getElse() != nullptr && leaves(*branch->getThen()) &&
+             leaves(*branch->getElse());
+    const auto *expression = llvm::dyn_cast<clang::Expr>(&statement);
+    const auto *call =
+        expression != nullptr
+            ? llvm::dyn_cast<clang::CallExpr>(expression->IgnoreParenImpCasts())
+            : nullptr;
+    const clang::FunctionDecl *callee =
+        call != nullptr ? call->getDirectCallee() : nullptr;
+    return callee != nullptr && callee->isNoReturn();
+  }
+
+  /// Whether `variable` is given another value somewhere in `statement`, so
+  /// that it names another object after it.
+  static bool assigns(const clang::Stmt *statement,
+                      const clang::ValueDecl *variable) {
+    if (statement == nullptr)
+      return false;
+    if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+        assign != nullptr && assign->isAssignmentOp())
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+              assign->getLHS()->IgnoreParens());
+          named != nullptr && named->getDecl() == variable)
+        return true;
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(statement);
+        unary != nullptr && (unary->isIncrementDecrementOp() ||
+                             unary->getOpcode() == clang::UO_AddrOf))
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+              unary->getSubExpr()->IgnoreParens());
+          named != nullptr && named->getDecl() == variable)
+        return true;
+    return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+      return assigns(child, variable);
+    });
+  }
+
+  /// §3.2: a member stored before the store of the tag it is for, in one
+  /// run of statements: the tag's store would clear it. Only a store that
+  /// control reaches straight from the member's counts, of the same object
+  /// (another case of a `switch` builds another value, and an object given
+  /// a new kind later was stored under its old one).
   void memberBeforeTag(const clang::CompoundStmt &block) {
-    std::vector<Store> stores;
-    for (const clang::Stmt *statement : block.body())
-      if (const auto store = storeOf(statement))
-        stores.push_back(*store);
-    for (std::size_t i = 0; i < stores.size(); ++i) {
-      // (A member stored after its tag in the block is the member the tag
-      // was set for.)
-      if (stores[i].member == nullptr || stores[i].clears ||
-          llvm::any_of(llvm::ArrayRef(stores).take_front(i),
-                       [&](const Store &earlier) {
-                         return earlier.tag != nullptr &&
-                                earlier.base == stores[i].base &&
-                                earlier.unionField == stores[i].unionField;
-                       }))
+    std::vector<Store> pending;
+    std::vector<Store> tags;
+    for (const clang::Stmt *statement : block.body()) {
+      // Control comes to a label from elsewhere too: a run ends there.
+      while (const auto *label = llvm::dyn_cast<clang::SwitchCase>(statement)) {
+        pending.clear();
+        tags.clear();
+        statement = label->getSubStmt();
+      }
+      while (const auto *label = llvm::dyn_cast<clang::LabelStmt>(statement)) {
+        pending.clear();
+        tags.clear();
+        statement = label->getSubStmt();
+      }
+      if (leaves(*statement)) {
+        pending.clear();
+        tags.clear();
         continue;
-      for (std::size_t j = i + 1; j < stores.size(); ++j)
-        if (stores[j].tag != nullptr && stores[j].base == stores[i].base &&
-            stores[j].unionField == stores[i].unionField) {
-          tagFirst(stores[i], stores[j]);
-          report(stores[i].at, "union-pointer",
-                 "'" + stores[i].member->getNameAsString() +
-                     "' is stored before '" + stores[j].tag->getNameAsString() +
-                     "' is set, and the store of '" +
-                     stores[j].tag->getNameAsString() + "' clears it",
-                 "fix: set '" + stores[j].tag->getNameAsString() + "' first");
-          break;
+      }
+      const auto store = storeOf(statement);
+      if (!store) {
+        const auto another = [&](const Store &each) {
+          return assigns(statement, each.base);
+        };
+        std::erase_if(pending, another);
+        std::erase_if(tags, another);
+        continue;
+      }
+      const auto sameUnion = [&](const Store &each) {
+        return each.base == store->base && each.unionField == store->unionField;
+      };
+      if (store->tag == nullptr) {
+        // (A member stored after its tag in the block is the member the tag
+        // was set for.)
+        if (!store->clears && llvm::none_of(tags, sameUnion))
+          pending.push_back(*store);
+        continue;
+      }
+      tags.push_back(*store);
+      const auto tagged = taggedUnion(*store->unionField);
+      clang::Expr::EvalResult result;
+      const bool constant = store->value->EvaluateAsInt(result, ast);
+      bool moved = false;
+      for (const Store &member : pending) {
+        if (!sameUnion(member))
+          continue;
+        if (constant && tagged) {
+          const auto values = tagged->when.find(member.member);
+          if (values != tagged->when.end() &&
+              !llvm::is_contained(values->second,
+                                  result.Val.getInt().getZExtValue() &
+                                      tagged->mask))
+            continue;
+          // (What a tag that is not constant is computed from may not be
+          // there yet where the member is stored. The first member's fix
+          // puts the tag before the others too.)
+          if (!moved)
+            tagFirst(member, *store);
+          moved = true;
         }
+        report(member.at, "union-pointer",
+               "'" + member.member->getNameAsString() + "' is stored before '" +
+                   store->tag->getNameAsString() +
+                   "' is set, and the store of '" +
+                   store->tag->getNameAsString() + "' clears it",
+               "fix: set '" + store->tag->getNameAsString() + "' first");
+      }
+      std::erase_if(pending, sameUnion);
     }
   }
 };

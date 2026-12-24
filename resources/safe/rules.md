@@ -1435,6 +1435,27 @@ int grow(struct vec *v) {
 
 Allocate into a local first and test it. Then assign the pointer and its count, in either order, with nothing in between.
 
+A new struct is all zeros, so its count can be set once at any point in the block that makes it. The test can stay where it belongs:
+
+```c accepted
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
+struct vec *WEAVEC_OWNED vec_new(size_t cap) {
+  struct vec *v = malloc(sizeof *v);
+  if (v == NULL)
+    return NULL;
+  v->data = calloc(cap, sizeof *v->data);
+  if (v->data == NULL) {
+    free(v);
+    return NULL;
+  }
+  v->cap = cap;
+  return v;
+}
+```
+
 A count can change alone by a step, as in `n++`, `n -= k` or `n = 0`. That is checked when it runs.
 
 ### In C++
@@ -1721,6 +1742,8 @@ void item_free(struct item *WEAVEC_OWNED it) {
 }
 ```
 
+In an array of structs, free what each element owns in a loop, and then the array. A loop that stops too early is a leak that the compiler does not see.
+
 For a struct that the caller keeps, such as a local, mark the parameter `WEAVEC_DROPS`. The function then has to release every owner inside and leave them null:
 
 ```c accepted
@@ -1791,7 +1814,7 @@ void drop_next(struct node *n) {
 }
 ```
 
-Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned is not such a pointer, so search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
+Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
 A pointer to `const` does not change owners either.
 
@@ -1946,6 +1969,56 @@ void drop(struct bag *b, size_t i) {
 ```
 
 The same goes for `*pp`, and for a field that you reach through a borrow. Taking the last element, `x = a[--n]; a[n] = NULL;`, and swapping through a local are fine.
+
+You can free several fields of an element first and then set them to null, as long as nothing else happens in between:
+
+```c accepted
+struct entry { char *WEAVEC_OWNED key, *WEAVEC_OWNED value; };
+void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
+  free(e[i].key);
+  free(e[i].value);
+  e[i].key = NULL;
+  e[i].value = NULL;
+}
+```
+
+A loop that frees every element needs no assignment if the next statement frees the array:
+
+```c accepted
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len;
+};
+void bag_free(struct bag *WEAVEC_DROPS b) {
+  for (size_t i = 0; i < b->len; i++)
+    free(b->items[i]);
+  free(b->items);
+  b->items = NULL;
+  b->len = 0;
+}
+```
+
+### Elements that are structs
+
+Copying a struct moves what it owns, so the element it came from is assigned next, too:
+
+```c rejected
+struct item { char *WEAVEC_OWNED name; int count; };
+struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
+  return items[n - 1];
+}
+```
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
+  struct item it = items[n - 1];
+  items[n - 1] = (struct item){0};
+  return it;
+}
+```
+
+To remove an element from the middle, put the last one in its place and clear the last. To keep the order, swap each element with the next one.
 
 ## stale-borrow
 

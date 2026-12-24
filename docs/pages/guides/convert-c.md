@@ -111,7 +111,6 @@ The first five errors are gone, and the compiler can now follow the blocks:
 ```console run
 $ weavec-cc -fsyntax-only -fweavec-safe names.c 2>&1 | grep error:
 names.c:40:1: error: 'names->data' is left moved when 'names_free' returns [weavec-safe:owner-moved]
-names.c:38:10: error: 'names->data[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]
 names.c:50:3: error: returning while 'names.data' may still own its block [weavec-safe:owner-leak]
 names.c:46:7: error: returning while 'names.data' may still own its block [weavec-safe:owner-leak]
 ```
@@ -138,16 +137,13 @@ So `main` has to clean up on that path too:
  }
 ```
 
-The other three are about `names_free`. It frees the blocks but leaves their addresses behind, and nothing tells its caller that it frees them. Set the pointers to null, and mark the parameter `WEAVEC_DROPS`, which says that the function releases what is inside:
+The other two are about `names_free`. It frees the array but leaves its address behind, and nothing tells its caller that it frees what is inside. Set the pointer to null, and mark the parameter `WEAVEC_DROPS`, which says that the function releases what is inside:
 
 ```diff lang="c" title="names.c"
 -static void names_free(struct names *names) {
--  for (size_t i = 0; i < names->length; i++)
 +static void names_free(struct names *WEAVEC_DROPS names) {
-+  for (size_t i = 0; i < names->length; i++) {
+   for (size_t i = 0; i < names->length; i++)
      free(names->data[i]);
-+    names->data[i] = NULL;
-+  }
    free(names->data);
 +  names->data = NULL;
 +  names->length = names->capacity = 0;

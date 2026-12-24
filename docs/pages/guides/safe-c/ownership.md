@@ -163,7 +163,25 @@ void items_clear(struct items *v) {
 }
 ```
 
-A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, declare the local `WEAVEC_OWNED`, and set the place it came from to null in the next statement. That way, no two places ever own the same block.
+A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, declare the local `WEAVEC_OWNED`, and set the place it came from to null in the next statement. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
+
+An array of structs works the same way. Free what each struct owns, then the array:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct inventory {
+  struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) items;
+  size_t length, capacity;
+};
+
+void inventory_free(struct inventory *WEAVEC_DROPS v) {
+  for (size_t i = 0; i < v->length; i++)
+    free(v->items[i].name);
+  free(v->items);
+  v->items = NULL;
+  v->length = v->capacity = 0;
+}
+```
 
 A linked list owns each next node, and you edit it through a pointer to the link:
 
@@ -185,9 +203,11 @@ void list_remove(struct node *WEAVEC_OWNED *head, int value) {
 }
 ```
 
+Call it with the address of an owner: `list_remove(&list->head, 3)`. The owner may hold a block before the call and after it. The function answers for what it finds there: it cannot store over a block that it has not freed or moved.
+
 ### Find and replace
 
-A function that returns a pointer into a structure, such as `map_find`, gives its caller something to read. The caller cannot free or replace what that entry owns, which is [owner-path](/reference/rules/owner-path/). So the function that replaces a value does its own search:
+A function that finds an entry returns a pointer into the structure. `WEAVEC_LIFETIMEBOUND` says which parameter it points into. The caller can then change what the entry owns, as if it had walked there itself:
 
 ```c accepted
 struct entry {
@@ -198,42 +218,47 @@ struct entry {
 struct map { struct entry *WEAVEC_OWNED buckets[64]; };
 size_t hash(const char *WEAVEC_NULL_TERMINATED key);
 
-const char *WEAVEC_NULL_TERMINATED_OR_NULL
-map_get(const struct map *m WEAVEC_LIFETIMEBOUND,
-        const char *WEAVEC_NULL_TERMINATED key) {
-  for (const struct entry *e = m->buckets[hash(key) % 64]; e; e = e->next)
+struct entry *map_find(struct map *m WEAVEC_LIFETIMEBOUND,
+                       const char *WEAVEC_NULL_TERMINATED key) {
+  for (struct entry *e = m->buckets[hash(key) % 64]; e; e = e->next)
     if (e->key && strcmp(e->key, key) == 0)
-      return e->value;
+      return e;
   return NULL;
 }
 
 int map_set(struct map *m, const char *WEAVEC_NULL_TERMINATED key,
             const char *WEAVEC_NULL_TERMINATED value) {
-  size_t slot = hash(key) % 64;
   char *copy = strdup(value);
   if (!copy)
     return -1;
-  for (struct entry *e = m->buckets[slot]; e; e = e->next) {
-    if (e->key && strcmp(e->key, key) == 0) {
-      free(e->value);
-      e->value = copy;
-      return 0;
-    }
+  struct entry *e = map_find(m, key);
+  if (e) {
+    free(e->value);
+    e->value = copy;
+    return 0;
   }
-  struct entry *e = calloc(1, sizeof *e);
-  if (e)
-    e->key = strdup(key);
-  if (!e || !e->key) {
+  struct entry *added = calloc(1, sizeof *added);
+  if (added)
+    added->key = strdup(key);
+  if (!added || !added->key) {
     free(copy);
-    free(e);
+    free(added);
     return -1;
   }
-  e->value = copy;
-  e->next = m->buckets[slot];   // moves the old head into the new entry
-  m->buckets[slot] = e;
+  size_t slot = hash(key) % 64;
+  added->value = copy;
+  added->next = m->buckets[slot];   // moves the old head into the new entry
+  m->buckets[slot] = added;
   return 0;
 }
 ```
+
+<!-- since 0.26.0 -->
+
+In version %VERSION%, the caller cannot change what the entry owns, which is [owner-path](/reference/rules/owner-path/). There, the function that replaces a value does its own search.
+<!-- /since -->
+
+Without the mark, or when the parameter is a pointer to `const`, the caller can only read the entry.
 
 ## Pointers a function keeps
 
@@ -287,10 +312,49 @@ In version %VERSION%, loading the stale reference stops the program in both buil
 
 If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
 
+A reference can be read, but not used to change what an object owns. So adding to the end of a list through its `tail` is [owner-path](/reference/rules/owner-path/). Keep that one step in a `WEAVEC_GUARDED` function that takes the whole queue:
+
+```c accepted
+struct job { struct job *WEAVEC_OWNED next; int id; };
+struct queue {
+  struct job *WEAVEC_OWNED head;
+  struct job *tail;   // the last job in the list, or null
+};
+
+WEAVEC_GUARDED void queue_link(struct queue *q, struct job *WEAVEC_OWNED job) {
+  struct job *last = job;
+  if (q->tail)
+    q->tail->next = job;
+  else
+    q->head = job;
+  q->tail = last;
+}
+
+int queue_push(struct queue *q, int id) {
+  struct job *job = calloc(1, sizeof *job);
+  if (!job)
+    return -1;
+  job->id = id;
+  queue_link(q, job);
+  return 0;
+}
+
+struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
+  struct job *WEAVEC_OWNED job = q->head;
+  if (!job)
+    return NULL;
+  q->head = job->next;
+  job->next = NULL;
+  if (!q->head)
+    q->tail = NULL;
+  return job;
+}
+```
+
 ## Structs that hold owners
 
 - **Start it empty,** with `= {0}` or `calloc`, or return it by value from a function. An `init` function that stores null through a pointer is rejected: the field might already own something.
-- **Copying** such a struct moves its owners to the copy. If the original stays reachable, as it does through a parameter, set its owners to null in the next statement.
+- **Copying** such a struct moves its owners to the copy, and so does passing it by value. If the original stays reachable, as an element of an array does, assign it in the next statement: `(struct item){0}`, or another element to swap the two.
 - **A struct you keep by value** has no block of its own to free. Give its destructor a `WEAVEC_DROPS` parameter: it releases what is inside and leaves it null. A caller that forgets to call it gets an `owner-leak` error.
 - **`const` matters.** A call that receives a non-`const` pointer to a struct may change the owners in it, so it ends your borrows from them. Take `const` in functions that only read.
 - **Callbacks** carry the annotations in their type: `void (*release)(void *WEAVEC_OWNED)`.
