@@ -46,7 +46,9 @@ This is C or C++ compiled with `weavec-cc` or `weavec-c++`, with no other option
 
 A guard asks whether memory may be used. It does not know which object you meant. So these can go unseen:
 
-- **A stray pointer that lands in another live object.** Every object has one of 111 colors, and neighbors always have different ones, so a step into the object next door is caught. A jump to a distant object of the same color is not. That is a chance of 1 in 111, but someone who knows the layout can pick the object.
+- **A large jump into another live object.** A step over the end of an object is always caught, because there is a gap around each one. A jump that clears the gap depends on where it starts:
+  - From the start of a heap block, or from anywhere in a global or a local, the object it lands in must have the right color. There are 111 colors, and neighbors never share one, so about 1 jump in 111 goes unseen. For the last bytes of an object whose size is not a multiple of 16, it is 1 in 7.
+  - From **the middle of a heap block**, as in `packet->body[i]` with `body` passed on to another function, the color is not compared, and any live object can be hit. The reason is that much correct code keeps a pointer that is offset from its block. If an attacker chooses `i`, compare it with the length yourself, or make the function [safe](/guides/safe-c/bounds/).
 - **Walking from one field of a struct to the next** with pointer arithmetic. The object is the same, so the guard passes.
 - **Some uses of a local after its function returned,** once another call has covered that part of the stack.
 - **Memory WeaveC does not know:** mappings, another allocator's memory, and whatever a library does that WeaveC did not compile.
@@ -58,18 +60,19 @@ A guard asks whether memory may be used. It does not know which object you meant
 
 In [a safe function](/guides/safe-c/), the compiler settles more before the program runs. Whatever build you ship:
 
-**Ownership is right.** Each block has one owner, which releases it once and never loses it. Nothing uses an owner after its block was released or given away, or a borrow after what it points into changed or went away.
+**Ownership is right.** Each heap block has one owner, which releases it once and never loses it. Nothing uses an owner after its block was released or given away, or a borrow after what it points into changed or went away.
 
 **Every access stays in its object,** or in the bound that its pointer declares. This is a comparison with the object's real limits, with no chance involved. The few pointers whose limits nobody knows keep their guard, and [the audit](/guides/audit/) lists them. Safe C++ has a gap here today: a raw pointer that is already past its end, given to `std::next`, to a `std::function` or to a container built from a range, [may go unreported](/reference/specification/#found-bounds).
 
 **Types are what they say.** A union is read as what was stored in it. A cast to a more specific type is checked.
 
-**Nothing is undefined.** Every operation has one result, or stops the program. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
+**Nothing is undefined.** Every operation has one result, or stops the program. There is [one hole today](https://github.com/weavefoundry/weavec/issues/111): a function that returns the address of its own local. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
 
 **Safe C++ has no data races,** but for [one hole in today's compiler](/guides/safe-cxx/threads/#a-pool), in classes that keep callables. Safe C functions cannot start threads, so threads that guarded code starts remain that code's business.
 
-Compared with guarded code, that closes the first two gaps in the list above, and the ones about returned locals and hidden pointers. Three things remain:
+Compared with guarded code, that closes the gaps above about stray pointers, walking between fields, returned locals and hidden pointers. Four things remain:
 
+- **A string without its terminator.** An index stays in its field. But `strlen` or `printf("%s")`, given a `char name[8]` that has no zero byte in it, reads on into the next field. It stops at the end of the struct.
 - **A pointer that one object keeps to another** without owning it. The rules do not follow it. If its target is freed, the checked build stops at the use, and the fast build reads zeros.
 - **An element moved out of a container** in C++, with `std::move(items[i])`. It holds what the move left, such as an empty string, and using it again is not reported.
 - **What safe code trusts:** the guarded functions it calls, and [contracts](/guides/foreign-code/) for libraries. [The audit](/guides/audit/) lists them.
@@ -81,17 +84,20 @@ Compared with guarded code, that closes the first two gaps in the list above, an
 - one that is kept in memory reads its own old block, cleared. The block is not reused while the pointer is there;
 - one in a local variable, or in a member of an object that is itself a local, may read another object, always of the same type.
 
+Two threads that free the same block at the same moment can also cause this. Safe C++ rejects such a program, and Safe C cannot start threads, but guarded code can.
+
 One mistake rests on the rules alone: a reference into storage that changes type, such as what a `std::variant` holds, used after the change. The rules reject it wherever they can see it.
 
 ## What it depends on
 
 - The whole program was compiled with `weavec-cc`, or you accept that the rest is unchecked. [Libraries built by other compilers](/reference/compatibility/#code-from-other-compilers) are only checked where your program calls them.
 - The program uses WeaveC's allocator, as it does unless it brings its own.
+- The runtime started. If the system does not let it reserve its addresses, the program runs [with no checks](/guides/deploy/#before-you-ship). Whoever starts a program can cause that with `ulimit -v`.
 - `-fweavec-checks` is `trap`, the default, or `verify`. `report` carries on after a failure.
 - Code that is not safe keeps the promises its declarations make to safe code.
 - Contracts are true.
 - Pointers are kept whole and aligned, where the runtime can see them.
-- The program does not write over the runtime's own memory. Any write that is guarded cannot.
+- The program does not write over the runtime's own memory. Guards do not cover it, so a wild write that happens to land there can turn later checks off.
 
 ## Correct programs keep running
 

@@ -37,7 +37,7 @@ keywords:
 #include <weavec.h>
 ```
 
-`weavec-cc` finds the header by itself. For other compilers, copy it into your project: it is a single file with no dependencies. `__WEAVEC__` is defined to `1` when WeaveC is compiling, and `WEAVEC_H_VERSION_MAJOR` and `WEAVEC_H_VERSION_MINOR` give the header's version.
+`weavec-cc` finds the header by itself. It does not under `-fno-weavec`: add `-isystem <toolchain>/lib/weavec/include`. For other compilers, copy it into your project: it is a single file with no dependencies. `__WEAVEC__` is defined to `1` when WeaveC is compiling, and `WEAVEC_H_VERSION_MAJOR` and `WEAVEC_H_VERSION_MINOR` give the header's version.
 
 In the tables, `T` is any type. Annotations on a pointer go after its `*`.
 

@@ -80,6 +80,8 @@ void set_number(struct value *v, double number) {
 }
 ```
 
+Steps 2 and 3 belong in one function. The compiler looks at one function at a time, so it does not know that a `value_new(TEXT)` you called has already set the tag. Set it again before the member: that is an assignment, and no more.
+
 Copy the whole struct and not the union alone, and do not take the address of a member. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`.
 
 A union with no tag can still be read as any member that holds no pointer, as you would to see the bits of a `float`.

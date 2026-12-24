@@ -101,6 +101,21 @@ weavec-cc --weavec-explain owner-leak
 
 The rules look at one function at a time and never try to prove your algorithm right. If one rejects code you believe is correct, there is a way to write it that passes, and the error says what it is.
 
+## Correct code that is rejected today
+
+These are mistakes in the compiler, each with a way around it:
+
+| What is rejected                                                                                                                  | Until it is fixed                                      |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| The loop that frees what each struct in an array owns ([issue 94](https://github.com/weavefoundry/weavec/issues/94))              | An array of pointers to the structs                    |
+| A destructor that tests for null only around the fields ([issue 97](https://github.com/weavefoundry/weavec/issues/97))            | `if (!it) return;` at its top                          |
+| Two cases of a `switch` that build different members of a union ([issue 113](https://github.com/weavefoundry/weavec/issues/113))  | Set the tag in each case, before the member            |
+| An owner inside a struct that is a union's member ([issue 114](https://github.com/weavefoundry/weavec/issues/114))                | Make the member a `WEAVEC_OWNED` pointer to the struct |
+| An owner in the initializer of a tagged union ([issue 115](https://github.com/weavefoundry/weavec/issues/115))                    | Initialize the tag alone, then assign the member       |
+| `printf("%p", (void *)p)`, where `p` points to something `const` ([issue 116](https://github.com/weavefoundry/weavec/issues/116)) | `(const void *)p`                                      |
+
+One mistake goes the other way. After a call to a `WEAVEC_DROPS` function, the compiler can miss that an owner was [moved out of a struct](https://github.com/weavefoundry/weavec/issues/112). The program then stops with `double-free` when it runs.
+
 ## When code cannot be safe
 
 Some things are not allowed in a safe function: inline assembly, `setjmp`, making a pointer from an integer, reading `va_arg`, and a `WEAVEC_UNSAFE` block. Move that piece into a small helper marked `WEAVEC_GUARDED`, and call the helper:

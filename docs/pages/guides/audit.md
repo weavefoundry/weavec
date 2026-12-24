@@ -75,7 +75,7 @@ reference fields (a pointer stored into one marks its target, which waits for a 
 ...
 ```
 
-The slash at the end of `ledger/` matters: it makes a directory, with one file for each object. An empty section is good news.
+The slash at the end of `ledger/` matters: it makes a directory, with one file for each object. When you compile and link in one command, as here, the object has a new name each time, so empty the directory before you build again. An empty section is good news.
 
 ## Read it
 
@@ -96,6 +96,10 @@ Start at the top, and work down in this order:
 The audit of a C++ program is long, because of the standard library. Read it down to _shared members_ and _erased members_, and stop at _library functions fast units run without guards_. That list and the next, _allocations fast units could not type_, are about speed. They grow with the parts of the library you use, and need no review.
 
 _Erased members_ are callables and the like, whose types do not say what they hold. If threads are involved, check that [the parameters they come from](/guides/safe-cxx/threads/#a-pool) are marked `WEAVEC_SENDS`.
+
+### Names you did not write
+
+A `.weavec.safe` at the end of a function's name is the body that safe callers use. Under the plain name, there is an entry that checks what guarded callers pass. Both come from the one function in your source.
 
 ## In review
 

@@ -84,7 +84,7 @@ cmake -S . -B build -DCMAKE_C_COMPILER=weavec-cc -DCMAKE_CXX_COMPILER=weavec-c++
 
 WeaveC is 0.x software. Flags and formats can change between minor versions.
 
-It checks the code it compiles, and not the libraries that another compiler built. A stray pointer that lands in another live object can go unseen, with a chance of about 1 in 111. [Safety guarantees](https://weavec.com/reference/guarantees/) says exactly what holds, and what it depends on.
+It checks the code it compiles, and not the libraries that another compiler built. An index that jumps far enough to land in another live object can go unseen: about 1 time in 111 when it starts at the beginning of a heap block, and every time when it starts in the middle of one. [Safety guarantees](https://weavec.com/reference/guarantees/) says exactly what holds, and what it depends on.
 
 ## Building
 
@@ -110,15 +110,15 @@ The [developer guide](docs/development.md) covers testing, debugging and the oth
 
 ## Repository layout
 
-| Path | What it holds |
-| --- | --- |
-| `lib/Core/`, `include/weavec/Core/` | The library table: what each C library function reads, writes, allocates and frees. No Clang or LLVM |
-| `lib/Frontend/`, `include/weavec/Frontend/` | The guard passes, the Safe C and Safe C++ rules, the ledger and the driver |
-| `runtime/` | The C runtime: shadow memory, the allocator and its sweep, checked library calls and reports |
-| `tools/weavec-cc/` | The compiler's entry point |
-| `resources/` | `weavec.h`, and the rules that `--weavec-explain` prints |
-| `unittests/`, `test/` | Unit tests, FileCheck tests, whole programs (`test/cases/`) and real projects (`test/corpus/`) |
-| `docs/` | The site, the [architecture](docs/architecture.md) and the [design documents](docs/rfcs/README.md) |
+| Path                                        | What it holds                                                                                        |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `lib/Core/`, `include/weavec/Core/`         | The library table: what each C library function reads, writes, allocates and frees. No Clang or LLVM |
+| `lib/Frontend/`, `include/weavec/Frontend/` | The guard passes, the Safe C and Safe C++ rules, the ledger and the driver                           |
+| `runtime/`                                  | The C runtime: shadow memory, the allocator and its sweep, checked library calls and reports         |
+| `tools/weavec-cc/`                          | The compiler's entry point                                                                           |
+| `resources/`                                | `weavec.h`, and the rules that `--weavec-explain` prints                                             |
+| `unittests/`, `test/`                       | Unit tests, FileCheck tests, whole programs (`test/cases/`) and real projects (`test/corpus/`)       |
+| `docs/`                                     | The site, the [architecture](docs/architecture.md) and the [design documents](docs/rfcs/README.md)   |
 
 ## Contributing
 

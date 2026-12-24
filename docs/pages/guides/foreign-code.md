@@ -153,6 +153,31 @@ void print_name(struct db *db) {
 }
 ```
 
+Finalize it whether or not the call worked:
+
+```c accepted
+struct db;
+struct stmt;
+WEAVEC_FOREIGN int db_prepare(struct db *db,
+                              const char *WEAVEC_NULL_TERMINATED sql,
+                              struct stmt *WEAVEC_OWNED *out);
+WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL
+db_text(struct stmt *stmt WEAVEC_LIFETIMEBOUND, int column);
+WEAVEC_FOREIGN int db_finalize(struct stmt *WEAVEC_OWNED stmt);
+
+void print_name(struct db *db) {
+  struct stmt *stmt = NULL;
+  if (db_prepare(db, "select name from users", &stmt) == 0) {
+    const char *name = db_text(stmt, 0);
+    if (name)
+      puts(name);
+  }
+  db_finalize(stmt);
+}
+```
+
+The compiler does not know what the library's error codes mean, so an early `return` when `db_prepare` fails is `owner-leak`. If the library minds a null handle, test for one first.
+
 In C++, hold the handle in a `std::unique_ptr` whose deleter releases it. Mark the deleter, and the function that gets the handle from the library, `WEAVEC_GUARDED`. The rest of the program uses the `unique_ptr`.
 
 ## Members of the library's structs
@@ -160,11 +185,15 @@ In C++, hold the handle in a `std::unique_ptr` whose deleter releases it. Mark t
 Some libraries take their buffers in a struct. `WEAVEC_FOREIGN_FIELD` annotates a member of a struct that you cannot edit:
 
 ```c
-WEAVEC_FOREIGN_FIELD(z_stream, next_in, WEAVEC_COUNTED_BY(avail_in));
-WEAVEC_FOREIGN_FIELD(z_stream, next_out, WEAVEC_COUNTED_BY(avail_out));
+WEAVEC_FOREIGN_FIELD(z_stream, next_in,
+                     WEAVEC_BORROWED WEAVEC_COUNTED_BY(avail_in));
+WEAVEC_FOREIGN_FIELD(z_stream, next_out,
+                     WEAVEC_BORROWED WEAVEC_COUNTED_BY(avail_out));
 
 WEAVEC_FOREIGN int deflate(z_streamp stream, int flush);
 ```
+
+`WEAVEC_BORROWED` lets a `z_stream` in a local hold your parameters. Leave it out if you keep the stream in a struct of your own.
 
 Set the pointer and its count in adjacent statements, as with [a struct of your own](/guides/safe-c/bounds/#keep-a-pointer-and-its-count-together).
 
@@ -213,6 +242,8 @@ This works for guarded code as well. An existing program does not need contracts
 ## What a contract cannot do
 
 - Nothing proves that it is true. Review contracts as you would review `unsafe` code.
+- It does not say _which_ function releases a handle. `free(stmt)` compiles, and stops the program with `invalid-free` when it runs.
+- It does not say that a later call ends an earlier result, as the next `db_step` ends the text of `db_text`. Copy such a result if you need it for longer.
 - It says nothing about what the library does with its own memory. To check that, [compile the library with `weavec-cc`](/guides/build-integration/) as well. Then you need no contract.
 - It cannot describe a member function of a C++ class from the library. If a raw pointer crosses one, call it from a `WEAVEC_GUARDED` function.
 

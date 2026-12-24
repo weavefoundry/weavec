@@ -70,7 +70,12 @@ Environment=WEAVEC_RT_REPORT_FORMAT=json
 Restart=on-failure
 ```
 
-Without the log, reports are in the service's journal with the rest of its errors. They contain addresses, so do not show them to users.
+Without the log, reports are in the service's journal with the rest of its errors.
+
+A report holds source paths, stack frames and the addresses of live memory, which is what an attacker needs to get past address randomization. Two things keep it private:
+
+- **Keep descriptor 2 for errors.** Reports go to it whatever it is. If a daemon closes its standard streams and then accepts a connection, that socket can become descriptor 2, and the client gets the report. Open `/dev/null` in their place, or set `WEAVEC_RT_REPORT_LOG`.
+- **Do not send standard error to users,** as some CGI setups do.
 
 ## Read a report from the field
 
@@ -109,7 +114,13 @@ The defaults are meant for production. Three settings are worth knowing:
 
 None of them weakens what is checked.
 
+## Children, privileges and core dumps
+
+- **After `fork`,** the child is guarded as its parent was. A failed check ends the child alone.
+- **A set-user-ID or set-group-ID program** is guarded too. It ignores `WEAVEC_RT_REPORT_LOG`, and leaves its stack frames without names. But whoever runs it chooses its limits, so its start [can be made to fail](#before-you-ship). Have such a program check `getrlimit(RLIMIT_AS)`, and refuse to run under a limit.
+- **A core dump** grows by about 8 MB for a small program. The range of addresses that the runtime reserves is not written out, only the parts in use.
+
 ## Containers and sandboxes
 
 - The runtime reserves a large range of addresses and uses little of it. Limit memory with cgroups, as container runtimes do, and not with `ulimit -v`, which can leave the program [unchecked](#before-you-ship).
-- On Linux a sweep reads `/proc/self` and signals the program's own threads. In a sandbox that allows neither, sweeps cannot finish, and freed memory is never reused. Run with `WEAVEC_RT_STATS=1` under the sandbox you ship, and look for `recycled slots`.
+- On Linux a sweep reads `/proc/self` and signals the program's own threads. In a sandbox that allows neither, sweeps cannot finish. Freed memory is then never reused, and a busy server grows until it is stopped. Run with `WEAVEC_RT_STATS=1` under the sandbox you ship, and look for `recycled slots`.

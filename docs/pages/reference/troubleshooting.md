@@ -118,6 +118,14 @@ A limit on virtual memory, usually `ulimit -v`, is smaller than the range of add
 
 ## Running
 
+### A safe program stops at `isspace` or `isdigit`
+
+```text
+weavec: pointer-out-of-bounds at lexer.c:7:18: read of 2 bytes at 0x7fe8efbb2912
+```
+
+On Linux, the macros of `<ctype.h>` index a table inside the C library, and `main` [does not know its size](https://github.com/weavefoundry/weavec/issues/110). Compile with `-D__NO_CTYPE`, which makes them function calls. Version 0.25.0 and guarded code are not affected.
+
 ### The program holds more memory than before
 
 Freed memory waits for a sweep. [Performance](/guides/performance/#what-to-change) says how to see how much, and how to change it. If it grows without end, either a pointer to freed blocks is never cleared, or sweeps cannot finish. `WEAVEC_RT_STATS=1` tells you which.

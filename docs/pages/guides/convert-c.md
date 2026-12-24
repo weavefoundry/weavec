@@ -224,7 +224,11 @@ Start with the files at the bottom, the ones that call little else: strings, buf
 
 **Functions that edit a string in place.** Give them a counted buffer. A `WEAVEC_NULL_TERMINATED` string is read only.
 
-**An array of structs, each owning something.** The loop that frees each element and then the array is [rejected today](https://github.com/weavefoundry/weavec/issues/94). Keep an array of pointers to the structs, or put the release in a `WEAVEC_GUARDED` function.
+**An error that makes no sense.** A few correct patterns [are rejected today](/guides/safe-c/#correct-code-that-is-rejected-today). The list has a way around each.
+
+**An `init` function that sets each field to null.** It is `owner-leak`, because the struct might already own something. Write `= {0}` where the struct is defined, or have the function return the struct.
+
+**A block taken out of a field.** `struct node *n = list->head;` only borrows. Declare `n` as `WEAVEC_OWNED` and set `list->head` to null in the next statement.
 
 **A header other compilers read.** `weavec.h` comes with WeaveC. Copy it into your project, or include it only when it is there:
 

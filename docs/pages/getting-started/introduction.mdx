@@ -51,7 +51,7 @@ Everything starts guarded. Move a function or a file up when the stronger promis
 ## The main things it does not catch
 
 - **Code WeaveC did not compile.** A library built by another compiler is not guarded, though a guarded call into the C library checks what you pass it.
-- **Some wild jumps.** Colors repeat, so an index that lands in a distant live object has about a 1 in 111 chance of going unseen.
+- **Some wild jumps.** An index that skips over the gap into a distant live object is usually caught. It goes unseen 1 time in 111, or every time if it is counted from the middle of a heap block. In safe code the bound itself is checked.
 - **One struct field running into the next** by pointer arithmetic. Indexes into an array in a struct are checked against the array's own bound, unless it is the last member.
 - **Memory the runtime does not manage**, such as an `mmap` or a private allocator, unless the program marks it.
 - **A stale pointer in disguise.** A sweep recognizes addresses. A pointer stored encrypted or compressed does not look like one.
