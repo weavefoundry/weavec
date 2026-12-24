@@ -1440,6 +1440,32 @@ void weavecRtDie(const char *message) {
 
 /*===-- Faults (RFC 0037 section 6) ----------------------------------------===*/
 
+#if defined(__linux__) && defined(__aarch64__)
+/* Whether the fault wrote, by its syndrome: a record of the extensions that
+ * the kernel puts after the registers, each with its magic number and its
+ * size, up to one of size zero. (Read by its bytes: the C libraries' headers
+ * name the records differently, and musl's names none.) */
+static int faultWrote(const ucontext_t *uc) {
+  const unsigned char *at = (const unsigned char *)uc->uc_mcontext.__reserved;
+  const unsigned char *end = at + 4096;
+  while (end - at >= 16) {
+    uint32_t record[2]; /* the magic number and the size */
+    memcpy(record, at, sizeof record);
+    if (record[0] == 0x45535201U) { /* ESR_MAGIC */
+      uint64_t syndrome;
+      memcpy(&syndrome, at + sizeof record, sizeof syndrome);
+      /* Bit 6 (WnR) of a data abort from a program: set by a write. */
+      return ((syndrome >> 26) & 0x3F) == 0x24 ? (int)((syndrome >> 6) & 1)
+                                               : -1;
+    }
+    if (record[1] < sizeof record || record[1] > (size_t)(end - at))
+      break;
+    at += record[1];
+  }
+  return -1;
+}
+#endif
+
 /* The faulting instruction's address and, where the context says, whether
  * it wrote (1), read (0) or is unknown (-1). */
 static uintptr_t faultPc(const void *context, int *write) {
@@ -1456,6 +1482,7 @@ static uintptr_t faultPc(const void *context, int *write) {
   *write = (uc->uc_mcontext.gregs[REG_ERR] & 2) != 0;
   return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
 #elif defined(__linux__) && defined(__aarch64__)
+  *write = faultWrote(uc);
   return (uintptr_t)uc->uc_mcontext.pc;
 #else
   (void)uc;
