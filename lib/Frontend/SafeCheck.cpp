@@ -1904,10 +1904,12 @@ private:
       }
       return ownStorage(*cast->getSubExpr(), all);
     }
-    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e))
-      return op->getOpcode() == clang::UO_AddrOf ? ownObject(*op->getSubExpr())
-             : op->isIncrementDecrementOp() ? ownStorage(*op->getSubExpr(), all)
-                                            : std::nullopt;
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e)) {
+      if (op->getOpcode() == clang::UO_AddrOf)
+        return ownObject(*op->getSubExpr());
+      return op->isIncrementDecrementOp() ? ownStorage(*op->getSubExpr(), all)
+                                          : std::nullopt;
+    }
     if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e)) {
       if (op->isAdditiveOp())
         return ownStorage(op->getLHS()->getType()->isPointerType()
@@ -1923,7 +1925,9 @@ private:
             llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
       const auto first = ownStorage(*conditional->getTrueExpr(), all);
       const auto second = ownStorage(*conditional->getFalseExpr(), all);
-      return all && !(first && second) ? std::nullopt : first ? first : second;
+      if (all && !(first && second))
+        return std::nullopt;
+      return first ? first : second;
     }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
@@ -3956,6 +3960,7 @@ public:
       checkGlobalInits(ast.getTranslationUnitDecl(), ast);
     if (!safe.empty())
       listFields(records, ast);
+    OwnerSummaries summaries;
     for (const clang::FunctionDecl *function : safe) {
       owner = ownerOf(*function, false);
       FunctionCheck(
@@ -3966,19 +3971,27 @@ public:
           &fixes())
           .run();
       // RFC 0043: ownership's rules.
-      checkOwnership(ast, *function, *out,
-                     [this](clang::SourceLocation at, llvm::StringRef rule,
-                            llvm::StringRef message,
-                            clang::SourceLocation noteAt,
-                            llvm::StringRef note) {
-                       report(at, rule, message, note, noteAt);
-                     });
+      checkOwnership(
+          ast, *function, *out,
+          [this](clang::SourceLocation at, llvm::StringRef rule,
+                 llvm::StringRef message, clang::SourceLocation noteAt,
+                 llvm::StringRef note) {
+            report(at, rule, message, note, noteAt);
+          },
+          summaries, &fixes());
       // RFC 0054 §3.2: tagged unions' rules.
       checkTaggedUnions(ast, *function, typeReport(), &fixes());
     }
     // RFC 0047 §7: the guarded functions, as if they were safe; what the
     // ownership rules record of a function goes to a copy of the unit.
-    if (out->survey)
+    if (out->survey) {
+      // (Their callers read them as they read a safe one.)
+      SafeUnit scratch;
+      scratch.functions = out->functions;
+      scratch.definedSafe = out->definedSafe;
+      for (const auto &[function, index] : guarded)
+        if (function->getIdentifier() != nullptr)
+          scratch.definedSafe.insert(function->getName());
       for (const auto &[function, index] : guarded) {
         owner = ownerOf(*function, true);
         FunctionCheck(
@@ -3988,16 +4001,16 @@ public:
                    llvm::StringRef fix) { report(at, rule, message, fix); },
             &fixes())
             .run();
-        SafeUnit scratch;
-        scratch.functions = out->functions;
-        checkOwnership(ast, *function, scratch,
-                       [this](clang::SourceLocation at, llvm::StringRef rule,
-                              llvm::StringRef message,
-                              clang::SourceLocation noteAt,
-                              llvm::StringRef note) {
-                         report(at, rule, message, note, noteAt);
-                       });
+        checkOwnership(
+            ast, *function, scratch,
+            [this](clang::SourceLocation at, llvm::StringRef rule,
+                   llvm::StringRef message, clang::SourceLocation noteAt,
+                   llvm::StringRef note) {
+              report(at, rule, message, note, noteAt);
+            },
+            summaries, &fixes());
       }
+    }
     owner.reset();
     finishTypes(ast);
     finish();

@@ -6,6 +6,7 @@
 These come with the next version. The pages they changed say so. To use them now, [build from source](/getting-started/installation/#build-from-source).
 
 - **`weavec check` checks a project.** One command, [`weavec`](/reference/weavec/), checks every file of a project against the rules in seconds, without a build, and prints each cause once, as text or JSON. `weavec fix`, `weavec audit` and `weavec explain` take the place of `weavec-cc --weavec-fix`, `--weavec-audit` and `--weavec-explain`, and find the project themselves. `weavec new` starts one.
+- **`weavec fix` writes who owns what.** It reads which pointers are freed, returned and stored, and writes `WEAVEC_OWNED` and `WEAVEC_DROPS`, so that [converting a C file](/guides/convert-c/) starts with one command.
 - **Instructions for coding agents** come with the compiler: `weavec agents` [prints them](/guides/agents/), and `weavec check --deny-exempt` keeps an agent from switching the rules off.
 - **Shared state in one thread.** [`weavec::cell<T>`](/guides/safe-cxx/patterns/), in `<weavec/cell.h>`, is a value that any of its owners may change, checked when the program runs. It is Rust's `RefCell`.
 - **More correct code is accepted**, and less that is wrong. Safe C follows owners through structs, arrays of structs, tagged unions, and loops that free them. See [ownership](/guides/safe-c/ownership/).

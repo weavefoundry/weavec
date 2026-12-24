@@ -76,10 +76,9 @@ static std::vector<llvm::StringRef> split(llvm::StringRef text, Starts starts) {
 
 static std::vector<Page> readPages(llvm::StringRef text) {
   std::vector<Page> pages;
-  for (const llvm::StringRef each :
-       llvm::ArrayRef(split(text, [](llvm::StringRef line) {
-         return line.starts_with("## ");
-       })).drop_front()) {
+  const std::vector<llvm::StringRef> sections =
+      split(text, [](llvm::StringRef line) { return line.starts_with("## "); });
+  for (const llvm::StringRef each : llvm::drop_begin(sections)) {
     Page page;
     page.text = each;
     page.id = each.drop_front(3).take_until([](char c) { return c == '\n'; });

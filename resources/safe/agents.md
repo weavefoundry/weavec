@@ -44,6 +44,8 @@ Write C11 or later, `#include <weavec.h>`, and declare what the compiler cannot 
 - `WEAVEC_LIFETIMEBOUND`, after a parameter's name: the result points into what the parameter points to, as in `struct entry *map_find(struct map *m WEAVEC_LIFETIMEBOUND, …)`.
 - `WEAVEC_TAGGED_BY(kind)` on a union in a struct, and `WEAVEC_WHEN(KIND_A)` on its members: read a member only under a test of the tag, and set the tag before the member.
 
+When you convert a file that is not annotated yet, run `weavec fix <file>` first. It writes the owners, and the errors that stay are the ones to think about.
+
 Free a list by taking each owner out before its node goes: `while (n) { struct node *WEAVEC_OWNED next = n->next; free(n); n = next; }`. Store a new block in a field only after the old one was freed, moved out or known to be null.
 
 Change a counted pointer and its count in adjacent statements. After `free(s->data)`, assign `s->data` before you return. Arithmetic on integers wraps, shifts are defined, and a division by zero stops the program.

@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -111,6 +112,15 @@ struct Want {
     /// No fix: the declaration (or the one `expression` comes from) is the
     /// error's subject, for the fixer to withdraw a fix by (§6).
     Subject,
+    /// RFC 0061 §2: `expression`'s value owns a block: the declarations the
+    /// value comes from (a member, a parameter, a function's result, the
+    /// elements of one) are owners. `declaration`: the function whose result
+    /// is one, instead.
+    Owned,
+    /// RFC 0061 §3: `declaration`, a parameter, is `WEAVEC_DROPS`: the
+    /// function releases what the object it is given owns. `expression`: the
+    /// call of a function whose body is not in this unit, instead.
+    Drops,
     /// RFC 0051 §4.1: the text of `removal`, which only asserts, taken out
     /// (certain).
     Remove,
@@ -125,6 +135,10 @@ struct Want {
   const clang::FieldDecl *keeper = nullptr;
   /// Other declarations the rule read.
   std::vector<const clang::Decl *> subjects;
+  /// `Owned`: `expression` is given to an owner, which `subjects` says.
+  bool into = false;
+  /// `Owned`: of `declaration`'s pointer behind this many others.
+  unsigned depth = 0;
   /// Remove: the characters to take out, and what goes in their place.
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
@@ -168,9 +182,34 @@ void checkUndefined(
 /// (the table's `handler` rows), for the audit of code that is not safe.
 [[nodiscard]] unsigned countHandlers(const clang::FunctionDecl &function);
 
+/// RFC 0043, amendment 19: what a safe function of the unit leaves in
+/// owners, for the functions of the unit that call it.
+struct OwnerSummary {
+  /// Its flow settled: the rest is so.
+  bool settled = false;
+  bool returned = false;
+  /// Every owner in the block (or the struct) it returns is null.
+  bool fresh = false;
+  /// Those that are, by their path.
+  std::set<std::vector<const clang::FieldDecl *>> nulls;
+  /// The parameters below which an owner may still have its block when it
+  /// returns (RFC 0061 §3).
+  std::set<unsigned> keeps;
+  /// The parameters whose block it releases (true), or gives to another
+  /// owner on some path (RFC 0061 §4).
+  std::map<unsigned, bool> releases;
+};
+struct OwnerSummaries {
+  /// How deep one function's summary asks for another's.
+  static constexpr unsigned MaxDepth = 8;
+  std::map<const clang::FunctionDecl *, OwnerSummary> of;
+  unsigned depth = 0;
+};
+
 /// RFC 0043: ownership's rules (§3) for one safe function's body.
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
-                    SafeUnit &unit, const RuleReport &report);
+                    SafeUnit &unit, const RuleReport &report,
+                    OwnerSummaries &summaries, FixPlanner *fixes);
 
 /// RFC 0047 §1: what Safe C's bounds give Safe C++ (SafeCheck.cpp).
 struct BoundsRules {

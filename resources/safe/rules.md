@@ -4,7 +4,7 @@ A safe function is checked against these rules when it compiles. A function is s
 
 Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec explain owner-leak` prints that rule's section of this page, and `weavec explain all` prints everything.
 
-The rules look at one function at a time, with the declarations it can see. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
+The rules look at one function at a time, with the declarations it can see and what the safe functions of the same file leave in the owners they return. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
 
 Where C and C++ share a rule, the C part comes first and _In C++_ follows. Before you write Safe C++, read [`safe-cxx`](#safe-cxx).
 
@@ -91,6 +91,8 @@ slice.h:24:15: note: fix (likely): declare it 'const char *WEAVEC_COUNTED_BY(siz
 - **likely:** every use that the compiler read agrees. For example, a library call pairs the pointer with a count. The note names the use.
 - **choice:** the uses disagree, or it is a design decision. The compiler prints it and never writes it.
 
+In C, the compiler also writes who owns what: `WEAVEC_OWNED` on what a block that is freed, returned or stored comes from, `WEAVEC_DROPS` on the parameter of a function that frees what a struct holds, and null in a pointer whose block was freed. A bug in the code becomes a bug in the annotation, so read them: a `free` of the wrong pointer makes the wrong pointer an owner.
+
 A fix is only text in your source. The rules check an annotation that the compiler wrote like one that you wrote.
 
 ### Apply them all
@@ -105,7 +107,7 @@ weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 with a cho
 
 It finds the files and their flags in `compile_commands.json`. For a file without one, give the flags: `weavec fix parser.cpp -- -std=c++20`. It also reads the ledgers of a build with `-fweavec-safe-survey -fweavec-ledger=ledger/`: `weavec fix ledger/`.
 
-Each round writes the certain fixes, and the likely ones that every file agrees on. It then checks the files again, and takes back a likely fix that led to an error without a fix. When nothing is left to apply, it marks the files that have no errors with `WEAVEC_SAFE_FILE`.
+Each round writes the certain fixes, and the likely ones that every file agrees on. It then checks the files again, and takes back a likely fix that led to an error without a fix. When nothing is left to apply, it marks the files that have no errors with `WEAVEC_SAFE_FILE`. The number of errors can go up on the way: once the owners are written, the compiler follows them.
 
 | Option | Effect |
 | --- | --- |
@@ -116,7 +118,7 @@ Each round writes the certain fixes, and the likely ones that every file agrees 
 
 `weavec-fix/weavec-fix.json` logs every fix with its evidence. `weavec audit weavec-fix/ledger` prints what is left. Review the changes as you would a colleague's: a likely bound is what the uses agree on, and nobody proved it.
 
-Design: [RFC 0049](/rfcs/0049-errors-that-carry-their-fix/).
+Design: [RFC 0049](/rfcs/0049-errors-that-carry-their-fix/), [RFC 0061](/rfcs/0061-owners-from-uses/).
 
 ## index-single
 
@@ -1750,6 +1752,23 @@ struct vec vec_new(void) { return (struct vec){0}; }
 
 In a tagged union, set the tag before the member, in the same function, even if a function that you called has set it already. That clears the union.
 
+A caller knows which owners a safe function of the same file left null in what it returns. So it sets the fields of a new node without releasing anything first:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; char *WEAVEC_OWNED text; };
+static struct node *WEAVEC_OWNED node_new(void) {
+  struct node *n = calloc(1, sizeof *n);
+  if (n == NULL)
+    exit(1);
+  return n;
+}
+struct node *WEAVEC_OWNED text_node(const char *WEAVEC_NULL_TERMINATED s) {
+  struct node *n = node_new();
+  n->text = strdup(s);
+  return n;
+}
+```
+
 ### Freeing a struct
 
 Free what its fields own first:
@@ -2023,6 +2042,8 @@ void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
   e[i].value = NULL;
 }
 ```
+
+**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead.
 
 A loop that frees every element needs no assignment if the next statement frees the array:
 
