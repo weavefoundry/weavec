@@ -736,6 +736,60 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     Closer>` owns a `FILE`, whose pointers point into what the C library
     keeps (X-A1): a C struct of a system header is not a view for D4. This
     removes kv's 7 errors of S0 (its `Logger` holds one).
+23. **A lock holds no borrow, and an erased object only what it can (RFC
+    0052 §2).** glibc keeps a mutex in a list, through pointers of its
+    own, and a `std::function`'s storage is untyped, so a class with
+    either was a view, and an object that referred to one was ended by its
+    own call. A library class the table calls `lock` or `shareable` with no
+    type arguments holds no borrow and reaches nothing; an erased class
+    reaches what its type arguments let it give out: a callable the
+    callables and what its call returns by reference, a future its result,
+    a thread nothing, `std::any` everything.
+24. **What an object keeps of its arguments (§5).** An object that a
+    constructor or a `makes` function (`std::make_pair`,
+    `std::make_unique`) of the standard library makes from a reference
+    keeps a borrow of the argument only if the part made from it can: a
+    part of the argument's own type is a copy. The parts are the class's
+    type arguments, one for one where each is held in the object (a pair, a
+    tuple, a variant's alternative, an expected and what
+    `std::unexpected` gives it); an aggregate's are its members, and a
+    class of the program keeps what its constructors' parameters could.
+    The same is asked of the element that `push_back`, `emplace`,
+    `try_emplace` and their siblings make. Two things were accepted that
+    are not now: a `std::variant` or `std::expected` whose view alternative
+    was made from a string of the function, which a container's own
+    pointers hid; and a node container's elements, which are behind
+    pointers to a base that is no element (`std::map`, `std::list`).
+25. **What the standard library's templates change (RFC 0052 §4).** A
+    template takes what it is given by a forwarding reference or by one
+    that is not `const` and may change nothing: a view's constructor, a
+    copy into an element, `std::ranges::find`. A constructor, or a function
+    that makes an element or an object, changes an lvalue it is given only
+    if a class of the program among what it makes takes one by a reference
+    that is not `const`. A function of `std::ranges` changes the elements
+    of its range and not the range, and a view, or a function the table
+    calls `reads`, neither, if no callable it is given takes an element it
+    can change. A range of the program is still taken to change.
+26. **Places in a container (§5).** An iterator into the container it is
+    given to (`erase(it)`, `insert(it, x)`, `splice`) is a place, and no
+    borrow the container keeps; elements copied from another range point
+    where its elements do; a container assigned a list written in braces
+    keeps what the elements point to, and not the braces' array; and what
+    is stored through a reference into a local container (`m["a"] = s`) is
+    kept by the container, which was missed. An inserter
+    (`std::back_inserter`, the table's `inserts`) changes its container
+    when it is assigned or given to an algorithm, which was missed too, and
+    not when it is made.
+27. **Member functions of the standard library return nothing of a `const`
+    argument (RFC 0052 §3).** `m["key"]` and `m.at(key)` point into the map,
+    whose keys and values may have one type.
+28. **A borrow under a guard names its member (RFC 0046 §6).** It is ended
+    by a change of that member or of the whole object, and not of another
+    member under the same lock.
+29. **A `std::string_view` writes no characters (RFC 0047 §5.2).** The rule
+    of writable borrows read its first type argument, which is not
+    `const`, and ended every view of a string that a parameter owns at the
+    next call of the program. It reads what `data()` points to.
 
 ## Measured gates
 

@@ -199,19 +199,6 @@ void serve(Store &store, int requests) {
 
 [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) give the full rules.
 
-## Correct code that is rejected today
-
-These are mistakes in the compiler. If an error makes no sense to you, look here first:
-
-| What is rejected                                                                                                                                      | Until it is fixed                                             |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| A borrow from a `std::vector`, after the vector was passed as a `std::span<const T>` ([issue 100](https://github.com/weavefoundry/weavec/issues/100)) | Pass `std::as_const(v)`                                       |
-| The result of `m["key"]`, in a map whose keys and values have one type ([issue 101](https://github.com/weavefoundry/weavec/issues/101))               | Put the key in a local first                                  |
-| A vector of views or pointers, after `erase` or `insert` with an iterator ([issue 105](https://github.com/weavefoundry/weavec/issues/105))            | Use `std::erase_if`, or build a new vector                    |
-| A borrow from one member, after another changed under the same lock ([issue 106](https://github.com/weavefoundry/weavec/issues/106))                  | Put both in a struct, and change them in its member functions |
-| `return Error{…}` from a `std::variant` whose other type has a `std::span` of views ([issue 107](https://github.com/weavefoundry/weavec/issues/107))  | `result.emplace<Error>()`, then fill it in                    |
-| A second call on an object that refers to a class with a mutex or a callable ([issue 108](https://github.com/weavefoundry/weavec/issues/108))         | Pass the class as an argument, and not as a member            |
-
 ## Pointers with a length
 
 New code uses `std::span` and `std::string_view`. The compiler checks one once, where it is made, and the library checks each index.
