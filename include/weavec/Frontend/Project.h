@@ -76,13 +76,17 @@ bool findProject(const ProjectQuery &query, Project &project,
 /// Whether a file is a C or C++ source, by its name.
 [[nodiscard]] bool isSource(llvm::StringRef file);
 
-/// `path` made absolute against `base` (the current directory, if empty),
+/// `name` made absolute against `base` (the current directory, if empty),
 /// without `.` and `..`.
-[[nodiscard]] std::string absoluteFrom(llvm::StringRef path,
+[[nodiscard]] std::string absoluteFrom(llvm::StringRef name,
                                        llvm::StringRef base = "");
 /// `path` as a person in the current directory writes it: relative when it
 /// is below it.
 [[nodiscard]] std::string shownPath(llvm::StringRef path);
+/// `count` of `what`, a noun: `no errors`, `1 error`, `2 errors`.
+[[nodiscard]] std::string counted(std::size_t count, llvm::StringRef what);
+/// A message with each path in it as `shownPath` writes it.
+[[nodiscard]] std::string shownText(llvm::StringRef text);
 
 /// A compile command's flags without what it writes (`-o`, `-MF`, `-c`) and
 /// without WeaveC's flags for a ledger.

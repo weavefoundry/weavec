@@ -7,7 +7,7 @@
 // RUN: cd %t && %weavec fix source.cpp -- -std=c++23 -fweavec-safe 2>&1 | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=SOURCE < %t/source.cpp
 // RUN: cd %t && %weavec_cxx -std=c++23 -fweavec-safe -fsyntax-only source.cpp
-// FIX: weavec: fix: round 1: 4 edits in 1 files (4 certain, 0 likely); 0 errors after
+// FIX: weavec: fix: round 1: 4 edits in 1 file (4 certain, 0 likely); no errors after
 // SOURCE: long at(const std::array<long, 8> &cells, std::size_t i) {
 // SOURCE-NEXT: {{^  $}}
 // SOURCE-NEXT: return cells[i];

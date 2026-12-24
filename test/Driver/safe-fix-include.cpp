@@ -16,7 +16,7 @@ int main() {
 }
 
 // CHECK-NOT: broke a compile
-// CHECK: weavec: fix: round 1: 1 edits in 1 files (0 certain, 1 likely); 0 errors after
+// CHECK: weavec: fix: round 1: 1 edit in 1 file (0 certain, 1 likely); no errors after
 
 // HEADER: #pragma once
 // HEADER-NEXT: #include <weavec.h>

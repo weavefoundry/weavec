@@ -67,26 +67,53 @@ std::string absoluteFrom(llvm::StringRef name, llvm::StringRef base) {
   return full.str().str();
 }
 
-/// Whether `name` is `directory` or below it.
-static bool isBelow(llvm::StringRef name, llvm::StringRef directory) {
-  directory = directory.rtrim('/');
-  return name == directory || (name.starts_with(directory) &&
-                               name.drop_front(directory.size())[0] == '/');
+/// Whether `inner` is `outer` or below it.
+static bool isBelow(llvm::StringRef inner, llvm::StringRef outer) {
+  outer = outer.rtrim('/');
+  return inner == outer ||
+         (inner.starts_with(outer) && inner.drop_front(outer.size())[0] == '/');
 }
 
-std::string shownPath(llvm::StringRef name) {
-  // (Both as they are once links are resolved: a diagnostic's path is.)
+/// The current directory, as it is named and with its links resolved: a
+/// diagnostic's path has them resolved.
+static const std::array<std::string, 2> &here() {
   static const std::array<std::string, 2> Here = [] {
-    std::string here = currentDirectory();
+    std::string named = currentDirectory();
     llvm::SmallString<256> real;
-    if (fs::real_path(here, real))
-      real = here;
-    return std::array{std::move(here), real.str().str()};
+    if (fs::real_path(named, real))
+      real = named;
+    return std::array{std::move(named), real.str().str()};
   }();
-  for (const std::string &here : Here)
-    if (here != "/" && name != here && isBelow(name, here))
-      return name.drop_front(here.size() + 1).str();
-  return name.str();
+  return Here;
+}
+
+std::string shownPath(llvm::StringRef path) {
+  for (const std::string &each : here())
+    if (each != "/" && path != each && isBelow(path, each))
+      return path.drop_front(each.size() + 1).str();
+  return path.str();
+}
+
+std::string counted(std::size_t count, llvm::StringRef what) {
+  return (count == 0 ? std::string("no") : std::to_string(count)) + " " +
+         what.str() + (count == 1 ? "" : "s");
+}
+
+std::string shownText(llvm::StringRef text) {
+  std::string shown = text.str();
+  for (const std::string &each : here()) {
+    const std::string prefix = each + "/";
+    if (each == "/")
+      continue;
+    for (std::size_t at = shown.find(prefix); at != std::string::npos;
+         at = shown.find(prefix, at))
+      if (at == 0 || shown[at - 1] == ' ' || shown[at - 1] == '\'' ||
+          shown[at - 1] == '(' || shown[at - 1] == '=')
+        shown.erase(at, prefix.size());
+      else
+        at += prefix.size();
+  }
+  return shown;
 }
 
 namespace {

@@ -41,4 +41,4 @@ void set(struct value *v, const char *WEAVEC_ESCAPES s) {
   v->as.text = s;
   v->kind = K_TEXT;
 }
-// FIX: 0 errors after
+// FIX: no errors after

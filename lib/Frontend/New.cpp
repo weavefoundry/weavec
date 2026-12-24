@@ -22,9 +22,11 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -95,10 +97,10 @@ static std::string targetName(llvm::StringRef name) {
 
 static std::string filledIn(llvm::StringRef text, llvm::StringRef name,
                             bool cxx) {
-  const std::pair<llvm::StringRef, llvm::StringRef> values[] = {
-      {"@NAME@", name},
-      {"@LANG@", cxx ? "CXX" : "C"},
-      {"@COMPILER@", cxx ? "weavec-c++" : "weavec-cc"}};
+  const std::array<std::pair<llvm::StringRef, llvm::StringRef>, 3> values = {
+      {{"@NAME@", name},
+       {"@LANG@", cxx ? "CXX" : "C"},
+       {"@COMPILER@", cxx ? "weavec-c++" : "weavec-cc"}}};
   std::string out;
   while (!text.empty()) {
     const std::size_t at = text.find('@');
@@ -160,7 +162,7 @@ int runNew(llvm::ArrayRef<const char *> operands) {
     return 2;
   }
   llvm::SmallString<256> root(directory);
-  llvm::sys::fs::make_absolute(root);
+  std::ignore = llvm::sys::fs::make_absolute(root);
   llvm::sys::path::remove_dots(root, /*remove_dot_dot=*/true);
   name = targetName(name.empty() ? llvm::sys::path::filename(root)
                                  : llvm::StringRef(name));
@@ -175,11 +177,11 @@ int runNew(llvm::ArrayRef<const char *> operands) {
     auto [path, text] = part.split('\n');
     path.consume_front("new/");
     std::string contents = filledIn(text, name, cxx);
-    if (path == "ignore")
+    if (path == "ignore") {
       path = ".gitignore";
-    else if (path == "presets.json")
+    } else if (path == "presets.json") {
       path = "CMakePresets.json";
-    else if (path == "instructions.md") {
+    } else if (path == "instructions.md") {
       path = "AGENTS.md";
       contents += agentsText(language);
     } else if (!path.consume_front(language + "/")) {

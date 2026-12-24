@@ -124,7 +124,7 @@ struct Fixer {
     const std::string source = absoluteFrom(unit.source, unit.directory);
     llvm::erase_if(flags, [&](llvm::StringRef flag) {
       return flag == "-fweavec-safe-survey" || flag == "-fno-weavec-summary" ||
-             flag.starts_with("--driver-mode=") ||
+             flag == "-ferror-limit=0" || flag.starts_with("--driver-mode=") ||
              (!flag.starts_with("-") && isSource(flag) &&
               absoluteFrom(flag, unit.directory) != source);
     });
@@ -150,9 +150,9 @@ struct Fixer {
         each.arguments.emplace_back("--driver-mode=g++");
       llvm::append_range(each.arguments, flags);
       llvm::append_range(each.arguments,
-                         std::array<std::string, 4>{
-                             "-fsyntax-only", "-fweavec-safe-survey",
-                             "-fno-weavec-summary",
+                         std::array<std::string, 5>{
+                             "-fsyntax-only", "-ferror-limit=0",
+                             "-fweavec-safe-survey", "-fno-weavec-summary",
                              "-fweavec-ledger=" + name + ".ledger.json"});
       if (!wants.empty())
         each.arguments.push_back("-fweavec-fix-wants=" + wants);
@@ -245,6 +245,14 @@ struct Fixer {
           (!certainOnly || first.level == "certain"))
         proposed[keyOf(first)].push_back(&first);
     };
+    // Where a unit shows that a member is a view's, which another unit that
+    // reads the same header may not see.
+    std::set<std::tuple<std::string, unsigned, unsigned>> views;
+    for (const auto &[key, unit] : units)
+      for (const RuleError &error : unit.errors)
+        if (!error.fixes.empty() && error.fixes.front().aspect == "borrowed" &&
+            !withdrawn.contains(keyOf(error.fixes.front())))
+          views.emplace(error.file, error.line, error.column);
     for (const auto &[key, unit] : units) {
       // RFC 0056 §8: a found bound is no error, and `weavec fix` writes
       // none; `weavec fix --bounds` writes those and nothing else.
@@ -254,7 +262,9 @@ struct Fixer {
         continue;
       }
       for (const RuleError &error : unit.errors)
-        propose(error.fixes);
+        if (error.fixes.empty() || error.fixes.front().aspect == "borrowed" ||
+            !views.contains({error.file, error.line, error.column}))
+          propose(error.fixes);
     }
     // Every unit's evidence, once every proposal is known (§5).
     for (const auto &[key, unit] : units)
@@ -994,23 +1004,26 @@ int runFix(llvm::ArrayRef<const char *> operands,
         llvm::json::Object{{.K = "round", .V = round},
                            {.K = "applied", .V = std::move(written)},
                            {.K = "withdrawn", .V = std::move(reasons)}});
-    llvm::outs() << "weavec: fix: round " << round << ": " << edits
-                 << " edits in " << changed.size() << " files (" << certain
+    llvm::outs() << "weavec: fix: round " << round << ": "
+                 << counted(edits, "edit") << " in "
+                 << counted(changed.size(), "file") << " (" << certain
                  << " certain, " << fixes.size() - certain << " likely)";
     if (!blame.empty())
       llvm::outs() << ", " << blame.size() << " withdrawn";
     if (fixer.bounds)
-      llvm::outs() << "; " << fixer.foundBounds().size()
-                   << " bounds found after\n";
+      llvm::outs() << "; " << counted(fixer.foundBounds().size(), "bound")
+                   << " found after\n";
     else
-      llvm::outs() << "; " << fixer.errors().size() << " errors after\n";
+      llvm::outs() << "; " << counted(fixer.errors().size(), "error")
+                   << " after\n";
   }
   if (fixer.mark) {
     const std::set<std::string> changed = fixer.markReady();
     if (!changed.empty() && (!fixer.save(changed) || !fixer.rerun(changed)))
       return leave(1);
-    llvm::outs() << "weavec: fix: marked " << changed.size()
-                 << " files WEAVEC_SAFE_FILE\n";
+    if (!changed.empty())
+      llvm::outs() << "weavec: fix: marked " << counted(changed.size(), "file")
+                   << " WEAVEC_SAFE_FILE\n";
   }
   unsigned choice = 0;
   unsigned none = 0;
@@ -1027,21 +1040,30 @@ int runFix(llvm::ArrayRef<const char *> operands,
   if (fixer.bounds) {
     // What is left: a choice, a likely bound not asked for or withdrawn,
     // or no proposal.
-    llvm::outs() << "weavec: fix: " << edits << " edits in " << files.size()
-                 << " files; " << foundBefore << " bounds found before, "
-                 << fixer.foundBounds().size() << " after; " << before
-                 << " errors before, " << after.size() << " after\n";
+    llvm::outs() << "weavec: fix: " << counted(edits, "edit") << " in "
+                 << counted(files.size(), "file") << "; "
+                 << counted(foundBefore, "bound") << " found before, "
+                 << fixer.foundBounds().size() << " after; "
+                 << counted(before, "error") << " before, " << after.size()
+                 << " after\n";
   } else {
-    llvm::outs() << "weavec: fix: " << edits << " edits in " << files.size()
-                 << " files; " << before << " errors before, " << after.size()
-                 << " after: " << choice
-                 << " have a choice or a fix withdrawn, " << none
-                 << " have no fix\n";
+    llvm::outs() << "weavec: fix: " << counted(edits, "edit") << " in "
+                 << counted(files.size(), "file") << "; "
+                 << counted(before, "error") << " before, " << after.size()
+                 << " after";
+    if (!after.empty())
+      llvm::outs() << ": " << choice << " with a choice or a withdrawn fix, "
+                   << none << " with no fix";
+    llvm::outs() << '\n';
   }
-  if (paths.empty())
-    llvm::outs() << "weavec: fix: 'weavec check' prints what is left; ";
+  llvm::outs() << "weavec: fix: ";
+  if (after.empty() && !fixer.bounds)
+    llvm::outs() << "nothing is left; ";
+  else if (paths.empty())
+    llvm::outs() << "'weavec " << (fixer.bounds ? "audit" : "check")
+                 << "' prints what is left; ";
   else
-    llvm::outs() << "weavec: fix: 'weavec audit " << shownPath(fixer.work)
+    llvm::outs() << "'weavec audit " << shownPath(fixer.work)
                  << "/ledger' prints what is left; ";
   llvm::outs() << shownPath(log) << " is the log\n";
   return leave(0);

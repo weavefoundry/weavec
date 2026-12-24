@@ -100,7 +100,7 @@ $ weavec fix
 weavec: fix: round 1: 212 edits in 9 files (171 certain, 41 likely), 2 withdrawn; 388 errors after
 weavec: fix: round 2: nothing to apply
 weavec: fix: marked 14 files WEAVEC_SAFE_FILE
-weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 have a choice or a fix withdrawn, 266 have no fix
+weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 with a choice or a withdrawn fix, 266 with no fix
 ```
 
 It finds the files and their flags in `compile_commands.json`. For a file without one, give the flags: `weavec fix parser.cpp -- -std=c++20`. It also reads the ledgers of a build with `-fweavec-safe-survey -fweavec-ledger=ledger/`: `weavec fix ledger/`.
@@ -625,7 +625,7 @@ void listen(void) {
 
 You can give the address to a function of your own that keeps it. The local is then placed in memory that only ever holds its type, and later uses of the pointer are checked.
 
-**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class that only holds plain values (likely).
+**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
 
 ### In C++
 

@@ -1640,32 +1640,89 @@ struct FixPlanner::Impl {
     return planned;
   }
 
-  /// D5: a member of a class of plain values (no destructor, copy, move,
-  /// base or virtual function of its own; members that are scalars,
-  /// pointers, references and views) holds a view.
-  static bool plain(const clang::FieldDecl *member) {
+  /// The classes whose objects this file makes as locals, and those it makes
+  /// in any other way: on the heap, as a member, a base, a temporary.
+  struct Made : clang::RecursiveASTVisitor<Made> {
+    llvm::DenseMap<const clang::CXXRecordDecl *, unsigned> locals;
+    llvm::DenseMap<const clang::CXXRecordDecl *, unsigned> all;
+    llvm::DenseSet<const clang::CXXRecordDecl *> parts;
+
+    // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    static bool shouldVisitTemplateInstantiations() { return true; }
+    bool TraverseDecl(clang::Decl *declaration) {
+      if (declaration != nullptr &&
+          !llvm::isa<clang::TranslationUnitDecl>(declaration) &&
+          isLibrary(*declaration))
+        return true;
+      return clang::RecursiveASTVisitor<Made>::TraverseDecl(declaration);
+    }
+    bool VisitVarDecl(clang::VarDecl *variable) {
+      if (variable->hasLocalStorage() &&
+          !llvm::isa<clang::ParmVarDecl>(variable))
+        if (const auto *record = variable->getType()->getAsCXXRecordDecl())
+          ++locals[record->getCanonicalDecl()];
+      return true;
+    }
+    bool VisitCXXConstructExpr(clang::CXXConstructExpr *made) {
+      ++all[made->getConstructor()->getParent()->getCanonicalDecl()];
+      return true;
+    }
+    bool VisitFieldDecl(clang::FieldDecl *field) {
+      if (const auto *record = field->getType()->getAsCXXRecordDecl())
+        parts.insert(record->getCanonicalDecl());
+      return true;
+    }
+    // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  };
+  std::optional<Made> unitMakes;
+  bool onlyLocals(const clang::CXXRecordDecl &record) {
+    if (!unitMakes)
+      unitMakes.emplace().TraverseDecl(ast.getTranslationUnitDecl());
+    const clang::CXXRecordDecl *canonical = record.getCanonicalDecl();
+    const unsigned locals = unitMakes->locals.lookup(canonical);
+    return locals != 0 && unitMakes->all.lookup(canonical) == locals &&
+           !unitMakes->parts.contains(canonical);
+  }
+
+  /// D5: why a member's class is one of views, or nothing. Its members are
+  /// scalars, pointers, references and views, it has no base and no virtual
+  /// function, and either its objects are plain values (it writes no
+  /// destructor, copy or move) or each one that this file makes is a local
+  /// (a guard, whose destructor uses what it points to).
+  std::string viewing(const clang::FieldDecl *member) {
     const auto *record =
         llvm::dyn_cast<clang::CXXRecordDecl>(pattern(member)->getDeclContext());
     if (record == nullptr || !record->hasDefinition())
-      return false;
+      return {};
     record = record->getDefinition();
     if (record->isPolymorphic() || record->getNumBases() != 0 ||
-        record->hasUserDeclaredDestructor() ||
-        record->hasUserDeclaredCopyConstructor() ||
-        record->hasUserDeclaredCopyAssignment() ||
-        record->hasUserDeclaredMoveConstructor() ||
-        record->hasUserDeclaredMoveAssignment())
-      return false;
-    return llvm::all_of(record->fields(), [](const clang::FieldDecl *field) {
-      const clang::QualType type = field->getType();
-      if (type->isScalarType() || type->isReferenceType())
-        return true;
-      const auto *view = type->getAsCXXRecordDecl();
-      if (view == nullptr || !isLibrary(*view))
-        return false;
-      const std::string name = CxxKinds::qualifiedName(*view);
-      return name == "std::basic_string_view" || name == "std::span";
-    });
+        !llvm::all_of(record->fields(), [](const clang::FieldDecl *field) {
+          const clang::QualType type = field->getType();
+          if (type->isScalarType() || type->isReferenceType())
+            return true;
+          const auto *view = type->getAsCXXRecordDecl();
+          if (view == nullptr || !isLibrary(*view))
+            return false;
+          const std::string name = CxxKinds::qualifiedName(*view);
+          return name == "std::basic_string_view" || name == "std::span";
+        }))
+      return {};
+    const auto written = [](const clang::CXXMethodDecl *method) {
+      const auto *constructor =
+          llvm::dyn_cast<clang::CXXConstructorDecl>(method);
+      const bool special =
+          llvm::isa<clang::CXXDestructorDecl>(method) ||
+          method->isCopyAssignmentOperator() ||
+          method->isMoveAssignmentOperator() ||
+          (constructor != nullptr && constructor->isCopyOrMoveConstructor());
+      return special && !method->isImplicit() && !method->isDefaulted();
+    };
+    if (llvm::none_of(record->methods(), written))
+      return "'" + nameOf(member) + "' is a member of a class of plain values";
+    if (onlyLocals(*record))
+      return "every '" + record->getNameAsString() +
+             "' that this file makes is a local";
+    return {};
   }
 
   /// RFC 0056 §8: `declaration` as the list of found bounds names it.
@@ -1730,13 +1787,17 @@ struct FixPlanner::Impl {
       const auto *parameter =
           llvm::dyn_cast_or_null<clang::ParmVarDecl>(want.declaration);
       if (parameter != nullptr && want.keeper != nullptr &&
-          parameter->getType()->isPointerType() && plain(want.keeper))
-        if (auto each = plan(want.keeper,
-                             {.kind = "borrowed", .name = "", .parameter = -1},
-                             "likely", "borrowed",
-                             "'" + nameOf(want.keeper) +
-                                 "' is a member of a class of plain values"))
-          planned.push_back(std::move(*each));
+          parameter->getType()->isPointerType())
+        if (const std::string why = viewing(want.keeper); !why.empty())
+          if (auto each =
+                  plan(want.keeper,
+                       {.kind = "borrowed", .name = "", .parameter = -1},
+                       "likely", "borrowed", why))
+            planned.push_back(std::move(*each));
+      // (A destructor's object ends with it: nothing it says keeps it.)
+      if (want.declaration == nullptr ||
+          llvm::isa<clang::CXXDestructorDecl>(want.declaration))
+        return planned;
       if (auto each = plan(want.declaration,
                            {.kind = "escapes", .name = "", .parameter = -1},
                            "certain", "escapes", ""))
@@ -2269,7 +2330,8 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
     if (each.fix.level == "choice") {
       text = "choice: " + each.what;
     } else if (each.fix.aspect == "borrowed") {
-      text = "fix (likely): declare the member '" + each.what + "', a view's";
+      text = "fix (likely): declare the member '" + each.what +
+             "', a view's; " + each.fix.evidence;
     } else if (i != 0 && planned.front().fix.aspect == "borrowed") {
       // D5: the parameter, if the class's objects are kept after all.
       text = "(certain) the parameter '" + each.what + "' if '" +

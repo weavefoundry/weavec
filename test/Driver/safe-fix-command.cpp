@@ -20,10 +20,10 @@ std::size_t count(const char *text, std::size_t n, char c) {
   return hits;
 }
 
-// CHECK: weavec: fix: round 1: 2 edits in 1 files (0 certain, 2 likely); 0 errors after
+// CHECK: weavec: fix: round 1: 2 edits in 1 file (0 certain, 2 likely); no errors after
 // CHECK-NEXT: weavec: fix: round 2: nothing to apply
-// CHECK-NEXT: weavec: fix: marked 1 files WEAVEC_SAFE_FILE
-// CHECK-NEXT: weavec: fix: {{[0-9]+}} edits in 1 files; 2 errors before, 0 after: 0 have a choice or a fix withdrawn, 0 have no fix
+// CHECK-NEXT: weavec: fix: marked 1 file WEAVEC_SAFE_FILE
+// CHECK-NEXT: weavec: fix: {{[0-9]+}} edits in 1 file; 2 errors before, 0 after
 
 // FILE: #include <cstddef>
 // FILE-NEXT: #include <weavec.h>

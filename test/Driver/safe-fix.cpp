@@ -68,7 +68,7 @@ int main() {
 // FIX: weavec: fix: round 1: {{[0-9]+}} edits in 3 files (0 certain, {{[0-9]+}} likely), 1 withdrawn;
 // FIX: weavec: fix: round {{[0-9]+}}: nothing to apply
 // FIX: weavec: fix: marked {{[1-9]}} files WEAVEC_SAFE_FILE
-// FIX: weavec: fix: {{[0-9]+}} edits in 2 files; 6 errors before, 2 after: 1 have a choice or a fix withdrawn, 1 have no fix
+// FIX: weavec: fix: {{[0-9]+}} edits in 2 files; 6 errors before, 2 after: 1 with a choice or a withdrawn fix, 1 with no fix
 // FIX: weavec audit {{.*}}weavec-fix/ledger' prints what is left
 
 // HEADER: #include <weavec.h>

@@ -1156,6 +1156,7 @@ public:
                            .function = function};
     if (!safe && unit.survey && definition.tier == "guarded") {
       bounds.owner(&owner);
+      agree(*function);
       survey(*function);
       bounds.owner(nullptr);
     }
@@ -2299,9 +2300,13 @@ private:
                          .expression = nullptr,
                          .keeper = nullptr,
                          .subjects = {}});
-      note = "write WEAVEC_ESCAPES after the parameter list of '" +
-             function.getNameAsString() + "', or declare '" +
-             method->getParent()->getNameAsString() + "' WEAVEC_ALIASED";
+      note = llvm::isa<clang::CXXDestructorDecl>(method)
+                 ? "the object ends here: what keeps its address must let go "
+                   "of it first, or only borrow it"
+                 : "write WEAVEC_ESCAPES after the parameter list of '" +
+                       function.getNameAsString() + "', or declare '" +
+                       method->getParent()->getNameAsString() +
+                       "' WEAVEC_ALIASED";
       break;
     case Kind::Temporary:
       message = "a temporary is kept by " + where;

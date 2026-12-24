@@ -9,6 +9,7 @@
 #include "weavec/Frontend/EnforcementLedger.h"
 
 #include "weavec/Config/Version.h"
+#include "weavec/Frontend/Command.h"
 #include "weavec/Frontend/Project.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -901,13 +902,15 @@ struct Audit {
   llvm::json::Array handlers;
   std::set<std::string> libraryNames;
   std::set<std::string> fields;
-  unsigned safe = 0;
-  unsigned functions = 0;
+  /// The functions, and those that are safe in every unit.
+  std::size_t safe = 0;
+  std::size_t functions = 0;
   /// RFC 0047 §7: each function once (a header's are listed by each unit
-  /// that includes it), by file, line and name: safe, or surveyed; and the
-  /// aliased classes.
+  /// that includes it), by file, line and name: safe in a unit, trusted
+  /// (not safe) in one, or surveyed; and the aliased classes.
   struct Surveyed {
     bool safe = false;
+    bool trusted = false;
     bool surveyed = false;
   };
   std::map<std::tuple<std::string, unsigned, std::string>, Surveyed> converted;
@@ -1009,22 +1012,21 @@ static bool auditLedger(llvm::StringRef path, Audit &audit) {
             function->getString("function").value_or("").str();
         const std::string tier = function->getString("tier").value_or("").str();
         tiers[name] = tier;
-        ++audit.functions;
         audit.defined.insert(name);
-        {
-          Audit::Surveyed &entry = audit.converted[{
-              function->getString("file").value_or("").str(),
-              static_cast<unsigned>(function->getInteger("line").value_or(0)),
-              name}];
-          entry.safe = entry.safe || tier == "safe";
-          entry.surveyed = entry.surveyed ||
-                           function->getBoolean("surveyed").value_or(false);
-        }
+        Audit::Surveyed &entry = audit.converted[{
+            function->getString("file").value_or("").str(),
+            static_cast<unsigned>(function->getInteger("line").value_or(0)),
+            name}];
+        entry.safe = entry.safe || tier == "safe";
+        entry.surveyed =
+            entry.surveyed || function->getBoolean("surveyed").value_or(false);
         if (tier == "safe") {
-          ++audit.safe;
           hasSafe = true;
           continue;
         }
+        if (entry.trusted)
+          continue;
+        entry.trusted = true;
         audit.trusted.push_back(llvm::json::Object(*function));
         if (function->getInteger("handlers").value_or(0) != 0)
           audit.handlers.push_back(llvm::json::Object(*function));
@@ -1278,7 +1280,7 @@ static std::string ruleCounts(const std::map<std::string, unsigned> &rules) {
 }
 
 static std::string where(const llvm::json::Object &entry) {
-  std::string text = entry.getString("file").value_or("").str();
+  std::string text = shownPath(entry.getString("file").value_or(""));
   if (const auto line = entry.getInteger("line"); line && *line != 0)
     text += ":" + std::to_string(*line);
   if (const auto column = entry.getInteger("column"); column && *column != 0)
@@ -1384,6 +1386,10 @@ int runAudit(llvm::ArrayRef<const char *> operands,
     ok = auditLedger(path, audit) && ok;
   if (!work.empty())
     std::ignore = llvm::sys::fs::remove_directories(work);
+  audit.functions = audit.converted.size();
+  audit.safe = static_cast<std::size_t>(
+      llvm::count_if(audit.converted,
+                     [](const auto &entry) { return !entry.second.trusted; }));
   // RFC 0058 §10: each reference member's marks, and the members whose
   // targets take the quarantine (a store marked through them).
   std::size_t quarantined = 0;
@@ -1590,11 +1596,15 @@ int runAudit(llvm::ArrayRef<const char *> operands,
            "safe functions was compiled with -fweavec-safe\n";
   } else if (!audit.undefinedUnits.empty() || !audit.handlers.empty()) {
     out << "\nundefined behavior (what (N1) to (N6) rest on):\n";
-    for (const llvm::json::Value &value : audit.undefinedUnits)
-      out << "  " << value.getAsObject()->getString("source").value_or("")
-          << ": safe functions in a unit not compiled with -fweavec-safe "
-             "(the library code it instantiates keeps the command line's "
-             "arithmetic)\n";
+    if (!audit.undefinedUnits.empty()) {
+      out << "  safe functions in units not compiled with -fweavec-safe (the "
+             "library code they instantiate keeps the command line's "
+             "arithmetic):\n";
+      for (const llvm::json::Value &value : audit.undefinedUnits)
+        out << "    "
+            << shownPath(value.getAsObject()->getString("source").value_or(""))
+            << '\n';
+    }
     for (const llvm::json::Value &value : audit.handlers) {
       const llvm::json::Object &entry = *value.getAsObject();
       out << "  " << where(entry) << ": "
@@ -1644,13 +1654,14 @@ int runAudit(llvm::ArrayRef<const char *> operands,
     out << "no fix, fewest errors first:\n";
     for (const FilePlan &plan : plans)
       if (plan.unfixed != 0)
-        out << "  " << plan.file << "  " << plan.unfixed
+        out << "  " << shownPath(plan.file) << "  " << plan.unfixed
             << (plan.unfixed == 1 ? " error: " : " errors: ")
             << ruleCounts(plan.open) << '\n';
     out << "ready (marked or to mark WEAVEC_SAFE_FILE):\n";
     for (const FilePlan &plan : plans)
       if (ready(plan))
-        out << "  " << plan.file << "  " << plan.functions - plan.safe
+        out << "  " << shownPath(plan.file) << "  "
+            << plan.functions - plan.safe
             << (plan.functions - plan.safe == 1 ? " function\n"
                                                 : " functions\n");
     out << "by rule: " << ruleCounts(total) << '\n';
@@ -1661,8 +1672,8 @@ int runAudit(llvm::ArrayRef<const char *> operands,
            "compares with a count instead; 'weavec fix --bounds' writes the "
            "certain ones), most needed first:\n";
     for (const FoundBound *entry : found) {
-      out << "  " << entry->file << ':' << entry->line << ": " << entry->kind
-          << " '" << entry->name << "'";
+      out << "  " << shownPath(entry->file) << ':' << entry->line << ": "
+          << entry->kind << " '" << entry->name << "'";
       if (!entry->of.empty())
         out << " of '" << entry->of << "'";
       out << ", needed by " << entry->functions.size()
@@ -1686,7 +1697,7 @@ int runAudit(llvm::ArrayRef<const char *> operands,
          "compile):\n";
   for (const auto &[name, function] : audit.foreign)
     if (function.contract == "declared")
-      out << "  " << function.file << ':' << function.line << ':'
+      out << "  " << shownPath(function.file) << ':' << function.line << ':'
           << function.column << ": " << llvm::StringRef(function.row).rtrim(';')
           << "; " << function.safeCalls << " safe and " << function.guardedCalls
           << " guarded " << (function.global ? "uses" : "calls") << "\n";
@@ -1703,8 +1714,8 @@ int runAudit(llvm::ArrayRef<const char *> operands,
                             const std::vector<const ForeignUse *> &uses) {
     out << '\n' << title << ":\n";
     for (const ForeignUse *use : uses) {
-      out << "  " << use->file << ':' << use->line << ':' << use->column << ": "
-          << use->function << " (" << use->places
+      out << "  " << shownPath(use->file) << ':' << use->line << ':'
+          << use->column << ": " << use->function << " (" << use->places
           << (use->places == 1 ? " place" : " places");
       if (!use->caller.empty())
         out << ", first in " << use->caller;

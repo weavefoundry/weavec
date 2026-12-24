@@ -116,7 +116,7 @@ This edits your files, so commit first. `--dry-run` shows the changes and writes
 
 ```console run
 $ weavec fix ledger/
-weavec: fix: round 1: 2 edits in 2 files (1 certain, 1 likely); 0 errors after
+weavec: fix: round 1: 2 edits in 2 files (1 certain, 1 likely); no errors after
 weavec: fix: round 2: nothing to apply
 weavec: fix: marked 2 files WEAVEC_SAFE_FILE
 ...

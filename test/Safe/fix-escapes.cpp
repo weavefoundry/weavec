@@ -43,7 +43,7 @@ private:
   std::size_t size_;
 };
 // CHECK: error: the address of 'd' is kept by 'data_', and 'Slice' only borrows it [weavec-safe:escape]
-// CHECK: note: fix (likely): declare the member 'const char *WEAVEC_BORROWED data_', a view's; or (certain) the parameter 'const char *WEAVEC_ESCAPES d' if 'Slice' objects are kept
+// CHECK: note: fix (likely): declare the member 'const char *WEAVEC_BORROWED data_', a view's; 'Slice::data_' is a member of a class of plain values; or (certain) the parameter 'const char *WEAVEC_ESCAPES d' if 'Slice' objects are kept
 // CHECK: fix-it:"{{.*}}fix-escapes.cpp":{{[{][0-9]+}}:15-{{[0-9]+}}:15}:"WEAVEC_BORROWED "
 // CHECK-NOT: fix-it:{{.*}}WEAVEC_ESCAPES
 

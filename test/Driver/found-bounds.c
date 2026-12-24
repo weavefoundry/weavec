@@ -82,11 +82,11 @@
 // DRY: +WEAVEC_SAFE int sum(const int *WEAVEC_COUNTED_BY(n) values, int n) {
 
 // CERTAIN: weavec: fix: round 1: nothing to apply
-// CERTAIN: weavec: fix: 0 edits in 0 files; 5 bounds found before, 5 after; 0 errors before, 0 after
+// CERTAIN: weavec: fix: no edits in no files; 5 bounds found before, 5 after; no errors before, 0 after
 
-// LIKELY: weavec: fix: round 1: 4 edits in 1 files (0 certain, 4 likely); 1 bounds found after
+// LIKELY: weavec: fix: round 1: 4 edits in 1 file (0 certain, 4 likely); 1 bound found after
 // LIKELY: weavec: fix: round 2: nothing to apply
-// LIKELY: 5 bounds found before, 1 after; 0 errors before, 0 after
+// LIKELY: 5 bounds found before, 1 after; no errors before, 0 after
 
 // FIXED: int *WEAVEC_COUNTED_BY(count) data;
 // FIXED: WEAVEC_SAFE int sum(const int *WEAVEC_COUNTED_BY(n) values, int n) {

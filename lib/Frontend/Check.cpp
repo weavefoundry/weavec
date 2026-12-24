@@ -179,6 +179,8 @@ private:
   std::size_t ran = 0;
   /// Code the rules do not check: once each, by its place.
   std::vector<Finding> exempt;
+  /// Of those, the functions nothing makes safe (`--as-built`).
+  std::size_t unmarked = 0;
   std::chrono::steady_clock::time_point started =
       std::chrono::steady_clock::now();
 
@@ -465,12 +467,14 @@ static void readPlace(llvm::StringRef text, llvm::StringRef directory,
 
 std::vector<Finding> Check::findings() {
   std::vector<Finding> all;
+  // (One error for each rule at a place: what a second message there says is
+  // the first one's trouble again, of an inner call or another instance.)
   std::set<
       std::tuple<std::string, unsigned, unsigned, std::string, std::string>>
       seen;
   const auto add = [&](Finding finding) {
     if (seen.emplace(finding.file, finding.line, finding.column, finding.rule,
-                     finding.message)
+                     finding.rule.empty() ? finding.message : "")
             .second)
       all.push_back(std::move(finding));
   };
@@ -600,7 +604,7 @@ void Check::findExempt() {
                  llvm::StringRef(file).starts_with(prefix + "/");
         });
     if (allowed || !seen.emplace(file, line, name).second)
-      return;
+      return false;
     Finding finding;
     finding.rule = "exempt";
     finding.file = file;
@@ -616,6 +620,7 @@ void Check::findExempt() {
                    shownPath(file);
     finding.notes.push_back(std::move(note));
     exempt.push_back(std::move(finding));
+    return true;
   };
   for (const ProjectUnit &unit : project.units)
     if (unit.foreign)
@@ -625,15 +630,19 @@ void Check::findExempt() {
     for (const LedgerFunction &function : each.found.functions) {
       if (function.tier == "safe")
         continue;
-      std::string why = "not marked safe";
+      std::string why;
       if (function.tier == "unsafe")
         why = "WEAVEC_UNSAFE";
       else if (function.tier == "unsettled")
         why = "too large for the ownership rules to finish";
       else if (!options.asBuilt || each.unit->safe)
         why = "WEAVEC_GUARDED";
-      add(function.file, function.line, 0, function.function,
-          "'" + function.function + "' is exempt from the rules (" + why + ")");
+      const bool marked = !why.empty();
+      if (add(function.file, function.line, 0, function.function,
+              "'" + function.function + "' is exempt from the rules (" +
+                  (marked ? why : "not marked safe") + ")") &&
+          !marked)
+        ++unmarked;
     }
     for (const ForeignFunction &function : each.found.foreign)
       if (function.contract == "declared")
@@ -710,12 +719,6 @@ void Check::merge(std::vector<Finding> all) {
 /// The notes printed under one error, at most.
 static constexpr std::size_t MostNotes = 8;
 
-/// `7 errors`, `1 error`, `no errors`.
-static std::string counted(std::size_t count, llvm::StringRef what) {
-  return (count == 0 ? std::string("no") : std::to_string(count)) + " " +
-         what.str() + (count == 1 ? "" : "s");
-}
-
 /// The tag an error ends in.
 static std::string tagOf(const Finding &finding) {
   if (!finding.rule.empty())
@@ -738,18 +741,21 @@ void Check::printPlace(llvm::StringRef level, const std::string &file,
       out << column << ':';
     out << ' ';
   }
-  if (colors)
-    out.changeColor(level == ErrorLevel  ? llvm::raw_ostream::RED
-                    : level == "warning" ? llvm::raw_ostream::MAGENTA
-                                         : llvm::raw_ostream::CYAN,
-                    /*Bold=*/true);
+  if (colors) {
+    llvm::raw_ostream::Colors color = llvm::raw_ostream::CYAN;
+    if (level == ErrorLevel)
+      color = llvm::raw_ostream::RED;
+    else if (level == "warning")
+      color = llvm::raw_ostream::MAGENTA;
+    out.changeColor(color, /*Bold=*/true);
+  }
   out << level << ": ";
   if (colors) {
     out.resetColor();
     if (level != "note")
       out.changeColor(llvm::raw_ostream::SAVEDCOLOR, /*Bold=*/true);
   }
-  out << message << '\n';
+  out << shownText(message) << '\n';
   if (colors)
     out.resetColor();
   if (!snippet)
@@ -872,13 +878,13 @@ void Check::printJson() {
         cause.rule.empty() ? llvm::json::Value(nullptr) : cause.rule;
     if (!cause.option.empty())
       object["option"] = "-W" + cause.option;
-    object["message"] = cause.message;
+    object["message"] = shownText(cause.message);
     if (!cause.function.empty())
       object["function"] = cause.function;
     llvm::json::Array notes;
     for (const RuleNote &note : cause.notes) {
       llvm::json::Object each = placeJson(note.file, note.line, note.column);
-      each["message"] = note.message;
+      each["message"] = shownText(note.message);
       notes.push_back(std::move(each));
     }
     object["notes"] = std::move(notes);
@@ -906,7 +912,7 @@ void Check::printJson() {
     for (const Finding &other : cause.also) {
       llvm::json::Object each = placeJson(other.file, other.line, other.column);
       if (other.message != cause.message)
-        each["message"] = other.message;
+        each["message"] = shownText(other.message);
       also.push_back(std::move(each));
     }
     object["also"] = std::move(also);
@@ -975,9 +981,13 @@ int Check::run() {
   }
   printText();
   llvm::raw_ostream &out = llvm::outs();
-  if (!options.denyExempt && !exempt.empty())
-    out << "weavec: " << exempt.size()
-        << (exempt.size() == 1 ? " declaration is" : " declarations are")
+  if (!options.denyExempt && unmarked != 0)
+    out << "weavec: the build does not make " << counted(unmarked, "function")
+        << " safe, and nothing checked them (--deny-exempt lists them)\n";
+  if (const std::size_t marked = exempt.size() - unmarked;
+      !options.denyExempt && marked != 0)
+    out << "weavec: " << marked
+        << (marked == 1 ? " declaration is" : " declarations are")
         << " exempt from the rules (--deny-exempt lists them)\n";
   if (!project.guessed.empty())
     out << "weavec: " << shownPath(project.database) << " does not have "
