@@ -69,6 +69,53 @@ void late(struct value *v, const char *WEAVEC_ESCAPES s) {
   v->as.text = s; // expected-error {{'text' is stored before 'kind' is set, and the store of 'kind' clears it [weavec-safe:union-pointer]}}
   v->kind = KIND_TEXT;
 }
+// Stores are compared along a path: another case builds another value, an
+// object given a new kind was stored under its old one, and another object
+// has a tag of its own.
+struct value *WEAVEC_OWNED value_new(enum kind kind);
+struct value *WEAVEC_OWNED cases(int c, const char *WEAVEC_ESCAPES s) {
+  struct value *v = NULL;
+  switch (c) {
+  case '0':
+    v = value_new(KIND_NUMBER);
+    if (!v)
+      return NULL;
+    v->as.number = 1;
+    return v;
+  default:
+    v = value_new(KIND_TEXT);
+    if (!v)
+      return NULL;
+    v->kind = KIND_TEXT;
+    v->as.text = s;
+    return v;
+  }
+}
+void changed(struct value *v, const char *WEAVEC_ESCAPES s) {
+  v->as.number = 1;
+  v->kind = KIND_TEXT;
+  v->as.text = s;
+}
+void another(struct value *v, struct value *w, const char *WEAVEC_ESCAPES s) {
+  v->as.text = s;
+  v = w;
+  v->kind = KIND_TEXT;
+}
+void lateInCase(struct value *v, int c, const char *WEAVEC_ESCAPES s) {
+  switch (c) {
+  case 0:
+    v->as.text = s; // expected-error {{'text' is stored before 'kind' is set, and the store of 'kind' clears it [weavec-safe:union-pointer]}}
+    if (c > 1)
+      return;
+    v->kind = KIND_TEXT;
+    break;
+  case 1:
+    v->as.text = s;
+    break;
+  case 2:
+    v->kind = KIND_TEXT;
+  }
+}
 // §3.4: the store of the tag clears an owner the union still holds.
 int leak(void) {
   struct value v = {0};

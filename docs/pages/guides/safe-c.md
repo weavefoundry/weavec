@@ -109,7 +109,6 @@ These are mistakes in the compiler, each with a way around it:
 | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
 | The loop that frees what each struct in an array owns ([issue 94](https://github.com/weavefoundry/weavec/issues/94))              | An array of pointers to the structs                    |
 | A destructor that tests for null only around the fields ([issue 97](https://github.com/weavefoundry/weavec/issues/97))            | `if (!it) return;` at its top                          |
-| Two cases of a `switch` that build different members of a union ([issue 113](https://github.com/weavefoundry/weavec/issues/113))  | Set the tag in each case, before the member            |
 | An owner inside a struct that is a union's member ([issue 114](https://github.com/weavefoundry/weavec/issues/114))                | Make the member a `WEAVEC_OWNED` pointer to the struct |
 | An owner in the initializer of a tagged union ([issue 115](https://github.com/weavefoundry/weavec/issues/115))                    | Initialize the tag alone, then assign the member       |
 | `printf("%p", (void *)p)`, where `p` points to something `const` ([issue 116](https://github.com/weavefoundry/weavec/issues/116)) | `(const void *)p`                                      |
