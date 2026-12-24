@@ -1862,7 +1862,7 @@ struct Doc { std::variant<std::vector<long>, std::string> data; };
 void replace(std::shared_ptr<Doc> &doc) { doc = std::make_shared<Doc>(); }
 ```
 
-There are four ways out: own the object, take it as a parameter, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`.
+There are five ways out: own the object, take it as a parameter, put what changes in a `weavec::cell` (`<weavec/cell.h>`), give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`. For an object that you share with `std::shared_ptr`, choose the cell: its `write()` checks, when it runs, that nobody is using the value. `WEAVEC_ALIASED` is for objects that others reach through plain pointers.
 
 #### Classes that are shared on purpose
 

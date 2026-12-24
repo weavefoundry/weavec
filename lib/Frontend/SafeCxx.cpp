@@ -93,7 +93,6 @@ constexpr llvm::StringLiteral NotModeled = "not-modeled";
 constexpr llvm::StringLiteral ThreadShare = "thread-share";
 } // namespace rule
 
-constexpr llvm::StringLiteral Helper = "; or keep this function WEAVEC_GUARDED";
 /// RFC 0046 §4: whether the initializer of a global with static storage
 /// gives what it makes only views of literals and of other globals: it names
 /// no local, no `thread_local`, and makes no view of a temporary. The
@@ -691,7 +690,7 @@ private:
         sources.isInSystemHeader(sources.getSpellingLoc(at)) ||
         (!expanded && sources.isInSystemMacro(at)))
       return;
-    report(at, id, message, at, fix + Helper.str());
+    report(at, id, message, at, fix);
   }
 
   /// RFC 0046 §2: a `std::shared_ptr<const T>` made from a
@@ -1557,10 +1556,10 @@ private:
              "'" + record.getNameAsString() + "' is WEAVEC_ALIASED and owns " +
                  what + ", whose contents change type in place",
              at,
-             "an aliased class holds no 'std::variant', 'std::any' or "
-             "'std::function'; change '" +
-                 record.getNameAsString() +
-                 "' from what owns it instead, and drop WEAVEC_ALIASED");
+             "drop WEAVEC_ALIASED, share the object by 'std::shared_ptr', and "
+             "put what changes in a 'weavec::cell<...>' (weavec/cell.h), "
+             "whose write() checks when it runs; or change '" +
+                 record.getNameAsString() + "' only from what owns it");
     };
     for (const clang::FieldDecl *field : record.fields())
       if (kinds.switchesAny(field->getType())) {
@@ -2547,9 +2546,12 @@ private:
                  ? "the object ends here: what keeps its address must let go "
                    "of it first, or only borrow it"
                  : "write WEAVEC_ESCAPES after the parameter list of '" +
-                       function.getNameAsString() + "', or declare '" +
-                       method->getParent()->getNameAsString() +
-                       "' WEAVEC_ALIASED";
+                       function.getNameAsString() + "'" +
+                       (CxxKinds(ast).aliasable(method->getParent())
+                            ? ", or declare '" +
+                                  method->getParent()->getNameAsString() +
+                                  "' WEAVEC_ALIASED"
+                            : "");
       break;
     case Kind::Temporary:
       message = "a temporary is kept by " + where;

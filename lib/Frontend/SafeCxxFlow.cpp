@@ -445,7 +445,9 @@ private:
         if (const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
                 loop->getRangeInit()->IgnoreParenImpCasts()))
           return named->getDecl()->getNameAsString();
-        return "the range";
+        // (Without the quotes.)
+        const std::string range = spell(loop->getRangeInit(), ast);
+        return range.substr(1, range.size() - 2);
       }
     return std::nullopt;
   }
@@ -2246,8 +2248,8 @@ private:
             at,
             "move the 'thread_local' into a local, change the local and move "
             "it back ('auto local = std::move(global); ...; global = "
-            "std::move(local);'), pass the object as a parameter instead, "
-            "or keep this function WEAVEC_GUARDED");
+            "std::move(local);'), or pass the object as a parameter "
+            "instead");
       return;
     }
     // RFC 0047 §5.2 (W): through a pointer kept in memory or a shared
@@ -2266,19 +2268,24 @@ private:
            (isLibrary(*record) &&
             !kinds.switchesAny(object, /*strings=*/true))))
         return;
-      if (record != nullptr && !isLibrary(*record))
+      // What others share says for itself when it is changed (RFC 0060); a
+      // class other objects keep plain pointers to may be aliased, if it
+      // owns nothing that changes type in place.
+      const bool aliasable = !shared && kinds.aliasable(record);
+      if (aliasable)
         kinds.want(at, {.kind = Want::Kind::Aliased,
                         .declaration = record,
                         .expression = nullptr,
                         .keeper = nullptr,
                         .subjects = {}});
-      const std::string declare =
-          record != nullptr && !isLibrary(*record)
-              ? "declare '" + record->getNameAsString() + "' WEAVEC_ALIASED " +
-                    (shared ? "if its objects are changed while shared; "
-                            : "if its objects are changed through pointers "
-                              "other objects keep; ")
-              : "";
+      // (Not by a library's own name for it: `value_type`.)
+      const auto *alias = type->getAs<clang::TypedefType>();
+      const std::string changed =
+          (alias != nullptr && isLibrary(*alias->getDecl())
+               ? type.getCanonicalType()
+               : type)
+              .getUnqualifiedType()
+              .getAsString(ast.getPrintingPolicy());
       error(at, rule::OwnerPath,
             what +
                 (shared ? " is reached through a 'std::shared_ptr', and "
@@ -2286,11 +2293,20 @@ private:
                           "and ") +
                 called(by) + " may change what it owns",
             at,
-            declare + (shared ? "or replace the whole object, or keep this "
-                                "function WEAVEC_GUARDED"
-                              : "or own it, take it as a parameter, make the "
-                                "member a reference, or keep this function "
-                                "WEAVEC_GUARDED"));
+            shared ? "put what changes in a 'weavec::cell<" +
+                         (changed.size() <= 40 ? changed : std::string("...")) +
+                         ">' (weavec/cell.h), whose write() checks when it "
+                         "runs; or replace the whole object"
+                   : (aliasable
+                          ? "declare '" + record->getNameAsString() +
+                                "' WEAVEC_ALIASED if its objects are changed "
+                                "through pointers other objects keep; or own "
+                          : std::string(
+                                "hold it by a 'std::shared_ptr' and put what "
+                                "changes in a 'weavec::cell<...>' "
+                                "(weavec/cell.h); or own ")) +
+                         "it, take it as a parameter, or make the member a "
+                         "reference");
       return;
     }
     // Amendment 19: what a reference member names is not `*this`'s, and a
@@ -2308,7 +2324,7 @@ private:
                    "has a 'const' overload, which only gives access",
             at,
             "change it in a member function that is not 'const' and has no "
-            "'const' twin, or in a WEAVEC_GUARDED helper");
+            "'const' twin");
   }
   /// RFC 0046 §6: the place is, or is a member of, a member that is itself
   /// shareable (an object that locks its members): what reaches it, however
@@ -4153,7 +4169,7 @@ private:
               "followed by the rules",
               argument->getExprLoc(),
               "construct the guard from the lock alone ('std::unique_lock "
-              "lock(mu_);'), or keep this function WEAVEC_GUARDED");
+              "lock(mu_);')");
         return;
       }
       if (std::optional<HeldGuard> guard = guardOn(argument)) {

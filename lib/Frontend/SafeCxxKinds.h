@@ -711,6 +711,12 @@ public:
                          }));
   }
 
+  /// A class of the program that can be declared WEAVEC_ALIASED.
+  [[nodiscard]] bool aliasable(const clang::CXXRecordDecl *record) {
+    return record != nullptr && !isLibrary(*record) &&
+           !switchesAny(ast.getCanonicalTagType(record));
+  }
+
   /// RFC 0047 §5.2 (K): what an object of `type` owns holds storage that
   /// changes type in place, but for a string's characters: a union of two
   /// members that are more than placeholders, a callable or `std::any`
