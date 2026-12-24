@@ -1,61 +1,49 @@
 # Architecture
 
-WeaveC is a drop-in C compiler that enforces memory safety at run time,
-built on Clang and LLVM. [RFC 0037](rfcs/0037-complete-sweep-and-colors.md),
-*A complete sweep and object colors*, defines the design over the reuse
-after a sweep of [RFC 0036](rfcs/0036-deterministic-heap-reuse.md) and the
-guards of [RFC 0035](rfcs/0035-guard-by-default.md), *Guard by default*;
-each RFC's *Implementation amendments* override its body.
+How WeaveC is built, for people who want to change it or to know how it works. If you only want to use it, start with [What WeaveC is](/getting-started/introduction/).
 
-`weavec-cc` guards every memory access of the C and C++ code it compiles
-(`weavec-c++`, a link to it, is its C++ driver: RFC 0039), in LLVM IR, against the runtime's shadow memory. It removes a guard only where a
-simple local rule proves it redundant. The locals a guard can reach get
-redzones in their frame (locals whose lifetimes never overlap share space),
-globals get redzones, locals are zero-initialized, typed array indexes are
-checked against their declared bounds and fortified library calls against
-the object size they carry. The runtime's allocator leaves at least one
-byte after every heap object that no object owns, and reuses a released
-block only after a *sweep* of the program's memory finds no pointer to it.
-A bad access traps with a report.
+`weavec-cc` is Clang with extra passes. It compiles a file as Clang does, puts a check before each memory access, and links the program with a small runtime that can answer the checks. This page follows a file through that, and links to the pages with the details.
 
-The code is two C++ libraries, one thin command-line tool and a C runtime.
-The arrows point from a layer to what it may depend on.
+### When a file compiles
 
-```
-                 ┌──────────────────────────┐
-                 │  tools/weavec-cc         │
-                 │  (drop-in C compiler)    │
-                 └────────────┬─────────────┘
-                              ▼
-                 ┌──────────────────────────┐
-                 │  weavec::Frontend        │  guard passes, unsafe
-                 │  lib/Frontend            │  regions, enforcement
-                 │                          │  ledger, driver
-                 └──────┬───────────┬───────┘
-                        ▼           ▼
-        ┌────────────────────┐   ┌────────────────────┐
-        │  weavec::Core      │   │  Clang / LLVM      │
-        │  lib/Core          │   │  (external)        │
-        │  the library table │   └────────────────────┘
-        │  no Clang/LLVM     │
-        └────────────────────┘
-```
+1. **Clang parses it.** If the file has safe functions, the rules check them here, before any code is made. An error stops the compile. ([Safe functions](#safe-functions))
+2. **Guards go in.** Before the optimizer runs, a pass puts a guard before every access, and before every library call that takes a pointer. The optimizer then sees the guards, so it cannot use a bug to remove them. ([Guards and the shadow](#guards-and-the-shadow), [Library calls](#library-calls))
+3. **Locals and globals move apart.** They get gaps between them, called _redzones_, which no access may touch. ([Stack and global objects](#stack-and-global-objects))
+4. **Needless guards come out.** A guard goes away only when a simple rule, inside one function, shows that it cannot fail. ([Removing guards](#removing-guards))
+5. **The rest become code.** Each guard is now a few instructions that look at the shadow. The slow side calls the runtime.
+6. **The ledger is written,** if you asked for it: every access, and what became of its guard. ([The enforcement ledger](#the-enforcement-ledger))
 
-`runtime/` is C code that `weavec-cc` links into every enforcing link (see
-*The runtime*). It depends on nothing above. The layering rules are strict:
+[Compile pipeline](#compile-pipeline) has the exact passes and where they run.
 
-- Core includes nothing from `clang/` or `llvm/`. It is the one library
-  built without their include paths, and holds only the library table.
-- The runtime includes no WeaveC header but its own
-  [`weavec_rt.h`](../runtime/weavec_rt.h), and the entry points it declares
-  there match the ones the passes declare (`scripts/check-hygiene.py`
-  checks that each one the passes name is declared).
+### When the program links
 
-RFC 0037 is Accepted and being implemented; the [roadmap](roadmap.md) says
-which stages have landed. This page describes the tree as it is. Earlier
-designs (the advisory ownership analysis and the `weavec` tool, checked
-mode, checks planned from the analysis, unit records and the link step) are
-described in the RFCs that introduced and retired them.
+`weavec-cc` adds the runtime, one shared library that serves the whole process. It also compares what the safe files say about each other, and looks for foreign code without a contract. ([Linking](#linking), [Foreign code](#foreign-code))
+
+### When it runs
+
+The runtime replaces `malloc` and `free`. It keeps one _shadow_ byte for every 16 bytes of memory, which says who they belong to, and that is what the guards read. Freed blocks wait until a _sweep_ of the program's memory finds no pointer to them. When a guard fails, the runtime writes the report and stops the program. ([The runtime](#the-runtime), [References](#references))
+
+### Where things are
+
+| Directory | What it holds |
+| --- | --- |
+| `lib/Core` | The library table: what each C library function does with its pointers ([`weavec::Core`](#weaveccore--the-library-table)) |
+| `lib/Frontend` | The passes, the rules, the ledger and the driver ([`weavec::Frontend`](#weavecfrontend--clang-and-llvm-integration)) |
+| `tools/weavec-cc` | The program's `main` ([`tools/weavec-cc`](#toolsweavec-cc)) |
+| `runtime` | The runtime, in C |
+| `resources` | `weavec.h`, and the text of the rules |
+
+The layers are strict, and `scripts/check-hygiene.py` checks them:
+
+- `lib/Core` includes nothing from Clang or LLVM.
+- `lib/Frontend` uses Core, Clang and LLVM.
+- The runtime includes nothing of WeaveC's but its own [`weavec_rt.h`](../runtime/weavec_rt.h), which declares every function that the passes call.
+
+[Tests and gates](#tests-and-gates) and [Build structure](#build-structure) cover the rest of the repository, and [Unsafe regions](#unsafe-regions) explains how `WEAVEC_UNSAFE` reaches the passes.
+
+### Which text to trust
+
+These pages describe the code as it is. The reasons are in the [RFCs](rfcs/README.md), which they cite by number. Where an RFC's _Implementation amendments_ differ from its body, the amendments are right.
 
 ## Compile pipeline
 
@@ -725,8 +713,8 @@ and <r> reference fields`.
 ## The runtime
 
 `runtime/` holds the only code WeaveC links into user programs. It is C,
-built for the host into two archives installed under `lib/weavec` next to
-`weavec.h`. [`weavec_rt.h`](../runtime/weavec_rt.h) is its internal
+installed under
+`lib/weavec`, beside `weavec.h`. [`weavec_rt.h`](../runtime/weavec_rt.h) is its internal
 interface (the shadow encoding, the slot words, the descriptors, the entry
 points), shared by its sources and its test and not installed; compiled
 code reaches the runtime only through the entry points the guard passes
@@ -738,19 +726,19 @@ The sources build one shared library, `libweavec_rt.so.<abi>` (Linux) or
 `weavec_rt.h` marks `WEAVEC_RT_API`, ASan's interface and the allocator) and
 hides the rest, and, on Linux, `libweavec_rt.a` for `-static` programs.
 
-| Library | Source | Holds |
-| --- | --- | --- |
-| `libweavec_rt` | [`weavec_alloc.c`](../runtime/weavec_alloc.c) | the size-class arena allocator, its slot words and shadow writes, the quarantine and huge blocks, when to sweep, the allocator's side of the sweep; the shadow's reservation |
-| | [`weavec_sweep.c`](../runtime/weavec_sweep.c) | the sweep: stopping the threads, the roots (the image table on Darwin), the conservative mark, recycling |
-| | [`weavec_guard.c`](../runtime/weavec_guard.c) | the guards' slow paths (`__weavec_rt_guard`, `__weavec_rt_range`, `__weavec_rt_range_ok`, `__weavec_rt_strlen`, `__weavec_rt_overlap`, `__weavec_rt_null`, `__weavec_rt_limit_fail`), the frames' (`__weavec_rt_unpoison_stack`, `__weavec_rt_alloca_poison`, `_unpoison`), the globals' registration, and the weak `__ubsan_handle_out_of_bounds[_abort]` |
-| | [`weavec_libc.c`](../runtime/weavec_libc.c) | the checked library wrappers `__weavec_rt_<name>`, with their limits for fortified forms, the number parsers, `mmap` and `munmap` |
-| | [`weavec_asan.c`](../runtime/weavec_asan.c) | ASan's and LeakSanitizer's interface over WeaveC's shadow |
-| | [`weavec_report.c`](../runtime/weavec_report.c) | reports (the first line, the stacks, the object paragraphs of heap blocks, frames and globals, the summary line, their JSON form, the bad releases' kinds), `__weavec_rt_trapping`, the fault handler, the `WEAVEC_RT_*` settings and the counters; the check for a second runtime and a foreign allocator |
-| | [`weavec_stack.c`](../runtime/weavec_stack.c) | RFC 0040: the frame-pointer unwinder (`weavecRtUnwind`), the store of unique stacks that heap blocks name by identifier, and the threads' numbers |
-| | [`weavec_symbolize.c`](../runtime/weavec_symbolize.c) | RFC 0040: naming a report's frames through a symbolizer (`weavec-cc --weavec-symbolize` on Linux, `atos` on Darwin), with the two-second limit and the fallback to module and offset |
-| | [`weavec_malloc.c`](../runtime/weavec_malloc.c) | the standard allocation functions over the arena |
-| | [`weavec_cxx.c`](../runtime/weavec_cxx.c) | RFC 0039: C++'s `operator new` and `operator delete` (weak, by their Itanium names) with the form of each block, the marking of frames an exception unwound (`__weavec_rt_landed`), and the C++ libraries' failed checks (`library-assertion`) |
-| | [`weavec_unwind.c`](../runtime/weavec_unwind.c) | RFC 0039: the interposers of `_Unwind_RaiseException`, `_Unwind_Resume_or_Rethrow` and `__cxa_begin_catch` (Darwin: `__DATA,__interpose`; Linux: the library's own definitions; `-static`: `--wrap`). It and `weavec_cxx.c` are compiled once for the shared library and once for the archive, which on Darwin has no allocation functions |
+| Source | Holds |
+| --- | --- |
+| [`weavec_alloc.c`](../runtime/weavec_alloc.c) | the size-class arena allocator, its slot words and shadow writes, the quarantine and huge blocks, when to sweep, the allocator's side of the sweep; the shadow's reservation |
+| [`weavec_sweep.c`](../runtime/weavec_sweep.c) | the sweep: stopping the threads, the roots (the image table on Darwin), the conservative mark, recycling |
+| [`weavec_guard.c`](../runtime/weavec_guard.c) | the guards' slow paths (`__weavec_rt_guard`, `__weavec_rt_range`, `__weavec_rt_range_ok`, `__weavec_rt_strlen`, `__weavec_rt_overlap`, `__weavec_rt_null`, `__weavec_rt_limit_fail`), the frames' (`__weavec_rt_unpoison_stack`, `__weavec_rt_alloca_poison`, `_unpoison`), the globals' registration, and the weak `__ubsan_handle_out_of_bounds[_abort]` |
+| [`weavec_libc.c`](../runtime/weavec_libc.c) | the checked library wrappers `__weavec_rt_<name>`, with their limits for fortified forms, the number parsers, `mmap` and `munmap` |
+| [`weavec_asan.c`](../runtime/weavec_asan.c) | ASan's and LeakSanitizer's interface over WeaveC's shadow |
+| [`weavec_report.c`](../runtime/weavec_report.c) | reports (the first line, the stacks, the object paragraphs of heap blocks, frames and globals, the summary line, their JSON form, the bad releases' kinds), `__weavec_rt_trapping`, the fault handler, the `WEAVEC_RT_*` settings and the counters; the check for a second runtime and a foreign allocator |
+| [`weavec_stack.c`](../runtime/weavec_stack.c) | RFC 0040: the frame-pointer unwinder (`weavecRtUnwind`), the store of unique stacks that heap blocks name by identifier, and the threads' numbers |
+| [`weavec_symbolize.c`](../runtime/weavec_symbolize.c) | RFC 0040: naming a report's frames through a symbolizer (`weavec-cc --weavec-symbolize` on Linux, `atos` on Darwin), with the two-second limit and the fallback to module and offset |
+| [`weavec_malloc.c`](../runtime/weavec_malloc.c) | the standard allocation functions over the arena |
+| [`weavec_cxx.c`](../runtime/weavec_cxx.c) | RFC 0039: C++'s `operator new` and `operator delete` (weak, by their Itanium names) with the form of each block, the marking of frames an exception unwound (`__weavec_rt_landed`), and the C++ libraries' failed checks (`library-assertion`) |
+| [`weavec_unwind.c`](../runtime/weavec_unwind.c) | RFC 0039: the interposers of `_Unwind_RaiseException`, `_Unwind_Resume_or_Rethrow` and `__cxa_begin_catch` (Darwin: `__DATA,__interpose`; Linux: the library's own definitions; `-static`: `--wrap`). It and `weavec_cxx.c` are compiled once for the shared library and once for the archive, which on Darwin has no allocation functions |
 
 ### The allocator
 
