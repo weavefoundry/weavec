@@ -1,6 +1,124 @@
 ---
-title: guides/safe-c/variants
-description: STUB
+title: Values of several types
+description: Use tagged unions, structs that begin with another struct, void pointers and container_of in Safe C, with a check that the type is the right one.
+lead: C often keeps one of several types in one place. Safe C lets you, and checks that you use the one that is there.
 ---
 
-Stub.
+## Tagged unions
+
+Say which field is the tag, and which values of it each member is for:
+
+```c title="value.c"
+#include <stdio.h>
+#include <stdlib.h>
+#include <weavec.h>
+
+enum kind { NUMBER, TEXT };
+
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+
+WEAVEC_SAFE double as_number(const struct value *v) {
+  switch (v->kind) {
+  case NUMBER:
+    return v->as.number;
+  case TEXT:
+    return strtod(v->as.text, NULL);
+  }
+  return 0;
+}
+
+WEAVEC_SAFE double careless(const struct value *v) { return v->as.number; }
+
+int main(int argc, char **argv) {
+  struct value v = {.kind = argc > 1 ? TEXT : NUMBER};
+  printf("%g\n", careless(&v));
+  return 0;
+}
+```
+
+The compiler adds a comparison of the tag where you use a member. Inside the right `case` it is redundant, and the optimizer removes it. Where you did not test the tag, it is what stops the program:
+
+```console run
+$ weavec-cc -O2 value.c -o value
+$ ./value
+0
+$ ./value text
+weavec: union-member at value.c:25:61: 'number' read while 'kind' is 1
+...
+```
+
+When you change what is stored:
+
+1. Free what the old member owns.
+2. Set the tag. This clears the union.
+3. Set the new member.
+
+```c accepted
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+
+void set_number(struct value *v, double number) {
+  if (v->kind == TEXT) {
+    free(v->as.text);
+    v->as.text = NULL;
+  }
+  v->kind = NUMBER;
+  v->as.number = number;
+}
+```
+
+Copy the whole struct and not the union alone, and do not take the address of a member. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`.
+
+A union with no tag can still be read as any member that holds no pointer, as you would to see the bits of a `float`.
+
+## A struct that begins with another
+
+A common header, with a type in it, followed by the rest:
+
+```c accepted
+enum { TYPE_STRING = 1 };
+struct object { int type; };
+struct string {
+  struct object header;
+  size_t length;
+};
+
+size_t length_of(struct object *o) {
+  return o->type == TYPE_STRING ? ((struct string *)o)->length : 0;
+}
+```
+
+Going from `struct string` to its header needs no check. Going back asks the runtime whether a `struct string` is really there. If not, the program stops with `bad-cast`.
+
+## void pointers
+
+A callback often receives its context as `void *`. Convert it as you always have:
+
+```c accepted
+struct server { int port; };
+
+int on_request(void *context) {
+  struct server *server = context;
+  return server->port;
+}
+```
+
+The conversion is checked the same way, and so is `container_of`, which goes from a member to the struct around it.
+
+The runtime knows the type of every heap block whose allocation says so, such as `malloc(sizeof *p)`. It also knows the type of each global, and of each local of a safe function that becomes a `void *`. Memory it knows nothing about, such as a mapping, is believed. `WEAVEC_RT_STATS=1` counts those conversions.
+
+## The rules behind this
+
+[pointer-cast](/reference/rules/pointer-cast/), [union-pointer](/reference/rules/union-pointer/) and [pointer-bytes](/reference/rules/pointer-bytes/).

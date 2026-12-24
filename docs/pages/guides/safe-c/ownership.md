@@ -1,6 +1,232 @@
 ---
-title: guides/safe-c/ownership
-description: STUB
+title: Ownership
+description: Every heap block in Safe C has one owner. How to write constructors, destructors, setters, realloc and containers that the compiler accepts, with WEAVEC_OWNED.
+lead: Every heap block has one owner, the pointer responsible for freeing it. Say which one it is, and the compiler finds leaks, double frees and uses after free before the program runs.
 ---
 
-Stub.
+## Owners and borrows
+
+`WEAVEC_OWNED` marks an owner. What it means depends on where it is:
+
+| On a         | It means                                                            |
+| ------------ | ------------------------------------------------------------------- |
+| Result       | The caller gets a block, and has to free it                         |
+| Parameter    | The function takes the block from its caller, and frees or keeps it |
+| Struct field | The struct is responsible for the block                             |
+
+A local becomes an owner when it receives one, for example from `malloc`. Any other pointer _borrows_: it can be used while the owner still has the block. Pointer parameters without the annotation are borrows, so most functions need nothing.
+
+Here is a constructor and its destructor:
+
+```c accepted
+struct item {
+  char *WEAVEC_OWNED name;
+  int count;
+};
+
+void item_free(struct item *WEAVEC_OWNED item) {
+  if (!item)
+    return;
+  free(item->name);
+  free(item);
+}
+
+struct item *WEAVEC_OWNED item_new(const char *WEAVEC_NULL_TERMINATED name) {
+  struct item *item = calloc(1, sizeof *item);
+  if (!item)
+    return NULL;
+  item->name = strdup(name);
+  if (!item->name) {
+    item_free(item);
+    return NULL;
+  }
+  return item;
+}
+```
+
+Forget `free(item->name)` and `item_free` does not compile. Neither does an early return in `item_new` that drops `item`:
+
+```c rejected owner-leak
+int item_check(const char *WEAVEC_NULL_TERMINATED name) {
+  char *copy = strdup(name);
+  if (!copy)
+    return -1;
+  if (copy[0] == '#')
+    return 0;   // copy is lost here
+  free(copy);
+  return 1;
+}
+```
+
+The compiler starts every local at zero, so `goto fail` works too: at the label, each owner is null or holds its block, and freeing null does nothing.
+
+## Replace what a field owns
+
+Make the new value first. If that fails, the struct is as it was. Then free the old one:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+
+int item_rename(struct item *item, const char *WEAVEC_NULL_TERMINATED name) {
+  char *copy = strdup(name);
+  if (!copy)
+    return -1;
+  free(item->name);
+  item->name = copy;
+  return 0;
+}
+```
+
+Assigning over an owner that may still hold a block is `owner-leak`.
+
+## Grow a block with realloc
+
+`realloc` takes the old block only when it succeeds. Keep the result in a new local, test it, then store it:
+
+```c accepted
+struct bytes {
+  unsigned char *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) data;
+  size_t capacity;
+};
+
+int bytes_grow(struct bytes *b) {
+  size_t capacity = b->capacity ? 2 * b->capacity : 64;
+  unsigned char *data = realloc(b->data, capacity);
+  if (!data)
+    return -1;   // b->data still owns the old block
+  b->data = data;
+  b->capacity = capacity;
+  return 0;
+}
+```
+
+`p = realloc(p, size)` is rejected, because it leaks the block when it fails.
+
+A pointer into the old block is no good after it has grown:
+
+```c rejected stale-borrow
+struct bytes {
+  unsigned char *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) data;
+  size_t capacity;
+};
+int bytes_grow(struct bytes *b);
+
+int first_after(struct bytes *b) {
+  unsigned char *first = b->data;
+  if (bytes_grow(b))
+    return -1;
+  return *first;   // the block may have moved
+}
+```
+
+Take the pointer again after the call, or keep an index.
+
+## Containers of owners
+
+An array can own its elements as well as itself. Each `*` has its own annotation:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+void item_free(struct item *WEAVEC_OWNED item);
+
+struct items {
+  struct item *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) data;
+  size_t length, capacity;
+};
+
+struct item *WEAVEC_OWNED items_pop(struct items *v) {
+  if (v->length == 0)
+    return NULL;
+  struct item *WEAVEC_OWNED item = v->data[--v->length];
+  v->data[v->length] = NULL;
+  return item;
+}
+
+void items_clear(struct items *v) {
+  while (v->length > 0)
+    item_free(items_pop(v));
+  free(v->data);
+  v->data = NULL;
+  v->capacity = 0;
+}
+```
+
+To move an owner out of an element, take it and set the element to null in the next statement. That way, no two places ever own the same block.
+
+A linked list owns each next node, and you edit it through a pointer to the link:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int value; };
+
+void list_remove(struct node *WEAVEC_OWNED *head, int value) {
+  struct node *WEAVEC_OWNED *link = head;
+  while (*link) {
+    if ((*link)->value == value) {
+      struct node *WEAVEC_OWNED found = *link;
+      *link = found->next;
+      found->next = NULL;
+      free(found);
+      return;
+    }
+    link = &(*link)->next;
+  }
+}
+```
+
+## Pointers a function keeps
+
+A function may use a parameter while it runs. If it stores it somewhere that lasts longer, say so with `WEAVEC_ESCAPES`. If it returns it, use `WEAVEC_LIFETIMEBOUND`:
+
+```c accepted
+struct node { struct node *next; int value; };
+struct queue { struct node *last; };
+
+void remember(struct queue *q, struct node *WEAVEC_ESCAPES n) { q->last = n; }
+
+struct node *second(struct node *n WEAVEC_LIFETIMEBOUND) {
+  return n->next ? n->next : n;
+}
+```
+
+An argument that is kept must not point into the stack. A caller that passes the address of a local is stopped with `stack-escape`.
+
+A struct that lives on the stack and holds a borrowed pointer, such as a cursor over some text, marks the field `WEAVEC_BORROWED`:
+
+```c accepted
+struct cursor {
+  const char *WEAVEC_BORROWED WEAVEC_COUNTED_BY(length) text;
+  size_t length, offset;
+};
+
+int next(struct cursor *c) {
+  return c->offset < c->length ? c->text[c->offset++] : -1;
+}
+
+int first(const char *WEAVEC_COUNTED_BY(length) text, size_t length) {
+  struct cursor c = {text, length, 0};
+  return next(&c);
+}
+```
+
+## Pointers that only refer
+
+A pointer field with neither annotation is a _reference_: a parent pointer, a cache entry, the last element of a list. You can store one whenever you like. The rules do not follow it, so the runtime does.
+
+A block that a reference points to is not reused while the reference is there. If the block is freed anyway and something reads it through the reference, a checked build stops with `heap-use-after-free`. A [fast build](/guides/builds/) reads a block of zeros, and never another object.
+
+Every such store makes a freed block wait for a sweep. In a structure made of raw pointers between nodes, that has a cost. `weavec-cc --weavec-audit` lists each reference and how many stores go through it. An owner or an index in its place avoids it.
+
+## Structs that hold owners
+
+- **Copying** such a struct moves its owners to the copy.
+- **A struct you keep by value** has no block of its own to free. Give its destructor a `WEAVEC_DROPS` parameter: it releases what is inside and leaves it null, and the compiler checks that callers reach it.
+- **`const` matters.** A call that receives a non-`const` pointer to a struct may change the owners in it, so it ends your borrows from them. Take `const` in functions that only read.
+- **Callbacks** carry the annotations in their type: `void (*release)(void *WEAVEC_OWNED)`.
+
+## The address of a local
+
+You can take the address of a local. If it might outlive the local's scope, the compiler puts the local on the heap instead, so a pointer that is kept too long still reaches only that object. `-Rpass=weavec-safe` lists the locals it moved.
+
+## The rules behind this
+
+[owner-moved](/reference/rules/owner-moved/), [owner-leak](/reference/rules/owner-leak/), [owner-source](/reference/rules/owner-source/), [owner-path](/reference/rules/owner-path/), [owner-slot](/reference/rules/owner-slot/), [stale-borrow](/reference/rules/stale-borrow/), [call-alias](/reference/rules/call-alias/) and [escape](/reference/rules/escape/).

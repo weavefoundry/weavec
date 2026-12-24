@@ -1,119 +1,121 @@
 ---
-title: Call code WeaveC did not compile
-description: Write contracts for the libraries a safe program calls, so that every call that leaves the checked code is bounded, owned and listed.
+title: Call other libraries
+description: Safe code can call a library WeaveC did not compile once a contract says what the library does with each pointer. How to write one for zlib, SQLite or your own.
+lead: A safe program still calls zlib, SQLite and the operating system. WeaveC did not compile those, so you tell it what they do with the pointers you pass.
+moved:
+  three-kinds-of-code: /guides/foreign-code/#what-counts-as-other-code
+  what-needs-a-contract: /guides/foreign-code/#what-counts-as-other-code
+  what-happens-without-one: /guides/foreign-code/#your-first-contract
+  writing-a-contract: /guides/foreign-code/#what-to-write
+  counts-that-go-in-and-come-back: /guides/foreign-code/#what-to-write
+  buffers-a-struct-carries: /guides/foreign-code/#members-of-the-librarys-structs
+  handles-and-who-releases-them: /guides/foreign-code/#handles
+  callbacks: /guides/foreign-code/#callbacks-and-globals
+  globals: /guides/foreign-code/#callbacks-and-globals
+  variadic-functions: /guides/foreign-code/#functions-with-variable-arguments
+  giving-a-build-its-contracts: /guides/foreign-code/#use-contracts-without-editing-code
+  what-is-checked-when-the-program-runs: /guides/foreign-code/#what-is-checked
+  reviewing-what-a-program-rests-on: /guides/foreign-code/#what-is-checked
+  limits: /guides/foreign-code/#what-a-contract-cannot-do
 ---
 
-A safe program still calls zlib, SQLite, OpenSSL, the C library and the operating system. None of that code was checked by WeaveC's rules, and most of it was not compiled by `weavec-cc` at all. This guide is about that edge: what a safe function may call, what you write so that it may, and what WeaveC checks there ([RFC 0057](/rfcs/0057-foreign-code-by-contract/)).
+The C library is ready: WeaveC knows what each of its functions does with each pointer. For any other library, you write a **contract**, which is the library's own prototype with [annotations](/reference/annotations/) on its pointers.
 
-## Three kinds of code
+## Your first contract
 
-- **Safe** code is checked when it compiles: a `WEAVEC_SAFE` function, or every function of a unit built with `-fweavec-safe` ([Safe C](/guides/safe-c/), [Safe C++](/guides/safe-cxx/)).
-- **Guarded** code is anything else `weavec-cc` compiled. Every access it makes is guarded when it runs.
-- **Foreign** code is code no input of the link that `weavec-cc` compiled defines: the C library, a system library, a unit built with `-fno-weavec` or by another compiler, assembly, a Rust or Go archive.
+This program compresses a line of text with zlib:
 
-Safe code calls safe and guarded code freely. It reaches foreign code only where something says what the foreign code does with the pointers it is given. That something is a _contract_.
-
-## What needs a contract
-
-A function needs one when a pointer _crosses_ it: a parameter or a result that is a pointer, a function pointer or an array, or a struct passed by value that holds one. A foreign global needs one when it holds a pointer. `int abs(int)` needs nothing. In C++ a reference to a complete object and a class whose kind the rules derive (an owner, a view, a value) need nothing either; a raw pointer crosses as in C.
-
-For the C library and the POSIX headers WeaveC covers, the contract ships with the compiler: the library table has a row for every such function and global (about a thousand), and `scripts/check-table.py` holds it to the platform's headers. `memcpy`, `fopen`, `getenv`, `qsort`, `pthread_create`, `stdout` and `environ` work in safe code with nothing from you.
-
-For every other library, you write the contract.
-
-## What happens without one
-
-A unit that calls a foreign function with no contract compiles: the function might be another unit's. Its summary line counts the calls (`2 calls the link must find`). The link then looks for a definition WeaveC compiled, before the linker runs, and stops when there is none:
-
-```text
-main.o: error: 'lib_fill' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
-main.c:10:24: note: called here, in 'main'
-main.c:10:24: note: say what it does with what it is given: 'WEAVEC_FOREIGN int lib_fill(char *WEAVEC_COUNTED_BY(n) out, int n);'; or compile its library with weavec-cc; or call it from a function that is not safe
-note: 'weavec-cc --weavec-explain foreign-call' explains this rule
-```
-
-The note names the three ways out. There is no flag that turns the rule off.
-
-1. **Write the contract.** The rest of this guide.
-2. **Compile the library with `weavec-cc`.** Its functions are then guarded code. A shared library `weavec-cc` linked whole from its own objects carries a mark that says so, and needs no contract from the programs that load it.
-3. **Call it from a function that is not safe.** Mark the caller `WEAVEC_GUARDED`. The call is unchecked, and the audit lists it with the contract it lacks.
-
-The contract in the note is proposed from the prototype's names and types. It is a guess about code the compiler cannot see. Read the library's documentation and correct it.
-
-## Writing a contract
-
-A contract is the function's prototype written again, marked `WEAVEC_FOREIGN`, with [Safe C's annotations](/reference/annotations/) on its pointers. Put the contracts of a library in a header of your own that includes the library's header first: the language then checks every contract against the library's prototype, so a contract cannot drift from the types.
-
-```c
-// zlib-contracts.h
+```c title="pack.c"
+#include <stdio.h>
 #include <weavec.h>
 #include <zlib.h>
 
-WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED zlibVersion(void);
-WEAVEC_FOREIGN uLong crc32(uLong crc, const Bytef *WEAVEC_COUNTED_BY_OR_NULL(len) buf, uInt len);
+WEAVEC_SAFE_FILE
+
+int main(void) {
+  const char text[] = "to be or not to be, or not to be or to be not";
+  unsigned char packed[64];
+  unsigned long length = sizeof packed;
+  if (compress(packed, &length, (const unsigned char *)text, sizeof text) != Z_OK)
+    return 1;
+  printf("%zu bytes to %lu\n", sizeof text, length);
+  return 0;
+}
+```
+
+It compiles. It does not link, because nothing says what `compress` does:
+
+```console run
+$ weavec-cc -g -O2 -c pack.c
+$ weavec-cc pack.o -lz -o pack
+pack.o: error: 'compress' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
+pack.c:11:7: note: called here, in 'main'
+pack.c:11:7: note: say what it does with what it is given: 'WEAVEC_FOREIGN int compress(Bytef *WEAVEC_COUNTED_BY(*destLen) dest, uLongf *destLen, const Bytef *WEAVEC_COUNTED_BY(sourceLen) source, uLong sourceLen);'; or compile its library with weavec-cc; or call it from a function that is not safe
+note: 'weavec-cc --weavec-explain foreign-call' explains this rule
+```
+
+The error proposes a contract, guessed from the names and types. Check it against the library's documentation. This one is right, so put it in a header of your own, after zlib's:
+
+```c title="zlib-contracts.h"
+#include <weavec.h>
+#include <zlib.h>
+
 WEAVEC_FOREIGN int compress(Bytef *WEAVEC_COUNTED_BY(*destLen) dest, uLongf *destLen,
                             const Bytef *WEAVEC_COUNTED_BY(sourceLen) source, uLong sourceLen);
 ```
 
-The annotations mean what they mean on a function of your program. On a contract they are promises about the library:
-
-| You write                                                            | The library                                                                      |
-| -------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `WEAVEC_COUNTED_BY(n)`, `WEAVEC_SIZED_BY(n)`, `WEAVEC_ENDED_BY(end)` | reads, and writes unless the pointee is `const`, at most that much               |
-| `WEAVEC_NULL_TERMINATED`                                             | reads the string and its terminator                                              |
-| nothing, on a pointer to a complete type                             | uses one object of that type                                                     |
-| nothing, on a pointer to an incomplete type or `void`                | is given no bytes of yours: the pointer is a _handle_                            |
-| `WEAVEC_ESCAPES`                                                     | keeps the pointer after it returns                                               |
-| `WEAVEC_OWNED` on a parameter                                        | releases what it is given                                                        |
-| `WEAVEC_OWNED` on a result, or on the pointee of an out parameter    | gives you something you must release                                             |
-| `WEAVEC_LIFETIMEBOUND` after a parameter's name                      | returns a pointer that lives as long as that argument is not changed or released |
-
-### Counts that go in and come back
-
-`compress` takes the capacity of `dest` through `destLen` and stores the length there. In a contract, and only in one, a count may be `*p`, where `p` is a parameter that points to an integer. The count is what `p` points to when the call is made.
-
-```c
-#include "zlib-contracts.h"
-
-unsigned long pack(const unsigned char *WEAVEC_COUNTED_BY(n) in, unsigned long n) {
-  unsigned char out[64];
-  unsigned long len = sizeof(out);
-  return compress(out, &len, in, n) == Z_OK ? len : 0;
-}
+```diff lang="c" title="pack.c"
+-#include <zlib.h>
++#include "zlib-contracts.h"
 ```
 
-If `len` were 4200, the program would stop at the call:
-
-```text
-weavec: pointer-out-of-bounds at pack.c:6:10: write of 4200 bytes at 0x16d6d6f00
-weavec: 0x16d6d6f00 is 0 bytes inside the 64-byte bounds of the pointer at 0x16d6d6f00
-weavec: the contract is declared at ./zlib-contracts.h:7:20
+```console run
+$ weavec-cc -g -O2 pack.c -lz -o pack
+$ ./pack
+46 bytes to 33
 ```
 
-### Buffers a struct carries
+Every call is now checked against the contract. Pass a length that `packed` does not have, and the program stops before zlib writes anything:
 
-zlib's stream interface names its buffers in the members of `z_stream`, which is the library's struct. `WEAVEC_FOREIGN_FIELD` gives a member of a struct you do not define the annotation its declaration would carry:
-
-```c
-WEAVEC_FOREIGN_FIELD(z_stream, next_in, WEAVEC_COUNTED_BY(avail_in));
-WEAVEC_FOREIGN_FIELD(z_stream, next_out, WEAVEC_COUNTED_BY(avail_out));
-WEAVEC_FOREIGN_FIELD(z_stream, msg, WEAVEC_NULL_TERMINATED_OR_NULL);
-
-WEAVEC_FOREIGN int deflateInit_(z_streamp strm, int level, const char *WEAVEC_NULL_TERMINATED version,
-                                int stream_size);
-WEAVEC_FOREIGN int deflate(z_streamp strm, int flush);
-WEAVEC_FOREIGN int deflateEnd(z_streamp strm);
+```console run
+$ sed 's/= sizeof packed/= 4200/' pack.c > wrong.c
+$ weavec-cc -g -O2 wrong.c -lz -o wrong
+$ ./wrong
+weavec: pointer-out-of-bounds at wrong.c:11:7: write of 4200 bytes at 0x7ffecf2c2e20
+...
+weavec: 0x7ffecf2c2e20 is 0 bytes inside the 64-byte bounds of the pointer at 0x7ffecf2c2e20
+weavec: the contract is declared at ./zlib-contracts.h:4:20
+...
 ```
 
-From there the members are [typed memory](/guides/safe-c/): a safe function stores the pointer and its count together, and a pointer loaded from the member has the member's bound. `deflate`'s contract gives the library one `z_stream`; the members say what the stream's pointers reach. A member's bound is a count: a struct with a member that `WEAVEC_ENDED_BY` bounds is not given to foreign code (`bad-annotation`), because typed memory keeps a count beside a member's pointer and no end.
+Because your header includes the library's, the compiler compares the two declarations. If a new version of the library changes the prototype, your contract stops compiling.
 
-### Handles, and who releases them
+## What to write
 
-Nothing in a prototype says who owns a handle, and the proposal never guesses. This is the part of a contract that turns a use after a release into a compile error, so write it first:
+On a contract, each annotation is a promise about the library:
 
-```c
+| You write                                                        | The library                                                                      |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `WEAVEC_COUNTED_BY(n)`, `WEAVEC_SIZED_BY(n)`                     | Uses at most `n` elements, or bytes. It writes them only if they are not `const` |
+| `WEAVEC_COUNTED_BY(*n)`                                          | The same, with the count read through the pointer `n` when the call is made      |
+| `WEAVEC_NULL_TERMINATED`                                         | Reads a string                                                                   |
+| Nothing, on a pointer to a struct                                | Uses one struct                                                                  |
+| Nothing, on a `void *` or a pointer to a type it does not define | Gets a handle, and none of your memory                                           |
+| `WEAVEC_ESCAPES`                                                 | Keeps the pointer after it returns                                               |
+| `WEAVEC_OWNED` on a parameter                                    | Releases it                                                                      |
+| `WEAVEC_OWNED` on a result                                       | Hands you something to release                                                   |
+| `WEAVEC_LIFETIMEBOUND`                                           | Returns a pointer that is good for as long as this argument is                   |
+
+A function that takes and returns no pointers, such as `int zlibCompileFlags(void)`, needs no contract.
+
+## Handles
+
+Most libraries give you a handle and expect it back. No prototype says so, and the proposed contract never guesses it, so this is the part to write with care. For a database with prepared statements:
+
+```c accepted
 struct db;
 struct stmt;
+
 WEAVEC_FOREIGN int db_prepare(struct db *db, const char *WEAVEC_NULL_TERMINATED sql,
                               struct stmt *WEAVEC_OWNED *out);
 WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL
@@ -121,74 +123,91 @@ db_text(struct stmt *stmt WEAVEC_LIFETIMEBOUND, int column);
 WEAVEC_FOREIGN int db_finalize(struct stmt *WEAVEC_OWNED stmt);
 ```
 
-With these, [ownership's rules](/guides/safe-c/) hold for the statement as for a block of your own: reading `db_text`'s result after `db_finalize` is `stale-borrow`, a statement that is never finalized is `owner-leak`, and a second `db_finalize` is `owner-moved`. All three are errors when the unit compiles.
+[Ownership](/guides/safe-c/ownership/) now covers statements too, and three classic mistakes no longer compile: forgetting `db_finalize`, calling it twice, and using text from a statement after it is gone.
 
-In safe C++ an owner is an object, not an annotation. Hold the handle in a `std::unique_ptr` whose deleter makes the releasing call, and mark the deleter, and the function that first takes the handle from the library, `WEAVEC_GUARDED`. Everything else uses the owner.
+```c rejected stale-borrow
+struct db;
+struct stmt;
+WEAVEC_FOREIGN int db_prepare(struct db *db, const char *WEAVEC_NULL_TERMINATED sql,
+                              struct stmt *WEAVEC_OWNED *out);
+WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL
+db_text(struct stmt *stmt WEAVEC_LIFETIMEBOUND, int column);
+WEAVEC_FOREIGN int db_finalize(struct stmt *WEAVEC_OWNED stmt);
 
-### Callbacks
+void print_name(struct db *db) {
+  struct stmt *stmt = NULL;
+  if (db_prepare(db, "select name from users", &stmt) != 0)
+    return;
+  const char *name = db_text(stmt, 0);
+  db_finalize(stmt);
+  if (name)
+    puts(name);   // the text belonged to the statement
+}
+```
 
-A function-pointer parameter's type says the bounds of what the library will pass. The function you pass must declare the same bounds (the error, `call-args`, carries the fix that writes them), and the `void *` that travels with it is `WEAVEC_ESCAPES` when the library keeps it:
+In C++, hold the handle in a `std::unique_ptr` whose deleter releases it. Mark the deleter, and the function that gets the handle from the library, `WEAVEC_GUARDED`. The rest of the program uses the `unique_ptr`.
+
+## Members of the library's structs
+
+Some libraries take their buffers in a struct. `WEAVEC_FOREIGN_FIELD` annotates a member of a struct that you cannot edit:
 
 ```c
+WEAVEC_FOREIGN_FIELD(z_stream, next_in, WEAVEC_COUNTED_BY(avail_in));
+WEAVEC_FOREIGN_FIELD(z_stream, next_out, WEAVEC_COUNTED_BY(avail_out));
+
+WEAVEC_FOREIGN int deflate(z_streamp stream, int flush);
+```
+
+Set the pointer and its count in adjacent statements, as with [a struct of your own](/guides/safe-c/bounds/#keep-a-pointer-and-its-count-together).
+
+## Callbacks and globals
+
+For a callback, annotate the type of the function. Yours then has to declare the same bounds. If the library keeps the context pointer, mark it `WEAVEC_ESCAPES`:
+
+```c accepted
+struct loop;
 typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
 WEAVEC_FOREIGN void loop_listen(struct loop *loop, on_data callback, void *WEAVEC_ESCAPES user);
 ```
 
-A local's address passed as `user` is then `escape`: the library would keep a pointer into a frame that returns.
+A global that holds a pointer is declared again too:
 
-### Globals
-
-A foreign global that holds a pointer is declared again the same way:
-
-```c
-WEAVEC_FOREIGN extern const char *WEAVEC_NULL_TERMINATED lib_version;
+```c accepted
+WEAVEC_FOREIGN extern const char *WEAVEC_NULL_TERMINATED library_version;
 ```
 
-### Variadic functions
+## Functions with variable arguments
 
-A variadic foreign function is callable when its declaration has a `format` attribute (the arguments are checked against the format, as `printf`'s are) or when no pointer passes through `...` (`open(path, flags, 0644)`). A pointer through `...` with no format is the one `foreign-call` reported when the unit compiles: no contract can say what `ioctl` does with its third argument. Make that call in a `WEAVEC_GUARDED` function. (In C, the same call of a variadic function that the program's own header declares, with no contract, is the [`variadic`](/reference/rules/#variadic) rule's error: the function may be another unit's.)
+A function that takes a format, and is declared with a `format` attribute, is checked as `printf` is. Integers can go through `...` anywhere. A _pointer_ through `...` with no format, as in most uses of `ioctl`, cannot be described by a contract. Make that call in a small `WEAVEC_GUARDED` function.
 
-## Giving a build its contracts
+## Use contracts without editing code
 
-Include the contracts' header where the library is used, or let the build do it:
+`-fweavec-contracts` includes a header of contracts in every file of a build:
 
 ```sh
-weavec-cc -fweavec-safe -fweavec-contracts=zlib-contracts.h -c pack.c
+weavec-cc -fweavec-contracts=zlib-contracts.h -c pack.c
 ```
 
-`-fweavec-contracts=<header>` includes the header in every C and C++ unit, after the command line's own `-include` files, and may be given more than once. A contract may come before or after the library's own prototype.
+This works for guarded code as well. An existing program does not need contracts, but with them, a buffer that is too short for the library is caught at the call.
 
-Guarded code needs no contract and gets no error. Where a contract is in scope, its calls are guarded too: each pointer argument is tested against the shadow over the bytes the contract states, before the library runs. That makes `-fweavec-contracts` useful for code you have not converted: give an unmodified program its libraries' contracts, and a bug that passed a short buffer to the library stops at the call.
+## What is checked
 
-## What is checked when the program runs
+**At each call,** the size the contract gives is compared with the memory you pass.
 
-- **At the call.** The bytes the contract lets the library use through each pointer are compared with the bound the caller holds (declared, passed, or [found](/guides/safe-c/)). A count past it stops with `pointer-out-of-bounds`, or in guarded code with the guard's own kind, and the report names the contract's declaration.
-- **What comes back.** A result, a pointer stored through a parameter, and what a callback receives arrive with the bound the contract declares. Where WeaveC has a record of the memory (the library allocated it with the process's `malloc`), the declared bound is compared with the record once; where it has none (the library's static data, its own allocator), the bound is believed.
-- **A wrong contract, in the checked build.** `-fweavec-safe-checks=full` watches the bytes after each buffer a contract lets the library write (and after each your own contract says it only reads), where the buffer ends its object, and stops when the call returns and they have changed:
+**When the call returns,** a result has the bound that the contract states. If the runtime has a record of the memory, it checks that. Otherwise it believes you.
 
-```text
-weavec: foreign-overflow at main.c:31:10: 'lib_fill_past' wrote past the 16 bytes its contract gives argument 1, at 0x16fdff240
-weavec: the contract is declared at ./contracts.h:9:20
-```
+**In [the checked build](/guides/builds/),** the runtime also watches the bytes after each buffer. If the library wrote past what its contract allows, the program stops with [`foreign-overflow`](/reference/reports/#foreign-overflow).
 
-Run your tests in the checked build. The fast build does not make this check.
+**At the link,** `-fweavec-summary` ends with `closed` when every call out of the program has a contract. [The audit](/guides/audit/) lists them all.
 
-## Reviewing what a program rests on
+## What a contract cannot do
 
-`-fweavec-summary` says what a link found:
+- Nothing proves that it is true. Review contracts as you would review `unsafe` code.
+- It says nothing about what the library does with its own memory. To check that, [compile the library with `weavec-cc`](/guides/build-integration/) as well. Then you need no contract.
+- It cannot describe a member function of a C++ class from the library. If a raw pointer crosses one, call it from a `WEAVEC_GUARDED` function.
 
-```text
-weavec: prog: 14 objects, 14 safe; 96 types, 212 functions and 9 globals agree; 9 foreign functions by contract, 21 with nothing crossing; closed
-```
+## What counts as other code
 
-`closed` means every call that leaves the code WeaveC compiled has a contract. `weavec-cc --weavec-audit <ledgers>` begins with the same statement, then lists every declared contract with where it is written, the row it means and the number of safe and guarded callers, the library table's rows the program uses by header, and every call guarded code makes with no contract. The contracts are the program's trusted statements, as `unsafe` blocks are a Rust program's: that list is what a review reads.
+Code is _foreign_ when nothing `weavec-cc` compiled defines it: system libraries, assembly, files built with `-fno-weavec`, or a Rust or Go archive. A shared library that `weavec-cc` built whole is not foreign. Neither is the C++ standard library.
 
-## Limits
-
-- A contract is trusted. Nothing proves the library does no more than it says, and the fast build does not look. A contract that gives the library less than it writes is an overflow only the checked build reports, and only where the buffer ends its object.
-- What the library does inside its own memory is not checked.
-- The link's check is made by `weavec-cc`. A link by another driver or by the linker directly compares nothing; the ledger then lists the calls no link checked (`expects`).
-- A shared library that was not linked whole from WeaveC's objects is foreign to the programs that call it, even if some of its code was guarded.
-- A member function of a foreign C++ class cannot be declared again outside its class. Where a raw pointer crosses one, call it from a function that is not safe.
-
-The rule's page, [`foreign-call`](/reference/rules/#foreign-call), has each form with an example that compiles; [the guarantees](/reference/guarantees/) state (F1) to (F4) and what they rest on.
+The rule is [foreign-call](/reference/rules/foreign-call/), and the design is [RFC 0057](/rfcs/0057-foreign-code-by-contract/).

@@ -37,21 +37,21 @@ export const sections = [
         page('Safe C', 'guides/safe-c'),
         page('Bounds', 'guides/safe-c/bounds'),
         page('Ownership', 'guides/safe-c/ownership'),
-        page('One of several types', 'guides/safe-c/variants'),
+        page('Values of several types', 'guides/safe-c/variants'),
         page('Convert existing C', 'guides/convert-c'),
       ]),
       group('Write Safe C++', [
         page('Safe C++', 'guides/safe-cxx'),
-        page('Borrows and views', 'guides/safe-cxx/borrows'),
-        page('Patterns that compile', 'guides/safe-cxx/patterns'),
+        page('Borrows and lifetimes', 'guides/safe-cxx/borrows'),
+        page('Patterns', 'guides/safe-cxx/patterns'),
         page('Threads', 'guides/safe-cxx/threads'),
         page('Convert existing C++', 'guides/convert-cxx'),
       ]),
       group('Both languages', [
         page('Fast and checked builds', 'guides/builds'),
-        page('Foreign code', 'guides/foreign-code'),
+        page('Call other libraries', 'guides/foreign-code'),
         page('Audit what is trusted', 'guides/audit'),
-        page('Work with AI agents', 'guides/agents'),
+        page('Work with coding agents', 'guides/agents'),
       ]),
     ],
   },
@@ -68,7 +68,7 @@ export const sections = [
         page('Ledger and audit', 'reference/ledger'),
       ]),
       group('Language', [
-        page('The weavec.h header', 'reference/annotations'),
+        page('weavec.h', 'reference/annotations'),
         page('Safe C and C++ rules', 'reference/rules'),
         ...ruleGroups.map(({ label, rules }) =>
           group(
@@ -80,6 +80,7 @@ export const sections = [
       ]),
       group('What is promised', [
         page('Safety guarantees', 'reference/guarantees'),
+        page('The precise statement', 'reference/specification'),
         page('Undefined behavior', 'reference/undefined'),
         page('Compatibility', 'reference/compatibility'),
         page('Troubleshooting', 'reference/troubleshooting'),

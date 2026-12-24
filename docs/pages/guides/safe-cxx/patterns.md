@@ -1,6 +1,420 @@
 ---
-title: guides/safe-cxx/patterns
-description: STUB
+title: Patterns
+description: Complete Safe C++ examples to start from, each one compiled by WeaveC. A value class, a tree, a lexer, a class hierarchy, a variant, a cache, callbacks and shared state.
+lead: Code to start from. Every example on this page is compiled as safe C++ when the documentation is checked.
 ---
 
-Stub.
+## A class that owns its data
+
+Take what you keep by value, and move it in. Return a pointer or a reference to what you hold: it is a borrow from the object, and callers are held to that.
+
+```cpp accepted
+struct Item { int id = 0; std::string name; std::vector<std::string> tags; };
+
+class Inventory {
+public:
+  void add(Item item) { items_.push_back(std::move(item)); }
+  const Item *find(int id) const {
+    for (const Item &item : items_)
+      if (item.id == id)
+        return &item;
+    return nullptr;
+  }
+  bool rename(int id, std::string name) {
+    for (Item &item : items_)
+      if (item.id == id) {
+        item.name = std::move(name);   // changes an element, not the vector
+        return true;
+      }
+    return false;
+  }
+  bool remove(int id) {
+    return std::erase_if(items_, [id](const Item &item) { return item.id == id; }) != 0;
+  }
+private:
+  std::vector<Item> items_;
+};
+```
+
+## A tree with parent pointers
+
+Children are owned by `std::unique_ptr`. The parent is a plain pointer, for looking and not for changing. Take pointers from the owner after the child is in place, since moving a `unique_ptr` ends the borrows from it.
+
+```cpp accepted
+struct Node {
+  std::string label;
+  std::vector<std::unique_ptr<Node>> children;
+  const Node *parent = nullptr;
+
+  Node *add(std::string text) WEAVEC_ESCAPES { // keeps `this` in the child
+    auto child = std::make_unique<Node>();
+    child->label = std::move(text);
+    child->parent = this;
+    children.push_back(std::move(child));
+    return children.back().get();        // taken from the owner
+  }
+  int depth() const { return parent != nullptr ? parent->depth() + 1 : 0; }
+  std::size_t count() const {
+    std::size_t total = 1;
+    for (const auto &child : children)
+      total += child->count();
+    return total;
+  }
+};
+```
+
+## A lexer that returns views
+
+A token with a `std::string_view` points into the source. A function can return such tokens for a source that its caller passed in. When tokens have to outlive the text, give them strings.
+
+```cpp accepted
+struct Token { std::string_view text; int line = 0; };
+
+std::vector<Token> lex(std::string_view source) {
+  std::vector<Token> tokens;
+  std::size_t start = 0;
+  int line = 1;
+  for (std::size_t i = 0; i <= source.size(); ++i) {
+    if (i < source.size() && source[i] != ' ' && source[i] != '\n')
+      continue;
+    if (i > start)
+      tokens.push_back(Token{source.substr(start, i - start), line});
+    if (i < source.size() && source[i] == '\n')
+      ++line;
+    start = i + 1;
+  }
+  return tokens;                         // views of what the caller keeps
+}
+
+struct OwnedToken { std::string text; int line = 0; };
+
+std::vector<OwnedToken> lex_file(const std::string &contents) {
+  std::vector<OwnedToken> owned;
+  for (const Token &token : lex(contents))
+    owned.push_back(OwnedToken{std::string(token.text), token.line});
+  return owned;
+}
+```
+
+## A class hierarchy
+
+A `switch` on a kind and a `static_cast` is fine as it is. The cast is checked when it runs, and a wrong one stops with [`bad-cast`](/reference/reports/#bad-cast). `dynamic_cast` works too, and costs more.
+
+```cpp accepted
+enum class Kind { Literal, Binary };
+struct Expr { Kind kind; explicit Expr(Kind k) : kind(k) {} virtual ~Expr() = default; };
+struct Literal final : Expr { double value = 0; Literal() : Expr(Kind::Literal) {} };
+struct Binary final : Expr {
+  char op = '+';
+  std::unique_ptr<Expr> left, right;
+  Binary() : Expr(Kind::Binary) {}
+};
+
+double evaluate(const Expr &expr) {
+  switch (expr.kind) {
+  case Kind::Literal:
+    return static_cast<const Literal &>(expr).value;
+  case Kind::Binary: {
+    const auto &binary = static_cast<const Binary &>(expr);
+    const double a = evaluate(*binary.left), b = evaluate(*binary.right);
+    return binary.op == '+' ? a + b : a * b;
+  }
+  }
+  return 0;
+}
+```
+
+## A variant
+
+Use `std::variant` instead of a union. A reference to what it holds ends when you assign the variant.
+
+```cpp accepted
+struct Number { double value = 0; };
+struct Text { std::string value; };
+struct List;
+using Value = std::variant<Number, Text, std::unique_ptr<List>>;
+struct List { std::vector<Value> items; };
+
+std::size_t size_of(const Value &value) {
+  struct Visitor {
+    std::size_t operator()(const Number &) const { return 1; }
+    std::size_t operator()(const Text &text) const { return text.value.size(); }
+    std::size_t operator()(const std::unique_ptr<List> &list) const {
+      std::size_t total = 0;
+      for (const Value &item : list->items)
+        total += size_of(item);
+      return total;
+    }
+  };
+  return std::visit(Visitor{}, value);
+}
+```
+
+## An index instead of a pointer
+
+When objects refer to each other and come and go, keep indices or keys, and look the object up when you need it. A number cannot dangle.
+
+```cpp accepted
+struct Employee { std::string name; std::optional<std::size_t> manager; };
+
+class Directory {
+public:
+  std::size_t add(std::string name, std::optional<std::size_t> manager) {
+    people_.push_back(Employee{std::move(name), manager});
+    return people_.size() - 1;
+  }
+  std::string chain(std::size_t who) const {
+    std::string out = people_.at(who).name;
+    for (auto next = people_.at(who).manager; next; next = people_.at(*next).manager)
+      out += " < " + people_.at(*next).name;
+    return out;
+  }
+private:
+  std::vector<Employee> people_;
+};
+```
+
+## An LRU cache
+
+The map owns the entries. The order is a list of links between them that own nothing, so they can be changed through plain pointers. A pointer kept in memory to something that owns a string could not be: that is [`owner-path`](/reference/rules/owner-path/).
+
+```cpp accepted
+struct Link {                              // owns nothing
+  int key = 0;
+  Link *newer = nullptr;
+  Link *older = nullptr;
+};
+struct Entry {
+  std::string value;
+  Link link;
+};
+
+struct Order {
+  Link *newest = nullptr;
+  Link *oldest = nullptr;
+  void unlink(Link *link) {
+    if (link->newer != nullptr) link->newer->older = link->older; else newest = link->older;
+    if (link->older != nullptr) link->older->newer = link->newer; else oldest = link->newer;
+    link->newer = nullptr;
+    link->older = nullptr;
+  }
+  void push(Link *WEAVEC_ESCAPES link) { // keeps the link
+    link->older = newest;
+    if (newest != nullptr) newest->newer = link; else oldest = link;
+    newest = link;
+  }
+};
+
+class Cache {
+public:
+  explicit Cache(std::size_t capacity) : capacity_(capacity) {}
+  const std::string *get(int key) {
+    const auto found = entries_.find(key);
+    if (found == entries_.end())
+      return nullptr;
+    Entry &entry = *found->second;
+    order_.unlink(&entry.link);
+    order_.push(&entry.link);
+    return &entry.value;
+  }
+  void put(int key, std::string value) {
+    if (const auto found = entries_.find(key); found != entries_.end()) {
+      Entry &entry = *found->second;
+      entry.value = std::move(value);
+      order_.unlink(&entry.link);
+      order_.push(&entry.link);
+      return;
+    }
+    if (entries_.size() == capacity_ && order_.oldest != nullptr) {
+      const int evicted = order_.oldest->key;
+      order_.unlink(order_.oldest);
+      entries_.erase(evicted);
+    }
+    auto entry = std::make_unique<Entry>();
+    entry->value = std::move(value);
+    entry->link.key = key;
+    const auto placed = entries_.emplace(key, std::move(entry)).first;
+    order_.push(&placed->second->link);    // taken from the owner
+  }
+private:
+  std::size_t capacity_;
+  std::unordered_map<int, std::unique_ptr<Entry>> entries_;
+  Order order_;
+};
+```
+
+## Callbacks
+
+Whether a callable is _used_ or _kept_ decides how it captures.
+
+- **Used during the call:** take it as a template parameter, or as a `const std::function<…> &`. It can capture by reference.
+- **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference, `this` or a pointer.
+
+```cpp accepted
+template <typename F> void each_even(const std::vector<int> &values, F visit) {
+  for (int value : values)
+    if (value % 2 == 0)
+      visit(value);
+}
+
+int sum_changed(const std::vector<int> &values, const std::function<int(int)> &change) {
+  int total = 0;
+  for (int value : values)
+    total += change(value);
+  return total;
+}
+
+int use(const std::vector<int> &values) {
+  int evens = 0;
+  each_even(values, [&](int) { ++evens; });               // used during the call
+  const int scale = 3;
+  return evens + sum_changed(values, [&](int value) { return value * scale; });
+}
+
+class Button {
+public:
+  void on_click(std::function<void()> handler) { handlers_.push_back(std::move(handler)); }
+  void click() const {
+    for (const auto &handler : handlers_)
+      handler();
+  }
+private:
+  std::vector<std::function<void()>> handlers_;
+};
+
+void wire(Button &button, std::shared_ptr<int> clicks) {
+  button.on_click([clicks] { ++*clicks; });                // kept: captures by value
+}
+```
+
+If a kept callback needs the object it belongs to, pass that object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
+
+## Shared objects
+
+`std::shared_ptr<const T>` shares an object that nobody changes, and the rules cover it completely.
+
+```cpp accepted
+struct Config { std::string name; std::vector<std::string> paths; };
+
+class Service {
+public:
+  explicit Service(std::shared_ptr<const Config> config) : config_(std::move(config)) {}
+  const std::string &name() const { return config_->name; }
+private:
+  std::shared_ptr<const Config> config_;
+};
+
+std::vector<Service> start(std::size_t count, Config config) {
+  const auto shared = std::make_shared<const Config>(std::move(config));
+  std::vector<Service> services;
+  for (std::size_t i = 0; i < count; ++i)
+    services.emplace_back(shared);
+  return services;
+}
+```
+
+An object that changes while it is shared needs more care, because the other holders are out of sight. Say so on the class:
+
+```cpp accepted
+class WEAVEC_ALIASED Environment {
+public:
+  void log(const std::string &line) { lines_.push_back(line); }
+
+private:
+  std::vector<std::string> lines_;
+};
+
+class Database {
+public:
+  explicit Database(Environment *WEAVEC_ESCAPES environment) : environment_(environment) {}
+  void open() { environment_->log("open"); }
+
+private:
+  Environment *environment_;
+};
+```
+
+An aliased class cannot hold a `std::variant`, a `std::any` or a `std::function`. A borrow from one that somebody else changes is caught in [the checked build](/guides/builds/), when it runs. If threads share the object, see [Threads](/guides/safe-cxx/threads/).
+
+## A class around a C handle
+
+A class that manages a handle or raw memory _is_ an owner, so the rules have nothing to say about its inside. Keep it small, and mark it `WEAVEC_GUARDED`. Everything else uses it as it would a `std::vector`.
+
+```cpp accepted
+class WEAVEC_GUARDED File {
+public:
+  explicit File(const std::string &path) : handle_(std::fopen(path.c_str(), "r")) {}
+  ~File() { if (handle_ != nullptr) std::fclose(handle_); }
+  File(const File &) = delete;
+  File &operator=(const File &) = delete;
+  std::optional<std::string> line() {
+    char buffer[256];
+    if (handle_ == nullptr || std::fgets(buffer, sizeof buffer, handle_) == nullptr)
+      return std::nullopt;
+    return std::string(buffer);
+  }
+private:
+  std::FILE *handle_;
+};
+
+std::size_t count_lines(const std::string &path) {
+  File file(path);
+  std::size_t lines = 0;
+  while (file.line())
+    ++lines;
+  return lines;
+}
+```
+
+## A signal handler
+
+A handler can run between any two instructions, so safe code does not install one. A small guarded function does, and the handler sets an atomic that safe code reads.
+
+```cpp accepted
+std::atomic<bool> stopping{false};
+
+void onStop(int) { stopping.store(true); }
+
+WEAVEC_GUARDED void installStop() {
+  struct sigaction action {};
+  action.sa_handler = onStop;
+  sigaction(SIGINT, &action, nullptr);
+  sigaction(SIGTERM, &action, nullptr);
+}
+
+int serve() {
+  installStop();
+  std::signal(SIGPIPE, SIG_IGN);
+  int handled = 0;
+  while (!stopping.load() && handled < 3)
+    ++handled;
+  return handled;
+}
+```
+
+## Coming from Rust
+
+Most of what Rust says in types, Safe C++ says with the standard library:
+
+| Rust                                      | Safe C++                                                                                                            |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `Box<T>`, `Vec<T>`, `String`, `Option<T>` | `std::unique_ptr<T>`, `std::vector<T>`, `std::string`, `std::optional<T>`                                           |
+| `mem::take(&mut x)`                       | `std::exchange(x, {})`                                                                                              |
+| `&T`, `&mut T`                            | `const T &`, `T &`                                                                                                  |
+| `&str`, `&[T]`                            | `std::string_view`, `std::span<const T>`                                                                            |
+| A struct with a lifetime                  | A class with a view or a reference member                                                                           |
+| Use of a moved value                      | [`owner-moved`](/reference/rules/owner-moved/)                                                                      |
+| Cannot borrow as mutable                  | [`stale-borrow`](/reference/rules/stale-borrow/), at the later use, or [`call-alias`](/reference/rules/call-alias/) |
+| Does not live long enough                 | [`escape`](/reference/rules/escape/)                                                                                |
+| `Rc<T>`, `Arc<T>`                         | `std::shared_ptr<const T>`                                                                                          |
+| `Rc<RefCell<T>>`                          | `std::shared_ptr<T>` to a `WEAVEC_ALIASED` class                                                                    |
+| `Weak<T>` to a parent                     | A plain pointer member, or an index                                                                                 |
+| `enum` and `match`                        | `std::variant` and `std::visit`, or a class hierarchy                                                               |
+| A panic on a bad index or `unwrap`        | A report, and the program stops                                                                                     |
+| `unsafe`                                  | `WEAVEC_GUARDED`, which is still checked when it runs, or `WEAVEC_UNSAFE`, which is not                             |
+| Overflow panics in debug builds           | Overflow wraps in every build                                                                                       |
+| `Send`, `Sync`                            | [Sendable and shareable types](/guides/safe-cxx/threads/#what-can-cross)                                            |
+| `Mutex<T>`                                | A class with a `std::mutex` that guards its other members                                                           |
+| `RwLock<T>`                               | The same, with `std::shared_mutex`                                                                                  |
+| `thread::scope`                           | A `std::jthread` that is a local                                                                                    |
+| `Box<dyn FnOnce() + Send>`                | A `std::function<void()> WEAVEC_SENDS` parameter                                                                    |

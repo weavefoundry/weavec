@@ -5,6 +5,7 @@ The pages under docs/pages and the rules (resources/safe/rules.md) are the
 source; a fenced block says how it is checked in the words after its language:
 
   ```c title="vec.c"            a file of the page, for its sessions
+  ```diff lang="c" title="vec.c"  one edit to that file, made there
   ```console run                each `$ command` runs in the page's directory,
                                 and prints what the page says
   ```c accepted                 compiles under -fweavec-safe
@@ -12,10 +13,10 @@ source; a fenced block says how it is checked in the words after its language:
                                 the rule is the section's
   ... declared                  under -fweavec-safe-bounds=declared
 
-`c` blocks are C17 and `cpp` blocks C++20; both get the headers below. In a
-session, addresses are not compared, nor the C library's start-up frames, nor
-columns in stack frames (Darwin's symbolizer prints none), and a line of `...`
-stands for any lines.
+`c` blocks are the compiler's default C and `cpp` blocks C++20; both get the
+headers below. In a session, addresses are not compared, nor the C library's
+start-up frames, nor columns in stack frames (Darwin's symbolizer prints none),
+and a line of `...` stands for any lines.
 """
 
 import argparse
@@ -90,7 +91,7 @@ class Checker:
         source = self.temp / f"{re.sub(r'[^A-Za-z0-9]+', '-', where)}-{number}.{'cpp' if cxx else 'c'}"
         headers = CXX_HEADERS if cxx else C_HEADERS
         source.write_text("".join(f"#include <{h}>\n" for h in headers) + "#line 1 \"example\"\n" + body)
-        command = [self.cxx, "-std=c++20", *self.threads] if cxx else [self.cc, "-std=c17"]
+        command = [self.cxx, "-std=c++20", *self.threads] if cxx else [self.cc]
         if "declared" in words:
             command.append("-fweavec-safe-bounds=declared")
         compiled = run([*command, "-w", "-fsyntax-only", "-fweavec-safe", source])
@@ -121,6 +122,16 @@ class Checker:
                 self.errors.append(f"{where}: `{command}` printed\n{result.stdout}{result.stderr}\nand not\n"
                                    + "\n".join(expected))
 
+    def edit(self, where, file, body):
+        """A `diff` block: the lines it keeps and removes are in the file, once."""
+        lines = body.splitlines()
+        before = "".join(line[1:] + "\n" for line in lines if not line.startswith("+"))
+        after = "".join(line[1:] + "\n" for line in lines if not line.startswith("-"))
+        text = file.read_text() if file.exists() else ""
+        if text.count(before) != 1:
+            self.errors.append(f"{where}: this edit is not of one place in {file.name}:\n{body}")
+        file.write_text(text.replace(before, after, 1))
+
     def page(self, path):
         where = str(path.relative_to(DOCS.parent))
         directory = self.temp / re.sub(r"[^A-Za-z0-9]+", "-", where)
@@ -133,6 +144,9 @@ class Checker:
                 self.compile(where, number, language, words, body, None)
             elif language == "console" and "run" in words:
                 self.session(where, directory, body)
+            elif language == "diff":
+                if title:
+                    self.edit(where, directory / title[1], body)
             elif title and "\n" in body:
                 file = directory / title[1]
                 file.parent.mkdir(parents=True, exist_ok=True)

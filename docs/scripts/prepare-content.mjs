@@ -89,7 +89,10 @@ const stale = new Set(
   (await readdir(output, { recursive: true })).filter((name) => /\.(md|mdx|json)$/.test(name)),
 );
 
-await whole('docs/annotations.md', 'reference/annotations');
+// Files the RFCs and the README link to, whose content is a page of the site.
+routes['docs/annotations.md'] = '/reference/annotations/';
+routes['docs/roadmap.md'] = '/project/roadmap/';
+
 // RFC 0043 §12: the rules' explanations, which weavec-cc --weavec-explain prints.
 const rulesSource = 'resources/safe/rules.md';
 const ruleEntries = ruleGroups.flatMap((group) => group.rules);
@@ -109,7 +112,6 @@ for (const name of ruleNames)
 await whole('resources/safe/undefined.md', 'reference/undefined');
 
 await whole('docs/development.md', 'contributing/development');
-await whole('docs/roadmap.md', 'project/roadmap');
 await whole('docs/rfcs/README.md', 'rfcs/process');
 pages.at(-1).title = 'The RFC process';
 pages.at(-1).body = pages.at(-1).body.split('## Index')[0];

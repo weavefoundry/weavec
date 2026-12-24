@@ -1,6 +1,150 @@
 ---
-title: guides/safe-cxx/borrows
-description: STUB
+title: Borrows and lifetimes
+description: What ends a borrow in Safe C++, why the compiler rejects a reference after push_back or a returned string_view, and the ways to write around it.
+lead: A reference is good for as long as what it points into stays put. These are the rules the compiler uses to decide, and what to write when it says no.
 ---
 
-Stub.
+## What ends a borrow
+
+A borrow is a reference, a pointer, an iterator, a `std::string_view`, a `std::span` or a lambda that captures by reference. It ends when the object it points into is:
+
+- **destroyed**, at the end of its scope or, for a temporary, of its statement;
+- **moved** or **assigned**;
+- **changed**, by calling a member function on it that is not `const`, or by passing it to a function that takes it by a reference that is not `const`.
+
+Using it after that is [`stale-borrow`](/reference/rules/stale-borrow/):
+
+```cpp rejected stale-borrow
+void add_total(std::vector<int> &prices) {
+  int &first = prices.front();
+  prices.push_back(100);
+  first = 0;   // may point into the old block
+}
+```
+
+Two things keep this from being as strict as it sounds.
+
+**Looking is not changing.** `operator[]`, `at`, `front`, `begin`, `find` and `data` end nothing, although they are not `const` when the container is not. The compiler sees that each has a `const` version that does the same. `operator[]` of a `std::map` does not have one, because it can insert. It ends borrows, and `at` and `find` do not.
+
+**Changing an element is not changing the container.** You can edit each item in a loop. You cannot push to the vector that you are looping over.
+
+```cpp accepted
+void shout(std::vector<std::string> &names) {
+  const std::string &first = names.front();
+  for (std::string &name : names)
+    name += '!';
+  std::puts(first.c_str());
+}
+```
+
+## Write around it
+
+There are four ways, and one of them usually fits:
+
+```cpp accepted
+void examples(std::vector<std::string> &names) {
+  // 1. Do the change first, then take the reference.
+  names.push_back("Edsger");
+  const std::string &first = names.front();
+  std::puts(first.c_str());
+
+  // 2. Keep an index.
+  const std::size_t last = names.size() - 1;
+  names.push_back("Barbara");
+  std::puts(names[last].c_str());
+
+  // 3. Copy out what you need.
+  const std::string copy = names.front();
+  names.clear();
+  std::puts(copy.c_str());
+}
+
+// 4. Take const in functions that only look.
+std::size_t longest(const std::vector<std::string> &names);
+```
+
+To change a container while you go through it, collect the changes and apply them after the loop, or use `std::erase_if`.
+
+## Return a borrow
+
+A function can return a reference or a view into what its caller passed in. It cannot return one into its own locals:
+
+```cpp accepted
+std::string_view trimmed(std::string_view text) {
+  while (!text.empty() && text.front() == ' ')
+    text.remove_prefix(1);
+  return text;
+}
+```
+
+```cpp rejected escape
+std::string_view greeting(const std::string &name) {
+  std::string text = "Hello, " + name;
+  return text;   // 'text' is gone when this returns
+}
+```
+
+The caller sees that the result points into the argument. When there is more than one argument it could point into, the compiler assumes any of them. `WEAVEC_LIFETIMEBOUND` narrows that to one:
+
+```cpp accepted
+const std::string &pick(const std::vector<std::string> &names WEAVEC_LIFETIMEBOUND,
+                        const std::string &wanted) {
+  for (const std::string &name : names)
+    if (name == wanted)
+      return name;
+  return names.front();
+}
+```
+
+## Keep a pointer
+
+If a function stores the address of what it was given, it says so with `WEAVEC_ESCAPES`. Otherwise the caller could not know that the pointer outlives the call:
+
+```cpp accepted
+struct Counter { long hits = 0; };
+
+struct Registry {
+  std::vector<Counter *> counters;
+  void add(Counter &WEAVEC_ESCAPES counter) { counters.push_back(&counter); }
+};
+```
+
+From there on the pointer is a [reference](/guides/safe-cxx/#four-words), and the runtime takes over from the rules. To keep `this`, put the annotation after the parameter list: `void attach(Panel &panel) WEAVEC_ESCAPES;`.
+
+A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere, and is checked when the program runs.
+
+## Two arguments that overlap
+
+One call must not get both a thing it may change and a pointer into that thing. This is [`call-alias`](/reference/rules/call-alias/), and in Rust it would be "cannot borrow as mutable":
+
+```cpp rejected call-alias
+struct Log {
+  std::vector<std::string> lines;
+  void add(const std::string &line) { lines.push_back(line); }
+};
+
+void repeat_first(Log &log) {
+  log.add(log.lines.front());
+}
+```
+
+`push_back` may move the strings while `line` still points to one of them. Take the parameter by value instead, and move it in.
+
+A lambda counts too. Passing a vector together with a lambda that changes that vector is rejected.
+
+## What a call may reach
+
+The compiler looks at one function at a time, so it reads what a call could do from types:
+
+- A **`const` parameter** cannot change what it is given. That is the most useful annotation you can add, and it is not WeaveC's.
+- A **`std::span<T>`**, or a struct with a `T &` in it, still lets a function change the elements, whatever is `const` around it. `std::span<const T>` does not.
+- A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see, and one that only reads ends nothing.
+- A **global** that is not `const` may be changed by any function of yours. A borrow from one does not survive a call.
+
+[RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) give the full rules.
+
+## Pointers with a length
+
+New code uses `std::span` and `std::string_view`. The compiler checks one once, where it is made, and the library checks each index.
+
+Existing code has pointers and counts. Those can stay: [Safe C's bounds](/guides/safe-c/bounds/) mean the same in C++, on parameters, results and members. A pointer that is only an end, never read, is `WEAVEC_COUNTED_BY(0)`.
