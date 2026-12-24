@@ -319,8 +319,8 @@ f))` where `i` was derived at `+f` is *not* one.
   of the frame is reported at the store: the unlink went through code
   with no summary. `WEAVEC_UNSAFE` or a summary for the callee.
 - **A `WEAVEC_SIZED_BY` requirement the caller meets through a value the
-  checker cannot relate.** `fill(buf, len)` where `buf` was `malloc(len
-  * 2)` is fine (`2 * len >= len`); where `buf` was `malloc(cap)` and
+  checker cannot relate.** `fill(buf, len)` where `buf` was
+  `malloc(len * 2)` is fine (`2 * len >= len`); where `buf` was `malloc(cap)` and
   `len <= cap` holds only by an invariant, nothing is known and nothing
   is reported — this is a false *negative*. The false positive is the
   dual: `malloc(cap)` with a later `cap = 0;` drops the extent (the
@@ -432,8 +432,8 @@ class SpatialTracker {          // place → SpatialRecord; the state's `spatial
 ```
 
 The extent is in *bytes*. `malloc(n)` is `{n, 1, 0}`; `malloc(n *
-sizeof(T))` and `calloc(n, sizeof(T))` are `{n, sizeof(T), 0}`; `malloc(n
-+ 1)` is `{n, 1, 1}`; `malloc(sizeof(T))` and `char buf[16]` are `{—, —,
+sizeof(T))` and `calloc(n, sizeof(T))` are `{n, sizeof(T), 0}`;
+`malloc(n + 1)` is `{n, 1, 1}`; `malloc(sizeof(T))` and `char buf[16]` are `{—, —,
 k}`; `"abc"` is `{—, —, 4}`. `n` must be a place `tracksScalar` accepts
 (RFC 0009); the place is the one *at the allocation*, so a later write to
 it drops every extent that names it (`dropExtentsOn`, called where

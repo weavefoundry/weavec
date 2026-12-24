@@ -723,8 +723,8 @@ weavec: alloc-release-mismatch at <file>:<line>:<col>: <form> of <address>: size
 
 where the release form is `free`, `realloc`, `operator delete` or
 `operator delete[]`, the allocation form `malloc`, `operator new` or
-`operator new[]`, and `<why>` one of `inside a <n>-byte heap block at
-<base>`, `no block was allocated there`, `not heap memory`.
+`operator new[]`, and `<why>` one of
+`inside a <n>-byte heap block at <base>`, `no block was allocated there`, `not heap memory`.
 
 ```c
 char *p = malloc(8); free(p); free(p);               /* double-free */

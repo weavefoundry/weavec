@@ -6,6 +6,14 @@ import { load } from 'cheerio';
 const directory = path.resolve('dist');
 const pages = new Map();
 const errors = [];
+const knownElements = new Set(
+  (
+    'a article aside b blockquote br button caption circle code dd defs del details div dl dt em ' +
+    'fieldset figcaption figure form g h1 h2 h3 h4 h5 h6 header hr i img input kbd label legend li ' +
+    'line link nav ol option p path pre rect script section select small span strong style sub summary ' +
+    'sup svg table tbody td text th thead tr ul use wbr'
+  ).split(' '),
+);
 async function crawl(folder) {
   for (const entry of await readdir(folder, { withFileTypes: true })) {
     const file = path.join(folder, entry.name);
@@ -27,6 +35,13 @@ for (const [url, { $ }] of pages) {
   if (!canonical?.startsWith('https://weavec.com/')) missing('missing canonical domain');
   if ($('a[href*=".generated"],a[href*="/src/content/"]').length)
     missing('generated source leaked into links');
+  // A placeholder such as <name> outside a code span is read as an element, and
+  // a line that starts with one breaks the span it is in.
+  const prose = $('.sl-markdown-content').clone();
+  for (const { tagName } of prose.find('*').toArray())
+    if (!/-/.test(tagName) && !knownElements.has(tagName)) missing(`unknown element <${tagName}>`);
+  prose.find('pre, code, script, .not-content').remove();
+  if (prose.text().includes('`')) missing('a code span did not close: a backtick is in the text');
   // Anchors that moved to another page (the `moved` frontmatter).
   const moved = JSON.parse($('#moved-anchors').text() || '{}');
   for (const [anchor, target] of Object.entries(moved)) {

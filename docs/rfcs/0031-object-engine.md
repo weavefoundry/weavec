@@ -676,8 +676,8 @@ into the old block do not follow it.
 
 **Summaries** (§6.1). An entry object's ranges and selected cells at an
 exit become `release <p>[*]* elements [<from>, <to>) <family>` when their
-value is the elements' own entry values released definitely, and `store
-<p>[*] elements [<from>, <to>) := <value>` otherwise; bounds are constants or
+value is the elements' own entry values released definitely, and
+`store <p>[*] elements [<from>, <to>) := <value>` otherwise; bounds are constants or
 terms over integer parameters the body never assigns. A range whose bounds
 cannot be so expressed is exported without a range, as a possible effect on
 some elements; a caller applies a `[*]` path without a range weakly. The
