@@ -3,12 +3,14 @@
 // none; and a view it stores in a capture holds what it is a view of.
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 #include <weavec.h>
 
@@ -122,6 +124,31 @@ std::size_t given() {
     keep(text);
   }
   return views.size(); // expected-error {{'views' points into 'text', whose lifetime has ended [weavec-safe:stale-borrow]}}
+}
+// A function of the program the lambda is passed to may give it its own local.
+void lines(const std::function<void(std::string_view)> &visit) {
+  std::string line = "a";
+  visit(line);
+}
+std::size_t visited() {
+  std::string_view last;
+  std::vector<std::string> copies;
+  lines([&](std::string_view line) { copies.emplace_back(line); });
+  lines([&](std::string_view line) { last = line; }); // expected-error {{the lambda keeps what 'lines' gives it in 'last', and 'lines' may end it before it returns [weavec-safe:escape]}}
+  return last.size() + copies.size();
+}
+std::size_t held(std::vector<std::string> all) {
+  std::string_view last;
+  const std::function<void()> pick = [&] { last = all[0]; };
+  pick();
+  all.clear();
+  return last.size(); // expected-error {{'last' points into 'all', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+}
+std::size_t threaded(std::vector<std::string> all) {
+  std::string_view last;
+  { std::jthread worker([&] { last = all[0]; }); }
+  all.clear();
+  return last.size(); // expected-error {{'last' points into 'all', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 template <class F> void each(F f) { f(0); }
 std::size_t passed(std::vector<std::string> all) {

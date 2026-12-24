@@ -841,8 +841,10 @@ building it and from what S0 and the gates found. They override the body.
     function that is not `const`, an out parameter), holds after each call
     what the storing expression names: the other captures, through the
     body's locals, `*this`, and, for a parameter of the lambda, what the
-    call gives it or the callee it is passed to is given. (What a callee
-    makes itself and passes to the lambda is not followed.)
+    call gives it or the library function it is passed to is given. A
+    function of the program it is passed to may give it a view of its own
+    local, so a lambda that stores its parameter is `escape` there, as one
+    is in Rust: keep a copy, or return what was found.
 
 ## Measured gates
 

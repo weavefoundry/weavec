@@ -4455,8 +4455,13 @@ private:
   /// guards, WEAVEC_SENDS arguments.
   void threads(Flow &flow, const Call &call, const clang::Expr &expression) {
     if (const std::optional<llvm::SmallVector<const clang::Expr *, 4>>
-            crossing = kinds.startOf(expression))
+            crossing = kinds.startOf(expression)) {
       threadStart(flow, expression, *crossing);
+      // What a thread stores in a local lent to it is there when it ends.
+      for (const clang::Expr *given : *crossing)
+        if (const clang::LambdaExpr *lambda = lambdaOf(given))
+          storesViews(flow, *lambda, call, nullptr);
+    }
     lockCall(flow, call, expression);
     // §2 (D4): what an owning pointer reached through a `const` path holds
     // is used as `const`.
@@ -5249,7 +5254,7 @@ private:
     /// (null for all of it), the stored expression names.
     llvm::SmallSetVector<const clang::VarDecl *, 4> from;
     llvm::SmallSetVector<const clang::FieldDecl *, 2> members;
-    /// It names a parameter of the lambda.
+    /// It names a parameter of the lambda that refers to something.
     bool given = false;
   };
 
@@ -5275,7 +5280,8 @@ private:
         if (named->refersToEnclosingVariableOrCapture())
           stored.from.insert(variable);
         else if (llvm::isa<clang::ParmVarDecl>(variable))
-          stored.given = true;
+          stored.given |= variable->getType()->isReferenceType() ||
+                          kinds.tracked(variable->getType());
         else if (variable->hasLocalStorage() && seen.insert(variable).second)
           storedFrom(variable->getInit(), stored, seen);
       }
@@ -5372,12 +5378,33 @@ private:
   /// RFC 0052 §5.1: a call of `lambda` with `given` stores views in the
   /// views it captured by reference, as an out parameter's callee does.
   void storesViews(Flow &flow, const clang::LambdaExpr &lambda,
-                   llvm::ArrayRef<const clang::Expr *> given) {
+                   const Call &call, const clang::Expr *callable) {
     llvm::SmallVector<ViewStored, 2> all;
     for (const clang::Stmt *instance : bodiesOf(lambda))
       viewsStored(instance, all);
+    if (all.empty())
+      return;
+    llvm::SmallVector<const clang::Expr *, 4> given;
+    for (const Call::Argument &argument : call.arguments)
+      if (argument.expression != callable)
+        given.push_back(argument.expression);
+    if (call.object != nullptr && call.object != callable)
+      given.push_back(call.object);
+    // A function of the program the lambda is passed to may give it a view of
+    // a local of its own; one of the library gives it what it was given.
+    const bool passed = callable != nullptr && callable != call.object &&
+                        (call.callee == nullptr || !isLibrary(*call.callee));
     for (const ViewStored &each : all) {
       const clang::QualType into = each.into->getType();
+      if (passed && each.given)
+        error(call.at, rule::Escape,
+              "the lambda keeps what " + called(call.callee) +
+                  " gives it in '" + each.into->getNameAsString() + "', and " +
+                  called(call.callee) + " may end it before it returns",
+              lambda.getBeginLoc(),
+              "keep a copy that owns its data ('std::string') or an index, or "
+              "let " +
+                  called(call.callee) + " return what it finds");
       Value value;
       const auto add = [&](const Value &objects, clang::QualType type) {
         type = type.getNonReferenceType();
@@ -5444,13 +5471,7 @@ private:
                  at, by, callable);
       return;
     }
-    llvm::SmallVector<const clang::Expr *, 4> given;
-    for (const Call::Argument &argument : call.arguments)
-      if (argument.expression != callable)
-        given.push_back(argument.expression);
-    if (call.object != nullptr && call.object != callable)
-      given.push_back(call.object);
-    storesViews(flow, *lambda, given);
+    storesViews(flow, *lambda, call, callable);
     const clang::VarDecl *self = viewLocal(callable);
     const llvm::SmallVector<Reach, 4> reaches = lambdaReach(flow, *lambda);
     // Everything is read before anything is ended.
@@ -5541,13 +5562,17 @@ private:
                      argument.expression);
     }
     // §5.3: a local that keeps lambdas the function sees.
-    for (const clang::LambdaExpr *lambda : keptIn(call.object))
+    for (const clang::LambdaExpr *lambda : keptIn(call.object)) {
+      storesViews(flow, *lambda, call, call.object);
       invalidate(flow, lambdaObjects(flow, *lambda), Ends::Into, End::Why::Runs,
                  call.at, call.callee, lambda);
+    }
     for (const Call::Argument &argument : call.arguments)
-      for (const clang::LambdaExpr *lambda : keptIn(argument.expression))
+      for (const clang::LambdaExpr *lambda : keptIn(argument.expression)) {
+        storesViews(flow, *lambda, call, argument.expression);
         invalidate(flow, lambdaObjects(flow, *lambda), Ends::Into,
                    End::Why::Runs, call.at, call.callee, lambda);
+      }
     // A callable the callee keeps captures nothing (§5.3); the library's
     // callable made from one wraps it, and runs it when it is called.
     if (llvm::isa_and_nonnull<clang::CXXConstructorDecl>(call.callee) &&
