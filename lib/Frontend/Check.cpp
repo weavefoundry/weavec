@@ -673,6 +673,9 @@ static std::string causeOf(const Finding &finding) {
       return finding.rule + "|" + note.file + ":" + std::to_string(note.line) +
              ":" + std::to_string(note.column);
   }
+  // A function that takes no lock is one cause, however many members it uses.
+  if (finding.rule == "lock-held" && !finding.function.empty())
+    return finding.rule + "|" + finding.file + "|" + finding.function;
   if (!finding.subjects.empty())
     return finding.rule + "||" + finding.subjects.front();
   return {};

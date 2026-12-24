@@ -8,6 +8,7 @@ weavec_add_library(
           Check.cpp
           Command.cpp
           New.cpp
+          Explain.cpp
           ResourceDir.cpp
           # RFC 0035, RFC 0036: the guard passes, their frames, globals and
           # library calls, the unsafe regions and the enforcement ledger.

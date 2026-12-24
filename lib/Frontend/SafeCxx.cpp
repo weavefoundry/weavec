@@ -320,14 +320,12 @@ public:
       if (target.isNull() || !target->isRecordType() ||
           target.isTriviallyCopyableType(ast))
         continue;
-      error(
-          call->getArg(i)->getExprLoc(), rule::PointerBytes,
-          "'" + callee->getNameAsString() +
-              "' reads or writes the bytes "
-              "of a '" +
-              target.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
-              "', which is not trivially copyable",
-          "copy, assign or compare the object itself");
+      error(call->getArg(i)->getExprLoc(), rule::PointerBytes,
+            "'" + callee->getNameAsString() +
+                "' reads or writes the bytes "
+                "of a '" +
+                shownType(target, ast) + "', which is not trivially copyable",
+            "copy, assign or compare the object itself");
       break;
     }
     return true;
@@ -532,8 +530,7 @@ private:
         source.isConstQualified() || kinds.shareable(source) || fresh(from))
       return;
     error(at, rule::ThreadShare,
-          "a 'std::shared_ptr<const " +
-              source.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
+          "a 'std::shared_ptr<const " + shownType(source, ast) +
               ">' is made from one that can still change the object",
           "make it with 'std::make_shared<const T>(...)', so that no "
           "holder can write what other threads read");
@@ -635,9 +632,7 @@ public:
                     .subjects = {}});
     report(at, rule::ThreadShare,
            "every thread can reach the global '" + variable.getNameAsString() +
-               "', and '" +
-               type.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
-               "' is not safe to share",
+               "', and '" + shownType(type, ast) + "' is not safe to share",
            at,
            "make it 'thread_local' if each thread should have its own, "
            "'const' if it never changes, or a class that locks its members "
@@ -1346,7 +1341,7 @@ private:
       if (!CxxKinds::aliased(base.getType()->getAsCXXRecordDecl()) &&
           kinds.switchesAny(base.getType())) {
         refuse(base.getBeginLoc(),
-               "its base '" + base.getType().getAsString() + "'");
+               "its base '" + shownType(base.getType(), ast) + "'");
         return;
       }
   }

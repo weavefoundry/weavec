@@ -135,7 +135,7 @@ std::function<const std::string &(const std::string &)> pass();
 void passes() {
   auto f = pass();
   const std::string &r = f("abc");
-  use(r); // expected-error {{'r' points into a temporary 'std::basic_string<char>', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  use(r); // expected-error {{'r' points into a temporary 'std::string', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
 }
 std::vector<int>::iterator found() {
   std::vector<int> v{1};

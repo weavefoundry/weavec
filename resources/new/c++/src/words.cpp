@@ -21,6 +21,9 @@ std::vector<WordCount> count_words(std::string_view text) {
   words.reserve(counts.size());
   for (const auto &[word, count] : counts)
     words.push_back({word, count});
-  std::ranges::stable_sort(words, std::greater<>{}, &WordCount::count);
+  // The most frequent first; words as frequent as each other, by name.
+  std::ranges::sort(words, [](const WordCount &a, const WordCount &b) {
+    return a.count != b.count ? a.count > b.count : a.word < b.word;
+  });
   return words;
 }

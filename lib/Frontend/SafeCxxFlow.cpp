@@ -384,10 +384,7 @@ private:
     std::string name;
     if (root.kind == RootKind::Temp) {
       const auto *temporary = static_cast<const clang::Expr *>(root.base);
-      return "a temporary '" +
-             temporary->getType().getUnqualifiedType().getAsString(
-                 ast.getPrintingPolicy()) +
-             "'";
+      return "a temporary '" + shownType(temporary->getType(), ast) + "'";
     }
     if (const clang::VarDecl *guard = root.guard())
       return "'" + guard->getNameAsString() + "'";
@@ -3184,13 +3181,7 @@ private:
 
   [[nodiscard]] std::string typeName(clang::QualType type) const {
     type = type.getNonReferenceType().getUnqualifiedType();
-    std::string text = type.getAsString(ast.getPrintingPolicy());
-    // The library's own aliases (`__libcpp_remove_reference_t<...>`) say
-    // nothing to the reader.
-    if (llvm::StringRef(text).contains("__"))
-      text = type.getCanonicalType().getUnqualifiedType().getAsString(
-          ast.getPrintingPolicy());
-    return "'" + text + "'";
+    return "'" + shownType(type, ast) + "'";
   }
 
   /// What a shared pointer of `type` points to, or `type`.
@@ -3210,12 +3201,10 @@ private:
   [[nodiscard]] std::string why(clang::QualType type, bool toShare) {
     const clang::QualType object = subject(type);
     const bool viaShared = object != type.getNonReferenceType();
-    const std::string orConst =
-        viaShared ? ", or share a 'std::shared_ptr<const " +
-                        object.getUnqualifiedType().getAsString(
-                            ast.getPrintingPolicy()) +
-                        ">'"
-                  : "";
+    const std::string orConst = viaShared
+                                    ? ", or share a 'std::shared_ptr<const " +
+                                          shownType(object, ast) + ">'"
+                                    : "";
     const clang::CXXRecordDecl *record = object->getAsCXXRecordDecl();
     if (record != nullptr && record->hasDefinition() &&
         kinds.lockedClass(*record).severalLocks)

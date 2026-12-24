@@ -58,6 +58,12 @@ struct TypeAnnotation {
 [[nodiscard]] std::vector<TypeAnnotation>
 annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
+/// A type as an error names it: as the source writes it, without its
+/// qualifiers; or, where that is a name of the library's own
+/// (`_NonArray<T>`), what it stands for.
+[[nodiscard]] std::string shownType(clang::QualType type,
+                                    const clang::ASTContext &ast);
+
 [[nodiscard]] bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
                                  llvm::StringRef name);
 

@@ -45,6 +45,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringExtras.h"
 
 #include <optional>
 #include <set>
@@ -183,6 +184,34 @@ std::vector<TypeAnnotation> annotationsOf(clang::QualType type,
     current = next;
   }
   return found;
+}
+
+/// Replaces `<name><char>` by the alias every reader knows.
+static void useAlias(std::string &text, llvm::StringRef name,
+                     llvm::StringRef alias) {
+  const std::string from = (name + "<char>").str();
+  for (std::size_t at = 0; (at = text.find(from, at)) != std::string::npos;
+       at += alias.size())
+    text.replace(at, from.size(), alias);
+}
+
+std::string shownType(clang::QualType type, const clang::ASTContext &ast) {
+  type = type.getUnqualifiedType();
+  std::string text = type.getAsString(ast.getPrintingPolicy());
+  // `__remove_reference_t<...>`, `_NonArray<...>`: a name reserved for the
+  // library says nothing to the reader.
+  const auto reserved = [](llvm::StringRef each) {
+    return each.size() > 1 && each[0] == '_' &&
+           (each[1] == '_' || llvm::isUpper(each[1]));
+  };
+  llvm::SmallVector<llvm::StringRef, 8> words;
+  llvm::SplitString(text, words, " <>,:*&()[]");
+  if (llvm::any_of(words, reserved))
+    text = type.getCanonicalType().getUnqualifiedType().getAsString(
+        ast.getPrintingPolicy());
+  useAlias(text, "std::basic_string", "std::string");
+  useAlias(text, "std::basic_string_view", "std::string_view");
+  return text;
 }
 
 bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
@@ -4588,58 +4617,6 @@ private:
 };
 
 } // namespace
-
-int runExplain(llvm::ArrayRef<const char *> operands) {
-#include "SafeRulesText.inc"
-#include "SafeUndefinedText.inc"
-  const llvm::StringRef text(SafeRulesTextData, SafeRulesTextSize);
-  // RFC 0051 §10: the list of undefined behavior and what keeps a safe
-  // function from each.
-  if (operands.size() == 1 && llvm::StringRef(operands[0]) == "undefined") {
-    llvm::outs() << llvm::StringRef(SafeUndefinedTextData,
-                                    SafeUndefinedTextSize);
-    return 0;
-  }
-  llvm::SmallVector<llvm::StringRef, 32> parts;
-  text.split(parts, "\n## ");
-  llvm::StringMap<llvm::StringRef> rules;
-  llvm::SmallVector<llvm::StringRef, 32> order;
-  for (const llvm::StringRef part : llvm::ArrayRef(parts).drop_front()) {
-    const llvm::StringRef id =
-        part.take_until([](char c) { return c == '\n'; });
-    rules[id] = part;
-    order.push_back(id);
-  }
-  llvm::raw_ostream &out = llvm::outs();
-  if (operands.empty()) {
-    out << "The rules of Safe C and Safe C++ ('safe-cxx' introduces the C++ "
-           "ones, 'fix' the fixes errors carry); 'weavec explain <rule>' "
-           "explains one, 'weavec explain all' every one, and "
-           "'weavec explain undefined' the list of undefined behavior and "
-           "what keeps a safe function from each:\n";
-    for (const llvm::StringRef id : order)
-      out << "  " << id << '\n';
-    return 0;
-  }
-  if (operands.size() == 1 && llvm::StringRef(operands[0]) == "all") {
-    out << text;
-    return 0;
-  }
-  bool ok = true;
-  for (const char *operand : operands) {
-    llvm::StringRef id(operand);
-    id.consume_front("weavec-safe:");
-    const auto found = rules.find(id);
-    if (found == rules.end()) {
-      llvm::errs() << "weavec: explain: no rule '" << id
-                   << "'; 'weavec explain' lists them\n";
-      ok = false;
-      continue;
-    }
-    out << "## " << found->second.rtrim() << "\n\n";
-  }
-  return ok ? 0 : 1;
-}
 
 std::unique_ptr<clang::ASTConsumer>
 createSafeChecker(clang::CompilerInstance &compiler,

@@ -16,13 +16,30 @@ void keep(struct holder *h, int *p) { h->kept = p; }
     if (p)                                                                     \
       *p = 1;                                                                  \
   }
-#define LEAKS(NAME) LEAK(NAME##0) LEAK(NAME##1) LEAK(NAME##2) LEAK(NAME##3)
-LEAKS(a)
-LEAKS(b)
-LEAKS(c)
-LEAKS(d)
-LEAKS(e)
-LEAKS(f)
+LEAK(leak0)
+LEAK(leak1)
+LEAK(leak2)
+LEAK(leak3)
+LEAK(leak4)
+LEAK(leak5)
+LEAK(leak6)
+LEAK(leak7)
+LEAK(leak8)
+LEAK(leak9)
+LEAK(leak10)
+LEAK(leak11)
+LEAK(leak12)
+LEAK(leak13)
+LEAK(leak14)
+LEAK(leak15)
+LEAK(leak16)
+LEAK(leak17)
+LEAK(leak18)
+LEAK(leak19)
+LEAK(leak20)
+LEAK(leak21)
+LEAK(leak22)
+LEAK(leak23)
 
 // CHECK: weavec: fix: round 1: 1 edit in 1 file (1 certain, 0 likely); 24 errors after
 // CHECK: weavec: fix: 1 edit in 1 file; 25 errors before, 24 after: 0 with a choice or a withdrawn fix, 24 with no fix
