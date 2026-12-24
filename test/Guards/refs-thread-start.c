@@ -5,7 +5,7 @@
 // id, 77, when the start made no mark).
 // RUN: %weavec_cc -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
 // RUN: %weavec_cc -O2 -fweavec-safe -pthread %s -o %t
-// RUN: not --crash %t 2>&1 | FileCheck %s --implicit-check-not=77
+// RUN: not --crash %t 2>&1 | FileCheck %s --implicit-check-not='the thread read'
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
