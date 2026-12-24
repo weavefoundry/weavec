@@ -602,16 +602,21 @@ Say what the function does with it:
 What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
 
 ```c rejected
-const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
+static const char *last;
+void remember(const char *WEAVEC_NULL_TERMINATED path) {
+  last = strrchr(path, '.');
+}
+```
+
+A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into:
+
+```c accepted
+static const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
   return strrchr(path, '.');
 }
 ```
 
-```c accepted
-const char *extension(const char *WEAVEC_NULL_TERMINATED path WEAVEC_LIFETIMEBOUND) {
-  return strrchr(path, '.');
-}
-```
+A function in a header says it in its declaration, since other files see only that.
 
 ### Locals that a library keeps
 

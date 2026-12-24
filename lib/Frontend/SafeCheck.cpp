@@ -1164,6 +1164,28 @@ public:
     checkUndefined(ast, function, report, fixes);
   }
 
+  /// RFC 0041, amendment 21: the borrowed parameters the function's results
+  /// may point into, as `VisitReturnStmt` finds them.
+  [[nodiscard]] llvm::SmallVector<const clang::ParmVarDecl *, 2> returned() {
+    inferLocals();
+    llvm::SmallVector<const clang::ParmVarDecl *, 2> parameters;
+    const auto visit = [&](const clang::Stmt *statement,
+                           const auto &self) -> void {
+      if (statement == nullptr)
+        return;
+      if (const auto *made = llvm::dyn_cast<clang::ReturnStmt>(statement);
+          made != nullptr && made->getRetValue() != nullptr)
+        for (const clang::NamedDecl *origin : originsOf(made->getRetValue()))
+          if (const auto *parameter =
+                  llvm::dyn_cast<clang::ParmVarDecl>(origin))
+            parameters.push_back(parameter);
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    visit(function.getBody(), visit);
+    return parameters;
+  }
+
   /// RFC 0047 §1.2: whether the function indexes or steps a pointer, passes
   /// an array as one or names a member with a bound, which the guard passes
   /// then check against bounds (GuardSafe.cpp).
@@ -3903,6 +3925,7 @@ public:
       return;
     }
     out->pointeeSizes = declarations.laterSizes();
+    inferLifetimes(ast);
     std::vector<const clang::FunctionDecl *> safe;
     std::vector<const clang::RecordDecl *> records;
     collect(ast.getTranslationUnitDecl(), ast, declarations, safe, records);
@@ -4453,6 +4476,51 @@ private:
         (!unitSafe && !inSafeFile(*out, sources, function.getLocation())))
       return false;
     return !sources.isInSystemHeader(function.getLocation());
+  }
+
+  /// RFC 0041, amendment 21: a safe function declared nowhere but in this
+  /// file, whose callers all see its body, needs no annotation to return
+  /// what it borrows: its parameter is `lifetimebound`, as if it said so.
+  /// (A unit that declares it by hand without it does not link: RFC 0051.)
+  void inferLifetimes(clang::ASTContext &ast) {
+    const clang::SourceManager &sources = ast.getSourceManager();
+    std::vector<const clang::FunctionDecl *> open;
+    for (const clang::Decl *declaration : ast.getTranslationUnitDecl()->decls())
+      if (const auto *function =
+              llvm::dyn_cast<clang::FunctionDecl>(declaration);
+          function != nullptr && function->doesThisDeclarationHaveABody() &&
+          isSafe(*function, sources) &&
+          (function->getReturnType()->isPointerType() ||
+           function->getReturnType()->isRecordType()) &&
+          !hasAnnotation(annotationsOf(function->getReturnType(), ast),
+                         OwnedAnnotation) &&
+          llvm::all_of(function->redecls(), [&](const auto *each) {
+            return sources.isInMainFile(
+                sources.getExpansionLoc(each->getLocation()));
+          }))
+        open.push_back(function);
+    // (A function may return what another one it calls does.)
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const clang::FunctionDecl *function : open)
+        for (const clang::ParmVarDecl *parameter :
+             FunctionCheck(
+                 ast, *function, *out,
+                 [](clang::SourceLocation, llvm::StringRef, llvm::StringRef,
+                    llvm::StringRef) {},
+                 nullptr)
+                 .returned()) {
+          if (parameter->hasAttr<clang::LifetimeBoundAttr>())
+            continue;
+          changed = true;
+          const unsigned index = parameter->getFunctionScopeIndex();
+          for (const clang::FunctionDecl *each : function->redecls())
+            if (index < each->getNumParams())
+              // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+              const_cast<clang::ParmVarDecl *>(each->getParamDecl(index))
+                  ->addAttr(clang::LifetimeBoundAttr::CreateImplicit(ast));
+        }
+    }
   }
 
   void collect(const clang::DeclContext *context, clang::ASTContext &ast,

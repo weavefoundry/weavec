@@ -1085,6 +1085,16 @@ They override the body.
     stores (`strtol`'s end and `strtok_r`'s place: a new clause of a
     parameter, `into(aN)`). The ownership rules read the same rows, so that
     `strchr(o->name, ':')` is a borrow of what `o->name` owns.
+21. **`lifetimebound` where it is in sight (§5).** A safe C function whose
+    every declaration is in the file being compiled, and not in one it
+    includes, returns what it borrows without saying so: each parameter its
+    results may point into is `lifetimebound`, found from the body before any
+    function is checked and again until nothing changes (one may return what
+    another does). Its callers read it as if it were written, in the rules
+    and in where their locals are placed. A function a header declares is
+    called by files that see only that, and is still `escape`. A unit that
+    declares such a function by hand, without the annotation, does not link
+    (RFC 0051 amendment 19).
 
 ## Measured gates
 

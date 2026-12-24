@@ -2,13 +2,13 @@
 // union-pointer: no pointer is forged from an integer, from bytes of
 // another type, or from a union member that may hold something else.
 // RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+#include "Inputs/returned.h"
 #include <weavec.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-struct node { struct node *next; int v; };
 struct pair { int a, b; };
 union cell { int *p; long l; };
 struct tagged { int tag; union cell c; };

@@ -1,13 +1,14 @@
 // RFC 0041 §3, §5, rule escape: a parameter is borrowed for the call
 // unless WEAVEC_ESCAPES; it is returned only through a lifetimebound
-// parameter. The address of a local is never an error (§6).
+// parameter. The address of a local is never an error (§6). A function that
+// only this file declares is one without saying so (returned-inferred.c).
 // RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+#include "Inputs/returned.h"
 #include <weavec.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-struct node { struct node *next; int v; };
 struct list { struct node *head; };
 static struct node *last;
 
@@ -64,7 +65,6 @@ WEAVEC_SAFE long difference(char *s, char *end) {
 // what the C library returns or stores.
 #define TEXT const char *WEAVEC_NULL_TERMINATED
 static const char *kept;
-struct name { char text[8]; int length; };
 
 WEAVEC_SAFE const char *swapped(TEXT a WEAVEC_LIFETIMEBOUND, TEXT b) {
   a = b;

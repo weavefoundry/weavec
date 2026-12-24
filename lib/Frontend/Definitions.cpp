@@ -542,6 +542,10 @@ private:
         text += (" " + annotation.name.drop_front(7) + "(" +
                  annotation.argument + ")")
                     .str();
+      // (One the compiler found in the body: RFC 0041 amendment 21.)
+      if (const auto *bound = parameter->getAttr<clang::LifetimeBoundAttr>();
+          bound != nullptr && bound->isImplicit())
+        text += " WEAVEC_LIFETIMEBOUND";
       first = false;
     }
     if (function.isVariadic())
