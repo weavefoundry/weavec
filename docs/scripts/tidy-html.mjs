@@ -30,7 +30,12 @@ export function tidyHtml() {
           const [text] = node.children;
           // A fenced block is a `code` too, and ends with a new line.
           if (text?.type !== 'text' || !/^[^\n]*-[^\n]*$/.test(text.value)) return;
-          if (text.value.length <= 26) context.setProperty(node, 'className', 'whole');
+          if (text.value.length <= 26)
+            context.setProperty(
+              node,
+              'className',
+              text.value.length <= 16 ? 'whole short' : 'whole',
+            );
           // So does each option of a longer command.
           else if (text.value.includes(' '))
             context.replaceNode(

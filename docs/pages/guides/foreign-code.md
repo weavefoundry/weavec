@@ -46,7 +46,8 @@ int main(void) {
   const char text[] = "to be or not to be, or not to be or to be not";
   unsigned char packed[64];
   unsigned long length = sizeof packed;
-  if (compress(packed, &length, (const unsigned char *)text, sizeof text) != Z_OK)
+  if (compress(packed, &length, (const unsigned char *)text,
+               sizeof text) != Z_OK)
     return 1;
   printf("%zu bytes to %lu\n", sizeof text, length);
   return 0;
@@ -70,8 +71,10 @@ The error proposes a contract, guessed from the names and types. Check it agains
 #include <weavec.h>
 #include <zlib.h>
 
-WEAVEC_FOREIGN int compress(Bytef *WEAVEC_COUNTED_BY(*destLen) dest, uLongf *destLen,
-                            const Bytef *WEAVEC_COUNTED_BY(sourceLen) source, uLong sourceLen);
+WEAVEC_FOREIGN int compress(Bytef *WEAVEC_COUNTED_BY(*destLen) dest,
+                            uLongf *destLen,
+                            const Bytef *WEAVEC_COUNTED_BY(sourceLen) source,
+                            uLong sourceLen);
 ```
 
 ```diff lang="c" title="pack.c"

@@ -52,6 +52,10 @@ for (const [url, { $ }] of pages) {
     if (!page || (hash && !page.$(`[id="${decodeURIComponent(hash.slice(1))}"]`).length))
       missing(`moved anchor #${anchor} leads nowhere: ${target}`);
   }
+  // A line break before inline code in an .astro file can lose its space.
+  for (const element of $('main code, main a').toArray())
+    if (element.prev?.type === 'text' && /[a-z,]$/.test(element.prev.data))
+      missing(`"${element.prev.data.trim().slice(-20)}${$(element).text()}" needs a space`);
   for (const element of $('a[href],img[src],script[src],link[href]').toArray()) {
     const attribute = ['img', 'script'].includes(element.tagName) ? 'src' : 'href';
     const raw = $(element).attr(attribute);

@@ -40,6 +40,11 @@
   .sl-markdown-content :is(code.whole, code > .whole):not(:where(.not-content *, td *)) {
     white-space: nowrap;
   }
+
+  /* A table's narrow columns have room for the shorter ones. */
+  .sl-markdown-content td code.short:not(:where(.not-content *)) {
+    white-space: nowrap;
+  }
 }
 
 .sl-markdown-content td code:not(:where(.not-content *)) {
