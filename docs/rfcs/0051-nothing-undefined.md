@@ -1439,6 +1439,10 @@ building it and from what the gates found. They override the body.
       a safe function that takes a `void *` and writes bytes behind it is
       not seen from its caller; that conversion is the next design's
       (`test/Safe/cxx-pointer-bytes.cpp`).
+19. **`lifetimebound` is part of a function's entry (§5.1).** The record
+    printed it and did not hash it. A unit whose declaration leaves it out
+    keeps a local it passes in its own frame, and reads it through the result
+    after the local's scope (`test/Driver/definitions-lifetime.c`).
 
 ## Measured gates
 
