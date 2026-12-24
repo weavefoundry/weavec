@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -98,6 +99,8 @@ struct Want {
     Aliased,
     /// What a function's result borrows from: its parameter (E7).
     Lifetime,
+    /// RFC 0043: a parameter whose owners the function leaves null.
+    Drops,
     /// The declarations of a function, `declaration` and `subjects[0]`
     /// (an earlier one, or the function an override overrides), disagree:
     /// what each states is written on the other (C2).
@@ -162,9 +165,30 @@ void checkUndefined(
 /// (the table's `handler` rows), for the audit of code that is not safe.
 [[nodiscard]] unsigned countHandlers(const clang::FunctionDecl &function);
 
+/// RFC 0043, amendment 18: what a safe function of the unit leaves in
+/// owners, for the functions of the unit that call it.
+struct OwnerSummary {
+  /// Its flow settled: the rest is so.
+  bool settled = false;
+  bool returned = false;
+  /// Every owner in the block (or the struct) it returns is null.
+  bool fresh = false;
+  /// Those that are, by their path.
+  std::set<std::vector<const clang::FieldDecl *>> nulls;
+  /// The parameters it may leave an owner below.
+  std::set<unsigned> keeps;
+};
+struct OwnerSummaries {
+  /// How deep one function's summary asks for another's.
+  static constexpr unsigned MaxDepth = 8;
+  std::map<const clang::FunctionDecl *, OwnerSummary> of;
+  unsigned depth = 0;
+};
+
 /// RFC 0043: ownership's rules (§3) for one safe function's body.
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
-                    SafeUnit &unit, const RuleReport &report);
+                    SafeUnit &unit, const RuleReport &report,
+                    OwnerSummaries &summaries, FixPlanner *fixes);
 
 /// RFC 0047 §1: what Safe C's bounds give Safe C++ (SafeCheck.cpp).
 struct BoundsRules {

@@ -4,7 +4,7 @@ A safe function is checked against these rules when it compiles. A function is s
 
 Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec-cc --weavec-explain owner-leak` prints that rule's section of this page, and `--weavec-explain all` prints everything.
 
-The rules look at one function at a time, with the declarations it can see. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec-cc --weavec-audit` lists.
+The rules look at one function at a time, with the declarations it can see and what the safe functions of the same file leave in the owners they return. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec-cc --weavec-audit` lists.
 
 Where C and C++ share a rule, the C part comes first and _In C++_ follows. Before you write Safe C++, read [`safe-cxx`](#safe-cxx).
 
@@ -1730,6 +1730,23 @@ struct vec vec_new(void) { return (struct vec){0}; }
 
 In a tagged union, set the tag before the member, in the same function, even if a function that you called has set it already. That clears the union.
 
+A caller knows which owners a safe function of the same file left null in what it returns. So it sets the fields of a new node without releasing anything first:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; char *WEAVEC_OWNED text; };
+static struct node *WEAVEC_OWNED node_new(void) {
+  struct node *n = calloc(1, sizeof *n);
+  if (n == NULL)
+    exit(1);
+  return n;
+}
+struct node *WEAVEC_OWNED text_node(const char *WEAVEC_NULL_TERMINATED s) {
+  struct node *n = node_new();
+  n->text = strdup(s);
+  return n;
+}
+```
+
 ### Freeing a struct
 
 Free what its fields own first:
@@ -1759,6 +1776,8 @@ void vec_free(struct vec *WEAVEC_DROPS v) {
   v->cap = 0;
 }
 ```
+
+**Fix:** `WEAVEC_DROPS` on the parameter of a function that you passed the struct to, when that function is in the same file and leaves every owner inside null (certain).
 
 ### Replacing a value
 
@@ -1983,6 +2002,8 @@ void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
   e[i].value = NULL;
 }
 ```
+
+**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead.
 
 A loop that frees every element needs no assignment if the next statement frees the array:
 

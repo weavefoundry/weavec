@@ -63,7 +63,7 @@ namespace {
 struct Fact {
   /// `counted_by`, `sized_by`, `ended_by`, `null_terminated`,
   /// `null_terminated_or_null`, `escapes`, `borrowed`, `const`,
-  /// `lifetimebound`.
+  /// `lifetimebound`, `drops`.
   std::string kind;
   /// What counts or ends it: a name or a constant.
   std::string name;
@@ -1752,6 +1752,15 @@ struct FixPlanner::Impl {
         planned.push_back(std::move(*each));
       return planned;
     }
+    case Want::Kind::Drops:
+      subject(want.declaration);
+      if (auto each = plan(want.declaration,
+                           {.kind = "drops", .name = "", .parameter = -1},
+                           "certain", "drops",
+                           "it leaves every owner below '" +
+                               nameOf(want.declaration) + "' null"))
+        planned.push_back(std::move(*each));
+      return planned;
     case Want::Kind::Const:
       subject(want.declaration);
       if (const auto *global =
@@ -2286,13 +2295,15 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
     } else {
       text = "fix (" + each.fix.level + "): " +
              (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
-                      each.fix.aspect == "tag" || each.fix.aspect == "order"
+                      each.fix.aspect == "tag" || each.fix.aspect == "order" ||
+                      each.fix.aspect == "slot"
                   ? each.what
                   : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;
       for (const auto &[place, inserted] : each.insertions)
         if (place != each.at && each.fix.aspect != "copy" &&
-            each.fix.aspect != "tag" && each.fix.aspect != "order") {
+            each.fix.aspect != "tag" && each.fix.aspect != "order" &&
+            each.fix.aspect != "slot") {
           const clang::PresumedLoc there = impl->sources.getPresumedLoc(place);
           if (there.isValid())
             elsewhere.insert(std::string(there.getFilename()) + ":" +

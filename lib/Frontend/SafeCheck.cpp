@@ -3800,6 +3800,7 @@ public:
       checkGlobalInits(ast.getTranslationUnitDecl(), ast);
     if (!safe.empty())
       listFields(records, ast);
+    OwnerSummaries summaries;
     for (const clang::FunctionDecl *function : safe) {
       owner = ownerOf(*function, false);
       FunctionCheck(
@@ -3810,13 +3811,14 @@ public:
           &fixes())
           .run();
       // RFC 0043: ownership's rules.
-      checkOwnership(ast, *function, *out,
-                     [this](clang::SourceLocation at, llvm::StringRef rule,
-                            llvm::StringRef message,
-                            clang::SourceLocation noteAt,
-                            llvm::StringRef note) {
-                       report(at, rule, message, note, noteAt);
-                     });
+      checkOwnership(
+          ast, *function, *out,
+          [this](clang::SourceLocation at, llvm::StringRef rule,
+                 llvm::StringRef message, clang::SourceLocation noteAt,
+                 llvm::StringRef note) {
+            report(at, rule, message, note, noteAt);
+          },
+          summaries, &fixes());
       // RFC 0054 §3.2: tagged unions' rules.
       checkTaggedUnions(ast, *function, typeReport(), &fixes());
     }
@@ -3834,13 +3836,14 @@ public:
             .run();
         SafeUnit scratch;
         scratch.functions = out->functions;
-        checkOwnership(ast, *function, scratch,
-                       [this](clang::SourceLocation at, llvm::StringRef rule,
-                              llvm::StringRef message,
-                              clang::SourceLocation noteAt,
-                              llvm::StringRef note) {
-                         report(at, rule, message, note, noteAt);
-                       });
+        checkOwnership(
+            ast, *function, scratch,
+            [this](clang::SourceLocation at, llvm::StringRef rule,
+                   llvm::StringRef message, clang::SourceLocation noteAt,
+                   llvm::StringRef note) {
+              report(at, rule, message, note, noteAt);
+            },
+            summaries, &fixes());
       }
     owner.reset();
     finishTypes(ast);

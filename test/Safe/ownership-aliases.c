@@ -18,16 +18,14 @@ void item_set(struct item *it);
 void twice(struct box *b) {
   struct item *it = b->it;
   free(b->it->name);
-  free(it->name); // expected-error {{'it->name' may be 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
+  free(it->name); // expected-error {{'it->name' is 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
   it->name = NULL;
   b->it->name = NULL;
 }
-// CHECK: error: 'it->name' may be 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]
-// CHECK: note: given up here; assign 'b->it->name' before anything reaches it another way: 'b->it->name = NULL;'
 void read(struct box *b) {
   const struct item *it = b->it;
   free(b->it->name);
-  if (it->name) // expected-error {{'it->name' may be 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
+  if (it->name) // expected-error {{'it->name' is 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
     puts("?");
   b->it->name = NULL;
 }
@@ -73,6 +71,8 @@ void first(struct items *l) {
   l->at[0].name = NULL;
   l->at->name = NULL;
 }
+// CHECK: error: 'l->at[0].name' may be 'l->at->name', which was released by 'free' [weavec-safe:owner-moved]
+// CHECK: note: given up here; assign 'l->at->name' before anything reaches it another way: 'l->at->name = NULL;'
 void first_in_loop(struct items *WEAVEC_DROPS l) {
   free(l->at->name);
   for (size_t i = 0; i < l->n; i++)
@@ -107,7 +107,7 @@ void rest(struct items *WEAVEC_DROPS l) {
 void link(struct list *l) {
   struct node *WEAVEC_OWNED *link = &l->head;
   struct node *WEAVEC_OWNED n = l->head;
-  if (*link) // expected-error {{'*link' may be 'l->head', which was moved into 'n' [weavec-safe:owner-moved]}}
+  if (*link) // expected-error {{'*link' is 'l->head', which was moved into 'n' [weavec-safe:owner-moved]}}
     puts("?");
   l->head = n;
 }
@@ -246,4 +246,99 @@ void lost(struct node *WEAVEC_COUNTED_BY(k) into, size_t k, struct node *WEAVEC_
     abort();
   into[k - 1].next = n;
   seen->v = 1; // expected-error {{'seen' points into what 'n' owned before it was moved into 'into[k - 1].next' [weavec-safe:stale-borrow]}}
+}
+
+// A borrow of a place the function names is that place.
+int add_callback(void *context) {
+  struct items *l = context;
+  struct item *at = realloc(l->at, (l->n + 8) * sizeof *at);
+  if (!at)
+    return -1;
+  l->at = at;
+  l->n += 8;
+  return 0;
+}
+void part(struct box *b) {
+  struct item *it = b->it;
+  free(it->name);
+  it->name = NULL;
+  struct item *same = it;
+  free(same->name);
+  same->name = strdup("again");
+}
+void part_left(struct box *b) {
+  struct item *it = b->it;
+  free(it->name);
+} // expected-error {{'b->it->name' is left moved when 'part_left' returns [weavec-safe:owner-moved]}}
+void part_twice(struct box *b) {
+  struct item *it = b->it;
+  free(it->name);
+  puts("in between");
+  free(it->name); // expected-error {{'it->name' is 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
+  it->name = NULL;
+}
+void part_const(struct box *b) {
+  const struct item *it = b->it;
+  free(it->name); // expected-error {{'it->name' is reached through a pointer to const ('it') and cannot be moved or released [weavec-safe:owner-path]}}
+}
+// Not after it is stepped, given another value or changed elsewhere.
+void stepped(struct items *l) {
+  struct item *it = l->at;
+  it++;
+  free(it->name); // expected-error {{'it->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+}
+void one_of(struct box *b, int c) {
+  struct item *it = b->it;
+  if (c)
+    it = b->other;
+  free(it->name); // expected-error {{'it->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+}
+void point(struct item **to, struct box *b);
+void elsewhere(struct box *b) {
+  struct item *it = b->it;
+  point(&it, b);
+  free(it->name); // expected-error {{owner-slot}} expected-error {{'it' was taken from 'b' before the call to 'point'}}
+}
+void replaced(struct box *b, struct item *WEAVEC_OWNED next) {
+  struct item *it = b->it;
+  if (b->it)
+    free(b->it->name);
+  free(b->it);
+  b->it = next;
+  it->v = 1; // expected-error {{'it' points into what 'b->it' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
+}
+// One place seen as two types would have two names.
+struct base { char *WEAVEC_OWNED name; };
+struct derived { struct base base; int v; };
+void two_views(void *context) {
+  struct derived *d = context;
+  struct base *b = context;
+  free(d->base.name); // expected-error {{'d->base.name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  free(b->name); // expected-error {{'b' points into what 'd->base.name' owned}}
+  b->name = NULL;
+}
+// A parameter that is stepped, or that a callee may store into, is not the
+// caller's pointer any more.
+void each(struct item *WEAVEC_COUNTED_BY(n) it, size_t n) {
+  for (size_t i = 0; i < n; i++, it++) {
+    free(it->name);
+    it->name = NULL;
+  }
+}
+void step_between(struct item *it) {
+  free(it->name); // expected-error {{'it->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  it++;
+  it->name = NULL;
+}
+void step_other(struct item *it) {
+  struct item *first = it;
+  it += 1;
+  free(first->name); // expected-error {{'first->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  it->name = NULL; // expected-error {{'it' points into what 'first->name' owned}}
+}
+void set(struct item **to);
+void set_between(struct item *it) {
+  free(it->name); // expected-error {{'it->name' is reached through the reference 'it' and cannot be moved or released from here [weavec-safe:owner-path]}}
+  set(&it);
+  it->name = NULL; // expected-error {{'it->name' is reached through the reference 'it' and cannot be replaced from here [weavec-safe:owner-path]}}
 }
