@@ -25,6 +25,8 @@ export default defineEcConfig({
     codePaddingInline: '1.125rem',
     uiFontFamily: 'var(--__sl-font)',
     uiFontSize: '0.8125rem',
+    // The default covers half of the line, and its comments lose their contrast.
+    textMarkers: { backgroundOpacity: '20%' },
     frames: {
       shadowColor: 'transparent',
       editorActiveTabIndicatorTopColor: 'transparent',

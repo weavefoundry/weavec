@@ -15,6 +15,17 @@ const { id } = Astro.locals.starlightRoute;
   </nav>
 </div>
 
+<script>
+  // A table wider than the page scrolls. Then, and only then, it takes focus,
+  // so that the arrow keys can move it.
+  const watch = new ResizeObserver((entries) => {
+    for (const { target } of entries)
+      if (target.scrollWidth > target.clientWidth) target.setAttribute('tabindex', '0');
+      else target.removeAttribute('tabindex');
+  });
+  for (const table of document.querySelectorAll('.sl-markdown-content table')) watch.observe(table);
+</script>
+
 <style>
   .site-footer {
     display: flex;

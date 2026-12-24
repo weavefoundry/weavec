@@ -16,6 +16,8 @@ export const collections = {
         languages: z.string().optional(),
         /** One sentence under the title. */
         lead: z.string().optional(),
+        /** Words people search for that the page itself does not use. */
+        keywords: z.array(z.string()).optional(),
         /** Anchors this page used to have, and where each is now. */
         moved: z.record(z.string(), z.string()).optional(),
       }),

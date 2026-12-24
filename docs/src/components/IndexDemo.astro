@@ -14,9 +14,19 @@ const cells = Array.from({ length: 8 }, (_, index) => index);
       {
         cells.map((index) => (
           <label class:list={['cell', index < 4 ? 'in' : 'out']}>
-            <input type="radio" name="index" value={index} checked={index === 4} />
-            <span class="value">{index < 4 ? '0' : ''}</span>
-            <span class="index">{index}</span>
+            <input
+              type="radio"
+              name="index"
+              value={index}
+              checked={index === 4}
+              aria-label={`Index ${index}, ${index < 4 ? 'inside the object' : 'past its end'}`}
+            />
+            <span class="value" aria-hidden="true">
+              {index < 4 ? '0' : ''}
+            </span>
+            <span class="index" aria-hidden="true">
+              {index}
+            </span>
           </label>
         ))
       }
@@ -146,6 +156,14 @@ const cells = Array.from({ length: 8 }, (_, index) => index);
   .cell:has(:focus-visible) .value {
     outline: 2px solid var(--sl-color-accent);
     outline-offset: 2px;
+  }
+  @media (forced-colors: active) {
+    .value {
+      border: 1px solid;
+    }
+    .cell:has(:checked) .value {
+      outline: 3px solid Highlight;
+    }
   }
   .extent {
     display: grid;

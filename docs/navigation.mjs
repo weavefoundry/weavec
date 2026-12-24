@@ -29,7 +29,7 @@ export const sections = [
         page('Adopt it on a codebase', 'guides/adoption'),
         page('Read a report', 'guides/reports'),
         page('Test and fuzz', 'guides/testing'),
-        page('Measure and tune', 'guides/performance'),
+        page('Performance', 'guides/performance'),
         page('Ship a guarded program', 'guides/deploy'),
         page('Unsafe boundaries', 'guides/unsafe'),
       ]),

@@ -27,9 +27,8 @@ const width = (value: number) => `${(value / scale) * 100}%`;
     <div class="pitch">
       <h1 id="_top">Memory safety for the C and C++ you already have</h1>
       <p>
-        WeaveC is a drop-in compiler. Build with <code>CC=weavec-cc</code> and every load, store and library
-        call is checked against the object it should touch. The first bad access stops the program and
-        says exactly what it hit.
+        WeaveC is a drop-in compiler. Build with <code>CC=weavec-cc</code> and every load, store and C
+        library call is checked before it runs. The first bad one stops the program and says what it hit.
       </p>
       <div class="actions">
         <a class="primary" href="/getting-started/installation/">Install WeaveC</a>
@@ -74,8 +73,8 @@ const width = (value: number) => `${(value / scale) * 100}%`;
         they expect.
       </p>
       <p>
-        SQLite, CPython, PostgreSQL and git build this way, and fail only the tests they also fail
-        under plain Clang.
+        SQLite, CPython, PostgreSQL and git build this way. Their own test suites run on the result
+        every week, on macOS and Linux.
       </p>
       <a href="/guides/adoption/">Adopt it on a codebase</a>
     </div>
@@ -95,7 +94,8 @@ const width = (value: number) => `${(value / scale) * 100}%`;
       <h2 id="stops">What stops the program</h2>
       <p>
         Not only the byte next door. An index that jumps clean over a neighbor, a pointer freed a
-        million allocations ago and a <code>strcpy</code> into a field are caught the same way.
+        million allocations ago and a <code>strcpy</code> that runs from one field into the next are caught
+        too.
       </p>
       <a href="/reference/reports/">Every kind of report</a>
     </div>
@@ -119,11 +119,10 @@ const width = (value: number) => `${(value / scale) * 100}%`;
     <div>
       <h2 id="cost">What it costs</h2>
       <p>
-        Guarded code runs at a bit under twice the time of a plain Clang build, below
-        AddressSanitizer on the same programs. New code written in Safe C or Safe C++ runs at 1.0 to
-        1.4 times.
+        Guarded code runs at about twice the time of a plain Clang build, below AddressSanitizer on
+        the same programs. New code written in Safe C or Safe C++ runs at about 1.0 to 1.3 times.
       </p>
-      <a href="/guides/performance/">Measure and tune</a>
+      <a href="/guides/performance/">See the numbers, and how to tune</a>
     </div>
     <figure>
       <figcaption>Run time, as a multiple of Clang’s build of the same code</figcaption>
@@ -145,7 +144,7 @@ const width = (value: number) => `${(value / scale) * 100}%`;
         }
       </div>
       <p class="source">
-        Geometric means on Linux/AArch64, from the gates of <a
+        Geometric means on Linux/AArch64, C with v0.19 and C++ with v0.20, from <a
           href="/rfcs/0038-drop-in-everywhere/#measured-gates">RFC 0038</a
         > and <a href="/rfcs/0039-cxx/#measured-gates">RFC 0039</a>.
       </p>
@@ -157,8 +156,8 @@ const width = (value: number) => `${(value / scale) * 100}%`;
       <h2 id="limits">Know what you are trusting</h2>
       <p>
         Code built by another compiler is not checked, and neither is a function you mark unsafe. A
-        stray pointer that lands inside another live object can go unseen. The guarantees say this
-        precisely, and the audit lists every place your own program relies on it.
+        stray pointer that lands inside another live object can go unseen. The guarantees say what
+        holds and what does not, and the audit lists what your own safe code relies on.
       </p>
       <p>
         WeaveC is early, 0.x software: flags and formats can still change between minor releases.
@@ -253,6 +252,7 @@ const width = (value: number) => `${(value / scale) * 100}%`;
     gap: 0.75rem;
   }
   .actions a {
+    border: 1px solid transparent;
     padding: 0.7rem 1.25rem;
     border-radius: 7px;
     font-weight: 600;
@@ -381,6 +381,16 @@ const width = (value: number) => `${(value / scale) * 100}%`;
   }
   .bar b {
     font-weight: 600;
+  }
+  @media (forced-colors: active) {
+    .bar i {
+      border: 1px solid CanvasText;
+    }
+  }
+  @media print {
+    .bar i {
+      print-color-adjust: exact;
+    }
   }
   .source {
     font-size: 0.875rem;

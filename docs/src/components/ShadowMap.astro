@@ -33,7 +33,8 @@ const granules = [
   <figcaption>
     <slot
       >Top: 64 bytes of heap, 16 to a group. Below each group, the one shadow byte that describes
-      it.</slot
+      it. The values are codes: <code>98</code> says that the first 8 bytes may be used, and which color
+      the object has.</slot
     >
   </figcaption>
 </figure>
@@ -96,6 +97,15 @@ const granules = [
   }
   .freed code {
     color: var(--trap);
+  }
+  @media (forced-colors: active) {
+    i {
+      border: 1px solid GrayText;
+    }
+    i.live {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
   }
   span {
     font-size: 0.875rem;

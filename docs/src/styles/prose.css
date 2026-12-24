@@ -34,6 +34,18 @@
   overflow-wrap: anywhere;
 }
 
+/* An option is not cut after its hyphen: scripts/code-breaks.mjs marks what is
+   short enough to move to the next line whole. */
+@media (min-width: 24rem) {
+  .sl-markdown-content code.whole:not(:where(.not-content *, td *)) {
+    white-space: nowrap;
+  }
+}
+
+.sl-markdown-content td code:not(:where(.not-content *)) {
+  overflow-wrap: break-word;
+}
+
 .sl-markdown-content a code:not(:where(.not-content *)) {
   color: inherit;
 }
@@ -182,8 +194,14 @@ starlight-tabs [role='tab'] {
 
 @media print {
   .page-actions,
-  .site-footer {
-    display: none;
+  .site-footer,
+  .turn,
+  .up {
+    display: none !important;
+  }
+  /* Every tab's text is part of the page on paper. */
+  [role='tabpanel'][hidden] {
+    display: block !important;
   }
 }
 
