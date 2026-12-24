@@ -93,7 +93,7 @@ int main() {
 // LEDGER: "tier": "safe"
 // LEDGER: "function": "main"
 // LEDGER: "tier": "safe"
-// LEDGER: "version": 17
+// LEDGER: "version": 18
 // AUDIT: 4 of 5 functions safe
 // AUDIT: guarded functions (safe code that calls them trusts them
 // AUDIT-NEXT: safe-cxx-units.cpp:{{[0-9]+}}: raw (guarded)
@@ -104,7 +104,7 @@ int main() {
 // AUDIT: erased members
 // AUDIT-NEXT: safe-cxx-units.cpp:{{[0-9]+}}: Cache.onChange
 // JSON-DAG: "schema": "weavec-audit"
-// JSON-DAG: "version": 12
+// JSON-DAG: "version": 13
 // JSON-DAG: "shared": [
 // JSON-DAG: "erased": [
 // REPORT: weavec: heap-use-after-free at {{.*}}safe-cxx-units.cpp:{{[0-9]+}}:

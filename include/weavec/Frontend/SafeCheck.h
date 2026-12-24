@@ -142,6 +142,16 @@ inline constexpr llvm::StringLiteral BoundMarker = "__weavec.bound";
 /// program writes).
 inline constexpr llvm::StringLiteral FieldAnnotation = "weavec.field";
 inline constexpr llvm::StringLiteral CountAnnotation = "weavec.count";
+/// RFC 0058 §4.1: the compiler's mark on a member of the structure of a
+/// library owner (a pointer the library keeps to a block its object owns:
+/// a container's buffer, a node's links); a store into it is a link.
+inline constexpr llvm::StringLiteral LinkAnnotation = "weavec.link";
+/// RFC 0058 amendment 3: the compiler's mark on a parameter of a library
+/// function that is a pointer or a reference to a class of the library,
+/// which the function's template does not write as one of its type
+/// parameters; a store of it is the library's own address.
+inline constexpr llvm::StringLiteral LibraryObjectAnnotation =
+    "weavec.library.object";
 
 /// What a `weavec.field` annotation says of a pointer field, in its six
 /// integer arguments, in order.
@@ -164,6 +174,9 @@ struct FieldBounds {
   /// `Borrowed` is a reference, tested when a safe function loads it.
   static constexpr std::uint64_t Owner = 8;
   static constexpr std::uint64_t Borrowed = 16;
+  /// RFC 0058 §4.1: the field points to an array of `WEAVEC_OWNED` pointers
+  /// (`struct item *WEAVEC_OWNED *items`): a store into an element is a link.
+  static constexpr std::uint64_t ElementOwner = 32;
 
   Kind kind = Kind::Single;
   std::int64_t elementSize = 0;

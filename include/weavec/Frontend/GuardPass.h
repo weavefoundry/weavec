@@ -119,6 +119,19 @@ private:
   GuardOptions options;
 };
 
+/// RFC 0058 §3: the marks at the stores of references, at the start of
+/// the vectorizers (which merge stores and drop the records of §4).
+class GuardRefsPass : public llvm::PassInfoMixin<GuardRefsPass> {
+public:
+  explicit GuardRefsPass(GuardOptions options) : options(std::move(options)) {}
+  // NOLINTNEXTLINE(readability-identifier-naming): the pass manager's name
+  llvm::PreservedAnalyses run(llvm::Function &function,
+                              llvm::FunctionAnalysisManager &analyses);
+
+private:
+  GuardOptions options;
+};
+
 /// RFC 0035 §2.3, §3, §4, §6: guards after the optimizer.
 class GuardExpandPass : public llvm::PassInfoMixin<GuardExpandPass> {
 public:

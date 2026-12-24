@@ -1,5 +1,5 @@
-// RFC 0043 §7: a reference only compared (or copied) is not tested, so a
-// dangling one that is never followed does not stop the program.
+// RFC 0058 §9: a reference only compared (or copied) is not followed, so a
+// dangling one that is never used does not stop the program.
 // CLEAN
 // FLAGS: -O2 -fweavec-safe
 #include <weavec.h>

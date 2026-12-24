@@ -1,0 +1,76 @@
+// RFC 0058 §3, §4, §6: a store of a pointer into memory marks the block it
+// points into (a compare with the heap's marked range and a store of 1 to
+// the map) before the store, in safe and guarded functions alike; an
+// owner's link, a copy of a reference loaded from a reference member, and
+// a store into a private local of the function make no mark.
+// RUN: %weavec_cc -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s
+// RUN: %weavec_cc -O0 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --check-prefix=O0
+#include <stdlib.h>
+#include <weavec.h>
+
+struct node {
+  struct node *prev; // a reference
+  int v;
+};
+
+struct slot {
+  struct node *WEAVEC_OWNED held; // a link
+};
+
+struct cache {
+  struct node *last; // a reference
+  struct node *seen; // a reference
+};
+
+// CHECK-LABEL: define {{.*}} @put.weavec.safe(
+// CHECK-NOT: store i8 1
+// CHECK: store ptr %n, ptr %s
+// CHECK-NOT: store i8 1
+// CHECK: ret void
+__attribute__((noinline)) void put(struct slot *s, struct node *WEAVEC_OWNED n) {
+  free(s->held);
+  s->held = n;
+}
+
+// CHECK-LABEL: define {{.*}} @back.weavec.safe(
+// CHECK: [[OFFSET:%[0-9]+]] = sub i64 {{%[0-9]+}}, {{%[0-9]+}}
+// CHECK-NEXT: [[IN:%[0-9]+]] = icmp ult i64 [[OFFSET]],
+// CHECK-NEXT: br i1 [[IN]]
+// CHECK: lshr i64 [[OFFSET]], 4
+// CHECK: store i8 1, ptr
+// CHECK: store ptr %p, ptr %n, {{.*}}!weavec.refs.member
+// O0-LABEL: define {{.*}} @back.weavec.safe(
+// O0: store i8 1, ptr
+__attribute__((noinline)) void back(struct node *n, struct node *WEAVEC_ESCAPES p) {
+  n->prev = p;
+}
+
+// CHECK-LABEL: define {{.*}} @copy.weavec.safe(
+// CHECK-NOT: store i8 1
+// CHECK: ret void
+__attribute__((noinline)) void copy(struct cache *c) {
+  c->seen = c->last;
+}
+
+// O0-LABEL: define {{.*}} @local.weavec.safe(
+// O0-NOT: store i8 1
+// O0: ret i32
+__attribute__((noinline)) int local(struct node *WEAVEC_ESCAPES n) {
+  struct node *held[2];
+  held[0] = n;
+  held[1] = n->prev;
+  return held[0]->v + held[1]->v;
+}
+
+// CHECK-LABEL: define {{.*}} @global.weavec.safe(
+// CHECK: store i8 1, ptr
+// CHECK: store ptr %n, ptr @kept
+struct node *kept;
+__attribute__((noinline)) void global(struct node *WEAVEC_ESCAPES n) { kept = n; }
+
+// CHECK-LABEL: define {{.*}} @guarded(
+// CHECK: store i8 1, ptr
+// CHECK: store ptr %p,
+WEAVEC_GUARDED __attribute__((noinline)) void guarded(struct node *n, struct node *p) {
+  n->prev = p;
+}

@@ -16,6 +16,8 @@ weavec_add_library(
           # RFC 0041: Safe C's rules and its bounds in the passes.
           GuardSafe.cpp
           GuardTyped.cpp
+          # RFC 0058: marks at the stores of references.
+          GuardRefs.cpp
           # RFC 0051: nothing undefined in safe functions.
           GuardDefine.cpp
           Definitions.cpp

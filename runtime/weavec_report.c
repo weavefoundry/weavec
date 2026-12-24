@@ -1183,27 +1183,34 @@ void weavecRtFail(const char *kind, uintptr_t address, uint64_t width,
   stop(site);
 }
 
-/* RFC 0043 section 7: the first line says what was loaded, not an access;
- * the paragraph is the released block's. */
-void weavecRtFailReference(uintptr_t address,
-                           const struct __weavec_rt_site *site) {
-  static const char kind[] = "heap-use-after-free";
-  if (reportsOnce(site) && seenSite(kind, site))
-    return;
-  if (begin(kind, site)) {
+/* RFC 0058 section 8: the monitor's finding, at the site of the release
+ * that found no mark; it is always weavec.proven, and the program goes on
+ * (the block waited for the sweep that found it). */
+void weavecRtFailUnmarked(uintptr_t target, size_t size, const char *type,
+                          uintptr_t holder, const char *holderType,
+                          uint64_t offset,
+                          const struct __weavec_rt_site *site) {
+  if (begin("unmarked-reference", site)) {
     struct Line line = {report.what, report.what + sizeof report.what - 1};
-    report.address = address;
+    report.proven = 1;
+    report.address = target;
     report.width = 0;
-    report.op = "load";
-    put(&line, "reference to ");
-    putHex(&line, address);
-    put(&line, " loaded from a field");
+    put(&line, "the ");
+    putUnsigned(&line, size, 10);
+    put(&line, "-byte heap block of type '");
+    put(&line, type);
+    put(&line, "' at ");
+    putHex(&line, target);
+    put(&line, " has no mark and offset ");
+    putUnsigned(&line, offset, 10);
+    put(&line, " of a '");
+    put(&line, holderType);
+    put(&line, "' at ");
+    putHex(&line, holder - offset);
+    put(&line, " points to it");
     *line.at = 0;
-    captureAccess();
-    describe(address);
     finish();
   }
-  stop(site);
 }
 
 /* RFC 0036 section 6: the destination [lo, hi) of a fortified call;
@@ -1705,7 +1712,8 @@ __attribute__((destructor)) static void printStats(void) {
       "pooled slots moved to the quarantine", "conversions checked",
       "conversions believed", "bounds found",
       "bounds found that the short path answers",
-      "bounds found in memory with no record"};
+      "bounds found in memory with no record",
+      "typed releases referenced (to the quarantine)"};
   char text[400];
   struct Line line = {text, text + sizeof text - 2};
   int i;
@@ -1773,6 +1781,23 @@ __attribute__((destructor)) static void printStats(void) {
     putUnsigned(&line, last.retainedBytes, 10);
     put(&line, " bytes)");
     statLine(&line, text);
+  }
+  {
+    /* RFC 0058 section 10: the types whose releases found a mark. */
+    const unsigned long long *types = weavecRtReferencedByType();
+    uint32_t type;
+    for (type = 0; types != NULL && type < (1u << 16); ++type) {
+      if (types[type] == 0)
+        continue;
+      line.at = text;
+      put(&line, "weavec: runtime: ");
+      putUnsigned(&line, types[type], 10);
+      put(&line, " referenced releases of '");
+      put(&line, type == 0 ? "?"
+                           : weavecRtLayoutName(weavecRtTypeLayout(type)));
+      put(&line, "'");
+      statLine(&line, text);
+    }
   }
   {
     size_t count;

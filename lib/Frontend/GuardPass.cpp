@@ -425,14 +425,6 @@ llvm::FunctionCallee ModuleContext::convertFailFunction() {
   return callee;
 }
 
-llvm::FunctionCallee ModuleContext::referenceFailFunction() {
-  llvm::FunctionCallee callee = runtime(
-      "reference_fail", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
-                                                {i64, ptr}, false));
-  slowPath(callee, module);
-  return callee;
-}
-
 llvm::FunctionCallee ModuleContext::convertStringFunction() {
   return runtime("convert_string",
                  llvm::FunctionType::get(llvm::Type::getVoidTy(context),
@@ -1223,6 +1215,9 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
     }
   guard::dropTypeMarkerDeclarations(module);
   guard::noteAllocations(context, module);
+  // RFC 0058 §4: the records that exempt a store from its mark, from the
+  // annotations, before they are read and removed.
+  guard::recordReferences(context, module);
   // RFC 0042 §5: the field annotations, read before anything moves them.
   guard::readTypedFields(context, module);
   // RFC 0041: safe functions first, which may split one into an entry and
@@ -1254,6 +1249,8 @@ llvm::PreservedAnalyses GuardPrunePass::run(llvm::Function &function,
   if (guard::skips(function))
     return llvm::PreservedAnalyses::all();
   guard::ModuleContext context(*function.getParent(), options);
+  // RFC 0058 amendment 2: before the function is inlined into the program.
+  guard::widenScopes(function);
   guard::pruneGuards(context, function);
   guard::verified(function);
   return llvm::PreservedAnalyses::none();
@@ -1271,6 +1268,17 @@ GuardLoopPass::run(llvm::Function &function,
   guard::verified(function);
   return changed ? llvm::PreservedAnalyses::none()
                  : llvm::PreservedAnalyses::all();
+}
+
+llvm::PreservedAnalyses GuardRefsPass::run(llvm::Function &function,
+                                           llvm::FunctionAnalysisManager &) {
+  if (guard::skips(function) ||
+      function.getParent()->getDataLayout().getPointerSizeInBits() != 64)
+    return llvm::PreservedAnalyses::all();
+  guard::ModuleContext context(*function.getParent(), options);
+  guard::markReferences(context, function);
+  guard::verified(function);
+  return llvm::PreservedAnalyses::none();
 }
 
 llvm::PreservedAnalyses
@@ -1295,6 +1303,8 @@ GuardExpandPass::run(llvm::Module &module,
     guard::verified(*function);
     functions.invalidate(*function, llvm::PreservedAnalyses::none());
   }
+  // RFC 0058 §3: the marks, after the guards they would have split.
+  guard::expandMarks(module);
   guard::instrumentGlobals(context);
   if (options.ledger)
     options.ledger->finish();
@@ -1319,6 +1329,9 @@ void registerGuardPasses(clang::CodeGenOptions &codegen,
             [options](llvm::FunctionPassManager &passes,
                       llvm::OptimizationLevel /*level*/) {
               passes.addPass(GuardLoopPass(options));
+              // RFC 0058 §3: the marks, before the vectorizers merge the
+              // stores whose records exempt them.
+              passes.addPass(GuardRefsPass(options));
             });
         builder.registerOptimizerLastEPCallback(
             [options](llvm::ModulePassManager &passes,

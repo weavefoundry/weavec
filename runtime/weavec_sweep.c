@@ -1389,6 +1389,11 @@ void weavecRtSweep(void) {
       weavecRtSweepLongest = took;
     weavecRtSwept(ended, took, marked);
   }
+  /* RFC 0058 section 8: the monitor's findings, written with the threads
+   * running (a report symbolizes, which may allocate) and before another
+   * sweep can add to them. */
+  if (marked)
+    weavecRtReportWatched();
   weavecRtSweepUnlock();
 }
 

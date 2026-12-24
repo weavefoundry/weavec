@@ -34,7 +34,7 @@
 namespace weavec::frontend {
 
 /// The version of the `weavec-ledger` JSON this writes.
-inline constexpr unsigned EnforcementLedgerVersion = 17;
+inline constexpr unsigned EnforcementLedgerVersion = 18;
 
 /// What the pass decided for one access.
 struct LedgerRow {
@@ -143,6 +143,19 @@ struct EnforcementLedger {
   std::uint64_t typedReleases = 0;
   /// RFC 0048 §5.1: the locals placed in typed memory.
   std::uint64_t placedLocals = 0;
+  /// RFC 0058 §10: the stores that mark the block of the pointer they
+  /// store, and those exempt by each fact of §4 (an owner's link, a move
+  /// by the library, the library's own address, a copied reference); the
+  /// functions with marks, and how many (by the name the functions list
+  /// gives them, a copy's suffix dropped); and the stores that mark through
+  /// each reference member, by the member's `file:line`.
+  std::uint64_t referenceMarks = 0;
+  std::uint64_t linkStores = 0;
+  std::uint64_t movedStores = 0;
+  std::uint64_t ownStores = 0;
+  std::uint64_t copiedStores = 0;
+  std::map<std::string, std::uint64_t> functionMarks;
+  std::map<std::string, std::uint64_t> memberMarks;
   /// RFC 0056 §8: the declarations whose bound the unit's safe functions
   /// find when they run, and the questions those functions ask.
   std::vector<FoundBound> found;

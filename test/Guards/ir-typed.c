@@ -1,5 +1,4 @@
-// RFC 0042 §4, §5, §7: a typed body reads no shadow through owners (RFC
-// 0043 §7: a reference field is tested where it is loaded). A counted field's
+// RFC 0042 §4, §5, §7: a typed body reads no shadow through owners. A counted field's
 // element is compared by its index with the count loaded beside the
 // pointer; a single field's member at a constant offset is not checked at
 // all; a string is walked under the loop's own test. The field annotations

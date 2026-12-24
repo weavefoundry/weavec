@@ -1,10 +1,13 @@
-// RFC 0043 §7: a pointer a safe function loads from a field that is not an
-// owner is a reference, tested where it is loaded and used: one into a
-// released heap block stops with `heap-use-after-free`, in every check
-// mode. A reference only compared or copied is not tested. RFC 0055 §2
-// (D2): the test is the checked build's (O4); a fast unit believes what it
-// loads, in Safe C as in Safe C++ (by Y2 it reaches memory of its type),
-// and reads the released block as the zeroed object it held.
+// RFC 0043 §7 tested a reference a safe function loads from a field where
+// it was loaded; RFC 0058 §9 removed the test. A reference into a released
+// heap block now stops at its access's guard, with the access's own line,
+// in the checked build and in guarded code; the fast build stores it with
+// a mark (§3), so its release zeroes the block and keeps it from reuse
+// until a sweep, and a fast unit believes the reference and reads the
+// zeroed object. A unit not compiled with -fweavec-safe types no
+// allocation: the block its safe code releases waits for a sweep as every
+// untyped block does, unzeroed, and the reference reads its old bytes
+// (amendment 8). A reference only compared or copied stops nowhere.
 // RUN: %weavec_cc -O1 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FAST
 // RUN: %weavec_cc -O1 -fweavec-safe %s -o %t.fast
 // RUN: %t.fast stale | FileCheck %s --check-prefix=STALE
@@ -12,9 +15,7 @@
 // RUN: not --crash %t.full stale 2>&1 | FileCheck %s
 // RUN: %weavec_cc -O1 -g %s -o %t
 // RUN: %t
-// RUN: not --crash %t stale 2>&1 | FileCheck %s
-// RUN: %weavec_cc -O1 -g -fweavec-checks=report %s -o %t.report
-// RUN: %t.report stale 2>&1 | FileCheck %s --check-prefix=REPORT
+// RUN: %t stale 2>&1 | FileCheck %s --check-prefix=UNTYPED
 // RUN: %weavec_cc -O1 -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
 #include <weavec.h>
 #include <stdio.h>
@@ -33,22 +34,17 @@ WEAVEC_SAFE __attribute__((noinline)) void remember(struct cache *c) {
   free(it);
 }
 
-// IR-LABEL: define {{.*}} @recall.weavec.safe(
-// IR: icmp eq i8 {{.*}}, -3
-// IR: call {{.*}}@__weavec_rt_reference_fail(
-// FAST-LABEL: define {{.*}} @recall.weavec.safe(
+// IR-NOT: __weavec_rt_reference_fail
 // FAST-NOT: __weavec_rt_reference_fail
+// FAST-LABEL: define {{.*}} @remember.weavec.safe(
+// FAST: store i8 1
 // FAST: ret
 WEAVEC_SAFE __attribute__((noinline)) int recall(struct cache *c) {
-  // CHECK: weavec: heap-use-after-free at {{.*}}reference-load.c:[[@LINE+3]]:{{[0-9]+}}: reference to 0x{{[0-9a-f]+}} loaded from a field
-  // CHECK: is the 4-byte heap block {{(of type '[^']*' )?}}at 0x{{[0-9a-f]+}}; it was released
-  // REPORT: weavec: heap-use-after-free at {{.*}}reference-load.c:[[@LINE+1]]
+  // CHECK: weavec: heap-use-after-free at {{.*}}reference-load.c:[[@LINE+2]]:{{[0-9]+}}: read of 4 bytes at 0x{{[0-9a-f]+}}
+  // CHECK: is 0 bytes inside the 4-byte heap block {{(of type '[^']*' )?}}at 0x{{[0-9a-f]+}}; it was released
   return c->last->v;
 }
 
-// IR-LABEL: define {{.*}} @same.weavec.safe(
-// IR-NOT: __weavec_rt_reference_fail
-// IR: ret
 WEAVEC_SAFE __attribute__((noinline)) int same(struct cache *c,
                                                struct item *it) {
   return c->last == it;
@@ -63,6 +59,7 @@ WEAVEC_GUARDED int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "stale") == 0) {
     remember(&c);
     // STALE: recalled 0
+    // UNTYPED: recalled 6
     printf("recalled %d\n", recall(&c));
     return 0;
   }
