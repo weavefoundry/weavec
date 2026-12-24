@@ -56,6 +56,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/xxhash.h"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1858,9 +1859,76 @@ public:
     mark(*std::next(call->child_begin(), at + 1));
     return true;
   }
+  /// RFC 0058 amendment 20: the library's code stores a pointer into a
+  /// member of its class as it does into an iterator, a value; where the
+  /// class is a member of the program's, the pointer is a reference.
+  bool VisitVarDecl(clang::VarDecl *variable) {
+    const auto *record = variable->getType()->getAsCXXRecordDecl();
+    if (record != nullptr && variable->hasLocalStorage() &&
+        llvm::none_of(variable->specific_attrs<clang::AnnotateAttr>(),
+                      [](const clang::AnnotateAttr *each) {
+                        return each->getAnnotation() == HolderAnnotation;
+                      }) &&
+        holds(*record, 0))
+      variable->addAttr(clang::AnnotateAttr::CreateImplicit(
+          marks.ast, HolderAnnotation, nullptr, 0));
+    return true;
+  }
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
 
 private:
+  [[nodiscard]] bool library(const clang::CXXRecordDecl &record) const {
+    return marks.ast.getSourceManager().isInSystemHeader(record.getLocation());
+  }
+
+  /// Whether `record`, a class of the program, has a member (of its own, of
+  /// a base or of a member) of a library's class made for a pointer.
+  [[nodiscard]] bool holds(const clang::CXXRecordDecl &record,
+                           unsigned depth) const {
+    if (depth > 8 || !record.hasDefinition() || library(record))
+      return false;
+    const auto held = [&](clang::QualType type) {
+      type = marks.ast.getBaseElementType(type.getCanonicalType());
+      const auto *each = type->getAsCXXRecordDecl();
+      if (each == nullptr)
+        return false;
+      return library(*each) ? madeForPointer(*each, 0)
+                            : holds(*each, depth + 1);
+    };
+    const clang::CXXRecordDecl &definition = *record.getDefinition();
+    return llvm::any_of(definition.fields(),
+                        [&](const clang::FieldDecl *field) {
+                          return held(field->getType());
+                        }) ||
+           llvm::any_of(definition.bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return held(base.getType());
+                        });
+  }
+
+  /// Whether an argument of the class template `record` was made from is a
+  /// pointer to an object, or a class made for one.
+  [[nodiscard]] static bool madeForPointer(const clang::CXXRecordDecl &record,
+                                           unsigned depth) {
+    const auto *made =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+    if (made == nullptr || depth > 8)
+      return false;
+    const std::function<bool(const clang::TemplateArgument &)> pointer =
+        [&](const clang::TemplateArgument &argument) {
+          if (argument.getKind() == clang::TemplateArgument::Pack)
+            return llvm::any_of(argument.pack_elements(), pointer);
+          if (argument.getKind() != clang::TemplateArgument::Type)
+            return false;
+          const clang::QualType type = argument.getAsType().getCanonicalType();
+          if (type->isPointerType())
+            return !type->isFunctionPointerType();
+          const auto *inner = type->getAsCXXRecordDecl();
+          return inner != nullptr && madeForPointer(*inner, depth + 1);
+        };
+    return llvm::any_of(made->getTemplateArgs().asArray(), pointer);
+  }
+
   /// Follows a pointer's expression to the array it is computed from.
   void mark(clang::Stmt *&slot) {
     auto *expression = llvm::dyn_cast_or_null<clang::Expr>(slot);

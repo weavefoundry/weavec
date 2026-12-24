@@ -140,7 +140,7 @@ struct Registry {
 
 From there on it is a [kept pointer](/guides/safe-cxx/#four-words), which the rules do not follow. To keep `this`, put the annotation after the parameter list: `void attach(Panel &panel) WEAVEC_ESCAPES;`.
 
-A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere. If its lexer is gone, the checked build stops at the use, and the fast build reads zeros. The fast build may read another live lexer instead when the object with the pointer is itself a local ([issue 104](https://github.com/weavefoundry/weavec/issues/104)).
+A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere. If its lexer is gone, the checked build stops at the use, and the fast build reads zeros.
 
 ## Two arguments that overlap
 

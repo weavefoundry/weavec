@@ -52,6 +52,8 @@
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 // RFC 0058 §12 (S0): each mark's function, place and value on stderr, to
 // find the stores that make a program's blocks referenced; not a user's
@@ -102,6 +104,14 @@ constexpr llvm::StringLiteral LibraryLocalKind = "weavec.refs.local";
 constexpr llvm::StringLiteral MarkedAttribute = "weavec-marked";
 /// The mark's call until the guards are expanded (`expandMarks`).
 constexpr llvm::StringLiteral MarkName = "__weavec.mark";
+
+/// Amendment 20: a mark recorded before inlining.
+constexpr llvm::StringLiteral EarlyMarkName = "__weavec.mark.early";
+
+/// Amendment 20: keeps the local it is passed in memory until the marks are
+/// made: unlike the marks it takes the local's address for good, so that
+/// no store into it is dead at a call.
+constexpr llvm::StringLiteral HolderName = "__weavec.mark.holder";
 
 /// `__weavec_rt_heap`'s fields the mark reads (runtime/weavec_rt.h).
 constexpr std::uint64_t HeapBase = 0;
@@ -403,168 +413,6 @@ static void linkByTags(llvm::Module &ir, llvm::MDNode *link) {
       addScope(*instruction, link);
 }
 
-void recordReferences(ModuleContext &module, llvm::Module &ir) {
-  llvm::LLVMContext &context = module.context;
-  llvm::MDBuilder builder(context);
-  llvm::MDNode *domain = builder.createAnonymousAliasScopeDomain(ScopeDomain);
-  const auto fact = [&](llvm::StringRef name) {
-    return llvm::MDNode::get(context,
-                             builder.createAnonymousAliasScope(domain, name));
-  };
-  llvm::MDNode *link = fact(LinkFact);
-  llvm::MDNode *own = fact(OwnFact);
-  llvm::MDNode *copied = fact(CopiedFact);
-  // §4.1, §4.4: the members, by the checker's annotations.
-  std::vector<llvm::IntrinsicInst *> links;
-  for (llvm::Function &function : ir)
-    for (llvm::Instruction &instruction : llvm::instructions(function)) {
-      auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
-      if (call == nullptr ||
-          call->getIntrinsicID() != llvm::Intrinsic::ptr_annotation)
-        continue;
-      const llvm::StringRef text = annotationText(*call);
-      if (text == LinkAnnotation) {
-        recordUses(call, /*elements=*/false, link, link, nullptr);
-        links.push_back(call);
-        continue;
-      }
-      if (text != FieldAnnotation)
-        continue;
-      const std::optional<std::uint64_t> flags = fieldFlags(*call);
-      if (!flags)
-        continue;
-      // A member that is not an owner holds a reference (or, in a local
-      // struct, a borrow: a load of a local is no exemption at the end).
-      const bool owner = (*flags & FieldBounds::Owner) != 0;
-      recordUses(call, (*flags & FieldBounds::Array) != 0,
-                 owner ? link : nullptr, owner ? link : copied,
-                 (*flags & FieldBounds::ElementOwner) != 0 ? link : nullptr);
-      if (!owner)
-        nameStores(*call);
-    }
-  for (llvm::IntrinsicInst *call : links) {
-    call->replaceAllUsesWith(call->getArgOperand(0));
-    call->eraseFromParent();
-  }
-  linkByTags(ir, link);
-  // §4.2, §4.3: the standard library's code in a fast C++ unit.
-  if (!fastCxxUnit(module))
-    return;
-  // Amendment 15: the program's own loads and stores, which no exemption
-  // of the library's covers once the inliner puts them in a library
-  // function's copy (a lambda an algorithm calls).
-  llvm::MDNode *program = fact(ProgramFact);
-  // Amendment 19: on the accesses with no fact that exempts.
-  llvm::MDNode *other = fact(OtherFact);
-  for (llvm::Function &function : ir) {
-    if (skips(function))
-      continue;
-    const FastCode code = fastCodeOf(module, function);
-    if (code == FastCode::Library || code == FastCode::Trusted)
-      continue;
-    for (llvm::Instruction &instruction : llvm::instructions(function))
-      if (llvm::isa<llvm::LoadInst, llvm::StoreInst, llvm::MemTransferInst>(
-              instruction)) {
-        addScope(instruction, program);
-        if (!hasFact(instruction, LinkFact) &&
-            !hasFact(instruction, CopiedFact))
-          addScope(instruction, other);
-      }
-  }
-  // The function a load, a store, a memory transfer or an allocation was
-  // written in is a scope (amendment 2): two copies of one function are two
-  // scopes once it is inlined.
-  for (llvm::Function &function : ir) {
-    if (skips(function))
-      continue;
-    const FastCode code = fastCodeOf(module, function);
-    if (code != FastCode::Library && code != FastCode::Trusted)
-      continue;
-    llvm::MDNode *scope = llvm::MDNode::get(
-        context, builder.createAnonymousAliasScope(domain, function.getName()));
-    function.setMetadata(ScopeKind, scope);
-    // The function's object, and the parameters that point to an object
-    // of the library (amendment 3): what it stores of them is its own.
-    llvm::SmallPtrSet<const llvm::Argument *, 4> objects;
-    if (const llvm::Argument *object = objectOf(function))
-      objects.insert(object);
-    std::vector<llvm::IntrinsicInst *> marks;
-    for (llvm::Instruction &instruction : llvm::instructions(function))
-      if (auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
-          call != nullptr &&
-          call->getIntrinsicID() == llvm::Intrinsic::var_annotation &&
-          annotationText(*call) == LibraryObjectAnnotation) {
-        marks.push_back(call);
-        if (const llvm::Argument *parameter =
-                spilled(call->getArgOperand(0)->stripPointerCasts()))
-          objects.insert(parameter);
-      }
-    for (llvm::IntrinsicInst *call : marks)
-      call->eraseFromParent();
-    // (For the marks: the parameters, by number.)
-    llvm::SmallVector<llvm::Metadata *, 4> numbers;
-    for (const llvm::Argument *each : objects)
-      numbers.push_back(llvm::ConstantAsMetadata::get(
-          llvm::ConstantInt::get(module.i64, each->getArgNo())));
-    function.setMetadata(ObjectsKind, llvm::MDNode::get(context, numbers));
-    const llvm::Argument *result =
-        !function.arg_empty() && function.getArg(0)->hasStructRetAttr()
-            ? function.getArg(0)
-            : nullptr;
-    for (llvm::Instruction &instruction : llvm::instructions(function)) {
-      if (llvm::isa<llvm::AllocaInst>(instruction)) {
-        instruction.setMetadata(LibraryLocalKind,
-                                llvm::MDNode::get(context, {}));
-        continue;
-      }
-      if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
-        if (!hasFact(*load, CopiedFact)) {
-          addScope(*load, scope);
-          if (!hasFact(*load, LinkFact))
-            addScope(*load, other);
-        }
-        continue;
-      }
-      if (auto *transfer =
-              llvm::dyn_cast<llvm::MemTransferInst>(&instruction)) {
-        if (!writesResult(transfer->getRawDest(), result)) {
-          addScope(*transfer, scope);
-          addScope(*transfer, other);
-        }
-        continue;
-      }
-      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
-        if (!llvm::isa<llvm::IntrinsicInst>(call) &&
-            !call->getType()->isVoidTy())
-          addScope(*call, scope);
-        continue;
-      }
-      auto *store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
-      if (store == nullptr || hasFact(*store, LinkFact))
-        continue;
-      if (!store->getValueOperand()->getType()->isPointerTy()) {
-        // (A word that may carry a pointer, §3.2.)
-        if (!writesResult(store->getPointerOperand(), result)) {
-          addScope(*store, scope);
-          addScope(*store, other);
-        }
-        continue;
-      }
-      // (A spill of the parameter itself is the function's own local.)
-      if (!llvm::isa<llvm::Argument>(store->getValueOperand()) &&
-          objects.contains(parameterOf(store->getValueOperand()))) {
-        addScope(*store, own);
-      } else if (!writesResult(store->getPointerOperand(), result)) {
-        addScope(*store, scope);
-        addScope(*store, other);
-      }
-    }
-  }
-}
-
-/*===-- The marks (§3)
- * ------------------------------------------------------===*/
-
 namespace {
 
 /// A local of the function whose address is used only to load and store
@@ -634,6 +482,369 @@ private:
   }
 };
 
+} // namespace
+
+/// `__weavec.mark.early(ptr)`: a mark made before inlining (amendment 20).
+/// Unlike the mark's own call it takes the pointer, which it does not
+/// capture.
+static llvm::FunctionCallee earlyMarkFunction(llvm::Module &ir) {
+  llvm::LLVMContext &context = ir.getContext();
+  llvm::FunctionCallee callee = ir.getOrInsertFunction(
+      EarlyMarkName,
+      llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                              {llvm::PointerType::getUnqual(context)},
+                              /*isVarArg=*/false));
+  if (auto *function = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+    function->setDoesNotThrow();
+    function->setDoesNotFreeMemory();
+    function->setWillReturn();
+    function->setNoSync();
+    function->setMemoryEffects(
+        llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::Mod));
+    function->addFnAttr(llvm::Attribute::NoMerge);
+    function->addFnAttr("call-inline-cost", "0");
+    function->addParamAttr(0, llvm::Attribute::getWithCaptureInfo(
+                                  context, llvm::CaptureInfo::none()));
+  }
+  return callee;
+}
+
+/// Amendment 20: the locals the checker says hold pointers in a class of the
+/// library stay locals (`HolderAnnotation`).
+static void keepHolders(llvm::Module &ir) {
+  std::vector<llvm::IntrinsicInst *> marks;
+  for (llvm::Function &function : ir)
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+          call != nullptr &&
+          call->getIntrinsicID() == llvm::Intrinsic::var_annotation &&
+          annotationText(*call) == HolderAnnotation)
+        marks.push_back(call);
+  if (marks.empty())
+    return;
+  llvm::FunctionCallee keep = ir.getOrInsertFunction(
+      HolderName,
+      llvm::FunctionType::get(llvm::Type::getVoidTy(ir.getContext()),
+                              {llvm::PointerType::getUnqual(ir.getContext())},
+                              /*isVarArg=*/false));
+  if (auto *function = llvm::dyn_cast<llvm::Function>(keep.getCallee())) {
+    function->setDoesNotThrow();
+    function->setDoesNotFreeMemory();
+    function->setWillReturn();
+    function->setMemoryEffects(llvm::MemoryEffects::inaccessibleMemOnly());
+    function->addFnAttr("call-inline-cost", "0");
+  }
+  for (llvm::IntrinsicInst *call : marks) {
+    llvm::IRBuilder<> builder(call);
+    builder.CreateCall(keep, {call->getArgOperand(0)});
+    call->eraseFromParent();
+  }
+}
+
+static bool isEarlyMark(const llvm::CallBase &call) {
+  const llvm::Function *callee = call.getCalledFunction();
+  return callee != nullptr && callee->getName() == EarlyMarkName;
+}
+
+/// Whether a library function was given `address`: a parameter, a reference
+/// it loads, or what a function that returns one of those does (the
+/// element of a `std::tuple<T &>`; a `std::unique_ptr`'s `_M_ptr()` returns
+/// a place in its object).
+static bool givenAddress(const llvm::Value *address, unsigned depth) {
+  if (llvm::isa<llvm::Argument, llvm::LoadInst>(address))
+    return true;
+  const auto *call = llvm::dyn_cast<llvm::CallBase>(address);
+  const llvm::Function *callee =
+      call != nullptr ? call->getCalledFunction() : nullptr;
+  if (callee == nullptr || callee->isDeclaration() || depth > 8)
+    return false;
+  return llvm::any_of(*callee, [&](const llvm::BasicBlock &block) {
+    const auto *result =
+        llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator());
+    const llvm::Value *value =
+        result != nullptr ? result->getReturnValue() : nullptr;
+    if (value == nullptr ||
+        (llvm::isa<llvm::LoadInst>(value) && parameterOf(value) != nullptr))
+      return false;
+    return givenAddress(value, depth + 1);
+  });
+}
+
+/// Amendment 20: whether a store into `address`, judged at the end, may be
+/// judged as one into a value of the function where the source stored into
+/// an object: the address of another function's object, which that function
+/// may turn out to keep to itself once this one is inlined, or a structure
+/// or an array of this one. A local pointer is no object: what it holds is
+/// a borrow, which the rules follow.
+static bool mayBecomePrivate(const llvm::Value *address,
+                             const PrivateLocals &locals, bool cxx) {
+  llvm::SmallVector<const llvm::Value *, 4> objects;
+  llvm::getUnderlyingObjects(address, objects, nullptr, 0);
+  return llvm::any_of(objects, [&](const llvm::Value *object) {
+    if (llvm::isa<llvm::GlobalValue>(object))
+      return false;
+    const auto *local = llvm::dyn_cast<llvm::AllocaInst>(object);
+    if (local == nullptr)
+      return true;
+    // (Safe C++ follows the members of a local it sees used as itself
+    // alone; Safe C takes each as a reference.)
+    return !local->getAllocatedType()->isSingleValueType() &&
+           !(cxx && locals.contains(local));
+  });
+}
+
+/// Amendment 20: the mark of each pointer the program stores into an object
+/// is recorded before inlining, beside the store. The store itself is
+/// marked at the end, when it still writes memory; when the optimizer has
+/// made the object a value of one function (a local with a member function
+/// that keeps a pointer in it), there is no store, but the program still
+/// loads the member after the block is released.
+static void markEarly(ModuleContext &module, llvm::Function &function,
+                      bool library) {
+  std::optional<PrivateLocals> locals;
+  std::vector<llvm::StoreInst *> stores;
+  for (llvm::Instruction &instruction : llvm::instructions(function)) {
+    auto *store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
+    if (store == nullptr || hasFact(*store, LinkFact) ||
+        hasFact(*store, OwnFact))
+      continue;
+    const llvm::Value *value = store->getValueOperand();
+    const llvm::Type *type = value->getType();
+    if (!type->isPointerTy() &&
+        !(type->isStructTy() && llvm::isa<llvm::CallBase>(value)))
+      continue;
+    // (Null and the addresses of globals and locals have no mark.)
+    if (type->isPointerTy() && llvm::isa<llvm::Constant, llvm::AllocaInst>(
+                                   llvm::getUnderlyingObject(value, 0)))
+      continue;
+    // Of the library's own stores, those into an object it was given the
+    // address of (`std::exchange(cache.last, p)`); the ones into its own
+    // structures are its owners' links and its iterators and views, which
+    // the rules follow.
+    if (library &&
+        (!type->isPointerTy() ||
+         memberOfClass(store->getMetadata(llvm::LLVMContext::MD_tbaa)) ||
+         !givenAddress(store->getPointerOperand(), 0)))
+      continue;
+    // What a function of the library returned in registers, put into the
+    // local it returns to (Clang's store of it has no access tag): an
+    // iterator (`begin()` of a range-based `for`) or a view, which the rules
+    // follow.
+    if (const auto *made = llvm::dyn_cast<llvm::CallBase>(value);
+        made != nullptr && made->getCalledFunction() != nullptr &&
+        store->getMetadata(llvm::LLVMContext::MD_tbaa) == nullptr &&
+        llvm::isa<llvm::AllocaInst>(
+            llvm::getUnderlyingObject(store->getPointerOperand(), 0))) {
+      const FastCode code = fastCodeOf(module, *made->getCalledFunction());
+      if (code == FastCode::Library || code == FastCode::Trusted)
+        continue;
+    }
+    if (!locals)
+      locals.emplace(function);
+    if (mayBecomePrivate(store->getPointerOperand(), *locals,
+                         module.options.safe != nullptr &&
+                             module.options.safe->cxx))
+      stores.push_back(store);
+  }
+  if (stores.empty())
+    return;
+  llvm::FunctionCallee early = earlyMarkFunction(module.module);
+  for (llvm::StoreInst *store : stores) {
+    llvm::IRBuilder<> builder(store);
+    builder.SetCurrentDebugLocation(store->getDebugLoc());
+    llvm::Value *value = store->getValueOperand();
+    llvm::SmallVector<llvm::Value *, 2> pointers;
+    if (value->getType()->isPointerTy()) {
+      pointers.push_back(value);
+    } else {
+      const auto *record = llvm::cast<llvm::StructType>(value->getType());
+      for (unsigned index = 0; index < record->getNumElements(); ++index)
+        if (record->getElementType(index)->isPointerTy())
+          pointers.push_back(builder.CreateExtractValue(value, index));
+    }
+    for (llvm::Value *pointer : pointers) {
+      llvm::CallInst *call = builder.CreateCall(early, {pointer});
+      if (llvm::MDNode *member = store->getMetadata(MemberKind))
+        call->setMetadata(MemberKind, member);
+    }
+  }
+}
+
+void recordReferences(ModuleContext &module, llvm::Module &ir) {
+  llvm::LLVMContext &context = module.context;
+  llvm::MDBuilder builder(context);
+  llvm::MDNode *domain = builder.createAnonymousAliasScopeDomain(ScopeDomain);
+  const auto fact = [&](llvm::StringRef name) {
+    return llvm::MDNode::get(context,
+                             builder.createAnonymousAliasScope(domain, name));
+  };
+  llvm::MDNode *link = fact(LinkFact);
+  llvm::MDNode *own = fact(OwnFact);
+  llvm::MDNode *copied = fact(CopiedFact);
+  // §4.1, §4.4: the members, by the checker's annotations.
+  std::vector<llvm::IntrinsicInst *> links;
+  for (llvm::Function &function : ir)
+    for (llvm::Instruction &instruction : llvm::instructions(function)) {
+      auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+      if (call == nullptr ||
+          call->getIntrinsicID() != llvm::Intrinsic::ptr_annotation)
+        continue;
+      const llvm::StringRef text = annotationText(*call);
+      if (text == LinkAnnotation) {
+        recordUses(call, /*elements=*/false, link, link, nullptr);
+        links.push_back(call);
+        continue;
+      }
+      if (text != FieldAnnotation)
+        continue;
+      const std::optional<std::uint64_t> flags = fieldFlags(*call);
+      if (!flags)
+        continue;
+      // A member that is not an owner holds a reference (or, in a local
+      // struct, a borrow: a load of a local is no exemption at the end).
+      const bool owner = (*flags & FieldBounds::Owner) != 0;
+      recordUses(call, (*flags & FieldBounds::Array) != 0,
+                 owner ? link : nullptr, owner ? link : copied,
+                 (*flags & FieldBounds::ElementOwner) != 0 ? link : nullptr);
+      if (!owner)
+        nameStores(*call);
+    }
+  for (llvm::IntrinsicInst *call : links) {
+    call->replaceAllUsesWith(call->getArgOperand(0));
+    call->eraseFromParent();
+  }
+  linkByTags(ir, link);
+  keepHolders(ir);
+  for (llvm::Function &function : ir)
+    if (!skips(function)) {
+      const FastCode code = fastCodeOf(module, function);
+      markEarly(module, function,
+                code == FastCode::Library || code == FastCode::Trusted);
+    }
+  // §4.2, §4.3: the standard library's code in a fast C++ unit.
+  if (!fastCxxUnit(module))
+    return;
+  // Amendment 15: the program's own loads and stores, which no exemption
+  // of the library's covers once the inliner puts them in a library
+  // function's copy (a lambda an algorithm calls).
+  llvm::MDNode *program = fact(ProgramFact);
+  // Amendment 19: on the accesses with no fact that exempts.
+  llvm::MDNode *other = fact(OtherFact);
+  for (llvm::Function &function : ir) {
+    if (skips(function))
+      continue;
+    const FastCode code = fastCodeOf(module, function);
+    if (code == FastCode::Library || code == FastCode::Trusted)
+      continue;
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (llvm::isa<llvm::LoadInst, llvm::StoreInst, llvm::MemTransferInst>(
+              instruction)) {
+        addScope(instruction, program);
+        if (!hasFact(instruction, LinkFact) &&
+            !hasFact(instruction, CopiedFact))
+          addScope(instruction, other);
+      } else if (const auto *call =
+                     llvm::dyn_cast<llvm::CallInst>(&instruction);
+                 call != nullptr && isEarlyMark(*call)) {
+        addScope(instruction, program);
+      }
+  }
+  // The function a load, a store, a memory transfer or an allocation was
+  // written in is a scope (amendment 2): two copies of one function are two
+  // scopes once it is inlined.
+  for (llvm::Function &function : ir) {
+    if (skips(function))
+      continue;
+    const FastCode code = fastCodeOf(module, function);
+    if (code != FastCode::Library && code != FastCode::Trusted)
+      continue;
+    llvm::MDNode *scope = llvm::MDNode::get(
+        context, builder.createAnonymousAliasScope(domain, function.getName()));
+    function.setMetadata(ScopeKind, scope);
+    // The function's object, and the parameters that point to an object
+    // of the library (amendment 3): what it stores of them is its own.
+    llvm::SmallPtrSet<const llvm::Argument *, 4> objects;
+    if (const llvm::Argument *object = objectOf(function))
+      objects.insert(object);
+    std::vector<llvm::IntrinsicInst *> marks;
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+          call != nullptr &&
+          call->getIntrinsicID() == llvm::Intrinsic::var_annotation &&
+          annotationText(*call) == LibraryObjectAnnotation) {
+        marks.push_back(call);
+        if (const llvm::Argument *parameter =
+                spilled(call->getArgOperand(0)->stripPointerCasts()))
+          objects.insert(parameter);
+      }
+    for (llvm::IntrinsicInst *call : marks)
+      call->eraseFromParent();
+    // (For the marks: the parameters, by number.)
+    llvm::SmallVector<llvm::Metadata *, 4> numbers;
+    for (const llvm::Argument *each : objects)
+      numbers.push_back(llvm::ConstantAsMetadata::get(
+          llvm::ConstantInt::get(module.i64, each->getArgNo())));
+    function.setMetadata(ObjectsKind, llvm::MDNode::get(context, numbers));
+    const llvm::Argument *result =
+        !function.arg_empty() && function.getArg(0)->hasStructRetAttr()
+            ? function.getArg(0)
+            : nullptr;
+    for (llvm::Instruction &instruction : llvm::instructions(function)) {
+      if (llvm::isa<llvm::AllocaInst>(instruction)) {
+        instruction.setMetadata(LibraryLocalKind,
+                                llvm::MDNode::get(context, {}));
+        continue;
+      }
+      if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
+        if (!hasFact(*load, CopiedFact)) {
+          addScope(*load, scope);
+          if (!hasFact(*load, LinkFact))
+            addScope(*load, other);
+        }
+        continue;
+      }
+      if (auto *transfer =
+              llvm::dyn_cast<llvm::MemTransferInst>(&instruction)) {
+        if (!writesResult(transfer->getRawDest(), result)) {
+          addScope(*transfer, scope);
+          addScope(*transfer, other);
+        }
+        continue;
+      }
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
+        if (!llvm::isa<llvm::IntrinsicInst>(call) &&
+            (!call->getType()->isVoidTy() || isEarlyMark(*call)))
+          addScope(*call, scope);
+        continue;
+      }
+      auto *store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
+      if (store == nullptr || hasFact(*store, LinkFact))
+        continue;
+      if (!store->getValueOperand()->getType()->isPointerTy()) {
+        // (A word that may carry a pointer, §3.2.)
+        if (!writesResult(store->getPointerOperand(), result)) {
+          addScope(*store, scope);
+          addScope(*store, other);
+        }
+        continue;
+      }
+      // (A spill of the parameter itself is the function's own local.)
+      if (!llvm::isa<llvm::Argument>(store->getValueOperand()) &&
+          objects.contains(parameterOf(store->getValueOperand()))) {
+        addScope(*store, own);
+      } else if (!writesResult(store->getPointerOperand(), result)) {
+        addScope(*store, scope);
+        addScope(*store, other);
+      }
+    }
+  }
+}
+
+/*===-- The marks (§3)
+ * ------------------------------------------------------===*/
+
+namespace {
+
 class Marks {
 public:
   Marks(ModuleContext &module, llvm::Function &function)
@@ -648,6 +859,7 @@ public:
   }
 
   void run() {
+    early();
     std::vector<llvm::Instruction *> work;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (llvm::isa<llvm::StoreInst, llvm::AtomicRMWInst,
@@ -670,6 +882,36 @@ private:
 
   [[nodiscard]] EnforcementLedger *ledger() const {
     return module.options.ledger.get();
+  }
+
+  /// Amendment 20: the marks recorded before inlining, each made unless the
+  /// store it was recorded for is still there, and marked as any other.
+  void early() {
+    std::vector<llvm::CallInst *> calls;
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+          call != nullptr && isEarlyMark(*call))
+        calls.push_back(call);
+    for (llvm::CallInst *call : calls) {
+      llvm::Value *value = call->getArgOperand(0);
+      llvm::SmallPtrSet<const llvm::Value *, 8> seen;
+      if (!plain(value) && !stored(*call, *value) &&
+          exemption(value, call, seen) == Exemption::None)
+        mark(*call, value);
+      call->eraseFromParent();
+    }
+  }
+
+  /// Whether `value` is stored into memory in `call`'s block after it.
+  [[nodiscard]] bool stored(const llvm::CallInst &call,
+                            const llvm::Value &value) const {
+    for (const llvm::Instruction *next = call.getNextNode(); next != nullptr;
+         next = next->getNextNode())
+      if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(next);
+          store != nullptr && store->getValueOperand() == &value &&
+          !locals.only(store->getPointerOperand()) && !storesLink(*store))
+        return true;
+    return false;
   }
 
   void visit(llvm::Instruction &instruction) {
@@ -875,7 +1117,7 @@ private:
   /// (or null), if any: through steps within the pointer's block, `phi`s
   /// and `select`s, each value it may be is exempt.
   enum class Exemption : std::uint8_t { None, Copied, Moved, Fresh };
-  Exemption exemption(const llvm::Value *value, const llvm::StoreInst *at,
+  Exemption exemption(const llvm::Value *value, const llvm::Instruction *at,
                       llvm::SmallPtrSetImpl<const llvm::Value *> &seen) {
     value = value->stripPointerCasts();
     if (!seen.insert(value).second || llvm::isa<llvm::Constant>(value) ||
@@ -994,7 +1236,7 @@ private:
   /// pointer. A member function's mangled name begins with its class's,
   /// spelled as the class's access tag spells it.
   [[nodiscard]] static bool ownersCopy(const llvm::LoadInst &load,
-                                       const llvm::StoreInst &store) {
+                                       const llvm::Instruction &store) {
     llvm::StringRef owner =
         classOf(load.getMetadata(llvm::LLVMContext::MD_tbaa));
     // (`N<class>E`: the member's name follows the class's in `_ZN<class>`.
@@ -1028,7 +1270,11 @@ private:
   /// `std::span` `make_shared` makes) stores in the constructor's copy, and
   /// reads its argument's link, not its own.
   [[nodiscard]] bool ownStructure(const llvm::LoadInst &load,
-                                  const llvm::StoreInst &store) const {
+                                  const llvm::Instruction &at) const {
+    const auto *write = llvm::dyn_cast<llvm::StoreInst>(&at);
+    if (write == nullptr)
+      return false;
+    const llvm::StoreInst &store = *write;
     const llvm::Argument *object = objectOf(function);
     if (object == nullptr || !ownObjects.contains(object) || !bodyOnly(store) ||
         !readThroughLinks(load.getPointerOperand(), object))
@@ -1086,8 +1332,9 @@ private:
   }
 
   /// Whether `store` writes only locals a library function declared.
-  [[nodiscard]] static bool intoLibraryLocal(const llvm::StoreInst &store) {
-    return onlyLibraryLocals(store.getPointerOperand());
+  [[nodiscard]] static bool intoLibraryLocal(const llvm::Instruction &at) {
+    const auto *store = llvm::dyn_cast<llvm::StoreInst>(&at);
+    return store != nullptr && onlyLibraryLocals(store->getPointerOperand());
   }
 
   /// Whether `address` is within locals a library function declared.
@@ -1229,6 +1476,10 @@ llvm::FunctionCallee markFunction(llvm::Module &ir) {
 }
 
 void expandMarks(llvm::Module &ir) {
+  for (const llvm::StringRef name : {EarlyMarkName, HolderName})
+    if (llvm::Function *used = ir.getFunction(name);
+        used != nullptr && used->use_empty())
+      used->eraseFromParent();
   llvm::Function *marker = ir.getFunction(MarkName);
   if (marker == nullptr)
     return;
@@ -1294,6 +1545,11 @@ void markReferences(ModuleContext &module, llvm::Function &function) {
   widenScopes(function);
   Marks marks(module, function);
   marks.run();
+  if (llvm::Function *keep = module.module.getFunction(HolderName))
+    for (llvm::User *user : llvm::make_early_inc_range(keep->users()))
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->getFunction() == &function)
+        call->eraseFromParent();
   if (module.options.ledger != nullptr) {
     module.options.ledger->referenceMarks += marks.made;
     // (By the function's own name: its safe body's and its library

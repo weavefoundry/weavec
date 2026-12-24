@@ -158,7 +158,8 @@ public:
   /// Marks one safe function's checked forms (once).
   void mark(clang::FunctionDecl &function);
   /// RFC 0037 amendment 17: marks the array fields the string and formatting
-  /// calls of any function write (once).
+  /// calls of any function write, and (RFC 0058 amendment 20) its locals
+  /// that hold pointers in a library's class (once).
   void limitCalls(clang::FunctionDecl &function);
   void undo();
   void redo();

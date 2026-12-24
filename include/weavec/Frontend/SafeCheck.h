@@ -146,6 +146,11 @@ inline constexpr llvm::StringLiteral CountAnnotation = "weavec.count";
 /// library owner (a pointer the library keeps to a block its object owns:
 /// a container's buffer, a node's links); a store into it is a link.
 inline constexpr llvm::StringLiteral LinkAnnotation = "weavec.link";
+/// RFC 0058 amendment 20: the compiler's mark on a local of a class of the
+/// program with a member of a library's class that holds pointers of the
+/// program's (`std::pair<const User *, int>`): it stays in memory until the
+/// marks are made.
+inline constexpr llvm::StringLiteral HolderAnnotation = "weavec.holder";
 /// RFC 0058 amendment 3: the compiler's mark on a parameter of a library
 /// function that is a pointer or a reference to a class of the library,
 /// which the function's template does not write as one of its type

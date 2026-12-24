@@ -1,8 +1,9 @@
 // RFC 0058 §3, §4, §6: a store of a pointer into memory marks the block it
 // points into (a compare with the heap's marked range and a store of 1 to
 // the map) before the store, in safe and guarded functions alike; an
-// owner's link, a copy of a reference loaded from a reference member, and
-// a store into a private local of the function make no mark.
+// owner's link and a copy of a reference loaded from a reference member make
+// no mark. A pointer kept in an array of the function is marked too
+// (amendment 20).
 // RUN: %weavec_cc -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s
 // RUN: %weavec_cc -O0 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --check-prefix=O0
 #include <stdlib.h>
@@ -53,6 +54,7 @@ __attribute__((noinline)) void copy(struct cache *c) {
 }
 
 // O0-LABEL: define {{.*}} @local.weavec.safe(
+// O0: store i8 1, ptr
 // O0-NOT: store i8 1
 // O0: ret i32
 __attribute__((noinline)) int local(struct node *WEAVEC_ESCAPES n) {

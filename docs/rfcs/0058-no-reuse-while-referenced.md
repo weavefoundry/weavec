@@ -1052,6 +1052,30 @@ building it and from what S0 and the gates found. They override the body.
       carry a pointer; the mark of each float lane was an invalid cast, and
       stopped the compiler. Only lanes that are pointers or 64-bit integers
       are marked. `refs-vectors.c`.
+20. **A member of a local is memory, whatever the optimizer makes of it**
+    (§1, §3; issue 104). A mark was made at the end, for the stores that
+    survive. A local object whose member functions were inlined survives as
+    nothing: `cache.see()`, which keeps `current.get()` in `cache.last`,
+    became a value of `main`, a private local's, and made no mark; the
+    block went back to its pool and `cache.last->id` read the next `User`.
+    The rules do not follow that pointer, since it is a reference, a member
+    the checker says nothing owns. Now each store of a pointer that may
+    lose its memory is recorded before the inliner runs
+    (`__weavec.mark.early`, `markEarly` in `GuardRefs.cpp`): one into an
+    object of another function (through `this`, a reference or a pointer),
+    into a structure or an array of the function itself that something else
+    is given the address of, and, in Safe C, whose rules follow no member,
+    into any structure or array. At the end the record is dropped when its
+    store is still there, which is then marked as before, or when what it
+    stored is exempt (§4); else the mark is made where the store was. A
+    pointer variable stays a value: what it holds is a borrow. Of the
+    library's stores, those into an object it was given the address of are
+    recorded (`std::exchange(last, p)`), not those into its own structures,
+    which are its iterators and views; where a class of the library made for
+    a pointer is a member of a class of the program
+    (`std::pair<const User *, int>`), a local of that class stays in memory
+    until the marks are made (`HolderAnnotation`, `keepHolders`).
+    Tests `test/Guards/refs-inlined.c`, `refs-inlined.cpp`.
 
 ## Measured gates
 
