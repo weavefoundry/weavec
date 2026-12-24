@@ -1426,6 +1426,38 @@ private:
     });
   }
 
+  /// Where a pointer the function does not name exactly points: a borrow's
+  /// anchors, or its roots if it has none; an unnamed place's region.
+  [[nodiscard]] llvm::SmallVector<Anchor, 2>
+  anchorsOf(const Flow &flow, const Value &value) const {
+    llvm::SmallVector<Anchor, 2> anchors;
+    if (value.kind == Value::Kind::Arithmetic) {
+      Value inner;
+      inner.kind = value.inner;
+      inner.place = value.place;
+      return anchorsOf(flow, inner);
+    }
+    const bool borrow = value.kind == Value::Kind::Load &&
+                        value.place.place.path.empty() &&
+                        borrowLocals.contains(value.place.place.root);
+    if ((value.kind != Value::Kind::Load &&
+         value.kind != Value::Kind::Address) ||
+        (value.place.named && !borrow) || !value.place.known)
+      return anchors;
+    if (!borrow)
+      return value.kind == Value::Kind::Address || value.place.owner
+                 ? regionOf(flow, value.place)
+                 : anchors;
+    const auto found = flow.borrows.find(value.place.place.root);
+    if (found == flow.borrows.end())
+      return anchors;
+    anchors.append(found->second.anchors.begin(), found->second.anchors.end());
+    if (anchors.empty())
+      for (const clang::VarDecl *root : found->second.roots)
+        anchors.push_back({.place = Place{.root = root}, .below = true});
+    return anchors;
+  }
+
   /// Where a pointer argument can reach: the places at or below which a
   /// callee given it can change owners.
   [[nodiscard]] llvm::SmallVector<Anchor, 2> reachOf(const Flow &flow,
@@ -1637,12 +1669,186 @@ private:
   }
 
   //===--------------------------------------------------------------------===//
+  // Two ways to one place (§4)
+  //===--------------------------------------------------------------------===//
+
+  /// Where a place the function does not name may lie: in the block an owner
+  /// holds, or (`below`) anywhere below a place.
+  [[nodiscard]] static llvm::SmallVector<Anchor, 2>
+  regionOf(const Flow &flow, const Located &located) {
+    llvm::SmallVector<Anchor, 2> region;
+    if (located.storage && !located.storage->below) {
+      region.push_back(*located.storage);
+      return region;
+    }
+    for (const clang::VarDecl *via : located.through) {
+      const auto found = flow.borrows.find(via);
+      if (found == flow.borrows.end())
+        continue;
+      for (Anchor anchor : found->second.anchors) {
+        anchor.below = anchor.below || via != located.storageVia;
+        addUnique(region, anchor);
+      }
+      if (found->second.anchors.empty())
+        for (const clang::VarDecl *root : found->second.roots)
+          addUnique(region,
+                    Anchor{.place = Place{.root = root}, .below = true});
+    }
+    if (located.through.empty() && located.barrier == Barrier::None &&
+        located.place.root != nullptr)
+      region.push_back(
+          {.place = Place{.root = located.place.root}, .below = true});
+    return region;
+  }
+
+  [[nodiscard]] static bool inRegion(llvm::ArrayRef<Anchor> region,
+                                     const Place &place) {
+    return llvm::any_of(region, [&](const Anchor &anchor) {
+      if (anchor.below)
+        return anchor.place.covers(place);
+      const Place block = anchor.place.with(StepDeref);
+      return block.covers(place) &&
+             !llvm::is_contained(
+                 llvm::drop_begin(place.path, block.path.size()), StepDeref);
+    });
+  }
+
+  /// The steps of `path` after its last pointer.
+  [[nodiscard]] static llvm::ArrayRef<std::uintptr_t>
+  inBlock(llvm::ArrayRef<std::uintptr_t> path) {
+    while (true) {
+      const auto *step = llvm::find_if(path, [](std::uintptr_t each) {
+        return each == StepDeref || each == StepIndex;
+      });
+      if (step == path.end())
+        return path;
+      path = path.drop_front(static_cast<std::size_t>(step - path.begin()) + 1);
+    }
+  }
+
+  /// The declared type of a variable's or a field's place; null for another.
+  [[nodiscard]] static clang::QualType declaredType(const Place &place) {
+    if (place.path.empty())
+      return place.root->getType();
+    return place.path.back() > StepIndex ? fieldOf(place.path.back())->getType()
+                                         : clang::QualType();
+  }
+
+  /// Whether `unnamed`, which lies in `region`, may be the owner place
+  /// `named` is (`it->name`, with `it` taken from `b->it`, and
+  /// `b->it->name`): the same members of what they are in.
+  [[nodiscard]] bool mayBe(const Located &unnamed,
+                           llvm::ArrayRef<Anchor> region,
+                           const Place &named) const {
+    if (!inRegion(region, named))
+      return false;
+    const llvm::ArrayRef<std::uintptr_t> a = inBlock(unnamed.place.path);
+    const llvm::ArrayRef<std::uintptr_t> b = inBlock(named.path);
+    const std::size_t common = std::min(a.size(), b.size());
+    if (common != 0)
+      return a.take_back(common) == b.take_back(common);
+    // `*p`: an owner of the same type.
+    const clang::QualType type = declaredType(named);
+    return type.isNull() || ast.hasSameUnqualifiedType(type, unnamed.type);
+  }
+
+  /// An owner the function names in one way was given up, and is read in
+  /// another: `free(b->it->name); puts(it->name);`.
+  void useAlias(Flow &flow, const Located &unnamed, const clang::Expr *at) {
+    const llvm::SmallVector<Anchor, 2> region = regionOf(flow, unnamed);
+    if (region.empty())
+      return;
+    for (auto &[place, state] : flow.owners) {
+      if ((state.bits & (StateMoved | StatePending)) == 0 ||
+          !mayBe(unnamed, region, place) ||
+          releasedAbove(flow, place, Place{.root = place.root}))
+        continue;
+      const std::string name = text(place);
+      error(at->getExprLoc(), rule::OwnerMoved,
+            cat("'", text(at), "' may be '", name, "', which ",
+                (state.bits & (StateHolds | StateNull)) != 0 ? "may have been "
+                                                             : "was ",
+                described(state.how, state.cause)),
+            locationOf(state.cause),
+            cat("given up here; assign '", name,
+                "' before anything reaches it another way: '",
+                assignment(place)));
+      state.bits = StateNull;
+      state.pending = nullptr;
+      return;
+    }
+  }
+
+  /// The same for all of a struct's owners: `*it`, copied or passed.
+  void checkAliases(const Flow &flow, llvm::ArrayRef<Anchor> region,
+                    const clang::Expr *at,
+                    const std::function<std::string()> &what) {
+    if (!emit)
+      return;
+    for (const Anchor &anchor : region) {
+      Place top = anchor.place;
+      if (!anchor.below)
+        top.path.push_back(StepDeref);
+      if (const auto found = flow.owners.find(anchor.place);
+          found != flow.owners.end() && (found->second.bits & StateMoved) != 0)
+        continue;
+      checkWhole(flow, top, at, what);
+    }
+  }
+
+  /// Something was stored where it may be an owner the function also names:
+  /// `it->name = p` may set `b->it->name`, and a call given `it` may set
+  /// anything below. What the flow knows of those is no longer so.
+  void forget(Flow &flow, const Located *unnamed, llvm::ArrayRef<Anchor> region,
+              unsigned stored) {
+    if (region.empty())
+      return;
+    llvm::SmallVector<Place, 4> set;
+    llvm::SmallVector<Place, 4> stated;
+    for (auto &[place, state] : flow.owners) {
+      if (unnamed != nullptr ? mayBe(*unnamed, region, place)
+                             : inRegion(region, place))
+        set.push_back(place);
+      // An owner whose block may hold the place: its fields are not all
+      // null now. The one stored is said to be so, if it can be told.
+      if ((stored & StateHolds) == 0 || !state.fresh ||
+          llvm::none_of(region, [&](const Anchor &anchor) {
+            return anchor.below ? anchor.place.covers(place) ||
+                                      place.covers(anchor.place)
+                                : anchor.place == place;
+          }))
+        continue;
+      llvm::SmallVector<Place, 8> fields;
+      if (const clang::QualType type = declaredType(place);
+          unnamed != nullptr && !type.isNull() && type->isPointerType())
+        ownerFields(type->getPointeeType(), place.with(StepDeref), fields);
+      llvm::erase_if(fields, [&](const Place &field) {
+        return !mayBe(*unnamed, region, field);
+      });
+      if (fields.empty())
+        state.fresh = false;
+      stated.append(fields.begin(), fields.end());
+    }
+    for (const Place &place : stated) {
+      set.push_back(place);
+      flow.owners.try_emplace(place, stateOf(flow, place));
+    }
+    for (auto &[place, state] : flow.owners)
+      if ((state.bits & (StateNull | StateHolds)) != 0 &&
+          llvm::any_of(set,
+                       [&](const Place &each) { return each.covers(place); }))
+        state.bits |= stored;
+  }
+
+  //===--------------------------------------------------------------------===//
   // Owners (§3, §4)
   //===--------------------------------------------------------------------===//
 
   void useOwner(Flow &flow, const Located &located, const clang::Expr *at) {
-    if (!located.named)
+    if (!located.named) {
+      useAlias(flow, located, at);
       return;
+    }
     OwnerState &state = flow.owners[located.place];
     if (state.bits == 0)
       state = absent(flow, located.place);
@@ -2324,6 +2530,8 @@ private:
       endBelow(flow, destination.place, How::Replaced, by);
     } else {
       endUnnamed(flow, destination, How::Replaced, by);
+      forget(flow, &destination, regionOf(flow, destination),
+             next.bits | StateNull);
     }
   }
 
@@ -2419,6 +2627,8 @@ private:
     if (!checkPath(from, lvalue, How::Moved))
       return;
     if (!from.named) {
+      checkAliases(flow, regionOf(flow, from), lvalue,
+                   [&] { return cat("'", text(lvalue), "' is copied"); });
       checkSlot(lvalue, by);
       noteEmptied(flow, from);
       endUnnamed(flow, from, how, by);
@@ -2931,13 +3141,20 @@ private:
           endBelow(flow, target.place, How::Replaced, &call);
         } else {
           checkPath(target, expression, How::Replaced);
+          useAlias(flow, target, expression);
           endUnnamed(flow, target, How::Replaced, &call);
+          forget(flow, &target, regionOf(flow, target), StateHolds | StateNull);
         }
         // (The elements of an array, and what is below them.)
         endReach(flow, argument, expression, call);
         break;
       }
       case Effect::Borrow:
+        if (argument.owners)
+          checkAliases(flow, anchorsOf(flow, argument.value), expression, [&] {
+            return cat("'", text(expression), "' is passed to '",
+                       calleeName(call), "'");
+          });
         if (argument.owners && argument.value.kind == Value::Kind::Load &&
             argument.value.place.named)
           checkWhole(flow, argument.value.place.place.with(StepDeref),
@@ -2977,6 +3194,8 @@ private:
                   "or declare the parameter 'const' if '" +
                       calleeName(call) + "' changes no owner");
           endReach(flow, argument, expression, call);
+          forget(flow, nullptr, anchorsOf(flow, argument.value),
+                 StateHolds | StateNull);
           leaveToCallee(flow, argument.value, isDrops(parameterType(call, i)),
                         call);
         }
@@ -3184,6 +3403,10 @@ private:
       return;
     if (!destination.named) {
       endUnnamed(flow, destination, How::Replaced, by);
+      unsigned stored = StateNull;
+      for (const auto &[path, state] : taken)
+        stored |= state.bits & StateHolds;
+      forget(flow, nullptr, regionOf(flow, destination), stored);
       return;
     }
     llvm::SmallVector<Place, 8> fields;

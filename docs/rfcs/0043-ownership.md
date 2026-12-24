@@ -1245,6 +1245,15 @@ conversion agents reported (S7). They override the body.
       releases blocks, each at most once and at the loop's own index, the
       index is stepped once an iteration, and the next statement (after more
       loops of the kind, over other fields) releases the array.
+    - **Two ways to one place (§4).** With `it` taken from `b->it`,
+      `it->name` is `b->it->name`, and `a[i].name` may be `a->name`. An owner
+      the function names and has given up is `owner-moved` when it reads,
+      copies or passes on a place without a name that may be it: one in the
+      same block or, below a borrow that walked, anywhere below, with the
+      same members. A store or a call through such a place takes back what
+      the flow knew of the owners it may set, so that a branch is not taken
+      to be impossible, nor a block's owners to be null, by what was stored
+      before.
     - **What a `lifetimebound` call returns (amendment 9)** may be kept in a
       local: `struct entry *e = map_find(m, key); free(e->value); e->value =
       copy;`, if the parameter is not a pointer to `const`.
