@@ -27,6 +27,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/FormatString.h"
 #include "clang/AST/InferAlloc.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecordLayout.h"
@@ -3386,6 +3387,60 @@ private:
            call->getDirectCallee()->hasAttr<clang::AllocSizeAttr>();
   }
 
+  /// Whether argument `index` of `call` is one a constant `printf` format
+  /// prints with `%p`, whose `void *` is the only type it takes: the call
+  /// reads nothing through it.
+  static bool printsAddress(const clang::CallExpr &call, unsigned index,
+                            const clang::ASTContext &ast) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    const auto *format =
+        callee != nullptr ? callee->getAttr<clang::FormatAttr>() : nullptr;
+    if (format == nullptr || format->getType() == nullptr ||
+        !format->getType()->getName().contains("printf") ||
+        llvm::isa<clang::CXXMethodDecl>(callee))
+      return false;
+    const int first = format->getFirstArg() - 1;
+    const int position = format->getFormatIdx() - 1;
+    if (first < 0 || std::cmp_less(index, first) || position < 0 ||
+        !std::cmp_less(position, call.getNumArgs()))
+      return false;
+    const auto *text = llvm::dyn_cast<clang::StringLiteral>(
+        call.getArg(static_cast<unsigned>(position))->IgnoreParenImpCasts());
+    if (text == nullptr || text->getCharByteWidth() != 1)
+      return false;
+    struct Handler : clang::analyze_format_string::FormatStringHandler {
+      unsigned wanted = 0;
+      bool address = false;
+      bool other = false;
+      bool HandlePrintfSpecifier(
+          const clang::analyze_printf::PrintfSpecifier &specifier,
+          const char * /*start*/, unsigned /*length*/,
+          const clang::TargetInfo & /*target*/) override {
+        for (const auto *amount :
+             {&specifier.getFieldWidth(), &specifier.getPrecision()})
+          if (amount->getHowSpecified() ==
+                  clang::analyze_format_string::OptionalAmount::Arg &&
+              amount->getArgIndex() == wanted)
+            other = true;
+        if (specifier.consumesDataArgument() &&
+            specifier.getArgIndex() == wanted) {
+          if (specifier.getConversionSpecifier().getKind() ==
+              clang::analyze_format_string::ConversionSpecifier::pArg)
+            address = true;
+          else
+            other = true;
+        }
+        return true;
+      }
+    } handler;
+    handler.wanted = index - static_cast<unsigned>(first);
+    const llvm::StringRef bytes = text->getString();
+    clang::analyze_format_string::ParsePrintfString(
+        handler, bytes.begin(), bytes.end(), ast.getLangOpts(),
+        ast.getTargetInfo(), /*isFreeBSDKPrintf=*/false);
+    return handler.address && !handler.other;
+  }
+
   /// A byte view of `from`, which holds pointers, may be made only as an
   /// argument: to a function that is not safe (its own code is guarded and
   /// keeps the object's pointers as it found them, S-A2), to a release, to
@@ -3396,6 +3451,8 @@ private:
     const auto [call, index] = argumentOf(cast);
     if (call == nullptr)
       return false;
+    if (printsAddress(*call, index, ast))
+      return true;
     const clang::FunctionDecl *callee = call->getDirectCallee();
     // RFC 0054 §2.1: an indirect call's `void *` parameter without a bound
     // is a handle too (a vtable of callbacks given their object).

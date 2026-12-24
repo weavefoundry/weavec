@@ -1105,6 +1105,11 @@ They override the body.
       result is not known to be something else: a guarded function may have
       given back what it was passed.
     Tests: `test/Safe/escape.c`, `test/Guards/stack-escape-local.c`.
+21. **An address `%p` prints is not a byte view (§3, `pointer-bytes`; issue
+    116).** `printf("%p", (void *)n)` was rejected as a write over what `n`
+    points to. The argument a constant `printf` format (of any function with
+    Clang's `format` attribute) prints with `%p`, and reads in no other way,
+    may be converted to `void *`: the call reads nothing through it.
 
 ## Measured gates
 
