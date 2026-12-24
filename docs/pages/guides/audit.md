@@ -5,6 +5,11 @@ lead: Safe code is only as good as what it believes. The audit lists all of it, 
 keywords: [ledger, coverage, trusted code]
 ---
 
+<!-- since 0.26.0 -->
+
+The first line of the audit, and its lists of contracts, bounds and marks, come with the next version. Version %VERSION% prints the others under slightly different titles.
+<!-- /since -->
+
 ## Run it
 
 Have each compile write a [ledger](/reference/ledger/), then read them all:

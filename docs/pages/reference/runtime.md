@@ -9,9 +9,9 @@ The runtime holds the shadow memory, the allocator, the checked versions of C li
 
 |                  | Library                    |
 | ---------------- | -------------------------- |
-| Linux            | `libweavec_rt.so.%ABI%`    |
+| Linux            | `libweavec_rt.so.<abi>`    |
 | Linux, `-static` | `libweavec_rt.a`           |
-| macOS            | `libweavec_rt.%ABI%.dylib` |
+| macOS            | `libweavec_rt.<abi>.dylib` |
 
 The number is the version of its interface. It changes when objects compiled for one runtime cannot use another. [Ship a guarded program](/guides/deploy/) covers how a program finds it.
 

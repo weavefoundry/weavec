@@ -20,6 +20,11 @@ moved:
 keywords: [WEAVEC_FOREIGN, WEAVEC_FOREIGN_FIELD, third-party library, FFI, contract]
 ---
 
+<!-- since 0.26.0 -->
+
+Contracts come with the next version. Version %VERSION% lets safe code call any library, and trusts it with every pointer it is given. To use contracts today, [build WeaveC from source](/getting-started/installation/#build-from-source).
+<!-- /since -->
+
 The C library is ready: WeaveC knows what each of its functions does with each pointer. For any other library, you write a **contract**, which is the library's own prototype with [annotations](/reference/annotations/) on its pointers.
 
 ## Your first contract

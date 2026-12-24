@@ -107,6 +107,11 @@ A function that reads a string reached the end of the object without finding a z
 
 ### `foreign-overflow`
 
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not report this.
+<!-- /since -->
+
 ```text
 weavec: foreign-overflow at main.c:31:10: 'lib_fill' wrote past the 16 bytes its contract gives argument 1, at 0x16fdff240
 ```
@@ -281,6 +286,11 @@ weavec: weavec.proven: heap-buffer-overflow at main.c:12:9: read of 4 bytes at 0
 
 ### `unmarked-reference`
 
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not report this.
+<!-- /since -->
+
 One of these: the runtime found a pointer to a freed block that the program's own bookkeeping had missed.
 
 Please [report either one](https://github.com/weavefoundry/weavec/issues/new?template=bug_report.yml) with the source that caused it.
@@ -295,7 +305,7 @@ With `WEAVEC_RT_REPORT_FORMAT=json` each report is one line of JSON:
 
 ```json
 {
-  "weavec": %ABI%,
+  "weavec": 49,
   "kind": "heap-buffer-overflow",
   "proven": false,
   "site": { "file": "vec.c", "line": 9, "column": 43 },

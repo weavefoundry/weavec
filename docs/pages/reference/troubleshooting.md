@@ -87,7 +87,7 @@ These are [rules of safe code](/reference/rules/), checked across files: see [fo
 ### The program cannot load `libweavec_rt`
 
 ```text
-error while loading shared libraries: libweavec_rt.so.%ABI%: cannot open shared object file: No such file or directory
+error while loading shared libraries: libweavec_rt.so.49: cannot open shared object file: No such file or directory
 ```
 
 The program looks for the runtime where the toolchain was when it was linked. [Ship the runtime with it](/guides/deploy/#ship-the-runtime-with-it), or link again.
@@ -103,7 +103,7 @@ The program and one of its libraries were built by different versions. Rebuild b
 ### The program's allocator is not WeaveC's
 
 ```text
-weavec: note: the program's allocator is not WeaveC's (…): heap accesses are not checked; preload …/libweavec_rt.so.%ABI% to check them
+weavec: note: the program's allocator is not WeaveC's (…): heap accesses are not checked; preload …/libweavec_rt.so.49 to check them
 ```
 
 On Linux, a program WeaveC did not link has loaded a library that it did, such as a Python extension module. Preload the runtime, as the note says, to check the heap too. `WEAVEC_RT_NOTES=0` silences it.

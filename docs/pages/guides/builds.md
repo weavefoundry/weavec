@@ -29,6 +29,11 @@ Marks in the source turn the rules on, but not the whole fast build. Without `-f
 
 ## See the difference
 
+<!-- since 0.26.0 -->
+
+In version %VERSION%, both builds stop here with `heap-use-after-free`, at the moment the stale pointer is loaded. A load through one that the fast build has already reused is not caught.
+<!-- /since -->
+
 The rules follow owners and borrows. They do not follow a pointer that one object keeps to another without owning it. Here is a bug they cannot see:
 
 ```c title="cache.c"

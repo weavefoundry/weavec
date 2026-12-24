@@ -6,6 +6,11 @@ lead: The compiler's own record of what it checked in each file and what it did 
 
 [Audit a program](/guides/audit/) shows how to use both. This page describes the formats.
 
+<!-- since 0.26.0 -->
+
+Version %VERSION% writes older versions of both, without the lists of contracts and of bounds found.
+<!-- /since -->
+
 ## The summary line
 
 `-fweavec-summary` prints one line for each file:

@@ -5,6 +5,11 @@ lead: Convert one file at a time. The program builds, runs and stays guarded the
 keywords: [migrate, port, '--weavec-fix']
 ---
 
+<!-- since 0.26.0 -->
+
+Version %VERSION% rejects more of the code on this page: there, every pointer you index needs a declared bound. The steps are the same, and the errors and counts you see will differ.
+<!-- /since -->
+
 This guide converts a small file that collects names. It works, it is guarded, and it has a leak that no test has noticed:
 
 ```c title="names.c"

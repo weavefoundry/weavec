@@ -40,11 +40,32 @@ Some pages have their source elsewhere, because the compiler or the repository u
 | Inside WeaveC              | `docs/architecture.md`, one page for each section                    |
 | RFCs                       | `docs/rfcs/`                                                         |
 | Developer guide, Releasing | `docs/development.md`, `docs/releasing.md`                           |
-| Release notes              | `CHANGELOG.md`, which is generated                                   |
+| Release notes              | `CHANGELOG.md`, which is generated, under `docs/unreleased.md`       |
 
 `npm run prepare:content` collects all of them in `docs/.generated/`. Do not edit or commit that directory.
 
-If you rename a heading, list its old anchor under `moved` at the top of the page, so that old links still arrive.
+## At the top of a page
+
+| Field         | What it is for                                                                       |
+| ------------- | ------------------------------------------------------------------------------------ |
+| `title`       | The heading, and the browser's tab                                                   |
+| `description` | Search engines and link previews. Say what the page answers, in about 150 characters |
+| `lead`        | The sentence under the heading                                                       |
+| `keywords`    | Words that people search for and the page does not use, such as `suppress`           |
+| `moved`       | Old anchors, and where each one is now. Add one when you rename a heading            |
+
+## Say what is newer than the release
+
+The site describes `main`, and most readers have the latest release. If something you document is not in it, say what the release does instead:
+
+```md
+<!-- since 0.26.0 -->
+
+In version 0.25.0, this is an error.
+<!-- /since -->
+```
+
+This makes a note, which goes away by itself when version 0.26.0 is out. In the middle of a line, the same tags keep the words between them until then. For a rule, add an entry to `newerRules` in `docs/scripts/rules.mjs`. Then add the change to `docs/unreleased.md`, which is shown above the release notes.
 
 ## Write examples
 
@@ -80,7 +101,11 @@ npm run build
 npm run test:browser
 ```
 
-The build fails on a broken link, a missing anchor or a page without a description. The browser tests cover navigation, search, both themes, small screens and accessibility. They need a browser once: `npx playwright install chromium`.
+The tests also check that the reference has every option, environment variable, kind of report and macro that the sources have. The build fails on a broken link, a missing anchor or a page without a description. The browser tests cover navigation, search, both themes, small screens and accessibility. They need a browser once: `npx playwright install chromium`.
+
+If you change how code is highlighted, delete `node_modules/.astro` before you build. Astro keeps rendered pages there.
+
+`npm run social-card` draws the picture that link previews show.
 
 ## Deployment
 

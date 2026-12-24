@@ -3,7 +3,7 @@ name: Documentation
 on:
   push:
     branches: [main]
-    paths: &sources ['docs/**', 'resources/include/weavec.h', 'resources/safe/**', 'runtime/weavec_rt.h', 'README.md', 'CHANGELOG.md', 'CMakeLists.txt', '.github/workflows/docs.yml']
+    paths: &sources ['docs/**', 'resources/include/weavec.h', 'resources/safe/**', 'runtime/*.[ch]', 'lib/Frontend/Driver.cpp', 'scripts/run-cases.py', 'README.md', 'CHANGELOG.md', 'CMakeLists.txt', '.github/workflows/docs.yml']
   pull_request:
     paths: *sources
   workflow_dispatch:

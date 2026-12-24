@@ -89,3 +89,19 @@ export const ruleGroups = [
 ];
 
 export const ruleNames = ruleGroups.flatMap((group) => group.rules.map((entry) => entry.name));
+
+/** What a rule does in a release that is older than the text of its page. */
+export const newerRules = {
+  'index-single':
+    'Version %VERSION% does not find bounds. There, a pointer that declares none points to one object, and an index through it is an error.',
+  'call-args':
+    'Version %VERSION% does not find bounds. There, a pointer that declares none points to one object, and an index through it is an error. The same is true of a call that reads more than one.',
+  escape:
+    'Contracts, and the `WEAVEC_FOREIGN` in some of these examples, come with the next version.',
+  variadic:
+    'Version %VERSION% also rejects a call of a variadic function that the file only declares.',
+  'bad-annotation':
+    'Contracts, and the `WEAVEC_FOREIGN` in some of these examples, come with the next version.',
+  'foreign-call':
+    'This rule comes with the next version. Version %VERSION% lets safe code call any library, and trusts it with every pointer it is given.',
+};

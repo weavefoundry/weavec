@@ -10,9 +10,11 @@ import {
   rewriteMarkdown,
   rfcStatus,
   highlightSessions,
+  newer,
+  older,
   describe,
 } from './content.mjs';
-import { ruleGroups, ruleNames } from './rules.mjs';
+import { newerRules, ruleGroups, ruleNames } from './rules.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const docs = path.join(root, 'docs');
@@ -22,7 +24,6 @@ const routes = {};
 const read = (source) => readFile(path.join(root, source), 'utf8');
 const cmake = await read('CMakeLists.txt');
 const version = cmake.match(/VERSION\s+(\d+\.\d+\.\d+)/)?.[1] || 'development';
-const abi = (await read('runtime/weavec_rt.h')).match(/define WEAVEC_RT_ABI (\d+)/)[1];
 const cleanTitle = (text) => text.replaceAll('`', '');
 
 async function writeChanged(destination, content) {
@@ -113,6 +114,15 @@ const rules = await split(
         /^(## .+\n+)/,
         `$1Its errors end in \`[weavec-safe:${part.title}]\`.${inCxx}\n\n`,
       );
+    const difference = newerRules[part.title];
+    if (difference)
+      part.body = newer(
+        part.body.replace(
+          /^(## .+\n+.+\n+)/,
+          `$1<!-- since 0.26.0 -->\n${difference}\n<!-- /since -->\n\n`,
+        ),
+        version,
+      ).replaceAll('%VERSION%', version);
     return {
       lead: entry.summary,
       languages: entry.languages,
@@ -165,11 +175,19 @@ for (const filename of (await readdir(path.join(docs, 'rfcs'))).sort()) {
   });
 }
 
+// What the next version brings, while it is not out.
+async function unreleased() {
+  const text = await read('docs/unreleased.md');
+  const next = text.match(/until version (\d+\.\d+\.\d+) is out/)[1];
+  return older(version, next) ? text.replace(/<!--[\s\S]*?-->\s*/, '') + '\n' : '';
+}
+
 try {
   await whole('CHANGELOG.md', 'project/releases');
   pages.at(-1).title = 'Release notes';
   pages.at(-1).body =
     'What changed in each version. Toolchains, source archives and checksums are on [GitHub Releases](https://github.com/weavefoundry/weavec/releases); [Install](/getting-started/installation/) says how to use them.\n\n' +
+    (await unreleased()) +
     pages
       .at(-1)
       .body.replaceAll('### ⚠ BREAKING CHANGES', '### Breaking changes')
@@ -218,7 +236,7 @@ for (const page of pages) {
   await mkdir(path.dirname(destination), { recursive: true });
   let content;
   if (page.raw) {
-    let raw = page.raw.replaceAll('%VERSION%', version).replaceAll('%ABI%', abi);
+    let raw = newer(page.raw, version).replaceAll('%VERSION%', version);
     if (!/^lastUpdated:/m.test(raw))
       raw = raw.replace(/^---\n/, `---\nlastUpdated: ${commitDate(page.source)}\n`);
     if (!/^editUrl:/m.test(raw))

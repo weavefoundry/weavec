@@ -105,7 +105,7 @@ Two cases need a note:
 - **A plug-in in a program WeaveC did not link**, such as a Python extension module. On macOS it works. On Linux the program's own `malloc` came first, so preload the runtime to check the heap:
 
   ```sh
-  LD_PRELOAD=/path/to/weavec/lib/weavec/libweavec_rt.so.%ABI% python3 test.py
+  LD_PRELOAD="$(ls /path/to/weavec/lib/weavec/libweavec_rt.so.*)" python3 test.py
   ```
 
 **Next:** [adopt it on a codebase](/guides/adoption/).

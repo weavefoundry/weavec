@@ -33,10 +33,10 @@ A program WeaveC links loads `libweavec_rt` when it starts, and looks for it whe
 
 ```sh
 weavec-cc -O2 server.c -o server -fweavec-rpath='$ORIGIN/../lib'
-cp /opt/weavec/lib/weavec/libweavec_rt.so.%ABI% dist/lib/
+cp /opt/weavec/lib/weavec/libweavec_rt.so.* dist/lib/
 ```
 
-On macOS use `@loader_path` in place of `$ORIGIN`, and copy `libweavec_rt.%ABI%.dylib`. The quotes keep the shell from expanding `$ORIGIN`.
+On macOS use `@loader_path` in place of `$ORIGIN`, and copy `libweavec_rt.*.dylib`. The quotes keep the shell from expanding `$ORIGIN`.
 
 **In a system package.** Install the library in a directory the loader already searches, and link with `-fno-weavec-rpath`.
 
@@ -49,7 +49,7 @@ weavec-cc -O2 -static server.c -o server
 If the library is missing, the program does not start:
 
 ```text
-./server: error while loading shared libraries: libweavec_rt.so.%ABI%: cannot open shared object file: No such file or directory
+./server: error while loading shared libraries: libweavec_rt.so.49: cannot open shared object file: No such file or directory
 ```
 
 Ship the library from the same toolchain that built the program.

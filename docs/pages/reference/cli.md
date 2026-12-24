@@ -72,9 +72,19 @@ The file also gets [defined results](/reference/undefined/) for arithmetic that 
 
 ### `-fweavec-safe-bounds`
 
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have this option.
+<!-- /since -->
+
 `-fweavec-safe-bounds=found|declared`. Default: `found`. What happens when safe code indexes a pointer that declares no bound. `found` looks the bound up when the function runs. `declared` makes it a compile error.
 
 ### `-fweavec-contracts`
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have this option.
+<!-- /since -->
 
 `-fweavec-contracts=<header>`. Include a header of [contracts](/guides/foreign-code/) in every file, so that you do not have to edit the sources. It can be given more than once.
 
@@ -143,6 +153,11 @@ Write the changes that rule errors propose into your source, check again, and re
 | `-j<n>`             | Run this many compiles at once                                 |
 
 ### `--weavec-fix-bounds`
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have this option.
+<!-- /since -->
 
 ```sh
 weavec-cc --weavec-fix-bounds[=certain|likely] [options] <ledger>...

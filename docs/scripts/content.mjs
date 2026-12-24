@@ -100,3 +100,39 @@ export function rewriteMarkdown(markdown, source, routes) {
   }
   return markdown;
 }
+
+/** Whether one version comes before another. */
+export const older = (left, right) => {
+  const [a, b] = [left, right].map((version) => version.split('.').map(Number));
+  const index = a.findIndex((part, i) => part !== b[i]);
+  return index >= 0 && a[index] < b[index];
+};
+
+/**
+ * The site describes the main branch, and readers have a release. What is newer
+ * says so until its version is out:
+ *
+ *     <!-- since 0.26.0 -->
+ *     A paragraph about what version 0.25.0 does instead.
+ *     <!-- /since -->
+ *
+ * On lines of their own the tags make a note. In a line they keep the text
+ * between them. Once the current version is the one named, all of it goes.
+ */
+export function newer(markdown, current) {
+  const text = (part) =>
+    part
+      .replace(/^<!-- since ([\d.]+) -->\n([\s\S]*?)\n<!-- \/since -->\n+/gm, (_, version, note) =>
+        older(current, version)
+          ? `:::note[Newer than version ${current}]\n${note.trim()}\n:::\n\n`
+          : '',
+      )
+      .replace(/<!-- since ([\d.]+) -->([^\n]*?)<!-- \/since -->/g, (_, version, words) =>
+        older(current, version) ? words : '',
+      );
+  // Every other part is a fenced block, which stays as it is.
+  return markdown
+    .split(/(^```[\s\S]*?^```$)/m)
+    .map((part, index) => (index % 2 ? part : text(part)))
+    .join('');
+}

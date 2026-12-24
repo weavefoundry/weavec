@@ -96,6 +96,11 @@ A string is for reading. To build one, write into a counted buffer, and hand it 
 
 ## When you declare nothing
 
+<!-- since 0.26.0 -->
+
+In version %VERSION%, an index through a pointer that declares no bound is an error, [`index-single`](/reference/rules/index-single/). Declare every bound there.
+<!-- /since -->
+
 You do not have to annotate everything. When a safe function indexes a pointer that declares no bound, it asks the runtime what the pointer points into, once, where the pointer arrives:
 
 ```c title="put.c"

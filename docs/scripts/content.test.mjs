@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   describe,
   highlightSessions,
+  newer,
   rewriteMarkdown,
   rewriteUrl,
   rfcStatus,
@@ -88,4 +89,17 @@ test('search reads an RFC up to the end of its summary', () => {
   assert.match(html, /<p>Status<\/p>/);
   assert.match(html, /<p>kept<\/p>/);
   assert.match(html, /<p data-pagefind-ignore="">left out<\/p>/);
+});
+test('what is newer than the release says so until it is released', () => {
+  const markdown =
+    'Text.\n\n<!-- since 0.26.0 -->\n\nIt was an error.\n\n<!-- /since -->\n\nMore.\n\n' +
+    '| `X`<!-- since 0.26.0 --> (new)<!-- /since --> | y |\n';
+  assert.equal(
+    newer(markdown, '0.25.0'),
+    'Text.\n\n:::note[Newer than version 0.25.0]\nIt was an error.\n:::\n\nMore.\n\n| `X` (new) | y |\n',
+  );
+  assert.equal(newer(markdown, '0.26.0'), 'Text.\n\nMore.\n\n| `X` | y |\n');
+  assert.equal(newer(markdown, '1.0.0'), newer(markdown, '0.26.0'));
+  const example = '```md\n<!-- since 0.26.0 -->\nText\n<!-- /since -->\n```\n';
+  assert.equal(newer(example, '0.25.0'), example);
 });

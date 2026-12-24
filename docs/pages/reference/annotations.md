@@ -113,6 +113,11 @@ Which member a union holds. See [Values of several types](/guides/safe-c/variant
 
 ## Other people's code
 
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have these two.
+<!-- /since -->
+
 Contracts for libraries that WeaveC did not compile. See [Call other libraries](/guides/foreign-code/).
 
 | Annotation                                         | Where                   | Meaning                                                                                                 |

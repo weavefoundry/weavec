@@ -10,6 +10,11 @@ moved:
 keywords: [migrate, port, '--weavec-fix']
 ---
 
+<!-- since 0.26.0 -->
+
+The steps are the same in version %VERSION%, but the counts and some of the lists you see will differ.
+<!-- /since -->
+
 ## Survey the build
 
 Here is a small project with a header, a few classes, and raw pointers in both:
