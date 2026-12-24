@@ -1,89 +1,116 @@
 ---
-title: Work on the documentation website
-description: Preview, edit, validate, and deploy the Astro and Starlight website maintained in docs/.
+title: Website guide
+description: Run, edit and test the documentation site, and where each of its pages comes from.
+lead: How to run this site on your machine, and where each page comes from.
+moved:
+  local-development: /contributing/website/#run-it
+  where-content-lives: /contributing/website/#where-pages-come-from
+  validate-changes: /contributing/website/#test-it
+  github-pages-deployment: /contributing/website/#deployment
+  cloudflare-dns: /contributing/website/#deployment
 ---
 
-The website lives in `docs/` and uses Astro with Starlight. It builds independently of LLVM and the compiler. Use Node.js 24 LTS and npm; the lockfile pins the dependency tree.
+The site is in `docs/`, built with [Astro](https://astro.build/) and [Starlight](https://starlight.astro.build/). You need Node.js 24, and no compiler.
 
-## Local development
-
-From the repository root:
+## Run it
 
 ```sh
 cd docs
-nvm use
 npm ci
 npm run dev
 ```
 
-Open the local URL printed by Astro. To inspect the production build, including search:
+Pages reload as you save them. Search only works in a production build:
 
 ```sh
 npm run build
 npm run preview
 ```
 
-Pagefind creates its search index during the production build. Validate search in the production preview.
+## Where pages come from
 
-## Where content lives
+Most pages are Markdown files in `docs/pages/`, at the path of their URL. The sidebar is in `docs/navigation.mjs`.
 
-| Source                 | Purpose                                                        |
-| ---------------------- | -------------------------------------------------------------- |
-| `docs/pages/`          | Authored onboarding, task guides, and website pages.           |
-| `docs/annotations.md`  | Reference for the `weavec.h` header and `WEAVEC_UNSAFE`.       |
-| `docs/rfcs/`           | Authoritative design records and their statuses.               |
-| `docs/architecture.md` | Architecture source, split by section for the site.            |
-| `docs/examples/`       | Tutorial source files included directly in published examples. |
-| `docs/src/`            | Components, styles, and content configuration.                 |
-| `docs/scripts/`        | Content preparation and validation.                            |
+Some pages have their source elsewhere, because the compiler or the repository uses it too:
 
-`npm run prepare:content` creates `docs/.generated/`. Do not edit or commit that directory. The preparation step preserves the original guides, rewrites repository links to site routes, and gives generated pages edit links pointing to their real source.
+| Pages                      | Source                                                               |
+| -------------------------- | -------------------------------------------------------------------- |
+| Safe C and C++ rules       | `resources/safe/rules.md`, which `weavec-cc --weavec-explain` prints |
+| Undefined behavior         | `resources/safe/undefined.md`                                        |
+| Inside WeaveC              | `docs/architecture.md`, one page for each section                    |
+| RFCs                       | `docs/rfcs/`                                                         |
+| Developer guide, Releasing | `docs/development.md`, `docs/releasing.md`                           |
+| Release notes              | `CHANGELOG.md`, which is generated, under `docs/unreleased.md`       |
 
-The architecture guide is split into one page per top-level heading, and RFC entries are discovered automatically. Other imported sources and their routes are listed in `scripts/prepare-content.mjs`.
+`npm run prepare:content` collects all of them in `docs/.generated/`. Do not edit or commit that directory.
 
-The RFC library reads status from each RFC's own metadata. Page dates use Git commit history. The version badge comes from the root CMake project version, and release notes come from the generated `CHANGELOG.md`.
+## At the top of a page
 
-## Validate changes
+| Field         | What it is for                                                                       |
+| ------------- | ------------------------------------------------------------------------------------ |
+| `title`       | The heading, and the browser's tab                                                   |
+| `description` | Search engines and link previews. Say what the page answers, in about 150 characters |
+| `lead`        | The sentence under the heading                                                       |
+| `keywords`    | Words that people search for and the page does not use, such as `suppress`           |
+| `moved`       | Old anchors, and where each one is now. Add one when you rename a heading            |
+
+## Say what is newer than the release
+
+The site describes `main`, and most readers have the latest release. If something you document is not in it, say what the release does instead:
+
+```md
+<!-- since 0.26.0 -->
+
+In version 0.25.0, this is an error.
+<!-- /since -->
+```
+
+This makes a note, which goes away by itself when version 0.26.0 is out. In the middle of a line, the same tags keep the words between them until then. For a rule, add an entry to `newerRules` in `docs/scripts/rules.mjs`. Then add the change to `docs/unreleased.md`, which is shown above the release notes.
+
+## Write examples
+
+Examples are compiled and sessions are run, so what readers see is what they get. The words after the language say what to check:
+
+| Fence                          | Meaning                                                                                |
+| ------------------------------ | -------------------------------------------------------------------------------------- |
+| `c title="copy.c"`             | A file. A later block with the same title replaces it                                  |
+| `diff lang="c" title="copy.c"` | An edit to that file                                                                   |
+| `console run`                  | Commands, after `$`, and exactly what they print. A line of `...` stands for any lines |
+| `c accepted`                   | Safe code that compiles. `cpp` works too                                               |
+| `c rejected owner-leak`        | Safe code that this rule rejects                                                       |
+| `c rejected … declared`        | The same, compiled with `-fweavec-safe-bounds=declared`                                |
+
+Check a page, or all of them, with a built compiler:
 
 ```sh
+python3 scripts/check-examples.py --weavec-cc ../build/dev/bin/weavec-cc pages/guides/safe-c.md
+```
+
+## How to write
+
+- Say what the reader can do, then how, then why if they need it.
+- Use short sentences and everyday words. Explain a term where it first appears.
+- Show real commands and real output.
+- State limits where they matter, next to the claim.
+- Leave design history to the RFCs.
+
+## Test it
+
+```sh
+npm run format:check
 npm test
 npm run build
-npx playwright install chromium
 npm run test:browser
 ```
 
-The build checks TypeScript, every internal page and fragment link, local assets, canonical URLs, metadata, search output, and the 404 page. Browser tests exercise desktop and mobile navigation, search, RFC filtering, both themes, and accessibility.
+The tests also check that the reference has every option, environment variable, kind of report and macro that the sources have. The build fails on a broken link, a missing anchor or a page without a description, and when the introduction of `docs/architecture.md` does not link each of its parts. The browser tests cover navigation, search, both themes, small screens and accessibility. They need a browser once: `npx playwright install chromium`.
 
-The tutorial examples can be exercised against a built `weavec-cc`: it must record the lookup example's guarded load in the enforcement ledger and stop a negative index with an `index-out-of-bounds` report, and must stop the vector example's read past its heap block with a `heap-buffer-overflow` report. Run them from the repository root:
+If you change how code is highlighted, delete `node_modules/.astro` before you build. Astro keeps rendered pages there.
 
-```sh
-python3 docs/scripts/check-examples.py --weavec-cc build/dev/bin/weavec-cc
-```
+`npm run social-card` draws the picture that link previews show.
 
-## GitHub Pages deployment
+## Deployment
 
-The `Documentation` workflow builds and checks pull requests. On `main`, successful website validation publishes the static output to GitHub Pages. Merging a release pull request changes `CMakeLists.txt` and `CHANGELOG.md`, so the version badge and generated release notes refresh on that push.
+The `Documentation` workflow tests pull requests, and publishes `main` to GitHub Pages. You can also start it from the Actions tab.
 
-The workflow can be run manually from the Actions tab. Deployment uses the `github-pages` environment and GitHub's short-lived deployment credentials. Generated output stays out of Git.
-
-In repository **Settings → Pages**, select **GitHub Actions** as the build source and set the custom domain to `weavec.com`. Enable **Enforce HTTPS** when the certificate is ready. A `CNAME` file is unnecessary for a custom Actions deployment; the domain is managed in repository settings.
-
-## Cloudflare DNS
-
-Use these records with **DNS only** (gray cloud) and automatic TTL. Replace conflicting web records for these names; preserve unrelated mail or verification records.
-
-| Type  | Name  | Target                   |
-| ----- | ----- | ------------------------ |
-| A     | `@`   | `185.199.108.153`        |
-| A     | `@`   | `185.199.109.153`        |
-| A     | `@`   | `185.199.110.153`        |
-| A     | `@`   | `185.199.111.153`        |
-| CNAME | `www` | `weavefoundry.github.io` |
-
-With `weavec.com` configured as the Pages custom domain, GitHub redirects the `www` variant to it. DNS and certificate issuance can take time; HTTPS enforcement is available after GitHub provisions the certificate. Check the current [GitHub custom-domain instructions](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) when changing this setup.
-
-For domain ownership protection, the organization owner can add `weavec.com` under the organization's Pages settings and publish the unique TXT verification record GitHub supplies. The TXT value is account-specific.
-
-## API documentation
-
-The existing `docs/CMakeLists.txt` remains the optional Doxygen target. Build it with `WEAVEC_BUILD_DOCS=ON` when Doxygen is installed. The public site provides curated architecture and interface guides; Doxygen output is a separate developer artifact.
+For maintainers: the custom domain is set under **Settings → Pages**, with **GitHub Actions** as the source, so there is no `CNAME` file. The domain's `A` records point to GitHub's addresses, and `www` is a `CNAME` to `weavefoundry.github.io`. Both are unproxied, as [GitHub's instructions](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) require.

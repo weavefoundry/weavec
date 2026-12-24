@@ -1,46 +1,78 @@
 ---
-title: Make unsafe boundaries explicit
-description: Use narrow WEAVEC_UNSAFE regions for correct code that must run unguarded, and keep track of what runs without a guard.
+title: Unsafe boundaries
+description: Leave a function or a block unguarded with WEAVEC_UNSAFE when correct code has to touch memory a guard would reject, and keep track of every place that does.
+lead: Some correct code touches memory that a guard rejects. WEAVEC_UNSAFE marks it, at a boundary small enough to review.
+keywords: [suppress, exclude, ignore, WEAVEC_UNSAFE, WEAVEC_GUARDED, no_sanitize]
 ---
 
-`weavec-cc` guards every memory access of the code it compiles. A few correct programs touch memory a guard rejects on purpose: a word-at-a-time scan, an allocator's bookkeeping, a hardware register. `WEAVEC_UNSAFE` marks that code at a small, reviewable boundary.
+## When you need one
 
-## What a region changes in the build
+Rarely. The usual cases are:
 
-`WEAVEC_UNSAFE` is WeaveC's only annotation that leaves code unchecked (the others are [Safe C's](/guides/safe-c/), and a safe function cannot contain an unsafe block). It comes from `weavec.h`, which `weavec-cc` puts on the include path, and it marks a function (placed before its definition) or a block (placed before a compound statement). In a `weavec-cc` build, the accesses whose source location lies in the function or block are not guarded, and its array indexes are not checked. Code inlined into the region keeps its own location: a guarded helper inlined there stays guarded. The runtime's allocator still validates every `free` made in a region. See [the weavec.h header](/reference/annotations/) for both forms.
+- a string or hash function that reads a whole word at a time, past the end of the data;
+- an allocator that uses the memory around its own blocks;
+- a garbage collector that scans the stack;
+- a test that looks into a block after it was freed.
 
-A function its author keeps from AddressSanitizer is unguarded the same way, with no source change: `__attribute__((no_sanitize("address")))`, `no_sanitize_address` and `disable_sanitizer_instrumentation` each make its body an unguarded region. Code that keeps a scan from ASan with `#if` on `__SANITIZE_ADDRESS__` or `__has_feature(address_sanitizer)` takes its ASan path under `weavec-cc` too, and memory the program poisons through ASan's interface (`ASAN_POISON_MEMORY_REGION`) traps when guarded code touches it.
+If a report surprises you, assume it is right until you know otherwise. An unsafe region hides the bug and leaves it in place.
 
-## When to use one
+**Code that already works under AddressSanitizer needs nothing.** WeaveC honors `__attribute__((no_sanitize("address")))`, and `#if` tests for ASan take the ASan path.
 
-Use a region for code that is correct but reads or writes memory a guard rejects:
+## Mark a function or a block
 
-- a deliberate over-read, such as a word-at-a-time string scan or hash that reads past the end of an allocation within the same aligned word;
-- an allocator's internals, which use the slack after a block or the headers between blocks;
-- a conservative garbage collector's scan of the stack or of memory it does not own;
-- an access to a fixed hardware address.
+`weavec.h` is on the include path already. Put `WEAVEC_UNSAFE` before a function definition, or before a block:
 
-Under AddressSanitizer these need `no_sanitize("address")` for the same reason; code that already has it needs nothing more. A region is the last resort, not a way to silence a report you have not understood: when the code was not written to read past an object, a failing guard is usually a real bug.
-
-```c
+```c title="hash.c"
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <weavec.h>
 
-WEAVEC_UNSAFE void write_register(uintptr_t address, uint32_t value) {
-    *(volatile uint32_t *)address = value;
+/* Reads whole words, so it may read up to 7 bytes past `length`. That is
+   within an aligned word, so it cannot fault. */
+static uint64_t hash(const char *key, size_t length) {
+  uint64_t result = 0;
+  for (size_t i = 0; i < length; i += 8) {
+    uint64_t word;
+    WEAVEC_UNSAFE { word = *(const uint64_t *)(key + i); }
+    if (length - i < 8)
+      word &= (1ull << (8 * (length - i))) - 1;
+    result = (result ^ word) * 0x9e3779b97f4a7c15;
+  }
+  return result;
+}
+
+int main(void) {
+  char *key = malloc(5);
+  if (!key)
+    return 1;
+  memcpy(key, "weave", 5);
+  printf("%d\n", hash(key, 5) != 0);
+  free(key);
+  return 0;
 }
 ```
 
-This function's write is not guarded. Its caller must ensure that the address refers to the intended mapped register and that the write is valid; the annotation does not establish those facts.
-
-## Keep the boundary narrow
-
-Every access in a region runs without a guard, so a bug there is not caught at run time, and a pointer the region corrupts can make a later guarded access fail far from the cause. Keep each region to the operation that needs it, prefer a block around the one statement to a whole function, and document why each operation is valid and who maintains that assumption when the code changes.
-
-The accesses a region leaves unguarded are counted. `weavec-cc -fweavec-summary` prints a line per file whose last count is the unguarded accesses, and the enforcement ledger of a build (`-fweavec-ledger=`) lists each one with the outcome `unguarded` and the reason `unsafe`:
-
-```text
-weavec: scan.c: 214 accesses: 96 proven, 117 guarded, 1 unguarded
+```console run
+$ weavec-cc -fweavec-summary hash.c -o hash
+weavec: hash.c: 3 accesses: 1 proven, 1 guarded, 1 unguarded
+$ ./hash
+1
 ```
 
-Review a change to that count as you would any other unchecked code. See [safety guarantees](/reference/guarantees/) for what a region removes from the guarantee, and [RFC 0035](/rfcs/0035-guard-by-default/) §2.6 for the precise contract.
+Inside the region there are no guards and no checks on array indexes. A helper function that is guarded stays guarded when it is inlined there, and a bad `free` still stops the program.
+
+[Safe functions](/guides/safe-c/) cannot contain an unsafe region. Put the code in a function of its own, and call that.
+
+## Keep it narrow
+
+A mistake in a region is not caught there. It can corrupt a pointer that fails a guard much later, in code that is right.
+
+- Mark one block rather than the function around it.
+- Do the unusual access in the region, and nothing else.
+- Say in a comment why it is valid.
+
+## Keep count
+
+Each region shows in the last number of [the summary line](/reference/ledger/#the-summary-line), and [the ledger](/reference/ledger/) lists each access with the reason `unsafe`. To find them all in the source, search for `WEAVEC_UNSAFE` and `no_sanitize`. Review a change that adds one as you would any other unchecked code.

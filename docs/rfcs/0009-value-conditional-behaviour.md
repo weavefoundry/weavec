@@ -311,8 +311,8 @@ The following carry a guard:
 - `MoveRecord` (a consumed place, RFC 0001/0006), `ResourceRecord` (a
   held resource, RFC 0007) and `NullRecord` (a `Null` or `MaybeNull`
   pointer, RFC 0008) in the state. A null record additionally says
-  whether the pointer is *otherwise non-null*: `char *p = NULL; if (n >
-  0) p = malloc(n);` leaves `p` `MaybeNull when n zero, otherwise
+  whether the pointer is *otherwise non-null*:
+  `char *p = NULL; if (n > 0) p = malloc(n);` leaves `p` `MaybeNull when n zero, otherwise
   non-null`, so the edge `n > 0` makes it `NonNull` rather than merely
   forgetting the null. The promise survives a join only when every side
   made it.

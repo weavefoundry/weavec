@@ -1,0 +1,72 @@
+---
+// The page as Markdown, for a person or an agent to paste or fetch.
+const { id } = Astro.locals.starlightRoute;
+const source = `/${id}.md`;
+---
+
+<div class="page-actions print:hidden" data-pagefind-ignore>
+  <copy-markdown data-source={source}
+    ><button type="button">Copy as Markdown</button><span class="sr-only" role="status"
+    ></span></copy-markdown
+  >
+  <a href={source}>View Markdown</a>
+</div>
+
+<script>
+  class CopyMarkdown extends HTMLElement {
+    constructor() {
+      super();
+      const button = this.querySelector('button')!;
+      const status = this.querySelector('[role=status]')!;
+      const say = (text: string) => {
+        button.textContent = text;
+        status.textContent = text;
+      };
+      button.addEventListener('click', async () => {
+        try {
+          const response = await fetch(this.dataset.source!);
+          if (!response.ok) throw new Error(response.statusText);
+          await navigator.clipboard.writeText(await response.text());
+          say('Copied');
+        } catch {
+          say('Could not copy');
+        }
+        setTimeout(() => {
+          button.textContent = 'Copy as Markdown';
+          status.textContent = '';
+        }, 2000);
+      });
+    }
+  }
+  customElements.define('copy-markdown', CopyMarkdown);
+</script>
+
+<style>
+  .page-actions {
+    display: flex;
+    gap: 1.25rem;
+    margin-top: 0.875rem !important;
+    font-size: 0.875rem;
+  }
+  button,
+  a {
+    font: inherit;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--sl-color-gray-3);
+    text-decoration: underline;
+    text-decoration-color: var(--sl-color-gray-5);
+    text-underline-offset: 0.25em;
+    cursor: pointer;
+  }
+  button {
+    min-width: 7.5rem;
+    text-align: start;
+  }
+  button:hover,
+  a:hover {
+    color: var(--sl-color-text-accent);
+    text-decoration-color: currentColor;
+  }
+</style>

@@ -1,12 +1,57 @@
 ---
 import Default from '@astrojs/starlight/components/Footer.astro';
+const { id } = Astro.locals.starlightRoute;
 ---
 
-<Default />
-<div class="weavec-footer">
-  <span>WeaveC <span aria-hidden="true">/</span> C, with more certainty.</span><div>
-    <a href="https://github.com/weavefoundry/weavec/blob/main/LICENSE"
-      >Apache 2.0 + LLVM exception</a
-    ><a href="https://starlight.astro.build/">Built with Starlight</a>
-  </div>
+{id !== '' && id !== '404' && <Default />}
+<div class="site-footer">
+  <p>WeaveC is open source under the Apache License 2.0 with LLVM exceptions.</p>
+  <nav aria-label="Footer">
+    <a href="https://github.com/weavefoundry/weavec">GitHub</a>
+    <a href="https://github.com/weavefoundry/weavec/discussions">Discussions</a>
+    <a href="https://github.com/weavefoundry/weavec/blob/main/SECURITY.md">Security</a>
+    <a href="https://github.com/weavefoundry/weavec/blob/main/LICENSE">License</a>
+    <a href="/llms.txt">llms.txt</a>
+  </nav>
 </div>
+
+<script>
+  // A table wider than the page scrolls. Then, and only then, it takes focus,
+  // so that the arrow keys can move it.
+  const watch = new ResizeObserver((entries) => {
+    for (const { target } of entries)
+      if (target.scrollWidth > target.clientWidth) target.setAttribute('tabindex', '0');
+      else target.removeAttribute('tabindex');
+  });
+  for (const table of document.querySelectorAll('.sl-markdown-content table')) watch.observe(table);
+</script>
+
+<style>
+  .site-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem 2rem;
+    margin-top: 3rem;
+    padding-block: 1.25rem;
+    border-top: 1px solid var(--rule);
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-3);
+  }
+  p {
+    margin: 0;
+  }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+  }
+  a {
+    color: inherit;
+    text-underline-offset: 0.2em;
+    text-decoration-color: var(--sl-color-gray-5);
+  }
+  a:hover {
+    color: var(--sl-color-white);
+  }
+</style>

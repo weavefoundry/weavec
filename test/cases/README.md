@@ -23,6 +23,9 @@ messages; these cases pin what must be reported and what must stop.
 | `detection/` | RFC 0034's detection set: one program per directory, each with a fixed twin ([Detection cases](#detection-cases)) |
 | `detection-blind/` | 48 blind single-file bug programs with `-DFIX` twins (its `README.md`) |
 | `detection/cxx/` | RFC 0039's C++ detection probes, one class per file, each with a `-DFIX` twin |
+| `safe/` | RFC 0041's safe functions: bounds, checked entries, strings and locals placed on the heap |
+| `typed/` | RFC 0042's typed memory: bounds and strings loaded from fields, and the conversions that keep them |
+| `ownership/` | RFC 0043's ownership: owners, borrows and references across units |
 | `sum/` | RFC 0054's values of one of several types: tagged unions and checked conversions, each bug with a `_ok` twin |
 | `bounds/` | RFC 0056's found bounds: code with no bounds declarations compiled with `-fweavec-safe`, one bug per kind of object a bound is found for (heap, member, global, local, string, range), each with a `_ok` twin |
 | `foreign/` | RFC 0057's foreign code by contract: a library built with `-fno-weavec` (`Inputs/lib.c`) called through contracts (`Inputs/contracts.h`): a count past the caller's bound, an in-out count, a foreign struct's member, a short result, a guarded caller, and a library that writes past its contract in the checked build (`foreign-overflow`), each with a `_ok` twin |
@@ -92,8 +95,8 @@ markers separated by `//`:
 | --- | --- | --- |
 | `TRAP[: <kind>]` | line | some run stops on this line, with that report kind if one is given |
 | `MISS: <reason>` | line | in a `DETECT` case, on a `STOP` line: the bug is known not to stop |
-| `GUARDED[: <reason>]` | line | the enforcement ledger has a `guarded` row on this line (reasons: `access`, `range`, `string`, `checked-call`, `loop-range`) |
-| `PROVEN[: <reason>]` | line | likewise `proven` (`in-bounds`, `dominated`, `merged`, `optimized`) |
+| `GUARDED[: <reason>]` | line | the enforcement ledger has a `guarded` row on this line (reasons: `access`, `range`, `string`, `checked-call`, `loop-range`, `typed-unbounded`) |
+| `PROVEN[: <reason>]` | line | likewise `proven` (`in-bounds`, `dominated`, `merged`, `optimized`, `safe`, `typed`) |
 | `UNGUARDED[: <reason>]` | line | likewise `unguarded` (`unsafe`) |
 | `STOP` | line | in a `DETECT` case, a line the bug must stop on |
 | `CLEAN` | file | no stop, no death by a signal, no ASan report |
@@ -116,7 +119,11 @@ Report kinds are those of the runtime (`runtime/weavec_report.c`, RFC 0035
 `stack-use-after-return` and `memory-fault`, RFC 0039's
 `container-overflow` and `library-assertion`, and RFC 0040's bad releases,
 `double-free`, `invalid-free` and `alloc-release-mismatch`, which replace
-`invalid-release`, RFC 0057's `foreign-overflow`, and RFC 0058's `unmarked-reference` (verify mode only).
+`invalid-release`, safe code's `pointer-out-of-bounds`, `stack-escape` and
+`bounds-conversion`, RFC 0051's `unreachable`, `missing-return`,
+`division-by-zero`, `division-overflow` and `stack-exhaustion`, RFC 0054's
+`bad-cast` and `union-member`, RFC 0057's `foreign-overflow`, and RFC 0058's
+`unmarked-reference` (verify mode only).
 
 Rules the grammar leaves implicit, as the runner enforces them:
 
@@ -145,7 +152,7 @@ Rules the grammar leaves implicit, as the runner enforces them:
    reads the ledger, then a link with the case's `FLAGS` when a unit defines
    `main`. A failed compile or link fails the case.
 2. **Ledger.** The main unit's `<object>.ledger.json` must be a
-   `weavec-ledger` of version 4. `GUARDED`, `PROVEN` and `UNGUARDED` each
+   `weavec-ledger` of the version the runner names (`LEDGER_VERSION`). `GUARDED`, `PROVEN` and `UNGUARDED` each
    need a row at their file and line with that outcome (and that reason, if
    given); `EXPECT-LEDGER` compares the value its pointer names.
 3. **Runs**, when the build produced an executable (not with `--no-run`):

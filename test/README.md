@@ -1,7 +1,7 @@
 # Integration tests
 
-End-to-end tests that run `weavec-cc` over small C programs and check its
-output with [FileCheck](https://llvm.org/docs/CommandGuide/FileCheck.html),
+End-to-end tests that run `weavec-cc` over small C and C++ programs and check
+its output with [FileCheck](https://llvm.org/docs/CommandGuide/FileCheck.html),
 driven by [lit](https://llvm.org/docs/CommandGuide/lit.html).
 
 ```
@@ -11,6 +11,8 @@ test/
                  frames and shared frame space, globals, loop ranges) and
                  the programs they build, which must stop at the faulty
                  access with the runtime's report
+  Safe/          the errors of Safe C and Safe C++ (cxx-*.cpp), each pinned
+                 with its rule and its fix
   Driver/        command-line behavior of weavec-cc (compile, link,
                  -fweavec-* flags, fortification, ASan's macros, the
                  runtime's link line and its fallbacks, one runtime per
@@ -23,11 +25,14 @@ test/
                  scripts/corpus-gate.py; see corpus/README.md
 ```
 
-Run everything with `ctest -L integration` (or the `check-weavec-lit`
-target), or a single test with `lit -v build/dev/test/Guards/heap-overflow.c`.
+From the repository's root, run all of them with
+`ctest --preset dev -R '^lit$'` (or the `check-weavec-lit` target), or a
+single one with `lit -v build/dev/test/Guards/heap-overflow.c`.
+`ctest --preset dev -L integration` runs the case tree as well.
 
-Each test is a `.c` file whose first lines contain `// RUN:` commands.
-`%weavec_cc` is the compiler driver, which finds `weavec.h` itself;
+Each test is a `.c` or `.cpp` file whose first lines contain `// RUN:`
+commands. `%weavec_cc` is the compiler driver, which finds `weavec.h`
+itself, and `%weavec_cxx` is its C++ mode;
 `%resource_dir` is the directory that holds the header. Use `not
 %weavec_cc ...` when a compile is expected to fail, `not --crash %t` when
 a program must stop at a guard, and `... | count 0` to assert that nothing
@@ -36,10 +41,10 @@ was printed.
 Unit tests for individual components live in `unittests/` instead
 (`GuardPassTest` runs the passes on IR text). The runtime's own test is
 `runtime/test/rt_test.c`, a C program that CTest runs as `runtime`
-(`ctest -R '^runtime$'`); the executable cases of the runtime are under
+(`ctest --preset dev -R '^runtime$'`); the executable cases of the runtime are under
 `cases/semantics/runtime/`.
 
 `cases/` and `corpus/` are the directories lit does not run. The case tree is
-run by `ctest -R cases-` (or `python3 scripts/run-cases.py`), which checks
+run by `ctest --preset dev -R cases-` (or `python3 scripts/run-cases.py`), which checks
 every marker in every case and reports per area; `test/cases/README.md` gives
 the marker grammar.

@@ -1,18 +1,37 @@
 # Roadmap
 
-Rough ordering of the major pieces of work. This page is the one-screen view;
-the design detail and the reasoning live in the [RFCs](rfcs/README.md) each
-milestone links to. Everything here is subject to change as we learn.
+The major pieces of work, for people who work on WeaveC. The design and the
+reasoning are in the [RFCs](rfcs/README.md) each milestone links to. For what is
+planned, in short, see [the public roadmap](pages/project/roadmap.md). Everything
+here is subject to change as we learn.
 
-The design today is [RFC 0058](rfcs/0058-no-reuse-while-referenced.md) for references (a block is not reused while a pointer to it is kept in memory: every store of a pointer marks its block unless a fact recorded before inlining exempts it, and a typed release that finds a mark waits for a sweep), [RFC 0057](rfcs/0057-foreign-code-by-contract.md) for code WeaveC did not compile (a safe function reaches it only through a contract: a row of the library table or a `WEAVEC_FOREIGN` declaration, checked at the call, with the link refusing a call that has none), [RFC 0056](rfcs/0056-bounds-without-declarations.md) for the bounds of pointers with no declaration (found from the runtime's records when a safe function runs, passed by a safe caller that holds them, listed for `--weavec-fix-bounds`), [RFC 0055](rfcs/0055-a-heap-for-safe-code.md) for the heap of fast safe code (the threads' entries and the short paths, typed `realloc`, one contract for both languages), [RFC 0054](rfcs/0054-one-of-several-types.md) for values of one of several types (tagged unions, checked conversions and downcasts), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md) for callables and containers by their loans and [RFC 0052](rfcs/0052-what-a-call-may-reach.md) for what a call may reach in safe C++ (reach by types, results, views, callables, values built from borrows), [RFC 0051](rfcs/0051-nothing-undefined.md) for what a safe function may not leave undefined (the list of the two languages' undefined behavior, the definitions and the stops, the rules that reject what asserts, the comparison of safe units at the link), [RFC 0050](rfcs/0050-checked-once.md) for what a fast safe unit checks once (views, the typed allocator's paths, Safe C's library calls), [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md) for the fixes errors carry and `--weavec-fix`, [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md) for what a fast safe unit checks and believes, [RFC 0047](rfcs/0047-conversion-in-place.md) for converting existing C++, [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0045](rfcs/0045-type-stable-memory.md) and [RFC 0044](rfcs/0044-safe-cxx.md) for safe C++, [RFC 0043](rfcs/0043-ownership.md), [RFC 0042](rfcs/0042-typed-memory.md) and [RFC 0041](rfcs/0041-safe-c.md) for safe C, and [RFC 0038](rfcs/0038-drop-in-everywhere.md), over the
-sweep and colors of [RFC 0037](rfcs/0037-complete-sweep-and-colors.md), the
-reuse after a sweep of [RFC 0036](rfcs/0036-deterministic-heap-reuse.md)
-and the guards of [RFC 0035](rfcs/0035-guard-by-default.md). The
-milestones before it are summarized under _History_; their RFCs keep the
-detail, and the per-RFC validation records of the milestones before RFC
-0030 remain in the repository history at tag `v0.10.0`.
+The design today, by part. Read an RFC's _Implementation amendments_ too: they
+say what was built differently.
 
-## Now: RFC 0058 — No reuse while referenced
+| Part                                                          | Design                                                                                                                                              |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Guards, shadow memory, frames and globals                     | [RFC 0035](rfcs/0035-guard-by-default.md)                                                                                                           |
+| Heap reuse after a sweep, and object colors                   | [RFC 0036](rfcs/0036-deterministic-heap-reuse.md), [RFC 0037](rfcs/0037-complete-sweep-and-colors.md)                                               |
+| Drop-in on every platform, and C++                            | [RFC 0038](rfcs/0038-drop-in-everywhere.md), [RFC 0039](rfcs/0039-cxx.md)                                                                           |
+| Reports                                                       | [RFC 0040](rfcs/0040-actionable-reports.md)                                                                                                         |
+| Safe C: its rules, typed memory, ownership                    | [RFC 0041](rfcs/0041-safe-c.md), [RFC 0042](rfcs/0042-typed-memory.md), [RFC 0043](rfcs/0043-ownership.md)                                          |
+| Safe C++: borrows and views, what a call may reach, callables | [RFC 0044](rfcs/0044-safe-cxx.md), [RFC 0052](rfcs/0052-what-a-call-may-reach.md), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md) |
+| Threads                                                       | [RFC 0046](rfcs/0046-thread-safety.md)                                                                                                              |
+| What the fast build believes, and checks once                 | [RFC 0045](rfcs/0045-type-stable-memory.md), [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md), [RFC 0050](rfcs/0050-checked-once.md)           |
+| The heap of safe code                                         | [RFC 0055](rfcs/0055-a-heap-for-safe-code.md)                                                                                                       |
+| References kept in memory                                     | [RFC 0058](rfcs/0058-no-reuse-while-referenced.md)                                                                                                  |
+| Values of one of several types                                | [RFC 0054](rfcs/0054-one-of-several-types.md)                                                                                                       |
+| Bounds nobody declared                                        | [RFC 0056](rfcs/0056-bounds-without-declarations.md)                                                                                                |
+| Code WeaveC did not compile                                   | [RFC 0057](rfcs/0057-foreign-code-by-contract.md)                                                                                                   |
+| Nothing undefined                                             | [RFC 0051](rfcs/0051-nothing-undefined.md)                                                                                                          |
+| Converting existing code, and the fixes errors carry          | [RFC 0047](rfcs/0047-conversion-in-place.md), [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md)                                                  |
+
+The sections below go from the newest milestone to the oldest, each with its
+steps and what it measured. A box left empty is a step that was not done, or
+that missed part of what its RFC asked. The milestones before RFC 0035 are summarized under
+_History_, and their validation records are in the repository at tag `v0.10.0`.
+
+## Latest: RFC 0058 — No reuse while referenced
 
 Design: [RFC 0058 — No reuse while referenced](rfcs/0058-no-reuse-while-referenced.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
@@ -51,7 +70,7 @@ audit 13.
       inlined `make_unique` still marks with libstdc++. x86-64 and the
       ports' (a) were not measured.
 
-## Before: RFC 0057 — Foreign code by contract
+## Done: RFC 0057 — Foreign code by contract
 
 Design: [RFC 0057 — Foreign code by contract](rfcs/0057-foreign-code-by-contract.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
@@ -94,7 +113,7 @@ records 3.
       checked for its first byte; a counted member stored by an initializer
       in a checked C++ unit), both closed; the gate asks for none.
 
-## Before: RFC 0056 — Bounds without declarations
+## Done: RFC 0056 — Bounds without declarations
 
 Design: [RFC 0056 — Bounds without declarations](rfcs/0056-bounds-without-declarations.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
@@ -126,7 +145,7 @@ audit 11.
       (1.03) and the interpreter's checked build (1.03) on a busy machine.
 - [ ] **A conversion** (G4): not run.
 
-## Before: RFC 0055 — A heap for safe code
+## Done: RFC 0055 — A heap for safe code
 
 Design: [RFC 0055 — A heap for safe code](rfcs/0055-a-heap-for-safe-code.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
@@ -156,7 +175,7 @@ ABI 50, ledger 15.
 - [ ] **Nothing slower** (G5, G7): tinyxml2 1.4% slower than main (its
       layout; asks 1%), the interpreter's peak memory 0.9% over main's.
 
-## Before: RFC 0054 — One of several types
+## Done: RFC 0054 — One of several types
 
 Design: [RFC 0054 — One of several types](rfcs/0054-one-of-several-types.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
@@ -187,7 +206,7 @@ Runtime ABI 49, ledger 14, audit 10, `weavec.h` 3.5.
 - [ ] **A round** (G6): 33 holes found and 29 closed; 4 left, each memory
       with no record of its type.
 
-## Before: RFC 0053 — Callables and containers by their loans
+## Done: RFC 0053 — Callables and containers by their loans
 
 Design: [RFC 0053 — Callables and containers by their loans](rfcs/0053-callables-and-containers-by-their-loans.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
@@ -210,7 +229,7 @@ borrows.
       of views, `std::tie`, an owner's destructor, a library polymorphic
       base, types nested 65 deep, a span of reference wrappers).
 
-## Before: RFC 0052 — What a call may reach
+## Done: RFC 0052 — What a call may reach
 
 Design: [RFC 0052 — What a call may reach](rfcs/0052-what-a-call-may-reach.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
@@ -238,7 +257,7 @@ it.
 - [ ] **The loop** (G3): interp in 10.5 minutes (asks 9); kv in 13 (asks
       19.5).
 
-## Before: RFC 0051 — Nothing undefined
+## Done: RFC 0051 — Nothing undefined
 
 Design: [RFC 0051 — Nothing undefined](rfcs/0051-nothing-undefined.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_ say
@@ -276,7 +295,7 @@ ABI 48, ledger 13, audit 9.
       change of their own will take on; then threads and the link's
       records.
 
-## Before: RFC 0050 — Checked once
+## Done: RFC 0050 — Checked once
 
 Design: [RFC 0050 — Checked once](rfcs/0050-checked-once.md) (Accepted,
 built; its _Implementation amendments_ and _Measured gates_ say how). For
@@ -298,7 +317,7 @@ pointer to one object when it compiles. Runtime ABI 46.
       allocator 1.10 times Darwin's and 1.73 times glibc's (asks 1.0). The
       RFC is not Implemented until they pass or the owner changes them.
 
-## Before: RFC 0049 — Errors that carry their fix
+## Done: RFC 0049 — Errors that carry their fix
 
 Design: [RFC 0049 — Errors that carry their fix](rfcs/0049-errors-that-carry-their-fix.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_
@@ -325,7 +344,7 @@ error safe. Ledger 12, audit 8.
 - [ ] **Next**: fixes that rewrite (owners, `const` twins, in-place
       strings), the errors the fixer leaves.
 
-## Now: RFC 0048 — Safe code without the shadow
+## Done: RFC 0048 — Safe code without the shadow
 
 Design: [RFC 0048 — Safe code without the shadow](rfcs/0048-safe-code-without-the-shadow.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_
@@ -352,7 +371,7 @@ default.
       trusted members and range-based `for` (§6.1, §6.2), not built; the
       allocator's fast path.
 
-## Now: RFC 0047 — Conversion in place
+## Done: RFC 0047 — Conversion in place
 
 Design: [RFC 0047 — Conversion in place](rfcs/0047-conversion-in-place.md)
 (Accepted, built; its _Implementation amendments_ and _Measured gates_
@@ -380,7 +399,7 @@ whose audit prints the conversion's plan.
       on library calls (G8); headers whose templates fail in other units;
       the forty spatial bugs (S0).
 
-## Now: RFC 0046 — Thread safety
+## Done: RFC 0046 — Thread safety
 
 Design: [RFC 0046 — Thread safety](rfcs/0046-thread-safety.md) (Accepted,
 built; its _Implementation amendments_ and _Measured gates_ say how). Five
@@ -410,7 +429,19 @@ gets none of it (a safe C function may not start a thread).
       class, pools that wait for idle), the gates in the Linux container,
       a run-time backstop for the rules in the checked build.
 
-## Now: RFC 0043 — Ownership
+## Done: RFC 0045 — Type-stable memory
+
+Design: [RFC 0045 — Type-stable memory](rfcs/0045-type-stable-memory.md) (2026-11-14). A safe unit's blocks are
+reused at once by their own type; believed references and trusted
+standard-library clones; the checked mode keeps every guard.
+
+## Done: RFC 0044 — Safe C++
+
+Design: [RFC 0044 — Safe C++](rfcs/0044-safe-cxx.md) (2026-11-13). Owners, borrows, views and
+references; `owner-moved`, `stale-borrow`, `call-alias`, `owner-path`,
+`escape`; 82 of 110 seeded temporal bugs stop the compile.
+
+## Done: RFC 0043 — Ownership
 
 Design: [RFC 0043 — Ownership](rfcs/0043-ownership.md) (Accepted, built).
 Safe C checked where a pointer may point and what it may be converted to,
@@ -440,7 +471,7 @@ with its rewrite. The stages:
       owners inside their block, init parameters), reference tests out of
       hot loops, safe C++ on owners, borrows and references.
 
-## Now: RFC 0042 — Typed memory
+## Done: RFC 0042 — Typed memory
 
 Design: [RFC 0042 — Typed memory](rfcs/0042-typed-memory.md) (Accepted,
 built). A unit compiled with `-fweavec-typed` relies on typed memory, as
@@ -467,7 +498,7 @@ times its Rust port. The stages:
 - [ ] **Next**: comparisons as loop ranges, typed callbacks and `void *`,
       the allocator's cost.
 
-## Now: RFC 0041 — Safe C
+## Done: RFC 0041 — Safe C
 
 Design: [RFC 0041 — Safe C](rfcs/0041-safe-c.md) (Accepted, in progress).
 WeaveC makes unmodified C safe at run time, but gives nothing to iterate on
@@ -494,7 +525,7 @@ RFC. The stages:
 - [ ] **The cost gate G5** (not met: safe C costs what guarded C does) and
       the gates on linux-aarch64 and linux-x86_64 (CI).
 
-## Now: RFC 0040 — Reports you can act on
+## Done: RFC 0040 — Reports you can act on
 
 Design: [RFC 0040 — Reports you can act on](rfcs/0040-actionable-reports.md)
 (Accepted, in progress). WeaveC's reports named the failing access but not
@@ -523,7 +554,7 @@ tools. The stages:
 - [ ] **S6 Fresh iterations** on all three platforms, the documentation,
       the cost gates.
 
-## Now: RFC 0039 — C++
+## Done: RFC 0039 — C++
 
 Design: [RFC 0039 — C++](rfcs/0039-cxx.md) (Accepted, in progress). WeaveC compiles C++
 as Clang does, without guards, so any program with a C++ unit is outside
@@ -554,7 +585,7 @@ C++ library's buffer members through the library table. The stages:
       darwin-arm64; linux-x86_64, the release runners and the weekly corpus
       run need CI).
 
-## Now: RFC 0038 — Drop-in everywhere
+## Done: RFC 0038 — Drop-in everywhere
 
 Design: [RFC 0038 — Drop-in everywhere](rfcs/0038-drop-in-everywhere.md)
 (Accepted; implemented on `rfc0038-drop-in-everywhere`, its _Measured
@@ -648,13 +679,6 @@ analysis ledger.
 - Concurrency safety beyond assumption A3 (data races between a guard and its access).
 
 ## History
-
-- **RFC 0045 — Type-stable memory** (2026-11-14): a safe unit's blocks are
-  reused at once by their own type; believed references and trusted
-  standard-library clones; the checked mode keeps every guard.
-- **RFC 0044 — Safe C++** (2026-11-13): owners, borrows, views and
-  references; `owner-moved`, `stale-borrow`, `call-alias`, `owner-path`,
-  `escape`; 82 of 110 seeded temporal bugs stop the compile.
 
 The milestones that built the model, the analysis and the guards. RFC 0036
 deletes the analysis and marks the RFCs that specified it (0001–0017, 0031) Superseded; they stay as the record of what was built and measured.

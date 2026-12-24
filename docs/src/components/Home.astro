@@ -1,164 +1,441 @@
 ---
-import { Code } from '@astrojs/starlight/components';
-import project from '../../.generated/project.json';
-import example from '../../examples/vec.c?raw';
-const paths = [
-  {
-    number: '01',
-    title: 'Run your first check',
-    description: 'Install WeaveC, build a program, and watch a bad access stop with a report.',
-    href: '/getting-started/first-check/',
-    label: 'GET STARTED',
-  },
-  {
-    number: '02',
-    title: 'Bring your codebase',
-    description: 'Build with CC=weavec-cc under Make, CMake or a configure script.',
-    href: '/guides/build-integration/',
-    label: 'INTEGRATE',
-  },
-  {
-    number: '03',
-    title: 'Adopt it',
-    description: 'Run your tests under the guarded build, fix what traps, and measure the cost.',
-    href: '/guides/adoption/',
-    label: 'GO DEEPER',
-  },
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import IndexDemo from './IndexDemo.astro';
+import { builds, levels } from '../data/home';
+
+const stops = [
+  [
+    'Out of bounds',
+    'heap-buffer-overflow, stack-buffer-overflow, global-buffer-overflow, index-out-of-bounds',
+  ],
+  ['After its life', 'heap-use-after-free, stack-use-after-scope, stack-use-after-return'],
+  ['Bad releases', 'double-free, invalid-free, alloc-release-mismatch'],
+  ['Through a library call', 'intra-object-overflow, unterminated-string, overlapping-copy'],
+  ['C++ containers', 'container-overflow, library-assertion'],
 ];
+
+const costs = [
+  { what: 'C, 13 benchmarks', weavec: 1.93, asan: 2.17 },
+  { what: 'C++, 5 workloads', weavec: 1.9, asan: 2.49 },
+];
+const scale = 2.6;
+const width = (value: number) => `${(value / scale) * 100}%`;
 ---
 
-<div class="home">
-  <section class="home-hero" aria-labelledby="_top">
-    <div class="hero-copy">
-      <a class="release-pill" href="/project/releases/"
-        ><span class="pulse-dot"></span> WEAVEC v{project.version}<span class="pill-divider">/</span
-        > EARLY RELEASE <span aria-hidden="true">↗</span></a
-      >
-      <h1 id="_top">C, with more<br /><span>certainty.</span></h1>
-      <p class="hero-description">
-        Memory safety for the C you already write. WeaveC is a drop-in C compiler that guards every
-        memory access and stops the program at the first bad one, with a precise report.
+<div class="home not-content">
+  <section class="hero">
+    <div class="pitch">
+      <h1 id="_top">Memory safety for the C and C++ you already have</h1>
+      <p>
+        WeaveC is a drop-in compiler. Build with <code>CC=weavec-cc</code> and every load, store and C
+        library call is checked before it runs. The first bad one stops the program and says what it hit.
       </p>
-      <div class="hero-actions">
-        <a class="button-primary" href="/getting-started/installation/"
-          >Get started <span aria-hidden="true">→</span></a
-        ><a class="button-secondary" href="/getting-started/introduction/"
-          >Explore the docs <span aria-hidden="true">↗</span></a
-        >
+      <div class="actions">
+        <a class="primary" href="/getting-started/installation/">Install WeaveC</a>
+        <a class="secondary" href="/getting-started/introduction/">How it works</a>
       </div>
-      <div class="hero-footnote"><span>BUILT ON CLANG + LLVM</span><span>OPEN SOURCE</span></div>
+      <Code code="$ brew install weavefoundry/tap/weavec" lang="session" frame="none" />
+      <p class="platforms">macOS on Apple silicon, Linux on x86-64 and AArch64. No LLVM needed.</p>
     </div>
-    <div class="hero-demo" aria-label="WeaveC stops a read past the end of a heap block">
-      <div class="demo-label">
-        <span class="demo-dot"></span> STOP AT THE FIRST BAD ACCESS <span>C17</span>
-      </div>
-      <Code code={example} lang="c" title="vec.c" mark="return v->data[i];" />
-      <div class="report-output">
-        <div>
-          <span class="trap-marker">TRAP</span><span>./vec 4</span>
-        </div><p>weavec: heap-buffer-overflow at vec.c:9:43: read of 4 bytes</p><span
-          class="report-note">↳ 0 bytes after the 16-byte heap object</span
-        >
-      </div>
-      <div class="demo-caption">
-        <span aria-hidden="true">✓</span> No source changes. Built with weavec-cc, as Clang builds it.
-      </div>
-    </div>
+    <IndexDemo />
   </section>
-  <div class="principle-strip" aria-label="WeaveC principles">
-    <span>YOUR C SOURCE</span><span aria-hidden="true">→</span><strong>GUARD EVERY ACCESS</strong
-    ><span aria-hidden="true">→</span><strong>STOP AT THE FIRST BAD ONE</strong><span
-      aria-hidden="true">→</span
-    ><span>CLANG + LLVM</span>
-  </div>
-  <section class="home-section" aria-labelledby="start-title">
-    <div class="section-heading">
-      <div>
-        <span class="eyebrow">A CLEAR PATH FORWARD</span><h2 id="start-title">
-          Start small. Build confidence.
-        </h2>
-      </div><p>
-        From one source file to a whole build.<br />Choose the next step for your project.
+
+  <section class="levels" aria-labelledby="levels">
+    <header>
+      <h2 id="levels">Start with a rebuild. Go as far as you need.</h2>
+      <p>
+        One compiler, three levels. Each is chosen file by file or function by function, and they
+        link together. Here is what each one makes of a pointer used after its object is gone.
       </p>
+    </header>
+    {
+      levels.map((level) => (
+        <article>
+          <div>
+            <h3>{level.name}</h3>
+            {level.text.map((paragraph) => (
+              <p set:html={paragraph} />
+            ))}
+            <a href={level.href}>{level.link}</a>
+          </div>
+          <Code code={level.code} lang="session" frame="none" wrap />
+        </article>
+      ))
+    }
+  </section>
+
+  <section class="split" aria-labelledby="build">
+    <div>
+      <h2 id="build">Your build, unchanged</h2>
+      <p>
+        <code>weavec-cc</code> is Clang’s driver with WeaveC inside. It takes the same flags, produces
+        the same kind of objects and keeps your ABI, so configure scripts, CMake and Make see the compiler
+        they expect.
+      </p>
+      <p>
+        SQLite, CPython, PostgreSQL and git build this way. Their own test suites run on the result
+        every week, on macOS and Linux.
+      </p>
+      <a href="/guides/adoption/">Adopt it on a codebase</a>
     </div>
-    <div class="path-grid">
+    <Tabs>
       {
-        paths.map((entry) => (
-          <a class="path-card" href={entry.href}>
-            <>
-              <div class="card-top">
-                <>
-                  <span>{entry.label}</span>
-                  <span class="card-number">{entry.number}</span>
-                </>
-              </div>
-              <h3>{entry.title}</h3>
-              <p>{entry.description}</p>
-              <span class="card-arrow" aria-hidden="true">
-                ↗
-              </span>
-            </>
-          </a>
+        builds.map(({ label, code }) => (
+          <TabItem label={label}>
+            <Code code={code} lang="session" frame="none" />
+          </TabItem>
         ))
       }
-    </div>
+    </Tabs>
   </section>
-  <section class="home-section model-section" aria-labelledby="model-title">
+
+  <section class="split" aria-labelledby="stops">
     <div>
-      <span class="eyebrow">A GUARANTEE YOU CAN REASON ABOUT</span><h2 id="model-title">
-        Same code.<br />Same build.
-      </h2><p>
-        Point CC at weavec-cc and keep your sources, your build and your ABI. Every access is
-        checked against the object its pointer came from, and freed memory is reused only once
-        nothing points to it.
-      </p><a class="text-link" href="/reference/guarantees/"
-        >Read the safety guarantees <span aria-hidden="true">→</span></a
-      >
+      <h2 id="stops">What stops the program</h2>
+      <p>
+        Not only the byte next door. A pointer freed a million allocations ago is caught, and so is
+        a string copy that runs from one field into the next. An index that jumps clean over a
+        neighbor is caught too, <a href="/reference/guarantees/#what-can-get-past-the-guards"
+          >nearly always</a
+        >.
+      </p>
+      <a href="/reference/reports/">Every kind of report</a>
     </div>
-    <div class="model-list">
-      <div>
-        <span>01</span><section>
-          <h3>Guard every access</h3><p>
-            Loads, stores, memory intrinsics and library calls are checked, however far an index
-            jumps, and however long ago a block was freed.
-          </p>
-        </section>
-      </div><div>
-        <span>02</span><section>
-          <h3>Keep your toolchain</h3><p>
-            weavec-cc is Clang's driver: configure scripts, Make and CMake see a C compiler, and
-            code written to be clean under AddressSanitizer is clean under WeaveC.
-          </p>
-        </section>
-      </div><div>
-        <span>03</span><section>
-          <h3>Know the boundary</h3><p>
-            A guard is removed only where a local rule proves it redundant, and the ledger lists
-            each access. WEAVEC_UNSAFE marks the code you choose to leave unguarded.
-          </p>
-        </section>
+    <dl>
+      {
+        stops.map(([term, kinds]) => (
+          <div>
+            <dt>{term}</dt>
+            <dd>
+              {kinds.split(', ').map((kind) => (
+                <a href={`/reference/reports/#${kind}`}>
+                  <code>{kind}</code>
+                </a>
+              ))}
+            </dd>
+          </div>
+        ))
+      }
+    </dl>
+  </section>
+
+  <section class="split" aria-labelledby="cost">
+    <div>
+      <h2 id="cost">What it costs</h2>
+      <p>
+        Guarded code runs at about twice the time of a plain Clang build, below AddressSanitizer on
+        the same programs. New code written in Safe C or Safe C++ runs at about 1.0 to 1.3 times.
+      </p>
+      <a href="/guides/performance/">See the numbers, and how to tune</a>
+    </div>
+    <figure>
+      <figcaption>Run time, as a multiple of Clang’s build of the same code</figcaption>
+      <div class="chart" role="table" aria-label="Run time relative to Clang">
+        {
+          costs.map(({ what, weavec, asan }) => (
+            <div role="row" class="group">
+              <span role="rowheader">{what}</span>
+              <span role="cell" class="bar weavec">
+                <i style={`width:${width(weavec)}`} />
+                <b>WeaveC</b> {weavec.toFixed(2)}×
+              </span>
+              <span role="cell" class="bar">
+                <i style={`width:${width(asan)}`} />
+                <b>AddressSanitizer</b> {asan.toFixed(2)}×
+              </span>
+            </div>
+          ))
+        }
       </div>
-    </div>
+      <p class="source">
+        Geometric means on Linux/AArch64, C with v0.19 and C++ with v0.20, from <a
+          href="/rfcs/0038-drop-in-everywhere/#measured-gates">RFC 0038</a
+        > and <a href="/rfcs/0039-cxx/#measured-gates">RFC 0039</a>.
+      </p>
+    </figure>
   </section>
-  <section class="reference-band" aria-labelledby="reference-title">
+
+  <section class="limits" aria-labelledby="limits">
     <div>
-      <span class="eyebrow">WHEN YOU NEED THE DETAILS</span><h2 id="reference-title">
-        Keep the reference close.
-      </h2>
-    </div><div class="reference-links">
-      <a href="/reference/cli/">Command line <span>Find the right flag ↗</span></a><a
-        href="/reference/guarantees/">Safety guarantees <span>Know what is caught ↗</span></a
-      ><a href="/reference/troubleshooting/">Troubleshooting <span>Read a report ↗</span></a><a
-        href="/rfcs/">Design RFCs <span>Read the reasoning ↗</span></a
-      >
+      <h2 id="limits">Know what you are trusting</h2>
+      <p>
+        Code built by another compiler is not checked, and neither is a function you mark unsafe. A
+        stray pointer that lands inside another live object can go unseen. The guarantees say what
+        holds and what does not, and the audit lists what your own safe code relies on.
+      </p>
+      <p>
+        WeaveC is early, 0.x software: flags and formats can still change between minor releases.
+      </p>
     </div>
-  </section>
-  <section class="scope-note">
-    <span class="scope-icon" aria-hidden="true">i</span><p>
-      <strong>Early software. Explicit guarantees.</strong> The guarantee covers every guarded access,
-      under named assumptions; the scope page lists what it does not catch. <a
-        href="/reference/guarantees/">Read the scope and limits →</a
-      >
-    </p>
+    <ul>
+      <li><a href="/reference/guarantees/">Safety guarantees</a>, and what can get past them</li>
+      <li><a href="/guides/audit/">Audit</a> what a program still trusts</li>
+      <li><a href="/guides/agents/">Work with a coding agent</a>, rule by rule</li>
+      <li><a href="/rfcs/">Design records</a>, with what each one measured</li>
+    </ul>
   </section>
 </div>
+
+<style>
+  .home {
+    --gap: clamp(3.5rem, 8vw, 6.5rem);
+    display: grid;
+    gap: var(--gap);
+    padding-top: clamp(1rem, 4vw, 3rem);
+  }
+  .home > * {
+    min-width: 0;
+  }
+  .home :global(.expressive-code) {
+    min-width: 0;
+  }
+  p {
+    color: var(--sl-color-gray-2);
+    text-wrap: pretty;
+    margin: 0;
+  }
+  p code,
+  p :global(code) {
+    font-size: 0.92em;
+    white-space: nowrap;
+    color: var(--sl-color-white);
+  }
+  h1,
+  h2,
+  h3 {
+    color: var(--sl-color-white);
+    text-wrap: balance;
+    margin: 0;
+  }
+  h1 {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 3.625rem);
+    line-height: 1.04;
+    letter-spacing: -0.035em;
+    font-weight: 750;
+  }
+  h2 {
+    font-size: clamp(1.625rem, 1.2rem + 1.4vw, 2.25rem);
+    line-height: 1.12;
+    letter-spacing: -0.025em;
+    font-weight: 700;
+  }
+  h3 {
+    font-size: 1.375rem;
+    letter-spacing: -0.015em;
+    line-height: 1.2;
+  }
+  a {
+    color: var(--sl-color-text-accent);
+    text-underline-offset: 0.2em;
+    text-decoration-thickness: 1px;
+  }
+
+  .hero {
+    display: grid;
+    gap: 2.5rem;
+    align-items: center;
+  }
+  .pitch {
+    display: grid;
+    gap: 1.375rem;
+    min-width: 0;
+  }
+  .pitch > p:not(.platforms) {
+    font-size: 1.1875rem;
+    line-height: 1.55;
+    max-width: 34em;
+  }
+  .platforms {
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-3);
+    margin-top: -0.75rem;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .actions a {
+    border: 1px solid transparent;
+    padding: 0.7rem 1.25rem;
+    border-radius: 7px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .primary {
+    background: var(--sl-color-accent);
+    color: #fff;
+  }
+  :global([data-theme='dark']) .primary {
+    background: var(--sl-color-accent-high);
+    color: #11183a;
+  }
+  .primary:hover {
+    background: color-mix(in srgb, var(--sl-color-accent) 86%, var(--sl-color-white));
+  }
+  .secondary {
+    color: var(--sl-color-white);
+    box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  }
+  .secondary:hover {
+    box-shadow: inset 0 0 0 1px var(--sl-color-gray-3);
+  }
+
+  .levels {
+    display: grid;
+    gap: 2.75rem;
+  }
+  .levels header {
+    display: grid;
+    gap: 0.875rem;
+    max-width: 44rem;
+  }
+  .levels header p,
+  .split > div > p {
+    font-size: 1.0625rem;
+  }
+  article {
+    display: grid;
+    gap: 1.25rem 3rem;
+    border-top: 1px solid var(--rule);
+    padding-top: 1.75rem;
+  }
+  article > div:first-child,
+  .split > div,
+  .limits > div {
+    display: grid;
+    gap: 0.875rem;
+    align-content: start;
+    min-width: 0;
+  }
+
+  .split,
+  .limits {
+    display: grid;
+    gap: 1.75rem 3rem;
+  }
+  .split > :global(*) {
+    min-width: 0;
+  }
+  dl {
+    margin: 0;
+  }
+  dl > div {
+    display: grid;
+    gap: 0.25rem 1.5rem;
+    padding-block: 0.875rem;
+    border-top: 1px solid var(--rule);
+  }
+  dl > div:last-child {
+    border-bottom: 1px solid var(--rule);
+  }
+  dt {
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+  dd {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem 1.25rem;
+    color: var(--sl-color-gray-2);
+    font-size: 0.9375rem;
+  }
+  dd a {
+    color: inherit;
+    text-decoration-color: transparent;
+    text-underline-offset: 0.25em;
+  }
+  dd a:hover {
+    color: var(--sl-color-text-accent);
+    text-decoration-color: currentColor;
+  }
+
+  figure {
+    margin: 0;
+    display: grid;
+    gap: 1rem;
+  }
+  figcaption {
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+  .chart {
+    display: grid;
+    gap: 1.25rem;
+  }
+  .group {
+    display: grid;
+    gap: 0.375rem;
+  }
+  .group > span:first-child {
+    font-size: 0.9375rem;
+    color: var(--sl-color-gray-2);
+  }
+  .bar {
+    position: relative;
+    display: block;
+    padding: 0.35rem 0.75rem;
+    font-size: 0.9375rem;
+    color: var(--sl-color-white);
+    font-variant-numeric: tabular-nums;
+    z-index: 0;
+  }
+  .bar i {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    border-radius: 3px;
+    background: var(--sl-color-bg-inline-code);
+    z-index: -1;
+  }
+  .bar.weavec i {
+    background: var(--live-soft);
+  }
+  .bar b {
+    font-weight: 600;
+  }
+  @media (forced-colors: active) {
+    .bar i {
+      border: 1px solid CanvasText;
+    }
+  }
+  @media print {
+    .bar i {
+      print-color-adjust: exact;
+    }
+  }
+  .source {
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-3);
+  }
+
+  .limits {
+    border-top: 1px solid var(--rule);
+    padding-top: 2rem;
+  }
+  .limits ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 0.75rem;
+    align-content: start;
+    color: var(--sl-color-gray-2);
+  }
+
+  @media (min-width: 60rem) {
+    .hero {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+      gap: 3.5rem;
+    }
+    article,
+    .split,
+    .limits {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+    }
+    dl > div {
+      grid-template-columns: 11rem 1fr;
+    }
+  }
+</style>

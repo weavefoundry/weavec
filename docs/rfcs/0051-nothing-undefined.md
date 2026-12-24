@@ -1247,7 +1247,7 @@ building it and from what the gates found. They override the body.
 3. **The reports (Diagnostics), as built.** `missing-return` says "the
    function ended without returning a value" (the stack names the
    function: Clang's check carries only a place); `division-overflow`
-   says "the least <n>-bit integer divided by -1"; `stack-exhaustion`'s
+   says "the least \<n>-bit integer divided by -1"; `stack-exhaustion`'s
    place is the first frame with a line (a probe faults in a prologue).
    Every stop ends the program in every mode, `report` included: there is
    no value to go on with. `-fweavec-checks=report` does not make them

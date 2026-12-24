@@ -180,6 +180,17 @@ jobs:
             --only log.c --only cJSON --only linenoise-program \
             --only jansson --json corpus-gate-quick.json
 
+      # Every example of the site compiles or is rejected as its page says, and
+      # every terminal session prints what its page shows. The foreign-code
+      # guide calls zlib.
+      - name: Documentation examples
+        if: runner.os == 'Linux' && matrix.preset == 'ci-release'
+        run: |
+          sudo apt-get install -y zlib1g-dev
+          ulimit -c 0
+          python3 docs/scripts/check-examples.py \
+            --weavec-cc "build/${{ matrix.preset }}/bin/weavec-cc"
+
       - name: Upload pinned corpus results
         if: always() && matrix.preset == 'ci-release'
         uses: actions/upload-artifact@v7

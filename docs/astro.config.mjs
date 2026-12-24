@@ -2,101 +2,47 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { satteri } from '@astrojs/markdown-satteri';
 import { watchContent } from './scripts/watch-content.mjs';
-import { accessibleTables } from './scripts/accessible-tables.mjs';
+import { tidyHtml } from './scripts/tidy-html.mjs';
+import { searchScope } from './scripts/search-scope.mjs';
+import { sidebar } from './navigation.mjs';
 
-const item = (label, slug) => ({ label, slug });
 export default defineConfig({
   site: 'https://weavec.com',
   trailingSlash: 'always',
-  markdown: { processor: satteri({ hastPlugins: [accessibleTables] }) },
+  markdown: { processor: satteri({ hastPlugins: [tidyHtml] }) },
   integrations: [
     watchContent(),
+    searchScope(),
     starlight({
       title: 'WeaveC',
+      // A page's keywords (its frontmatter) count almost as much as its title.
+      pagefind: { ranking: { metaWeights: { title: 5, keywords: 4 } } },
       description:
-        'Run-time memory safety for existing C code: a drop-in C compiler that guards every memory access. Built on Clang and LLVM.',
-      logo: { src: './src/assets/mark.svg', replacesTitle: false },
+        'Memory safety for the C and C++ you already have: a drop-in compiler that checks every memory access and stops at the first bad one.',
       favicon: '/favicon.svg',
-      social: [
-        {
-          icon: 'github',
-          label: 'WeaveC on GitHub',
-          href: 'https://github.com/weavefoundry/weavec',
-        },
-      ],
       editLink: { baseUrl: 'https://github.com/weavefoundry/weavec/edit/main/docs/pages/' },
       lastUpdated: true,
       credits: false,
       markdown: { processedDirs: ['./.generated'] },
       customCss: [
-        '@fontsource-variable/inter',
-        '@fontsource-variable/space-grotesk',
-        '@fontsource-variable/jetbrains-mono',
-        './src/styles/custom.css',
+        '@fontsource-variable/atkinson-hyperlegible-next/wght.css',
+        '@fontsource-variable/atkinson-hyperlegible-next/wght-italic.css',
+        '@fontsource-variable/atkinson-hyperlegible-mono/wght.css',
+        './src/styles/theme.css',
+        './src/styles/prose.css',
       ],
+      routeMiddleware: './src/routeData.ts',
       components: {
-        Header: './src/components/Header.astro',
         Footer: './src/components/Footer.astro',
-        PageTitle: './src/components/PageTitle.astro',
         Head: './src/components/Head.astro',
+        Header: './src/components/Header.astro',
         Hero: './src/components/Home.astro',
+        PageTitle: './src/components/PageTitle.astro',
+        Pagination: './src/components/Pagination.astro',
+        Sidebar: './src/components/Sidebar.astro',
+        SiteTitle: './src/components/SiteTitle.astro',
       },
-      expressiveCode: {
-        themes: ['github-dark', 'github-light'],
-        styleOverrides: {
-          borderRadius: '0.65rem',
-          codeFontSize: '0.84rem',
-          codeFontFamily: '"JetBrains Mono Variable", monospace',
-        },
-      },
-      sidebar: [
-        {
-          label: 'Start here',
-          items: [
-            item('Introduction', 'getting-started/introduction'),
-            item('Installation', 'getting-started/installation'),
-            item('Your first check', 'getting-started/first-check'),
-          ],
-        },
-        {
-          label: 'Use WeaveC',
-          items: [
-            item('Adopt incrementally', 'guides/adoption'),
-            item('Build integration', 'guides/build-integration'),
-            item('Unsafe boundaries', 'guides/unsafe'),
-            item('Safe C', 'guides/safe-c'),
-            item('Safe C++', 'guides/safe-cxx'),
-            item('Convert C++ in place', 'guides/convert-cxx'),
-            item('Foreign code', 'guides/foreign-code'),
-          ],
-        },
-        {
-          label: 'Reference',
-          collapsed: true,
-          items: [
-            item('Command line', 'reference/cli'),
-            item('Safety guarantees', 'reference/guarantees'),
-            item('The weavec.h header', 'reference/annotations'),
-            item('Safe C rules', 'reference/rules'),
-            item('Nothing undefined', 'reference/undefined'),
-            item('Compatibility', 'reference/compatibility'),
-            item('Troubleshooting', 'reference/troubleshooting'),
-          ],
-        },
-        {
-          label: 'Project',
-          collapsed: true,
-          items: [
-            item('Release notes', 'project/releases'),
-            item('Roadmap', 'project/roadmap'),
-            item('Architecture', 'internals/architecture'),
-            item('RFC library', 'rfcs'),
-            item('Contributing', 'contributing/overview'),
-            item('Developer guide', 'contributing/development'),
-            item('Website guide', 'contributing/website'),
-          ],
-        },
-      ],
+      sidebar,
     }),
   ],
 });

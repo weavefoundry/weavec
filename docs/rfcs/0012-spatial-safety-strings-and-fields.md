@@ -42,9 +42,9 @@ the corpus. This RFC adds those, on top of the model RFC 0011 built:
    initializers, `strlen`, `strcpy`/`strcat`/`sprintf`/`strdup` and the
    other terminating writers of the table, `strncpy`/`memcpy`/`memset`
    that provably overwrite every byte without a NUL, and a NUL store
-   `buf[i] = 0`. `malloc(strlen(s) + 1)` records the extent `strlen(s) +
-   1` against the same length place, so `strcpy(p, s)` needs `strlen(s)
-   + 1` bytes and has them, and `malloc(strlen(s))` followed by
+   `buf[i] = 0`. `malloc(strlen(s) + 1)` records the extent
+   `strlen(s) + 1` against the same length place, so `strcpy(p, s)` needs
+   `strlen(s) + 1` bytes and has them, and `malloc(strlen(s))` followed by
    `strcpy(p, s)` is `out-of-bounds`. `strcpy`, `stpcpy`, `strcat` and
    `sprintf` are checked against the destination's extent with the need
    computed from the lengths; every function that walks a string to its
@@ -53,8 +53,8 @@ the corpus. This RFC adds those, on top of the model RFC 0011 built:
    follow drops the facts; the facts are updated on every name of the
    object (aliases and the borrowed storage), never on one.
 2. **Sized fields.** `WEAVEC_SIZED_BY(n)` is allowed on a pointer field
-   naming a sibling integer field: a load of `b->data` has the extent `n
-   * sizeof *b->data` in `b->n`, so `b->data[b->n]` is `out-of-bounds`
+   naming a sibling integer field: a load of `b->data` has the extent
+   `n * sizeof *b->data` in `b->n`, so `b->data[b->n]` is `out-of-bounds`
    and `b->data[i]` under `i <= b->n` is the off-by-one; a store into the
    field that contradicts the annotation (`b->data = malloc(4); b->n =
    8;`) is `annotation-mismatch`. The same relation is *inferred* for
@@ -135,8 +135,8 @@ nothing, and Clang's own `-Wfortify-source` only fires when the SDK's
 
 ### Strings as extents
 
-The information is there: `strlen(s)` names a quantity; `malloc(strlen(s)
-+ 1)` is an extent in that quantity; `strcpy(p, s)` needs exactly that
+The information is there: `strlen(s)` names a quantity;
+`malloc(strlen(s) + 1)` is an extent in that quantity; `strcpy(p, s)` needs exactly that
 quantity plus one. RFC 0011 could not record it because `strlen(s)` is
 not a place. Giving it one — a *length place*, created when `strlen(s)`
 is evaluated and attached to `s`'s spatial record as its length — makes
@@ -180,8 +180,8 @@ get its extent? Two answers, in order of trust:
 
 ### Relations one step further
 
-RFC 0011's relation tracker records `i < n` and `i <= n` but not `i < n
-- 1`, so `if (i < n - 1) a[i + 1]` is neither proven nor reported, and
+RFC 0011's relation tracker records `i < n` and `i <= n` but not
+`i < n - 1`, so `if (i < n - 1) a[i + 1]` is neither proven nor reported, and
 `for (i = 0; i <= n - 1; i++) a[i + 1]` — the same off-by-one as `i <=
 n`, one rewrite away — is missed. It records `x <= k` from `if (x < 8)`
 but not `x >= k` from `if (x >= 8)`, so `if (i >= 8) buf[i] = 0` on
@@ -348,8 +348,8 @@ Unchanged: everything RFCs 0002–0011 catch.
   RFC 0005.
 - **`WEAVEC_ASSUME` of something false.** Trusted, like every
   annotation; a false assumption hides reports (an assumed `i < n`
-  removes the bounds report on `a[i]`) and can make others (`assume(i
-  >= n); a[i]` is reported). The user asked for it.
+  removes the bounds report on `a[i]`) and can make others (
+  `assume(i >= n); a[i]` is reported). The user asked for it.
 - **Everything RFC 0011 accepts.**
 
 ### Assumptions
@@ -657,8 +657,8 @@ are not (`i < n + 3` then `i > n - 3`). `Equal` with an offset (`j = i +
 `i < n - 1`). The join keeps a pair only when both sides have it with
 the same offset (the weakest relation), and drops it otherwise.
 
-`atLeast`, the mirror of RFC 0011's `atMost`: learned from `x > k` (`x
->= k + 1`), `x >= k`, and the failing edges of `x < k` / `x <= k`;
+`atLeast`, the mirror of RFC 0011's `atMost`: learned from `x > k` (
+`x >= k + 1`), `x >= k`, and the failing edges of `x < k` / `x <= k`;
 narrowed to the *larger* bound; joined as the *smaller*; cleared by any
 write; looked up through one `Equal` hop with the offset applied. An
 unsigned comparison with `k` in the top half records nothing, as for

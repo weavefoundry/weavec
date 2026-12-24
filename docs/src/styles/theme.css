@@ -1,0 +1,109 @@
+/* Indigo-dyed cloth and its selvedge: cool neutrals and indigo for everything,
+   and one red thread, kept for the edge of an object and what crosses it. */
+:root {
+  --sl-font: 'Atkinson Hyperlegible Next Variable';
+  --sl-font-mono: 'Atkinson Hyperlegible Mono Variable';
+
+  --sl-color-white: #f4f6fd;
+  --sl-color-gray-1: #dfe4f4;
+  --sl-color-gray-2: #c3cadf;
+  --sl-color-gray-3: #97a1bd;
+  --sl-color-gray-4: #5f6985;
+  --sl-color-gray-5: #2c3552;
+  --sl-color-gray-6: #1a2036;
+  --sl-color-black: #0f1322;
+  --sl-color-accent-low: #212c5c;
+  --sl-color-accent: #6d84ee;
+  --sl-color-accent-high: #adbbff;
+  --sl-color-bg-nav: #0f1322;
+  --sl-color-bg-sidebar: #0f1322;
+  --sl-color-bg-inline-code: #1f2640;
+  --sl-color-hairline: #232b46;
+  --sl-color-hairline-light: #232b46;
+  --sl-color-hairline-shade: #232b46;
+
+  --rule: #2c3552;
+  --panel: #151a2c;
+  --trap: #ff8072;
+  --trap-soft: #3a1d24;
+  --thread: #ff6a5b;
+  --live: #6d84ee;
+  --live-soft: #253061;
+  --ok: #9ad8a6;
+  --ok-soft: #1c3329;
+  --note-soft: #1b2340;
+  --caution: #f0bd80;
+  --caution-soft: #33291c;
+}
+
+:root[data-theme='light'] {
+  --sl-color-white: #12172b;
+  --sl-color-gray-1: #1d2338;
+  --sl-color-gray-2: #333b56;
+  --sl-color-gray-3: #59637d;
+  --sl-color-gray-4: #7d879f;
+  --sl-color-gray-5: #c9d0e0;
+  --sl-color-gray-6: #e8ecf5;
+  --sl-color-gray-7: #f7f8fc;
+  --sl-color-black: #ffffff;
+  --sl-color-accent-low: #e1e7fb;
+  --sl-color-accent: #3249b3;
+  --sl-color-accent-high: #24368a;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #ffffff;
+  --sl-color-bg-inline-code: #eef1f9;
+  --sl-color-hairline: #e1e6f1;
+  --sl-color-hairline-light: #e1e6f1;
+  --sl-color-hairline-shade: #e1e6f1;
+
+  --rule: #d5dbe9;
+  --panel: #f7f8fc;
+  --trap: #c22a21;
+  --trap-soft: #fdecea;
+  --thread: #d63a30;
+  --live: #3249b3;
+  --live-soft: #dbe2fa;
+  --ok: #2b6a3c;
+  --ok-soft: #e7f4ea;
+  --note-soft: #eef2fd;
+  --caution: #8a4b08;
+  --caution-soft: #fdf3e3;
+}
+
+:root {
+  --sl-line-height: 1.65;
+  --sl-line-height-headings: 1.2;
+  --sl-text-h1: 2.125rem;
+  --sl-text-h2: 1.5rem;
+  --sl-text-h3: 1.1875rem;
+  --sl-text-h4: 1.0625rem;
+  --sl-text-code: 0.875rem;
+  --sl-text-code-sm: 0.9em;
+  --sl-content-width: 46rem;
+  --sl-sidebar-width: 17.5rem;
+}
+
+@media (min-width: 50em) {
+  :root {
+    --sl-nav-height: 3.75rem;
+    --sl-text-h1: 2.5rem;
+    --sl-text-h2: 1.6875rem;
+    --sl-text-h3: 1.25rem;
+    --sl-text-h4: 1.0625rem;
+  }
+}
+
+::selection {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-white);
+}
+
+:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 2px;
+}
+
+/* These fill a box that clips what is drawn outside it. */
+:is([role='tab'], pre, mobile-starlight-toc summary, .sections a):focus-visible {
+  outline-offset: -2px;
+}

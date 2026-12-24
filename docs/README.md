@@ -22,19 +22,22 @@ npm run preview
 ```
 
 See [the website contributor guide](pages/contributing/website.md) for the
-content layout, browser tests, deployment, and custom-domain DNS records.
+content layout, checked examples, browser tests and deployment.
 
-The original Markdown guides and RFCs remain the source of truth. The build
-splits and imports them into `.generated/`; do not edit or commit generated
-content. Author new site-specific content in `pages/`.
+Pages are in `pages/`. The build also imports the files below, the RFCs, the
+rules in `resources/safe/` and the changelog into `.generated/`; do not edit or
+commit that directory. [unreleased.md](unreleased.md) is the list of changes on
+the main branch that no release has yet. It is shown above the release notes
+until the next version is out.
 
 ## Compiler and design documentation
 
 - [Developer guide](development.md)
 - [Architecture](architecture.md)
-- [The `weavec.h` header](annotations.md) (`WEAVEC_UNSAFE`)
+- [Releasing](releasing.md)
+- [The `weavec.h` header](pages/reference/annotations.md)
 - [RFCs](rfcs/README.md)
-- [Roadmap](roadmap.md)
+- [Engineering roadmap](roadmap.md), and [the public one](pages/project/roadmap.md)
 
 The existing CMake `docs` target still generates the optional Doxygen API
 reference when configured with `WEAVEC_BUILD_DOCS=ON` and Doxygen is installed.

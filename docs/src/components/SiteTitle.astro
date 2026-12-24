@@ -1,0 +1,31 @@
+---
+// The mark is drawn here so that its two threads follow the theme.
+---
+
+<a class="site-title" href="/" aria-label="WeaveC home">
+  <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+    <path
+      fill="var(--sl-color-text-accent)"
+      d="M7 2h5v16.5H7zM7 26.5h5V30H7zM2 7h3.5v5H2zM13.5 7H30v5H13.5zM2 20h16.5v5H2zM26.5 20H30v5h-3.5z"
+    ></path>
+    <path fill="var(--thread)" d="M20 2h5v3.5h-5zM20 13.5h5V30h-5z"></path>
+  </svg>
+  <span>WeaveC</span>
+</a>
+
+<style>
+  .site-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: var(--sl-color-white);
+    text-decoration: none;
+    font-size: 1.1875rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    line-height: 1;
+  }
+  svg {
+    flex-shrink: 0;
+  }
+</style>

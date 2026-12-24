@@ -1,38 +1,50 @@
 ---
-title: Contribute to WeaveC
-description: Build the project, understand the architecture, propose design changes, and contribute tests or documentation.
+title: Contribute
+description: How to report a problem, change the documentation, or change the compiler, and which changes need a design document first.
+lead: Reports, tests, documentation and code are all welcome. Here is where each one starts.
+moved:
+  set-up-the-compiler: /contributing/development/
+  read-the-design-before-changing-it: /contributing/overview/#change-the-compiler
+  make-a-reviewable-change: /contributing/overview/#send-it
+  improve-these-docs: /contributing/overview/#change-these-docs
 ---
 
-WeaveC is developed in the [weavefoundry/weavec repository](https://github.com/weavefoundry/weavec). Contributions can improve the guards and the runtime, drop-in compatibility, test coverage, performance, or the documentation itself.
+## Report a problem
 
-## Set up the compiler
+The most useful reports are:
 
-Follow the [developer guide](/contributing/development/) to install LLVM, configure the `dev` preset, and run unit and integration tests.
+- **A correct program that WeaveC stops,** or will not build.
+- **A bug that it lets through.** Check [what can get past](/reference/guarantees/#what-can-get-past-the-guards) first.
+- **An error or a page that did not help you.**
 
-```sh
-cmake --preset dev
-cmake --build --preset dev
-ctest --preset dev
-```
+[Open an issue](https://github.com/weavefoundry/weavec/issues/new/choose) with the smallest program that shows it. For a security problem in WeaveC itself, follow the [security policy](https://github.com/weavefoundry/weavec/security/policy) instead.
 
-The [architecture guide](/internals/architecture/) explains the compiler and the runtime: Core holds the library table, Frontend the guard passes, unsafe regions, the enforcement ledger and the compiler driver, and `runtime/` is the C runtime every enforcing link carries.
+## Change these docs
 
-## Read the design before changing it
+Every page has an **Edit page** link, which opens its source on GitHub. For anything larger than a sentence, [run the site on your machine](/contributing/website/). You do not need to build the compiler.
 
-What is guarded and the rules that remove a guard, the shadow encoding, frames and globals, the runtime and its reports, the library table, `weavec.h`, the ledger format and the driver's flags are specified by RFCs. Read the relevant accepted RFC before changing those areas. Propose a new RFC for a new design decision; a bug fix that restores the specified behavior does not need one.
+## Change the compiler
 
-Start with the [RFC process](/rfcs/process/#process) and [RFC library](/rfcs/). Core must remain independent of Clang and LLVM headers, and a rule that removes a guard must be local to a function and monitored by `verify` mode.
+[The developer guide](/contributing/development/) goes from a clone to passing tests. [The architecture](/internals/architecture/) shows where things are.
 
-## Make a reviewable change
+Issues labeled [good first issue](https://github.com/weavefoundry/weavec/labels/good%20first%20issue) are small and well described. Leave a comment before you start on one.
 
-- Add meaningful unit and integration coverage for changed behavior. Name new tests by feature (`test/cases/<area>/…`, `test/Guards/<feature>.c`); existing `rfcNNNN-` names may stay.
-- A new or changed run-time report needs a lit test in `test/Guards/` pinning its exact text, and an entry in the command-line reference's list of report kinds.
-- Use Conventional Commit titles and update the relevant user guide.
-- Run formatting and required checks. Generated build outputs are not source files.
-- Leave `CHANGELOG.md` to release-please's release pull request; do not edit it manually.
+Some changes need a design document, an RFC, before any code:
 
-## Improve these docs
+| Needs an RFC                                     | Does not                                     |
+| ------------------------------------------------ | -------------------------------------------- |
+| What is guarded, or when a guard may be left out | Fixing code so that it does what an RFC says |
+| The allocator, the sweep or the shadow           | Error messages, the build and CI             |
+| A new annotation, flag or kind of report         | Tests and documentation                      |
+| A rule of Safe C or Safe C++                     | A row of the library table for a function    |
 
-Use the edit link on any page to find its maintained source. Some reference pages are generated from existing repository guides, so their edit link points to that guide. The [website guide](/contributing/website/) covers local preview, content generation, tests, and GitHub Pages deployment.
+[The RFC process](/rfcs/process/) explains how. If you are not sure, ask in an issue first.
 
-For larger changes, open an [issue](https://github.com/weavefoundry/weavec/issues) describing the problem and proposed scope before investing in the implementation.
+## Send it
+
+- Add tests. [Which test to write](/contributing/development/#which-test-to-write) depends on what you changed.
+- Update the guide or reference page that describes what changed.
+- Give the pull request a [Conventional Commits](https://www.conventionalcommits.org/) title, such as `fix(runtime): keep errno across a sweep`.
+- Leave `CHANGELOG.md` alone. It is generated.
+
+[CONTRIBUTING.md](https://github.com/weavefoundry/weavec/blob/main/CONTRIBUTING.md) has the code style and the details.

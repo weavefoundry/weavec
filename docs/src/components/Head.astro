@@ -1,25 +1,52 @@
 ---
 import Default from '@astrojs/starlight/components/Head.astro';
+import bodyFont from '@fontsource-variable/atkinson-hyperlegible-next/files/atkinson-hyperlegible-next-latin-wght-normal.woff2?url';
 const image = new URL('/social-card.png', Astro.site).href;
+const { id, head } = Astro.locals.starlightRoute;
 // GitHub Pages serves the error document at /404.html, not /404/.
-if (Astro.locals.starlightRoute.entry.id === '404') {
-  for (const element of Astro.locals.starlightRoute.head) {
-    if (element.tag === 'link' && element.attrs?.rel === 'canonical')
-      element.attrs.href = new URL('/404.html', Astro.site).href;
-    if (element.tag === 'meta' && element.attrs?.property === 'og:url')
-      element.attrs.content = new URL('/404.html', Astro.site).href;
+if (id === '404') {
+  const url = new URL('/404.html', Astro.site).href;
+  for (const { tag, attrs } of head) {
+    if (tag === 'link' && attrs?.rel === 'canonical') attrs.href = url;
+    if (tag === 'meta' && attrs?.property === 'og:url') attrs.content = url;
   }
 }
 ---
 
 <Default />
+<link rel="preload" href={bodyFont} as="font" type="font/woff2" crossorigin />
+<noscript>
+  <style is:inline>
+    site-search,
+    starlight-theme-select,
+    copy-markdown {
+      display: none !important;
+    }
+  </style>
+</noscript>
 <meta property="og:image" content={image} />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
 <meta
   property="og:image:alt"
-  content="WeaveC — C, with more certainty. Guard every access, stop at the first bad one. Built on Clang and LLVM."
+  content="WeaveC: memory safety for the C and C++ you already have. A drop-in compiler built on Clang and LLVM."
 />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:image" content={image} />
-<meta name="theme-color" content="#112523" />
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#0f1322" media="(prefers-color-scheme: dark)" />
+{id !== '404' && id !== '' && <link rel="alternate" type="text/markdown" href={`/${id}.md`} />}
+<script is:inline>
+  // On paper the page is light, whatever it is on the screen.
+  (() => {
+    const root = document.documentElement;
+    let theme;
+    addEventListener('beforeprint', () => {
+      theme = root.dataset.theme;
+      root.dataset.theme = 'light';
+    });
+    addEventListener('afterprint', () => {
+      if (theme) root.dataset.theme = theme;
+    });
+  })();
+</script>

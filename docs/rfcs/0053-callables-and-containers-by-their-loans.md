@@ -657,17 +657,17 @@ building it and from what the gates found. They override the body.
     (`registry.keep(&local)` of a class that borrows) is reported as kept
     by the callee, and not again as a store in its object.
 11. **Messages (Diagnostics).** As built: a callable whose body the
-    function did not write "may change what '<callable>' holds, '<o>'"; a
-    lambda it wrote "changes '<o>'", as RFC 0052 has it. A virtual call is
-    "the virtual call to '<f>' may reach through '<object>'", and its note
+    function did not write "may change what '\<callable>' holds, '\<o>'"; a
+    lambda it wrote "changes '\<o>'", as RFC 0052 has it. A virtual call is
+    "the virtual call to '\<f>' may reach through '\<object>'", and its note
     names a `final` class. A call through a pointer to a member function
     is "the call through a pointer to a member function". A borrow into a
-    global "points into the global '<g>', which the call to '<f>' may
-    change". `call-alias` keeps RFC 0052's "'<callable>' may change '<o>',
+    global "points into the global '\<g>', which the call to '\<f>' may
+    change". `call-alias` keeps RFC 0052's "'\<callable>' may change '\<o>',
     which is passed with it". New `escape`s: "what is returned holds a
-    borrow of '<p>', which its type '<T>' does not show"; "what is returned
-    points into the global '<g>', which a call of the program may change";
-    "'<o>' would keep a borrow of the parameter '<p>', which is lent for
+    borrow of '\<p>', which its type '\<T>' does not show"; "what is returned
+    points into the global '\<g>', which a call of the program may change";
+    "'\<o>' would keep a borrow of the parameter '\<p>', which is lent for
     the call only".
 12. **§10's E9 is not built.** With the narrowing, a lambda whose every use
     of a capture is a read (`constUse`) already ends nothing, so each

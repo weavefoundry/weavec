@@ -898,9 +898,9 @@ override the body.
    one-character string). A thunk's call has no source location, so its
    report says `<unknown>`; `recvfrom`'s wrapper takes the limit of its
    fortified form.
-9. **The color report (Diagnostics).** The second line is `weavec:
-   <address> is <n> bytes after its base <root>, in another object` (or
-   `before`). A loop range's color test is the runtime's
+9. **The color report (Diagnostics).** The second line is
+   `weavec: <address> is <n> bytes after its base <root>, in another object`
+   (or `before`). A loop range's color test is the runtime's
    `__weavec_rt_color_ok(root, address)`, which decides as the slow path
    does.
 10. **Site records (§11).** A 32-bit offset could not survive the runtime's

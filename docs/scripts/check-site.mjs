@@ -6,6 +6,14 @@ import { load } from 'cheerio';
 const directory = path.resolve('dist');
 const pages = new Map();
 const errors = [];
+const knownElements = new Set(
+  (
+    'a article aside b blockquote br button caption circle code dd defs del details div dl dt em ' +
+    'fieldset figcaption figure form g h1 h2 h3 h4 h5 h6 header hr i img input kbd label legend li ' +
+    'line link nav ol option p path pre rect script section select small span strong style sub summary ' +
+    'sup svg table tbody td text th thead tr ul use wbr'
+  ).split(' '),
+);
 async function crawl(folder) {
   for (const entry of await readdir(folder, { withFileTypes: true })) {
     const file = path.join(folder, entry.name);
@@ -27,6 +35,27 @@ for (const [url, { $ }] of pages) {
   if (!canonical?.startsWith('https://weavec.com/')) missing('missing canonical domain');
   if ($('a[href*=".generated"],a[href*="/src/content/"]').length)
     missing('generated source leaked into links');
+  // A placeholder such as <name> outside a code span is read as an element, and
+  // a line that starts with one breaks the span it is in.
+  const prose = $('.sl-markdown-content').clone();
+  for (const { tagName } of prose.find('*').toArray())
+    if (!/-/.test(tagName) && !knownElements.has(tagName)) missing(`unknown element <${tagName}>`);
+  if (prose.find('pre:not([data-language])').length) missing('a code block without highlighting');
+  prose.find('pre, code, script, .not-content').remove();
+  if (prose.text().includes('`')) missing('a code span did not close: a backtick is in the text');
+  // Anchors that moved to another page (the `moved` frontmatter).
+  const moved = JSON.parse($('#moved-anchors').text() || '{}');
+  for (const [anchor, target] of Object.entries(moved)) {
+    const { pathname, hash } = new URL(target, 'https://weavec.com');
+    if ($(`[id="${anchor}"]`).length) missing(`anchor #${anchor} is still on the page`);
+    const page = pages.get(pathname);
+    if (!page || (hash && !page.$(`[id="${decodeURIComponent(hash.slice(1))}"]`).length))
+      missing(`moved anchor #${anchor} leads nowhere: ${target}`);
+  }
+  // A line break before inline code in an .astro file can lose its space.
+  for (const element of $('main code, main a').toArray())
+    if (element.prev?.type === 'text' && /[a-z,]$/.test(element.prev.data))
+      missing(`"${element.prev.data.trim().slice(-20)}${$(element).text()}" needs a space`);
   for (const element of $('a[href],img[src],script[src],link[href]').toArray()) {
     const attribute = ['img', 'script'].includes(element.tagName) ? 'src' : 'href';
     const raw = $(element).attr(attribute);
@@ -73,6 +102,9 @@ for (const file of [
   'favicon.svg',
   'pagefind/pagefind.js',
   '404.html',
+  'llms.txt',
+  'llms-full.txt',
+  'getting-started/introduction.md',
 ]) {
   try {
     await stat(path.join(directory, file));

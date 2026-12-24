@@ -1,0 +1,111 @@
+---
+title: Performance
+description: What guarded and safe programs cost in run time and memory in the project's own measurements, how to measure yours, and what to change when it is too much.
+lead: Checks cost time and memory. Here is how much they have cost so far, how to find out what they cost you, and what to do about it.
+keywords: [performance, overhead, slowdown, benchmark, memory usage, profile]
+---
+
+import CostChart from '../../src/components/CostChart.astro';
+
+## What has been measured
+
+These are run times as multiples of the same program built with Clang alone, at the vertical line. They come from the project's own benchmarks on two kinds of machine, both of them Arm: Apple silicon, and Linux on AArch64. There are no figures for x86-64 yet. Yours will differ.
+
+### Guarded code
+
+<CostChart
+  caption="Geometric means of 13 C benchmarks (v0.19) and 5 C++ workloads (v0.20), CPU time."
+  rows={[
+    {
+      name: 'C on Linux, AArch64',
+      values: [
+        { label: 'WeaveC', value: 1.93 },
+        { label: 'ASan', value: 2.17, kind: 'other' },
+      ],
+    },
+    { name: 'C on macOS', values: [{ label: 'WeaveC', value: 1.7 }] },
+    {
+      name: 'C++ on Linux, AArch64',
+      values: [
+        { label: 'WeaveC', value: 1.9 },
+        { label: 'ASan', value: 2.49, kind: 'other' },
+      ],
+    },
+    {
+      name: 'C++ on macOS',
+      values: [
+        { label: 'WeaveC', value: 1.9 },
+        { label: 'ASan', value: 2.59, kind: 'other' },
+      ],
+    },
+  ]}
+/>
+
+Programs that wait for a disk or a network lose less: Redis kept 86% to 88% of its requests per second ([RFC 0037](/rfcs/0037-complete-sweep-and-colors/#measured-gates)). Interpreters and tight loops over pointers lose more.
+
+The worst case is a program that does little but allocate and free small blocks. It can take several times as long, and `WEAVEC_RT_HEAP_STACKS=0` gets back about half of that. The C figures are from before WeaveC recorded [allocation stacks](/reference/runtime/#weavec_rt_heap_stacks), so they leave out that cost: 8% on average over three of those programs, and 22% for the one that allocates most.
+
+### Safe code
+
+<CostChart
+  caption="Medians on macOS, Apple silicon, from RFC 0055 at -O2. tinyxml2 is an existing library that was converted; the others were written or ported as safe code."
+  rows={[
+    { name: 'JSON parser, C++', values: [{ label: 'Fast build', value: 0.98 }] },
+    { name: 'JSON parser, Safe C', values: [{ label: 'Fast build', value: 1.19 }] },
+    { name: 'LRU cache, C++', values: [{ label: 'Fast build', value: 1.25 }] },
+    { name: 'Interpreter, Safe C', values: [{ label: 'Fast build', value: 1.28 }] },
+    { name: 'tinyxml2, C++', values: [{ label: 'Fast build', value: 1.44 }] },
+  ]}
+/>
+
+Safe code needs fewer checks when it runs because more was settled when it compiled. A later change, which stops freed blocks from being reused while another object points to them, added 3% to 6% to most of these and 12% to tinyxml2 ([RFC 0058](/rfcs/0058-no-reuse-while-referenced/#measured-gates)). With it, expect about 1.0 to 1.3 times for code written as safe, and 1.6 for that one converted library. [The checked build](/guides/builds/) of the same programs costs more than guarded code does.
+
+### Memory
+
+Guards add one byte of shadow for every 16 bytes the program uses, and gaps around objects. The larger part is freed memory waiting for a sweep: up to 64 MiB, or a quarter of the live heap when that is more, and at most twice as much. A sweep over a live heap of 1 GiB paused the program for at most 71 ms.
+
+In a fast safe program, only the freed blocks that another object still pointed to wait. Where most blocks are like that, memory grows by as much as it does in guarded code.
+
+### Build time
+
+C++ builds took 1.8 times as long as Clang's on average over 13 projects, with the guards ([RFC 0039](/rfcs/0039-cxx/#measured-gates)).
+
+## Measure yours
+
+Use a workload that resembles production, and the optimization level you ship:
+
+```sh
+hyperfine --warmup 2 './build/app input' './build-weavec/app input'
+```
+
+[hyperfine](https://github.com/sharkdp/hyperfine) is a separate program. `time` will do.
+
+If the cost is acceptable, stop here.
+
+## Find where it goes
+
+**Start with the profiler you know.** Guards are inlined into your functions, so a profile shows which of yours became slower. Functions named `__weavec_rt_…` or `weavecRt…` are the runtime: its allocator, its sweeps and its slower checks.
+
+**Then ask the runtime.** `WEAVEC_RT_STATS=1` prints [its counters](/reference/runtime/#counters) when the program exits:
+
+```text
+weavec: runtime: 6 sweeps
+weavec: runtime: sweeps took 34 ms (longest 7 ms); the last retained 1 blocks (160 bytes)
+weavec: runtime: at most 4 MiB of live slots and 68 MiB of released ones waiting for a sweep
+```
+
+**Then ask the compiler.** With `-fweavec-summary`, each file says how many of its accesses kept a guard, and [the ledger](/reference/ledger/) lists them by line.
+
+## What to change
+
+| If you see                                              | Try                                                                                                               |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Most of the time in a few hot functions                 | [Make them safe](/guides/safe-c/). Safe code is checked against what it holds, and compares instead of looking up |
+| Allocation near the top of the profile                  | `WEAVEC_RT_HEAP_STACKS=0`, then fewer and larger allocations                                                      |
+| Many sweeps, or long ones                               | A larger `WEAVEC_RT_QUARANTINE`                                                                                   |
+| Too much memory waiting for a sweep                     | A smaller `WEAVEC_RT_QUARANTINE`                                                                                  |
+| Memory that grows, and a last sweep that retained a lot | Pointers to freed blocks that the program never clears. Set them to null when you free                            |
+| Loops over an array through a pointer                   | A local copy of the pointer and the length, so that the compiler can check the whole range once before the loop   |
+| One component that still cannot pay                     | `-fweavec-checks=none` for its files, or a reviewed [unsafe region](/guides/unsafe/)                              |
+
+Build with optimization. At `-O0` every access keeps its own guard.

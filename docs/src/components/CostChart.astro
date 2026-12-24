@@ -1,0 +1,117 @@
+---
+// Run time as a multiple of the same program built without checks. Clang's own
+// time is the line at 1.
+interface Row {
+  name: string;
+  values: { label: string; value: number; kind?: 'weavec' | 'other' }[];
+}
+interface Props {
+  rows: Row[];
+  max?: number;
+  caption?: string;
+}
+const { rows, max = 2.75, caption } = Astro.props;
+const at = (value: number) => `${(value / max) * 100}%`;
+---
+
+<figure class="costs not-content" style={`--one: ${at(1)}`}>
+  {
+    rows.map(({ name, values }) => (
+      <div class="row">
+        <div class="name">{name}</div>
+        <div class="bars">
+          {values.map(({ label, value, kind = 'weavec' }) => (
+            <div class="line">
+              <span class="label">{label}</span>
+              <span class="track">
+                <span class:list={['bar', kind]} style={`width: ${at(value)}`} />
+              </span>
+              <span class="value">{value.toFixed(2)}×</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    ))
+  }
+  {caption && <figcaption>{caption}</figcaption>}
+</figure>
+
+<style>
+  .costs {
+    margin: 1.5rem 0 0;
+  }
+  .row {
+    display: grid;
+    gap: 0.25rem 1.5rem;
+    padding: 0.75rem 0;
+    border-top: 1px solid var(--rule);
+  }
+  .name {
+    font-weight: 600;
+    font-size: 0.9375rem;
+    color: var(--sl-color-white);
+  }
+  .bars {
+    display: grid;
+    gap: 0.25rem;
+  }
+  .line {
+    display: grid;
+    grid-template-columns: 7.5rem 1fr 3.25rem;
+    gap: 0.75rem;
+    align-items: center;
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-2);
+  }
+  .track {
+    position: relative;
+    display: block;
+    height: 0.875rem;
+  }
+  .track::after {
+    content: '';
+    position: absolute;
+    inset-block: -0.1875rem;
+    inset-inline-start: var(--one);
+    border-inline-start: 1px solid var(--sl-color-gray-3);
+  }
+  .bar {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--live);
+    print-color-adjust: exact;
+  }
+  .bar.other {
+    background: var(--sl-color-gray-4);
+  }
+  @media (forced-colors: active) {
+    .bar {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+    .bar.other {
+      background: GrayText;
+    }
+  }
+  .value {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    color: var(--sl-color-white);
+  }
+  figcaption {
+    margin-top: 0.75rem;
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-3);
+  }
+  @media (min-width: 40rem) {
+    .row {
+      grid-template-columns: 11rem 1fr;
+    }
+  }
+  @media (max-width: 30rem) {
+    .line {
+      grid-template-columns: 5.5rem 1fr 3rem;
+    }
+  }
+</style>

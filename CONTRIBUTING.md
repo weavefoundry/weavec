@@ -8,8 +8,8 @@ covers building, testing and tooling in depth.
 
 - Be kind and constructive. We follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Discuss significant changes in an issue before opening a large PR. Changes
-  to what WeaveC guards, the rules that remove guards, the runtime or the
-  annotation go through an RFC; see
+  to what WeaveC guards, the rules that remove guards, the rules of safe code,
+  the runtime or an annotation go through an RFC; see
   [Proposing larger changes](#proposing-larger-changes).
 - Keep PRs small and focused. Several small PRs are easier to review than one
   large one.
@@ -51,21 +51,26 @@ links each milestone to the RFC that specifies it.
 ## Proposing larger changes
 
 Anything that changes what WeaveC guarantees needs an RFC before code:
-changing what is guarded or how (frames, globals, the sweep, library-call
-guards and the library table), adding or changing a rule that removes a
-guard, changing the runtime's allocator, quarantine, sweep or shadow
-encoding, adding a run-time report kind or changing a report's format, or
-adding an annotation to `weavec.h`. Copy
-[`docs/rfcs/0000-template.md`](docs/rfcs/0000-template.md) to
-`docs/rfcs/NNNN-short-title.md` with the next unused number, fill it in
-(the *Soundness* and *Unresolved questions* sections are the ones reviewers
-read first), and open a PR containing only the RFC. Discussion
-happens on that PR; once there is consensus the RFC is merged as **Accepted**
-and implementation proceeds in follow-up PRs that reference it. The full
-process and the index of existing RFCs are in
-[`docs/rfcs/README.md`](docs/rfcs/README.md).
 
-Driver, CLI, build, CI, documentation and rendering changes, and bug fixes
+- what is guarded or how: frames, globals, the sweep, library-call guards and
+  the grammar of the library table;
+- a rule that removes a guard, or one that safe code has to follow;
+- the runtime's allocator, quarantine, sweep or shadow encoding;
+- a new kind of run-time report, or a report's format;
+- an annotation in `weavec.h`, or a `-fweavec-*` flag.
+
+A row of the library table that describes a function in the existing grammar
+needs no RFC. Name RFC 0057, which specifies the rows, in the PR.
+
+Copy [`docs/rfcs/0000-template.md`](docs/rfcs/0000-template.md) to
+`docs/rfcs/NNNN-short-title.md` with the next unused number, fill it in (the
+*Soundness* and *Unresolved questions* sections are the ones reviewers read
+first), and open a PR containing only the RFC. Discussion happens on that PR.
+Once there is consensus the RFC is merged as **Accepted**, and implementation
+proceeds in follow-up PRs that reference it.
+[`docs/rfcs/README.md`](docs/rfcs/README.md) has the full process and the index.
+
+Driver plumbing, build, CI and documentation changes, and bug fixes
 that bring the implementation in line with an accepted RFC, do not need one.
 
 ## Coding standards
@@ -77,10 +82,10 @@ with a few deliberate deviations, all enforced by `.clang-format` / `.clang-tidy
 | ----------------------- | ---------------------- | ------------------------------- |
 | Namespaces              | `lower_case`           | `weavec::core`                  |
 | Types                   | `CamelCase`            | `ModuleContext`, `LedgerRow`    |
-| Functions and methods   | `camelBack`            | `layoutFrame`, `checkEscape`    |
+| Functions and methods   | `camelBack`            | `layoutFrame`, `escapeCheck`    |
 | Variables and members   | `camelBack`            | `tracked`, `ledger`             |
 | Enumerators             | `CamelCase`            | `LedgerRow::Outcome::Guarded`   |
-| Compile-time constants  | `CamelCase`            | `EnforcementLedgerVersion`, `LocalAlign` |
+| Compile-time constants  | `CamelCase`            | `EnforcementLedgerVersion`, `MaxHull`    |
 | Macros                  | `UPPER_CASE`           | `WEAVEC_UNSAFE`                 |
 | Header guards           | `WEAVEC_<PATH>_H`      | `WEAVEC_CORE_LIBRARYSPEC_H`     |
 
@@ -113,6 +118,11 @@ Additional rules:
   `test/Guards/<feature>.c`), not by RFC number;
   existing `rfcNNNN-` names may stay. False-trap fixes need a regression
   case under `test/cases/` (a `// CLEAN` file).
+- **Documentation.** The pages of [weavec.com](https://weavec.com) are in
+  `docs/pages/`. CI compiles their examples and runs their sessions, and
+  [the website guide](docs/pages/contributing/website.md) says how to write
+  one. An option, an environment variable, a kind of report or an annotation
+  is not finished until the reference has it: `npm test` in `docs/` checks.
 
 ## Commit messages
 

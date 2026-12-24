@@ -1,0 +1,154 @@
+---
+title: Bounds
+description: Say how many elements a C pointer reaches with WEAVEC_COUNTED_BY and its relatives, and what Safe C does with a pointer that says nothing.
+lead: A safe function never reads or writes outside the object its pointer points into. You can also hold it to a tighter limit, the one your program means.
+keywords:
+  [
+    WEAVEC_COUNTED_BY,
+    WEAVEC_SIZED_BY,
+    WEAVEC_ENDED_BY,
+    WEAVEC_NULL_TERMINATED,
+    buffer overflow,
+    array length,
+  ]
+---
+
+## Say how far a pointer reaches
+
+Put the annotation after the `*`:
+
+```c accepted
+int sum(const int *WEAVEC_COUNTED_BY(count) values, size_t count) {
+  int total = 0;
+  for (size_t i = 0; i < count; i++)
+    total += values[i];
+  return total;
+}
+```
+
+An access past `count` stops the program with `pointer-out-of-bounds`. Here the loop's own condition proves each access, so the optimizer removes the check.
+
+| Annotation               | The pointer reaches                     |
+| ------------------------ | --------------------------------------- |
+| `WEAVEC_COUNTED_BY(n)`   | `n` elements                            |
+| `WEAVEC_SIZED_BY(n)`     | `n` bytes                               |
+| `WEAVEC_ENDED_BY(end)`   | Up to `end`, another pointer            |
+| `WEAVEC_NULL_TERMINATED` | The end of a string, with its zero byte |
+
+They work on parameters, results, struct fields and globals. `n` is another parameter, another field of the same struct, or a constant. Each has a form ending in `_OR_NULL` for a pointer that may be null, except `WEAVEC_ENDED_BY`. Clang's own `counted_by` on a struct field means the same.
+
+A header and a definition must agree, so write the annotation on both.
+
+## Keep a pointer and its count together
+
+In a struct, the count is another field:
+
+```c accepted
+struct samples {
+  float *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) data;
+  size_t length, capacity;
+};
+
+int samples_add(struct samples *s, float value) {
+  if (s->length == s->capacity) {
+    size_t capacity = s->capacity ? 2 * s->capacity : 16;
+    float *data = realloc(s->data, capacity * sizeof *data);
+    if (!data)
+      return -1;
+    s->data = data;
+    s->capacity = capacity;
+  }
+  s->data[s->length++] = value;
+  return 0;
+}
+```
+
+The two belong together, so change them in adjacent statements. The compiler checks that the new pointer covers the new count, once, there. After that, `s->data[i]` costs one comparison with `s->capacity`.
+
+```c rejected counted-pair
+struct samples {
+  float *WEAVEC_COUNTED_BY(capacity) data;
+  size_t length, capacity;
+};
+
+void samples_reserve(struct samples *s, size_t capacity) {
+  s->capacity = capacity;   // data still has the old size
+}
+```
+
+## Strings
+
+A `WEAVEC_NULL_TERMINATED` pointer is read at the current character and stepped forward:
+
+```c accepted
+size_t count_spaces(const char *WEAVEC_NULL_TERMINATED text) {
+  size_t spaces = 0;
+  for (; *text; text++)
+    if (*text == ' ')
+      spaces++;
+  return spaces;
+}
+```
+
+To index it, find its length first. After `size_t length = strlen(text);` the compiler knows how far `text` reaches.
+
+A string is for reading. To build one, write into a counted buffer, and hand it out as a string once it is terminated. See [string-index](/reference/rules/string-index/) and [string-write](/reference/rules/string-write/).
+
+## When you declare nothing
+
+<!-- since 0.26.0 -->
+
+In version %VERSION%, an index through a pointer that declares no bound is an error, [`index-single`](/reference/rules/index-single/). Declare every bound there.
+<!-- /since -->
+
+You do not have to annotate everything. When a safe function indexes a pointer that declares no bound, it looks the bound up in the runtime's records, once, when it receives the pointer or loads it:
+
+```c title="put.c"
+#include <stdlib.h>
+#include <weavec.h>
+
+struct buffer {
+  char *data;
+  size_t length;
+};
+
+WEAVEC_SAFE void put(struct buffer *b, size_t i, char c) { b->data[i] = c; }
+
+int main(void) {
+  struct buffer b = {malloc(64), 0};
+  if (b.data)
+    put(&b, 64, 'x');
+  free(b.data);
+  return 0;
+}
+```
+
+```console run
+$ weavec-cc -O2 put.c -o put
+$ ./put
+weavec: pointer-out-of-bounds at put.c:9:71: write of 1 bytes at 0x7a7100000040
+...
+weavec: 0x7a7100000040 is 0 bytes after the 64-byte bounds of the pointer at 0x7a7100000000
+weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap object of type 'char' at 0x7a7100000000; it was allocated (not recorded: WEAVEC_RT_HEAP_STACKS=0)
+...
+```
+
+Memory that WeaveC did not allocate or define, such as a file you mapped, has no record there. A pointer into it counts as a pointer to one element, so declare its bound.
+
+For a heap block, the bound is the whole object, and not what the program means by it. A read of `b->data[b->length]` is inside the 64 bytes, so it goes ahead. `WEAVEC_COUNTED_BY(length)` would stop it. It would also save the lookup, which takes longer than a comparison.
+
+So declare the bounds that are part of an interface, and leave the rest until they matter. The compiler can write many of them for you:
+
+- `-Rpass=weavec-safe` says, as you compile, where a bound is looked up and which declaration would replace it.
+- [`--weavec-fix-bounds`](/reference/cli/#--weavec-fix-bounds) writes those it is certain of into your source.
+- `-fweavec-safe-bounds=declared` makes a missing bound an error, for a file that should never have one.
+
+## A pointer to one thing
+
+Most pointers point to a single object, and need nothing: `struct session *s`. Fields at `s->id` are inside it, and there is nothing to check when the program runs.
+
+## Going further
+
+- [index-single](/reference/rules/index-single/) and [call-args](/reference/rules/call-args/), for what cannot be indexed or passed on.
+- [All of `weavec.h`](/reference/annotations/).
+- [What a bound promises](/reference/specification/#safe-functions), precisely.

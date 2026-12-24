@@ -1,0 +1,113 @@
+---
+title: Add it to your build
+description: Use weavec-cc and weavec-c++ with Make, CMake, configure scripts and Meson, and see exactly what changes in the objects and the link.
+lead: Replace the compiler, and leave the rest of the build alone.
+keywords: [Make, CMake, Meson, Autotools, Bazel, Ninja, CC, CXX]
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+`weavec-cc` takes the place of `cc` or `clang`, and `weavec-c++` the place of `c++` or `clang++`. They accept Clang's options for compiling and linking, but not `--analyze` or plug-ins.
+
+<Tabs syncKey="build">
+<TabItem label="Make">
+
+```sh
+make clean
+make CC=weavec-cc CXX=weavec-c++
+```
+
+The Makefile has to use `CC` and `CXX` for linking too. If a rule runs `ld` itself, change it to link through the compiler.
+
+</TabItem>
+<TabItem label="CMake">
+
+```sh
+cmake -B build-weavec -DCMAKE_C_COMPILER=weavec-cc -DCMAKE_CXX_COMPILER=weavec-c++
+cmake --build build-weavec
+```
+
+Use a new build directory. CMake remembers the compiler it first found.
+
+</TabItem>
+<TabItem label="configure">
+
+```sh
+./configure CC=weavec-cc CXX=weavec-c++
+make
+```
+
+Feature probes give the answers they would with Clang. A `configure` that somebody wrote by hand, such as zlib's, may take the compiler only from the environment: `CC=weavec-cc ./configure`.
+
+</TabItem>
+<TabItem label="Meson">
+
+```sh
+CC=weavec-cc CXX=weavec-c++ meson setup build-weavec
+meson compile -C build-weavec
+```
+
+</TabItem>
+</Tabs>
+
+Then run the tests you have. That is the whole integration. A correct program passes them as it did before, only slower, and one that stops has [a report](/guides/reports/) to read.
+
+## Check that it took effect
+
+Add `-fweavec-summary` to the compiler flags and each file prints one line:
+
+```console run
+$ printf 'int first(int *p) { return p[0]; }\n' > first.c
+$ weavec-cc -O2 -fweavec-summary -c first.c
+weavec: first.c: 1 accesses: 0 proven, 1 guarded, 0 unguarded
+```
+
+Add the flag after `configure` has run, as in `make CFLAGS="-O2 -fweavec-summary"`. Some scripts take any output of the compiler for a failed probe, and quietly turn a feature off.
+
+`proven` accesses need no guard, `guarded` ones have it, and `unguarded` ones are in code you marked unsafe.
+
+If a build prints `building without the WeaveC runtime`, one of its flags cannot work with the runtime, and that part is not checked. [Troubleshooting](/reference/troubleshooting/#the-link-prints-building-without-the-weavec-runtime) lists the flags.
+
+## What changes in each object
+
+`weavec-cc` compiles a file as Clang does and adds:
+
+- **Guards** on loads, stores, atomics, `memcpy` and its relatives, and the pointer arguments of C library calls.
+- **Gaps** around globals, and around locals whose address is taken.
+- **Array bound checks**, for arrays whose size the type declares.
+- **Zeroed locals** of up to 4 KiB, so a forgotten initializer reads as zero and not as old stack. Turn it off with `-fno-weavec-zero-init`.
+- **Line tables**, as `-gline-tables-only` would, so that reports have file names and lines. A command line that ends in `-g0` gets none.
+- **Library hardening**: in C++, the standard library's own bounds checks; on glibc, `_FORTIFY_SOURCE=3` in optimized builds. A level you set yourself wins.
+
+Source code sees `__WEAVEC__`, and it sees what AddressSanitizer would define, so that code with a special path for ASan takes it. [Compatibility](/reference/compatibility/#addresssanitizer) has the details.
+
+Pointer size, struct layout and calling conventions do not change.
+
+## What changes at the link
+
+Link through `weavec-cc` or `weavec-c++`. They add one shared library, the runtime, to every program and every shared library they link:
+
+| Platform         | Library                    |
+| ---------------- | -------------------------- |
+| Linux            | `libweavec_rt.so.<abi>`    |
+| Linux, `-static` | `libweavec_rt.a`           |
+| macOS            | `libweavec_rt.<abi>.dylib` |
+
+It provides `malloc` and its family, C++'s `operator new` and `delete`, and everything the guards call. A process loads it once, so programs, libraries and plug-ins built with WeaveC share one heap and one set of checks.
+
+The program finds the library in the toolchain's own directory. That is enough on the machine that built it. To run the program anywhere else, see [Ship a guarded program](/guides/deploy/).
+
+## Mix with other objects
+
+Objects from another compiler link in as usual. Their code is not guarded, but the memory they get from `malloc` is tracked, and what they pass to your code is checked when your code uses it.
+
+Two cases need a note:
+
+- **A program with its own `malloc`** keeps it. Locals and globals stay checked, and the heap is not. If the allocator marks its free space with ASan's `ASAN_POISON_MEMORY_REGION`, WeaveC honors that.
+- **A plug-in in a program WeaveC did not link**, such as a Python extension module. On macOS it works. On Linux the program's own `malloc` came first, so preload the runtime to check the heap:
+
+  ```sh
+  LD_PRELOAD="$(ls /path/to/weavec/lib/weavec/libweavec_rt.so.*)" python3 test.py
+  ```
+
+**Next:** [adopt it on a codebase](/guides/adoption/).

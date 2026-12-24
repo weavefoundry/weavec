@@ -2,21 +2,25 @@
 
 ## Scope
 
-WeaveC is a static analysis tool and (eventually) a compiler. We consider the
-following to be security issues:
+WeaveC is a compiler that enforces memory safety, and a runtime that ships
+inside the programs it builds. We consider the following to be security
+issues:
 
-- **Soundness bugs**: safe-looking code that WeaveC accepts without
-  diagnostics but that is actually memory-unsafe under WeaveC's model
-  (false negatives) *when WeaveC claims to have proven it safe*. During the
-  pre-1.0 period WeaveC makes no such claim, so these are tracked as normal
-  bugs, but please still report them.
-- Memory-safety bugs or crashes in WeaveC itself that are triggerable by
-  untrusted input (e.g. analyzing attacker-controlled source code).
-- Vulnerabilities in the build or release process (supply chain).
+- **A bad access that is not stopped**, in a guarded program, where the
+  [safety guarantees](https://weavec.com/reference/guarantees/) say that it is.
+  What that page lists as able to get past the guards is known, but please tell
+  us if it is easier to reach than the page suggests.
+- **Safe code that compiles and breaks its guarantees**: a use after free, an
+  access outside an object or a data race in functions that the compiler
+  accepted as safe.
+- **A flaw in the runtime** that an attacker of a guarded program could use.
+- **Memory-safety bugs in the compiler itself** that untrusted source code can
+  trigger.
+- **Vulnerabilities in the build or release process** (supply chain).
 
-Crashes on malformed input that do not cross a trust boundary, false
-positives, and performance problems are ordinary bugs; please file them as
-issues.
+A correct program that WeaveC stops, a crash of the compiler on malformed input
+that crosses no trust boundary, and performance problems are ordinary bugs.
+Please file them as issues.
 
 ## Reporting
 
@@ -25,7 +29,7 @@ use GitHub's private vulnerability reporting:
 
 https://github.com/weavefoundry/weavec/security/advisories/new
 
-Include a minimal reproducer, the `weavec --version` output, and your
+Include a minimal reproducer, the `weavec-cc --version` output, and your
 assessment of impact. You will receive an acknowledgement within 5 business
 days and a more detailed response within 14 days indicating the next steps.
 

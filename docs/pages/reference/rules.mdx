@@ -1,0 +1,26 @@
+---
+title: Safe C and C++ rules
+description: Every rule a safe function is checked against when it compiles, with what it asks, examples that compile and examples that do not.
+lead: Each error in a safe function ends with the rule it broke. Look it up here, or print the same page in a terminal.
+---
+
+import RuleIndex from '../../src/components/RuleIndex.astro';
+
+```console
+$ weavec-cc --weavec-explain owner-moved
+```
+
+A safe function is one marked `WEAVEC_SAFE`, a member of a class marked so, or any function of a file that has `WEAVEC_SAFE_FILE` or is compiled with `-fweavec-safe`, unless it is marked `WEAVEC_GUARDED`. Every rule is decided inside one function, from the declarations it can see. A rule rejects a construct and says what to write instead; none of them tries to prove that code it does not accept is correct.
+
+What cannot be written in a safe function goes in a small `WEAVEC_GUARDED` helper, which [the audit](/guides/audit/) lists.
+
+<RuleIndex />
+
+## Read the examples
+
+Each page shows code that compiles, marked accepted, and code that does not, marked rejected. All of it is compiled by the project's tests, with these headers included:
+
+- in C, `<weavec.h>`, `<signal.h>`, `<stdbool.h>`, `<stddef.h>`, `<stdio.h>`, `<stdlib.h>` and `<string.h>`;
+- in C++20, `<weavec.h>`, `<bit>`, `<csignal>` and the standard library's containers, strings, smart pointers, algorithms and, for the thread rules, its threads, locks and atomics.
+
+An example marked "under `-fweavec-safe-bounds=declared`" is rejected only with that option; by default its bound is [found when it runs](/guides/safe-c/bounds/).

@@ -13,7 +13,14 @@ test('homepage, onboarding, and both themes are accessible without horizontal ov
     await page.goto(route);
     await expect(page.locator('h1')).toBeVisible();
     for (const theme of ['light', 'dark']) {
-      await page.locator('.header-links starlight-theme-select select').selectOption(theme);
+      // On a phone the control is inside the closed menu.
+      await page
+        .locator('starlight-theme-select select')
+        .first()
+        .evaluate((select: HTMLSelectElement, value) => {
+          select.value = value;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        }, theme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await page.evaluate(() => document.fonts.ready);
       // Expressive Code makes overflowing blocks keyboard-focusable after layout.
@@ -79,11 +86,11 @@ test('documentation navigation and copy controls work', async ({ page, isMobile,
   if (isMobile) await page.getByRole('button', { name: 'Menu', exact: true }).click();
   await page
     .locator('#starlight__sidebar a')
-    .filter({ hasText: /^Installation$/ })
+    .filter({ hasText: /^\s*Install\s*$/ })
     .click();
-  await expect(page.locator('h1')).toHaveText('Installation');
-  await page.getByRole('tab', { name: 'Ubuntu / Debian' }).click();
-  await expect(page.getByRole('tabpanel', { name: 'Ubuntu / Debian' })).toBeVisible();
+  await expect(page.locator('h1')).toHaveText('Install');
+  await page.getByRole('tab', { name: 'Ubuntu / Debian' }).first().click();
+  await expect(page.getByRole('tabpanel', { name: 'Ubuntu / Debian' }).first()).toBeVisible();
   await page.goto('/404.html');
   await expect(page.locator('h1')).toHaveText('Page not found');
 });

@@ -1,0 +1,145 @@
+---
+title: Your first check
+description: Build three small programs with weavec-cc and weavec-c++, run them past the end of an object and after a free, and read the reports they stop with.
+lead: Build three small broken programs, run them, and read what they say. It takes about five minutes.
+---
+
+You need [WeaveC installed](/getting-started/installation/) and an empty directory.
+
+## Read past the end of a block
+
+Save this as `vec.c`. It allocates four integers and prints the one you ask for.
+
+```c title="vec.c"
+#include <stdio.h>
+#include <stdlib.h>
+
+struct vec {
+  int *data;
+  size_t len;
+};
+
+int get(struct vec *v, size_t i) { return v->data[i]; }
+
+int main(int argc, char **argv) {
+  struct vec v = {calloc(4, sizeof(int)), 4};
+  if (!v.data || argc < 2)
+    return 1;
+  printf("%d\n", get(&v, (size_t)atoi(argv[1])));
+  free(v.data);
+  return 0;
+}
+```
+
+Nothing in `get` says how many elements there are, so no compiler can reject it. Build it and ask for an element that exists, then for one that does not:
+
+```console run
+$ weavec-cc vec.c -o vec
+$ ./vec 2
+0
+$ ./vec 4
+weavec: heap-buffer-overflow at vec.c:9:43: read of 4 bytes at 0x778480000010
+    #0 0x558eb321d32a in get vec.c:9:43
+    #1 0x558eb321d5f2 in main vec.c:15:18
+weavec: 0x778480000010 is 0 bytes after the 16-byte heap object of type 'int' at 0x778480000000, allocated by thread T0:
+    #0 0x558eb321d447 in main vec.c:12:19
+weavec: summary: heap-buffer-overflow at vec.c:9:43 in get (thread T0)
+```
+
+The program stopped before the read happened. From the top, the report says:
+
+1. **What went wrong and where**: a 4-byte read past a heap block, at line 9, column 43.
+2. **How it got there**: `main` called `get`.
+3. **What it missed**: the read starts right after a 16-byte block of `int`, which `main` allocated on line 12.
+4. **A summary**, on one line, for logs.
+
+Your output will have different addresses, and a few more frames at the bottom of each stack for the C library's start-up code. This site leaves those out, and the last line that your shell prints: `Illegal instruction`, or `Trace/breakpoint trap` on Arm. That is how WeaveC stops a program. Nothing is wrong with the build.
+
+## Use a block after `free`
+
+Freed memory usually looks fine for a while, which is what makes these bugs hard to find. This program frees a session, then allocates and frees another four million before it touches the first one again:
+
+```c title="stale.c"
+#include <stdio.h>
+#include <stdlib.h>
+
+struct session {
+  void (*on_close)(void);
+  char name[56];
+};
+
+static void bye(void) { puts("bye"); }
+
+int main(void) {
+  struct session *s = malloc(sizeof *s);
+  if (!s)
+    return 1;
+  s->on_close = bye;
+  free(s);
+  for (int i = 0; i < 4000000; i++)
+    free(malloc(sizeof *s));
+  s->on_close();
+  return 0;
+}
+```
+
+```console run
+$ weavec-cc stale.c -o stale
+$ ./stale
+weavec: heap-use-after-free at stale.c:19:3: read of 8 bytes at 0x7c1f80000000
+    #0 0x55dd70b4d31c in main stale.c:19:3
+weavec: 0x7c1f80000000 is 0 bytes inside the 64-byte heap block of type 'struct session' at 0x7c1f80000000, released by thread T0:
+    #0 0x55dd70b4d24f in main stale.c:16:3
+weavec: the block was allocated by thread T0:
+    #0 0x55dd70b4d18d in main stale.c:12:23
+weavec: summary: heap-use-after-free at stale.c:19:3 in main (thread T0)
+```
+
+An ordinary allocator would have handed that memory out again on the first turn of the loop. WeaveC reuses a block only after a _sweep_ of the program's memory finds no pointer to it, and `s` still points here. So the report can show you both ends of the story: where the block was freed, and where it was allocated.
+
+## Read past a vector's elements
+
+C++ builds the same way, with `weavec-c++`. This vector holds one element but has room for eight, so the read stays inside its heap block:
+
+```cpp title="room.cpp"
+#include <iostream>
+#include <vector>
+
+int main() {
+  std::vector<int> scores;
+  scores.reserve(8);
+  scores.push_back(90);
+  const int *p = scores.data();
+  std::cout << p[3] << '\n';
+}
+```
+
+```console run
+$ weavec-c++ room.cpp -o room
+$ ./room
+weavec: container-overflow at room.cpp:9:16: read of 4 bytes at 0x76fd0000006c
+    #0 0x5598a8c703f0 in main room.cpp:9:16
+weavec: 0x76fd0000006c is 8 bytes past the elements of a container in the 32-byte heap object of type 'int' at 0x76fd00000060, allocated by thread T0:
+...
+weavec: summary: container-overflow at room.cpp:9:16 in main (thread T0)
+```
+
+The `...` stands for the allocation's stack, which passes through the standard library. WeaveC knows where the elements end as well as where the memory does.
+
+## See every failure in one run
+
+A build normally stops at the first bad access. While you explore, `-fweavec-checks=report` prints each failing place once and keeps going:
+
+```console run
+$ weavec-cc -fweavec-checks=report vec.c -o vec
+$ ./vec 5 2>&1 | grep -c summary
+1
+```
+
+Use it to survey a program, not to ship one: after a bad access, the program carries on with memory it should not have touched.
+
+## Next
+
+- [Add WeaveC to your build](/guides/build-integration/) and run your own tests.
+- [Read a report](/guides/reports/) covers every part, and every kind.
+- [Choose a level](/getting-started/levels/): a use after free like the one here can also be caught when you compile.

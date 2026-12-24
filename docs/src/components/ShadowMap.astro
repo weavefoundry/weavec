@@ -1,0 +1,120 @@
+---
+// Four granules of the heap and the shadow byte that describes each: a live
+// 24-byte object in a 32-byte slot, then a freed block (runtime/weavec_rt.h).
+const granules = [
+  { bytes: 16, kind: 'live', shadow: '21', says: 'all 16 bytes live' },
+  { bytes: 8, kind: 'live', shadow: '98', says: 'first 8 live' },
+  { bytes: 0, kind: 'freed', shadow: 'fd', says: 'freed' },
+  { bytes: 0, kind: 'freed', shadow: 'fd', says: 'freed' },
+];
+---
+
+<figure class="shadow-map not-content">
+  <div class="rows">
+    <div class="heads" aria-hidden="true">
+      <span>a 24-byte object</span><span>a freed block</span>
+    </div>
+    <div class="granules">
+      {
+        granules.map(({ bytes, kind, shadow, says }) => (
+          <div class={kind}>
+            <div class="bytes">
+              {Array.from({ length: 16 }, (_, index) => (
+                <i class:list={{ live: index < bytes, edge: bytes === 8 && index === 8 }} />
+              ))}
+            </div>
+            <code>{shadow}</code>
+            <span>{says}</span>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+  <figcaption>
+    <slot
+      >Top: 64 bytes of heap, 16 to a group. Below each group, the one shadow byte that describes
+      it. The values are codes: <code>98</code> says that the first 8 bytes may be used, and which color
+      the object has.</slot
+    >
+  </figcaption>
+</figure>
+
+<style>
+  .shadow-map {
+    margin: 1.75rem 0 0;
+  }
+  .heads,
+  .granules {
+    display: grid;
+    gap: 0.5rem;
+  }
+  .heads {
+    grid-template-columns: 1fr 1fr;
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-2);
+    margin-bottom: 0.375rem;
+  }
+  .granules {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .granules > div {
+    display: grid;
+    justify-items: center;
+    align-content: start;
+    gap: 0.375rem;
+    text-align: center;
+  }
+  .bytes {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 2px;
+  }
+  i {
+    height: 1.375rem;
+    border-radius: 2px;
+    background: repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--sl-color-gray-4) 45%, transparent) 0 1px,
+      transparent 1px 5px
+    );
+  }
+  i.live {
+    background: var(--live-soft);
+  }
+  i.edge {
+    border-inline-start: 2px solid var(--thread);
+  }
+  code {
+    margin-top: 0.25rem;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--sl-color-white);
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 0.125rem 0.75rem;
+  }
+  .freed code {
+    color: var(--trap);
+  }
+  @media (forced-colors: active) {
+    i {
+      border: 1px solid GrayText;
+    }
+    i.live {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+  span {
+    font-size: 0.875rem;
+    line-height: 1.35;
+    color: var(--sl-color-gray-2);
+  }
+  figcaption {
+    margin-top: 0.875rem;
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-3);
+  }
+</style>
