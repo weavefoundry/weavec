@@ -239,11 +239,8 @@ struct Flow {
   bool reached = false;
   std::map<Place, OwnerState> owners;
   std::map<const clang::VarDecl *, BorrowState> borrows;
-
-  bool operator==(const Flow &other) const {
-    return reached == other.reached && owners == other.owners &&
-           borrows == other.borrows;
-  }
+  /// The pointer parameters a test found null, on every path here.
+  std::set<const clang::VarDecl *> nulls;
 };
 
 } // namespace
@@ -268,8 +265,12 @@ static bool join(Flow &into, const Flow &from,
   bool changed = false;
   const auto merge = [&](OwnerState &mine, const OwnerState &theirs) {
     const OwnerState was = mine;
+    // What is below a null owner is nothing: the other side's says it.
+    if (mine.bits == StateNull && theirs.bits != StateNull)
+      mine.fresh = theirs.fresh;
+    else if (theirs.bits != StateNull || mine.bits == StateNull)
+      mine.fresh = mine.fresh && theirs.fresh;
     mine.bits |= theirs.bits;
-    mine.fresh = mine.fresh && theirs.fresh;
     if ((theirs.bits & StatePending) != 0 && mine.pending == nullptr)
       mine.pending = theirs.pending;
     if (mine.cause == nullptr) {
@@ -297,6 +298,11 @@ static bool join(Flow &into, const Flow &from,
   for (auto &[place, state] : added)
     into.owners.emplace(std::move(place), state);
   changed = changed || !added.empty();
+  changed = std::erase_if(into.nulls,
+                          [&](const clang::VarDecl *parameter) {
+                            return !from.nulls.contains(parameter);
+                          }) != 0 ||
+            changed;
   for (const auto &[variable, state] : from.borrows) {
     auto [found, inserted] = into.borrows.try_emplace(variable);
     BorrowState &mine = found->second;
@@ -372,6 +378,8 @@ private:
   /// Pointer parameters the body assigns: borrows that start as the
   /// caller's pointer, not the caller's pointer throughout.
   llvm::DenseSet<const clang::VarDecl *> reassigned;
+  /// Variables whose address the body takes: something else may assign them.
+  llvm::DenseSet<const clang::VarDecl *> addressed;
   bool emit = false;
   /// Caches of the two type questions asked most.
   mutable llvm::DenseMap<const void *, bool> ownerTypes;
@@ -990,6 +998,13 @@ private:
             relevant = effectOf(*call, i) != Effect::Borrow;
         }
       }
+      if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(statement);
+          unary != nullptr && unary->getOpcode() == clang::UO_AddrOf)
+        if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(
+                unary->getSubExpr()->IgnoreParens()))
+          if (const auto *variable =
+                  llvm::dyn_cast<clang::VarDecl>(reference->getDecl()))
+            addressed.insert(variable);
       if (const auto *declaration =
               llvm::dyn_cast<clang::DeclStmt>(statement)) {
         for (const clang::Decl *decl : declaration->decls())
@@ -1113,6 +1128,25 @@ private:
   // States
   //===--------------------------------------------------------------------===//
 
+  /// Whether `place` is below a pointer that holds no block here: a null
+  /// owner or parameter, or an owner whose block was given up. It names no
+  /// memory on this path.
+  [[nodiscard]] static bool nowhere(const Flow &flow, const Place &place) {
+    if (!place.path.empty() && place.path.front() == StepDeref &&
+        flow.nulls.contains(place.root))
+      return true;
+    Place holder{.root = place.root};
+    for (const std::uintptr_t step : place.path) {
+      if (step == StepDeref)
+        if (const auto found = flow.owners.find(holder);
+            found != flow.owners.end() && found->second.bits != 0 &&
+            (found->second.bits & (StateHolds | StatePending)) == 0)
+          return true;
+      holder.path.push_back(step);
+    }
+    return false;
+  }
+
   /// The state of a named owner place the flow has not recorded.
   [[nodiscard]] OwnerState absent(const Flow &flow, const Place &place) const {
     OwnerState state;
@@ -1121,6 +1155,10 @@ private:
       state.bits = StateNull;
       if (llvm::isa<clang::ParmVarDecl>(place.root))
         state.bits = StateHolds | StateNull;
+      return state;
+    }
+    if (nowhere(flow, place)) {
+      state.bits = StateNull;
       return state;
     }
     // The owner (or the local) whose bytes hold the place.
@@ -1147,8 +1185,6 @@ private:
       const auto found = flow.owners.find(holder);
       fresh = found != flow.owners.end() ? found->second.fresh
                                          : absent(flow, holder).fresh;
-      if (holder.path.empty() && llvm::isa<clang::ParmVarDecl>(place.root))
-        fresh = false;
     }
     state.bits = fresh ? StateNull : (StateHolds | StateNull);
     return state;
@@ -2618,6 +2654,9 @@ private:
       ownerFields(parameter->getType()->getPointeeType(), root.with(StepDeref),
                   dropped);
       for (const Place &place : dropped) {
+        // (`if (!v) return;`: a null pointer has nothing to leave.)
+        if (nowhere(flow, place))
+          continue;
         const OwnerState state = stateOf(flow, place);
         if ((state.bits & (StateHolds | StatePending)) == 0)
           continue;
@@ -2631,7 +2670,9 @@ private:
       }
     }
     for (const auto &[place, state] : flow.owners) {
-      if (place.path.empty() || (state.bits & StateMoved) == 0 ||
+      // (What a struct passed by value holds goes with the parameter.)
+      if (!llvm::is_contained(place.path, StepDeref) ||
+          (state.bits & StateMoved) == 0 ||
           !llvm::isa<clang::ParmVarDecl>(place.root))
         continue;
       if (const auto found = flow.owners.find(Place{.root = place.root});
@@ -2699,6 +2740,18 @@ private:
     const Located located = placeOf(lvalue);
     if (!located.known || !located.named)
       return;
+    // A parameter the body never assigns stays as the test found it.
+    if (!located.owner && located.place.path.empty() &&
+        llvm::isa<clang::ParmVarDecl>(located.place.root) &&
+        !reassigned.contains(located.place.root) &&
+        !addressed.contains(located.place.root)) {
+      if (nonNull && flow.nulls.contains(located.place.root))
+        infeasible = true;
+      if (!nonNull) {
+        flow.nulls.insert(located.place.root);
+        eraseBelow(flow, located.place);
+      }
+    }
     if (located.owner) {
       OwnerState state = stateOf(flow, located.place);
       if ((state.bits & (StateMoved | StatePending)) == 0) {
@@ -2795,7 +2848,11 @@ private:
     unsigned steps = 0;
     const unsigned limit = 64 * (count + 4);
     const auto absentOf = [this](const Flow &flow) {
-      return [this, &flow](const Place &place) { return absent(flow, place); };
+      return [this, &flow](const Place &place) {
+        // Memory a path does not have says nothing of its state.
+        return nowhere(flow, place) ? OwnerState{.fresh = true}
+                                    : absent(flow, place);
+      };
     };
     while (!work.empty()) {
       if (++steps > limit)
