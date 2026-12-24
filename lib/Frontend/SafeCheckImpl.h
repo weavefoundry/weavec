@@ -15,6 +15,7 @@
 #ifndef WEAVEC_LIB_FRONTEND_SAFECHECKIMPL_H
 #define WEAVEC_LIB_FRONTEND_SAFECHECKIMPL_H
 
+#include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/SafeCheck.h"
 
 #include "clang/AST/Type.h"
@@ -162,6 +163,13 @@ void checkUndefined(
 /// RFC 0051 §8: the calls of `function` that register a signal handler
 /// (the table's `handler` rows), for the audit of code that is not safe.
 [[nodiscard]] unsigned countHandlers(const clang::FunctionDecl &function);
+
+/// The library table's row for a direct call.
+core::LibraryMatch rowOf(const clang::CallExpr &call);
+
+/// Whether what a call returns may point into what argument `index` points
+/// to: a `lifetimebound` parameter, or a row's `ptr:of(aN)`.
+bool resultPointsInto(const clang::CallExpr &call, unsigned index);
 
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.

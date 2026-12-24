@@ -513,16 +513,6 @@ private:
         }));
   }
 
-  /// The library table's row for a direct call.
-  [[nodiscard]] static core::LibraryMatch rowOf(const clang::CallExpr &call) {
-    const clang::FunctionDecl *callee = call.getDirectCallee();
-    if (callee == nullptr || callee->getIdentifier() == nullptr)
-      return {};
-    return core::LibrarySpec::shipped()
-        .lookup(callee->getName().str(), call.getNumArgs())
-        .value_or(core::LibraryMatch{});
-  }
-
   [[nodiscard]] static const clang::FunctionProtoType *
   prototypeOf(const clang::CallExpr &call) {
     if (const clang::FunctionDecl *callee = call.getDirectCallee())
@@ -920,9 +910,8 @@ private:
       const clang::FunctionDecl *callee = call->getDirectCallee();
       if (callee == nullptr)
         return {};
-      for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
-           ++i) {
-        if (!callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>())
+      for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+        if (!resultPointsInto(*call, i))
           continue;
         Located located = pointeeOf(call->getArg(i));
         if (!located.known)
@@ -1311,11 +1300,10 @@ private:
     // What a call returns through a `lifetimebound` parameter is below its
     // argument (amendment 9), kept in a local or not.
     if (value.kind == Value::Kind::Other && value.call != nullptr)
-      if (const clang::FunctionDecl *callee = value.call->getDirectCallee()) {
+      if (value.call->getDirectCallee() != nullptr) {
         bool bound = false;
-        for (unsigned i = 0;
-             i < value.call->getNumArgs() && i < callee->getNumParams(); ++i)
-          if (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>()) {
+        for (unsigned i = 0; i < value.call->getNumArgs(); ++i)
+          if (resultPointsInto(*value.call, i)) {
             const clang::Expr *argument = value.call->getArg(i);
             const clang::QualType given =
                 argument->IgnoreParenImpCasts()->getType();
@@ -1773,9 +1761,8 @@ private:
     const clang::FunctionDecl *callee = call.getDirectCallee();
     if (callee == nullptr)
       return borrow;
-    for (unsigned i = 0; i < call.getNumArgs() && i < callee->getNumParams();
-         ++i) {
-      if (!callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>())
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      if (!resultPointsInto(call, i))
         continue;
       const Value value = classify(call.getArg(i));
       for (const Anchor &anchor : reachOf(flow, value))

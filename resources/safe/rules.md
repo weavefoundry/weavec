@@ -599,6 +599,20 @@ Say what the function does with it:
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
 | Puts it in a local struct, to pass on | A `WEAVEC_BORROWED` field in that struct |
 
+What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
+
+```c rejected
+const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
+  return strrchr(path, '.');
+}
+```
+
+```c accepted
+const char *extension(const char *WEAVEC_NULL_TERMINATED path WEAVEC_LIFETIMEBOUND) {
+  return strrchr(path, '.');
+}
+```
+
 ### Locals that a library keeps
 
 The address of a local is not given to a library that keeps it, since the local is gone when the library uses it. Use a global, a static local or a heap block.

@@ -413,6 +413,27 @@ static void listLocalTypes(const clang::ASTContext &ast, SafeUnit &unit) {
   }
 }
 
+core::LibraryMatch rowOf(const clang::CallExpr &call) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  if (callee == nullptr || callee->getIdentifier() == nullptr)
+    return {};
+  return core::LibrarySpec::shipped()
+      .lookup(callee->getName().str(), call.getNumArgs())
+      .value_or(core::LibraryMatch{});
+}
+
+bool resultPointsInto(const clang::CallExpr &call, unsigned index) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  if (callee == nullptr || index >= call.getNumArgs())
+    return false;
+  if (index < callee->getNumParams() &&
+      callee->getParamDecl(index)->hasAttr<clang::LifetimeBoundAttr>())
+    return true;
+  const core::LibraryMatch row = rowOf(call);
+  return row.entry != nullptr && row.entry->resultOf &&
+         row.rowArgument(index) == static_cast<int>(*row.entry->resultOf);
+}
+
 namespace {
 
 /// The parameters' and result's bounds a declaration gives (§2).
@@ -1632,6 +1653,7 @@ private:
         assigned;
     llvm::DenseSet<const clang::VarDecl *> addressed;
     collectAssignments(function.getBody(), assigned, addressed);
+    collectOrigins(function.getBody());
     for (auto &[variable, values] : assigned)
       localBounded[variable] = true;
     for (const clang::VarDecl *variable : addressed)
@@ -1655,20 +1677,94 @@ private:
         if (addressed.contains(variable))
           continue;
         bool isBounded = true;
-        Origins origins = localOrigins[variable];
-        const std::size_t before = origins.size();
-        for (const clang::Expr *value : values) {
+        for (const clang::Expr *value : values)
           isBounded = isBounded && bounded(value);
-          for (const clang::NamedDecl *origin : originsOf(value))
-            origins.insert(origin);
-        }
-        if (isBounded != localBounded[variable] || origins.size() != before) {
+        if (isBounded != localBounded[variable]) {
           localBounded[variable] = isBounded;
-          localOrigins[variable] = std::move(origins);
           changed = true;
         }
       }
     }
+  }
+
+  /// What each pointer variable of the function, a parameter too, may be
+  /// given: by an assignment, or by a library call that stores a pointer
+  /// into another argument in it (`strtol(s, &end, 10)`).
+  void collectOrigins(const clang::Stmt *body) {
+    llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
+        given;
+    const auto pointerOf =
+        [](const clang::Expr *lvalue) -> const clang::VarDecl * {
+      const auto *reference =
+          llvm::dyn_cast<clang::DeclRefExpr>(lvalue->IgnoreParenImpCasts());
+      const auto *variable =
+          reference == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      return variable != nullptr && variable->hasLocalStorage() &&
+                     variable->getType()->isPointerType()
+                 ? variable
+                 : nullptr;
+    };
+    const auto collect = [&](const clang::Stmt *statement,
+                             const auto &self) -> void {
+      if (statement == nullptr)
+        return;
+      if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(statement))
+        for (const clang::Decl *decl : declaration->decls())
+          if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
+              variable != nullptr && isLocalPointer(*variable) &&
+              variable->hasInit())
+            given[variable].push_back(variable->getInit());
+      if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(statement);
+          op != nullptr && op->getOpcode() == clang::BO_Assign)
+        if (const clang::VarDecl *variable = pointerOf(op->getLHS()))
+          given[variable].push_back(op->getRHS());
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
+        for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+          const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+              call->getArg(i)->IgnoreParenCasts());
+          if (address == nullptr || address->getOpcode() != clang::UO_AddrOf)
+            continue;
+          if (const clang::VarDecl *variable = pointerOf(address->getSubExpr()))
+            if (const clang::Expr *into = storedInto(*call, i))
+              given[variable].push_back(into);
+        }
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    collect(body, collect);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &[variable, values] : given) {
+        Origins origins;
+        for (const clang::Expr *value : values)
+          for (const clang::NamedDecl *origin : originsOf(value))
+            origins.insert(origin);
+        Origins &known = localOrigins[variable];
+        const std::size_t before = known.size();
+        known.insert(origins.begin(), origins.end());
+        changed = changed || known.size() != before;
+      }
+    }
+  }
+
+  /// The argument the pointer that a library call stores behind argument
+  /// `index` points into.
+  static const clang::Expr *storedInto(const clang::CallExpr &call,
+                                       unsigned index) {
+    const core::LibraryMatch row = rowOf(call);
+    if (row.entry == nullptr)
+      return nullptr;
+    const int at = row.rowArgument(index);
+    const core::LibraryParam *param =
+        at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+    if (param == nullptr || !param->into)
+      return nullptr;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i)
+      if (row.rowArgument(i) == static_cast<int>(*param->into))
+        return call.getArg(i);
+    return nullptr;
   }
 
   static void collectAssignments(
@@ -1828,7 +1924,10 @@ private:
         !holdsBorrowed(e->getType(), ast))
       return;
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
-      if (cast->getCastKind() != clang::CK_ArrayToPointerDecay)
+      // An array in what a parameter points to is there as long as that is.
+      if (cast->getCastKind() == clang::CK_ArrayToPointerDecay)
+        addAddressOrigins(cast->getSubExpr(), origins);
+      else
         addOrigins(cast->getSubExpr(), origins);
       return;
     }
@@ -1841,6 +1940,14 @@ private:
                            EscapesAnnotation) &&
             !hasAnnotation(annotationsOf(parameter->getType(), ast),
                            OwnedAnnotation))
+          origins.insert(parameter);
+        // (One given another value is a borrow of that, too.)
+        if (const auto found = localOrigins.find(parameter);
+            found != localOrigins.end())
+          origins.insert(found->second.begin(), found->second.end());
+        // A struct taken by value holds the caller's borrowed pointers.
+        if (parameter->getType()->isRecordType() &&
+            holdsBorrowed(parameter->getType(), ast))
           origins.insert(parameter);
         return;
       }
@@ -1905,13 +2012,21 @@ private:
       return;
     }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
-      const clang::FunctionDecl *callee = call->getDirectCallee();
-      if (callee == nullptr)
-        return;
-      for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
-           ++i)
-        if (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>())
-          addOrigins(call->getArg(i), origins);
+      for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+        if (!resultPointsInto(*call, i))
+          continue;
+        const clang::Expr *from = call->getArg(i);
+        // `strtok_r(NULL, d, &save)`: into what `save` was left in.
+        if (from->isNullPointerConstant(
+                ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+            clang::Expr::NPCK_NotNull) {
+          for (unsigned j = 0; j < call->getNumArgs(); ++j)
+            if (storedInto(*call, j) == from)
+              addOrigins(call->getArg(j), origins);
+          continue;
+        }
+        addOrigins(from, origins);
+      }
     }
   }
 
@@ -1936,9 +2051,15 @@ private:
     if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e))
       if (const auto *variable =
               llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
-          variable != nullptr && variable->hasLocalStorage() &&
-          holdsBorrowed(variable->getType(), ast))
-        origins.insert(variable);
+          variable != nullptr && variable->hasLocalStorage()) {
+        if (holdsBorrowed(variable->getType(), ast))
+          origins.insert(variable);
+        // `&p`, for a pointer that is borrowed: through it, `p` is.
+        else if (variable->getType()->isPointerType())
+          if (const auto found = localOrigins.find(variable);
+              found != localOrigins.end())
+            origins.insert(found->second.begin(), found->second.end());
+      }
   }
 
   /// How an error names an origin.
