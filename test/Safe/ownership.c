@@ -2,6 +2,7 @@
 // owner-moved, owner-leak, owner-source, owner-path, owner-slot,
 // stale-borrow and call-alias.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+#define _GNU_SOURCE
 #include <weavec.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -456,3 +457,65 @@ void dropValue(struct vec v) { free(v.data); }
 void leakValue(struct vec v) {
   v.cap = 0;
 } // expected-error {{returning while 'v.data' may still own its block [weavec-safe:owner-leak]}}
+
+// A pointer to an owner hands the owner over for the call: the callee keeps
+// it, or releases it before it stores another, and is checked to.
+int node_add(struct node *WEAVEC_OWNED *head, int v) {
+  while (*head)
+    head = &(*head)->next;
+  struct node *n = calloc(1, sizeof *n);
+  if (!n)
+    return -1;
+  n->v = v;
+  *head = n;
+  return 0;
+}
+void node_reset(struct node *WEAVEC_OWNED *head) {
+  *head = NULL; // expected-error {{'*head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
+}
+int addTwice(void) {
+  struct node *head = NULL;
+  if (node_add(&head, 1) || node_add(&head, 2)) {
+    node_drop(head);
+    return -1;
+  }
+  node_drop(head);
+  return 0;
+}
+int addAndLeak(void) {
+  struct node *head = NULL;
+  return node_add(&head, 1);
+} // expected-error@-1 {{returning while 'head' may still own its block [weavec-safe:owner-leak]}}
+int addToReleased(struct node *WEAVEC_OWNED head) {
+  node_drop(head);
+  int r = node_add(&head, 1); // expected-error {{'head' is used after it was moved to 'node_drop' [weavec-safe:owner-moved]}}
+  node_drop(head);
+  return r;
+}
+int addThrough(struct node *WEAVEC_OWNED *head) {
+  node_drop(*head);
+  return node_add(head, 1); // expected-error {{'*head' is used after it was moved to 'node_drop' [weavec-safe:owner-moved]}}
+}
+int borrowAcross(void) {
+  struct node *head = NULL;
+  int r = node_add(&head, 1);
+  struct node *first = head;
+  r += node_add(&head, 2);
+  if (first)
+    r += first->v; // expected-error@-1 {{'first' points into what 'head' owned before it was replaced [weavec-safe:stale-borrow]}}
+  node_drop(head);
+  return r;
+}
+void strings_sort(char *WEAVEC_OWNED *WEAVEC_COUNTED_BY(n) v, size_t n);
+char acrossElements(char *WEAVEC_OWNED *WEAVEC_COUNTED_BY(n) v, size_t n) {
+  char *s = v[0];
+  strings_sort(v, n);
+  return s ? s[0] : 0; // expected-error {{stale-borrow}}
+}
+int printed(int n) {
+  char *line = NULL;
+  int r = asprintf(&line, "%d", n);
+  r += asprintf(&line, "%d", n + 1); // expected-error {{'line' is replaced by 'asprintf' while it may still own its block [weavec-safe:owner-leak]}}
+  free(line);
+  return r;
+}

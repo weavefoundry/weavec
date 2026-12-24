@@ -546,8 +546,10 @@ private:
     Consume,
     Release,
     Realloc,
-    /// The call stores an owner through the argument; `Replace` drops what
-    /// was there first, `Update` reallocates it.
+    /// The call stores an owner through the argument. `Replace` drops what
+    /// was there without a look, as `asprintf` does; `Update` takes it over:
+    /// `getline`, which reallocates it, and a function of the program, which
+    /// is checked to release it, or to keep it, itself.
     Replace,
     Update,
   };
@@ -577,7 +579,7 @@ private:
       return Effect::Consume;
     if (!type.isNull() && type->isPointerType() &&
         isOwnerType(type->getPointeeType()))
-      return Effect::Replace;
+      return Effect::Update;
     return Effect::Borrow;
   }
 
@@ -971,6 +973,8 @@ private:
       if (isOwnerType(parameter->getType()) ||
           hasAnnotation(annotationsOf(parameter->getType(), ast),
                         DropsAnnotation) ||
+          (parameter->getType()->isPointerType() &&
+           isOwnerType(parameter->getType()->getPointeeType())) ||
           (parameter->getType()->isRecordType() &&
            holdsOwners(parameter->getType())))
         relevant = true;
@@ -2173,23 +2177,27 @@ private:
       }
       case Effect::Replace:
       case Effect::Update: {
-        const Value &value = argument.value;
-        if (value.kind != Value::Kind::Address || !value.place.owner)
+        const Located target = pointeeOf(expression);
+        if (!target.known || !target.owner)
           break;
-        if (value.place.named) {
+        if (target.named) {
           if (argument.effect == Effect::Replace)
-            dropCheck(flow, value.place.place, expression,
+            dropCheck(flow, target.place, expression,
                       "is replaced by '" + calleeName(call) + "'");
+          else
+            useOwner(flow, target, expression);
           OwnerState next;
           next.bits = StateHolds | StateNull;
           next.since = &call;
-          flow.owners[value.place.place] = next;
-          eraseBelow(flow, value.place.place);
-          endBelow(flow, value.place.place, How::Replaced, &call);
+          flow.owners[target.place] = next;
+          eraseBelow(flow, target.place);
+          endBelow(flow, target.place, How::Replaced, &call);
         } else {
-          checkPath(value.place, expression, How::Replaced);
-          endUnnamed(flow, value.place, How::Replaced, &call);
+          checkPath(target, expression, How::Replaced);
+          endUnnamed(flow, target, How::Replaced, &call);
         }
+        // (The elements of an array, and what is below them.)
+        endReach(flow, argument, expression, call);
         break;
       }
       case Effect::Borrow:

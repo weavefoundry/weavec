@@ -185,6 +185,8 @@ void list_remove(struct node *WEAVEC_OWNED *head, int value) {
 }
 ```
 
+Call it with the address of an owner: `list_remove(&list->head, 3)`. The owner may hold a block before the call and after it. The function answers for what it finds there: it cannot store over a block that it has not freed or moved.
+
 ### Find and replace
 
 A function that returns a pointer into a structure, such as `map_find`, gives its caller something to read. The caller cannot free or replace what that entry owns, which is [owner-path](/reference/rules/owner-path/). So the function that replaces a value does its own search:
