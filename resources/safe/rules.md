@@ -1895,7 +1895,7 @@ struct Doc { std::variant<std::vector<long>, std::string> data; };
 void replace(std::shared_ptr<Doc> &doc) { doc = std::make_shared<Doc>(); }
 ```
 
-There are five ways out: own the object, take it as a parameter, put what changes in a `weavec::cell`, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`.
+There are five ways out: own the object, take it as a parameter, put what changes in a `weavec::cell`, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`. For an object that you share with `std::shared_ptr`, choose the cell. `WEAVEC_ALIASED` is for objects that others reach through plain pointers.
 
 #### Shared by one thread
 
@@ -2658,6 +2658,13 @@ static std::vector<std::string> Log;
 thread_local std::vector<std::string> Log;
 const std::vector<int> Primes{2, 3, 5};
 static std::atomic<int> Requests{0};
+```
+
+A `const` global may hold views, such as `std::string_view`, if they come from string literals or from other globals:
+
+```cpp accepted
+struct Case { std::string_view source, expected; };
+const std::vector<Case> Cases{{"1 + 1", "2"}, {"2 * 3", "6"}};
 ```
 
 If code outside the rules looks after a global, mark it `WEAVEC_GUARDED`. The audit lists who uses it.

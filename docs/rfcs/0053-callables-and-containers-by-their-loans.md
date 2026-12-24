@@ -803,6 +803,29 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     (`entries.push_back({1, task})`, a local `Entry` first, a function that
     takes an `Entry` by value). What such an object is made from is read
     through braces, constructors, copies and locals.
+32. **A reference to a polymorphic object points into its owner (§6).** D5
+    let a call on a holder of a polymorphic object return "by its type
+    only": meant for a result by value, it was applied to `*p`, `p->…`,
+    `p.get()` and `shapes[0]` too, and a borrow of `*p` outlived
+    `p.reset()`. A reference or pointer result points into the object it is
+    taken from, whatever its class. And an object of a class of the program
+    with virtual functions that is not `final` may be of a derived class,
+    whose members the search of the types does not see: it reaches
+    everything (`const std::string &label() const` of a base that has no
+    string); a base subobject or a member of the class is of just the class.
+33. **What a class of the library holds (§5).** The library's classes were
+    read as the program's, by their members, and `pthread_mutex_t`'s, a
+    tree node's or a path's pointers made a view of any class with a
+    `std::mutex`, a `std::map` or a `std::filesystem::path`. A library
+    template with a destructor to run is what its type arguments are; a
+    library class that is no template is what its public members are
+    (`std::from_chars_result` still points into its text); only one with no
+    destructor to run, or that Clang marks `gsl::Pointer`, is read by its
+    members. An object made from a view that none of its members could name,
+    nor what the view points to, copied it: `std::make_unique<Scan>(text)`
+    for a `Scan` with a `std::string` is returned as a
+    `std::unique_ptr<Base>`. The notes of `stale-borrow` and `escape` on an
+    object of the program's class name the member that holds the borrow.
 
 ## Measured gates
 
