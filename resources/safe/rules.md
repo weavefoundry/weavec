@@ -1,29 +1,53 @@
 # The rules of Safe C and Safe C++
 
-A safe function (`WEAVEC_SAFE`, or every function of a unit compiled with `-fweavec-safe`) is checked against these rules when it compiles. Each error ends with the rule's identifier, `[weavec-safe:<rule>]`, and `weavec-cc --weavec-explain <rule>` (or `weavec-c++`) prints the rule's section of this page; `--weavec-explain all` prints all of it. Every rule is decided inside one function, from the declarations it can see. A rule rejects a construct and says what to write instead: none tries to prove that code it does not accept is correct. What cannot be written in a safe function goes in a small `WEAVEC_GUARDED` helper, which `weavec-cc --weavec-audit` lists.
+A safe function is checked against these rules when it compiles. A function is safe when it is marked `WEAVEC_SAFE`, and so is every function in a file compiled with `-fweavec-safe`.
 
-A rule that both languages have says first what it means in C, then, under _In C++_, what it means there. [`safe-cxx`](#safe-cxx) is the page to read before writing safe C++: the kinds of pointer its rules are stated over.
+Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec-cc --weavec-explain owner-leak` prints that rule's section of this page, and `--weavec-explain all` prints everything.
 
-The C examples below include `<weavec.h>`, `<signal.h>`, `<stdbool.h>`, `<stddef.h>`, `<stdio.h>`, `<stdlib.h>` and `<string.h>`; the C++ ones `<weavec.h>`, `<bit>`, `<csignal>` and the standard library's containers, strings, smart pointers and algorithms, as C++20. The design is in [RFC 0041](/rfcs/0041-safe-c/) (bounds), [RFC 0042](/rfcs/0042-typed-memory/) (typed memory), [RFC 0043](/rfcs/0043-ownership/) (ownership), [RFC 0044](/rfcs/0044-safe-cxx/) (C++), [RFC 0046](/rfcs/0046-thread-safety/) (threads), [RFC 0047](/rfcs/0047-conversion-in-place/) (bounds and aliased classes in C++, converting existing code), [RFC 0048](/rfcs/0048-safe-code-without-the-shadow/) (kept parameters, ends, what a fast build believes) and [RFC 0054](/rfcs/0054-one-of-several-types/) (tagged unions, checked conversions). The thread examples include `<atomic>`, `<condition_variable>`, `<future>`, `<mutex>`, `<shared_mutex>` and `<thread>` too.
+The rules look at one function at a time, with the declarations it can see. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec-cc --weavec-audit` lists.
+
+Where C and C++ share a rule, the C part comes first and _In C++_ follows. Before you write Safe C++, read [`safe-cxx`](#safe-cxx).
+
+The examples include `<weavec.h>` and the standard headers they need. The C++ ones are C++20.
 
 ## safe-cxx
 
-Not a rule: what the rules of safe C++ are about. `weavec-c++ -fweavec-safe` checks every function the unit defines in its own files (not the standard library's or anything else behind `-isystem`), each lambda, and each instantiation of its templates. The checked build (`-fweavec-safe-checks=full`, the default of a compile without optimization) compiles a safe C++ function exactly as without the flag: every guard and every check of the hardened standard library stays, so what the rules do not see still stops when it runs. The fast build, the default with optimization, checks the function against what it holds instead: a pointer's type, a bound, a string's terminator (RFC 0048).
+This is not a rule. It explains the words that the rules of Safe C++ use.
 
-Every pointer, reference and object in a safe function is one of four kinds:
+`weavec-c++ -fweavec-safe` checks every function that your own files define, with their lambdas and each instantiation of their templates. It does not check the standard library, or anything else that comes from a system include directory.
 
-- An **owner** is an object: a local, a member, an element, and what a `std::vector`, a `std::string`, a `std::unique_ptr` or a `std::optional` holds. Destructors release, so a safe function writes no `new` and no `delete` ([`raw-owner`](#raw-owner)).
-- A **borrow** is a reference, a pointer, an iterator, a `std::string_view`, a `std::span` or a lambda that captures by reference, kept in a local or passed down a call. It ends when what it points into is destroyed, moved, assigned, or changed by anything that is not `const`; using it afterwards is [`stale-borrow`](#stale-borrow). A member function that has a `const` overload with the same parameters (`operator[]`, `at`, `begin`, `find`) only gives access and ends nothing.
-- A **view** is an object whose type holds a borrow: a struct with a `std::string_view` or a reference member, a `std::vector<std::string_view>`, a `std::function` made from a lambda that captures by reference. The rules follow it like a borrow: it is not used after what it points into ended, and it is not returned or stored where it would outlive that ([`escape`](#escape)).
-- A **reference** is a raw pointer kept in a member or in a container's element. The rules do not follow it: the checked build's guards check it when it is used, and the fast build believes it points to an object of its type, live or released. What an object owns is not changed through one, nor through a `std::shared_ptr`, unless its class is declared `WEAVEC_ALIASED` ([`owner-path`](#owner-path)). A function that keeps the address of what a parameter refers to, or of `this`, says so with `WEAVEC_ESCAPES` ([`escape`](#escape)); a local whose address is kept lives in typed memory for its scope.
+### Four kinds of pointer
 
-A raw pointer points to one object unless its declaration, an array or the library says how many: Safe C's bounds (`WEAVEC_COUNTED_BY(n)`, `WEAVEC_ENDED_BY(e)`, `WEAVEC_NULL_TERMINATED` and the rest) mean the same in C++, on parameters, results, members and globals; an array keeps its length when it becomes a pointer; a container's `data()` has its `size()` elements; `main`'s `argv` has `argc`. Such a pointer is indexed and stepped, and each access is compared with its bound when it runs ([`index-single`](#index-single), [`call-args`](#call-args), [`counted-pair`](#counted-pair), [`field-address`](#field-address)). A `std::span` is the same thing as a type; existing code keeps its pointers and declares their bounds.
+Every object, reference and pointer in a safe function is one of these:
 
-A value of one of several types is a `std::variant`, a class hierarchy, or a union with a tag. A `static_cast` to a derived class, a `static_cast` from `void *`, and a member of a union that says its tag (`WEAVEC_TAGGED_BY`, `WEAVEC_WHEN`) are checked when they run, in both builds: `bad-cast` when the object is not of the type, `union-member` when the tag says another member ([`pointer-cast`](#pointer-cast), [`union-pointer`](#union-pointer), [RFC 0054](/rfcs/0054-one-of-several-types/)).
+- An **owner** is an object: a local, a member, an element, and whatever a `std::vector`, `std::string`, `std::unique_ptr` or `std::optional` holds. Destructors release things, so safe code writes no `new` and no `delete` ([`raw-owner`](#raw-owner)).
+- A **borrow** is a reference, pointer or iterator in a local variable or a parameter. So is a `std::string_view`, a `std::span`, or a lambda that captures by reference. It ends when what it points into is destroyed, moved, assigned or changed. Using it after that is [`stale-borrow`](#stale-borrow).
+- A **view** is an object that contains a borrow, such as a struct with a `std::string_view` member or a `std::vector<std::string_view>`. It follows the rules of a borrow. It also may not be returned or stored where it would outlive what it points into ([`escape`](#escape)).
+- A **reference** is a raw pointer kept in a member or in a container's element. The rules do not follow it. You can read through it, but not change what its object owns, unless that object's class is declared `WEAVEC_ALIASED` ([`owner-path`](#owner-path)).
 
-The other flow rules are [`owner-moved`](#owner-moved) (an object used after `std::move`) and [`call-alias`](#call-alias). The rules of single expressions are [`index-single`](#index-single), [`pointer-cast`](#pointer-cast), [`pointer-bytes`](#pointer-bytes), [`union-pointer`](#union-pointer), [`int-to-pointer`](#int-to-pointer), [`variadic`](#variadic), [`no-asm`](#no-asm), [`assumed`](#assumed), [`signal-handler`](#signal-handler), [`unsafe-block`](#unsafe-block), [`bad-annotation`](#bad-annotation) and [`not-modeled`](#not-modeled). Rules without an _In C++_ part are C's. A safe function has no behavior the language leaves undefined ([RFC 0051](/rfcs/0051-nothing-undefined/)): what no rule rejects is defined or stops when it runs ([`defined`](#defined)), safe units that disagree do not link ([`definition-mismatch`](#definition-mismatch)), and `--weavec-explain undefined` lists every item of the two languages' lists and what disposes of it.
+A member function that has a `const` twin with the same parameters, such as `operator[]`, `at`, `begin` or `find`, only gives access. It ends no borrow.
 
-Threads add three facts about a type, each read from its structure ([RFC 0046](/rfcs/0046-thread-safety/)). A type is **sendable** when a value of it can be handed to another thread: what it owns is its own, and every pointer it holds points to something shareable (`std::vector<std::string>`, `std::unique_ptr<Job>`, a `std::future<int>`; not a `std::string_view`, a `std::shared_ptr<State>` of a plain struct, or a `std::function`, whose type does not say what it captured). A type is **shareable** when two threads can use one object of it at once: an atomic, a condition variable, a `std::mutex`, or a class each of whose members is shareable, `const` and frozen, a thread member, or guarded by the class's one lock member (a **locked class**). A type is **frozen** when an object of it reached only through `const` is never written: no `mutable` member that is not shareable, and no pointer to what is not shareable. Then: what a thread is given by value is sendable ([`thread-send`](#thread-send)); what it reaches by reference, and every global, is shareable or a `const` object of frozen type ([`thread-share`](#thread-share)), or a local the function lends it and keeps off until the thread ends ([`thread-lent`](#thread-lent)); a locked member is used only while a guard on its lock lives ([`lock-held`](#lock-held)). Nothing of this changes what is compiled: these rules have no check behind them at run time.
+### Bounds
+
+A raw pointer can say how far it reaches, with the same annotations as in Safe C: `WEAVEC_COUNTED_BY(n)`, `WEAVEC_ENDED_BY(end)`, `WEAVEC_NULL_TERMINATED` and the others. They go on parameters, results, members and globals. Arrays, `data()` and `main`'s `argv` have their bounds already. A `std::span` says the same thing with a type.
+
+The rules about them are [`index-single`](#index-single), [`call-args`](#call-args), [`counted-pair`](#counted-pair) and [`field-address`](#field-address).
+
+### Values of several types
+
+Use a `std::variant`, a class hierarchy, or a union with a tag. Going from a base class to a derived one with `static_cast` is checked when it runs, and so is a cast from `void *` ([`pointer-cast`](#pointer-cast)). A tagged union is checked against its tag ([`union-pointer`](#union-pointer)).
+
+### Threads
+
+Three facts about a type decide what threads may do with it. The compiler reads them from the type's structure.
+
+- **Sendable:** a value can be handed to another thread. It owns what it holds, and any pointer in it points to something shareable. A `std::vector<std::string>` is sendable. A `std::string_view` is not, and neither is a `std::function`, whose type does not say what it captured.
+- **Shareable:** two threads can use one object at the same time. Atomics and mutexes are shareable. So is a **locked class**, which has one mutex that guards its other members.
+- **Frozen:** an object reached only through `const` is never written. A class with a plain `mutable` member is not frozen.
+
+The rules are [`thread-send`](#thread-send), [`thread-share`](#thread-share), [`thread-lent`](#thread-lent) and [`lock-held`](#lock-held). Nothing checks these when the program runs.
+
+### An example
 
 ```cpp accepted
 struct Item { int id = 0; std::string name; };
@@ -34,38 +58,44 @@ public:
   const Item *find(int id) const {
     for (const Item &item : items_)
       if (item.id == id)
-        return &item;                 // a borrow of what the caller lent
+        return &item;  // a borrow of what the caller lent
     return nullptr;
   }
   std::vector<std::string> names() const {
-    std::vector<std::string> out;     // owns its strings
+    std::vector<std::string> out;  // owns its strings
     for (const Item &item : items_)
       out.push_back(item.name);
     return out;
   }
 private:
-  std::vector<Item> items_;           // an owner
+  std::vector<Item> items_;  // an owner
 };
 ```
 
+Design: [RFC 0044](/rfcs/0044-safe-cxx/), and [RFC 0046](/rfcs/0046-thread-safety/) for threads.
+
 ## fix
 
-Not a rule: what an error's fix is, and how to apply them all ([RFC 0049](/rfcs/0049-errors-that-carry-their-fix/)). When the compiler can write what an error asks for, the note under the error says the text and where, and carries it as a fix-it (`-fdiagnostics-parseable-fixits` prints it; an editor offers it):
+This is not a rule. It explains the fixes that errors carry, and how to apply them all.
+
+When the compiler can write what an error asks for, the note under the error shows the text and where it goes. Editors can apply it, and `-fdiagnostics-parseable-fixits` prints it for tools:
 
 ```text
 slice.h:13:49: error: 'data_' points to one object and cannot be indexed or offset [weavec-safe:index-single]
 slice.h:24:15: note: fix (likely): declare it 'const char *WEAVEC_COUNTED_BY(size_) data_'; 'size_' is its count in the call to 'memcmp' at line 19
 ```
 
-A fix has a level:
+### How sure it is
 
-- **certain**: it states what the function with the error already does: it keeps the parameter (`WEAVEC_ESCAPES`, [`escape`](#escape)), it returns the end of its own bound (`WEAVEC_COUNTED_BY(0)`, [`call-args`](#call-args)), a global is never assigned (`const`, [`thread-share`](#thread-share)), another declaration of the function says it ([`bad-annotation`](#bad-annotation)).
-- **likely**: a fact about a declaration that every use the compiler read agrees with: a library call that pairs the pointer with a count, a comparison that bounds its index or the pointer, a byte tested against zero, constant indices only, a bound that flows in from what it is set from or out to where it is stored, a result that is always one parameter (`WEAVEC_LIFETIMEBOUND`). Each use is read inside the function it is in; the note says which one.
-- **choice**: two facts disagree, or the edit is a design decision (`WEAVEC_ALIASED` on a class, [`owner-path`](#owner-path)). It is printed, never written.
+- **certain:** the fix states what the function already does. For example, it keeps the parameter, so the parameter is `WEAVEC_ESCAPES`.
+- **likely:** every use that the compiler read agrees. For example, a library call pairs the pointer with a count. The note names the use.
+- **choice:** the uses disagree, or it is a design decision. The compiler prints it and never writes it.
 
-A pointer member of a class of plain values (no destructor, copy, move, base or virtual function, members that are scalars, pointers and views) that stores a parameter is a view's: the first fix is `WEAVEC_BORROWED` on the member, the second `WEAVEC_ESCAPES` on the parameter. A fix is text in the source and nothing else: the rules check an annotation the compiler wrote as one a person wrote, and nothing at run time trusts it more.
+A fix is only text in your source. The rules check an annotation that the compiler wrote like one that you wrote.
 
-`weavec-cc --weavec-fix` applies them over a project. Survey the build first (`-fweavec-safe-survey -fweavec-ledger=ledger/`), then:
+### Apply them all
+
+Survey the build first, with `-fweavec-safe-survey -fweavec-ledger=ledger/`. Then:
 
 ```text
 $ weavec-c++ --weavec-fix -j8 ledger/
@@ -75,11 +105,24 @@ weavec: fix: marked 14 files WEAVEC_SAFE_FILE
 weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 have a choice or a fix withdrawn, 266 have no fix
 ```
 
-Or give it a compile command: `weavec-c++ --weavec-fix -- weavec-c++ -std=c++20 -c parser.cpp`. Each round writes the certain fixes and the likely ones every unit agrees on, on every declaration of the function; runs the rules again on the units an edit reached (their recorded commands, with `-fsyntax-only`); and takes out a likely fix that brought an error with no fix (or a round that broke a compile), which is not tried again. When a round applies nothing it marks the files left with no error `WEAVEC_SAFE_FILE`. It refuses a file that changed since its ledger was written. `--dry-run` prints the first round as a diff and writes nothing; `--level=certain` writes no likely fix; `--only=<dir>,...` limits the files it edits; `--no-mark` marks none. `weavec-fix/weavec-fix.json`, beside the ledgers, logs each fix, its evidence, and what was taken out and why; `--weavec-audit weavec-fix/ledger` prints what is left: the choices, most errors first, and the errors with no fix by file. Review the diff (`git diff`) as a person's: a likely bound is a fact the uses agree on, not one the compiler proved, and the audit lists each bound on a member that code which is not safe can write.
+For a single file, give it the compile command: `weavec-c++ --weavec-fix -- weavec-c++ -std=c++20 -c parser.cpp`.
+
+Each round writes the certain fixes, and the likely ones that every file agrees on. It then checks the files again, and takes back a likely fix that led to an error without a fix. When nothing is left to apply, it marks the files that have no errors with `WEAVEC_SAFE_FILE`.
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Prints the first round as a diff and writes nothing |
+| `--level=certain` | Writes no likely fix |
+| `--only=<dir>,…` | Edits only files in these directories |
+| `--no-mark` | Marks no file |
+
+`weavec-fix/weavec-fix.json` logs every fix with its evidence. `weavec-cc --weavec-audit weavec-fix/ledger` prints what is left. Review the changes as you would a colleague's: a likely bound is what the uses agree on, and nobody proved it.
+
+Design: [RFC 0049](/rfcs/0049-errors-that-carry-their-fix/).
 
 ## index-single
 
-A pointer is indexed or stepped (`p[i]`, `p + 2`, `p++`) only where the compiler knows what it points to: an element type to count by, and at least one element. A pointer with no element type (`void *`, a pointer to a function) is not stepped; a pointer declared to point to no element (`WEAVEC_COUNTED_BY(0)`, an end) is compared and subtracted but not read.
+You can only index or step a pointer whose element type is known and that points to at least one element.
 
 ```c rejected
 void skip(void *p) { p = p + 1; }
@@ -89,13 +132,19 @@ void skip(void *p) { p = p + 1; }
 void skip(unsigned char *p) { p = p + 1; }
 ```
 
-A pointer with an element type and no declared bound is indexed freely ([RFC 0056](/rfcs/0056-bounds-without-declarations/)): its bound is found when the function runs, from the runtime's records of the object it points into (a heap block, a global, a recorded local), or passed by a safe caller that holds it; an access outside stops with `pointer-out-of-bounds`. Memory with no record is one object. The audit lists every declaration whose bound is found, with the bound its uses propose, and `weavec-cc --weavec-fix-bounds` writes them: a declared bound compares with a count, asks nothing, and stops an index past what the program means rather than past the object.
+### Pointers with no declared bound
+
+You can index them. The function finds the bound when it runs, from the runtime's records of the block, global or local that the pointer points into. An access outside stops with `pointer-out-of-bounds`.
 
 ```c accepted
 int third(const int *p) { return p[2]; }
 ```
 
-Under `-fweavec-safe-bounds=declared` a pointer with no bound points to one object, as before RFC 0056: it is dereferenced (`*p`, `p->f`, `p[0]`) but not indexed or offset.
+A declared bound is still better. It costs less to check, and it stops at the end of what you meant and not at the end of the block. The audit lists the declarations without one, and `weavec-cc --weavec-fix-bounds` writes the bounds that their uses suggest.
+
+### With declared bounds only
+
+Under `-fweavec-safe-bounds=declared`, a pointer that declares no bound points to one object. You can use `*p` and `p->f`, but not `p[1]`.
 
 ```c rejected declared
 int second(const int *p) { return p[1]; }
@@ -107,13 +156,13 @@ int second(const int *WEAVEC_COUNTED_BY(n) p, size_t n) {
 }
 ```
 
-Give the declaration a bound (`WEAVEC_COUNTED_BY(n)`, `WEAVEC_SIZED_BY(n)`, `WEAVEC_ENDED_BY(e)`, `WEAVEC_NULL_TERMINATED`), or index an array or an allocation. A struct's pointer field takes the same annotations, naming a sibling field.
+A pointer field takes the same annotations, and names a field beside it.
 
+**Fix:** the bound that the uses agree on. `WEAVEC_COUNTED_BY(n)` when a loop or a library call counts with `n`, `WEAVEC_ENDED_BY(e)` when it is compared with `e`, `WEAVEC_NULL_TERMINATED` when its bytes are tested against zero.
 
-_Fix_ ([`fix`](#fix)): the bound the uses agree on, on the pointer's declaration (a local's, on the parameter, member or result it comes from): `WEAVEC_COUNTED_BY(n)` when a library call or a loop's comparison counts it by `n`, `WEAVEC_ENDED_BY(e)` when it is compared with `e`, `WEAVEC_NULL_TERMINATED` when a byte of it is tested against zero, `WEAVEC_COUNTED_BY(k + 1)` when only `p[0]` to `p[k]` are read. Under the default the same proposals are the list's, written by `--weavec-fix-bounds`.
 ### In C++
 
-As in C: a raw pointer with no element type is not stepped, a pointer declared to no element is not read, and a raw pointer with no declared bound has its bound found when the function runs (a member, a capture, an element of a container, a parameter); under `-fweavec-safe-bounds=declared` it points to one object and is not indexed or stepped (the difference and the comparison of two pointers are allowed). It has a bound when its declaration gives one, when it is an array or was made from one, when it is a container's `data()` (`std::vector`, `std::string`, `std::array`, `std::span`, `std::string_view`), `main`'s `argv`, or a local assigned only such pointers. A lambda's copy of a pointer points to one object: capture a `std::span`. An iterator a library class spells as a pointer (`std::array<T, N>::iterator`) is the library's.
+The same. These have a bound without an annotation: arrays, the `data()` of a container, a `std::span` or a `std::string_view`, and `main`'s `argv`. So does a local that is only assigned from those.
 
 ```cpp rejected declared
 int third(const int *p) { return p[2]; }
@@ -129,12 +178,15 @@ int summed(const std::vector<int> &v) {
     total += p[i];
   return total;
 }
-unsigned digits(const char *WEAVEC_ENDED_BY(end) p, const char *end) {
-  unsigned value = 0;
-  while (p < end)
-    value = value * 10 + unsigned(*p++ - '0');
-  return value;
-}
+```
+
+A lambda's copy of a pointer points to one object, so capture a `std::span` instead.
+
+#### Members with a bound
+
+A member's bound names another member of the class. The result of a member function can use one too. Every declaration of a function has to give the same bounds, and every override as well.
+
+```cpp accepted
 class Slice {
 public:
   Slice(const char *WEAVEC_COUNTED_BY(n) WEAVEC_ESCAPES data, std::size_t n)
@@ -147,9 +199,9 @@ private:
 };
 ```
 
-A member's bound names a sibling member; a member function's result may be counted by a member of its class, as `data()` is above. Every declaration of a function, and every override of a virtual one, gives the same bounds.
+#### Ends
 
-An end is declared `WEAVEC_COUNTED_BY(0)`: a pointer to no element, compared and subtracted but never read.
+An end points to no element. Declare it `WEAVEC_COUNTED_BY(0)`. You can compare it and subtract it, but not read it.
 
 ```cpp rejected
 struct Range {
@@ -160,15 +212,28 @@ struct Range {
 int past(const Range &r) { return *r.end(); }
 ```
 
+A pointer that moves toward an end is `WEAVEC_ENDED_BY`:
+
+```cpp accepted
+unsigned digits(const char *WEAVEC_ENDED_BY(end) p, const char *end) {
+  unsigned value = 0;
+  while (p < end)
+    value = value * 10 + unsigned(*p++ - '0');
+  return value;
+}
+```
+
+Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/).
+
 ## int-to-pointer
 
-No integer becomes a pointer, other than the constant null.
+An integer does not become a pointer. The one exception is a constant null.
 
 ```c rejected
 int *at(unsigned long address) { return (int *)address; }
 ```
 
-Keep the pointer itself, and an offset beside it if one is needed.
+Keep the pointer itself, and an offset beside it if you need one. Reading a hardware register at a fixed address belongs in a `WEAVEC_GUARDED` helper.
 
 ### In C++
 
@@ -180,16 +245,41 @@ int *at(unsigned long address) { return (int *)address; }
 
 ## pointer-cast
 
-A pointer converts to another pointer type in one of two ways. The forms that pick one of several types are **checked where they are made** ([RFC 0054](/rfcs/0054-one-of-several-types/)): the runtime is asked whether an object of the target type is at the address, and the program stops with `bad-cast` when none is:
+A pointer converts to another pointer type only when that can be checked, or cannot do harm. The rest are rejected, because they could forge a pointer.
 
-- a `void *` to a pointer to a struct or union (a callback's context, a container's element);
-- a pointer to a struct to a pointer to a struct that begins with it, as its first member or its first member's first member (`(struct circle *)shape` where a `struct circle` begins with a `struct shape`);
-- `container_of`: `(struct d *)((char *)m - offsetof(struct d, f))` with `m` a pointer to the type of `f`;
-- a `void *` to a pointer to a scalar that is not a pointer or a `bool` (`int *`, `unsigned char *`): the object must hold no pointer.
+### Conversions that are checked
 
-What the conversion gives is a pointer to one object, with the bound and the ownership its declaration states; where its value is an allocation, the elements of the type the runtime finds there from the pointer, the rest of an array of the type, so `void *g = realloc(p, n * sizeof *p); struct item *q = g;` reads `q[n - 1]`. A struct taken as its first member (`&circle->base`, or `(struct shape *)circle`) needs no check.
+These compile. When they run, the program asks the runtime whether an object of the new type is there, and stops with `bad-cast` if not.
 
-Every other conversion is rejected, because it could forge a pointer: memory that holds pointers converts to nothing but `void` and `const` bytes; a struct converts to no unrelated struct; function pointers do not convert. An allocation that becomes a `T *` is sized by `T` when its size names a type (`malloc(sizeof *p)`, `calloc(n, sizeof(struct node))`), since its block is reused for the type its size names; bytes of a type without pointers may be any such type's (`char *b = malloc(sizeof(struct header) + n)`).
+From `void *` to a struct, as a callback does with its context:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+int peek(void *context) {
+  struct node *n = context;  // checked: is a 'struct node' there?
+  return n->v;
+}
+```
+
+From a struct to one that begins with it:
+
+```c accepted
+struct shape { int kind; };
+struct circle { struct shape base; double radius; };
+double radius(struct shape *s) {
+  return ((struct circle *)s)->radius;  // checked: does a 'struct circle' begin here?
+}
+```
+
+Two more are checked: `container_of`, written `(struct d *)((char *)m - offsetof(struct d, f))`, and `void *` to a plain type such as `int *`, whose object must hold no pointer.
+
+Going the other way, from a struct to its first member, needs no check.
+
+Memory that has no record of its type is believed. That is a block from another allocator, or a local of code that another compiler built. `WEAVEC_RT_STATS=1` counts these.
+
+### Between unrelated types
+
+A struct does not convert to an unrelated struct, a function pointer does not convert at all, and memory that holds pointers converts only to `void` and to `const` bytes.
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; int v; };
@@ -197,21 +287,9 @@ struct plain { long a; long b; };
 long pun(struct node *n) { return ((struct plain *)n)->a; }
 ```
 
-```c accepted
-struct node { struct node *WEAVEC_OWNED next; int v; };
-int peek(void *context) {
-  struct node *n = context;     // checked: is a 'struct node' there?
-  return n->v;
-}
-```
+### Allocations
 
-```c accepted
-struct shape { int kind; };
-struct circle { struct shape base; double radius; };
-double radius(struct shape *s) {
-  return ((struct circle *)s)->radius;   // checked: a 'struct circle' begins here
-}
-```
+Size an allocation by the type that it becomes. The block is later reused for that type.
 
 ```c rejected
 #include <stdlib.h>
@@ -229,11 +307,35 @@ struct node *WEAVEC_OWNED make(void) {
 }
 ```
 
-A conversion of a pointer into memory that has no record of its type (a block of another allocator, a frame of code another compiler built) is believed, and `WEAVEC_RT_STATS=1` counts it; every block of the runtime's heap, every global and every local of a safe function whose address becomes a `void *` has one.
+Bytes for a type without pointers may be sized as you like, such as `malloc(sizeof(struct header) + n)`.
 
 ### In C++
 
-No `reinterpret_cast`, no `const_cast`, no C-style cast that is one of them. Two conversions are checked where they are made: a `static_cast` (or a C cast) from a base to a derived class, by a pointer or a reference, and a `static_cast` from `void *` to a pointer to a class or a plain scalar. For a class with virtual functions the check is one comparison of the type information the object's vtable names, and the C++ ABI's dynamic cast when that differs; for any other class, the runtime's records. So the common form, a test of the node's kind and a `static_cast`, is the checked one; `dynamic_cast` and `std::variant` stay accepted. One more conversion is allowed ([RFC 0047](/rfcs/0047-conversion-in-place/)): a pointer to an object becomes a pointer to its bytes, `const char`, `const unsigned char` or `const std::byte`, and the same without `const` when the object is trivially copyable and holds no pointer; the bytes are the object's own.
+Safe code has no `reinterpret_cast` and no `const_cast`, nor a C cast that amounts to one.
+
+```cpp rejected
+struct Header { std::uint32_t magic; std::uint32_t size; };
+Header *peek(char *bytes) { return reinterpret_cast<Header *>(bytes); }
+```
+
+#### Downcasts
+
+A `static_cast` from a base to a derived class is checked when it runs, and so is one from `void *` to a class. So you can test an object's kind and then cast. `dynamic_cast` and `std::variant` work as always.
+
+```cpp accepted
+enum class Kind { Circle, Square };
+struct Shape { Kind kind; explicit Shape(Kind k) : kind(k) {} virtual ~Shape() = default; };
+struct Circle final : Shape { double radius = 1; Circle() : Shape(Kind::Circle) {} };
+double radius(const Shape &shape) {
+  if (shape.kind == Kind::Circle)
+    return static_cast<const Circle &>(shape).radius;  // checked where it is made
+  return 0;
+}
+```
+
+#### An object's bytes
+
+A pointer to an object may become a pointer to its bytes: `const char`, `const unsigned char` or `const std::byte`. To write the bytes, the object has to be trivially copyable and hold no pointer and no `bool`.
 
 ```cpp accepted
 struct Header { std::uint32_t magic; std::uint32_t size; };
@@ -242,23 +344,9 @@ std::string encode(const Header &h) {
 }
 ```
 
-```cpp rejected
-struct Header { std::uint32_t magic; std::uint32_t size; };
-Header *peek(char *bytes) { return reinterpret_cast<Header *>(bytes); }
-```
+#### Owners of a base class
 
-```cpp accepted
-enum class Kind { Circle, Square };
-struct Shape { Kind kind; explicit Shape(Kind k) : kind(k) {} virtual ~Shape() = default; };
-struct Circle final : Shape { double radius = 1; Circle() : Shape(Kind::Circle) {} };
-double radius(const Shape &shape) {
-  if (shape.kind == Kind::Circle)
-    return static_cast<const Circle &>(shape).radius;   // checked where it is made
-  return 0;
-}
-```
-
-Two conversions are rejected because what they make is used later ([RFC 0051](/rfcs/0051-nothing-undefined/)): a member pointer converted to a base class's (applied to a base that is not the derived object, it names a member that is not there), and an owner of a base (`std::unique_ptr<Base>`) made from an owner of a derived object when the base's destructor is not virtual (the object would be destroyed as the base). A writable byte view is not made of an object that holds a `bool` ([`pointer-bytes`](#pointer-bytes)).
+A `std::unique_ptr<Base>` is made from an owner of a derived object only if the base has a virtual destructor. Otherwise the object would be destroyed as the wrong type.
 
 ```cpp rejected
 struct Shape { double area = 0; };
@@ -272,9 +360,13 @@ struct Circle : Shape { std::string name = "c"; };
 std::unique_ptr<Shape> make() { return std::make_unique<Circle>(); }
 ```
 
+A pointer to a member does not convert to one of a base class, since the base may not have that member.
+
+Design: [RFC 0054](/rfcs/0054-one-of-several-types/) and [RFC 0051](/rfcs/0051-nothing-undefined/).
+
 ## pointer-bytes
 
-Memory that holds pointers is not written as bytes, nor copied or zeroed in part: a pointer would be half written or forged.
+Memory that holds pointers is not written as bytes, or only in part. A half-written pointer points anywhere.
 
 ```c rejected
 struct item { char *WEAVEC_OWNED name; int v; };
@@ -289,16 +381,11 @@ void clear(struct item *it) {
 }
 ```
 
-Copy whole objects (`*d = *s`), zero whole objects (`memset(p, 0, n * sizeof *p)`).
+Copy whole objects with `*d = *s`, and clear them with `memset(p, 0, n * sizeof *p)`.
 
-A struct with pointers may be given as a `void *` without a bound (a callback's context) to any call, direct or through a function pointer: the callee reaches it only through a checked conversion ([RFC 0054](/rfcs/0054-one-of-several-types/)). So a safe function does not take the address of a library function that writes through a pointer argument (`memcpy`, `memset`, `read`, `fgets` and the rest): called through a pointer, it would write the context's bytes unchecked. Call it by name.
+### Objects with a `bool`
 
-```c rejected
-typedef void *(*copier)(void *, const void *, size_t);
-copier pick(void) { return memcpy; }
-```
-
-A `bool` is 0 or 1 ([RFC 0051](/rfcs/0051-nothing-undefined/)): bytes are not written into an object that holds one, by a library call that writes its argument (`memcpy`, `fread`, `read`, `recv` and the rest) or through a byte pointer, but a whole object zeroed or copied from one of its own type. Give the member the type `uint8_t`, or read the bytes and assign each member.
+A `bool` is 0 or 1, and bytes read from a file may be neither. Read the bytes first and assign each member, or give the member the type `uint8_t`.
 
 ```c rejected
 struct header { unsigned length; bool compressed; };
@@ -317,9 +404,18 @@ int load(FILE *file, struct header *h) {
 }
 ```
 
+### The address of `memcpy`
+
+A safe function does not take the address of a library function that writes through a pointer, such as `memcpy`, `memset` or `read`. Called through a pointer, it could write over anything. Call it by name.
+
+```c rejected
+typedef void *(*copier)(void *, const void *, size_t);
+copier pick(void) { return memcpy; }
+```
+
 ### In C++
 
-The bytes of an object that is not trivially copyable are not read or written by `memcpy`, `memset`, `memmove` or `memcmp`, and bytes are not written into an object that holds a `bool` or a pointer, by a call or by `std::bit_cast`: a pointer is made only from what it points to. The object a call writes is what its argument points to before it becomes the call's `void *`: an array's element when the array is passed by name, and through a cast to `void *`. A whole object zeroed (`memset` with 0, `bzero`), its elements reordered (`qsort`) or copied from an object of its own type is accepted, and a pointer may be read as an integer. A call that writes pointers of the library's making into an array its caller gives (`backtrace`, `epoll_wait`'s and `kevent`'s events) is rejected: make it in a `WEAVEC_GUARDED` function.
+`memcpy`, `memset`, `memmove` and `memcmp` do not touch an object that is not trivially copyable. Assign it instead.
 
 ```cpp rejected
 struct Item { int id = 0; std::string name; };
@@ -330,6 +426,10 @@ void copy(Item &to, const Item &from) { std::memcpy(&to, &from, sizeof(Item)); }
 struct Item { int id = 0; std::string name; };
 void copy(Item &to, const Item &from) { to = from; }
 ```
+
+#### Making a pointer or a `bool` from bits
+
+`std::bit_cast` does not make either. The other direction is fine.
 
 ```cpp rejected
 struct Ref { const long *p; };
@@ -348,9 +448,20 @@ bool flag(unsigned char byte) { return std::bit_cast<bool>(byte); }
 bool flag(unsigned char byte) { return byte != 0; }
 ```
 
+A call that fills your array with pointers of its own, such as `backtrace` or `epoll_wait`, goes in a `WEAVEC_GUARDED` function.
+
+Design: [RFC 0051](/rfcs/0051-nothing-undefined/) and [RFC 0054](/rfcs/0054-one-of-several-types/).
+
 ## union-pointer
 
-A union that holds a pointer says which field of its struct tells which member is live ([RFC 0054](/rfcs/0054-one-of-several-types/)): `WEAVEC_TAGGED_BY(tag)` after the union's field (or after the closing brace of an anonymous union), `tag` an integer or enumeration field of the same struct, and `WEAVEC_WHEN(value, …)` after each member, the values of the tag it is for (`WEAVEC_TAGGED_BY(tag, mask)` compares `tag & mask`). A safe function then uses a member only under a comparison of the tag, which the compiler adds (`union-member` when it fails), and a store of a different value to the tag clears the union. The struct's layout is the one it had.
+A union that holds a pointer has to say which member is stored. Otherwise a number could be read as a pointer.
+
+```c rejected
+union value { long number; char *text; };
+char first(union value *v) { return v->text[0]; }
+```
+
+Give the union a tag, with `WEAVEC_TAGGED_BY(tag)` after its name and `WEAVEC_WHEN(value)` after each member. The tag is an integer or enumeration field of the same struct. The struct's layout does not change.
 
 ```c accepted
 enum kind { KIND_NUMBER, KIND_TEXT };
@@ -365,31 +476,18 @@ char first(const struct value *v) {
   return v->kind == KIND_TEXT ? v->as.text[0] : 0;
 }
 void set(struct value *v, const char *WEAVEC_NULL_TERMINATED WEAVEC_ESCAPES s) {
-  v->kind = KIND_TEXT;          // clears the union, then
-  v->as.text = s;               // the member its value is for
+  v->kind = KIND_TEXT;  // clears the union, then
+  v->as.text = s;  // the member its value is for
 }
 ```
 
-A member of a union without a tag is not read when it holds a pointer: the union may hold something else.
+The compiler compares the tag before each use of a member, and the program stops with `union-member` when it says another one. Storing a different tag clears the union.
 
-```c rejected
-union value { long number; char *text; };
-char first(union value *v) { return v->text[0]; }
-```
+If the tag shares its field with other bits, use `WEAVEC_TAGGED_BY(tag, mask)`. A member without `WEAVEC_WHEN` cannot be used.
 
-Of a tagged union, four uses are rejected, each because a pointer into the union would outlive the check of its tag: the address of a member (a pointer to `const` of a member without pointers is allowed), a member array passed as a pointer that can write, the union copied, passed or returned apart from its struct, or given whole to an initializer of its struct (copy the struct, or initialize one member), and a member stored before its tag in the same block (the store of the tag would clear it). A member with no `WEAVEC_WHEN` is not used.
+### Store the tag first
 
-```c rejected
-enum kind { KIND_NUMBER, KIND_TEXT };
-struct value {
-  enum kind kind;
-  union {
-    double number WEAVEC_WHEN(KIND_NUMBER);
-    char *text WEAVEC_WHEN(KIND_TEXT);
-  } as WEAVEC_TAGGED_BY(kind);
-};
-char **slot(struct value *v) { return &v->as.text; }
-```
+Storing the tag clears the union, so a member stored before it would be lost.
 
 ```c rejected
 enum kind { KIND_NUMBER, KIND_TEXT };
@@ -406,7 +504,29 @@ void set(struct value *v, const char *WEAVEC_ESCAPES s) {
 }
 ```
 
-Nor is a `bool` member read where another member of another type shares its bytes ([RFC 0051](/rfcs/0051-nothing-undefined/)), unless the union is tagged: the bytes may not be 0 or 1.
+If the union holds a `WEAVEC_OWNED` member, release it or move it out before you change the tag ([`owner-leak`](#owner-leak)).
+
+### No pointer into the union
+
+The address of a member would outlive the check of the tag, so you cannot take it. You also cannot pass a member array where it could be written, or copy the union apart from its struct. Copy the struct.
+
+```c rejected
+enum kind { KIND_NUMBER, KIND_TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(KIND_NUMBER);
+    char *text WEAVEC_WHEN(KIND_TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+char **slot(struct value *v) { return &v->as.text; }
+```
+
+A pointer to `const` of a member without pointers is allowed.
+
+### A `bool` that shares its bytes
+
+Without a tag, a `bool` member is not read if another type shares its bytes, since they may be neither 0 nor 1.
 
 ```c rejected
 union flag { bool on; unsigned char byte; };
@@ -418,13 +538,11 @@ union flag { bool on; unsigned char byte; };
 unsigned char byte(union flag *f) { return f->byte; }
 ```
 
-A store of the tag counts as a store of null into each `WEAVEC_OWNED` member of the union: release or move the member first ([`owner-leak`](#owner-leak)).
-
-_Fix_ ([`fix`](#fix)): for a union without a tag, `WEAVEC_TAGGED_BY` and `WEAVEC_WHEN`, when every read of its members in the unit is under a `switch` on, or a comparison of, one integer field of the same struct (likely, E9); a tag stored after its member is moved first (certain).
+**Fix:** the tag, when every read of the union in the file is under a comparison of the same field (likely). A tag stored after its member is moved before it (certain).
 
 ### In C++
 
-The same holds for a union whose members have no destructor and are not views: a tagged one is used under its tag. A union with a member that is a view or an object with a destructor is not read in a safe function, and neither is a `bool` member that shares its bytes with another type's; `std::variant` keeps which alternative is live and checks it.
+The same for a union of plain members. A union with a member that is a view, or that has a destructor, is not read at all. `std::variant` keeps track for you.
 
 ```cpp rejected
 union Either { long number; const char *text; };
@@ -436,9 +554,11 @@ using Either = std::variant<long, std::string>;
 long number(const Either &e) { return std::holds_alternative<long>(e) ? std::get<long>(e) : 0; }
 ```
 
+Design: [RFC 0054](/rfcs/0054-one-of-several-types/).
+
 ## escape
 
-A pointer parameter is borrowed for the call: the function reads and writes through it and passes it on, but does not keep it after it returns. Storing it in memory other than a local, returning it, or passing it to a `WEAVEC_ESCAPES` parameter is an error.
+A function may use a pointer parameter until it returns. It does not keep the pointer after that, or return it, unless its declaration says so.
 
 ```c rejected
 struct holder { int *kept; };
@@ -450,9 +570,18 @@ struct holder { int *kept; };
 void keep(struct holder *h, int *WEAVEC_ESCAPES p) { h->kept = p; }
 ```
 
-`WEAVEC_ESCAPES` after the `*` if the function keeps a reference (callers then cannot pass a stack address); `WEAVEC_LIFETIMEBOUND` after the parameter's name if the function returns it; `WEAVEC_OWNED` if the function takes the block and is responsible for releasing it (see `owner-source`); a `WEAVEC_BORROWED` field of a local struct to carry it down a call tree.
+Say what the function does with it:
 
-A local whose address a function of the program keeps is placed in typed memory for its scope, and the code that uses the pointer later is checked. Code WeaveC did not compile is not, so the address of a local is not given to a parameter a foreign function keeps: a `WEAVEC_ESCAPES` parameter of a contract, or one a row of the library table says is kept ([`foreign-call`](#foreign-call)). Give the library a global, a static local, or a block the program allocates and releases after the library lets go.
+| The function | Write |
+| --- | --- |
+| Keeps the pointer | `T *WEAVEC_ESCAPES p` |
+| Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
+| Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
+| Puts it in a local struct, to pass on | A `WEAVEC_BORROWED` field in that struct |
+
+### Locals that a library keeps
+
+The address of a local is not given to a library that keeps it, since the local is gone when the library uses it. Use a global, a static local or a heap block.
 
 ```c rejected
 struct app { int events; };
@@ -474,15 +603,17 @@ void listen(void) {
 }
 ```
 
+You can give the address to a function of your own that keeps it. The local is then placed in memory that only ever holds its type, and later uses of the pointer are checked.
 
-_Fix_ ([`fix`](#fix)): `WEAVEC_ESCAPES` on the parameter, or after the parameter list for `this`, on every declaration (certain); a returned parameter that every return gives, `WEAVEC_LIFETIMEBOUND` (likely); a pointer member of a class of plain values, `WEAVEC_BORROWED` first (likely).
+**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class that only holds plain values (likely).
+
 ### In C++
 
-A borrow or a view of a local is not returned, and is not stored where it outlives the function's locals: in a member of `*this`, through a parameter, in a global. That covers a reference or a `std::string_view` of a local, a lambda that captures a local by reference, and a `std::vector` of views into a local buffer. A view member is assigned only from parameters that are themselves views (a `std::string_view`, a `std::span`, a pointer), which callers can see, or bound in the constructor; it is not made to point into another member of the same object, which would break when the object is moved. A `std::function`, a `std::thread` or a `std::any` made from a view is a view. A function that keeps a callable it was passed (in a member, a container, a global) takes it by value, `std::function<void()> handler`, which says so; one that only calls it takes `const std::function<void()> &` or a template parameter. (`WEAVEC_ESCAPES`, written after the type, says "kept" of a parameter taken another way, and of a pointer.) What is passed for a parameter that keeps is not a callable that captures a local by reference, nor the address of a local, unless the object that keeps it is itself a local of the same function, which then counts as a view of what the callable captured. A callable that is returned as a `std::function` owns what it captured.
+Nothing that points into a local leaves the function: not a reference, not a view, not a lambda that captures by reference.
 
-A callable that is kept (in a member, an element, a `static`, by a parameter that keeps it), of any type (a lambda, a binder of `std::ref(x)` or of `this`, a functor that holds a reference, a factory's result), captures no reference, no `this` and no pointer or view ([RFC 0052](/rfcs/0052-what-a-call-may-reach/) §5.3, [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) §3): it captures values and owners, a `std::shared_ptr` or a `std::weak_ptr` included, so calling it later reaches nothing a borrow points into. For a class that derives from `std::enable_shared_from_this`, capture `[weak = weak_from_this()]` and lock it in the body; otherwise capture by value what the body uses, or take the object as the callable's argument. A callable a local of the same function keeps (a `Timer timer([&count] { … })`) is one the function sees: a call on the local may run it. A value whose members could hold a borrow of what it was made from (a struct with a pointer member, a `std::initializer_list`, a shared pointer made by the aliasing constructor, a range adaptor, a container of pointers made from braces) is a view of it, and is not returned or kept past a local it borrows; a class whose destructor is `= default` is not an owner.
+#### Returning a view of a local
 
-A function's callers read its result by its type ([RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) §6, §7), so a function returns a value with a borrow of a parameter only if the value's type shows it (a member could name what the parameter reaches) or the parameter is `WEAVEC_LIFETIMEBOUND`: a `std::unique_ptr<Task>` whose derived class holds a reference to the parameter needs the mark, and its callers then see the borrow. It returns no reference or pointer into a global that is not `const`, which a later call may change. And a function that keeps a borrow of a reference parameter in what another parameter refers to (an out parameter) declares the first one `WEAVEC_ESCAPES`, so that its callers see what the out parameter then borrows.
+Return something that owns its data, or take a view that the caller keeps alive.
 
 ```cpp rejected
 std::string read_line(int n);
@@ -492,51 +623,18 @@ std::string_view first_word(int n) {
 }
 ```
 
-```cpp rejected
-struct Button {
-  std::function<void()> on_click;
-  void count_into(int &count) { on_click = [&count] { ++count; }; }
-};
-```
-
-```cpp rejected
-struct Document {
-  std::string buffer;
-  std::string_view title;
-  void index() { title = std::string_view(buffer).substr(0, 8); }
-};
-```
-
-```cpp rejected
-struct Events {
-  std::vector<std::function<void()>> handlers;
-  void subscribe(const std::function<void()> &handler) { handlers.push_back(handler); }
-};
-```
-
-```cpp rejected
-struct Events {
-  std::vector<std::function<void()>> handlers;
-  void subscribe(std::function<void()> handler) { handlers.push_back(std::move(handler)); }
-};
-void count_events(Events &events) {
-  int count = 0;
-  events.subscribe([&count] { ++count; });
+```cpp accepted
+std::string read_line(int n);
+std::string first_word(int n) {  // owns what it returns
+  std::string line = read_line(n);
+  return line.substr(0, line.find(' '));
+}
+std::string_view first_word_of(std::string_view line) {  // the caller keeps the line
+  return line.substr(0, line.find(' '));
 }
 ```
 
-```cpp rejected
-std::function<std::size_t()> length_of(const std::string &text) {
-  return [&text] { return text.size(); };
-}
-```
-
-```cpp rejected
-struct Panel {
-  int clicks = 0;
-  std::function<void()> on_click = [this] { ++clicks; };
-};
-```
+The same goes for a struct with a pointer in it, and for a `std::initializer_list`:
 
 ```cpp rejected
 struct Span {
@@ -553,6 +651,21 @@ Span numbers() {
 std::initializer_list<int> defaults() { return {1, 2, 3}; }
 ```
 
+```cpp accepted
+struct Span {
+  const long *data;
+  long size;
+};
+Span numbers(const std::vector<long> &values) {  // the caller keeps the values
+  return Span{values.data(), static_cast<long>(values.size())};
+}
+std::vector<int> defaults() { return {1, 2, 3}; }
+```
+
+#### Returning a borrow that the type does not show
+
+Callers read what a result may borrow from its type. A `std::unique_ptr<Task>` does not say that the task inside refers to `count`, so mark the parameter.
+
 ```cpp rejected
 struct Task {
   virtual void run() = 0;
@@ -564,58 +677,11 @@ struct Count : Task {
   void run() override { ++count; }
 };
 std::unique_ptr<Task> counting(int &count) {
-  return std::make_unique<Count>(count);     // 'std::unique_ptr<Task>' does not show it
+  return std::make_unique<Count>(count);  // 'std::unique_ptr<Task>' does not show it
 }
-```
-
-```cpp rejected
-thread_local std::vector<long> history;
-long &latest() { return history.back(); }    // a later call may change 'history'
 ```
 
 ```cpp accepted
-std::string read_line(int n);
-std::string first_word(int n) {              // owns what it returns
-  std::string line = read_line(n);
-  return line.substr(0, line.find(' '));
-}
-std::string_view first_word_of(std::string_view line) {  // the caller keeps the line
-  return line.substr(0, line.find(' '));
-}
-struct Button {
-  std::function<void()> on_click;
-  void count_into(std::shared_ptr<int> count) { on_click = [count] { ++*count; }; }
-};
-struct Panel {
-  int clicks = 0;
-  std::function<void(Panel &)> on_click = [](Panel &self) { ++self.clicks; };
-};
-struct Span {
-  const long *data;
-  long size;
-};
-Span numbers(const std::vector<long> &values) {   // the caller keeps the values
-  return Span{values.data(), static_cast<long>(values.size())};
-}
-std::vector<int> defaults() { return {1, 2, 3}; }
-struct Events {
-  std::vector<std::function<void()>> handlers;
-  void subscribe(std::function<void()> handler) { handlers.push_back(std::move(handler)); }
-};
-void count_events(Events &events, std::shared_ptr<int> count) {
-  events.subscribe([count] { ++*count; });   // captures by value
-}
-int count_here() {
-  int count = 0;
-  Events events;                             // a local keeper: a view of 'count'
-  events.subscribe([&count] { ++count; });
-  for (const auto &handler : events.handlers)
-    handler();
-  return count;
-}
-std::function<std::size_t()> length_of(const std::string &text) {
-  return [text] { return text.size(); };     // owns its copy
-}
 struct Task {
   virtual void run() = 0;
   virtual ~Task() = default;
@@ -625,30 +691,142 @@ struct Count : Task {
   explicit Count(int &count) : count(count) {}
   void run() override { ++count; }
 };
-std::unique_ptr<Task> counting(int &count WEAVEC_LIFETIMEBOUND) {   // callers see it
+std::unique_ptr<Task> counting(int &count WEAVEC_LIFETIMEBOUND) {  // callers see it
   return std::make_unique<Count>(count);
 }
+```
+
+#### Returning a reference into a global
+
+A later call may change the global, so return a copy, unless the global is `const`.
+
+```cpp rejected
+thread_local std::vector<long> history;
+long &latest() { return history.back(); }  // a later call may change 'history'
+```
+
+```cpp accepted
+thread_local std::vector<long> history;
+long latest() { return history.back(); }
+```
+
+#### Lambdas that are kept or returned
+
+A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`.
+
+```cpp rejected
+std::function<std::size_t()> length_of(const std::string &text) {
+  return [&text] { return text.size(); };
+}
+```
+
+```cpp accepted
+std::function<std::size_t()> length_of(const std::string &text) {
+  return [text] { return text.size(); };  // owns its copy
+}
+```
+
+```cpp rejected
+struct Button {
+  std::function<void()> on_click;
+  void count_into(int &count) { on_click = [&count] { ++count; }; }
+};
+```
+
+```cpp accepted
+struct Button {
+  std::function<void()> on_click;
+  void count_into(std::shared_ptr<int> count) { on_click = [count] { ++*count; }; }
+};
+```
+
+In place of `this`, let the callable take the object as an argument. If the class derives from `std::enable_shared_from_this`, capture `[weak = weak_from_this()]` and lock it in the body.
+
+```cpp rejected
+struct Panel {
+  int clicks = 0;
+  std::function<void()> on_click = [this] { ++clicks; };
+};
+```
+
+```cpp accepted
+struct Panel {
+  int clicks = 0;
+  std::function<void(Panel &)> on_click = [](Panel &self) { ++self.clicks; };
+};
+```
+
+#### Functions that keep a callable
+
+Take the callable by value, which tells callers that you keep it. Take `const std::function<…> &` when you only call it.
+
+```cpp rejected
+struct Events {
+  std::vector<std::function<void()>> handlers;
+  void subscribe(const std::function<void()> &handler) { handlers.push_back(handler); }
+};
+```
+
+Callers then pass one that captures nothing by reference:
+
+```cpp rejected
+struct Events {
+  std::vector<std::function<void()>> handlers;
+  void subscribe(std::function<void()> handler) { handlers.push_back(std::move(handler)); }
+};
+void count_events(Events &events) {
+  int count = 0;
+  events.subscribe([&count] { ++count; });
+}
+```
+
+```cpp accepted
+struct Events {
+  std::vector<std::function<void()>> handlers;
+  void subscribe(std::function<void()> handler) { handlers.push_back(std::move(handler)); }
+};
+void count_events(Events &events, std::shared_ptr<int> count) {
+  events.subscribe([count] { ++*count; });  // captures by value
+}
+int count_here() {
+  int count = 0;
+  Events events;  // ends with 'count', so it may borrow it
+  events.subscribe([&count] { ++count; });
+  for (const auto &handler : events.handlers)
+    handler();
+  return count;
+}
+```
+
+#### A member that points into its own object
+
+It would still point into the old object after a move. Store an offset and a length.
+
+```cpp rejected
 struct Document {
   std::string buffer;
-  std::size_t title_length = 0;              // an offset and a length, not a view
+  std::string_view title;
+  void index() { title = std::string_view(buffer).substr(0, 8); }
+};
+```
+
+```cpp accepted
+struct Document {
+  std::string buffer;
+  std::size_t title_length = 0;
   std::string_view title() const { return std::string_view(buffer).substr(0, title_length); }
 };
 ```
 
-A function keeps the address of what a pointer or reference parameter, or `this`, refers to only if it says so ([RFC 0048](/rfcs/0048-safe-code-without-the-shadow/)): storing it in a member, an element, a global or through another parameter, or handing it to a parameter that keeps (`push_back` of a container of pointers is one), needs `WEAVEC_ESCAPES` after the parameter's `*` or `&`, or after the member function's parameter list for `this`. A pointer or reference to a `WEAVEC_ALIASED` class keeps by declaration, and so does a template's own parameter type (`T item`, given a pointer by an instantiation), as a container keeps its elements. A caller's local whose address it is given then lives in typed memory for its scope: a pointer kept past the scope reaches memory of the local's type in a fast build, and stops with a report in the checked one. A constructor keeps the object it makes when it says `WEAVEC_ESCAPES` after its parameter list (a small buffer whose pointer points into the object itself) or when it makes a member or base that is kept; a class whose constructor makes one says so too, and its locals are placed, however they are made. A member's default initializer is the code of each constructor that does not name the member, and an implicit constructor whose default initializer points a member into the object keeps it. A store in a `WEAVEC_BORROWED` member, a view's, keeps nothing: the rules for views follow it. A temporary, even one a local reference extends, a parameter taken by value and a `thread_local` are never kept. Without the rule, a pointer member into a frame that returned could be written through when another frame is laid over it.
+#### Functions that keep an address
+
+As in C, a function that keeps the address of what a parameter refers to says `WEAVEC_ESCAPES`. For `this`, write it after the parameter list. Handing the address to something else that keeps it, such as `push_back`, counts.
 
 ```cpp rejected
 struct Counter { long hits = 0; };
 struct Registry {
   std::vector<Counter *> counters;
   void add(Counter &c) { counters.push_back(&c); }
-};
-```
-
-```cpp rejected
-struct Listener {
-  Listener *self = nullptr;
-  void enroll() { self = this; }
 };
 ```
 
@@ -659,17 +837,33 @@ struct Registry {
   void add(Counter &WEAVEC_ESCAPES c) { counters.push_back(&c); }
 };
 long count(Registry &registry) {
-  Counter mine;                              // kept: placed in typed memory
+  Counter mine;  // kept: placed in memory of its own type
   registry.add(mine);
   return mine.hits;
 }
+```
+
+```cpp rejected
+struct Listener {
+  Listener *self = nullptr;
+  void enroll() { self = this; }
+};
+```
+
+```cpp accepted
 struct Listener {
   Listener *self = nullptr;
   void enroll() WEAVEC_ESCAPES { self = this; }
 };
 ```
 
-A raw pointer into storage that changes type in place is not kept in a member or an element either: an alternative of a `std::variant`, the characters of a `std::string` (whose bytes hold its buffer's pointer once it grows). In a fast build such a pointer, used after the change, would read one type as another with no check behind it. A pointer to `const` bytes without pointers (`s.c_str()`) may be kept, and so may a pointer to the variant or the string itself, or to an element of a container.
+- A constructor that keeps the address of its own object says it too, and so does one that makes a member which is kept.
+- A `WEAVEC_ALIASED` class needs no mark. Its pointers are kept by declaration.
+- Temporaries, parameters taken by value and `thread_local` objects are never kept.
+
+#### Pointers into storage that changes type
+
+The contents of a `std::variant` change type in place, and so do the bytes of a `std::string` when it grows. A member does not keep a raw pointer into either. Keep a way to find it again.
 
 ```cpp rejected
 #include <string>
@@ -680,7 +874,20 @@ struct Holder {
 };
 ```
 
-Threads add three cases. A borrow of a locked member does not leave its lock: it is not returned or stored, since another thread may change the member as soon as the guard ends; return a copy. A thread object that holds a borrow is not detached, which would let it outlive what it borrowed; capture by value. And a class that owns a thread started with `this` declares the thread member after every other member, so that it is joined before they are destroyed; is `final` if it has virtual functions; cannot be copied or moved away from the thread; and is shareable ([`thread-share`](#thread-share)).
+```cpp accepted
+#include <string>
+#include <variant>
+#include <vector>
+struct Holder {
+  const std::vector<std::variant<std::string, int>> *values = nullptr;
+  std::size_t index = 0;  // the key, looked up when it is used
+  const std::string *name() const { return std::get_if<std::string>(&(*values)[index]); }
+};
+```
+
+#### Borrows of a locked member
+
+Another thread may change the member as soon as the lock is released, so return a copy.
 
 ```cpp rejected
 class Rows {
@@ -694,6 +901,22 @@ public:
 };
 ```
 
+```cpp accepted
+class Rows {
+  std::mutex mu_;
+  std::vector<std::string> rows_;
+public:
+  std::string first() {
+    const std::lock_guard lock(mu_);
+    return rows_.front();  // a copy leaves the lock
+  }
+};
+```
+
+#### Detached threads
+
+A detached thread owns everything that it uses.
+
 ```cpp rejected
 void report(const std::string &message) {
   std::string copy = message;
@@ -702,11 +925,22 @@ void report(const std::string &message) {
 }
 ```
 
+```cpp accepted
+void report(const std::string &message) {
+  std::thread t([copy = message] { (void)copy.size(); });
+  t.detach();
+}
+```
+
+#### A thread that uses its own object
+
+Declare the thread as the last member. Members are destroyed in reverse order, so the thread is then joined before the others go away. The class also has to be shareable ([`thread-share`](#thread-share)), not copyable or movable, and `final` if it has virtual functions.
+
 ```cpp rejected
 class Worker final {
   std::mutex mu_;
   std::jthread thread_;
-  std::vector<std::string> names_;         // destroyed before the thread is joined
+  std::vector<std::string> names_;  // destroyed before the thread is joined
 public:
   Worker() : thread_([this] { add(); }) {}
   Worker(const Worker &) = delete;
@@ -719,23 +953,10 @@ public:
 ```
 
 ```cpp accepted
-class Rows {
-  std::mutex mu_;
-  std::vector<std::string> rows_;
-public:
-  std::string first() {
-    const std::lock_guard lock(mu_);
-    return rows_.front();                  // a copy leaves the lock
-  }
-};
-void report(const std::string &message) {
-  std::thread t([copy = message] { (void)copy.size(); });
-  t.detach();                              // the thread owns what it uses
-}
 class Worker final {
   std::mutex mu_;
   std::vector<std::string> names_;
-  std::jthread thread_;                    // last: started last, joined first
+  std::jthread thread_;  // last: started last, joined first
 public:
   Worker() : thread_([this] { add(); }) {}
   Worker(const Worker &) = delete;
@@ -747,20 +968,15 @@ public:
 };
 ```
 
-```cpp accepted
-#include <string>
-#include <variant>
-#include <vector>
-struct Holder {
-  const std::vector<std::variant<std::string, int>> *values = nullptr;
-  std::size_t index = 0;                     // the key, looked up when it is used
-  const std::string *name() const { return std::get_if<std::string>(&(*values)[index]); }
-};
-```
+Design: [RFC 0044](/rfcs/0044-safe-cxx/), [RFC 0048](/rfcs/0048-safe-code-without-the-shadow/), [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/).
 
 ## call-args
 
-An argument for a parameter with a bound has bounds that cover it, checked where the call runs; under `-fweavec-safe-bounds=declared` a pointer to one object is not passed, stored or returned where a declaration gives a bound.
+An argument reaches at least as far as the parameter says it does.
+
+A pointer with no declared bound has its bound found when the call runs, and compared with what the parameter asks for. So `memcpy(out, in, n)` compiles, and stops if `n` is more than either block holds.
+
+With declared bounds only, under `-fweavec-safe-bounds=declared`, both sides need an annotation:
 
 ```c rejected declared
 int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
@@ -771,19 +987,6 @@ int one(const int *p) { return sum(p, 4); }
 int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
 int four(const int *WEAVEC_COUNTED_BY(4) p) { return sum(p, 4); }
 ```
-
-Pass a pointer with bounds (an array, an allocation, a counted parameter), or declare the parameter with the same bound.
-
-Nor does a C library function access, through a pointer to one object the compiler knows (a local or a member taken by `&`), more bytes than the object has ([RFC 0050](/rfcs/0050-checked-once/) §5.1). A count that stays inside the object (`memset(p, 0, sizeof *p)`) is accepted. What a string function reads is checked when it runs.
-
-```c rejected
-void clear(void) {
-  int one = 0;
-  memset(&one, 0, 8);
-}
-```
-
-A pointer with no declared bound has its bound found where the call runs ([RFC 0056](/rfcs/0056-bounds-without-declarations/)), and a parameter declared with a bound receives the found bound, compared with the declaration's count: `memcpy(out, in, n)` and `sum(p, 4)` are accepted, stop when `n` passes either object, and are listed with the declarations they propose. Under `-fweavec-safe-bounds=declared` such a pointer is one object, and the call is rejected unless both are declared with their count.
 
 ```c rejected declared
 void copy(char *out, const char *in, size_t n) { memcpy(out, in, n); }
@@ -796,8 +999,27 @@ void copy(char *WEAVEC_COUNTED_BY(n) out, const char *WEAVEC_COUNTED_BY(n) in,
 }
 ```
 
+### More bytes than the object has
 
-A function passed where a contract's function-pointer type declares a bound ([`foreign-call`](#foreign-call), [RFC 0057](/rfcs/0057-foreign-code-by-contract/) §3.5) declares the same bound for that parameter: the library calls it with memory WeaveC has no record of, and the declaration is what says how much of it there is.
+This is an error in every build when the compiler can see the object:
+
+```c rejected
+void clear(void) {
+  int one = 0;
+  memset(&one, 0, 8);
+}
+```
+
+```c accepted
+void clear(void) {
+  int one = 0;
+  memset(&one, 0, sizeof one);
+}
+```
+
+### Callbacks for a library
+
+If a library's callback type declares a bound, the function you pass declares the same one. The library calls it with memory that WeaveC knows nothing about, so the declaration is all there is to go by.
 
 ```c rejected
 typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
@@ -813,10 +1035,11 @@ void seen(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n) { (void)u
 void listen(void) { lib_listen(seen, NULL); }
 ```
 
-_Fix_ ([`fix`](#fix)): the argument's bound, from its uses, on its declaration; for a stored or returned end of its own bound (`data_ + size_`), `WEAVEC_COUNTED_BY(0)` on where it goes (certain); for a function passed to a contract, the bound the contract's type declares, on the function's parameter (certain).
+**Fix:** the argument's bound, on its declaration. For a callback, the bound that the library's type declares (certain).
+
 ### In C++
 
-The same for a function's, a constructor's or a member function's parameters with a bound (a pointer with no declared bound passes the bound found for it, under the default), and for the library's that take a pointer and a count, or two pointers: `std::span(p, n)`, `std::string_view(p, n)`, `std::string(p, n)`, `append(p, n)`, `assign(p, n)`, `std::vector(first, last)`. Their pointer has a bound that covers the count, checked when it runs; in a fast unit a `std::span` or a `std::string_view` made from a pointer, or from an iterator, is checked once where it is made, since its index is checked by the library alone (RFC 0050 §2.3).
+The same, and it also covers the standard library's functions that take a pointer and a count, such as `std::span(p, n)`, `std::string_view(p, n)` and `s.append(p, n)`. A view made from a pointer is checked once, where it is made.
 
 ```cpp rejected declared
 std::string_view view(const char *p, std::size_t n) { return std::string_view(p, n); }
@@ -828,7 +1051,9 @@ std::string_view view(const char *WEAVEC_COUNTED_BY(n) p, std::size_t n) {
 }
 ```
 
-A position is not a plain pointer (RFC 0048): a pointer computed by arithmetic from a bounded one and returned, stored or passed where a plain pointer is declared must point to an element of its bound. Under the default that is checked where it leaves, and an end stops there with `bounds-conversion` (RFC 0056 (B3)); under `-fweavec-safe-bounds=declared` it is rejected. Declare an end `WEAVEC_COUNTED_BY(0)`, a cursor `WEAVEC_ENDED_BY(limit)` or with a count, or take `&p[i]`, which is compared with the bound. A C library function's access is checked as in C, above.
+#### Returning a position
+
+A pointer that you compute and return has to point to an element. An end does not, so declare it `WEAVEC_COUNTED_BY(0)`. Without the annotation it stops with `bounds-conversion` when it runs, or is rejected with declared bounds only.
 
 ```cpp rejected declared
 class Buffer {
@@ -837,9 +1062,6 @@ class Buffer {
 public:
   const char *end() const { return data_ + size_; }
 };
-void copy(char *WEAVEC_COUNTED_BY(n) out, const char *in, std::size_t n) {
-  std::memcpy(out, in, n);
-}
 ```
 
 ```cpp accepted
@@ -850,23 +1072,38 @@ public:
   const char *WEAVEC_COUNTED_BY(0) end() const { return data_ + size_; }
   const char *at(std::size_t i) const { return &data_[i]; }
 };
-void copy(char *WEAVEC_COUNTED_BY(n) out, const char *WEAVEC_COUNTED_BY(n) in, std::size_t n) {
-  std::memcpy(out, in, n);
-}
 ```
+
+Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/), [RFC 0048](/rfcs/0048-safe-code-without-the-shadow/) and [RFC 0050](/rfcs/0050-checked-once/).
 
 ## variadic
 
-A safe function reads no variadic arguments: `va_start` is not used, nor `va_arg` of a type that holds pointers. So a variadic function the unit defines is not called from safe code, since it could not read what it is given.
+A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So safe code does not call a variadic function that the file defines either.
 
 ```c rejected
 int total(int count, ...) { return count; }
 int call(void) { return total(2, 1, 2); }
 ```
 
-Take the arguments by type: a counted array and its length.
+```c accepted
+int total(const int *WEAVEC_COUNTED_BY(count) values, int count) {
+  int sum = 0;
+  for (int i = 0; i < count; i++)
+    sum += values[i];
+  return sum;
+}
+int call(void) {
+  const int values[] = {1, 2};
+  return total(values, 2);
+}
+```
 
-A variadic function the unit only declares is another's code ([RFC 0057](/rfcs/0057-foreign-code-by-contract/) §3.6). Its call is accepted when the library table's row or a `format` attribute describes its format (`printf` is described, and the arguments are checked against it), and when no variadic argument is or holds a pointer (`open(path, flags, 0644)`). A pointer through `...` with no format is rejected: nothing says how the function reads it. The error is this rule's when the program's own header declares the function, and [`foreign-call`](#foreign-call)'s when a system header or a contract does.
+### Calling someone else's
+
+You can call a variadic function that is defined elsewhere, such as `printf` or `open`, if one of these holds:
+
+- it has a `format` attribute, so that its arguments can be checked;
+- none of the variadic arguments is a pointer, or holds one.
 
 ```c rejected
 int report(int level, const char *WEAVEC_NULL_TERMINATED text, ...);
@@ -879,9 +1116,11 @@ int report(int level, const char *WEAVEC_NULL_TERMINATED text, ...) __attribute_
 int call(const char *WEAVEC_NULL_TERMINATED name) { return total(2, 1, 2) + report(2, "%s", name); }
 ```
 
+If a system header or a contract declares the function, the error is [`foreign-call`](#foreign-call).
+
 ### In C++
 
-A safe function does not read variadic arguments with `va_start` and `va_arg`; a parameter pack, a `std::initializer_list` or a `std::span` carries them with their types. Calling `printf` is allowed, and its format is checked as in C.
+The same. Use a parameter pack, a `std::initializer_list` or a `std::span`.
 
 ```cpp rejected
 int sum(int count, ...) {
@@ -907,7 +1146,7 @@ int sum_of(std::initializer_list<int> values) {
 
 ## no-asm
 
-No inline assembly (an empty `asm volatile("" ::: "memory")` barrier is fine), `setjmp`, `longjmp`, `__builtin_frame_address` or computed `goto`.
+A safe function has no inline assembly, `setjmp`, `longjmp`, `__builtin_frame_address` or computed `goto`. The compiler cannot see what they do to memory or to the stack.
 
 ```c rejected
 int cycles(void) {
@@ -917,7 +1156,7 @@ int cycles(void) {
 }
 ```
 
-Move it into a `WEAVEC_GUARDED` or `WEAVEC_UNSAFE` helper.
+Move it into a small `WEAVEC_GUARDED` helper. An empty barrier, `asm volatile("" ::: "memory")`, is allowed.
 
 ### In C++
 
@@ -932,7 +1171,7 @@ int pause() {
 
 ## assumed
 
-A safe function says nothing to the optimizer that nothing checks ([RFC 0051](/rfcs/0051-nothing-undefined/) §4.1): if the promise is wrong, the optimizer removes the checks that would have caught it. Not `[[assume(e)]]`, `__builtin_assume`, `__builtin_assume_aligned` or `__builtin_assume_separate_storage`; not `restrict` on a parameter or a local, nor `static` in an array parameter (`int a[static 4]`); not the attributes `pure`, `const`, `malloc`, `alloc_size`, `alloc_align`, `assume_aligned`, `returns_nonnull` or `nonnull` on the function, or (but the allocation attributes, which a project's own allocator states and Safe C types allocations by) on a function it calls that the unit's own files declare; not `#pragma clang loop vectorize(assume_safety)` or `interleave(assume_safety)`. The error's fix is certain: it deletes the token, or writes the form that asserts nothing, and `--weavec-fix` applies it. Hints that are only hints stay: `[[likely]]`, `__builtin_expect`, `[[nodiscard]]`, `noexcept`.
+A safe function makes no promises to the optimizer that nobody checks. If the promise is wrong, the optimizer removes the very checks that would have caught it.
 
 ```c rejected
 long sum2(long *restrict a, long *restrict b) { return *a + *b; }
@@ -942,11 +1181,24 @@ long sum2(long *restrict a, long *restrict b) { return *a + *b; }
 long sum2(long *a, long *b) { return *a + *b; }
 ```
 
-`if (!(e)) __builtin_unreachable();` states what `[[assume(e)]]` does and is checked: reaching it stops with `unreachable` ([`defined`](#defined)).
+These are rejected:
+
+- `[[assume(e)]]`, `__builtin_assume` and its relatives;
+- `restrict`, and `static` in an array parameter such as `int a[static 4]`;
+- the attributes `pure`, `const`, `malloc`, `returns_nonnull`, `nonnull`, `alloc_size`, `alloc_align` and `assume_aligned`;
+- `#pragma clang loop vectorize(assume_safety)`, and the same for `interleave`.
+
+An attribute counts on a function that you call too, if your own files declare it. The three about allocations are the exception, since a project's own allocator needs them.
+
+Hints stay: `[[likely]]`, `__builtin_expect`, `[[nodiscard]]` and `noexcept`.
+
+To state something that has to hold, write `if (!(e)) __builtin_unreachable();`. In a safe function, reaching it stops the program ([`defined`](#defined)).
+
+**Fix:** deletes the promise (certain).
 
 ### In C++
 
-The same, `[[assume]]` included; `if (!(e)) std::unreachable();` is the checked form.
+The same. The checked form is `if (!(e)) std::unreachable();`.
 
 ```cpp rejected
 long at(const std::array<long, 8> &cells, std::size_t i) {
@@ -959,9 +1211,11 @@ long at(const std::array<long, 8> &cells, std::size_t i) {
 long at(const std::array<long, 8> &cells, std::size_t i) { return cells[i]; }
 ```
 
+Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
+
 ## signal-handler
 
-A safe function does not register code the system runs between any two instructions of the program ([RFC 0051](/rfcs/0051-nothing-undefined/) §4.3): `signal`, `sigaction`, `bsd_signal`, `sigset` and `sigvec` (the library table's `handler` rows). `signal` with `SIG_IGN` or `SIG_DFL` registers no code and is accepted, and so is `sigaction` that only reads the old action. Register the handler in a `WEAVEC_GUARDED` function and let it only set a `volatile sig_atomic_t` (C) or a `std::atomic` (C++), or write a byte to a pipe; or block the signal and wait for it with `sigwait` on a thread. The audit lists every function that is not safe and registers a handler.
+A safe function does not register a signal handler. A handler can run between any two instructions, when anything may be half changed.
 
 ```c rejected
 volatile sig_atomic_t stops;
@@ -970,12 +1224,22 @@ void watch(void) { signal(SIGINT, on_stop); }
 ```
 
 ```c accepted
+volatile sig_atomic_t stops;
+void on_stop(int signal) { (void)signal; stops = 1; }
+WEAVEC_GUARDED void watch(void) { signal(SIGINT, on_stop); }
+```
+
+Let the handler only set a `volatile sig_atomic_t`, or write a byte to a pipe. Or block the signal, and wait for it with `sigwait` on a thread.
+
+Ignoring a signal, or restoring its default, registers no code and is allowed:
+
+```c accepted
 void quiet(void) { signal(SIGPIPE, SIG_IGN); }
 ```
 
 ### In C++
 
-The same.
+The same. The handler may set a `std::atomic`.
 
 ```cpp rejected
 std::atomic<int> stops{0};
@@ -985,7 +1249,7 @@ void watch() { std::signal(SIGINT, onStop); }
 
 ## unsafe-block
 
-A safe function holds no `WEAVEC_UNSAFE` block: every exemption is a function of its own, visible in a signature and in the audit.
+A safe function contains no `WEAVEC_UNSAFE` block. Put the exception in a function of its own, where a reader and the audit can see it.
 
 ```c rejected
 int peek(int *p) {
@@ -993,7 +1257,10 @@ int peek(int *p) {
 }
 ```
 
-Move the block into a `WEAVEC_UNSAFE` function.
+```c accepted
+WEAVEC_UNSAFE static int next(int *p) { return p[1]; }
+int peek(int *p) { return next(p); }
+```
 
 ### In C++
 
@@ -1007,7 +1274,9 @@ int peek(const std::vector<int> &v) {
 
 ## bad-annotation
 
-A bound names a parameter (or, on a field, a sibling field) of the right type, an integer literal, or a macro that expands to one; every declaration of a function gives it the same bounds. A tagged union's `WEAVEC_TAGGED_BY` names an integer field of the same struct, every member of it that holds a pointer says its values with `WEAVEC_WHEN`, and two members for one value are of one type or hold no pointer ([`union-pointer`](#union-pointer)).
+An annotation has to make sense where it is.
+
+A bound names a parameter, or a field beside it, that holds an integer. It can also be a constant.
 
 ```c rejected
 int sum(const int *WEAVEC_COUNTED_BY(count) v, size_t n);
@@ -1017,29 +1286,49 @@ int sum(const int *WEAVEC_COUNTED_BY(count) v, size_t n);
 int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
 ```
 
-A contract ([`foreign-call`](#foreign-call)) is a declaration of code WeaveC did not compile, and nothing else: `WEAVEC_FOREIGN` is not written on a definition (a function's or a global's) or on a member function, nor for a function or a global the library table has a row for (the table is WeaveC's contract for the C library; a row that is wrong is a bug to report). A count `*p` names a parameter that points to an integer, bounds a parameter and not the result, and is written only in a contract. `WEAVEC_FOREIGN_FIELD` names a pointer member that has no annotation of its own, and two for one member say the same. A contract gives foreign code no struct with a member that `WEAVEC_ENDED_BY` bounds (as a parameter, a result or a global, directly or through a pointer): typed memory keeps a count beside a member's pointer and no end, so the member takes `WEAVEC_COUNTED_BY` or `WEAVEC_SIZED_BY` instead. On a parameter of the contract itself an end is fine: the call compares the bytes from the pointer to it.
+Every declaration of a function gives it the same bounds.
+
+### Tagged unions
+
+`WEAVEC_TAGGED_BY` names an integer or enumeration field of the same struct. Every member that holds a pointer has a `WEAVEC_WHEN`. Two members may share a value only if they have the same type, or hold no pointer ([`union-pointer`](#union-pointer)).
+
+### Contracts
+
+`WEAVEC_FOREIGN` goes on the declaration of a function or global that WeaveC did not compile ([`foreign-call`](#foreign-call)). It does not go on a definition, on a member function, or on a function of the C library, whose contracts come with WeaveC.
 
 ```c rejected
 WEAVEC_FOREIGN char *getenv(const char *WEAVEC_NULL_TERMINATED name);
 ```
 
+A count read through a pointer, `*n`, is for the parameters of a contract:
+
 ```c rejected
 int fill(char *WEAVEC_COUNTED_BY(*n) out, size_t *n) { return out != NULL && n != NULL; }
 ```
 
+`WEAVEC_FOREIGN_FIELD` annotates a pointer member that has no annotation of its own. A struct that you give to foreign code bounds its members with a count, and not with `WEAVEC_ENDED_BY`.
 
-_Fix_ ([`fix`](#fix)): what one declaration of a function says, written on the other (certain).
+**Fix:** what one declaration says, written on the other (certain).
+
 ### In C++
 
-Safe C's bounds mean the same in C++. `WEAVEC_OWNED` and `WEAVEC_DROPS` are C's: an owner is a `std::unique_ptr` or a container, and a destructor releases what a class owns. `WEAVEC_ESCAPES`, `WEAVEC_BORROWED` and `WEAVEC_LIFETIMEBOUND` keep their meaning. `WEAVEC_SENDS` ([`thread-send`](#thread-send)) goes after the type of a parameter that is a type-erased callable, the same in every declaration of the function; `WEAVEC_ALIASED` ([`owner-path`](#owner-path)) after `class` or `struct`; in C both are errors. Every declaration of a function, and every function that overrides a virtual one, gives the same bounds.
+`WEAVEC_OWNED` and `WEAVEC_DROPS` are for C. In C++, use a `std::unique_ptr` or a container.
 
 ```cpp rejected
 void take(int *WEAVEC_OWNED p) { (void)p; }
 ```
 
+```cpp accepted
+std::unique_ptr<int> take(std::unique_ptr<int> p) { return p; }
+```
+
+`WEAVEC_SENDS` goes after the type of a parameter such as a `std::function` ([`thread-send`](#thread-send)):
+
 ```cpp rejected
 void schedule(int WEAVEC_SENDS delay) { (void)delay; }
 ```
+
+An override gives the same bounds as the function that it overrides:
 
 ```cpp rejected
 struct Reader {
@@ -1051,14 +1340,11 @@ struct Zeros : Reader {
 };
 ```
 
-```cpp accepted
-int first(const int *WEAVEC_COUNTED_BY(n) p, std::size_t n) { return n != 0 ? *p : 0; }
-std::unique_ptr<int> take(std::unique_ptr<int> p) { return p; }
-```
+`WEAVEC_ALIASED` goes after `class` or `struct` ([`owner-path`](#owner-path)).
 
 ## counted-pair
 
-A count or end that bounds a pointer field changes only in the statement next to its pointer's assignment (either order), or alone by a step (`n++`, `n += k`, `n--`, `n -= k`, `n = 0`), which is checked when it runs. A struct initializer gives its counted pointer at least the elements its count says.
+A pointer field and its count change together, in two statements next to each other. Otherwise there is a moment when the count is wrong.
 
 ```c rejected
 struct vec { int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data; size_t len, cap; };
@@ -1078,11 +1364,13 @@ int grow(struct vec *v) {
 }
 ```
 
-Allocate into a local first, test it, then assign the pointer and its count in adjacent statements with no call between them.
+Allocate into a local first and test it. Then assign the pointer and its count, in either order, with nothing in between.
+
+A count can change alone by a step, as in `n++`, `n -= k` or `n = 0`. That is checked when it runs.
 
 ### In C++
 
-A member that bounds a pointer member is paired with it the same way, in a member function (`data_ = p; size_ = n;`) and in a constructor's list, where both are initialized, in any order. A count stepped down alone (`size_ -= n`) is checked when it runs.
+The same, in member functions and in the constructor's list.
 
 ```cpp rejected
 class Slice {
@@ -1111,7 +1399,7 @@ private:
 
 ## string-index
 
-A null-terminated pointer is read at its current byte and stepped forward by constants; an index or offset that is not a constant needs its length first.
+A string ends at its zero byte, and only reading it tells you where that is. So you can read the current byte and step forward. To jump to an index, get the length first.
 
 ```c rejected
 char at(const char *WEAVEC_NULL_TERMINATED s, size_t i) { return s[i]; }
@@ -1124,15 +1412,26 @@ char at(const char *WEAVEC_NULL_TERMINATED s, size_t i) {
 }
 ```
 
-`size_t n = strlen(s);` gives `s` the bounds `[s, s + n + 1)` while `s` is not assigned again. Step a string inside the branch that tested the bytes stepped over.
+After `size_t n = strlen(s);`, `s` has that length until you assign it again. When you step over a byte, do it in the branch that tested it:
+
+```c accepted
+size_t spaces(const char *WEAVEC_NULL_TERMINATED s) {
+  size_t n = 0;
+  while (*s != 0) {
+    n += *s == ' ';
+    s++;
+  }
+  return n;
+}
+```
 
 ### In C++
 
-The same for a `WEAVEC_NULL_TERMINATED` pointer; a `std::string`'s `c_str()` is one. A `std::string_view` or a `std::string` made from the pointer is the C++ way to index it.
+The same for a `WEAVEC_NULL_TERMINATED` pointer, and for what `c_str()` returns. To index it, make a `std::string_view` from it.
 
 ## string-write
 
-Nothing is stored through a null-terminated pointer, nor passed where the callee may write through it: a string is read-only in safe code. A buffer that is written is counted. In C++ the same holds for a `WEAVEC_NULL_TERMINATED` pointer; a `std::string`'s `data()` is counted, not a string, and may be written.
+A string is read-only in safe code. If you overwrite its zero byte, everyone who reads it runs past the end. Give a buffer that you write a count.
 
 ```c rejected
 void trim(char *WEAVEC_NULL_TERMINATED s) { s[0] = 0; }
@@ -1145,20 +1444,26 @@ void trim(char *WEAVEC_COUNTED_BY(cap) s, size_t cap) {
 }
 ```
 
+This includes passing a string to a function that may write it.
+
+### In C++
+
+The same. The `data()` of a `std::string` is counted, so you can write through it.
+
 ## field-address
 
-The address of a pointer field (or of an element of an array of them) does not leave the function: as an argument, a result, or a value stored in memory.
+The address of a pointer field does not leave the function, as an argument, a result or a stored value. Through it, someone could change the pointer without its count, or without its owner knowing.
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; };
 struct node *WEAVEC_OWNED *link(struct node *n) { return &n->next; }
 ```
 
-Pass the struct that holds the field, or read the field into a local, pass that, and assign the field back.
+Pass the struct that holds the field. Or read the field into a local, pass that, and assign the field afterwards.
 
 ### In C++
 
-The address of a pointer member with a bound, or of its count, and a reference that is not `const` to either, does not leave the function and is not passed for a reference parameter: through it one would change without the other. Swap or assign the whole object, or the two members as a pair.
+This applies to a pointer member with a bound, and to its count. Swap or assign the whole object, or the two members together.
 
 ```cpp rejected
 class Slice {
@@ -1183,7 +1488,7 @@ private:
 
 ## owner-moved
 
-A pointer declared `WEAVEC_OWNED` is the one responsible for releasing its block. An owner is not used after it was moved (passed to a `WEAVEC_OWNED` parameter, returned, stored in another owner) or released, on any path that reaches the use; nor before the result of `realloc` that took it was tested. A struct is not passed, moved or left behind at a return while an owner in it that the function moved out was not assigned again.
+Once a block has been released or given away, nothing uses the pointer that owned it.
 
 ```c rejected
 struct item { char *WEAVEC_OWNED name; int v; };
@@ -1204,11 +1509,32 @@ int last(struct item *WEAVEC_OWNED it) {
 }
 ```
 
-Use the owner before you give it away, or keep what you need in a local. An owner field moved out of a struct the caller owns (`free(v->data)`) is assigned before the function returns (`v->data = NULL`). Assigning a moved owner (`p = NULL`) makes it usable again.
+Passing an owner to a `WEAVEC_OWNED` parameter gives it away. So does returning it, or storing it in another owner. Assign it, as in `p = NULL`, and you can use it again.
+
+### Fields
+
+After you free or move a field, assign it before the function returns:
+
+```c rejected
+struct item { char *WEAVEC_OWNED name; int v; };
+void forget(struct item *it) { free(it->name); }
+```
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int v; };
+void forget(struct item *it) {
+  free(it->name);
+  it->name = NULL;
+}
+```
+
+### `realloc`
+
+`realloc` takes the block and may fail, so test its result before you use either pointer. [`counted-pair`](#counted-pair) shows the usual form.
 
 ### In C++
 
-An object with a destructor to run is moved when `std::move` hands it to a parameter taken by value or by rvalue reference, or to another object. After that it may be assigned or destroyed; any other use is rejected, on every path that reaches it, `clear()` and `size()` included. A member moved out of `*this`, or out of a parameter taken by reference, is assigned again before the function returns: `std::exchange(member, {})` moves and leaves an empty object in one step. `std::move` of a scalar is a copy and moves nothing.
+`std::move` gives an object away. Afterwards you can assign it or let it be destroyed, and nothing else. That includes `clear()` and `size()`. Moving a number is a copy, and gives nothing away.
 
 ```cpp rejected
 struct Job { std::string name; };
@@ -1223,10 +1549,16 @@ std::size_t submit(std::unique_ptr<Job> job) {
 struct Job { std::string name; };
 void run(std::unique_ptr<Job> job);
 std::size_t submit(std::unique_ptr<Job> job) {
-  const std::size_t length = job->name.size();   // read before the move
+  const std::size_t length = job->name.size();  // read before the move
   run(std::move(job));
   return length;
 }
+```
+
+A member that you move out of is assigned again before the function returns. `std::exchange` does both:
+
+```cpp accepted
+struct Job { std::string name; };
 struct Queue {
   std::vector<Job> jobs;
   std::vector<Job> take() { return std::exchange(jobs, {}); }
@@ -1235,7 +1567,7 @@ struct Queue {
 
 ## owner-leak
 
-An owner holds no block when it is dropped: when its scope ends or the function returns, when it is assigned over, when the struct that holds it is released, and when a call's owned result is discarded or stored where it is only a reference. "Holds no block" means: moved or released on every path, or tested null. `exit` and `abort` drop nothing.
+A pointer that owns a block is not dropped while it still has it. It is dropped when its scope ends, when you assign over it, and when the struct that holds it is freed.
 
 ```c rejected
 struct item { char *WEAVEC_OWNED name; int v; };
@@ -1262,11 +1594,42 @@ int check(int c) {
 }
 ```
 
-A destructor releases each owner field before the struct (`free(it->name); free(it);`). A struct the caller keeps (a local, a field) is released by a function whose parameter is `WEAVEC_DROPS` (`void vec_free(struct vec *WEAVEC_DROPS v)`): after any other call given a pointer to it, the struct's owners may hold blocks and its owner releases them before it goes out of scope; after that call they are null, and the function is checked to leave them so. A setter releases the old block before it stores the new one. `p = realloc(p, n)` loses the block when `realloc` fails: assign the result to a new local, test it, then assign `p`. A local that receives an allocation (`char *p = malloc(n)`) is an owner without being declared one; a function that returns one declares its result `WEAVEC_OWNED`.
+Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count.
+
+You do not need to declare a local as an owner. `char *p = malloc(n)` makes it one. A function that returns a block declares its result `WEAVEC_OWNED`.
+
+### Freeing a struct
+
+Free what its fields own first:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int v; };
+void item_free(struct item *WEAVEC_OWNED it) {
+  if (it == NULL)
+    return;
+  free(it->name);
+  free(it);
+}
+```
+
+For a struct that the caller keeps, such as a local, mark the parameter `WEAVEC_DROPS`. The function then has to release every owner inside and leave them null:
+
+```c accepted
+struct vec { int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data; size_t len, cap; };
+void vec_free(struct vec *WEAVEC_DROPS v) {
+  free(v->data);
+  v->data = NULL;
+  v->cap = 0;
+}
+```
+
+### Replacing a value
+
+Release the old block before you store the new one. `p = realloc(p, n)` loses the block when `realloc` fails, so assign the result to another local, test it, and then assign `p`.
 
 ## owner-source
 
-Only an owner's value goes into an owner (a field, a parameter or a result declared `WEAVEC_OWNED`, or an owner local): the result of a call that returns one, another owner (which moves it), or null. Not a borrowed parameter, a borrow or a reference, the address of a local or a global, a string literal, or a pointer computed by arithmetic. An owner is not stepped (`p++`), and a block is released only through its owner.
+Only a pointer that owns a block goes into an owner. That is the result of a function that returns one, another owner, or null.
 
 ```c rejected
 struct item { char *WEAVEC_OWNED name; int v; };
@@ -1276,6 +1639,8 @@ void set_name(struct item *it, char *name) {
 }
 ```
 
+If the function takes the block over, say so:
+
 ```c accepted
 struct item { char *WEAVEC_OWNED name; int v; };
 void set_name(struct item *it, char *WEAVEC_OWNED name) {
@@ -1284,11 +1649,15 @@ void set_name(struct item *it, char *WEAVEC_OWNED name) {
 }
 ```
 
-Take the parameter `WEAVEC_OWNED` if the function keeps the block, or store a copy (`strdup(name)`). Step a borrow (`char *q = p; q++;`), not the owner. A struct that holds owners is assigned as a struct (`*a = *b`, which moves them), not copied as bytes.
+If it does not, store a copy, for example from `strdup(name)`.
+
+A borrowed parameter, the address of a local or a global, a string literal and a pointer from arithmetic are not owners. Do not step an owner either: step a borrow, `char *q = p; q++;`, and keep `p` to free.
+
+Assign a struct that holds owners as a struct, `*a = *b`, which moves them.
 
 ## owner-path
 
-An owner is moved, released or replaced only along the path that owns it: from a local owner, or from a parameter that is not a pointer to `const`, through owners. Not through a reference (a pointer field that is not `WEAVEC_OWNED`), not through a pointer to `const`, and not below a global read in place. A reference is not passed where the callee may change the owners below it.
+What an object owns is changed only from the pointer that owns the object. Other pointers to it, such as a `prev` or `parent` field, can only read.
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
@@ -1310,24 +1679,35 @@ void drop_next(struct node *n) {
 }
 ```
 
-Reach the owner from the pointer that owns it (a list's head, a tree's root), or keep the function `WEAVEC_GUARDED`. Move a global owner into a local first (`T *WEAVEC_OWNED s = g; g = NULL;`), change it, and move it back.
+Start from the pointer that owns the structure, such as the list's head or the tree's root. If that is not possible, make the function `WEAVEC_GUARDED`.
 
+A pointer to `const` does not change owners either.
 
-_Fix_ ([`fix`](#fix)): a choice, `WEAVEC_ALIASED` on the class, which the compiler prints and never writes.
+### Globals
+
+Take a global owner into a local, change it there, and put it back: `T *WEAVEC_OWNED s = g; g = NULL;`.
+
 ### In C++
 
-What an object owns is changed only from what owns it or was lent it: a local, a parameter, `this`, and through members, owners (`std::unique_ptr`, containers) and borrows. Through a raw pointer kept in a member or in a container's element, or through a `std::shared_ptr`, a safe function reads, calls `const` member functions and assigns members that own nothing; it changes what an object owns only when the object's class is declared `WEAVEC_ALIASED` (or derives from such a class), is shareable (it locks its members), or is a library type with no storage that changes type in place (a `std::vector<int>`; not a `std::string` or a `std::variant`). A fresh local `std::shared_ptr` from `std::make_shared` that is only dereferenced and moved is the function's own until it is published. That is what lets a borrow survive a call that was not handed its owner: no callee can reach the owner through a pointer it kept, unless the class says it can. A member function that is `const`, or has a `const` twin, changes nothing `*this` owns, `mutable` members included.
+What an object owns is changed only through its owner, or through a borrow of it. You can reach it from a local, a parameter or `this`, and on through members and containers. You cannot through a `std::shared_ptr`, or through a raw pointer that is kept in a member. Through those, you can read, call `const` functions, and assign members that own nothing. You can also change a library container of plain values, such as a `std::vector<int>`.
 
-`WEAVEC_ALIASED` goes after `class` or `struct`. An aliased class owns no `std::variant`, `std::any` or `std::function`, and no object of a polymorphic class that is not aliased itself, at any depth: changing such storage in place under a borrow reads one type as another, which no check at run time can catch. A string's characters are the exception, which [`stale-borrow`](#stale-borrow) covers. What a borrow points into in an aliased object is not followed across a call that may reach the object: a use after such a change is found when the checked build (`-fweavec-safe-checks=full`) runs, and the audit lists the aliased classes.
+This is what lets a borrow survive a call: a function that was not given the owner cannot change it.
 
 ```cpp rejected
 struct Doc { std::variant<std::vector<long>, std::string> data; };
 void clobber(const std::shared_ptr<Doc> &doc) { doc->data = std::string("A"); }
 ```
 
-```cpp rejected
-struct WEAVEC_ALIASED Doc { std::variant<std::vector<long>, std::string> data; };
+```cpp accepted
+struct Doc { std::variant<std::vector<long>, std::string> data; };
+void replace(std::shared_ptr<Doc> &doc) { doc = std::make_shared<Doc>(); }
 ```
+
+There are four ways out: own the object, take it as a parameter, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`.
+
+#### Classes that are shared on purpose
+
+`WEAVEC_ALIASED` says that objects of the class are changed through pointers that others keep:
 
 ```cpp accepted
 class WEAVEC_ALIASED Env {
@@ -1341,22 +1721,37 @@ struct Table {
   std::shared_ptr<Env> shared;
   void load() { env->open("a"); shared->open("b"); }
 };
-struct Doc { std::variant<std::vector<long>, std::string> data; };
-void replace(std::shared_ptr<Doc> &doc) { doc = std::make_shared<Doc>(); }
 ```
 
-Without the declaration, the fixes are as before: own the object; take it as a parameter; make the member a reference, which makes the class a view that lives in a local.
+The price is that a borrow into such an object is not followed across a call that may change it. Only the checked build finds a use after that. The audit lists these classes.
 
-What an owning pointer (`std::unique_ptr`, an owner whose `const` access returns a reference that is not `const`) holds is written only through a path that is not `const`: in a `const` member function, `impl_->count++` writes what `impl_` owns, so two threads reading the object at once would race ([RFC 0046](/rfcs/0046-thread-safety/), D4). A raw pointer member is not an owning pointer: writing through one in a `const` member function stays allowed, which is why a class with one is not frozen.
+An aliased class cannot hold a `std::variant`, a `std::any` or a `std::function`, at any depth. Their contents change type in place, and no later check would notice. For the same reason, it cannot hold an object of a class with virtual functions, unless that class is aliased too.
 
 ```cpp rejected
-struct Counter { int hits = 0; };
-class Widget {
-  std::unique_ptr<Counter> impl_ = std::make_unique<Counter>();
-public:
-  void touch() const { impl_->hits++; }
+struct WEAVEC_ALIASED Doc { std::variant<std::vector<long>, std::string> data; };
+```
+
+**Fix:** `WEAVEC_ALIASED` on the class (a choice, so it is never written for you).
+
+#### Children that point to their parent
+
+Read through the parent pointer, and change through the owner:
+
+```cpp accepted
+struct Node {
+  std::vector<std::unique_ptr<Node>> children;
+  Node *parent = nullptr;  // read, never changed through
+  int depth() const { return parent != nullptr ? parent->depth() + 1 : 0; }
+  void add(std::unique_ptr<Node> child) WEAVEC_ESCAPES {  // keeps 'this'
+    child->parent = this;
+    children.push_back(std::move(child));  // changed from its owner
+  }
 };
 ```
+
+#### Observers that remove themselves
+
+The subject may be going through its list at that moment. Let the observer say that it is done, and let the subject remove it afterwards.
 
 ```cpp rejected
 struct Subject;
@@ -1368,40 +1763,48 @@ struct Subject {
   std::vector<Observer *> observers;
   void remove(Observer *observer);
 };
-void Observer::done() { subject->remove(this); }   // while the subject iterates its observers
+void Observer::done() { subject->remove(this); }  // while the subject iterates its observers
 ```
 
 ```cpp accepted
-struct Subject;
 struct Observer {
   bool finished = false;
-  void done() { finished = true; }                  // the subject removes it afterwards
+  void done() { finished = true; }
 };
 struct Subject {
   std::vector<Observer *> observers;
   void sweep() { std::erase_if(observers, [](const Observer *o) { return o->finished; }); }
 };
+```
+
+#### `const` functions
+
+A `const` member function does not write what a `std::unique_ptr` member holds. Two threads may read the same object at once, and that would be a race.
+
+```cpp rejected
 struct Counter { int hits = 0; };
 class Widget {
   std::unique_ptr<Counter> impl_ = std::make_unique<Counter>();
 public:
-  void touch() { impl_->hits++; }                   // not 'const': it says it writes
-  int hits() const { return impl_->hits; }
-};
-struct Node {
-  std::vector<std::unique_ptr<Node>> children;
-  Node *parent = nullptr;                           // read, never changed through
-  int depth() const { return parent != nullptr ? parent->depth() + 1 : 0; }
-  void add(std::unique_ptr<Node> child) WEAVEC_ESCAPES {   // keeps 'this'
-    child->parent = this;
-    children.push_back(std::move(child));           // changed from its owner
-  }
+  void touch() const { impl_->hits++; }
 };
 ```
 
+```cpp accepted
+struct Counter { int hits = 0; };
+class Widget {
+  std::unique_ptr<Counter> impl_ = std::make_unique<Counter>();
+public:
+  void touch() { impl_->hits++; }  // not 'const': it says it writes
+  int hits() const { return impl_->hits; }
+};
+```
+
+Design: [RFC 0043](/rfcs/0043-ownership/), [RFC 0044](/rfcs/0044-safe-cxx/) and [RFC 0047](/rfcs/0047-conversion-in-place/).
+
 ## owner-slot
 
-An owner the function does not name exactly (an element at an index, `*pp`, a field reached through a borrow) is moved out of only in a statement followed at once by an assignment to the same place, so that no owner is left holding a pointer it gave away.
+When you free or move an element, assign it in the next statement. The compiler does not track which element it was, so it makes sure that no element is left with a stale pointer.
 
 ```c rejected
 struct bag { char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items; size_t len; };
@@ -1416,11 +1819,11 @@ void drop(struct bag *b, size_t i) {
 }
 ```
 
-`x = a[--n]; a[n] = NULL;` and a swap through a local owner are accepted.
+The same goes for `*pp`, and for a field that you reach through a borrow. Taking the last element, `x = a[--n]; a[n] = NULL;`, and swapping through a local are fine.
 
 ## stale-borrow
 
-A borrow (a local pointer taken from an owner or from inside what it owns) is not used after that owner, or one above it, was moved, released or replaced by the function, nor after a call that could have done so: a call given a pointer to non-`const` memory that holds owners.
+A pointer into something is not used after that thing was freed, moved or changed. A growing array may move, and a pointer into the old one is left behind.
 
 ```c rejected
 struct vec { int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data; size_t len, cap; };
@@ -1444,27 +1847,19 @@ int first_after_grow(struct vec *v) {
 }
 ```
 
-Take the pointer again after the call, keep an index instead, or declare the callee's parameter `const` if it changes no owner.
+There are three ways to fix it:
+
+- take the pointer again after the change;
+- keep an index in its place;
+- declare the called function's parameter `const`, if it changes nothing.
+
+Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change.
 
 ### In C++
 
-A borrow (a reference, a pointer, an iterator, a `std::string_view`, a `std::span`) or a view is not used after an owner it points into
+The same goes for references, iterators, `std::string_view`, `std::span`, and objects that hold one. A borrow ends when what it points into is destroyed, moved, assigned, or changed.
 
-- was destroyed: the end of a local's scope, the end of the statement for a temporary;
-- was moved or assigned;
-- was changed: a member function that is not `const` and has no `const` twin was called on it (`push_back`, `erase`, `clear`, `reset`, `operator[]` of a map, which inserts), or it was passed to a function through a reference or pointer that is not `const`;
-- was changed through another borrow of it: a reference, a pointer, a `std::reference_wrapper`'s `get()`, a span's element, a call's result;
-- could have been reached by a call ([RFC 0052](/rfcs/0052-what-a-call-may-reach/)): the call was given a view that points into it (a `std::span<T>`, a struct that holds a pointer or a reference), whatever the view's own `const`; or it was a member function of such a view of the program's class (`m.flip()`, where `m` holds a reference to the owner);
-- was reached by a callable the function holds, where it is called and at every call it is passed to (`std::visit`, `std::invoke`, an algorithm, a function of the program; [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/)). Any callable is a view: a lambda wherever it is held (in a `std::pair`, a `std::optional`, an array, behind a pointer), a `std::bind` or `std::bind_front`, a `std::mem_fn` or a pointer to a member function with its object, a functor of the program, a factory's result. Its call reaches what its loans reach: what it captured by reference, and where the views it holds point, and what the views and callables those name reach in turn. A library object that holds a lambda or functor with state (a range adaptor such as `std::views::transform`'s, and its iterators) runs it at a library call that is not an element access. A lambda the function wrote narrows that: a capture its body only reads ends nothing, and neither does a binder that holds only views of `const` (`std::bind(print, std::cref(v))`);
-- was reached by a virtual call that is not `final` on an object made from a borrow of it (a class derived from an interface that holds a reference to it), or by a call such an object was passed to;
-- is in a global that is not `const`, or that has a `mutable` owner (a `thread_local`, a function's `static`), and code of the program ran between: a call of a function of the program, a call through a pointer to a function, a constructor, destructor or assignment it wrote (also one a library function runs, as `push_back` or `reset` does), or a library function given a function (`std::invoke(flip)`, a comparator): any of them may change it. A reference or pointer a function of the program returns with nothing it could point into is at a global, which a call may assign but not destroy;
-- was given to a `const` member function, or passed by reference to `const`, when its class has a `mutable` member that owns something (a cache): `mutable` makes `const` shallow for the caller.
-
-A reference or pointer a function returns points into every argument whose type can hold what it names, and a member function's into its object as well: `char &first(std::string &s)` returns into `s`; `std::map::find(key)` returns into the map, not into a `std::string` key. When a function returns into one parameter only, say so with `WEAVEC_LIFETIMEBOUND` on it (on the function, after its `const`, for `this`); the fixer proposes it when every `return` of a function in the unit gives a borrow of that parameter.
-
-The library's containers, optionals, pairs, tuples, arrays and smart pointers of views or pointers are views of what they are made from, however they are made: from braces (`std::vector<std::reference_wrapper<Value>> values{v}`), by conversion, as a function's result (`std::pair<std::string *, int>`), through an out parameter. What they give access to (`values[0].get()`, `*opt`, `pair.first`, a copy out of a `std::any`) points where they do. Assigning a `std::tuple` or `std::pair` of references assigns what they refer to.
-
-The checker does not know which element a borrow points to, so a change of the container ends every borrow into it. Changing an element (`item.name += "x"`) ends borrows into that element's own data, not the loop over the container. Take the borrow again after the change, keep an index instead, or make the callee's parameter `const` when it changes nothing.
+A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change.
 
 ```cpp rejected
 int first_after_growing(std::vector<int> &v) {
@@ -1474,13 +1869,40 @@ int first_after_growing(std::vector<int> &v) {
 }
 ```
 
+```cpp accepted
+int first_after_growing(std::vector<int> &v) {
+  v.push_back(1);
+  int &first = v[0];  // taken after the change
+  return first;
+}
+```
+
+The compiler does not know which element a borrow points to, so changing the container ends them all.
+
+#### A view of a temporary
+
+The temporary is destroyed at the end of its statement. Give it a name.
+
 ```cpp rejected
 std::string make_name(int n);
 std::size_t length(int n) {
-  std::string_view name = make_name(n);   // the temporary string ends here
+  std::string_view name = make_name(n);  // the temporary string ends here
   return name.size();
 }
 ```
+
+```cpp accepted
+std::string make_name(int n);
+std::size_t length(int n) {
+  std::string name = make_name(n);  // a local keeps the string
+  std::string_view view = name;
+  return view.size();
+}
+```
+
+#### Changing a container while looping over it
+
+`erase` returns the next iterator. You can change the elements as you go, since that does not change the container.
 
 ```cpp rejected
 void drop_negative(std::vector<int> &v) {
@@ -1490,6 +1912,21 @@ void drop_negative(std::vector<int> &v) {
 }
 ```
 
+```cpp accepted
+void drop_negative(std::vector<int> &v) {
+  for (auto it = v.begin(); it != v.end();)
+    it = *it < 0 ? v.erase(it) : it + 1;
+}
+void rename_all(std::vector<std::string> &names) {
+  for (std::string &name : names)
+    name += "!";
+}
+```
+
+#### References that a function returns
+
+A result that is a reference, pointer or view may point into any argument whose type can hold it.
+
 ```cpp rejected
 char &first(std::string &s) { return s[0]; }
 void grow(std::string &s) {
@@ -1498,6 +1935,31 @@ void grow(std::string &s) {
   c = 'X';
 }
 ```
+
+```cpp accepted
+char &first(std::string &s) { return s[0]; }
+void grow(std::string &s) {
+  s.append(100, 'g');
+  char &c = first(s);  // taken after the change
+  c = 'X';
+}
+```
+
+If it only points into one of them, mark that parameter `WEAVEC_LIFETIMEBOUND`, and changing the others is fine:
+
+```cpp accepted
+const std::string &longer(const std::string &a WEAVEC_LIFETIMEBOUND,
+                          const std::string &b);
+std::size_t keep(std::string &a, std::string &b) {
+  const std::string &l = longer(a, b);
+  b += "!";  // 'l' borrows from 'a' only
+  return l.size();
+}
+```
+
+#### Lambdas and other callables
+
+Calling a lambda may change whatever it captured by reference. So does passing it to a function, which may call it.
 
 ```cpp rejected
 using Value = std::variant<std::string, long>;
@@ -1509,26 +1971,53 @@ void reset(Value &v) {
 }
 ```
 
+A lambda that only reads what it captured changes nothing. Nor does a `std::bind` that only holds `const` references.
+
+```cpp accepted
+using Value = std::variant<std::string, long>;
+void print(const Value &v);
+std::size_t show(Value &v) {
+  auto show_it = [&v] { print(v); };  // only reads 'v'
+  auto show_too = std::bind(print, std::cref(v));
+  std::string &text = std::get<std::string>(v);
+  show_it();
+  show_too();
+  return text.size();
+}
+```
+
+For any other callable, the compiler goes by what it holds:
+
 ```cpp rejected
 using Value = std::variant<std::string, long>;
 void to_number(Value &v) { v = 0L; }
 void reset(Value &v) {
   auto convert = std::bind(to_number, std::ref(v));
   std::string &text = std::get<std::string>(v);
-  convert();                               // may change what 'convert' holds, 'v'
+  convert();  // may change what 'convert' holds, 'v'
   text += "!";
 }
 ```
 
+#### Objects that hold a reference
+
+Changing something through an object that refers to it is a change, whichever way it goes. That includes a `const` function of the object, since its `const` does not cover what it refers to:
+
 ```cpp rejected
 using Value = std::variant<std::string, long>;
+struct Setter {
+  Value &target;
+  void clear() const { target = 0L; }
+};
 void reset(Value &v) {
-  std::vector<std::reference_wrapper<Value>> values{v};
+  const Setter setter{v};
   std::string &text = std::get<std::string>(v);
-  values[0].get() = 0L;                    // a view of 'v'
+  setter.clear();  // reaches what 'setter' refers to
   text += "!";
 }
 ```
+
+It includes a virtual function of an object that holds one:
 
 ```cpp rejected
 using Value = std::variant<std::string, long>;
@@ -1545,71 +2034,34 @@ void start(Task &task) { task.run(); }
 void reset(Value &v) {
   Reset task(v);
   std::string &text = std::get<std::string>(v);
-  start(task);                             // reaches what 'task' holds
+  start(task);  // reaches what 'task' holds
   text += "!";
 }
 ```
+
+And it includes containers of references or pointers:
 
 ```cpp rejected
 using Value = std::variant<std::string, long>;
-struct Setter {
-  Value &target;
-  void clear() const { target = 0L; }
-};
 void reset(Value &v) {
-  const Setter setter{v};
+  std::vector<std::reference_wrapper<Value>> values{v};
   std::string &text = std::get<std::string>(v);
-  setter.clear();                          // reaches what 'setter' refers to
+  values[0].get() = 0L;  // a view of 'v'
   text += "!";
 }
 ```
 
-```cpp accepted
-int first_after_growing(std::vector<int> &v) {
-  v.push_back(1);
-  int &first = v[0];                       // taken after the change
-  return first;
-}
-std::string make_name(int n);
-std::size_t length(int n) {
-  std::string name = make_name(n);         // a local keeps the string
-  std::string_view view = name;
-  return view.size();
-}
-void drop_negative(std::vector<int> &v) {
-  for (auto it = v.begin(); it != v.end();)
-    it = *it < 0 ? v.erase(it) : it + 1;   // erase returns the next iterator
-}
-void rename_all(std::vector<std::string> &names) {
-  for (std::string &name : names)
-    name += "!";                           // changes an element, not the vector
-}
-char &first(std::string &s) { return s[0]; }
-void grow(std::string &s) {
-  s.append(100, 'g');
-  char &c = first(s);                      // taken after the change
-  c = 'X';
-}
-const std::string &longer(const std::string &a WEAVEC_LIFETIMEBOUND,
-                          const std::string &b);
-std::size_t keep(std::string &a, std::string &b) {
-  const std::string &l = longer(a, b);
-  b += "!";                                // 'l' borrows from 'a' only
-  return l.size();
-}
-using Value = std::variant<std::string, long>;
-void print(const Value &v);
-std::size_t show(Value &v) {
-  auto show_it = [&v] { print(v); };       // only reads 'v'
-  auto show_too = std::bind(print, std::cref(v));
-  std::string &text = std::get<std::string>(v);
-  show_it();
-  show_too();
-  return text.size();
-}
-```
+#### Globals
 
-A string's characters move when the string grows, and a string is in nearly every class, aliased ones included. So a borrow through which the characters of a `std::string` the function does not own can be written (a `char *`, a `char &`, a `std::span<char>`; not its own local, and not a `const` borrow) ends at every call of the program's own functions, and at every change through a pointer kept in memory or a `std::shared_ptr` ([RFC 0047](/rfcs/0047-conversion-in-place/)).
+Any function of your program may change a global that is not `const`. A borrow into one ends at every call of your own code. That includes calls you do not see, such as a destructor, or a comparator that the library runs. A `static` local and a `thread_local` count as globals here.
+
+#### Classes with `mutable` members
+
+If a class has a `mutable` member that owns something, such as a cache, a `const` call may change it. So a borrow into the object ends at `const` calls too.
+
+#### The characters of a string
+
+Nearly every class has a string in it, and the characters move when it grows. So a pointer that can write the characters of a string ends at every call of your own functions, unless the string is a local.
 
 ```cpp rejected
 void flush();
@@ -1624,12 +2076,14 @@ void fill(std::string &name) {
 void flush();
 void fill(std::string &name) {
   flush();
-  char *p = name.data();                   // taken after the call
+  char *p = name.data();  // taken after the call
   *p = 'x';
 }
 ```
 
-Threads add two ends. A borrow of a locked member points into the guard as well ([`lock-held`](#lock-held)), and ends when the guard is destroyed or unlocked, or is handed by reference to a call that may give the lock away for a while, as a condition variable's `wait` does. And a thread object's destruction joins its thread, so it is a use of everything the thread borrowed: a local the thread uses ends after the thread object, or the thread is joined first.
+#### Locks
+
+A borrow of a member that a lock guards ends when the lock is released. A condition variable's `wait` releases the lock for a while.
 
 ```cpp rejected
 class Inbox {
@@ -1640,20 +2094,10 @@ public:
   std::size_t first_length() {
     std::unique_lock lock(mu_);
     const std::string &first = items_.front();
-    ready_.wait(lock);                     // gives the lock away for a while
+    ready_.wait(lock);  // gives the lock away for a while
     return first.size();
   }
 };
-```
-
-```cpp rejected
-void outlives() {
-  std::jthread worker;
-  {
-    std::string message = "hi";
-    worker = std::jthread([&message] { (void)message.size(); });
-  }                                        // 'message' ends, the thread runs on
-}
 ```
 
 ```cpp accepted
@@ -1665,18 +2109,37 @@ public:
   std::size_t first_length() {
     std::unique_lock lock(mu_);
     ready_.wait(lock, [this] { return !items_.empty(); });
-    return items_.front().size();          // taken after the wait
+    return items_.front().size();  // taken after the wait
   }
 };
+```
+
+#### Threads that outlive a local
+
+A thread uses what it borrowed until it is joined. Declare the thread after the local, so that it is joined first.
+
+```cpp rejected
+void outlives() {
+  std::jthread worker;
+  {
+    std::string message = "hi";
+    worker = std::jthread([&message] { (void)message.size(); });
+  }  // 'message' ends, the thread runs on
+}
+```
+
+```cpp accepted
 void joined_first() {
   std::string message = "hi";
   std::jthread worker([&message] { (void)message.size(); });
-}                                          // the thread is joined before 'message' ends
+}  // the thread is joined before 'message' ends
 ```
+
+Design: [RFC 0044](/rfcs/0044-safe-cxx/), [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/).
 
 ## call-alias
 
-In one call, an argument through which the callee could change owners does not point to the same object as another argument that holds owners, nor above or below it, as far as the function knows where both came from.
+A call is not given an object that it may change together with a pointer into the same object. The function would change one and be left with a stale pointer in the other.
 
 ```c rejected
 struct item { char *WEAVEC_OWNED name; };
@@ -1688,22 +2151,39 @@ void again(struct bag *b) {
 }
 ```
 
-Pass only the pointer the callee changes, an index into it, or make the other parameter `const`.
+Pass only the object and an index into it. Or make the other parameter `const`, if the function does not change it.
 
 ### In C++
 
-In one call of a function of the program, an argument through which the callee could change what an object owns (a reference or pointer that is not `const`, the object of a member function that is not `const`) is not passed beside a borrow into the same object. The standard library's own functions are trusted with such arguments (`v.push_back(v[0])`, `std::sort(v.begin(), v.end())`).
-
-A callable whose loans reach an object (a lambda the function can see that changes what it captured, or `*this`; any other callable that holds a borrow of it: a binder of `std::ref(v)`, a functor, a factory's result, a lambda behind a pointer another one captured) is not passed beside that object or a borrow into it, to any function: `f(v, [&v] { … })`, `std::visit([&v](auto &x) { … }, v)`, `obj.visit([&obj] { … })`, `run(v, std::bind(reset, std::ref(v)))` ([RFC 0052](/rfcs/0052-what-a-call-may-reach/) §5.2, [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) §2). In exchange, a function believes that a callable it is given reaches nothing its other parameters and `this` reach, so a visitor that loops over its own container and calls the callable it was lent is accepted. Collect the changes in a local and apply them after the call, or let the callable return what to change.
+This applies to functions of your program. The standard library copes with such arguments, so `v.push_back(v[0])` is fine.
 
 ```cpp rejected
 void append(std::vector<std::string> &to, const std::string &s);
 void repeat_first(std::vector<std::string> &v) { append(v, v[0]); }
 ```
 
+```cpp accepted
+void append(std::vector<std::string> &to, const std::string &s);
+void repeat_first(std::vector<std::string> &v) {
+  const std::string first = v[0];  // a copy the callee cannot reach
+  append(v, first);
+}
+```
+
+#### Callables that change the object
+
+A lambda that changes an object is not passed together with that object, or with a borrow of it. This applies to every function, the standard library's too. Collect the changes, and make them after the call.
+
 ```cpp rejected
 void duplicate(std::vector<int> &v) {
   std::for_each(v.begin(), v.end(), [&](int x) { v.push_back(x); });
+}
+```
+
+```cpp accepted
+void duplicate(std::vector<int> &v) {
+  const std::vector<int> copy = v;
+  v.insert(v.end(), copy.begin(), copy.end());
 }
 ```
 
@@ -1716,27 +2196,22 @@ void count(Value &v) {
 ```
 
 ```cpp accepted
-void append(std::vector<std::string> &to, const std::string &s);
-void repeat_first(std::vector<std::string> &v) {
-  const std::string first = v[0];          // a copy the callee cannot reach
-  append(v, first);
-}
-void duplicate(std::vector<int> &v) {
-  const std::vector<int> copy = v;
-  v.insert(v.end(), copy.begin(), copy.end());
-}
 using Value = std::variant<std::string, long>;
 void each_word(Value &v, const std::function<void(std::string &)> &fn);
 void count(Value &v) {
   long words = 0;
   each_word(v, [&words](std::string &) { ++words; });
-  v = words;                               // changed after the call
+  v = words;  // changed after the call
 }
 ```
 
+In return, a function that takes a callable can rely on it not to touch its other parameters. So a visitor can loop over its own container and call the function it was given.
+
+Design: [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/).
+
 ## raw-owner
 
-Safe C++ only. A block is owned by an object, never by a raw pointer: no `new`, no `delete`, no explicit destructor call, no `malloc`, `free` or `strdup`, no `release()` of a smart pointer, no smart pointer made from a raw pointer. A `new` whose block a smart pointer takes in the same expression has its owner at once and is allowed when the pointer deletes it as it was made: `std::unique_ptr<T>(new T(...))`, `std::unique_ptr<T[]>(new T[n])`, `p.reset(new T)`; a derived object only through a base whose destructor is virtual. A `std::string` or a container made from a raw pointer copies what it points to and is not an owner of it. `std::make_unique`, `std::make_shared` and the containers make blocks with their owners, and destructors release them, so a double release, a mismatched `delete` and a forgotten release cannot be written. A class that must manage memory itself (a container, an arena, a wrapper of a C library's handle) is `WEAVEC_GUARDED`: it is the implementation of an owner, and safe code uses it as it uses the standard library's.
+This rule is for C++. An object owns each block, and never a raw pointer. Then a leak, a double release or a mismatched `delete` cannot be written.
 
 ```cpp rejected
 struct Item { int id = 0; };
@@ -1746,7 +2221,18 @@ Item *make_item() { return new Item; }
 ```cpp accepted
 struct Item { int id = 0; };
 std::unique_ptr<Item> make_item() { return std::make_unique<Item>(); }
-class WEAVEC_GUARDED File {                // owns a C library's handle
+```
+
+Safe code has no `new`, `delete`, `malloc`, `free` or `strdup`, no explicit destructor call, no `release()` of a smart pointer, and no smart pointer made from a raw pointer.
+
+A `new` that goes straight into a smart pointer is fine: `std::unique_ptr<T>(new T(...))`, or `p.reset(new T)`.
+
+### Classes that manage memory
+
+A container, an arena or a wrapper of a C handle is `WEAVEC_GUARDED`. Safe code uses it like a class of the standard library.
+
+```cpp accepted
+class WEAVEC_GUARDED File {  // owns a C library's handle
 public:
   explicit File(const char *path) : handle_(std::fopen(path, "r")) {}
   ~File() { if (handle_ != nullptr) std::fclose(handle_); }
@@ -1760,14 +2246,16 @@ private:
 
 ## not-modeled
 
-A construct the rules do not follow is rejected, not guessed at. In C, a call that starts a thread (`pthread_create`, `thrd_create`, `dispatch_async`): Safe C does not check what a thread is given, so the function that starts one is `WEAVEC_GUARDED`, which the audit lists ([RFC 0046](/rfcs/0046-thread-safety/) §10). In C++, a coroutine, `goto`, a GNU statement expression, a function that returns twice (`setjmp`), and of threads: the same C calls (start the thread with `std::jthread`), an algorithm given a parallel execution policy, an OpenMP directive, a guard constructed with a tag (`std::defer_lock`, `std::try_to_lock`, `std::adopt_lock`) or moved, a lock handed to a function that is not a guard's constructor (`std::lock`), and a guard's member function the table does not name (`try_lock`). Write it another way, or keep the function `WEAVEC_GUARDED`.
+The rules do not follow some constructs. They reject them, since a guess could be wrong. Write it another way, or make the function `WEAVEC_GUARDED`.
 
-```cpp rejected
-void both(std::mutex &a, std::mutex &b) {
-  std::unique_lock first(a, std::defer_lock);
-  std::unique_lock second(b, std::defer_lock);
-}
-```
+In C, that is a call that starts a thread, such as `pthread_create`. Safe C does not check what a thread is given.
+
+### In C++
+
+- Coroutines, `goto`, GNU statement expressions and `setjmp`.
+- The C functions that start threads. Use `std::jthread`.
+- Algorithms with a parallel execution policy, and OpenMP.
+- A guard made with a tag such as `std::defer_lock`, or moved, and `std::lock` and `try_lock`.
 
 ```cpp rejected
 int count_down(int n) {
@@ -1784,16 +2272,26 @@ int count_down(int n) {
   }
   return n;
 }
+```
+
+To take two locks, use a `std::scoped_lock`, which takes them in a safe order:
+
+```cpp rejected
 void both(std::mutex &a, std::mutex &b) {
-  const std::scoped_lock locks(a, b);       // takes both, in a safe order
+  std::unique_lock first(a, std::defer_lock);
+  std::unique_lock second(b, std::defer_lock);
+}
+```
+
+```cpp accepted
+void both(std::mutex &a, std::mutex &b) {
+  const std::scoped_lock locks(a, b);
 }
 ```
 
 ## thread-send
 
-Safe C++ only. What a thread start gives the new thread by value is sendable: each argument of a `std::thread` or `std::jthread` constructor and of `std::async`, and each by-copy capture of the callable. A sendable value carries nothing a thread could reach behind another's back: it owns what it holds, and every pointer in it points to something shareable. A `std::shared_ptr<T>` is sendable when `T` is shareable, or is `const` and frozen: share a class that locks its members, or a `std::shared_ptr<const T>` made by `std::make_shared<const T>`. A raw pointer member makes its struct sendable only if it points to something shareable.
-
-A `std::function` does not say what it captured, so it crosses only from where that is known: a lambda written at the thread start, a local made from a lambda or a function and never assigned, or a parameter declared `WEAVEC_SENDS` (written after the type). A function that keeps a callable to run on another thread (a pool's `submit`) takes it that way, and a member of erased type in a locked class is given only such callables; a caller then passes a callable that captures nothing by reference and only what may be sent by value.
+This rule is for C++. What you give a thread by value has to be _sendable_: it owns what it holds, and every pointer in it points to something that two threads can use. This covers the arguments of `std::thread`, `std::jthread` and `std::async`, and what the lambda captures by copy.
 
 ```cpp rejected
 struct State { std::map<int, std::string> names; };
@@ -1803,11 +2301,7 @@ void start() {
 }
 ```
 
-```cpp rejected
-void run(std::function<void()> task) {
-  std::jthread worker(task);
-}
-```
+Both threads could change `names` at once. Either nobody changes it, or a lock guards it:
 
 ```cpp accepted
 struct State { std::map<int, std::string> names; };
@@ -1821,27 +2315,60 @@ public:
   }
 };
 void start() {
-  auto snapshot = std::make_shared<const State>();
+  auto snapshot = std::make_shared<const State>();  // nobody changes it
   std::jthread a([snapshot] { (void)snapshot->names.size(); });
-  auto names = std::make_shared<Names>();
+  auto names = std::make_shared<Names>();  // locks its members
   std::jthread b([names] { names->set(1, "a"); });
 }
+```
+
+### Passing a `std::function` to a thread
+
+Its type does not say what it captured. Mark the parameter `WEAVEC_SENDS`, and callers can only pass one that captured sendable values.
+
+```cpp rejected
+void run(std::function<void()> task) {
+  std::jthread worker(task);
+}
+```
+
+```cpp accepted
 void run(std::function<void()> WEAVEC_SENDS task) {
   std::jthread worker(std::move(task));
 }
 ```
 
+A function that queues work for another thread, such as a pool's `submit`, takes it the same way.
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/).
+
 ## thread-share
 
-Safe C++ only. What a thread reaches by reference is shareable, an immutable object (a `const` local, or what a `std::shared_ptr<const T>` points to, of frozen type), or a local the function lends ([`thread-lent`](#thread-lent)): the target of a capture by reference, `this`, a pointer or a view passed or captured by value, a `std::ref`. A parameter is not lent, since the caller may use it meanwhile; neither is `*this` unless its class is shareable: share the object as a `std::shared_ptr<const T>`, start the threads in the function that owns it, or give the class a lock.
+This rule is for C++. What several threads can reach has to be _shareable_, or never change.
 
-Every thread can reach a global, a static member and a function's `static` local, so each is shareable, `const` with a frozen type (or a constant whose initializer points only at constants), or `thread_local`. This holds in a program that starts no thread, as Rust's rule for `static` does; a global that code which is not safe trusts is marked `WEAVEC_GUARDED`, and the audit lists the safe functions that name it. A shareable global is used in place: calling a member function of a locked class on one is how it is meant to be used.
+Shareable means an atomic, a mutex, or a class whose one mutex guards its other members. Never changing means `const`, with no `mutable` member behind it.
 
-A `std::shared_ptr<const T>` is made with `std::make_shared<const T>`, or from a `std::shared_ptr<T>` no other handle shares (one `std::make_shared<T>` or `std::allocate_shared<T>` returned, or a local made so and only dereferenced before it is moved); one converted from a handle that still writes would let a reader race the writer. And a C function the table marks as keeping state of its own between calls (`strtok`, `localtime`, `rand`, `strerror`, `setenv`, `putenv`) is not called: use the reentrant form, `<random>` or `<chrono>`.
+### Globals
+
+Every thread can reach a global, a static member or a `static` local. So make it an atomic, `const`, `thread_local`, or a class that locks. This holds even in a program that starts no threads.
 
 ```cpp rejected
 static std::vector<std::string> Log;
 ```
+
+```cpp accepted
+thread_local std::vector<std::string> Log;
+const std::vector<int> Primes{2, 3, 5};
+static std::atomic<int> Requests{0};
+```
+
+If code outside the rules looks after a global, mark it `WEAVEC_GUARDED`. The audit lists who uses it.
+
+**Fix:** `const` on a global that is never assigned (certain).
+
+### `this` in a thread
+
+The class has to lock its members.
 
 ```cpp rejected
 class Worker {
@@ -1853,16 +2380,7 @@ public:
 };
 ```
 
-```cpp rejected
-void scan(const std::vector<int> &data) {
-  std::jthread reader([&data] { (void)data.size(); });
-}
-```
-
 ```cpp accepted
-thread_local std::vector<std::string> Log;
-const std::vector<int> Primes{2, 3, 5};
-static std::atomic<int> Requests{0};
 class Worker {
   std::mutex mu_;
   std::vector<std::string> names_;
@@ -1872,9 +2390,22 @@ public:
     names_.push_back(std::move(name));
   }
   void start() {
-    std::jthread t([this] { add("x"); });   // 'Worker' locks its members
+    std::jthread t([this] { add("x"); });
   }
 };
+```
+
+### Parameters
+
+A thread does not borrow a parameter, since the caller may be using it. Take a `std::shared_ptr<const T>`, or start the thread where the data is a local.
+
+```cpp rejected
+void scan(const std::vector<int> &data) {
+  std::jthread reader([&data] { (void)data.size(); });
+}
+```
+
+```cpp accepted
 void scan(std::shared_ptr<const std::vector<int>> data) {
   std::jthread reader([data] { (void)data->size(); });
 }
@@ -1885,21 +2416,17 @@ void readers() {
 }
 ```
 
+Make a `std::shared_ptr<const T>` with `std::make_shared<const T>`. You can also convert a `std::shared_ptr<T>` that nobody else holds.
 
-_Fix_ ([`fix`](#fix)): `const` on a global of the unit, or a static local, that is initialized by a constant and never assigned or bound to what is not `const` (certain).
+### C functions with hidden state
+
+`strtok`, `localtime`, `rand`, `strerror`, `setenv` and `putenv` share state between calls, so safe code does not call them. Use the `_r` forms, `<random>` or `<chrono>`.
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/).
+
 ## thread-lent
 
-Safe C++ only. A local of the function (not a parameter, not a reference) that a thread borrows is **lent** to the thread object: to read, when its type is frozen and the thread only reads it (the lambda uses it only as `const`, a `std::cref`, a pointer to `const`, a `std::string_view`), else to write. While the thread object holds the loan, the function does not use a local lent to write at all (nor through a reference or a view of it), and does not write, move or lend to write a local lent to read. The loan ends when the thread object is destroyed, when it is joined (`join`, and `get` or `wait` of a `std::async` future), when a container of thread objects is destroyed or cleared, or after a loop that does nothing but join each of its threads (`for (auto &t : threads) t.join();`).
-
-Threads that each write their own element of one container are lent the element at their own index, when the lambda uses the container only as `v[i]` with `i` a by-copy capture of the counter of the loop that starts them, and nothing else in the loop changes the counter: Rust's `chunks_mut` in C++'s spelling. Anything else that two threads do to one local, `std::vector<bool>`'s packed elements included, gives each thread its own data and collects the results.
-
-```cpp rejected
-void two_writers() {
-  std::vector<int> v;
-  std::jthread a([&v] { v.push_back(1); });
-  std::jthread b([&v] { v.push_back(2); });
-}
-```
+This rule is for C++. While a thread borrows a local, the function leaves it alone.
 
 ```cpp rejected
 std::size_t used_meanwhile() {
@@ -1908,6 +2435,8 @@ std::size_t used_meanwhile() {
   return v.size();
 }
 ```
+
+The local is yours again when the thread has been joined. The simplest way is a scope:
 
 ```cpp accepted
 std::size_t scoped_worker() {
@@ -1918,9 +2447,30 @@ std::size_t scoped_worker() {
       for (const std::string &line : lines)
         total += line.size();
     });
-  }                                           // the thread ends here
-  return total + lines.size();                // and both locals are the function's again
+  }  // the thread ends here
+  return total + lines.size();
 }
+```
+
+It also comes back after `join()`, after `get()` or `wait()` on a `std::async` future, and after a loop that joins every thread of a container.
+
+If the thread only reads the local, the function and other threads can read it too. Nobody can write it.
+
+### Two threads that write
+
+Give each its own data, and combine the results.
+
+```cpp rejected
+void two_writers() {
+  std::vector<int> v;
+  std::jthread a([&v] { v.push_back(1); });
+  std::jthread b([&v] { v.push_back(2); });
+}
+```
+
+Threads can share one container if each writes only the element at its own index. The index is the counter of the loop that starts them, captured by copy:
+
+```cpp accepted
 int slots() {
   std::vector<int> parts(4);
   std::vector<std::jthread> workers;
@@ -1932,11 +2482,13 @@ int slots() {
 }
 ```
 
+This does not work for `std::vector<bool>`, which packs several elements into a byte.
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/).
+
 ## lock-held
 
-Safe C++ only. In a class with exactly one lock member (`std::mutex`, `std::shared_mutex`, perhaps `mutable`), the lock guards every other member that is not itself shareable or `const` and frozen. A safe function uses such a **locked member** of an object (`this`, or a variable named directly; a pointer only while it points where the guard was taken) only while a guard on that object's lock lives: a local `std::lock_guard`, `std::scoped_lock`, `std::unique_lock` or `std::shared_lock` constructed from the lock, until it is destroyed or unlocked. Under a `std::shared_lock` the members are only read. Locks are taken by guards, never by hand (`mu_.lock()`), and a borrow of a locked member ends with its guard ([`stale-borrow`](#stale-borrow), [`escape`](#escape)).
-
-A lambda written as the argument of a call that does not keep it (a condition variable's predicate, an algorithm's callable) holds the guards held where it is written. A member function that expects the lock held takes the guard by reference, `void compact(std::unique_lock<std::mutex> &lock)`, and is called with a guard on the lock of the object it is called on. Constructors and destructors use the members without a guard, unless the class owns a thread that may already run or they have started one; a member that holds a thread is used under the lock outside them. A class with two locks is not a locked class: give each lock and the members it guards a class of their own. A ten-line `Locked<T>` with a `with(f)` member is Rust's `Mutex<T>`.
+This rule is for C++. In a class with one mutex, the mutex guards every other member. Take the lock before you use them.
 
 ```cpp rejected
 class Queue {
@@ -1951,6 +2503,26 @@ public:
 };
 ```
 
+```cpp accepted
+class Queue {
+  std::mutex mu_;
+  std::vector<std::string> items_;
+public:
+  std::size_t drain() {
+    const std::lock_guard lock(mu_);
+    const std::size_t n = items_.size();
+    items_.clear();
+    return n;
+  }
+};
+```
+
+Members that are themselves shareable, such as atomics, and `const` members need no lock. Neither do the members in a constructor or a destructor, unless a thread is already running. Under a `std::shared_lock`, you can only read.
+
+### Lock with a guard
+
+Use a `std::lock_guard`, `std::scoped_lock`, `std::unique_lock` or `std::shared_lock`, and never `lock()` by hand. A guard unlocks on every path.
+
 ```cpp rejected
 class Counter {
   std::mutex mu_;
@@ -1963,6 +2535,22 @@ public:
   }
 };
 ```
+
+```cpp accepted
+class Counter {
+  std::mutex mu_;
+  int value_ = 0;
+public:
+  void add() {
+    const std::lock_guard lock(mu_);
+    ++value_;
+  }
+};
+```
+
+### Waiting
+
+The predicate that you pass to `wait` runs with the lock held, so it can use the members.
 
 ```cpp accepted
 class Queue {
@@ -1984,13 +2572,35 @@ public:
     items_.pop_back();
     return item;
   }
-  std::size_t drain() {
-    const std::lock_guard lock(mu_);
-    const std::size_t n = items_.size();
-    items_.clear();
-    return n;
+};
+```
+
+### Helpers that expect the lock
+
+Take the guard by reference. Callers then have to hold it.
+
+```cpp accepted
+class Queue {
+  std::mutex mu_;
+  std::vector<std::string> items_;
+  void trim(std::unique_lock<std::mutex> &lock) {
+    if (items_.size() > 100)
+      items_.clear();
+  }
+public:
+  void push(std::string item) {
+    std::unique_lock lock(mu_);
+    items_.push_back(std::move(item));
+    trim(lock);
   }
 };
+```
+
+### More than one mutex
+
+The compiler cannot tell which mutex guards what. Give each one a class of its own, with the members that it guards. This small template does that for any value:
+
+```cpp accepted
 template <class T> class Locked {
   mutable std::mutex mu_;
   T value_;
@@ -2003,21 +2613,53 @@ public:
 };
 ```
 
+Design: [RFC 0046](/rfcs/0046-thread-safety/).
+
 ## defined
 
-What no rule rejects in a safe function has one result, or stops the program with a report, in the fast and the checked build alike ([RFC 0051](/rfcs/0051-nothing-undefined/)): signed arithmetic wraps, a shift's count is taken modulo the width, a conversion from floating point to an integer saturates (NaN to 0), a loop may run forever, every local starts as zeroes, and an object assigned to one it overlaps is copied as it was; a division by zero stops (`division-by-zero`), and so does the least value divided by -1 (`division-overflow`); reaching code the program says cannot be reached (`std::unreachable()`, `__builtin_unreachable()`) stops (`unreachable`), and so does the end of a function that must return a value (`missing-return`); a frame larger than a page is probed, so that a full stack stops (`stack-exhaustion`). The flags that would let the optimizer assume otherwise (`-ffast-math`, `-Ofast`, `-fstrict-enums`, `-fno-wrapv` and the rest) are refused with `-fweavec-safe`.
+This is not a rule. It says what the remaining operations do in a safe function, where C or C++ alone would leave the result undefined.
 
-Five of Clang's warnings are errors in a unit compiled with `-fweavec-safe`, with Clang's own words: `-Wreturn-type` (a path that returns no value), `-Winvalid-noreturn` (a `[[noreturn]]` function that returns), `-Wformat` and `-Wformat-security` (a format that does not match its arguments, or is not a literal), and `-Wunsequenced` (an object changed twice, or read and changed, with nothing to order them); in C also `-Wdeprecated-non-prototype` (a call through a declaration without a prototype). They end in `[-Werror,-W<name>]`, not in a rule's identifier.
+| Operation | What happens |
+| --- | --- |
+| Signed overflow | Wraps around |
+| A shift by too much | The count is taken modulo the width |
+| A floating-point value too large for the integer | The nearest integer. NaN gives 0 |
+| A local that was never assigned | Zero |
+| An endless loop | Runs forever |
+| Assigning an object to one that it overlaps | Copied as it was |
+| Division by zero | Stops with `division-by-zero` |
+| The lowest integer divided by -1 | Stops with `division-overflow` |
+| `std::unreachable()`, `__builtin_unreachable()` | Stops with `unreachable` |
+| A function that ends without returning its value | Stops with `missing-return` |
+| A stack that is full | Stops with `stack-exhaustion` |
+
+`-fweavec-safe` refuses flags that would change this, such as `-ffast-math`, `-Ofast` and `-fno-wrapv`.
+
+### Warnings that are errors
+
+In a file compiled with `-fweavec-safe`, these warnings of Clang's are errors:
+
+| Warning | It means |
+| --- | --- |
+| `-Wreturn-type` | A path returns no value |
+| `-Winvalid-noreturn` | A `noreturn` function returns |
+| `-Wformat`, `-Wformat-security` | A format does not match its arguments, or is not a literal |
+| `-Wunsequenced` | One expression changes an object twice, in no fixed order |
+| `-Wdeprecated-non-prototype` | In C, a call of a function declared without parameters |
+
+They keep Clang's own name:
 
 ```text
 sign.c:5:1: error: non-void function does not return a value in all control paths [-Werror,-Wreturn-type]
 ```
 
-`weavec-cc --weavec-explain undefined` prints the list of the two languages' undefined behavior, each item with what disposes of it in a safe function and the test that shows it.
+`weavec-cc --weavec-explain undefined` goes through every item in the standards' lists of undefined behavior.
+
+Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
 ## definition-mismatch
 
-The safe units of a program agree on what they share ([RFC 0051](/rfcs/0051-nothing-undefined/) §5): each records the layout and the WeaveC annotations of every type other units can name (a C++ class outside an unnamed namespace; in C, a struct a shared declaration names), the declaration of every function it defines or calls, and the type of every global it defines or names, and `weavec-cc` compares the records of a link's objects and the members of its archives before the linker runs (a linked image keeps no record: a shared library's units are compared when it is linked). Two that disagree are an error, and the program is not linked:
+Two safe files that share a type, a function or a global have to agree on what it is. The link compares them, and fails if they do not.
 
 ```text
 weavec-cc: error: 'Entry' is defined differently in two safe units [weavec-safe:definition-mismatch]
@@ -2026,17 +2668,22 @@ index.cpp:8:8: note: here it is 56 bytes: 'std::array<long, 6> slots', 'long hit
 weavec-cc: note: a program has one definition of each name: put a type only one file uses in an unnamed namespace, or define it in one header both include
 ```
 
-Put a type only one file uses in an unnamed namespace (C: give it a name of its own), and compile a header every unit includes with the same macros. `-fno-weavec-definitions` links without comparing, and says so; it is for bisecting a build.
+There are two usual causes:
+
+- **Two types with one name.** Put a type that only one file uses in an unnamed namespace. In C, rename it.
+- **One header, compiled two ways.** Compile every file with the same macros.
+
+The comparison covers types and their layout, WeaveC annotations, and the types of functions and globals. It includes the members of archives. A shared library is compared when it is linked itself.
+
+`-fno-weavec-definitions` links without comparing, and says so. Use it only to narrow down a problem.
+
+Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
 ## foreign-call
 
-A safe function reaches code WeaveC did not compile only through a contract ([RFC 0057](/rfcs/0057-foreign-code-by-contract/)). Code is _foreign_ when no object, archive member or shared library of the link that `weavec-cc` compiled defines it: the C library, a system library, a unit built with `-fno-weavec` or by another compiler, assembly, another language's archive. A foreign function through which a pointer crosses (a pointer, function-pointer or array parameter or result, or a struct passed by value that holds one), and a foreign global that holds a pointer, needs one of:
+Safe code calls a library that WeaveC did not compile only through a _contract_: a declaration that says what the function does with each pointer. Contracts for the C library and POSIX come with WeaveC.
 
-- a row of the library table, which WeaveC ships for the C library and the POSIX headers it covers (`fclose`, `memcpy`, `getenv`, `pthread_create` and about a thousand more need nothing from the program);
-- a contract the program declares: the function's prototype again, marked `WEAVEC_FOREIGN`, with the annotations that say what the function does with what it is given;
-- nothing, when no pointer crosses (`int helper(int)`).
-
-A unit that calls a function with none of these compiles, since another unit of the program may define it; its summary line counts the calls (`2 calls the link must find`). The link looks for the definition before the linker runs, and stops when code WeaveC did not compile, or no input at all, defines it:
+The error comes from the link, since only then is it known who defines the function:
 
 ```text
 main.o: error: 'lib_fill' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
@@ -2045,22 +2692,30 @@ main.c:10:24: note: say what it does with what it is given: 'WEAVEC_FOREIGN int 
 note: 'weavec-cc --weavec-explain foreign-call' explains this rule
 ```
 
-There are three ways out, and no flag that turns the rule off:
+A function that neither takes nor returns a pointer needs no contract.
 
-1. **Write the contract**, in a header of the program's own that includes the library's header (the language then checks the contract against the library's prototype), and include it where the function is called, or give it to every unit with `-fweavec-contracts=<header>`.
-2. **Compile the library with `weavec-cc`.** Its functions are then guarded code, which safe code calls as it calls the program's own.
-3. **Make the call from a function that is not safe** (`WEAVEC_GUARDED`). The call is not checked, and `weavec-cc --weavec-audit` lists it with the contract it lacks.
+There are three ways out:
 
-The note proposes a contract from the prototype's names and types. It is a guess about code the compiler cannot see: read the library's documentation and correct it. It never proposes the two annotations that matter most, because nothing in a prototype shows them: who owns a handle, and what a result points into.
+1. **Write the contract.** Declare the function again in a header of your own, marked `WEAVEC_FOREIGN`. Include it where you call the function, or everywhere with `-fweavec-contracts=<header>`.
+2. **Compile the library with `weavec-cc`.** Its functions are then guarded, and need no contract.
+3. **Call it from a `WEAVEC_GUARDED` function.** Nothing checks that call, and the audit lists it.
 
-**A contract says what the function does with each pointer.** The annotations mean what they mean on a function of the program:
+The note suggests a contract from the names and types. It is a guess, so read the library's documentation and correct it. It cannot know who frees a result, or what a result points into.
 
-- _Access._ Through a pointer parameter the function reads, and writes unless the pointee is `const`, at most what the bound gives: `WEAVEC_COUNTED_BY(n)` elements, `WEAVEC_SIZED_BY(n)` bytes, up to `WEAVEC_ENDED_BY(end)`, the string of a `WEAVEC_NULL_TERMINATED`, and with no annotation one object of the pointee's type. A pointer to an incomplete type or to `void` with no bound is a _handle_: the function is given no bytes of the caller's through it.
-- _Keeping._ The function keeps no pointer past its return unless the parameter is `WEAVEC_ESCAPES`.
-- _Owning._ The function releases only what a `WEAVEC_OWNED` parameter gives it, and the caller owns only a `WEAVEC_OWNED` result, or what the function stores through a pointer to an owner (`struct stmt *WEAVEC_OWNED *out`).
-- _Results._ A pointer result has the bound its declaration states, and points to memory that lives until the parameter it is bound to (`WEAVEC_LIFETIMEBOUND`, after the parameter's name) is changed, moved or released.
+### Writing a contract
 
-With those, the rules of ownership and borrows hold for a library's handles as for the program's own blocks: a statement used after it is finalized is [`stale-borrow`](#stale-borrow), one never finalized is [`owner-leak`](#owner-leak), a second release is [`owner-moved`](#owner-moved).
+| The function | Write |
+| --- | --- |
+| Reads or writes `n` elements | `WEAVEC_COUNTED_BY(n)` |
+| Reads or writes `n` bytes | `WEAVEC_SIZED_BY(n)` |
+| Reads a string | `WEAVEC_NULL_TERMINATED` |
+| Uses one object, or only a handle | Nothing |
+| Keeps the pointer | `WEAVEC_ESCAPES` |
+| Frees it | `WEAVEC_OWNED` on the parameter |
+| Returns something to free | `WEAVEC_OWNED` on the result |
+| Returns a pointer into a parameter | `WEAVEC_LIFETIMEBOUND` after that parameter's name |
+
+A parameter that is not a pointer to `const` may be written. The rules then follow the library's objects like your own. A handle that is never closed is [`owner-leak`](#owner-leak), and one used after it was closed is [`owner-moved`](#owner-moved).
 
 ```c accepted
 struct db;
@@ -2083,7 +2738,9 @@ int first(struct db *db) {
 }
 ```
 
-**A count the function is given by reference.** Many C functions take a capacity through a pointer and store the length back. In a contract, and only there, a count may be `*p`, where `p` is a parameter that points to an integer: the count is what `p` points to when the call is made.
+### A count behind a pointer
+
+Some functions take a capacity through a pointer, and store the length there. Write `*out_len` as the count. It is read when the call is made.
 
 ```c accepted
 WEAVEC_FOREIGN int pack(unsigned char *WEAVEC_COUNTED_BY(*out_len) out, unsigned long *out_len,
@@ -2096,7 +2753,9 @@ unsigned long packed(const unsigned char *WEAVEC_COUNTED_BY(n) in, unsigned long
 }
 ```
 
-**Members of the library's struct, and its globals.** `WEAVEC_FOREIGN_FIELD(type, member, annotations)`, at file scope, gives a member of a struct the program does not define the bound or the owner its declaration would carry; from there it is a member of typed memory ([`counted-pair`](#counted-pair)). A foreign global that holds a pointer is declared again with `WEAVEC_FOREIGN extern`.
+### Structs and globals of the library
+
+`WEAVEC_FOREIGN_FIELD` annotates a member of a struct that you cannot edit. The pointer and its count then change together ([`counted-pair`](#counted-pair)). Declare a global again with `WEAVEC_FOREIGN extern`.
 
 ```c accepted
 struct stream { const unsigned char *next_in; unsigned avail_in; unsigned char *next_out; unsigned avail_out; };
@@ -2116,7 +2775,9 @@ unsigned fill(struct stream *s) {
 }
 ```
 
-**Callbacks.** A function-pointer parameter's type says the bounds of what the library passes; the function the program passes declares the same ([`call-args`](#call-args), with a fix that writes them), and the `void *` that travels with it is `WEAVEC_ESCAPES` when the library keeps it.
+### Callbacks
+
+The callback's type says how much the library passes, and your function declares the same ([`call-args`](#call-args)). If the library keeps the `void *` that goes with it, mark that `WEAVEC_ESCAPES`.
 
 ```c accepted
 struct loop;
@@ -2132,9 +2793,9 @@ void count(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n) {
 void listen(struct loop *loop, struct app *WEAVEC_ESCAPES app) { loop_listen(loop, count, app); }
 ```
 
-**What the contract buys when the program runs.** Before the call, the bytes the contract lets the function use through each pointer are compared with the bound the caller holds, and a count past it stops at the call (`pointer-out-of-bounds`; in a guarded caller the guard's own kind), with a line that names the contract's declaration. A result arrives with the bound the contract declares, compared with the memory's record where WeaveC has one. A contract is trusted: nothing proves the library does no more than it says. The checked build (`-fweavec-safe-checks=full`) watches the bytes after each buffer the function may write and stops with `foreign-overflow` when the call returns and they have changed. `weavec-cc --weavec-audit` lists every contract with its callers; that list is what a review of the program reads.
+### Pointers through `...`
 
-**A pointer through `...`** is the one case reported when the unit compiles. No contract can say what a variadic function does with a pointer it has no format for. A variadic call is accepted when the declaration has a `format` attribute (its arguments are checked as `printf`'s are) or when no variadic argument is or holds a pointer. (In C, the same call of a function the program's own header declares with no contract is [`variadic`](#variadic)'s error: it may be another unit's function.)
+No contract can describe these, so this error comes when the file compiles. The call is fine if the function has a `format` attribute, or if no variadic argument holds a pointer. Otherwise make it from a `WEAVEC_GUARDED` function.
 
 ```c rejected
 struct device;
@@ -2153,11 +2814,15 @@ WEAVEC_GUARDED int name(struct device *device, char *WEAVEC_COUNTED_BY(n) out, s
 }
 ```
 
-A contract for a function or a global the library table has a row for, `WEAVEC_FOREIGN` on a definition or on a member function, and `*p` outside a contract are [`bad-annotation`](#bad-annotation).
+### What is checked when it runs
+
+Before each call, the bytes that the contract mentions are compared with what the caller really has. A call that asks for too much stops with `pointer-out-of-bounds`, and the report names the contract.
+
+A contract is trusted: nothing proves that the library keeps to it. The checked build watches the bytes after each buffer, and stops with `foreign-overflow` if the library wrote past the end. `weavec-cc --weavec-audit` lists every contract and who relies on it.
 
 ### In C++
 
-An `extern "C"` function, and a function with C++ linkage that is not a member, is declared again with `WEAVEC_FOREIGN` as in C (in its namespace). A reference to a complete object type and a class whose kind the rules derive (an owner, a view, a value) need no contract: the type says its bound and its kind. A raw pointer crosses as in C, and a container's `data()` has the bound of its `size()`.
+The same, for `extern "C"` functions and for ordinary functions, in their namespace. References and standard library types need no contract.
 
 ```cpp accepted
 extern "C" {
@@ -2174,7 +2839,9 @@ std::vector<unsigned char> packed(const std::vector<unsigned char> &in) {
 }
 ```
 
-Safe C++ has no `WEAVEC_OWNED` ([`raw-owner`](#raw-owner)): a C handle is owned by a `std::unique_ptr` whose deleter makes the releasing call, and the deleter, and the function that first takes the handle from the library, are `WEAVEC_GUARDED`. Everything else uses the owner, and a result bound to the handle is a borrow of it.
+#### Handles
+
+A `std::unique_ptr` owns the library's handle, and its deleter closes it. The deleter is `WEAVEC_GUARDED`, and so is the function that first takes the handle from the library. Everything else is safe.
 
 ```cpp accepted
 struct stmt;
@@ -2192,10 +2859,18 @@ std::string first(Statement &statement) {
 }
 ```
 
-A member function of a foreign class cannot be declared again outside its class. Where a raw pointer crosses one, call it from a function that is not safe, or compile the class's library with `weavec-c++`. The C++ standard library is not foreign: what is trusted of it is the library table's class rows and [`safe-cxx`](#safe-cxx).
+#### Member functions
+
+You cannot declare a member function again outside its class. If a raw pointer crosses one, call it from a `WEAVEC_GUARDED` function, or compile the library with `weavec-c++`.
+
+#### Pointers through `...`
+
+As in C:
 
 ```cpp rejected
 struct device;
 extern "C" int device_control(device *d, int request, ...);
 int name(device *d, std::span<char> out) { return device_control(d, 7, out.data(), out.size()); }
 ```
+
+Design: [RFC 0057](/rfcs/0057-foreign-code-by-contract/).

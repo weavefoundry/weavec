@@ -78,7 +78,11 @@ async function split(source, routeOf, extraOf = () => ({})) {
       const slug = slugger.slug(cleanTitle(heading[1]));
       routes[`${source}#${slug}`] ??= `/${route}/#${slug}`;
     }
-    add(source, route, part.title, part.body.replace(/^## .+\n+/, ''), extraOf(part));
+    // The section's own heading is the page's title, so the rest move up a level.
+    const body = part.body
+      .replace(/^## .+\n+/, '')
+      .replace(/^```[\s\S]*?^```|^#(?=##+ )/gm, (match) => (match === '#' ? '' : match));
+    add(source, route, part.title, body, extraOf(part));
   }
   const intro = markdown.slice(0, markdown.indexOf('\n## ')).replace(/^# .+\n+/, '');
   return { intro, parts };
@@ -122,13 +126,12 @@ add(
   'docs/architecture.md',
   'internals/architecture',
   'Architecture',
-  architecture.intro +
-    '\n\n## The parts\n\n' +
-    architecture.parts
-      .map((part) => `- [${cleanTitle(part.title)}](/internals/${part.slug}/)`)
-      .join('\n'),
+  architecture.intro.replace(/^###/gm, '##'),
 );
 routes['docs/architecture.md'] = '/internals/architecture/';
+for (const part of architecture.parts)
+  if (!architecture.intro.includes(`](#${part.slug})`))
+    throw new Error(`docs/architecture.md: the introduction does not link ${part.title}`);
 
 const rfcs = [];
 for (const filename of (await readdir(path.join(docs, 'rfcs'))).sort()) {
