@@ -59,7 +59,8 @@ int used() {
   return uses.get();
 }
 void give(std::unique_ptr<weavec::cell<int>> counter) {
-  std::jthread worker([mine = std::move(counter)] { mine->set(1); });
+  std::thread worker([mine = std::move(counter)] { mine->set(1); });
+  worker.join();
 }
 
 #ifdef REJECTED

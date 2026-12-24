@@ -73,7 +73,9 @@ int run(const char *mode) {
     close(fd);
     return got == 12 ? 0 : 1;
   }
-  // COPY: weavec: intra-object-overflow at {{.*}}safe-field-writes.c:[[@LINE+1]]:{{[0-9]+}}: write of 12 bytes
+  // (Where the C library's header passes the field's size, as Darwin's does,
+  // the call is compared with that first.)
+  // COPY: weavec: {{intra-object-overflow|pointer-out-of-bounds}} at {{.*}}safe-field-writes.c:[[@LINE+1]]:{{[0-9]+}}: write of 12 bytes
   memcpy(r.name, source, n);
   // FITS: secret SECRET!
   // GUARDED: secret AAAAET!

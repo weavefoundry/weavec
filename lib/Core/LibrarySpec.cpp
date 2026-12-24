@@ -731,13 +731,14 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
         entry.resultBytes = parenthesisedTerm("bytes");
         if (!entry.resultBytes)
           return false;
-      } else if (flag == "of") {
-        if (!expect('(', "after 'of'") || !accept('a'))
-          return fail("expected 'of(aN)' after 'ptr:'");
+      } else if (flag == "of" || flag == "is") {
+        if (!expect('(', "after '" + flag + "'") || !accept('a'))
+          return fail("expected '" + flag + "(aN)' after 'ptr:'");
         const auto argument = index("an argument index");
-        if (!argument || !expect(')', "after 'of(aN'"))
+        if (!argument || !expect(')', "after '" + flag + "(aN'"))
           return false;
         entry.resultOf = argument;
+        entry.resultIsArgument = flag == "is";
       } else if (flag == "table") {
         if (!expect('(', "after 'table'"))
           return false;
@@ -749,8 +750,8 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
           return false;
         entry.resultTable = LibTable{.below = *below, .from = *from};
       } else {
-        return fail("expected 'owned', 'str', 'bytes(…)', 'of(aN)' or "
-                    "'table(M, N)' after 'ptr:'");
+        return fail("expected 'owned', 'str', 'bytes(…)', 'of(aN)', "
+                    "'is(aN)' or 'table(M, N)' after 'ptr:'");
       }
     }
     if (entry.resultString && entry.resultBytes)

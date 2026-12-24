@@ -245,6 +245,8 @@ struct LibraryEntry {
   bool resultString = false;
   std::optional<LibTerm> resultBytes;
   std::optional<std::uint8_t> resultOf;
+  /// `ptr:is(aN)`: the result is argument N itself, always.
+  bool resultIsArgument = false;
   /// `ptr:table(M, N)`: the result points to a pointer into a table of the
   /// library's, which has M bytes before what it points to and N from
   /// there on (glibc's `__ctype_b_loc`, indexed from -128 to 255).

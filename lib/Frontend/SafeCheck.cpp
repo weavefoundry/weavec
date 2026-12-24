@@ -493,6 +493,16 @@ bool resultPointsInto(const clang::CallExpr &call, unsigned index) {
          row.rowArgument(index) == static_cast<int>(*row.entry->resultOf);
 }
 
+const clang::Expr *resultArgument(const clang::CallExpr &call) {
+  const core::LibraryMatch row = rowOf(call);
+  if (row.entry == nullptr || !row.entry->resultIsArgument)
+    return nullptr;
+  for (unsigned i = 0; i < call.getNumArgs(); ++i)
+    if (resultPointsInto(call, i))
+      return call.getArg(i);
+  return nullptr;
+}
+
 namespace {
 
 /// The parameters' and result's bounds a declaration gives (§2).

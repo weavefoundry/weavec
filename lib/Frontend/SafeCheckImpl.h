@@ -189,6 +189,8 @@ core::LibraryMatch rowOf(const clang::CallExpr &call);
 /// Whether what a call returns may point into what argument `index` points
 /// to: a `lifetimebound` parameter, or a row's `ptr:of(aN)`.
 bool resultPointsInto(const clang::CallExpr &call, unsigned index);
+/// The argument that is the result of `call` (`strcpy`'s first), or null.
+const clang::Expr *resultArgument(const clang::CallExpr &call);
 
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.
