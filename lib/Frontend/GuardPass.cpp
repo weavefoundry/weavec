@@ -1265,6 +1265,8 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
   for (llvm::Function &function : module)
     if (!guard::skips(function) && guard::definesSafe(context, function))
       guard::defineSafe(context, function);
+  for (llvm::Function &function : module)
+    guard::keepLibraryTraps(function);
   guard::defineNull(context, module);
   guard::defineAllocations(context, module);
   guard::emitDefinitions(context);

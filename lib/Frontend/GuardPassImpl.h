@@ -379,6 +379,10 @@ inline void appendRun(ShadowRuns &runs, std::uint64_t count,
 /// RFC 0051 §2, §3: what `function`, a safe function, leaves undefined
 /// given one result or made a stop; run first, before GuardInsert.
 void defineSafe(ModuleContext &module, llvm::Function &function);
+/// RFC 0039 §6: the traps of the C++ library's checks are not made one by
+/// the optimizer: the message is their debug location's, which a merged trap
+/// does not have, and the program would stop without a word.
+void keepLibraryTraps(llvm::Function &function);
 /// RFC 0051: an access through a null pointer faults, in every function of
 /// a unit compiled with -fweavec-safe and in any other's safe functions.
 void defineNull(const ModuleContext &module, llvm::Module &ir);
@@ -436,16 +440,16 @@ void typedFieldsOf(const ModuleContext &module, const llvm::Value *address,
                    llvm::SmallVectorImpl<const TypedField *> &found,
                    bool &other);
 
-/// The name a report gives `file`: as the command line gave it when the
-/// debug information says it relative to `unit`'s directory, else with the
-/// directory it is relative to (Clang splits the path of a file outside the
-/// compile's directory at the deepest directory the two share).
 /// Whether `pointer` names a stack or global object, at a constant offset,
 /// with `width` bytes inside it; the object, or null.
 [[nodiscard]] const llvm::Value *namedObject(const llvm::Value *pointer,
                                              std::uint64_t width,
                                              const llvm::DataLayout &layout);
 
+/// The name a report gives `file`: as the command line gave it when the
+/// debug information says it relative to `unit`'s directory, else with the
+/// directory it is relative to (Clang splits the path of a file outside the
+/// compile's directory at the deepest directory the two share).
 std::string fileName(const llvm::DIFile *file, const llvm::DICompileUnit *unit);
 
 /// RFC 0037 §10: the size of the array field of a struct `pointer` names
