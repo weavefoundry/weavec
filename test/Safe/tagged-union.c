@@ -132,6 +132,57 @@ int released(void) {
   v.kind = KIND_NUMBER;
   return v.kind;
 }
+// The owners of a member that is a struct are cleared as a member is.
+struct tree {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(KIND_NUMBER);
+    struct {
+      int *WEAVEC_OWNED WEAVEC_COUNTED_BY(length) items;
+      size_t length;
+    } list WEAVEC_WHEN(KIND_LIST);
+    struct {
+      char op;
+      struct { struct tree *WEAVEC_OWNED left, *WEAVEC_OWNED right; } on;
+    } pair WEAVEC_WHEN(KIND_NAME);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+int makeList(struct tree *t) {
+  if (t->kind == KIND_LIST)
+    return -1;
+  int *items = calloc(4, sizeof *items);
+  if (!items)
+    return -1;
+  t->kind = KIND_LIST;
+  t->as.list.items = items;
+  t->as.list.length = 4;
+  return 0;
+}
+void clearList(struct tree *t) {
+  if (t->kind == KIND_LIST)
+    free(t->as.list.items);
+  t->kind = KIND_NUMBER;
+}
+void treeFree(struct tree *WEAVEC_OWNED t);
+void fold(struct tree *t, double value) {
+  if (t->kind != KIND_NAME)
+    return;
+  treeFree(t->as.pair.on.left);
+  treeFree(t->as.pair.on.right);
+  t->kind = KIND_NUMBER;
+  t->as.number = value;
+}
+void halfCleared(struct tree *t) {
+  if (t->kind == KIND_LIST)
+    free(t->as.list.items);
+} // expected-error {{'t->as.list.items' is left moved when 'halfCleared' returns [weavec-safe:owner-moved]}}
+int listLeak(void) {
+  struct tree t = {0};
+  t.kind = KIND_LIST;
+  t.as.list.items = malloc(sizeof(int));
+  t.kind = KIND_NUMBER; // expected-error {{'t.as.list.items' is cleared by the store of 'kind' while it may still own its block [weavec-safe:owner-leak]}}
+  return t.kind;
+}
 // Amendment: ownership does not follow the owners of a parameter's union
 // (RFC 0043 follows none in unions), so a tag stored over a caller's owner
 // leaks it without an error; a leak is not a memory error.

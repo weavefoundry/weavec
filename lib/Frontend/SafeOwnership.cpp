@@ -430,23 +430,33 @@ private:
                         });
   }
 
+  /// Which owners of a record `ownerFields` lists.
+  enum class Members : std::uint8_t {
+    /// Those it always has: a union's depend on which member it holds, which
+    /// the flow does not follow.
+    Always,
+    /// Those it may have: every member of a union too.
+    Any,
+  };
+
   /// The owner places in the bytes of a `type` at `prefix`, through
   /// nested records, not through pointers.
   void ownerFields(clang::QualType type, const Place &prefix,
                    llvm::SmallVectorImpl<Place> &out,
+                   Members members = Members::Always,
                    unsigned depth = 0) const {
     if (depth > 8)
       return;
     const clang::RecordDecl *record = type->getAsRecordDecl();
-    if (record == nullptr || record->isUnion() ||
-        record->getDefinition() == nullptr)
+    if (record == nullptr || record->getDefinition() == nullptr ||
+        (record->isUnion() && members == Members::Always))
       return;
     for (const clang::FieldDecl *field : record->getDefinition()->fields()) {
       const Place place = prefix.with(stepOf(field));
       if (isOwnerType(field->getType()))
         out.push_back(place);
       else if (field->getType()->isRecordType())
-        ownerFields(field->getType(), place, out, depth + 1);
+        ownerFields(field->getType(), place, out, members, depth + 1);
     }
   }
 
@@ -2330,11 +2340,10 @@ private:
       return;
     Place base = destination.place;
     base.path.pop_back();
-    const clang::RecordDecl *self = unionField->getType()->getAsRecordDecl();
-    for (const clang::FieldDecl *each : self->getDefinition()->fields()) {
-      if (!isOwnerType(each->getType()))
-        continue;
-      const Place place = base.with(stepOf(unionField)).with(stepOf(each));
+    llvm::SmallVector<Place, 8> places;
+    ownerFields(unionField->getType(), base.with(stepOf(unionField)), places,
+                Members::Any);
+    for (const Place &place : places) {
       // (Only an owner that holds on every path: the flow does not follow
       // the tag, and an owner one path released is the member of another
       // tag on the others.)
@@ -2344,6 +2353,7 @@ private:
                   "is cleared by the store of '" + tag->getNameAsString() +
                       "'");
       flow.owners[place] = OwnerState{.bits = StateNull};
+      eraseBelow(flow, place);
     }
   }
 
