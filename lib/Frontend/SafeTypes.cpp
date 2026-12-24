@@ -944,12 +944,11 @@ static std::string arrivalDeclared(const clang::Expr &expression,
   return FixPlanner::placeOf(*from, ast.getSourceManager()).text();
 }
 
-void TypeMarks::arrive(clang::Stmt **slot) {
+void TypeMarks::arrive(clang::Stmt **slot, clang::QualType type) {
   auto *expression = llvm::cast<clang::Expr>(*slot);
   if (!arrived.insert(expression).second)
     return;
-  const std::string layout =
-      layouts.layoutOf(expression->getType()->getPointeeType());
+  const std::string layout = layouts.layoutOf(type);
   if (layout.empty())
     return;
   const std::string text = arrivalText(*expression, ast);
@@ -1514,7 +1513,8 @@ namespace {
 /// value of a variable, of memory, a call's result) with its arrival.
 class Arrivals final : public clang::RecursiveASTVisitor<Arrivals> {
 public:
-  explicit Arrivals(TypeMarks &marks) : marks(marks) {}
+  Arrivals(TypeMarks &marks, const clang::CXXRecordDecl *closure)
+      : marks(marks), closure(closure) {}
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
   bool VisitStmt(clang::Stmt *statement) {
@@ -1543,7 +1543,7 @@ public:
       if (expression == nullptr || marks.seen(expression))
         continue;
       if (!tailCalls.contains(expression) && arrives(*expression)) {
-        marks.arrive(&child);
+        marks.arrive(&child, expression->getType()->getPointeeType());
         continue;
       }
       // (An array indexed where it is named is compared with its own
@@ -1554,6 +1554,9 @@ public:
         continue;
       if (const auto bytes = extentOf(*expression))
         marks.extent(&child, *bytes);
+      else if (const clang::QualType object = objectOf(*expression, *statement);
+               !object.isNull())
+        marks.arrive(&child, object);
     }
     return true;
   }
@@ -1638,6 +1641,110 @@ private:
             member->getMethodDecl()->getLocation()))
       return false;
     return llvm::isa<clang::CallExpr, clang::VAArgExpr>(inner);
+  }
+
+  /// Amendment 40: the type of the object behind a reference, or `this`,
+  /// that `expression` in `parent` makes a pointer into (`&r`, `r.bytes`,
+  /// `(char *)this`), which nothing else bounds: the object may be a
+  /// caller's local in a plain frame, with no redzone after it.
+  [[nodiscard]] clang::QualType objectOf(const clang::Expr &expression,
+                                         const clang::Stmt &parent) const {
+    const clang::Expr *inner = expression.IgnoreParens();
+    if (!marks.ast.getLangOpts().CPlusPlus || !inner->isPRValue() ||
+        !inner->getType()->isPointerType())
+      return {};
+    if (const auto *self = llvm::dyn_cast<clang::CXXThisExpr>(inner))
+      return llvm::isa<clang::MemberExpr>(parent)
+                 ? clang::QualType()
+                 : self->getType()->getPointeeType();
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(inner))
+      return address->getOpcode() == clang::UO_AddrOf
+                 ? referent(*address->getSubExpr())
+                 : clang::QualType();
+    const auto *decay = llvm::dyn_cast<clang::ImplicitCastExpr>(inner);
+    return decay != nullptr &&
+                   decay->getCastKind() == clang::CK_ArrayToPointerDecay
+               ? referent(*decay->getSubExpr())
+               : clang::QualType();
+  }
+
+  /// The type of the object the lvalue `at` is or is part of, when a
+  /// reference or `this` leads to it; null for one a local or a global
+  /// holds, and for one a pointer (its own arrival) or the library leads
+  /// to (`v[0]`, whose elements the library's object holds).
+  [[nodiscard]] clang::QualType referent(const clang::Expr &at,
+                                         unsigned depth = 0) const {
+    const clang::Expr *lvalue = at.IgnoreParenImpCasts();
+    if (depth > 16)
+      return {};
+    if (const auto *subscript =
+            llvm::dyn_cast<clang::ArraySubscriptExpr>(lvalue))
+      return subscript->getBase()
+                     ->IgnoreParenImpCasts()
+                     ->getType()
+                     ->isArrayType()
+                 ? referent(*subscript->getBase(), depth + 1)
+                 : clang::QualType();
+    if (const auto *dereference = llvm::dyn_cast<clang::UnaryOperator>(lvalue))
+      return dereference->getOpcode() == clang::UO_Deref
+                 ? selfOf(*dereference->getSubExpr())
+                 : clang::QualType();
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(lvalue)) {
+      if (const clang::QualType type = member->getMemberDecl()->getType();
+          type->isReferenceType())
+        return type.getNonReferenceType();
+      return member->isArrow() ? selfOf(*member->getBase())
+                               : referent(*member->getBase(), depth + 1);
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(lvalue)) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      if (!call->isGLValue() ||
+          (callee != nullptr && llvm::isa<clang::CXXMethodDecl>(callee) &&
+           marks.ast.getSourceManager().isInSystemHeader(
+               callee->getLocation())))
+        return {};
+      return call->getType();
+    }
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(lvalue);
+    if (named == nullptr)
+      return {};
+    if (const auto *binding =
+            llvm::dyn_cast<clang::BindingDecl>(named->getDecl()))
+      return binding->getBinding() != nullptr
+                 ? referent(*binding->getBinding(), depth + 1)
+                 : clang::QualType();
+    const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    if (variable == nullptr)
+      return {};
+    // A lambda reads what it captured by reference as it reads one.
+    if (!variable->getType()->isReferenceType())
+      return named->refersToEnclosingVariableOrCapture() &&
+                     capturedByReference(*variable)
+                 ? variable->getType()
+                 : clang::QualType();
+    if (variable->hasLocalStorage() &&
+        !llvm::isa<clang::ParmVarDecl>(variable) &&
+        !named->refersToEnclosingVariableOrCapture())
+      return variable->getInit() != nullptr
+                 ? referent(*variable->getInit(), depth + 1)
+                 : clang::QualType();
+    return variable->getType().getNonReferenceType();
+  }
+
+  static clang::QualType selfOf(const clang::Expr &pointer) {
+    const auto *self =
+        llvm::dyn_cast<clang::CXXThisExpr>(pointer.IgnoreParenImpCasts());
+    return self != nullptr ? self->getType()->getPointeeType()
+                           : clang::QualType();
+  }
+
+  [[nodiscard]] bool capturedByReference(const clang::VarDecl &variable) const {
+    return closure != nullptr &&
+           llvm::any_of(closure->captures(), [&](const auto &capture) {
+             return capture.capturesVariable() &&
+                    capture.getCapturedVar() == &variable &&
+                    capture.getCaptureKind() == clang::LCK_ByRef;
+           });
   }
 
   /// Amendment 29: the bytes of the array `expression` converts to a
@@ -1781,6 +1888,8 @@ private:
   }
 
   TypeMarks &marks;
+  /// The lambda whose body is read, if it is one.
+  const clang::CXXRecordDecl *closure;
   llvm::SmallPtrSet<const clang::Expr *, 4> tailCalls;
   /// The elements whose address is taken, by the subscript of the whole
   /// array they are in, and the rows a library call is passed.
@@ -1819,7 +1928,10 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
   // written: the pointers the function reads.
   if (!unit.foundBounds)
     return;
-  Arrivals arrivals(*this);
+  const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+  Arrivals arrivals(*this, method != nullptr && method->getParent()->isLambda()
+                               ? method->getParent()
+                               : nullptr);
   arrivals.TraverseStmt(function.getBody());
   if (const auto *constructor =
           llvm::dyn_cast<clang::CXXConstructorDecl>(&function))

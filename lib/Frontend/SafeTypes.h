@@ -173,8 +173,8 @@ public:
   clang::Expr *wrap(llvm::StringRef name, clang::Expr *expression,
                     std::uint64_t index);
   /// RFC 0056 §2: marks `*slot`, a pointer its parent reads, as an arrival
-  /// of the pointee's type (once; nothing for a pointee with no layout).
-  void arrive(clang::Stmt **slot);
+  /// at an object of `type` (once; nothing for a type with no layout).
+  void arrive(clang::Stmt **slot, clang::QualType type);
   /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
   /// object of `bytes`.
   void extent(clang::Stmt **slot, std::uint64_t bytes);

@@ -2845,9 +2845,9 @@ private:
     if (!value->getType()->isPointerTy())
       return false;
     if (const auto *argument = llvm::dyn_cast<llvm::Argument>(value)) {
-      // (A reference and `this` are one object by the language.)
-      if (argument->hasStructRetAttr() ||
-          argument->getDereferenceableBytes() != 0)
+      // (A reference and `this` are marked only where a pointer into their
+      // object is made of them: amendment 40.)
+      if (argument->hasStructRetAttr())
         return false;
       const PointerBounds *bounds = parameterOf(argument);
       return bounds == nullptr || declaredString(value) ||
@@ -2958,6 +2958,8 @@ private:
   /// to where its bound is not found (what `singleBounds` is given): 0 when
   /// nothing is believed and its accesses keep their guards.
   std::uint64_t believedObject(const llvm::Value *value) {
+    if (referents.contains(value))
+      return llvm::cast<llvm::Argument>(value)->getDereferenceableBytes();
     if (const PointerBounds *bounds = parameterOf(value))
       return function.hasFnAttribute(BodyAttribute) &&
                      bounds->kind == PointerBounds::Kind::Single
