@@ -797,6 +797,12 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     may hold a callable that borrows (`Handler h([&x] {…})`), and a
     function that copies one out of its object or an argument gives its
     caller that borrow, which was missed: `return h.callback();` dangled.
+31. **A lent callable inside a class (RFC 0044 §7).** A `const
+    std::function<…> &` parameter may hold borrows of its caller's locals,
+    and was kept unseen once it was a member of a class of the program
+    (`entries.push_back({1, task})`, a local `Entry` first, a function that
+    takes an `Entry` by value). What such an object is made from is read
+    through braces, constructors, copies and locals.
 
 ## Measured gates
 
