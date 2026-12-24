@@ -74,7 +74,7 @@ If your own frames have no lines:
   weavec-cc --weavec-symbolize report.log
   ```
 
-If a heap report says a stack was `not recorded`, stacks are turned off, or the program has safe code. Run it with `WEAVEC_RT_HEAP_STACKS=8`.
+If a heap report says a stack was `not recorded`, the program has safe code, or stacks are turned off. Run it with `WEAVEC_RT_HEAP_STACKS=8`.
 
 ## In a debugger
 

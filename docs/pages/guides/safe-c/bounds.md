@@ -129,7 +129,7 @@ $ ./put
 weavec: pointer-out-of-bounds at put.c:9:71: write of 1 bytes at 0x7a7100000040
 ...
 weavec: 0x7a7100000040 is 0 bytes after the 64-byte bounds of the pointer at 0x7a7100000000
-weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap object of type 'char' at 0x7a7100000000; it was allocated (not recorded: WEAVEC_RT_HEAP_STACKS=0)
+weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap object of type 'char' at 0x7a7100000000; it was allocated (not recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its stack)
 ...
 ```
 

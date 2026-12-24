@@ -951,6 +951,13 @@ override the body.
     name the file as the command line did when it was relative, and with
     its directory otherwise (`fileName` in `GuardPass.cpp`); so do a
     global's definition, a contract's place and the audit's lists.
+16. **A heap report without stacks says how to get them (§3, issue 102).**
+    A program with a safe function records none unless it is asked, in
+    every build (RFC 0042 §9), and its reports said
+    `WEAVEC_RT_HEAP_STACKS=0`, which nobody had set. They say `(not
+    recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its stack)`, and name
+    the variable's value only when it is set. RFC 0045 §9's note promises
+    the checked build's exact use-after-free reports, not its stacks.
 
 ## Measured gates
 

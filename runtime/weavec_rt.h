@@ -1153,6 +1153,9 @@ unsigned weavecRtStackGet(uint32_t id, uintptr_t *frames, unsigned max,
 void weavecRtStoreStats(size_t *entries, size_t *bytes);
 /* The frames a heap block's stack keeps (WEAVEC_RT_HEAP_STACKS; 0: none). */
 extern unsigned weavecRtHeapStacks;
+/* Whether the variable said so: a program with a safe function keeps none
+ * by default (RFC 0042 section 9). */
+extern int weavecRtHeapStacksSet;
 /* A mapping of the runtime's that neither the sweep nor a core dump reads. */
 void weavecRtExcluded(void *p, size_t bytes);
 
