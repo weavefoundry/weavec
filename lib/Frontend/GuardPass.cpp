@@ -1227,6 +1227,7 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
     if (!guard::skips(function) && guard::isSafe(context, function))
       safe.push_back(&function);
   // RFC 0048 §5.1: the locals whose address is kept, in every function.
+  guard::defineNull(context, module);
   if (options.safe != nullptr && options.safe->cxx)
     for (llvm::Function &function : module)
       if (!guard::skips(function))

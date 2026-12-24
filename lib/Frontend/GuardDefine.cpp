@@ -20,6 +20,10 @@
 //   - `llvm.memcpy` and `llvm.memcpy.inline` (an assignment of a struct, a
 //     copy Clang emits) are a move: an object assigned to one it overlaps is
 //     copied as it was;
+//   - an access through a null pointer is one of the lowest page, which
+//     faults (`null_pointer_is_valid`), and nothing says that a reference is
+//     not null: LLVM would otherwise read any value where a pointer is
+//     known to be null, and go on;
 //   - the function and its loops lose `mustprogress`;
 //   - a division or remainder whose divisor may be zero stops
 //     (`division-by-zero`), and a signed one of the least value by -1
@@ -42,9 +46,10 @@
 //     block to any value. A read loads the block's bytes, which are the
 //     runtime's zeroes (or what a program's own allocator gave).
 //
-// A unit compiled with -fweavec-safe gets the first, third and sixth from
-// its options too (Driver.cpp), so that the library code it instantiates
-// is defined as well; this pass is what makes a WEAVEC_SAFE function of any
+// A unit compiled with -fweavec-safe gets the wrapping arithmetic, the
+// conversions and the loops from its options too (Driver.cpp), and the null
+// pointers in every function, so that the library code it instantiates is
+// defined as well; this pass is what makes a WEAVEC_SAFE function of any
 // unit defined in its own code. No guard is removed here, so verify mode
 // has nothing to monitor.
 //
@@ -461,6 +466,39 @@ void defineSafe(ModuleContext &module, llvm::Function &function) {
     defineReturnsC(module, function, counts);
   if (!module.options.safe->defined)
     zeroLarge(module, function);
+}
+
+/// Drops what says that a pointer is not null from `code`'s parameters and
+/// result (a function's or a call's).
+template <typename Code>
+static void forgetNonNull(Code &code) {
+  code.removeRetAttr(llvm::Attribute::NonNull);
+  for (unsigned i = 0; i < code.arg_size(); ++i)
+    code.removeParamAttr(i, llvm::Attribute::NonNull);
+}
+
+void defineNull(const ModuleContext &module, llvm::Module &ir) {
+  const SafeUnit *safe = module.options.safe.get();
+  if (safe == nullptr)
+    return;
+  for (llvm::Function &function : ir) {
+    if (function.isDeclaration() ||
+        (!safe->defined && !definesSafe(module, function)))
+      continue;
+    function.addFnAttr(llvm::Attribute::NullPointerIsValid);
+    forgetNonNull(function);
+    for (llvm::BasicBlock &block : function)
+      for (llvm::Instruction &instruction : block) {
+        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
+          load->setMetadata(llvm::LLVMContext::MD_nonnull, nullptr);
+        } else if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
+          forgetNonNull(*call);
+          if (llvm::Function *callee = call->getCalledFunction();
+              callee != nullptr && !callee->isIntrinsic())
+            forgetNonNull(*callee);
+        }
+      }
+  }
 }
 
 /// The allocation kind LLVM's inference of the library's attributes

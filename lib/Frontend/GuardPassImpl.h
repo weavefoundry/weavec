@@ -370,6 +370,9 @@ inline void appendRun(ShadowRuns &runs, std::uint64_t count,
 void defineSafe(ModuleContext &module, llvm::Function &function);
 /// RFC 0051 §2.3: in a unit with a safe function, no allocation call says
 /// that its block's bytes are undefined (nor zeroes: a program's own
+/// RFC 0051: an access through a null pointer faults, in every function of
+/// a unit compiled with -fweavec-safe and in any other's safe functions.
+void defineNull(const ModuleContext &module, llvm::Module &ir);
 /// allocator may serve it), so that the optimizer loads them.
 void defineAllocations(ModuleContext &module, llvm::Module &ir);
 /// RFC 0051 §5: the unit's record of what its safe code believes of the

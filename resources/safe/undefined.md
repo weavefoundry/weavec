@@ -41,7 +41,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 15 | A composite VLA type's size expression is not evaluated | translation | Clang evaluates or rejects it | `test/Safe/undefined-translation.c` |
 | 16 | A conversion to or from an integer type is out of range | defined | floating to integer saturates (§2); integer to floating rounds; integer to integer is defined by Clang | `test/Guards/ir-defined.c` |
 | 17 | Demoting a floating value is out of range | defined | the targets' IEEE arithmetic gives an infinity | `test/Guards/ir-defined.c` |
-| 18 | An lvalue designates no object | stops | a null base stops (null-dereference); a wild one by the guards and bounds | `test/Guards/null-base.c` |
+| 18 | An lvalue designates no object | stops | a null base stops (null-dereference); a wild one by the guards and bounds | `test/Guards/null-safe.c` |
 | 19 | An incomplete non-array lvalue's value is used | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 20 | An uninitialized register-able automatic object is read | defined | zeroed (§2.3) | `test/Guards/ir-defined.c` |
 | 21 | A register array decays to a pointer | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
@@ -62,7 +62,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 36 | An object is accessed through an lvalue of a type it may not be | rule | pointer-cast, union-pointer and pointer-bytes keep a safe function from reading memory as another type | `test/Safe/casts.c` |
 | 37 | A function is defined with a type incompatible with the call's | compared | pointer-cast in a unit; the link compares declarations | `test/Driver/definitions.cpp` |
 | 38 | A member of an atomic struct or union is accessed | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
-| 39 | The unary * operand has an invalid value | stops | null-dereference, the guards and the bounds; a stale pointer as row 10 | `test/Guards/null-base.c` |
+| 39 | The unary * operand has an invalid value | stops | null-dereference, the guards and the bounds; a stale pointer as row 10 | `test/Guards/null-safe.c` |
 | 40 | A pointer is converted to a type other than integer or pointer | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 41 | The divisor of / or % is zero | stops | division-by-zero (§3.2) | `test/Guards/division.c` |
 | 42 | The quotient of / or % is not representable | stops | division-overflow (§3.2) | `test/Guards/division.c` |
