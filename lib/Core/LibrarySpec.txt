@@ -1016,7 +1016,7 @@ socketpair (int, int, int, w:bytes(8)) -> int;
 bind (int, r:bytes(a2):null-if-zero(a2), int) -> int;
 connect (int, r:bytes(a2):null-if-zero(a2), int) -> int;
 accept (int, w:null-ok, rw:null-ok) -> int wrapper(accept);
-accept4 (int, w:null-ok, rw:null-ok, int) -> int;
+accept4 (int, w:bytes(*a2):null-ok, rw:bytes(4):null-ok, int) -> int;
 send (int, r:bytes(a2):null-if-zero(a2), int, int) -> int;
 sendto (int, r:bytes(a2):null-if-zero(a2), int, int, r:bytes(a5):null-ok, \
     int) -> int;

@@ -321,6 +321,23 @@ struct Header { std::uint32_t magic; std::uint32_t size; };
 Header *peek(char *bytes) { return reinterpret_cast<Header *>(bytes); }
 ```
 
+#### Socket addresses
+
+A C library function that is told how many bytes it may read or write takes them as bytes, whatever type its parameter has. So a cast to that type compiles where you pass the argument, and the call checks that the object has that many bytes.
+
+```cpp accepted
+#include <netinet/in.h>
+#include <sys/socket.h>
+bool bind_any(int fd) {
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  return bind(fd, reinterpret_cast<const sockaddr *>(&address),
+              sizeof address) == 0;
+}
+```
+
+To read what `accept` or `getsockname` wrote into a `sockaddr_storage`, copy it with `std::memcpy` into an object of the type that its family names.
+
 #### Downcasts
 
 A `static_cast` from a base to a derived class is checked when it runs, and so is one from `void *` to a class. So you can test an object's kind and then cast. `dynamic_cast` and `std::variant` work as always.
