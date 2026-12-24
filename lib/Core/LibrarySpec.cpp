@@ -546,21 +546,29 @@ private:
     }
     return text;
   }
-  std::optional<std::uint8_t> index(std::string_view what) {
+  std::optional<std::uint32_t> integer(std::string_view what,
+                                       std::uint32_t limit) {
     skipSpace();
     const std::size_t begin = pos;
-    unsigned value = 0;
-    while (pos < line->text.size() && isDigit(line->text[pos]) && value < 1000)
+    std::uint64_t value = 0;
+    while (pos < line->text.size() && isDigit(line->text[pos]) &&
+           value <= limit)
       value = (value * 10) + static_cast<unsigned>(line->text[pos++] - '0');
     if (pos == begin) {
       fail("expected " + std::string(what));
       return std::nullopt;
     }
-    if (value > 255) {
+    if (value > limit) {
       fail(std::string(what) + " out of range");
       return std::nullopt;
     }
-    return static_cast<std::uint8_t>(value);
+    return static_cast<std::uint32_t>(value);
+  }
+  std::optional<std::uint8_t> index(std::string_view what) {
+    const auto value = integer(what, 255);
+    if (!value)
+      return std::nullopt;
+    return static_cast<std::uint8_t>(*value);
   }
   std::optional<LibTerm> term(std::string_view where) {
     TermReader reader(line->text, pos);
@@ -721,9 +729,19 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
         if (!argument || !expect(')', "after 'of(aN'"))
           return false;
         entry.resultOf = argument;
+      } else if (flag == "table") {
+        if (!expect('(', "after 'table'"))
+          return false;
+        const auto below = integer("the bytes before the table's zero", 65536);
+        if (!below || !expect(',', "after the bytes before the table's zero"))
+          return false;
+        const auto from = integer("the bytes from the table's zero on", 65536);
+        if (!from || !expect(')', "after 'table(M, N'"))
+          return false;
+        entry.resultTable = LibTable{.below = *below, .from = *from};
       } else {
-        return fail("expected 'owned', 'str', 'bytes(…)' or 'of(aN)' after "
-                    "'ptr:'");
+        return fail("expected 'owned', 'str', 'bytes(…)', 'of(aN)' or "
+                    "'table(M, N)' after 'ptr:'");
       }
     }
     if (entry.resultString && entry.resultBytes)

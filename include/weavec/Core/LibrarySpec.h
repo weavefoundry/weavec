@@ -212,6 +212,14 @@ struct LibraryChk {
   friend bool operator==(const LibraryChk &, const LibraryChk &) = default;
 };
 
+/// `ptr:table(M, N)`: the bytes a table's pointer may be indexed over.
+struct LibTable {
+  std::uint32_t below = 0;
+  std::uint32_t from = 0;
+
+  friend bool operator==(const LibTable &, const LibTable &) = default;
+};
+
 /// One row of the table.
 struct LibraryEntry {
   std::string name;
@@ -234,6 +242,10 @@ struct LibraryEntry {
   bool resultString = false;
   std::optional<LibTerm> resultBytes;
   std::optional<std::uint8_t> resultOf;
+  /// `ptr:table(M, N)`: the result points to a pointer into a table of the
+  /// library's, which has M bytes before what it points to and N from
+  /// there on (glibc's `__ctype_b_loc`, indexed from -128 to 255).
+  std::optional<LibTable> resultTable;
   /// `fills(t)` (RFC 0051 amendment 18): every byte the call writes into its
   /// first written argument is `t` (`memset`'s `fills(a1)`, `bzero`'s
   /// `fills(0)`), so that a fill with zero is known for one.

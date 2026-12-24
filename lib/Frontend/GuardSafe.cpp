@@ -1486,6 +1486,25 @@ private:
     return nullptr;
   }
 
+  /// RFC 0057 §4.2: the extent of the library's table `value`, a pointer
+  /// loaded from what a row's `ptr:table(M, N)` result points to, is into.
+  static std::optional<core::LibTable> libraryTable(const llvm::Value *value) {
+    const auto *load = llvm::dyn_cast<llvm::LoadInst>(value);
+    const auto *call =
+        load != nullptr && load->getType()->isPointerTy()
+            ? llvm::dyn_cast<llvm::CallInst>(load->getPointerOperand())
+            : nullptr;
+    const llvm::Function *callee =
+        call != nullptr ? call->getCalledFunction() : nullptr;
+    if (callee == nullptr || !callee->isDeclarationForLinker())
+      return std::nullopt;
+    const std::optional<core::LibraryMatch> match =
+        core::LibrarySpec::shipped().lookup(libraryName(callee->getName()),
+                                            call->arg_size());
+    return match && match->entry != nullptr ? match->entry->resultTable
+                                            : std::nullopt;
+  }
+
   /// Whether `value` has bounds of its own: a validated parameter, a local,
   /// a global the unit defines, an allocation, or a call whose result the
   /// table bounds; in a typed function also a pointer loaded from a field
@@ -1502,7 +1521,7 @@ private:
       return alloca->getAllocatedType()->isSized();
     if (llvm::isa<llvm::GlobalVariable>(value))
       return globalSize(value).has_value();
-    if (boundedField(value) != nullptr)
+    if (boundedField(value) != nullptr || libraryTable(value))
       return true;
     // RFC 0054 §2.2: a checked conversion's object.
     if (checkedObject(*value))
@@ -1650,6 +1669,19 @@ private:
           llvm::ConstantInt::get(module.i64, element));
       return known[value] = {.lo = alloca,
                              .hi = builder.CreateGEP(module.i8, alloca, bytes)};
+    }
+    if (const std::optional<core::LibTable> extent = libraryTable(value)) {
+      llvm::IRBuilder<> builder(
+          llvm::cast<llvm::LoadInst>(value)->getNextNode());
+      return known[value] = {
+                 .lo = builder.CreateGEP(
+                     module.i8, value,
+                     llvm::ConstantInt::getSigned(
+                         module.i64,
+                         -static_cast<std::int64_t>(extent->below))),
+                 .hi = builder.CreateGEP(
+                     module.i8, value,
+                     llvm::ConstantInt::get(module.i64, extent->from))};
     }
     if (const TypedField *field = boundedField(value))
       return known[value] =
@@ -2818,6 +2850,8 @@ private:
       return bounds == nullptr || (!bounds->bounded() && !bounds->guarded);
     }
     if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
+      if (libraryTable(value))
+        return false;
       const TypedField *field = typedFieldOf(module, load->getPointerOperand());
       return field == nullptr ||
              (!field->count && field->field.kind == FieldBounds::Kind::Single);

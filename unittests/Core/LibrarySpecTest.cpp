@@ -106,6 +106,9 @@ static std::string renderResult(const LibraryEntry &entry) {
       return "ptr bytes=" + entry.resultBytes->str();
     if (entry.resultOf)
       return "ptr of=a" + std::to_string(*entry.resultOf);
+    if (entry.resultTable)
+      return "ptr table=" + std::to_string(entry.resultTable->below) + "," +
+             std::to_string(entry.resultTable->from);
     return entry.owned ? "ptr owned" : "ptr";
   }
   return "?";
@@ -288,6 +291,9 @@ TEST(LibrarySpecTest, ParserErrorsNameTheLineAndTheProblem) {
        "'bytes' and 'count' exclude each other"},
       {"f (w:count(a1), int) -> int;", "'count' needs a wide row"},
       {"f (w:str) -> int;", "'str' needs 'r' or 'rw'"},
+      {"f () -> ptr:table(256);", "after the bytes before the table's zero"},
+      {"f () -> ptr:table(256, 65537);",
+       "the bytes from the table's zero on out of range"},
       {"f (r:str:str) -> int;", "duplicate flag 'str'"},
       {"f (w:scan) -> ptr;", "'scan' needs 'r'"},
       {"f (r:scan(a3)) -> ptr;",
@@ -1794,9 +1800,9 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"malloc_info", "int, handle", "int", ""},
     {"__error", "", "ptr", ""},
     {"__errno_location", "", "ptr", ""},
-    {"__ctype_b_loc", "", "ptr", ""},
-    {"__ctype_tolower_loc", "", "ptr", ""},
-    {"__ctype_toupper_loc", "", "ptr", ""},
+    {"__ctype_b_loc", "", "ptr table=256,512", ""},
+    {"__ctype_tolower_loc", "", "ptr table=512,1024", ""},
+    {"__ctype_toupper_loc", "", "ptr table=512,1024", ""},
     {"setjmp", "W", "int", ""},
     {"_setjmp", "W", "int", ""},
     {"sigsetjmp", "W, int", "int", ""},

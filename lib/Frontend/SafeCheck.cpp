@@ -2710,8 +2710,9 @@ private:
   llvm::DenseSet<const clang::CastExpr *> containerCasts;
 
   void single(clang::SourceLocation at, const clang::Expr *pointer) {
-    // A system header's macro (glibc's ctype through __ctype_b_loc) is not
-    // the program's to annotate; its access keeps its guard.
+    // A system header's macro is not the program's to annotate: its access
+    // keeps its guard, or has the bound the table states (`ptr:table`,
+    // glibc's ctype through __ctype_b_loc).
     if (ast.getSourceManager().isInSystemMacro(at))
       return;
     // RFC 0054 §2.1 (c): container_of's subtraction is checked where its

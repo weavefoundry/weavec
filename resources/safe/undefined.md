@@ -135,7 +135,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 109 | assert's macro is suppressed | translation | Clang compiles the call it names | `test/Safe/undefined-translation.c` |
 | 110 | assert's argument is not scalar | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 111 | A floating pragma is placed where it may not be | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
-| 112 | A character function's argument is out of range | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
+| 112 | A character function's argument is out of range | library | a call is assumed of the library (A2); a macro of glibc's `<ctype.h>` stops outside its table (pointer-out-of-bounds) | `test/Guards/ctype.c` |
 | 113 | errno's macro is suppressed or errno defined | translation | Clang compiles it as written; a clash fails to link | `test/Safe/undefined-translation.c` |
 | 114 | Floating status is used with FENV_ACCESS off | library | Clang's floating code is the target's; assumed of the library | `test/Guards/ir-defined.c` |
 | 115 | A floating exception mask is invalid | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
