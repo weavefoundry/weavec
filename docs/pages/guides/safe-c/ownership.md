@@ -32,7 +32,8 @@ void item_free(struct item *WEAVEC_OWNED item) {
   free(item);
 }
 
-struct item *WEAVEC_OWNED item_new(const char *WEAVEC_NULL_TERMINATED name) {
+struct item *WEAVEC_OWNED
+item_new(const char *WEAVEC_NULL_TERMINATED name) {
   struct item *item = calloc(1, sizeof *item);
   if (!item)
     return NULL;
@@ -75,7 +76,8 @@ Make the new value first. If that fails, the struct is as it was. Then free the 
 ```c accepted
 struct item { char *WEAVEC_OWNED name; int count; };
 
-int item_rename(struct item *item, const char *WEAVEC_NULL_TERMINATED name) {
+int item_rename(struct item *item,
+                const char *WEAVEC_NULL_TERMINATED name) {
   char *copy = strdup(name);
   if (!copy)
     return -1;
@@ -189,7 +191,9 @@ A function may use a parameter while it runs. If it stores it somewhere that las
 struct node { struct node *next; int value; };
 struct queue { struct node *last; };
 
-void remember(struct queue *q, struct node *WEAVEC_ESCAPES n) { q->last = n; }
+void remember(struct queue *q, struct node *WEAVEC_ESCAPES n) {
+  q->last = n;
+}
 
 struct node *second(struct node *n WEAVEC_LIFETIMEBOUND) {
   return n->next ? n->next : n;

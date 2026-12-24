@@ -9,7 +9,11 @@ lead: Code to start from. Every example on this page is compiled as safe C++ whe
 Take what you keep by value, and move it in. Return a pointer or a reference to what you hold: it is a borrow from the object, and callers are held to that.
 
 ```cpp accepted
-struct Item { int id = 0; std::string name; std::vector<std::string> tags; };
+struct Item {
+  int id = 0;
+  std::string name;
+  std::vector<std::string> tags;
+};
 
 class Inventory {
 public:
@@ -29,7 +33,9 @@ public:
     return false;
   }
   bool remove(int id) {
-    return std::erase_if(items_, [id](const Item &item) { return item.id == id; }) != 0;
+    return std::erase_if(items_, [id](const Item &item) {
+             return item.id == id;
+           }) != 0;
   }
 private:
   std::vector<Item> items_;
@@ -102,8 +108,15 @@ A `switch` on a kind and a `static_cast` is fine as it is. The cast is checked w
 
 ```cpp accepted
 enum class Kind { Literal, Binary };
-struct Expr { Kind kind; explicit Expr(Kind k) : kind(k) {} virtual ~Expr() = default; };
-struct Literal final : Expr { double value = 0; Literal() : Expr(Kind::Literal) {} };
+struct Expr {
+  Kind kind;
+  explicit Expr(Kind k) : kind(k) {}
+  virtual ~Expr() = default;
+};
+struct Literal final : Expr {
+  double value = 0;
+  Literal() : Expr(Kind::Literal) {}
+};
 struct Binary final : Expr {
   char op = '+';
   std::unique_ptr<Expr> left, right;
@@ -138,7 +151,9 @@ struct List { std::vector<Value> items; };
 std::size_t size_of(const Value &value) {
   struct Visitor {
     std::size_t operator()(const Number &) const { return 1; }
-    std::size_t operator()(const Text &text) const { return text.value.size(); }
+    std::size_t operator()(const Text &text) const {
+      return text.value.size();
+    }
     std::size_t operator()(const std::unique_ptr<List> &list) const {
       std::size_t total = 0;
       for (const Value &item : list->items)
@@ -165,7 +180,8 @@ public:
   }
   std::string chain(std::size_t who) const {
     std::string out = people_.at(who).name;
-    for (auto next = people_.at(who).manager; next; next = people_.at(*next).manager)
+    for (auto next = people_.at(who).manager; next;
+         next = people_.at(*next).manager)
       out += " < " + people_.at(*next).name;
     return out;
   }
@@ -193,8 +209,14 @@ struct Order {
   Link *newest = nullptr;
   Link *oldest = nullptr;
   void unlink(Link *link) {
-    if (link->newer != nullptr) link->newer->older = link->older; else newest = link->older;
-    if (link->older != nullptr) link->older->newer = link->newer; else oldest = link->newer;
+    if (link->newer != nullptr)
+      link->newer->older = link->older;
+    else
+      newest = link->older;
+    if (link->older != nullptr)
+      link->older->newer = link->newer;
+    else
+      oldest = link->newer;
     link->newer = nullptr;
     link->older = nullptr;
   }
@@ -251,13 +273,15 @@ Whether a callable is _used_ or _kept_ decides how it captures.
 - **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference, `this` or a pointer.
 
 ```cpp accepted
-template <typename F> void each_even(const std::vector<int> &values, F visit) {
+template <typename F>
+void each_even(const std::vector<int> &values, F visit) {
   for (int value : values)
     if (value % 2 == 0)
       visit(value);
 }
 
-int sum_changed(const std::vector<int> &values, const std::function<int(int)> &change) {
+int sum_changed(const std::vector<int> &values,
+                const std::function<int(int)> &change) {
   int total = 0;
   for (int value : values)
     total += change(value);
@@ -266,14 +290,17 @@ int sum_changed(const std::vector<int> &values, const std::function<int(int)> &c
 
 int use(const std::vector<int> &values) {
   int evens = 0;
-  each_even(values, [&](int) { ++evens; });               // used during the call
+  each_even(values, [&](int) { ++evens; });  // used during the call
   const int scale = 3;
-  return evens + sum_changed(values, [&](int value) { return value * scale; });
+  return evens +
+         sum_changed(values, [&](int value) { return value * scale; });
 }
 
 class Button {
 public:
-  void on_click(std::function<void()> handler) { handlers_.push_back(std::move(handler)); }
+  void on_click(std::function<void()> handler) {
+    handlers_.push_back(std::move(handler));
+  }
   void click() const {
     for (const auto &handler : handlers_)
       handler();
@@ -283,7 +310,7 @@ private:
 };
 
 void wire(Button &button, std::shared_ptr<int> clicks) {
-  button.on_click([clicks] { ++*clicks; });                // kept: captures by value
+  button.on_click([clicks] { ++*clicks; });  // kept: captures by value
 }
 ```
 
@@ -298,7 +325,8 @@ struct Config { std::string name; std::vector<std::string> paths; };
 
 class Service {
 public:
-  explicit Service(std::shared_ptr<const Config> config) : config_(std::move(config)) {}
+  explicit Service(std::shared_ptr<const Config> config)
+      : config_(std::move(config)) {}
   const std::string &name() const { return config_->name; }
 private:
   std::shared_ptr<const Config> config_;
@@ -326,7 +354,8 @@ private:
 
 class Database {
 public:
-  explicit Database(Environment *WEAVEC_ESCAPES environment) : environment_(environment) {}
+  explicit Database(Environment *WEAVEC_ESCAPES environment)
+      : environment_(environment) {}
   void open() { environment_->log("open"); }
 
 private:
@@ -343,13 +372,15 @@ A class that manages a handle or raw memory _is_ an owner, so the rules have not
 ```cpp accepted
 class WEAVEC_GUARDED File {
 public:
-  explicit File(const std::string &path) : handle_(std::fopen(path.c_str(), "r")) {}
+  explicit File(const std::string &path)
+      : handle_(std::fopen(path.c_str(), "r")) {}
   ~File() { if (handle_ != nullptr) std::fclose(handle_); }
   File(const File &) = delete;
   File &operator=(const File &) = delete;
   std::optional<std::string> line() {
     char buffer[256];
-    if (handle_ == nullptr || std::fgets(buffer, sizeof buffer, handle_) == nullptr)
+    if (handle_ == nullptr ||
+        std::fgets(buffer, sizeof buffer, handle_) == nullptr)
       return std::nullopt;
     return std::string(buffer);
   }

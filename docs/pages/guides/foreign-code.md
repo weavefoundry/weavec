@@ -122,7 +122,8 @@ Most libraries give you a handle and expect it back. No prototype says so, and t
 struct db;
 struct stmt;
 
-WEAVEC_FOREIGN int db_prepare(struct db *db, const char *WEAVEC_NULL_TERMINATED sql,
+WEAVEC_FOREIGN int db_prepare(struct db *db,
+                              const char *WEAVEC_NULL_TERMINATED sql,
                               struct stmt *WEAVEC_OWNED *out);
 WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL
 db_text(struct stmt *stmt WEAVEC_LIFETIMEBOUND, int column);
@@ -134,7 +135,8 @@ WEAVEC_FOREIGN int db_finalize(struct stmt *WEAVEC_OWNED stmt);
 ```c rejected stale-borrow
 struct db;
 struct stmt;
-WEAVEC_FOREIGN int db_prepare(struct db *db, const char *WEAVEC_NULL_TERMINATED sql,
+WEAVEC_FOREIGN int db_prepare(struct db *db,
+                              const char *WEAVEC_NULL_TERMINATED sql,
                               struct stmt *WEAVEC_OWNED *out);
 WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL
 db_text(struct stmt *stmt WEAVEC_LIFETIMEBOUND, int column);
@@ -172,8 +174,10 @@ For a callback, annotate the type of the function. Yours then has to declare the
 
 ```c accepted
 struct loop;
-typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
-WEAVEC_FOREIGN void loop_listen(struct loop *loop, on_data callback, void *WEAVEC_ESCAPES user);
+typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data,
+                        size_t n);
+WEAVEC_FOREIGN void loop_listen(struct loop *loop, on_data callback,
+                                void *WEAVEC_ESCAPES user);
 ```
 
 A global that holds a pointer is declared again too:

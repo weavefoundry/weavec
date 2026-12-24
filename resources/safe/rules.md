@@ -169,7 +169,9 @@ int third(const int *p) { return p[2]; }
 ```
 
 ```cpp accepted
-int third(const int *WEAVEC_COUNTED_BY(n) p, std::size_t n) { return n > 2 ? p[2] : 0; }
+int third(const int *WEAVEC_COUNTED_BY(n) p, std::size_t n) {
+  return n > 2 ? p[2] : 0;
+}
 int spanned(std::span<const int> s) { return s[2]; }
 int summed(const std::vector<int> &v) {
   const int *p = v.data();
@@ -267,7 +269,8 @@ From a struct to one that begins with it:
 struct shape { int kind; };
 struct circle { struct shape base; double radius; };
 double radius(struct shape *s) {
-  return ((struct circle *)s)->radius;  // checked: does a 'struct circle' begin here?
+  // checked: does a 'struct circle' begin here?
+  return ((struct circle *)s)->radius;
 }
 ```
 
@@ -324,11 +327,19 @@ A `static_cast` from a base to a derived class is checked when it runs, and so i
 
 ```cpp accepted
 enum class Kind { Circle, Square };
-struct Shape { Kind kind; explicit Shape(Kind k) : kind(k) {} virtual ~Shape() = default; };
-struct Circle final : Shape { double radius = 1; Circle() : Shape(Kind::Circle) {} };
+struct Shape {
+  Kind kind;
+  explicit Shape(Kind k) : kind(k) {}
+  virtual ~Shape() = default;
+};
+struct Circle final : Shape {
+  double radius = 1;
+  Circle() : Shape(Kind::Circle) {}
+};
 double radius(const Shape &shape) {
   if (shape.kind == Kind::Circle)
-    return static_cast<const Circle &>(shape).radius;  // checked where it is made
+    // checked where it is made
+    return static_cast<const Circle &>(shape).radius;
   return 0;
 }
 ```
@@ -389,7 +400,9 @@ A `bool` is 0 or 1, and bytes read from a file may be neither. Read the bytes fi
 
 ```c rejected
 struct header { unsigned length; bool compressed; };
-int load(FILE *file, struct header *h) { return fread(h, sizeof *h, 1, file) == 1; }
+int load(FILE *file, struct header *h) {
+  return fread(h, sizeof *h, 1, file) == 1;
+}
 ```
 
 ```c accepted
@@ -419,7 +432,9 @@ copier pick(void) { return memcpy; }
 
 ```cpp rejected
 struct Item { int id = 0; std::string name; };
-void copy(Item &to, const Item &from) { std::memcpy(&to, &from, sizeof(Item)); }
+void copy(Item &to, const Item &from) {
+  std::memcpy(&to, &from, sizeof(Item));
+}
 ```
 
 ```cpp accepted
@@ -437,7 +452,9 @@ Ref forge(std::uintptr_t bits) { return std::bit_cast<Ref>(bits); }
 ```
 
 ```cpp accepted
-std::uintptr_t address(const long *p) { return std::bit_cast<std::uintptr_t>(p); }
+std::uintptr_t address(const long *p) {
+  return std::bit_cast<std::uintptr_t>(p);
+}
 ```
 
 ```cpp rejected
@@ -475,7 +492,8 @@ struct value {
 char first(const struct value *v) {
   return v->kind == KIND_TEXT ? v->as.text[0] : 0;
 }
-void set(struct value *v, const char *WEAVEC_NULL_TERMINATED WEAVEC_ESCAPES s) {
+void set(struct value *v,
+         const char *WEAVEC_NULL_TERMINATED WEAVEC_ESCAPES s) {
   v->kind = KIND_TEXT;  // clears the union, then
   v->as.text = s;  // the member its value is for
 }
@@ -551,7 +569,9 @@ long number(Either e) { return e.number; }
 
 ```cpp accepted
 using Either = std::variant<long, std::string>;
-long number(const Either &e) { return std::holds_alternative<long>(e) ? std::get<long>(e) : 0; }
+long number(const Either &e) {
+  return std::holds_alternative<long>(e) ? std::get<long>(e) : 0;
+}
 ```
 
 Design: [RFC 0054](/rfcs/0054-one-of-several-types/).
@@ -585,7 +605,8 @@ The address of a local is not given to a library that keeps it, since the local 
 
 ```c rejected
 struct app { int events; };
-WEAVEC_FOREIGN void lib_listen(void (*callback)(void *user), void *WEAVEC_ESCAPES user);
+WEAVEC_FOREIGN void lib_listen(void (*callback)(void *user),
+                               void *WEAVEC_ESCAPES user);
 void seen(void *user) { (void)user; }
 void listen(void) {
   struct app app = {0};
@@ -595,7 +616,8 @@ void listen(void) {
 
 ```c accepted
 struct app { int events; };
-WEAVEC_FOREIGN void lib_listen(void (*callback)(void *user), void *WEAVEC_ESCAPES user);
+WEAVEC_FOREIGN void lib_listen(void (*callback)(void *user),
+                               void *WEAVEC_ESCAPES user);
 void seen(void *user) { (void)user; }
 void listen(void) {
   static struct app app;
@@ -629,7 +651,8 @@ std::string first_word(int n) {  // owns what it returns
   std::string line = read_line(n);
   return line.substr(0, line.find(' '));
 }
-std::string_view first_word_of(std::string_view line) {  // the caller keeps the line
+// the caller keeps the line
+std::string_view first_word_of(std::string_view line) {
   return line.substr(0, line.find(' '));
 }
 ```
@@ -656,7 +679,8 @@ struct Span {
   const long *data;
   long size;
 };
-Span numbers(const std::vector<long> &values) {  // the caller keeps the values
+// the caller keeps the values
+Span numbers(const std::vector<long> &values) {
   return Span{values.data(), static_cast<long>(values.size())};
 }
 std::vector<int> defaults() { return {1, 2, 3}; }
@@ -677,7 +701,8 @@ struct Count : Task {
   void run() override { ++count; }
 };
 std::unique_ptr<Task> counting(int &count) {
-  return std::make_unique<Count>(count);  // 'std::unique_ptr<Task>' does not show it
+  // 'std::unique_ptr<Task>' does not show it
+  return std::make_unique<Count>(count);
 }
 ```
 
@@ -691,7 +716,8 @@ struct Count : Task {
   explicit Count(int &count) : count(count) {}
   void run() override { ++count; }
 };
-std::unique_ptr<Task> counting(int &count WEAVEC_LIFETIMEBOUND) {  // callers see it
+// callers see it
+std::unique_ptr<Task> counting(int &count WEAVEC_LIFETIMEBOUND) {
   return std::make_unique<Count>(count);
 }
 ```
@@ -702,7 +728,8 @@ A later call may change the global, so return a copy, unless the global is `cons
 
 ```cpp rejected
 thread_local std::vector<long> history;
-long &latest() { return history.back(); }  // a later call may change 'history'
+// a later call may change 'history'
+long &latest() { return history.back(); }
 ```
 
 ```cpp accepted
@@ -736,7 +763,9 @@ struct Button {
 ```cpp accepted
 struct Button {
   std::function<void()> on_click;
-  void count_into(std::shared_ptr<int> count) { on_click = [count] { ++*count; }; }
+  void count_into(std::shared_ptr<int> count) {
+    on_click = [count] { ++*count; };
+  }
 };
 ```
 
@@ -752,7 +781,9 @@ struct Panel {
 ```cpp accepted
 struct Panel {
   int clicks = 0;
-  std::function<void(Panel &)> on_click = [](Panel &self) { ++self.clicks; };
+  std::function<void(Panel &)> on_click = [](Panel &self) {
+    ++self.clicks;
+  };
 };
 ```
 
@@ -763,7 +794,9 @@ Take the callable by value, which tells callers that you keep it. Take `const st
 ```cpp rejected
 struct Events {
   std::vector<std::function<void()>> handlers;
-  void subscribe(const std::function<void()> &handler) { handlers.push_back(handler); }
+  void subscribe(const std::function<void()> &handler) {
+    handlers.push_back(handler);
+  }
 };
 ```
 
@@ -772,7 +805,9 @@ Callers then pass one that captures nothing by reference:
 ```cpp rejected
 struct Events {
   std::vector<std::function<void()>> handlers;
-  void subscribe(std::function<void()> handler) { handlers.push_back(std::move(handler)); }
+  void subscribe(std::function<void()> handler) {
+    handlers.push_back(std::move(handler));
+  }
 };
 void count_events(Events &events) {
   int count = 0;
@@ -783,7 +818,9 @@ void count_events(Events &events) {
 ```cpp accepted
 struct Events {
   std::vector<std::function<void()>> handlers;
-  void subscribe(std::function<void()> handler) { handlers.push_back(std::move(handler)); }
+  void subscribe(std::function<void()> handler) {
+    handlers.push_back(std::move(handler));
+  }
 };
 void count_events(Events &events, std::shared_ptr<int> count) {
   events.subscribe([count] { ++*count; });  // captures by value
@@ -814,7 +851,9 @@ struct Document {
 struct Document {
   std::string buffer;
   std::size_t title_length = 0;
-  std::string_view title() const { return std::string_view(buffer).substr(0, title_length); }
+  std::string_view title() const {
+    return std::string_view(buffer).substr(0, title_length);
+  }
 };
 ```
 
@@ -870,7 +909,9 @@ The contents of a `std::variant` change type in place, and so do the bytes of a 
 #include <variant>
 struct Holder {
   std::string *name = nullptr;
-  void keep(std::variant<std::string, int> &v) { name = &std::get<std::string>(v); }
+  void keep(std::variant<std::string, int> &v) {
+    name = &std::get<std::string>(v);
+  }
 };
 ```
 
@@ -881,7 +922,9 @@ struct Holder {
 struct Holder {
   const std::vector<std::variant<std::string, int>> *values = nullptr;
   std::size_t index = 0;  // the key, looked up when it is used
-  const std::string *name() const { return std::get_if<std::string>(&(*values)[index]); }
+  const std::string *name() const {
+    return std::get_if<std::string>(&(*values)[index]);
+  }
 };
 ```
 
@@ -993,8 +1036,8 @@ void copy(char *out, const char *in, size_t n) { memcpy(out, in, n); }
 ```
 
 ```c accepted
-void copy(char *WEAVEC_COUNTED_BY(n) out, const char *WEAVEC_COUNTED_BY(n) in,
-          size_t n) {
+void copy(char *WEAVEC_COUNTED_BY(n) out,
+          const char *WEAVEC_COUNTED_BY(n) in, size_t n) {
   memcpy(out, in, n);
 }
 ```
@@ -1022,16 +1065,26 @@ void clear(void) {
 If a library's callback type declares a bound, the function you pass declares the same one. The library calls it with memory that WeaveC knows nothing about, so the declaration is all there is to go by.
 
 ```c rejected
-typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
+typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data,
+                        size_t n);
 WEAVEC_FOREIGN void lib_listen(on_data callback, void *user);
-void seen(void *user, const char *data, size_t n) { (void)user; (void)data; (void)n; }
+void seen(void *user, const char *data, size_t n) {
+  (void)user;
+  (void)data;
+  (void)n;
+}
 void listen(void) { lib_listen(seen, NULL); }
 ```
 
 ```c accepted
-typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
+typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data,
+                        size_t n);
 WEAVEC_FOREIGN void lib_listen(on_data callback, void *user);
-void seen(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n) { (void)user; (void)data; (void)n; }
+void seen(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n) {
+  (void)user;
+  (void)data;
+  (void)n;
+}
 void listen(void) { lib_listen(seen, NULL); }
 ```
 
@@ -1042,7 +1095,9 @@ void listen(void) { lib_listen(seen, NULL); }
 The same, and it also covers the standard library's functions that take a pointer and a count, such as `std::span(p, n)`, `std::string_view(p, n)` and `s.append(p, n)`. A view made from a pointer is checked once, where it is made.
 
 ```cpp rejected declared
-std::string_view view(const char *p, std::size_t n) { return std::string_view(p, n); }
+std::string_view view(const char *p, std::size_t n) {
+  return std::string_view(p, n);
+}
 ```
 
 ```cpp accepted
@@ -1107,13 +1162,18 @@ You can call a variadic function that is defined elsewhere, such as `printf` or 
 
 ```c rejected
 int report(int level, const char *WEAVEC_NULL_TERMINATED text, ...);
-int call(const char *WEAVEC_NULL_TERMINATED name) { return report(2, "%s", name); }
+int call(const char *WEAVEC_NULL_TERMINATED name) {
+  return report(2, "%s", name);
+}
 ```
 
 ```c accepted
 int total(int count, ...);
-int report(int level, const char *WEAVEC_NULL_TERMINATED text, ...) __attribute__((format(printf, 2, 3)));
-int call(const char *WEAVEC_NULL_TERMINATED name) { return total(2, 1, 2) + report(2, "%s", name); }
+int report(int level, const char *WEAVEC_NULL_TERMINATED text, ...)
+    __attribute__((format(printf, 2, 3)));
+int call(const char *WEAVEC_NULL_TERMINATED name) {
+  return total(2, 1, 2) + report(2, "%s", name);
+}
 ```
 
 If a system header or a contract declares the function, the error is [`foreign-call`](#foreign-call).
@@ -1208,7 +1268,9 @@ long at(const std::array<long, 8> &cells, std::size_t i) {
 ```
 
 ```cpp accepted
-long at(const std::array<long, 8> &cells, std::size_t i) { return cells[i]; }
+long at(const std::array<long, 8> &cells, std::size_t i) {
+  return cells[i];
+}
 ```
 
 Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
@@ -1303,7 +1365,9 @@ WEAVEC_FOREIGN char *getenv(const char *WEAVEC_NULL_TERMINATED name);
 A count read through a pointer, `*n`, is for the parameters of a contract:
 
 ```c rejected
-int fill(char *WEAVEC_COUNTED_BY(*n) out, size_t *n) { return out != NULL && n != NULL; }
+int fill(char *WEAVEC_COUNTED_BY(*n) out, size_t *n) {
+  return out != NULL && n != NULL;
+}
 ```
 
 `WEAVEC_FOREIGN_FIELD` annotates a pointer member that has no annotation of its own. A struct that you give to foreign code bounds its members with a count, and not with `WEAVEC_ENDED_BY`.
@@ -1333,7 +1397,8 @@ An override gives the same bounds as the function that it overrides:
 ```cpp rejected
 struct Reader {
   virtual ~Reader() = default;
-  virtual std::size_t read(char *WEAVEC_COUNTED_BY(n) to, std::size_t n) = 0;
+  virtual std::size_t read(char *WEAVEC_COUNTED_BY(n) to,
+                           std::size_t n) = 0;
 };
 struct Zeros : Reader {
   std::size_t read(char *to, std::size_t n) override { (void)to; return n; }
@@ -1347,12 +1412,18 @@ struct Zeros : Reader {
 A pointer field and its count change together, in two statements next to each other. Otherwise there is a moment when the count is wrong.
 
 ```c rejected
-struct vec { int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data; size_t len, cap; };
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
 void shrink(struct vec *v, size_t cap) { v->cap = cap; }
 ```
 
 ```c accepted
-struct vec { int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data; size_t len, cap; };
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
 int grow(struct vec *v) {
   size_t cap = v->cap ? 2 * v->cap : 8;
   int *d = realloc(v->data, cap * sizeof *d);
@@ -1615,7 +1686,10 @@ void item_free(struct item *WEAVEC_OWNED it) {
 For a struct that the caller keeps, such as a local, mark the parameter `WEAVEC_DROPS`. The function then has to release every owner inside and leave them null:
 
 ```c accepted
-struct vec { int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data; size_t len, cap; };
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
 void vec_free(struct vec *WEAVEC_DROPS v) {
   free(v->data);
   v->data = NULL;
@@ -1695,7 +1769,9 @@ This is what lets a borrow survive a call: a function that was not given the own
 
 ```cpp rejected
 struct Doc { std::variant<std::vector<long>, std::string> data; };
-void clobber(const std::shared_ptr<Doc> &doc) { doc->data = std::string("A"); }
+void clobber(const std::shared_ptr<Doc> &doc) {
+  doc->data = std::string("A");
+}
 ```
 
 ```cpp accepted
@@ -1728,7 +1804,9 @@ The price is that a borrow into such an object is not followed across a call tha
 An aliased class cannot hold a `std::variant`, a `std::any` or a `std::function`, at any depth. Their contents change type in place, and no later check would notice. For the same reason, it cannot hold an object of a class with virtual functions, unless that class is aliased too.
 
 ```cpp rejected
-struct WEAVEC_ALIASED Doc { std::variant<std::vector<long>, std::string> data; };
+struct WEAVEC_ALIASED Doc {
+  std::variant<std::vector<long>, std::string> data;
+};
 ```
 
 **Fix:** `WEAVEC_ALIASED` on the class (a choice, so it is never written for you).
@@ -1763,7 +1841,8 @@ struct Subject {
   std::vector<Observer *> observers;
   void remove(Observer *observer);
 };
-void Observer::done() { subject->remove(this); }  // while the subject iterates its observers
+// while the subject iterates its observers
+void Observer::done() { subject->remove(this); }
 ```
 
 ```cpp accepted
@@ -1773,7 +1852,10 @@ struct Observer {
 };
 struct Subject {
   std::vector<Observer *> observers;
-  void sweep() { std::erase_if(observers, [](const Observer *o) { return o->finished; }); }
+  void sweep() {
+    std::erase_if(observers,
+                  [](const Observer *o) { return o->finished; });
+  }
 };
 ```
 
@@ -1807,12 +1889,18 @@ Design: [RFC 0043](/rfcs/0043-ownership/), [RFC 0044](/rfcs/0044-safe-cxx/) and 
 When you free or move an element, assign it in the next statement. The compiler does not track which element it was, so it makes sure that no element is left with a stale pointer.
 
 ```c rejected
-struct bag { char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items; size_t len; };
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len;
+};
 void drop(struct bag *b, size_t i) { free(b->items[i]); }
 ```
 
 ```c accepted
-struct bag { char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items; size_t len; };
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len;
+};
 void drop(struct bag *b, size_t i) {
   free(b->items[i]);
   b->items[i] = NULL;
@@ -1826,7 +1914,10 @@ The same goes for `*pp`, and for a field that you reach through a borrow. Taking
 A pointer into something is not used after that thing was freed, moved or changed. A growing array may move, and a pointer into the old one is left behind.
 
 ```c rejected
-struct vec { int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data; size_t len, cap; };
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
 int vec_grow(struct vec *v);
 int first_after_grow(struct vec *v) {
   int *first = v->data;
@@ -1837,7 +1928,10 @@ int first_after_grow(struct vec *v) {
 ```
 
 ```c accepted
-struct vec { int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data; size_t len, cap; };
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
 int vec_grow(struct vec *v);
 int first_after_grow(struct vec *v) {
   if (vec_grow(v))
@@ -2143,7 +2237,10 @@ A call is not given an object that it may change together with a pointer into th
 
 ```c rejected
 struct item { char *WEAVEC_OWNED name; };
-struct bag { struct item *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items; size_t len; };
+struct bag {
+  struct item *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len;
+};
 void bag_put(struct bag *b, struct item *it);
 void again(struct bag *b) {
   if (b->len > 0)
@@ -2720,7 +2817,8 @@ A parameter that is not a pointer to `const` may be written. The rules then foll
 ```c accepted
 struct db;
 struct stmt;
-WEAVEC_FOREIGN int db_prepare(struct db *db, const char *WEAVEC_NULL_TERMINATED sql,
+WEAVEC_FOREIGN int db_prepare(struct db *db,
+                              const char *WEAVEC_NULL_TERMINATED sql,
                               struct stmt *WEAVEC_OWNED *out);
 WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL
 db_text(struct stmt *stmt WEAVEC_LIFETIMEBOUND, int column);
@@ -2743,10 +2841,13 @@ int first(struct db *db) {
 Some functions take a capacity through a pointer, and store the length there. Write `*out_len` as the count. It is read when the call is made.
 
 ```c accepted
-WEAVEC_FOREIGN int pack(unsigned char *WEAVEC_COUNTED_BY(*out_len) out, unsigned long *out_len,
-                        const unsigned char *WEAVEC_COUNTED_BY(in_len) in, unsigned long in_len);
+WEAVEC_FOREIGN int pack(unsigned char *WEAVEC_COUNTED_BY(*out_len) out,
+                        unsigned long *out_len,
+                        const unsigned char *WEAVEC_COUNTED_BY(in_len) in,
+                        unsigned long in_len);
 
-unsigned long packed(const unsigned char *WEAVEC_COUNTED_BY(n) in, unsigned long n) {
+unsigned long packed(const unsigned char *WEAVEC_COUNTED_BY(n) in,
+                     unsigned long n) {
   unsigned char out[64];
   unsigned long len = sizeof(out);
   return pack(out, &len, in, n) == 0 ? len : 0;
@@ -2758,7 +2859,12 @@ unsigned long packed(const unsigned char *WEAVEC_COUNTED_BY(n) in, unsigned long
 `WEAVEC_FOREIGN_FIELD` annotates a member of a struct that you cannot edit. The pointer and its count then change together ([`counted-pair`](#counted-pair)). Declare a global again with `WEAVEC_FOREIGN extern`.
 
 ```c accepted
-struct stream { const unsigned char *next_in; unsigned avail_in; unsigned char *next_out; unsigned avail_out; };
+struct stream {
+  const unsigned char *next_in;
+  unsigned avail_in;
+  unsigned char *next_out;
+  unsigned avail_out;
+};
 WEAVEC_FOREIGN_FIELD(struct stream, next_in, WEAVEC_COUNTED_BY(avail_in));
 WEAVEC_FOREIGN_FIELD(struct stream, next_out, WEAVEC_COUNTED_BY(avail_out));
 WEAVEC_FOREIGN int stream_step(struct stream *s);
@@ -2782,15 +2888,19 @@ The callback's type says how much the library passes, and your function declares
 ```c accepted
 struct loop;
 struct app { int events; };
-typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n);
-WEAVEC_FOREIGN void loop_listen(struct loop *loop, on_data callback, void *WEAVEC_ESCAPES user);
+typedef void (*on_data)(void *user, const char *WEAVEC_COUNTED_BY(n) data,
+                        size_t n);
+WEAVEC_FOREIGN void loop_listen(struct loop *loop, on_data callback,
+                                void *WEAVEC_ESCAPES user);
 
 void count(void *user, const char *WEAVEC_COUNTED_BY(n) data, size_t n) {
   struct app *app = (struct app *)user;
   if (n != 0 && data[n - 1] == '\n')
     app->events++;
 }
-void listen(struct loop *loop, struct app *WEAVEC_ESCAPES app) { loop_listen(loop, count, app); }
+void listen(struct loop *loop, struct app *WEAVEC_ESCAPES app) {
+  loop_listen(loop, count, app);
+}
 ```
 
 ### Pointers through `...`
@@ -2808,8 +2918,11 @@ int name(struct device *device, char *WEAVEC_COUNTED_BY(n) out, size_t n) {
 ```c accepted
 struct device;
 WEAVEC_FOREIGN int device_control(struct device *device, int request, ...);
-int mode(struct device *device, int flags) { return device_control(device, 3, flags); }
-WEAVEC_GUARDED int name(struct device *device, char *WEAVEC_COUNTED_BY(n) out, size_t n) {
+int mode(struct device *device, int flags) {
+  return device_control(device, 3, flags);
+}
+WEAVEC_GUARDED int name(struct device *device,
+                        char *WEAVEC_COUNTED_BY(n) out, size_t n) {
   return device_control(device, 7, out, n);
 }
 ```
@@ -2826,8 +2939,10 @@ The same, for `extern "C"` functions and for ordinary functions, in their namesp
 
 ```cpp accepted
 extern "C" {
-WEAVEC_FOREIGN int pack(unsigned char *WEAVEC_COUNTED_BY(*out_len) out, unsigned long *out_len,
-                        const unsigned char *WEAVEC_COUNTED_BY(in_len) in, unsigned long in_len);
+WEAVEC_FOREIGN int pack(unsigned char *WEAVEC_COUNTED_BY(*out_len) out,
+                        unsigned long *out_len,
+                        const unsigned char *WEAVEC_COUNTED_BY(in_len) in,
+                        unsigned long in_len);
 }
 std::vector<unsigned char> packed(const std::vector<unsigned char> &in) {
   std::vector<unsigned char> out(in.size() + 16);
@@ -2846,11 +2961,14 @@ A `std::unique_ptr` owns the library's handle, and its deleter closes it. The de
 ```cpp accepted
 struct stmt;
 extern "C" {
-WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL db_text(stmt *statement WEAVEC_LIFETIMEBOUND, int column);
+WEAVEC_FOREIGN const char *WEAVEC_NULL_TERMINATED_OR_NULL
+db_text(stmt *statement WEAVEC_LIFETIMEBOUND, int column);
 WEAVEC_FOREIGN int db_finalize(stmt *statement);
 }
 struct Finalize {
-  WEAVEC_GUARDED void operator()(stmt *statement) const { db_finalize(statement); }
+  WEAVEC_GUARDED void operator()(stmt *statement) const {
+    db_finalize(statement);
+  }
 };
 using Statement = std::unique_ptr<stmt, Finalize>;
 std::string first(Statement &statement) {
@@ -2870,7 +2988,9 @@ As in C:
 ```cpp rejected
 struct device;
 extern "C" int device_control(device *d, int request, ...);
-int name(device *d, std::span<char> out) { return device_control(d, 7, out.data(), out.size()); }
+int name(device *d, std::span<char> out) {
+  return device_control(d, 7, out.data(), out.size());
+}
 ```
 
 Design: [RFC 0057](/rfcs/0057-foreign-code-by-contract/).

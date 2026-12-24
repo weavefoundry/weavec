@@ -42,8 +42,14 @@ The simplest thing that works is an atomic:
 int count_in_parallel(int per_thread) {
   std::atomic<int> count{0};
   {
-    std::jthread a([&count, per_thread] { for (int i = 0; i < per_thread; ++i) ++count; });
-    std::jthread b([&count, per_thread] { for (int i = 0; i < per_thread; ++i) ++count; });
+    std::jthread a([&count, per_thread] {
+      for (int i = 0; i < per_thread; ++i)
+        ++count;
+    });
+    std::jthread b([&count, per_thread] {
+      for (int i = 0; i < per_thread; ++i)
+        ++count;
+    });
   }
   return count.load();
 }
@@ -64,7 +70,8 @@ std::size_t longest(std::vector<std::string> lines) {
 std::size_t longest_of_all(std::vector<std::vector<std::string>> batches) {
   std::vector<std::future<std::size_t>> results;
   for (std::vector<std::string> &batch : batches)
-    results.push_back(std::async(std::launch::async, longest, std::move(batch)));
+    results.push_back(
+        std::async(std::launch::async, longest, std::move(batch)));
   std::size_t best = 0;
   for (std::future<std::size_t> &result : results)
     best = std::max(best, result.get());
@@ -84,7 +91,8 @@ long sum_in_parallel(const std::vector<int> &input) {
     std::vector<std::jthread> workers;
     for (int i = 0; i < 4; ++i)
       workers.emplace_back([&data, &parts, i] {
-        for (std::size_t k = static_cast<std::size_t>(i); k < data.size(); k += 4)
+        for (std::size_t k = static_cast<std::size_t>(i); k < data.size();
+             k += 4)
           parts[static_cast<std::size_t>(i)] += data[k];
       });
   }                                         // every worker is joined here
@@ -105,7 +113,7 @@ std::size_t count_words(const std::string &text) {
         in = c != ' ';
       }
     });
-  }                                         // 'words' is the function's again
+  }  // 'words' is the function's again
   return words;
 }
 ```
@@ -156,7 +164,7 @@ std::size_t consume(const std::vector<std::string> &lines) {
         total += line->size();
     });
     for (const std::string &line : lines)
-      queue.push(line);                     // 'queue' is shareable: not lent
+      queue.push(line);  // 'queue' is shareable: not lent
     queue.close();
   }
   return total;
@@ -280,11 +288,13 @@ private:
   T value_;
 };
 
-std::size_t record(Locked<std::vector<std::string>> &log, std::string line) {
-  return log.with([line = std::move(line)](std::vector<std::string> &lines) mutable {
-    lines.push_back(std::move(line));
-    return lines.size();
-  });
+std::size_t record(Locked<std::vector<std::string>> &log,
+                   std::string line) {
+  return log.with(
+      [line = std::move(line)](std::vector<std::string> &lines) mutable {
+        lines.push_back(std::move(line));
+        return lines.size();
+      });
 }
 ```
 

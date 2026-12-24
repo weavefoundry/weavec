@@ -102,7 +102,8 @@ The caller sees from the type that the result points into the argument. A refere
 struct Get { std::string_view key; };
 struct ParseError { std::string message; };
 
-std::variant<Get, ParseError> parse(std::string_view line WEAVEC_LIFETIMEBOUND) {
+std::variant<Get, ParseError>
+parse(std::string_view line WEAVEC_LIFETIMEBOUND) {
   if (!line.starts_with("get "))
     return ParseError{"unknown command: " + std::string(line)};
   return Get{line.substr(4)};
@@ -112,8 +113,9 @@ std::variant<Get, ParseError> parse(std::string_view line WEAVEC_LIFETIMEBOUND) 
 When there is more than one argument the result could point into, the compiler assumes any of them. `WEAVEC_LIFETIMEBOUND` narrows that to one:
 
 ```cpp accepted
-const std::string &pick(const std::vector<std::string> &names WEAVEC_LIFETIMEBOUND,
-                        const std::string &wanted) {
+const std::string &
+pick(const std::vector<std::string> &names WEAVEC_LIFETIMEBOUND,
+     const std::string &wanted) {
   for (const std::string &name : names)
     if (name == wanted)
       return name;
@@ -130,7 +132,9 @@ struct Counter { long hits = 0; };
 
 struct Registry {
   std::vector<Counter *> counters;
-  void add(Counter &WEAVEC_ESCAPES counter) { counters.push_back(&counter); }
+  void add(Counter &WEAVEC_ESCAPES counter) {
+    counters.push_back(&counter);
+  }
 };
 ```
 
