@@ -1723,6 +1723,8 @@ void item_free(struct item *WEAVEC_OWNED it) {
 }
 ```
 
+In an array of structs, free what each element owns in a loop, and then the array. A loop that stops too early is a leak that the compiler does not see.
+
 For a struct that the caller keeps, such as a local, mark the parameter `WEAVEC_DROPS`. The function then has to release every owner inside and leave them null:
 
 ```c accepted
@@ -1958,6 +1960,22 @@ void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
   free(e[i].value);
   e[i].key = NULL;
   e[i].value = NULL;
+}
+```
+
+A loop that frees every element needs no assignment if the next statement frees the array:
+
+```c accepted
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len;
+};
+void bag_free(struct bag *WEAVEC_DROPS b) {
+  for (size_t i = 0; i < b->len; i++)
+    free(b->items[i]);
+  free(b->items);
+  b->items = NULL;
+  b->len = 0;
 }
 ```
 

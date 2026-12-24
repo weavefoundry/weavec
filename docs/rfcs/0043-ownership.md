@@ -1239,6 +1239,12 @@ conversion agents reported (S7). They override the body.
     - **owner-slot (§4).** "At once" is a run of statements that only release
       blocks and assign values, reading no place that could be the slot:
       `free(a[i].k); free(a[i].v); a[i].k = NULL; a[i].v = NULL;`.
+    - **A loop that releases an array (§4).** `for (i = 0; i < n; i++)
+      free(a[i].name); free(a);` leaves each element dangling only until the
+      array goes, and nothing reads it in between: the loop's body only
+      releases blocks, each at most once and at the loop's own index, the
+      index is stepped once an iteration, and the next statement (after more
+      loops of the kind, over other fields) releases the array.
     - **What a `lifetimebound` call returns (amendment 9)** may be kept in a
       local: `struct entry *e = map_find(m, key); free(e->value); e->value =
       copy;`, if the parameter is not a pointer to `const`.

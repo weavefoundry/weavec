@@ -165,6 +165,24 @@ void items_clear(struct items *v) {
 
 A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, declare the local `WEAVEC_OWNED`, and set the place it came from to null in the next statement. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
 
+An array of structs works the same way. Free what each struct owns, then the array:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct inventory {
+  struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) items;
+  size_t length, capacity;
+};
+
+void inventory_free(struct inventory *WEAVEC_DROPS v) {
+  for (size_t i = 0; i < v->length; i++)
+    free(v->items[i].name);
+  free(v->items);
+  v->items = NULL;
+  v->length = v->capacity = 0;
+}
+```
+
 A linked list owns each next node, and you edit it through a pointer to the link:
 
 ```c accepted

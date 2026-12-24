@@ -3,6 +3,7 @@
 // those of its first element alone.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 // RUN: not %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 %s 2>&1 | FileCheck %s
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <weavec.h>
@@ -102,4 +103,142 @@ struct holder { struct item *WEAVEC_OWNED it; };
 void one(struct holder *WEAVEC_DROPS h) {
   free(h->it); // expected-error {{'h->it->name' may still own its block when 'h->it' is released [weavec-safe:owner-leak]}}
   h->it = NULL;
+}
+
+// `for (…) free(a[i].name); free(a);`: each element's owner is released
+// once, and the array goes before anything reads it again.
+struct entry { char *WEAVEC_OWNED key, *WEAVEC_OWNED value; };
+struct table { struct entry *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at; size_t n; };
+struct words { char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at; size_t n; };
+struct words2 { struct words *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at; size_t n; };
+void word_free(char *WEAVEC_OWNED w);
+void table_free(struct table *WEAVEC_DROPS t) {
+  for (size_t i = 0; i < t->n; i++) {
+    free(t->at[i].key);
+    free(t->at[i].value);
+  }
+  free(t->at);
+  t->at = NULL;
+  t->n = 0;
+}
+void table_free_loops(struct table *WEAVEC_DROPS t) {
+  for (size_t i = 0; i < t->n; i++)
+    free(t->at[i].key);
+  for (size_t i = 0; i < t->n; i++)
+    free(t->at[i].value);
+  free(t->at);
+  t->at = NULL;
+  t->n = 0;
+}
+void words_free(char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at, size_t n) {
+  for (size_t i = 0; i < n; ++i)
+    word_free(at[i]);
+  free(at);
+}
+void words_free_back(char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at, size_t n) {
+  size_t i = n;
+  while (i > 0)
+    free(at[--i]);
+  free(at);
+}
+void words_free_while(char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at, size_t n) {
+  size_t i = n;
+  while (i--)
+    free(at[i]);
+  free(at);
+}
+void nested_free(struct words2 *WEAVEC_DROPS w) {
+  for (size_t i = 0; i < w->n; i++) {
+    for (size_t j = 0; j < w->at[i].n; j++)
+      free(w->at[i].at[j]);
+    free(w->at[i].at);
+  }
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
+}
+
+void kept_array(struct words *w) {
+  for (size_t i = 0; i < w->n; i++)
+    free(w->at[i]); // expected-error {{'w->at[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+}
+void same_element(struct words *WEAVEC_DROPS w) {
+  for (size_t i = 0; i < w->n; i++)
+    free(w->at[0]); // expected-error {{owner-slot}}
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
+}
+void twice_an_iteration(struct words *WEAVEC_DROPS w) {
+  for (size_t i = 0; i < w->n; i++) {
+    free(w->at[i]); // expected-error {{owner-slot}}
+    free(w->at[i]);
+  }
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
+}
+void neighbor(struct words *WEAVEC_DROPS w) {
+  for (size_t i = 0; i + 1 < w->n; i++) {
+    free(w->at[i]); // expected-error {{owner-slot}}
+    free(w->at[i + 1]); // expected-error {{owner-slot}}
+  }
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
+}
+void two_loops(struct table *WEAVEC_DROPS t) {
+  for (size_t i = 0; i < t->n; i++)
+    free(t->at[i].key); // expected-error {{owner-slot}}
+  for (size_t i = 0; i < t->n; i++)
+    free(t->at[i].key);
+  free(t->at);
+  t->at = NULL;
+  t->n = 0;
+}
+void index_reset(struct words *WEAVEC_DROPS w, int c) {
+  for (size_t i = 0; i < w->n; i++) {
+    free(w->at[i]); // expected-error {{owner-slot}}
+    if (c)
+      i = 0;
+  }
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
+}
+void two_steps(struct words *WEAVEC_DROPS w) {
+  for (size_t i = 1; i < w->n; i++)
+    free(w->at[--i]); // expected-error {{owner-slot}}
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
+}
+void read_first(struct words *WEAVEC_DROPS w) {
+  for (size_t i = 0; i < w->n; i++)
+    free(w->at[i]); // expected-error {{owner-slot}}
+  if (w->n && w->at[0])
+    puts("read");
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
+}
+void other_array(struct words *WEAVEC_DROPS w, struct words *WEAVEC_DROPS x) {
+  for (size_t i = 0; i < w->n; i++)
+    free(w->at[i]); // expected-error {{owner-slot}}
+  free(x->at);
+  x->at = NULL;
+  x->n = 0;
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
+}
+void outer_first(struct words2 *WEAVEC_DROPS w) {
+  for (size_t i = 0; i < w->n; i++) {
+    free(w->at[i].at); // expected-error {{owner-slot}}
+    for (size_t j = 0; j < w->at[i].n; j++)
+      free(w->at[i].at[j]); // expected-error {{owner-slot}}
+  }
+  free(w->at);
+  w->at = NULL;
+  w->n = 0;
 }

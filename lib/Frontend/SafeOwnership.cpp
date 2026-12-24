@@ -2013,11 +2013,173 @@ private:
     return false;
   }
 
+  /// The step `e` is of `index` (`i++`, `--v->n`, `i += 2`), if it is one:
+  /// after it `index` names another element.
+  [[nodiscard]] bool stepsIndex(const clang::Expr *e,
+                                const clang::Expr *index) const {
+    e = e->IgnoreParenImpCasts();
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e))
+      return unary->isIncrementDecrementOp() &&
+             sameSlot(unary->getSubExpr(), index);
+    const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e);
+    if (binary == nullptr || (binary->getOpcode() != clang::BO_AddAssign &&
+                              binary->getOpcode() != clang::BO_SubAssign))
+      return false;
+    clang::Expr::EvalResult by;
+    return sameSlot(binary->getLHS(), index) &&
+           binary->getRHS()->EvaluateAsInt(by, ast) && by.Val.getInt() != 0;
+  }
+
+  /// The only argument of a call that releases or takes it, and nothing
+  /// else: `free(p)`, `item_free(it)`.
+  [[nodiscard]] const clang::Expr *
+  releasedBy(const clang::Stmt *statement) const {
+    const auto *expression = llvm::dyn_cast_or_null<clang::Expr>(statement);
+    const auto *call =
+        expression != nullptr
+            ? llvm::dyn_cast<clang::CallExpr>(expression->IgnoreParenImpCasts())
+            : nullptr;
+    if (call == nullptr || call->getNumArgs() != 1)
+      return nullptr;
+    const Effect effect = effectOf(*call, 0);
+    return effect == Effect::Release || effect == Effect::Consume
+               ? call->getArg(0)->IgnoreParenCasts()
+               : nullptr;
+  }
+
+  /// `for (i = 0; i < n; i++) free(a[i].name); free(a);`: the loop releases
+  /// each element's owner once, and the array goes before anything else can
+  /// read it. The loop's body only releases blocks, each step takes another
+  /// element, and the next statement (after more loops like it) releases the
+  /// array.
+  [[nodiscard]] bool releasedWithArray(const clang::Expr *slot,
+                                       const clang::Stmt *by) const {
+    if (releasedBy(by) == nullptr)
+      return false;
+    const clang::Expr *element = slot->IgnoreParenImpCasts();
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(element)) {
+      if (member->isArrow())
+        return false;
+      element = member->getBase()->IgnoreParenImpCasts();
+    }
+    const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(element);
+    if (subscript == nullptr)
+      return false;
+    const clang::Expr *array = subscript->getBase()->IgnoreParenImpCasts();
+    const clang::Expr *index = subscript->getIdx()->IgnoreParenImpCasts();
+    // The loop, and the statement of its body that is the release.
+    const clang::Stmt *loop = parents.getParentIgnoreParenCasts(
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+        const_cast<clang::Stmt *>(by));
+    if (llvm::isa_and_nonnull<clang::CompoundStmt>(loop))
+      loop = parents.getParent(loop);
+    const clang::Stmt *body = nullptr;
+    const clang::Expr *condition = nullptr;
+    const clang::Expr *step = nullptr;
+    if (const auto *counted = llvm::dyn_cast_or_null<clang::ForStmt>(loop)) {
+      body = counted->getBody();
+      condition = counted->getCond();
+      step = counted->getInc();
+    } else if (const auto *tested =
+                   llvm::dyn_cast_or_null<clang::WhileStmt>(loop)) {
+      body = tested->getBody();
+      condition = tested->getCond();
+    } else {
+      return false;
+    }
+    llvm::SmallVector<const clang::Stmt *, 4> statements;
+    if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(body))
+      statements.append(block->body_begin(), block->body_end());
+    else
+      statements.push_back(body);
+    if (!llvm::is_contained(statements, by))
+      return false;
+    // One step an iteration: the loop's own, its condition's (`while
+    // (n--)`), or the index's (`a[--n]`), the array's only one.
+    bool stepped = false;
+    unsigned steps = 0;
+    const auto countSteps = [&](const clang::Stmt *in) {
+      forEachStatement(in, [&](const clang::Stmt *each) {
+        const auto *e = llvm::dyn_cast<clang::Expr>(each);
+        if (e == nullptr)
+          return;
+        const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e);
+        const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(e);
+        if ((unary != nullptr && unary->isIncrementDecrementOp()) ||
+            (assign != nullptr && assign->isAssignmentOp())) {
+          ++steps;
+          stepped = stepped || stepsIndex(e, index) || e == index;
+        }
+      });
+    };
+    countSteps(step);
+    countSteps(condition);
+    // Nested loops step what they step; the body does not step this one.
+    bool plain = true;
+    bool after = false;
+    for (const clang::Stmt *each : statements) {
+      if (releasedBy(each) == nullptr && !llvm::isa<clang::ForStmt>(each))
+        plain = false;
+      const bool self = each == by;
+      if (self || releasedBy(each) != nullptr)
+        countSteps(each);
+      forEachStatement(each, [&](const clang::Stmt *inner) {
+        if (const auto *call = llvm::dyn_cast<clang::CallExpr>(inner))
+          plain = plain && releasedBy(call) != nullptr;
+        const auto *e = llvm::dyn_cast<clang::Expr>(inner);
+        if (e == nullptr)
+          return;
+        if (const auto *other = llvm::dyn_cast<clang::ArraySubscriptExpr>(e);
+            other != nullptr && sameSlot(other->getBase(), array))
+          plain = plain && (other->getIdx()->IgnoreParenImpCasts() == index ||
+                            (sameSlot(other->getIdx(), index) &&
+                             sameSlot(index, other->getIdx())));
+        if (after && sameSlot(slot, e))
+          plain = false;
+        if (!self && (stepsIndex(e, index)))
+          plain = false;
+      });
+      after = after || self;
+    }
+    if (condition != nullptr)
+      forEachStatement(condition, [&](const clang::Stmt *each) {
+        plain = plain && !llvm::isa<clang::CallExpr>(each);
+      });
+    if (!plain || !stepped || steps != 1)
+      return false;
+    const auto *outer =
+        llvm::dyn_cast_or_null<clang::CompoundStmt>(parents.getParent(loop));
+    if (outer == nullptr)
+      return false;
+    const auto *next = llvm::find(outer->body(), loop);
+    for (++next; next != outer->body_end(); ++next) {
+      if (const clang::Expr *released = releasedBy(*next))
+        return sameSlot(array, released);
+      // Another loop over the array, checked as this one is, that does not
+      // release the same owners.
+      const auto *another = llvm::dyn_cast<clang::ForStmt>(*next);
+      const auto *member =
+          llvm::dyn_cast<clang::MemberExpr>(slot->IgnoreParenImpCasts());
+      if (another == nullptr || member == nullptr)
+        return false;
+      bool apart = true;
+      forEachStatement(another, [&](const clang::Stmt *each) {
+        if (const auto *other = llvm::dyn_cast<clang::MemberExpr>(each))
+          apart = apart && other->getMemberDecl() != member->getMemberDecl();
+        if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
+          apart = apart && releasedBy(call) != nullptr;
+      });
+      if (!apart)
+        return false;
+    }
+    return false;
+  }
+
   /// `owner-slot`: an owner the function does not name is moved out of only
   /// where the statements that follow assign the same place, before anything
   /// else can read it.
   void checkSlot(const clang::Expr *slot, const clang::Stmt *by) {
-    if (!emit || assignedNext(slot, by))
+    if (!emit || assignedNext(slot, by) || releasedWithArray(slot, by))
       return;
     const std::string name = text(slot);
     if (slot->getType()->isRecordType()) {
