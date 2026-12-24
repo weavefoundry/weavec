@@ -1017,6 +1017,41 @@ building it and from what S0 and the gates found. They override the body.
     tests of typed library blocks (`refs-moves.cpp`, `refs-library.cpp`,
     `refs-monitor-array.cpp`, and `ir-refs.cpp`'s `owns`) need a newer one:
     lit's feature `libcxx-before-20` names the older.
+19. **Five stores that made no mark, or a wrong one** (found by a review
+    of the pull request; each has a test that failed before).
+    - _Merged accesses_ (§4). Two accesses the optimizer merges into one
+      have the union of their scopes, so a load of a reference merged with
+      a load of a link (`if (c) k->cur = a->ref; else k->cur = b->owned;`)
+      was a copied reference. A fact that exempts now holds only for an
+      access that has no fact against it: `weavec.link` and `weavec.copied`
+      are against each other on a load, and in a fast C++ unit, where every
+      access has a scope of the domain, those with no fact that exempts
+      carry `weavec.other`. (Elsewhere such an access has no scope of the
+      domain, and a merge with it drops the other's. The inliner gives each
+      copy of a function a domain of its own, so two copies' accesses merge
+      to no scope, and mark.) `test/Guards/refs-merged.c`,
+      `refs-merged.cpp`.
+    - _Thread starts_ (§3.3, §5). The rows of `pthread_create`,
+      `thrd_create` and `dispatch_async_f` say `spawns`, not `kept`, and
+      their argument made no mark. The pointers a row that `spawns` does
+      not access itself are what it gives the thread, and mark.
+      `refs-thread-start.c`.
+    - _A `realloc` that shrinks in place_ (§1, §7). The release tests the
+      granules of the block's size, not of its slot, so a mark in the tail
+      the block dropped was not found. The shrink moves such a mark to the
+      block's first granule (`keepMarks`); the release is as it was.
+      `refs-shrink.c`.
+    - _A member computed from the argument_ (§4.1). libc++ writes
+      `std::optional`'s value `remove_cv_t<value_type>`, which is no
+      template parameter, so a `std::optional<T *>`'s pointer was a link. A
+      member whose written type depends on a parameter, is not written as a
+      pointer, and is one of the class's type arguments is the program's.
+      `refs-optional.cpp`.
+    - _Lanes that are no words_ (§3.2). At `-O0` on arm64 a structure of
+      float vectors is an array of vectors a parameter gives, which may
+      carry a pointer; the mark of each float lane was an invalid cast, and
+      stopped the compiler. Only lanes that are pointers or 64-bit integers
+      are marked. `refs-vectors.c`.
 
 ## Measured gates
 

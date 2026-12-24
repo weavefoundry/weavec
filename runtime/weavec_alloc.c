@@ -487,6 +487,22 @@ static void clearMarks(uintptr_t base, size_t bytes) {
     memset(marksOf(base), 0, bytes >> 4);
 }
 
+/* The block of `old` bytes at `base` shrinks to `size` in its slot: its
+ * release tests the marks of the bytes it keeps, so a mark of the bytes it
+ * drops (a reference into them) becomes its first granule's (amendment
+ * 19). */
+static void keepMarks(uintptr_t base, size_t size, size_t old) {
+  const size_t last = old >> 4;
+  size_t at;
+  unsigned char any = 0;
+  if (__weavec_rt_heap.marks == 0)
+    return;
+  for (at = (size >> 4) + 1; at <= last; ++at)
+    any |= marksOf(base)[at];
+  if (any != 0)
+    *marksOf(base) = 1;
+}
+
 int weavecRtReferenced(uintptr_t base, size_t size) {
   return __weavec_rt_heap.marks != 0 && referenced(base, size);
 }
@@ -2277,8 +2293,10 @@ void *weavecRtReallocAt(void *p, size_t size,
        * allocation is this one. */
       if (size > old)
         memset((char *)p + old, 0, size - old);
-      else if (size < old)
+      else if (size < old) {
         memset((char *)p + size, 0, old - size);
+        keepMarks(address, size, old);
+      }
       shadowLive(address, size, __weavec_rt_heap.table[ref.region].size);
       storeWord(word, liveWord(size, WeavecRtFormMalloc));
       if (allocStacks != NULL)

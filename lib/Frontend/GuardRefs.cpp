@@ -87,6 +87,13 @@ constexpr llvm::StringLiteral CopiedFact = "weavec.copied";
 /// Amendment 15: a load or a store the program wrote (not the library),
 /// wherever the inliner takes it.
 constexpr llvm::StringLiteral ProgramFact = "weavec.program";
+/// Amendment 19: an access of a fast C++ unit with none of the facts that
+/// exempt (a store that is no link's and not the library's own, a load that
+/// is neither a link's nor a reference's). Two merged accesses have both's
+/// scopes, so a fact that exempts holds only without this one. (In another
+/// unit an access with no fact has no scope of the domain, and merging it
+/// drops the other's.)
+constexpr llvm::StringLiteral OtherFact = "weavec.other";
 /// Amendment 15: a local a library function declared (on its `alloca`,
 /// which the inliner copies with its metadata).
 constexpr llvm::StringLiteral LibraryLocalKind = "weavec.refs.local";
@@ -143,7 +150,7 @@ static bool ours(const llvm::MDNode *scope) {
 static bool isFact(const llvm::MDNode *scope) {
   const llvm::StringRef name = llvm::AliasScopeNode(scope).getName();
   return name == LinkFact || name == OwnFact || name == CopiedFact ||
-         name == ProgramFact;
+         name == ProgramFact || name == OtherFact;
 }
 
 /// The domain's scopes on `instruction`.
@@ -164,6 +171,25 @@ static bool hasFact(const llvm::Instruction &instruction,
   return llvm::any_of(scopesOf(instruction), [&](const llvm::MDNode *scope) {
     return llvm::AliasScopeNode(scope).getName() == fact;
   });
+}
+
+/// Whether `store`, or every store merged into it, is a link's or the
+/// library's own.
+static bool storesLink(const llvm::StoreInst &store) {
+  return (hasFact(store, LinkFact) || hasFact(store, OwnFact)) &&
+         !hasFact(store, OtherFact);
+}
+
+/// Whether `load`, or every load merged into it, is a link's.
+static bool loadsLink(const llvm::LoadInst &load) {
+  return hasFact(load, LinkFact) && !hasFact(load, CopiedFact) &&
+         !hasFact(load, OtherFact);
+}
+
+/// Whether `load`, or every load merged into it, is a reference's.
+static bool loadsReference(const llvm::LoadInst &load) {
+  return hasFact(load, CopiedFact) && !hasFact(load, LinkFact) &&
+         !hasFact(load, OtherFact);
 }
 
 /// `instruction`'s alias scopes and `scope`'s.
@@ -428,6 +454,8 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
   // of the library's covers once the inliner puts them in a library
   // function's copy (a lambda an algorithm calls).
   llvm::MDNode *program = fact(ProgramFact);
+  // Amendment 19: on the accesses with no fact that exempts.
+  llvm::MDNode *other = fact(OtherFact);
   for (llvm::Function &function : ir) {
     if (skips(function))
       continue;
@@ -436,8 +464,12 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
       continue;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (llvm::isa<llvm::LoadInst, llvm::StoreInst, llvm::MemTransferInst>(
-              instruction))
+              instruction)) {
         addScope(instruction, program);
+        if (!hasFact(instruction, LinkFact) &&
+            !hasFact(instruction, CopiedFact))
+          addScope(instruction, other);
+      }
   }
   // The function a load, a store, a memory transfer or an allocation was
   // written in is a scope (amendment 2): two copies of one function are two
@@ -486,14 +518,19 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
         continue;
       }
       if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
-        if (!hasFact(*load, CopiedFact))
+        if (!hasFact(*load, CopiedFact)) {
           addScope(*load, scope);
+          if (!hasFact(*load, LinkFact))
+            addScope(*load, other);
+        }
         continue;
       }
       if (auto *transfer =
               llvm::dyn_cast<llvm::MemTransferInst>(&instruction)) {
-        if (!writesResult(transfer->getRawDest(), result))
+        if (!writesResult(transfer->getRawDest(), result)) {
           addScope(*transfer, scope);
+          addScope(*transfer, other);
+        }
         continue;
       }
       if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
@@ -507,16 +544,20 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
         continue;
       if (!store->getValueOperand()->getType()->isPointerTy()) {
         // (A word that may carry a pointer, §3.2.)
-        if (!writesResult(store->getPointerOperand(), result))
+        if (!writesResult(store->getPointerOperand(), result)) {
           addScope(*store, scope);
+          addScope(*store, other);
+        }
         continue;
       }
       // (A spill of the parameter itself is the function's own local.)
       if (!llvm::isa<llvm::Argument>(store->getValueOperand()) &&
-          objects.contains(parameterOf(store->getValueOperand())))
+          objects.contains(parameterOf(store->getValueOperand()))) {
         addScope(*store, own);
-      else if (!writesResult(store->getPointerOperand(), result))
+      } else if (!writesResult(store->getPointerOperand(), result)) {
         addScope(*store, scope);
+        addScope(*store, other);
+      }
     }
   }
 }
@@ -638,7 +679,7 @@ private:
       llvm::Value *value = store->getValueOperand();
       if (!holdsPointer(value->getType()) && !carriesPointer(value))
         return;
-      if (hasFact(*store, LinkFact) || hasFact(*store, OwnFact)) {
+      if (storesLink(*store)) {
         if (ledger() != nullptr)
           ++(hasFact(*store, OwnFact) ? ledger()->ownStores
                                       : ledger()->linkStores);
@@ -674,8 +715,9 @@ private:
   /// argument of a call that may keep one where no store of the program's
   /// is seen: a row that writes a pointer-sized word through an argument (an
   /// end, a save pointer: `strtol`, `strtok_r`) or keeps state of its own
-  /// (`unshared`: `strtok`). A library function the runtime's checked
-  /// wrapper replaced is its row's.
+  /// (`unshared`: `strtok`). Amendment 19: and the arguments a thread start
+  /// (`spawns`) does not access itself: what it gives the thread it starts.
+  /// A library function the runtime's checked wrapper replaced is its row's.
   void foreignCall(llvm::CallBase &call) {
     const llvm::Function *callee = call.getCalledFunction();
     if (callee == nullptr || !callee->isDeclaration())
@@ -708,7 +750,11 @@ private:
         continue;
       const core::LibraryParam &param =
           entry.params[static_cast<std::size_t>(row)];
-      if (!param.kept && (!keepsAny || param.handle || writesWord(param)))
+      const bool given = entry.spawns &&
+                         param.type == core::LibraryParam::Type::Pointer &&
+                         param.access == core::LibraryParam::Access::None;
+      if (!param.kept && !given &&
+          (!keepsAny || param.handle || writesWord(param)))
         continue;
       llvm::Value *argument = call.getArgOperand(index);
       if (argument->getType()->isPointerTy() && !plain(argument))
@@ -873,7 +919,7 @@ private:
             return locals.contains(object);
           }))
         return Exemption::None;
-      if (hasFact(*load, CopiedFact))
+      if (loadsReference(*load))
         return Exemption::Copied;
       // An owner's pointer read from its link was never marked: stored by
       // code the reading function did not run (a view's constructor given
@@ -1030,7 +1076,7 @@ private:
         work.push_back(select->getTrueValue());
         work.push_back(select->getFalseValue());
       } else if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(value);
-                 load != nullptr && hasFact(*load, LinkFact)) {
+                 load != nullptr && loadsLink(*load)) {
         work.push_back(load->getPointerOperand());
       } else {
         return false;
@@ -1094,6 +1140,11 @@ private:
     }
     llvm::IRBuilder<> builder(&at);
     if (const auto *vector = llvm::dyn_cast<llvm::FixedVectorType>(type)) {
+      // (A lane that is no word, of a vector in an aggregate that may carry
+      // a pointer or of a masked store, holds none: amendment 19.)
+      if (!vector->getElementType()->isPointerTy() &&
+          !vector->getElementType()->isIntegerTy(64))
+        return;
       for (unsigned lane = 0; lane < vector->getNumElements(); ++lane)
         mark(at, builder.CreateExtractElement(value, lane));
       return;

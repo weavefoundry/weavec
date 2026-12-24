@@ -3443,8 +3443,32 @@ private:
     return record != nullptr && isLibrary(*record) ? record : nullptr;
   }
 
+  /// Whether `type` is one of the type arguments `record`, or a template
+  /// around it, was made with (but for its qualifiers).
+  [[nodiscard]] static bool isArgument(const clang::CXXRecordDecl &record,
+                                       clang::QualType type) {
+    const auto same = [&](const clang::TemplateArgument &argument) {
+      return argument.getKind() == clang::TemplateArgument::Type &&
+             clang::ASTContext::hasSameUnqualifiedType(argument.getAsType(),
+                                                       type);
+    };
+    const clang::DeclContext *context = &record;
+    for (; context != nullptr; context = context->getParent())
+      if (const auto *made =
+              llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(context))
+        for (const clang::TemplateArgument &argument :
+             made->getTemplateArgs().asArray())
+          if (argument.getKind() == clang::TemplateArgument::Pack
+                  ? llvm::any_of(argument.pack_elements(), same)
+                  : same(argument))
+            return true;
+    return false;
+  }
+
   /// Whether the template `record` was made from writes `field`'s type as
-  /// one of its type arguments.
+  /// one of its type arguments: the parameter itself, or a type computed
+  /// from it that is the argument (`std::optional`'s `remove_cv_t<_Tp>`,
+  /// amendment 19). A type written as a pointer is the template's own.
   [[nodiscard]] static bool argumentType(const clang::CXXRecordDecl &record,
                                          const clang::FieldDecl &field) {
     const clang::CXXRecordDecl *pattern =
@@ -3459,7 +3483,14 @@ private:
       while (written->isArrayType())
         written = clang::QualType(written->getPointeeOrArrayElementType(), 0)
                       .getCanonicalType();
-      return llvm::isa<clang::TemplateTypeParmType>(written.getTypePtr());
+      if (llvm::isa<clang::TemplateTypeParmType>(written.getTypePtr()))
+        return true;
+      clang::QualType type = field.getType().getCanonicalType();
+      while (type->isArrayType())
+        type = clang::QualType(type->getPointeeOrArrayElementType(), 0)
+                   .getCanonicalType();
+      return written->isDependentType() && !written->isPointerType() &&
+             isArgument(record, type);
     }
     return true;
   }
