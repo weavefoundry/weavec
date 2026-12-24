@@ -1099,12 +1099,17 @@ They override the body.
       element, and the result of a library function that points into its
       argument (`strchr`, `strcpy`), count as the local's address in deciding
       which locals go on the heap (§6). A block already released is not
-      compared: its bytes may be another object by then.
+      compared: its bytes may be another object by then. Where a struct's
+      or a union's pointers are is what its declaration says, not the
+      result's type in the code: AArch64 returns a struct of one or two
+      pointers in integer registers, whose words are then compared. A
+      result that is an integer is not.
     - A local that stays in its frame is compared at the return as in C++
       (RFC 0045 (Y4)), in both builds of Safe C (`checkResults`), where the
       result is not known to be something else: a guarded function may have
       given back what it was passed.
-    Tests: `test/Safe/escape.c`, `test/Guards/stack-escape-local.c`.
+    Tests: `test/Safe/escape.c`, `test/Guards/stack-escape-local.c`,
+    `ir-struct-results.c`.
 21. **An address `%p` prints is not a byte view (§3, `pointer-bytes`; issue
     116).** `printf("%p", (void *)n)` was rejected as a write over what `n`
     points to. The argument a constant `printf` format (of any function with

@@ -318,6 +318,11 @@ struct SafeUnit {
   /// the rest of its code too.
   llvm::StringSet<> definedSafe;
   bool defined = false;
+  /// RFC 0041 amendment 20: for each safe C function the unit defines whose
+  /// result is a struct or a union, the offsets of its pointers (the first
+  /// ones; a union's in every member): the ABI may return it in integer
+  /// registers, whose types do not say.
+  llvm::StringMap<std::vector<std::uint64_t>> resultPointers;
   /// RFC 0051 §5: what the unit's safe code believes of the types,
   /// functions and globals it shares with other units (Definitions.cpp);
   /// empty for a unit with no safe function.

@@ -630,26 +630,23 @@ public:
           builder.CreateIsNotNull(block));
       inside = inside != nullptr ? builder.CreateOr(inside, in) : in;
     };
-    unsigned left = always ? 0 : MaxPointers;
-    if (llvm::Value *value = ret->getReturnValue())
-      pointersOf(
-          builder, value->getType(), left, [&](llvm::ArrayRef<unsigned> path) {
-            compare(path.empty() ? value
-                                 : builder.CreateExtractValue(value, path));
-          });
-    for (llvm::Argument &argument : function.args())
-      if (argument.hasStructRetAttr())
-        pointersOf(builder, argument.getParamStructRetType(), left,
-                   [&](llvm::ArrayRef<unsigned> path) {
-                     llvm::SmallVector<llvm::Value *, 4> indices{
-                         builder.getInt32(0)};
-                     for (const unsigned step : path)
-                       indices.push_back(builder.getInt32(step));
-                     compare(builder.CreateLoad(
-                         module.ptr,
-                         builder.CreateGEP(argument.getParamStructRetType(),
-                                           &argument, indices)));
-                   });
+    llvm::Value *value = ret->getReturnValue();
+    if (!always && value != nullptr && value->getType()->isPointerTy())
+      compare(value);
+    // A struct's pointers, wherever the ABI returns it.
+    else if (!always)
+      for (const std::uint64_t offset : resultPointers()) {
+        if (value != nullptr) {
+          if (llvm::Value *pointer = wordAt(builder, value, offset))
+            compare(pointer);
+          continue;
+        }
+        for (llvm::Argument &argument : function.args())
+          if (argument.hasStructRetAttr())
+            compare(builder.CreateLoad(module.ptr,
+                                       builder.CreateConstInBoundsGEP1_64(
+                                           module.i8, &argument, offset)));
+      }
     if (inside == nullptr)
       return;
     llvm::Instruction *then = llvm::SplitBlockAndInsertIfThen(
@@ -668,9 +665,6 @@ public:
   [[nodiscard]] std::size_t count() const { return returns.size(); }
 
 private:
-  /// (A result with more pointers is compared by its first ones.)
-  static constexpr unsigned MaxPointers = 32;
-
   ModuleContext &module;
   llvm::Function &function;
   std::vector<llvm::ReturnInst *> returns;
@@ -708,38 +702,49 @@ private:
     return no;
   }
 
-  /// Calls `each` with the path to each pointer of `type`.
-  template <typename Callback>
-  static void pointersOf(llvm::IRBuilder<> &builder, llvm::Type *type,
-                         unsigned &left, Callback each) {
-    llvm::SmallVector<unsigned, 4> path;
-    const auto walk = [&](const auto &self, llvm::Type *at) -> void {
-      if (left == 0)
-        return;
-      if (at->isPointerTy()) {
-        --left;
-        each(path);
-        return;
-      }
-      const auto *structure = llvm::dyn_cast<llvm::StructType>(at);
-      const auto *array = llvm::dyn_cast<llvm::ArrayType>(at);
-      const std::uint64_t elements =
-          structure != nullptr ? structure->getNumElements()
-          : array != nullptr   ? array->getNumElements()
-                               : 0;
-      for (unsigned i = 0; i < elements && left != 0; ++i) {
-        llvm::Type *element = structure != nullptr
-                                  ? structure->getElementType(i)
-                                  : array->getElementType();
-        if (array != nullptr && !element->isPointerTy() &&
-            !element->isAggregateType())
-          break;
-        path.push_back(i);
-        self(self, element);
-        path.pop_back();
-      }
-    };
-    walk(walk, type);
+  /// Where the function's result, a struct, has pointers.
+  [[nodiscard]] llvm::ArrayRef<std::uint64_t> resultPointers() const {
+    llvm::StringRef name = function.getName();
+    name.consume_back(".weavec.safe");
+    const auto found = module.options.safe->resultPointers.find(name);
+    if (found == module.options.safe->resultPointers.end())
+      return {};
+    return found->second;
+  }
+
+  /// The pointer at byte `offset` of `value`, a struct as the ABI returns it
+  /// (its memory's layout): one of its pointers, or a word of the integers
+  /// that hold it (AArch64's `[2 x i64]`). Null if it has none there.
+  llvm::Value *wordAt(llvm::IRBuilder<> &builder, llvm::Value *value,
+                      std::uint64_t offset) const {
+    llvm::Type *type = value->getType();
+    if (type->isPointerTy())
+      return offset == 0 ? value : nullptr;
+    if (auto *structure = llvm::dyn_cast<llvm::StructType>(type)) {
+      const llvm::StructLayout *layout =
+          module.layout.getStructLayout(structure);
+      if (offset >= layout->getSizeInBytes().getFixedValue())
+        return nullptr;
+      const unsigned index = layout->getElementContainingOffset(offset);
+      return wordAt(builder, builder.CreateExtractValue(value, index),
+                    offset - layout->getElementOffset(index).getFixedValue());
+    }
+    if (const auto *array = llvm::dyn_cast<llvm::ArrayType>(type)) {
+      const std::uint64_t stride =
+          module.layout.getTypeAllocSize(array->getElementType())
+              .getFixedValue();
+      if (offset / stride >= array->getNumElements())
+        return nullptr;
+      return wordAt(builder,
+                    builder.CreateExtractValue(
+                        value, static_cast<unsigned>(offset / stride)),
+                    offset % stride);
+    }
+    if (!type->isIntegerTy() || type->getIntegerBitWidth() < (offset + 8) * 8)
+      return nullptr;
+    return builder.CreateIntToPtr(
+        builder.CreateTrunc(builder.CreateLShr(value, offset * 8), module.i64),
+        module.ptr);
   }
 };
 
