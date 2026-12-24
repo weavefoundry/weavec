@@ -1,0 +1,280 @@
+# RFC 0059: Check the project
+
+- **Status**: Draft
+- **Authors**: WeaveC authors
+- **Created**: 2026-12-24
+- **Tracking issue**: TBD
+- **Supersedes / superseded by**: Moves the commands of
+  [RFC 0040](0040-actionable-reports.md) §4.2 (`--weavec-symbolize`),
+  [RFC 0042](0042-typed-memory.md) (`--weavec-audit`),
+  [RFC 0043](0043-ownership.md) §12 (`--weavec-explain`),
+  [RFC 0049](0049-errors-that-carry-their-fix.md) §6 (`--weavec-fix`) and
+  [RFC 0056](0056-bounds-without-declarations.md) §8
+  (`--weavec-fix-bounds`) from `weavec-cc` to a command of their own,
+  `weavec`, and extends the ledger's `errors` (RFC 0049 §7). The rules, the
+  guards, the runtime and what is guaranteed are unchanged.
+
+## Summary
+
+An agent that writes Rust runs one command, `cargo check`, and reads one
+answer: every error of the project, once each, as text or as data, in the
+seconds it takes to parse what changed. An agent that writes safe C or C++
+has a compiler. It finds the files and their flags itself, compiles them one
+by one or through a build that stops at the first failure, reads a header's
+error once for each file that includes it, and learns nothing about the
+program as a whole until a link.
+
+This RFC adds the command. `weavec check` checks a whole project against the
+rules, in parallel, without building it, and prints each cause once.
+`weavec fix`, `weavec explain` and `weavec audit` replace
+`weavec-cc --weavec-*` and work on a project too. `weavec new` starts one,
+with instructions for the agent that will write it. And a project can say
+that nothing in it may be exempt from the rules, which is what
+`#![forbid(unsafe_code)]` says in Rust.
+
+## Motivation
+
+### What a port is made of
+
+The unit of work of a rewrite is a round: edit, check, read, edit. RFC 0049
+made one error say what to write, and RFC 0056 removed the declarations that
+cost a round each. What a round costs around the error was never looked at:
+
+- **Finding out how to check.** `weavec-cc -fsyntax-only -fweavec-safe
+  <flags> <file>` needs `<flags>`, which are in a build system or in
+  `compile_commands.json`. Agents write a script for it, or run the build.
+- **A build stops early and says things twice.** `ninja` stops at the first
+  failing file. With `-k 0`, a rule error in a header is printed by every
+  file that includes it.
+- **One cause, many errors.** RFC 0049 counted 785 `index-single` errors
+  that name 138 pointers. An agent pays for each line it reads, and the
+  third error about a declaration says nothing the first did not.
+- **The text is the interface.** RFC 0049 found that a conversion's agent
+  had written a regular expression over the messages. The ledger has the
+  data, but as a file per unit, in a format made for the audit. SARIF, the
+  other choice, is Clang's, which calls it unstable, and it does not have
+  the fixes' levels.
+- **The rules can be left.** `WEAVEC_GUARDED` is one word, and an agent that
+  has failed twice will write it. The audit lists such functions, for
+  whoever runs it and reads it. Nothing fails.
+- **The link finds the rest.** `definition-mismatch` and `foreign-call`
+  (RFC 0051 §5, RFC 0057 §7) are found by the link, after every file has
+  compiled, when an agent believes it is done.
+
+### What this is worth
+
+None of these changes what is safe. They change how often an agent finds
+out, and how much it reads to do so. That is the comparison with Rust that
+people make when they choose what to rewrite a codebase into.
+
+## Soundness
+
+Nothing here removes a guard, relaxes a rule or changes generated code.
+
+- **Bugs caught.** The same errors as a build with `-fweavec-safe`, earlier.
+- **Bugs deliberately not caught.** `weavec check` runs no code generation,
+  so an error that only the back end reports is still the build's. It checks
+  what the compile commands name: a file no command compiles is not checked,
+  and the summary says how many files were.
+- **Accepted false traps.** None.
+- **Assumptions.** A cached result (§5) is used only if the compiler, the
+  command and the contents of every file of the project that the unit read
+  are the same. System headers are assumed to be unchanged while the
+  compiler is, except that their size and time of change are compared.
+
+## Detailed design
+
+### 1. `weavec`
+
+`weavec` is `weavec-cc` under another name, a link to the same program, as
+`weavec-c++` is. Its first argument is a command:
+
+```text
+weavec check     check a project, or some of its files, against the rules
+weavec fix       write the fixes that errors carry
+weavec explain   print a rule's page
+weavec audit     list what safe code trusts
+weavec new       start a project
+weavec agents    print instructions for a coding agent
+weavec symbolize name the frames of a saved report
+```
+
+`weavec-cc --weavec-check`, `--weavec-fix`, `--weavec-fix-bounds`,
+`--weavec-explain` and `--weavec-audit` are gone; each is an error that
+names the new command. `--weavec-symbolize` stays, undocumented, because
+the runtime starts it.
+
+The last note of a rule error becomes `'weavec explain <rule>' explains this
+rule`.
+
+### 2. Which files
+
+`weavec check [options] [<path>...] [-- <flags>...]`:
+
+- **With a compile database.** `compile_commands.json` is taken from
+  `-p <dir>`, or else from the current directory or a parent, or a `build*`
+  or `out*` directory in one. Every C and C++ command in it is a unit.
+  A `<path>` restricts the check to the units whose source it is or
+  contains; a header selects the units that read it when they were last
+  checked, and all of them when that is not known.
+- **With `--`.** Each `<path>` is a source, or a directory whose sources are
+  taken, and is compiled with the flags given.
+- **With neither** a database nor `--`, sources are compiled with no flags,
+  and the summary says so.
+
+A unit is compiled with its own command, by this compiler, with
+`-fsyntax-only -fweavec-safe` and without its outputs. `--as-built` leaves
+out `-fweavec-safe`, for a project that is converted file by file: only what
+the build would reject is an error. Commands for other languages are
+skipped.
+
+### 3. What it prints
+
+Errors are merged before they are printed:
+
+- the same error, reached from several units, is one;
+- errors of one rule about the same subject (RFC 0049 §1) are one _cause_:
+  the first place is printed in full, and the others as a list of places.
+
+Causes are ordered so that the first is worth reading first: errors of the
+language itself, then those of a file in the order they appear in it. A
+file that others include comes before them.
+
+```text
+src/cache.cpp:41:16: error: 'entry' points into 'entries_', which 'push_back' may have changed [stale-borrow]
+   41 |     touch(entry);
+      |           ^
+src/cache.cpp:40:14: note: changed here; take 'entry' again after this, or keep an index
+   40 |     entries_.push_back(e);
+      |              ^
+  = also at src/cache.cpp:58:9, 63:9
+
+weavec: 7 errors from 3 causes in 2 of 14 files (0.8 s)
+weavec: 'weavec fix' can write 1 of them; 'weavec explain stale-borrow' has examples
+```
+
+`--limit=<n>` stops after `n` causes (default 30, 0 for all) and says how
+many are left. Warnings are not printed unless `--warnings` is given.
+
+The exit status is 0 if there is no error, 1 if there is one, and 2 if the
+check could not be made.
+
+### 4. As data
+
+`--format=json` prints one JSON object for each cause, one to a line, and a
+last one for the summary:
+
+```json
+{"kind":"error","rule":"stale-borrow","message":"…","file":"src/cache.cpp","line":41,"column":16,"function":"Cache::touch_all","notes":[{"message":"…","file":"src/cache.cpp","line":40,"column":14}],"fixes":[{"level":"likely","text":"…","edits":[{"file":"…","line":12,"column":3,"offset":301,"remove":"","insert":"…"}]}],"also":[{"file":"src/cache.cpp","line":58,"column":9}]}
+{"kind":"summary","schema":1,"errors":7,"causes":3,"files":14,"failed":2,"checked":3,"cached":11,"exempt":0,"seconds":0.8}
+```
+
+`rule` is null for an error of the language. Paths are relative to the
+current directory when they are below it. A field may be added in any
+version; removing or changing one raises `schema`.
+
+To carry this, an entry of the ledger's `errors` gains `notes`, and a ledger
+gains `diagnostics`: the compile's errors and warnings that are not a
+rule's. The ledger's version rises.
+
+### 5. Only what changed
+
+A unit's result is kept in the user's cache directory, under a key made of
+the compiler's build, the command and its directory. It is used again when
+every file it read is unchanged. `--no-cache` checks everything again.
+
+### 6. What the link would find
+
+`weavec check` compares the records of the units it checked as a link does
+(RFC 0051 §5.2, RFC 0057 §7): `definition-mismatch` between two of them,
+and, when it checked every unit of the database, a call from safe code to a
+function that no unit defines and nothing describes (`foreign-call`).
+
+### 7. Nothing exempt
+
+`--deny-exempt` makes every exemption an error, with the tag
+`[weavec-safe:exempt]`: a `WEAVEC_GUARDED` function, a `WEAVEC_UNSAFE`
+region, and a declared `WEAVEC_FOREIGN` contract. `--allow-exempt=<path>`
+names a file or directory where they may be, and implies it. The summary
+counts exemptions in any case, so that a check that passes still says what
+it did not check.
+
+This is a property of the project, so it belongs in its instructions and in
+CI, not in the compiler's flags: a build is not stopped by it.
+
+### 8. `weavec fix`, `weavec audit`
+
+`weavec fix [options] [<path>...] [-- <flags>...]` finds its units as
+`check` does, surveys them, and then does what RFC 0049 §6 says. It still
+accepts ledgers. `--bounds[=certain|likely]` is what `--weavec-fix-bounds`
+was. `weavec audit` accepts ledgers, or finds units and surveys them.
+
+### 9. `weavec new`, `weavec agents`
+
+`weavec new [--lang=c|c++] <dir>` writes a project that builds, passes
+`weavec check --deny-exempt` and has a test: `CMakeLists.txt`, presets for
+the checked and the fast build, a source, a test, `.gitignore` and
+`AGENTS.md`. It refuses a directory that has any of them.
+
+`weavec agents` prints the part of `AGENTS.md` that is about memory safety,
+for a project that exists. The text is a file of the resources, one for both
+uses and for the site's page, and is tested as the examples are.
+
+### 10. Stages and gates
+
+- **S1** `weavec`, the moved commands, `check` with its merging and JSON.
+- **S2** the cache; the link's checks; `--deny-exempt`.
+- **S3** `new`, `agents`, the documentation.
+- **G1** The corpus's C and C++ projects: `check` reports the errors that
+  compiling each unit reports, and no others.
+- **G2** A second `check` of a project with nothing changed takes at most a
+  tenth of the first.
+- **G3** Fresh agents write the same programs in Safe C++ and in Rust, with
+  only `weavec agents` and the commands. Each rejection of a correct program
+  is recorded and is a bug.
+
+## Annotation surface
+
+None.
+
+## Diagnostics
+
+`[weavec-safe:exempt]`, by `weavec check --deny-exempt` only:
+
+```text
+src/fast.cpp:12:6: error: 'hash' is exempt from the rules (WEAVEC_GUARDED) [weavec-safe:exempt]
+note: write it as safe code; or, if it cannot be, allow it with --allow-exempt=src/fast.cpp
+```
+
+## Drawbacks
+
+- A second name for the program, and commands that move. WeaveC is 0.x, and
+  the old spellings say where they went.
+- Merging errors by subject hides that a cause has many places behind a
+  list. The JSON has all of them.
+- The project's files are parsed again by the build that follows a check.
+
+## Alternatives
+
+- **Leave it to the build system**, with `-fweavec-safe` and `-k 0`. It is
+  what people do today; the _Motivation_ says what it costs.
+- **SARIF.** Large, not stable in Clang, and without levels for fixes. It
+  remains available through Clang's own option.
+- **A language server or an MCP server.** Agents have a shell. A command
+  that prints lines works in all of them, in CI and for a person.
+- **A build system of our own.** CMake and `compile_commands.json` are what
+  C and C++ projects have, and what models know.
+
+## Prior art
+
+`cargo check` (one command, merged and rendered diagnostics, JSON lines,
+`--explain`), `rustfix` (levels of applicability), `ruff check` (causes,
+speed, a cache keyed by contents), `clang-tidy -p` (the database).
+
+## Unresolved questions
+
+- Whether `--limit`'s default helps an agent or makes it ask twice.
+
+## Future work
+
+- `weavec check --watch`.
