@@ -497,15 +497,17 @@ static bool quiet(const llvm::Instruction &instruction,
     return true;
   return !llvm::isa<llvm::CallBase, llvm::StoreInst, llvm::AtomicRMWInst,
                     llvm::AtomicCmpXchgInst, llvm::FenceInst>(instruction) &&
-         !(instruction.isTerminator() &&
-           !llvm::isa<llvm::ReturnInst, llvm::UncondBrInst, llvm::SwitchInst,
-                      llvm::CondBrInst>(instruction));
+         (!instruction.isTerminator() ||
+          llvm::isa<llvm::ReturnInst, llvm::UncondBrInst, llvm::SwitchInst,
+                    llvm::CondBrInst>(instruction));
 }
 
 /// Where the code from `at` goes when it does nothing before the function
 /// returns: every path of it (`All`), some (`Some`: the switch of a cleanup
 /// that a `return` shares with the scope's other exits), or none.
+namespace {
 enum class Returns : std::uint8_t { None, Some, All };
+} // namespace
 static Returns returnsFrom(const llvm::Instruction &at,
                            const llvm::Value *ended, unsigned depth = 0) {
   if (depth > 8)
@@ -525,7 +527,9 @@ static Returns returnsFrom(const llvm::Instruction &at,
       all = all && each == Returns::All;
       some = some || each != Returns::None;
     }
-    return all && some ? Returns::All : some ? Returns::Some : Returns::None;
+    if (!some)
+      return Returns::None;
+    return all ? Returns::All : Returns::Some;
   }
   return Returns::None;
 }
@@ -554,6 +558,8 @@ static void endAtReturns(llvm::IntrinsicInst &end, unsigned depth = 0) {
     // (Two edges of a switch to one block stay one.)
     llvm::BasicBlock *before = llvm::BasicBlock::Create(
         end.getContext(), "", end.getFunction(), successor);
+    // The block owns its branch.
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
     llvm::UncondBrInst::Create(successor, before);
     for (llvm::PHINode &phi : successor->phis()) {
       llvm::Value *value = phi.getIncomingValueForBlock(branch->getParent());
@@ -679,7 +685,7 @@ private:
     made[value] = no;
     if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(value))
       return made[value] = madeOf(gep->getPointerOperand());
-    if (auto *call = llvm::dyn_cast<llvm::CallInst>(value);
+    if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value);
         call != nullptr && checkedObject(*call))
       return made[value] = madeOf(call->getArgOperand(0));
     if (auto *select = llvm::dyn_cast<llvm::SelectInst>(value)) {

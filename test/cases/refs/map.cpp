@@ -1,5 +1,6 @@
 // RFC 0058: references kept as the values of a std::map and of a
-// std::unordered_map (in the library's nodes).
+// std::unordered_map (in the library's nodes): members of a
+// class that also owns the objects, which the rules let refer to each other.
 // CLEAN
 // FLAGS: -std=c++20 -O2 -fweavec-safe
 #include <cstdio>
@@ -13,29 +14,40 @@ struct User {
   long admin = 0;
 };
 
-__attribute__((noinline)) long admins(const std::map<long, User *> &byId,
-                                      const std::unordered_map<long, User *> &byName) {
-  long count = 0;
-  for (const auto &[key, user] : byId)
-    count += user->admin;
-  for (const auto &[key, user] : byName)
-    count += user->admin;
-  return count;
-}
+class Directory {
+public:
+  void add(long id) {
+    auto user = std::make_unique<User>();
+    user->id = id;
+    byId[id] = user.get();
+    byName[id] = user.get();
+    guest = std::move(user);
+  }
+  void leave() { guest.reset(); }
 
-int main() {
+  __attribute__((noinline)) long admins() const {
+    long count = 0;
+    for (const auto &[key, user] : byId)
+      count += user->admin;
+    for (const auto &[key, user] : byName)
+      count += user->admin;
+    return count;
+  }
+
+private:
+  std::unique_ptr<User> guest;
   std::map<long, User *> byId;
   std::unordered_map<long, User *> byName;
-  {
-    auto guest = std::make_unique<User>();
-    guest->id = 1;
-    byId[1] = guest.get();
-    byName[1] = guest.get();
-  }
+};
+
+int main() {
+  Directory directory;
+  directory.add(1);
+  directory.leave();
   auto root = std::make_unique<User>();
   root->id = 2;
   root->admin = 1;
-  const long seen = admins(byId, byName);
+  const long seen = directory.admins();
   std::printf("%ld\n", seen);
   if (seen != 0 || root->admin != 1)
     std::abort();

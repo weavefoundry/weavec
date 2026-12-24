@@ -217,7 +217,8 @@ void labeled(struct desc *d, struct vec *o, int k) {
   }
 }
 void nested(struct outer *o) {
-  o->d.p = o->arr;
+  static int arr[10];
+  o->d.p = arr;
   o->d.n = 10;
 }
 

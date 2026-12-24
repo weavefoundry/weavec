@@ -773,8 +773,8 @@ public:
     if (isLibrary(*record))
       return keepsArgument(*record, given, index, count, depth + 1);
     if (record->isAggregate() && record->getNumBases() == 0) {
-      if (index >= static_cast<unsigned>(std::distance(record->field_begin(),
-                                                       record->field_end())))
+      if (std::cmp_greater_equal(
+              index, std::distance(record->field_begin(), record->field_end())))
         return true;
       return partKeeps(std::next(record->field_begin(), index)->getType(),
                        given, 0, 1, depth + 1);

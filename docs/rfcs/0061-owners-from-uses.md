@@ -1,0 +1,196 @@
+# RFC 0061: Owners from uses
+
+- **Status**: Draft
+- **Authors**: WeaveC maintainers
+- **Created**: 2026-12-24
+- **Tracking issue**: TBD
+- **Supersedes / superseded by**: extends [RFC 0049](0049-errors-that-carry-their-fix.md) and [RFC 0043](0043-ownership.md)
+
+## Summary
+
+`weavec fix` writes the ownership annotations of Safe C. A block that is
+released, returned with no other owner, or stored where nothing owns it says
+which declaration is its owner, and the error that reports it now carries
+`WEAVEC_OWNED` on that declaration as its fix. A function that releases what
+a struct holds gets `WEAVEC_DROPS`, and a pointer that is left moved is
+cleared after the release. Nothing new is believed: the rules check the
+result, and the fixer takes back what they contradict.
+
+## Motivation
+
+In existing C, and in C a model writes from habit, nearly every first error
+is about ownership. The error's note says what to write, but nothing writes
+it. A 40-line file with a vector of strings, in the form every C programmer
+writes it, has seven errors, and `weavec fix` changed nothing in it:
+
+```c
+struct vec { char **items; size_t count, capacity; };
+struct vec *vec_new(void) { return calloc(1, sizeof(struct vec)); }
+void vec_free(struct vec *v) {
+  for (size_t i = 0; i < v->count; i++) free(v->items[i]);
+  free(v->items);
+  free(v);
+}
+```
+
+Yet each answer is in the text: `free(v)` means that `vec_free` takes `v`. RFC 0049 found bounds from uses in this way and left owners out,
+because its measurements began with C++. A person or an agent that converts a
+library writes a few hundred of these annotations by hand, one round of
+errors at a time.
+
+## Soundness
+
+Unchanged. An annotation is a claim that every safe function is checked
+against, and a wrong one is an error somewhere, not a hole. A fix is
+withdrawn when it brings an error that has no fix and names its declaration
+(RFC 0049 §6). The errors that contradict an owner are the `owner-source`
+ones, a value that is not an owner stored in one: they name the declaration
+that says `WEAVEC_OWNED`. A leak, a use after a move or a slot that is not
+cleared, which an annotation brings to light, is what the code does wrong and
+does not take the annotation back.
+
+Assigning null to a pointer whose block was just released changes no
+behavior of a program that does not use the pointer again; one that does was
+wrong, and now fails at null.
+
+## Detailed design
+
+### 1. What has a fix
+
+| Error | Fix |
+| --- | --- |
+| `p` is released by `free` and is not an owner | §2, of `p` |
+| `p`, or the result of `malloc`, owns a block and `f` does not return an owner | §2, of `f`'s result |
+| `p` may still own its block, and was stored where it is only a reference | §2, of that place |
+| `f` returns an owner and `s->m` is not one | §2, of `s->m` |
+| `s->m` is an owner and `p` is not | §2, of `p` |
+| `&s->m` points to an owner and the parameter does not say so | §2, of what the parameter points to |
+| `s.m` may still own its block, since a call that was given `&s` | §3 |
+| `s->m` is moved out and still holds the pointer; is left moved | §4 |
+
+### 2. Where an owner is declared
+
+The fix goes on the declarations the value comes from: a member, a
+parameter, a global, or a function's result. An element's (`v->items[i]`,
+`*p`) is the pointer one level in: `char *WEAVEC_OWNED *items`. The value of
+a local is what the local is given, each of them if there are several.
+
+When each of those is an owner already, the local takes the block out of
+them, and the fix makes the local an owner: `struct node *WEAVEC_OWNED n =
+l->head;`. A local that is also given a new block somewhere (`e = find(m,
+key); … e = malloc(sizeof *e);`) is two things, and gets no fix.
+
+Each is **likely**, and its evidence is said: "its block is released here",
+"it returns a block that nothing else owns", "a block with no other owner is
+stored in it", "it is given to an owner here". One is **certain**: a
+parameter that the function releases on every path (but where it found it
+null) is taken. A parameter that some path keeps is not, since the release
+can be the mistake. LZ4 1.9.4 has this one:
+
+```c
+LZ4F_errorCode_t LZ4F_readOpen(LZ4_readFile_t **lz4fRead, FILE *fp) {
+  …
+  if ((*lz4fRead)->srcBuf == NULL) {
+    LZ4F_freeDecompressionContext((*lz4fRead)->dctxPtr);
+    free(lz4fRead);     // the caller's variable, not the block
+    return …;
+  }
+```
+
+As an owner, `lz4fRead` leaks on every other path. Those errors name it and
+have no fix, so the fix is withdrawn, and the error at the wrong release is
+what is left.
+
+None is proposed for what points to `const` and is stored in an owner: that
+is a text the caller lends, and the program needs a copy. Nor for a library
+function, an address, a literal or a pointer inside a block.
+
+### 3. `WEAVEC_DROPS`
+
+When an owner in a struct is said to leak, and the last thing that could have
+changed it is a call that was given the struct's address, the call may be the
+one that releases it. The fix is `WEAVEC_DROPS` on that parameter, likely.
+When the function's body is in this unit, the dataflow over it says so: no
+owner below the parameter has a block at any of its exits. When it is not,
+the function must return nothing, and there must be one such parameter; the
+unit that has the body contradicts a wrong one, with an error that names the
+parameter.
+
+### 4. A pointer that is moved out
+
+`free(s->name);` leaves `s->name` pointing to a dead block. The fix writes
+`s->name = NULL;` on the next line, with braces if the statement is the whole
+body of a loop or a branch.
+
+It is certain when the block is released there, by the library or by a
+function of this unit that releases what it is given on every path, and when
+it goes to a local, since where it goes from there is this function's to say.
+It is a *choice* when the block goes to another owner: the program may read
+what is left as a reference to it, and null would change what it does.
+
+```c
+push(stack, s->top);   // choice: 's->top' may be read as a reference later
+free(s->name);         // certain
+```
+
+An owner that is moved out of a struct before the struct itself is released
+or given away is cleared as a certain fix too: nothing reads it again.
+
+### 5. What a survey reads
+
+Under a survey (`weavec check`, `weavec fix`) the functions that are not safe
+yet are checked as if they were, and so are read as safe by their callers:
+what a function leaves in the owners it returns (RFC 0043 amendment 19) is
+known of each function of the unit.
+
+### 6. Gates
+
+- **G1** The vector above, the guide's `names.c`, a linked list, a hash map
+  with chains, and a tree, each written with no annotation: `weavec fix`
+  leaves no error that is not a real defect of the file.
+- **G2** cJSON, lz4 and zlib: the ownership errors before and after, the
+  annotations written, and those withdrawn. A sample of those kept is read
+  by hand; a wrong one that the rules accepted is a bug in this RFC.
+- **G3** No fix breaks a compile.
+
+## Annotation surface
+
+None is added.
+
+## Diagnostics
+
+The notes of the errors in §1 end in the fix, as RFC 0049 §4 says:
+
+```text
+v.c:31:8: error: 'v' is released by 'free' and is not an owner [weavec-safe:owner-source]
+v.h:9:26: note: fix (likely): declare it 'struct vec *WEAVEC_OWNED v', and at v.c:28:27; its block is released here
+```
+
+## Drawbacks
+
+- `weavec fix` now changes what a header says about ownership, which is a
+  project's interface. It is what the header's callers have to know.
+- The clearing store is one more line in destructors.
+
+## Alternatives
+
+- **Infer owners and write nothing.** An owner would then be a fact that no
+  declaration shows, that changes with a body in another file, and that a
+  reader cannot check. Rust, too, makes signatures explicit.
+- **Names** (`_free`, `_destroy`, `_new`). They are right often and wrong
+  silently.
+
+## Prior art
+
+RFC 0049's bounds from uses; Laertes and CRustS, which rewrite raw pointers
+to owned ones after `c2rust`; Clang's `-Wunsafe-buffer-usage` fix-its; the
+Clang Static Analyzer's `ownership_returns` and `ownership_takes`, which are
+written by hand.
+
+## Unresolved questions
+
+None.
+
+## Future work
+
+- `WEAVEC_LIFETIMEBOUND` from uses in C, as E7 and E8 give it in C++.

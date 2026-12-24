@@ -27,6 +27,7 @@
 #   pflag    ::= 'bytes(' term ')' | 'count(' term ')' | 'str' | 'null-ok'
 #              | 'null-if-zero(' term ')' | 'release' | 'realloc'
 #              | 'scan' | 'scan(' term ')' | 'owner' | 'kept'
+#              | 'into(a' N ')'
 #   result   ::= 'void' | 'int' [ ':value(' term ')' ]
 #              | 'ptr' [ ':owned' | ':str' | ':bytes(' term ')' | ':of(a' N ')'
 #                      | ':table(' INT ',' INT ')' ]
@@ -76,6 +77,8 @@
 #                    guarded and null is allowed.
 #   kept             (RFC 0057 section 4.2) the callee keeps the pointer past
 #                    its return, as a parameter declared WEAVEC_ESCAPES does.
+#   into(aN)         the pointer the call stores behind this one points into
+#                    what argument N points to (strtol's end pointer).
 #
 # RESULTS
 #   void, int, ptr   no result, any non-pointer result, a pointer.
@@ -292,7 +295,7 @@ posix_memalign (w:bytes(8):owner, int, int) -> int;
 canonicalize_file_name (r:str:null-ok) -> ptr:owned;
 # What realpath writes (up to PATH_MAX bytes, at most one terminated path)
 # only the call knows: its wrapper writes through a buffer of its own.
-realpath (r:str:null-ok, w:null-ok) -> ptr wrapper(realpath) \
+realpath (r:str:null-ok, w:null-ok) -> ptr:of(a1) wrapper(realpath) \
     chk(__realpath_chk:0,1,size);
 
 strdup (r:str) -> ptr:owned;
@@ -312,7 +315,7 @@ getdelim (rw:null-ok:bytes(8):owner, rw:null-ok, int, rw) -> int \
 tempnam (r:str:null-ok, r:str:null-ok) -> ptr:owned;
 
 # getcwd(NULL, n) allocates (glibc, BSD, macOS).
-getcwd (w:null-ok:bytes(a1), int) -> ptr chk(__getcwd_chk:0,1,size);
+getcwd (w:null-ok:bytes(a1), int) -> ptr:of(a0) chk(__getcwd_chk:0,1,size);
 
 backtrace (w:bytes(a1*8), int) -> int;
 backtrace_symbols (r:bytes(a1*8), int) -> ptr;
@@ -323,52 +326,52 @@ backtrace_symbols_fd (r:bytes(a1*8), int, int) -> void;
 #============================================================================
 
 memcpy (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr disjoint(0,1,a2) chk(__builtin___memcpy_chk:0,1,2,size) \
+    ptr:of(a0) disjoint(0,1,a2) chk(__builtin___memcpy_chk:0,1,2,size) \
     chk(__memcpy_chk:0,1,2,size);
 memmove (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr chk(__builtin___memmove_chk:0,1,2,size) \
+    ptr:of(a0) chk(__builtin___memmove_chk:0,1,2,size) \
     chk(__memmove_chk:0,1,2,size);
-memset (w:bytes(a2):null-if-zero(a2), int, int) -> ptr fills(a1) \
+memset (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0) fills(a1) \
     chk(__builtin___memset_chk:0,1,2,size) chk(__memset_chk:0,1,2,size);
-memset_explicit (w:bytes(a2):null-if-zero(a2), int, int) -> ptr fills(a1);
+memset_explicit (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0) fills(a1);
 memcmp (r:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
     int;
 # RFC 0038 section 2: memchr reads up to the match, or all n bytes.
-memchr (r:scan:bytes(a2):null-if-zero(a2), int, int) -> ptr;
-memrchr (r:bytes(a2):null-if-zero(a2), int, int) -> ptr;
+memchr (r:scan:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0);
+memrchr (r:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0);
 # GNU: searches without a bound for a byte the caller promises is there.
-rawmemchr (r:scan, int) -> ptr;
+rawmemchr (r:scan, int) -> ptr:of(a0);
 memmem (r:bytes(a1):null-if-zero(a1), int, r:bytes(a3):null-if-zero(a3), int) \
-    -> ptr;
+    -> ptr:of(a0);
 mempcpy (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr disjoint(0,1,a2) chk(__builtin___mempcpy_chk:0,1,2,size) \
+    ptr:of(a0) disjoint(0,1,a2) chk(__builtin___mempcpy_chk:0,1,2,size) \
     chk(__mempcpy_chk:0,1,2,size);
 # memccpy stops after the byte c; a NUL-terminated source bounds the read for
 # the common c == 0 use, and a source without c or NUL is read for n bytes.
 memccpy (w:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), \
-    r:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), int, int) -> ptr \
+    r:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), int, int) -> ptr:of(a0) \
     disjoint(0,1,min(a3,strlen(a1)+1)) \
     chk(__builtin___memccpy_chk:0,1,2,3,size);
-strcpy (w:bytes(strlen(a1)+1), r:str) -> ptr disjoint(0,1,strlen(a1)+1) \
+strcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:of(a0) disjoint(0,1,strlen(a1)+1) \
     wrapper(strcpy) chk(__builtin___strcpy_chk:0,1,size) \
     chk(__strcpy_chk:0,1,size);
 strncpy (w:bytes(a2):null-if-zero(a2), \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
     chk(__builtin___strncpy_chk:0,1,2,size) chk(__strncpy_chk:0,1,2,size);
-stpcpy (w:bytes(strlen(a1)+1), r:str) -> ptr disjoint(0,1,strlen(a1)+1) \
+stpcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:of(a0) disjoint(0,1,strlen(a1)+1) \
     wrapper(stpcpy) chk(__builtin___stpcpy_chk:0,1,size) \
     chk(__stpcpy_chk:0,1,size) chk(__stpcpy:0,1);
 stpncpy (w:bytes(a2):null-if-zero(a2), \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
     chk(__builtin___stpncpy_chk:0,1,2,size) chk(__stpncpy_chk:0,1,2,size) \
     chk(__stpncpy:0,1,2);
-strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr \
+strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:of(a0) \
     disjoint(0,1,strlen(a0)+strlen(a1)+1) wrapper(strcat) \
     chk(__builtin___strcat_chk:0,1,size) chk(__strcat_chk:0,1,size);
 strncat (rw:bytes(strlen(a0)+min(a2,strlen(a1))+1):str, \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     disjoint(0,1,strlen(a0)+min(a2,strlen(a1))+1) \
     chk(__builtin___strncat_chk:0,1,2,size) chk(__strncat_chk:0,1,2,size);
 # BSD, glibc 2.38: the whole source is read to compute the result.
@@ -392,21 +395,21 @@ strverscmp (r:str, r:str) -> int;
 # RFC 0038 section 2: a search reads the string up to where it stopped (the
 # match, or the terminator when the result is null); strstr also reads the
 # needle's length from the match. strrchr reads the whole string.
-strchr (r:str:scan, int) -> ptr;
-strrchr (r:str, int) -> ptr;
-strchrnul (r:str:scan, int) -> ptr;
-strstr (r:scan(strlen(a1)), r:str) -> ptr;
-strcasestr (r:scan(strlen(a1)), r:str) -> ptr;
-strpbrk (r:scan, r:str) -> ptr;
+strchr (r:str:scan, int) -> ptr:of(a0);
+strrchr (r:str, int) -> ptr:of(a0);
+strchrnul (r:str:scan, int) -> ptr:of(a0);
+strstr (r:scan(strlen(a1)), r:str) -> ptr:of(a0);
+strcasestr (r:scan(strlen(a1)), r:str) -> ptr:of(a0);
+strpbrk (r:scan, r:str) -> ptr:of(a0);
 strspn (r:scan, r:str) -> int;
 strcspn (r:scan, r:str) -> int;
-strtok (rw:str:null-ok, r:str) -> ptr unshared;
-strtok_r (rw:str:null-ok, r:str, rw:bytes(8)) -> ptr chk(__strtok_r:0,1,2);
-strsep (rw, r:str) -> ptr;
+strtok (rw:str:null-ok, r:str) -> ptr:of(a0) unshared;
+strtok_r (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) chk(__strtok_r:0,1,2);
+strsep (rw, r:str) -> ptr:of(a0);
 # GNU: the message is in buf or in static storage. XSI: an int result.
 # RFC 0046 section 1: strerror's result is a buffer every caller shares.
 strerror (int) -> ptr unshared;
-strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> ptr;
+strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> ptr:of(a1);
 strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> int;
 explicit_bzero (w:bytes(a1):null-if-zero(a1), int) -> void fills(0) \
     chk(__explicit_bzero_chk:0,1,size);
@@ -418,8 +421,8 @@ bcopy (r:bytes(a2):null-if-zero(a2), w:bytes(a2):null-if-zero(a2), int) -> \
     void;
 bcmp (r:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
     int chk(__memcmpeq:0,1,2);
-index (r:str:scan, int) -> ptr;
-rindex (r:str, int) -> ptr;
+index (r:str:scan, int) -> ptr:of(a0);
+rindex (r:str, int) -> ptr:of(a0);
 strcasecmp (r:str, r:str) -> int wrapper(strcasecmp);
 strncasecmp (r:bytes(min(a2,strlen(a0)+1)):null-if-zero(a2), \
     r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> int \
@@ -469,11 +472,11 @@ ungetc (int, rw) -> int;
 fputc (int, rw) -> int;
 putc (int, rw) -> int;
 putc_unlocked (int, rw) -> int;
-fgets (w:bytes(a1):null-if-zero(a1), int, rw) -> ptr \
+fgets (w:bytes(a1):null-if-zero(a1), int, rw) -> ptr:of(a0) \
     chk(__fgets_chk:0,size,1,2);
 # gets has no bound: its wrapper checks each byte before it writes it (C11
 # removed gets).
-gets (w) -> ptr wrapper(gets) chk(__gets_chk:0,size);
+gets (w) -> ptr:of(a0) wrapper(gets) chk(__gets_chk:0,size);
 # BSD: the line is in the stream's buffer, not terminated.
 fgetln (rw, w) -> ptr;
 fread (w:bytes(a1*a2):null-if-zero(a1*a2), int, int, rw) -> int \
@@ -528,8 +531,8 @@ vsscanf (r:str, r:str, other) -> int scanf(1,2) wrapper(vsscanf) \
 remove (r:str) -> int;
 rename (r:str, r:str) -> int;
 renameat (int, r:str, int, r:str) -> int;
-tmpnam (w:null-ok) -> ptr unshared;
-ctermid (w:null-ok) -> ptr;
+tmpnam (w:null-ok) -> ptr:of(a0) unshared;
+ctermid (w:null-ok) -> ptr:of(a0);
 
 #============================================================================
 # <stdlib.h>, <inttypes.h>: conversions, environment, sorting, exit
@@ -541,21 +544,21 @@ atoll (r:str) -> int wrapper(atoll);
 atof (r:str) -> int wrapper(atof);
 # The end pointer points into the string; glibc renames the integer forms
 # for C23 semantics.
-strtol (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtol) \
+strtol (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtol) \
     chk(__isoc23_strtol:0,1,2);
-strtoll (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoll) \
+strtoll (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoll) \
     chk(__isoc23_strtoll:0,1,2);
-strtoul (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoul) \
+strtoul (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoul) \
     chk(__isoc23_strtoul:0,1,2);
-strtoull (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoull) \
+strtoull (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoull) \
     chk(__isoc23_strtoull:0,1,2);
-strtod (r:str, w:null-ok:bytes(8)) -> int wrapper(strtod);
-strtof (r:str, w:null-ok:bytes(8)) -> int wrapper(strtof);
-strtold (r:str, w:null-ok:bytes(8)) -> int wrapper(strtold);
+strtod (r:str, w:null-ok:bytes(8):into(a0)) -> int wrapper(strtod);
+strtof (r:str, w:null-ok:bytes(8):into(a0)) -> int wrapper(strtof);
+strtold (r:str, w:null-ok:bytes(8):into(a0)) -> int wrapper(strtold);
 # gcvt writes its digits into a buffer its caller gives without a size: its
 # wrapper writes them through one of its own.
 # An array field's limit too (RFC 0037 amendment 16).
-gcvt (other, int, w) -> ptr wrapper(gcvt, limit);
+gcvt (other, int, w) -> ptr:of(a2) wrapper(gcvt, limit);
 getenv (r:str:null-ok) -> ptr;
 # RFC 0046 section 1: one generator every caller shares.
 rand () -> int unshared;
@@ -573,7 +576,7 @@ qsort_r (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn, none:null-ok) -> \
 qsort_r (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, none:null-ok, fn) -> \
     void permutes;
 bsearch (none:null-ok, r:bytes(a2*a3):null-if-zero(a2*a3), int, int, fn) -> \
-    ptr;
+    ptr:of(a1);
 mblen (r:bytes(min(a1,strlen(a0)+1)):null-ok, int) -> int;
 mbtowc (w:null-ok, r:bytes(min(a2,strlen(a1)+1)):null-ok, int) -> int;
 wctomb (w:null-ok, int) -> int chk(__wctomb_chk:0,1,size);
@@ -587,8 +590,8 @@ wcstombs (w:bytes(a2):null-ok, r:str, int) -> int \
 mkstemp (rw:str) -> int;
 mkostemp (rw:str, int) -> int;
 mkstemps (rw:str, int) -> int;
-mkdtemp (rw:str) -> ptr;
-mktemp (rw:str) -> ptr;
+mkdtemp (rw:str) -> ptr:of(a0);
+mktemp (rw:str) -> ptr:of(a0);
 rand_r (rw) -> int;
 # The library keeps using the state array after the call.
 # The generator keeps the state array.
@@ -607,9 +610,9 @@ getloadavg (w:bytes(min(a1,3)*8):null-if-zero(a1), int) -> int;
 setprogname (r:str) -> void;
 ptsname_r (int, w:bytes(a2):null-ok, int) -> int;
 
-strtoimax (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoimax) \
+strtoimax (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoimax) \
     chk(__isoc23_strtoimax:0,1,2);
-strtoumax (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoumax) \
+strtoumax (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoumax) \
     chk(__isoc23_strtoumax:0,1,2);
 
 #============================================================================
@@ -630,7 +633,7 @@ unlink (r:str) -> int;
 unlinkat (int, r:str, int) -> int;
 rmdir (r:str) -> int;
 chdir (r:str) -> int;
-getwd (w) -> ptr;
+getwd (w) -> ptr:of(a0);
 readlink (r:str, w:bytes(a2):null-if-zero(a2), int) -> int \
     chk(__readlink_chk:0,1,2,size);
 readlinkat (int, r:str, w:bytes(a3):null-if-zero(a3), int) -> int \
@@ -732,14 +735,14 @@ asctime (r) -> ptr unshared;
 ctime (r) -> ptr unshared;
 gmtime (r) -> ptr unshared;
 localtime (r) -> ptr unshared;
-asctime_r (r, w:bytes(26)) -> ptr;
-ctime_r (r, w:bytes(26)) -> ptr;
-gmtime_r (r, w) -> ptr wrapper(gmtime_r);
-localtime_r (r, w) -> ptr wrapper(localtime_r);
+asctime_r (r, w:bytes(26)) -> ptr:of(a1);
+ctime_r (r, w:bytes(26)) -> ptr:of(a1);
+gmtime_r (r, w) -> ptr:of(a1) wrapper(gmtime_r);
+localtime_r (r, w) -> ptr:of(a1) wrapper(localtime_r);
 strftime (w:bytes(a1):null-if-zero(a1), int, r:str, r) -> int;
 strftime_l (w:bytes(a1):null-if-zero(a1), int, r:str, r, none:null-ok) -> \
     int;
-strptime (r:str, r:str, w) -> ptr;
+strptime (r:str, r:str, w) -> ptr:of(a0);
 timespec_get (w, int) -> int;
 timespec_getres (w:null-ok, int) -> int;
 clock_gettime (int, w) -> int;
@@ -793,8 +796,8 @@ iconv (none, rw:null-ok, rw:null-ok, rw:null-ok, rw:null-ok) -> int;
 
 # POSIX basename and dirname may modify the path; glibc's libgen.h renames
 # basename to __xpg_basename.
-basename (rw:str:null-ok) -> ptr chk(__xpg_basename:0);
-dirname (rw:str:null-ok) -> ptr;
+basename (rw:str:null-ok) -> ptr:of(a0) chk(__xpg_basename:0);
+dirname (rw:str:null-ok) -> ptr:of(a0);
 
 regcomp (w, r:str, int) -> int;
 regexec (r, r:str, int, w:bytes(a2*8):null-ok, int) -> int;
@@ -970,8 +973,8 @@ tsearch (none:null-ok:kept, rw:null-ok, fn) -> ptr;
 tfind (none:null-ok, r:null-ok, fn) -> ptr;
 tdelete (none:null-ok, rw:null-ok, fn) -> ptr;
 # The element count is behind a pointer, which no term can read.
-lfind (none:null-ok, r:null-ok, rw, int, fn) -> ptr;
-lsearch (none:null-ok, rw, rw, int, fn) -> ptr;
+lfind (none:null-ok, r:null-ok, rw, int, fn) -> ptr:of(a1);
+lsearch (none:null-ok, rw, rw, int, fn) -> ptr:of(a1);
 
 ftw (r:str, fn, int) -> int;
 nftw (r:str, fn, int, int) -> int;
@@ -1039,7 +1042,7 @@ getprotobyname (r:str) -> ptr;
 herror (r:str:null-ok) -> void;
 
 # The address size depends on the family (4 or 16 bytes): one element.
-inet_ntop (int, r, w:bytes(a3), int) -> ptr wrapper(inet_ntop);
+inet_ntop (int, r, w:bytes(a3), int) -> ptr:of(a2) wrapper(inet_ntop);
 inet_pton (int, r:str, w) -> int wrapper(inet_pton);
 inet_addr (r:str) -> int;
 inet_aton (r:str, w:null-ok) -> int;
@@ -1048,7 +1051,7 @@ inet_network (r:str) -> int;
 getifaddrs (w:bytes(8)) -> int;
 
 if_nametoindex (r:str) -> int;
-if_indextoname (int, w) -> ptr wrapper(if_indextoname);
+if_indextoname (int, w) -> ptr:of(a1) wrapper(if_indextoname);
 
 # The wrappers check the iovec array and the buffers it names (RFC 0037
 # section 5).
@@ -1075,8 +1078,8 @@ sysctlbyname (r:str, w:null-ok, rw:null-ok, r:null-ok, int) -> int \
     wrapper(sysctlbyname);
 # Darwin.
 sysctl (r, int, w:null-ok, rw:null-ok, r:null-ok, int) -> int wrapper(sysctl);
-basename_r (r:str:null-ok, w) -> ptr wrapper(basename_r);
-dirname_r (r:str:null-ok, w) -> ptr wrapper(dirname_r);
+basename_r (r:str:null-ok, w) -> ptr:of(a1) wrapper(basename_r);
+dirname_r (r:str:null-ok, w) -> ptr:of(a1) wrapper(dirname_r);
 sprintf_l (w, none:null-ok, r:str, ...) -> int printf(2,3) wrapper(sprintf_l);
 snprintf_l (w:bytes(a1):null-if-zero(a1), int, none:null-ok, r:str, ...) -> \
     int printf(3,4) wrapper(snprintf_l);
@@ -1116,18 +1119,18 @@ fts_set (rw, rw, int) -> int;
 wcslen (r:str) -> int:value(strlen(a0)) wide;
 wcsnlen (r:count(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> \
     int:value(min(a1,strlen(a0))) wide;
-wcscpy (w:count(strlen(a1)+1), r:str) -> ptr chk(__wcscpy_chk:0,1,size) wide;
+wcscpy (w:count(strlen(a1)+1), r:str) -> ptr:of(a0) chk(__wcscpy_chk:0,1,size) wide;
 wcsncpy (w:count(a2):null-if-zero(a2), \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     chk(__wcsncpy_chk:0,1,2,size) wide;
-wcpcpy (w:count(strlen(a1)+1), r:str) -> ptr chk(__wcpcpy_chk:0,1,size) wide;
+wcpcpy (w:count(strlen(a1)+1), r:str) -> ptr:of(a0) chk(__wcpcpy_chk:0,1,size) wide;
 wcpncpy (w:count(a2):null-if-zero(a2), \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     chk(__wcpncpy_chk:0,1,2,size) wide;
-wcscat (rw:count(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr \
+wcscat (rw:count(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:of(a0) \
     chk(__wcscat_chk:0,1,size) wide;
 wcsncat (rw:count(strlen(a0)+min(a2,strlen(a1))+1):str, \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     chk(__wcsncat_chk:0,1,2,size) wide;
 wcscmp (r:str, r:str) -> int wide;
 wcsncmp (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
@@ -1137,36 +1140,36 @@ wcsncasecmp (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
     r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> int wide;
 wcscoll (r:str, r:str) -> int wide;
 wcsxfrm (w:count(a2):null-if-zero(a2), r:str, int) -> int wide;
-wcschr (r:str:scan, int) -> ptr wide;
-wcsrchr (r:str, int) -> ptr wide;
-wcsstr (r:scan(strlen(a1)), r:str) -> ptr wide;
-wcspbrk (r:scan, r:str) -> ptr wide;
+wcschr (r:str:scan, int) -> ptr:of(a0) wide;
+wcsrchr (r:str, int) -> ptr:of(a0) wide;
+wcsstr (r:scan(strlen(a1)), r:str) -> ptr:of(a0) wide;
+wcspbrk (r:scan, r:str) -> ptr:of(a0) wide;
 wcsspn (r:scan, r:str) -> int wide;
 wcscspn (r:scan, r:str) -> int wide;
-wcstok (rw:str:null-ok, r:str, rw:bytes(8)) -> ptr wide;
+wcstok (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) wide;
 wcswidth (r:count(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> int wide;
 wmemcpy (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr chk(__wmemcpy_chk:0,1,2,size) wide;
+    ptr:of(a0) chk(__wmemcpy_chk:0,1,2,size) wide;
 wmemmove (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr chk(__wmemmove_chk:0,1,2,size) wide;
-wmemset (w:count(a2):null-if-zero(a2), int, int) -> ptr \
+    ptr:of(a0) chk(__wmemmove_chk:0,1,2,size) wide;
+wmemset (w:count(a2):null-if-zero(a2), int, int) -> ptr:of(a0) \
     chk(__wmemset_chk:0,1,2,size) wide;
 wmemcmp (r:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
     int wide;
-wmemchr (r:scan:count(a2):null-if-zero(a2), int, int) -> ptr wide;
+wmemchr (r:scan:count(a2):null-if-zero(a2), int, int) -> ptr:of(a0) wide;
 wmempcpy (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr chk(__wmempcpy_chk:0,1,2,size) wide;
-wcstol (r:str, w:null-ok:bytes(8), int) -> int chk(__isoc23_wcstol:0,1,2) \
+    ptr:of(a0) chk(__wmempcpy_chk:0,1,2,size) wide;
+wcstol (r:str, w:null-ok:bytes(8):into(a0), int) -> int chk(__isoc23_wcstol:0,1,2) \
     wide;
-wcstoll (r:str, w:null-ok:bytes(8), int) -> int chk(__isoc23_wcstoll:0,1,2) \
+wcstoll (r:str, w:null-ok:bytes(8):into(a0), int) -> int chk(__isoc23_wcstoll:0,1,2) \
     wide;
-wcstoul (r:str, w:null-ok:bytes(8), int) -> int chk(__isoc23_wcstoul:0,1,2) \
+wcstoul (r:str, w:null-ok:bytes(8):into(a0), int) -> int chk(__isoc23_wcstoul:0,1,2) \
     wide;
-wcstoull (r:str, w:null-ok:bytes(8), int) -> int chk(__isoc23_wcstoull:0,1,2) \
+wcstoull (r:str, w:null-ok:bytes(8):into(a0), int) -> int chk(__isoc23_wcstoull:0,1,2) \
     wide;
-wcstod (r:str, w:null-ok:bytes(8)) -> int wide;
-wcstof (r:str, w:null-ok:bytes(8)) -> int wide;
-wcstold (r:str, w:null-ok:bytes(8)) -> int wide;
+wcstod (r:str, w:null-ok:bytes(8):into(a0)) -> int wide;
+wcstof (r:str, w:null-ok:bytes(8):into(a0)) -> int wide;
+wcstold (r:str, w:null-ok:bytes(8):into(a0)) -> int wide;
 mbsinit (r:null-ok) -> int wide;
 # Their strings are multibyte (narrow): not 'wide' (RFC 0037 §5 scans wide
 # strings in elements).
@@ -1189,7 +1192,7 @@ getwc (rw) -> int wide;
 fputwc (int, rw) -> int wide;
 putwc (int, rw) -> int wide;
 ungetwc (int, rw) -> int wide;
-fgetws (w:count(a1):null-if-zero(a1), int, rw) -> ptr \
+fgetws (w:count(a1):null-if-zero(a1), int, rw) -> ptr:of(a0) \
     chk(__fgetws_chk:0,size,1,2) wide;
 fputws (r:str, rw) -> int wide;
 fwide (rw, int) -> int wide;
@@ -1373,10 +1376,10 @@ wcsncasecmp_l (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
     r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int, handle) -> int wide;
 wcscoll_l (r:str, r:str, handle) -> int wide;
 wcsxfrm_l (w:count(a2):null-if-zero(a2), r:str, int, handle) -> int wide;
-wcswcs (r:scan(strlen(a1)), r:str) -> ptr wide;
-wcstoimax (r:str, w:null-ok:bytes(8), int) -> int \
+wcswcs (r:scan(strlen(a1)), r:str) -> ptr:of(a0) wide;
+wcstoimax (r:str, w:null-ok:bytes(8):into(a0), int) -> int \
     chk(__isoc23_wcstoimax:0,1,2) wide;
-wcstoumax (r:str, w:null-ok:bytes(8), int) -> int \
+wcstoumax (r:str, w:null-ok:bytes(8):into(a0), int) -> int \
     chk(__isoc23_wcstoumax:0,1,2) wide;
 
 # <dirent.h>, <dlfcn.h>, <sys/mman.h>, <iconv.h>, <time.h>, <sys/times.h>
@@ -1417,7 +1420,7 @@ freeifaddrs (handle) -> void;
 getifmaddrs (w:bytes(8)) -> int;
 freeifmaddrs (handle) -> void;
 # CMSG_NXTHDR.
-__cmsg_nxthdr (r, r) -> ptr;
+__cmsg_nxthdr (r, r) -> ptr:of(a0);
 
 # <search.h>: insque links the element it is given into the caller's list.
 hsearch (other, int) -> ptr unshared;

@@ -1265,6 +1265,36 @@ conversion agents reported (S7). They override the body.
     - **Values.** `(f(), p)`, `({ …; p; })` and `a = b = p` have the origin of
       the value they give; a borrow made from the first was not followed, and
       the last left two owners.
+19. **From a trial of Safe C (a program written for it by an agent).**
+    - **What a function of the unit leaves in owners.** §2 decides each rule
+      inside one function, from declarations. One fact now comes from another
+      function's body: which owners in the block, or in the struct, that a
+      function returns are null at every return. It is computed by the
+      same dataflow, run on the callee without reporting, only for a safe
+      function defined in the unit that no other definition may replace; a
+      function that calls itself, a chain more than eight calls deep, or a
+      flow that does not settle says nothing. A caller of a constructor sets
+      the fields it left null (`struct node *n = new_node(); n->name =
+      strdup(s);`), whose old values it had to release.
+    - **`c ? f() : g()`**, whose arms are each an owned result or null, is an
+      owned result. Any other owner through `?:` is still `owner-source`.
+    - **A borrow of a place the function names is that place.** After
+      `struct list *l = context;` or `struct item *it = b->it;`, `it->name`
+      is `b->it->name`: it may be released and assigned later, a call that
+      takes `it` changes what is below `b->it`, and errors say both names. It
+      stops being so where paths give the borrow different values, where it
+      is stepped or its address is taken, and where it ends or its block
+      moves. A `void *` parameter is seen as another type only if the
+      function reads it once.
+    - **Parameters given another value (§5)** were those assigned. One that
+      is stepped (`it++`, `it += n`), or whose address is passed on, is now
+      too: `free(it->name); it++; it->name = NULL;` left the first element
+      with a released pointer, and was accepted. What was known of the owners
+      below a borrow is forgotten when it is given another value.
+    - **owner-slot's fix (RFC 0049)** is certain: the assignment, right after
+      the statement. It is not proposed where naming the place again would
+      repeat an effect other than `--n`, nor for `realloc`, whose slot still
+      owns the block if it fails.
 
 ## Measured gates
 

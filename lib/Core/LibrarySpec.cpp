@@ -686,6 +686,15 @@ std::optional<LibraryParam> LibrarySpecParser::parseParam() {
       param.owner = true;
     } else if (flag == "kept") {
       param.kept = true;
+    } else if (flag == "into") {
+      if (!expect('(', "after 'into'") || !accept('a')) {
+        fail("expected 'into(aN)'");
+        return std::nullopt;
+      }
+      const auto argument = index("an argument index");
+      if (!argument || !expect(')', "after 'into(aN'"))
+        return std::nullopt;
+      param.into = argument;
     } else {
       fail("unknown parameter flag '" + flag + "'");
       return std::nullopt;
@@ -995,6 +1004,14 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
        entry.params[*entry.resultOf].type != LibraryParam::Type::Pointer))
     return fail("'ptr:of(a" + std::to_string(*entry.resultOf) +
                 ")' names no pointer parameter");
+  for (const LibraryParam &param : entry.params)
+    if (param.into &&
+        ((param.access != LibraryParam::Access::Write &&
+          param.access != LibraryParam::Access::ReadWrite) ||
+         *param.into >= entry.params.size() ||
+         entry.params[*param.into].type != LibraryParam::Type::Pointer))
+      return fail("'into(a" + std::to_string(*param.into) +
+                  ")' needs a written parameter and names a pointer one");
   if (entry.fills && !validateTerm(entry, *entry.fills, "'fills'"))
     return false;
   if ((entry.fills || entry.permutes) &&

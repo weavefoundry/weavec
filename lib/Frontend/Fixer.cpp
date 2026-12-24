@@ -237,13 +237,16 @@ struct Fixer {
   merge(std::map<std::string, std::string> &choices) {
     std::map<std::string, std::vector<const RuleFix *>> proposed;
     const auto propose = [&](const std::vector<RuleFix> &fixes) {
-      if (fixes.empty())
-        return;
-      const RuleFix &first = fixes.front();
-      if (first.level != "choice" && !withdrawn.contains(keyOf(first)) &&
-          !applied.contains(keyOf(first)) &&
-          (!certainOnly || first.level == "certain"))
-        proposed[keyOf(first)].push_back(&first);
+      for (const RuleFix &fix : fixes) {
+        if (fix.level != "choice" && !withdrawn.contains(keyOf(fix)) &&
+            !applied.contains(keyOf(fix)) &&
+            (!certainOnly || fix.level == "certain"))
+          proposed[keyOf(fix)].push_back(&fix);
+        // The others are other ways, but for owners (RFC 0061 §2): a block
+        // that comes from several places needs each of them.
+        if (!llvm::StringRef(fix.aspect).starts_with("owned"))
+          break;
+      }
     };
     // Where a unit shows that a member is a view's, which another unit that
     // reads the same header may not see.

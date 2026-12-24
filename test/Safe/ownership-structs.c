@@ -128,7 +128,7 @@ void element(struct items *l, size_t i) {
   item_drop(&it);
 }
 // CHECK: error: the owners in 'l->at[i]' are moved out and it still holds them [weavec-safe:owner-slot]
-// CHECK: note: assign it in the next statement: 'l->at[i] = (struct item){0};', or another of its elements to swap them
+// CHECK: note: fix (certain): write 'l->at[i] = (struct item){0};' next, or another of its elements to swap them
 struct item element_taken(struct items *l, size_t i) {
   struct item it = l->at[i];
   l->at[i] = (struct item){0};

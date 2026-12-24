@@ -1463,6 +1463,11 @@ building it and from what the gates found. They override the body.
     is hashed with an index of the types the unit used `->` on before, so
     two units that read one header disagreed.
 
+21. **`lifetimebound` is part of a function's entry (§5.1).** The record
+    printed it and did not hash it. A unit whose declaration leaves it out
+    keeps a local it passes in its own frame, and reads it through the result
+    after the local's scope (`test/Driver/definitions-lifetime.c`).
+
 ## Measured gates
 
 Measured on darwin-arm64 (Homebrew LLVM 23.1, the `dev` preset) on

@@ -192,6 +192,9 @@ struct LibraryParam {
   /// callee is given no byte of the caller's (a `FILE *`, a pointer to an
   /// incomplete type). Its `access` is `None` and null is allowed.
   bool handle = false;
+  /// `into(aN)`: the pointer the call stores behind this one points into
+  /// what argument N points to (`strtol`'s end pointer).
+  std::optional<std::uint8_t> into;
 
   friend bool operator==(const LibraryParam &, const LibraryParam &) = default;
 };
