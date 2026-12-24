@@ -140,7 +140,7 @@ This project is done. The fixer made two changes, and marked both files:
 
 A `Slice` borrows its text, so the compiler now stops you from keeping one too long. `attach` keeps the pointer it is given, and now says so.
 
-The fixer edits every declaration, runs the rules again on each file that includes it, and repeats until nothing changes. If one of its guesses leads to an error it cannot fix, it takes the guess back. `--dry-run` shows the changes and writes none, `--only=src/` keeps it out of other people's code, and `-j8` runs eight at a time. Review the result as you would a colleague's.
+The fixer edits every declaration, runs the rules again on each file that includes it, and repeats until nothing changes. If one of its guesses leads to an error it cannot fix, it takes the guess back. `--only=src/` keeps it out of other people's code, and `-j8` runs eight at a time. Review the result as you would a colleague's.
 
 ## Decide what is left
 

@@ -30,7 +30,7 @@ Put this in your `AGENTS.md`, `CLAUDE.md` or its equivalent, and change the path
 
 ## Give it output it can read
 
-Errors come as text, or as SARIF:
+Errors come as text, or as SARIF, which Clang still calls unstable:
 
 ```sh
 weavec-cc -fsyntax-only -fweavec-safe -fdiagnostics-format=sarif app.c

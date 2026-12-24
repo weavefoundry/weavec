@@ -26,7 +26,9 @@ content layout, checked examples, browser tests and deployment.
 
 Pages are in `pages/`. The build also imports the files below, the RFCs, the
 rules in `resources/safe/` and the changelog into `.generated/`; do not edit or
-commit that directory.
+commit that directory. [unreleased.md](unreleased.md) is the list of changes on
+the main branch that no release has yet. It is shown above the release notes
+until the next version is out.
 
 ## Compiler and design documentation
 
