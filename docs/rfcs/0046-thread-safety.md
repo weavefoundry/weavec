@@ -1330,6 +1330,16 @@ building it and from what the gates found. They override the body.
     of a member by reference, `this` or a reference to a member as an
     argument. `done_ = std::async(std::launch::async, [port] { … })` asks
     nothing of the class.
+23. **A `const` global of views (§4).** One whose value is made when the
+    program starts was refused if it held a view (`const std::vector<Case>`
+    of a struct with two `std::string_view`s), and the note said to make it
+    `const`. It is immutable if everything it reaches is but for views that
+    only read, and its initializer makes them only from literals and other
+    globals: it names no local, no `thread_local`, makes no view of a
+    temporary (a conversion, a constructor or a braced member given one it
+    does not copy), and calls only functions and constructors whose bodies
+    the unit has and that do the same. For one that is not, the note names
+    the member (a view, a `mutable` one) and what to do with it.
 
 ## Measured gates
 

@@ -94,6 +94,191 @@ constexpr llvm::StringLiteral ThreadShare = "thread-share";
 } // namespace rule
 
 constexpr llvm::StringLiteral Helper = "; or keep this function WEAVEC_GUARDED";
+/// RFC 0046 §4: whether the initializer of a global with static storage
+/// gives what it makes only views of literals and of other globals: it names
+/// no local, no `thread_local`, and makes no view of a temporary. The
+/// functions and constructors of the program it calls are read too.
+class StaticViews {
+public:
+  explicit StaticViews(CxxKinds &typeKinds) : kinds(typeKinds) {}
+
+  [[nodiscard]] bool only(const clang::Stmt *statement) {
+    return leaves(statement, false);
+  }
+
+private:
+  CxxKinds &kinds;
+  llvm::SmallPtrSet<const clang::FunctionDecl *, 8> seen;
+
+  /// `inner`: in the body of a function the initializer calls, whose locals
+  /// and parameters are its own (what it returns is checked there).
+  [[nodiscard]] bool leaves(const clang::Stmt *statement, bool inner) {
+    if (statement == nullptr)
+      return true;
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement)) {
+      const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+      if (variable == nullptr)
+        return !llvm::isa<clang::BindingDecl>(named->getDecl()) || inner;
+      if (variable->getTLSKind() != clang::VarDecl::TLS_None)
+        return false;
+      const clang::QualType type = variable->getType();
+      return inner || variable->hasGlobalStorage() ||
+             (!type->isReferenceType() && type->isScalarType() &&
+              !type->isAnyPointerType());
+    }
+    if (llvm::isa<clang::CXXThisExpr>(statement))
+      return inner;
+    if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement))
+      return llvm::all_of(lambda->capture_inits(),
+                          [&](const clang::Expr *init) {
+                            return leaves(init, inner);
+                          }) &&
+             leaves(lambda->getBody(), true);
+    if (const auto *argument =
+            llvm::dyn_cast<clang::CXXDefaultArgExpr>(statement))
+      return leaves(argument->getExpr(), true);
+    if (const auto *member =
+            llvm::dyn_cast<clang::CXXDefaultInitExpr>(statement))
+      return leaves(member->getExpr(), true);
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      if (callee == nullptr || !body(*callee))
+        return false;
+      if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+          member != nullptr &&
+          viewsTemporary(*call, member->getImplicitObjectArgument()))
+        return false;
+      if (llvm::any_of(call->arguments(), [&](const clang::Expr *given) {
+            return viewsTemporary(*call, given);
+          }))
+        return false;
+    }
+    if (const auto *construct =
+            llvm::dyn_cast<clang::CXXConstructExpr>(statement))
+      if (!body(*construct->getConstructor()) ||
+          llvm::any_of(construct->arguments(), [&](const clang::Expr *given) {
+            return viewsTemporary(*construct, given);
+          }))
+        return false;
+    return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
+      return leaves(child, inner);
+    });
+  }
+
+  /// A function of the program, whose body is here.
+  [[nodiscard]] bool body(const clang::FunctionDecl &callee) {
+    if (isLibrary(callee)) {
+      const auto *constructor =
+          llvm::dyn_cast<clang::CXXConstructorDecl>(&callee);
+      return made(constructor != nullptr
+                      ? constructor->getFunctionObjectParameterType()
+                      : callee.getReturnType());
+    }
+    if (!seen.insert(callee.getCanonicalDecl()).second)
+      return true;
+    if (const auto *constructor =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(&callee);
+        constructor != nullptr && !constructor->isUserProvided())
+      return constructs(*constructor->getParent());
+    const clang::FunctionDecl *definition = nullptr;
+    if (!callee.hasBody(definition) || definition == nullptr)
+      return false;
+    if (const auto *constructor =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(definition))
+      for (const clang::CXXCtorInitializer *init : constructor->inits())
+        if (!leaves(init->getInit(), true))
+          return false;
+    return leaves(definition->getBody(), true);
+  }
+
+  /// What a class's members are when a constructor says nothing of them.
+  [[nodiscard]] bool constructs(const clang::CXXRecordDecl &record) {
+    return !record.hasDefinition() ||
+           llvm::all_of(record.getDefinition()->fields(),
+                        [&](const clang::FieldDecl *field) {
+                          return leaves(field->getInClassInitializer(), true);
+                        });
+  }
+
+  /// A library function that makes an object of the program
+  /// (`std::make_shared<Named>()`) runs one of its constructors, and the
+  /// object is as immutable as what a `const` path shows of it.
+  [[nodiscard]] bool made(clang::QualType type) {
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+    if (specialization == nullptr || !isLibrary(*specialization))
+      return true;
+    for (const clang::QualType argument :
+         CxxKinds::typeArguments(*specialization)) {
+      const clang::CXXRecordDecl *record = argument->getAsCXXRecordDecl();
+      if (record == nullptr || isLibrary(*record) || !record->hasDefinition())
+        continue;
+      if (!kinds.frozenViews(argument) ||
+          !llvm::all_of(record->getDefinition()->ctors(),
+                        [&](const clang::CXXConstructorDecl *constructor) {
+                          return constructor->isDeleted() ||
+                                 constructor->isCopyOrMoveConstructor() ||
+                                 body(*constructor);
+                        }) ||
+          !constructs(*record))
+        return false;
+    }
+    return true;
+  }
+
+  /// `made`, or what a call of it returns, may view a temporary it is given
+  /// (and does not only copy it).
+  [[nodiscard]] bool viewsTemporary(const clang::Expr &made,
+                                    const clang::Expr *given) {
+    bool temporary = false;
+    for (;;) {
+      given = given->IgnoreParens();
+      if (const auto *bound =
+              llvm::dyn_cast<clang::MaterializeTemporaryExpr>(given)) {
+        temporary = true;
+        given = bound->getSubExpr();
+      } else if (const auto *cast =
+                     llvm::dyn_cast<clang::ImplicitCastExpr>(given)) {
+        given = cast->getSubExpr();
+      } else if (const auto *member =
+                     llvm::dyn_cast<clang::MemberExpr>(given)) {
+        if (member->isArrow())
+          return false;
+        given = member->getBase();
+      } else {
+        break;
+      }
+    }
+    if (!temporary || !kinds.tracked(made.getType()))
+      return false;
+    const clang::QualType type = made.getType();
+    const clang::QualType from = given->getType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || from->isArrayType() ||
+        clang::ASTContext::hasSameUnqualifiedType(type, from))
+      return record == nullptr || from->isArrayType();
+    // A container copies the elements of a list of them, and a library
+    // template what it holds by value.
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+    if (specialization != nullptr && isLibrary(*record)) {
+      const auto *list =
+          llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+              from->getAsCXXRecordDecl());
+      if (list != nullptr && isLibrary(*list) && kinds.holdsOwners(type) &&
+          !kinds.holdsOwners(from))
+        return false;
+      if (llvm::any_of(CxxKinds::typeArguments(*specialization),
+                       [&](clang::QualType argument) {
+                         return clang::ASTContext::hasSameUnqualifiedType(
+                             argument, from);
+                       }))
+        return false;
+    }
+    return kinds.mayBorrow(record, from);
+  }
+};
 
 /// §4: the rules of single expressions, over one safe function's body and
 /// the lambdas in it.
@@ -627,26 +812,66 @@ public:
       visit(variable.getAnyInitializer(), visit);
       return;
     }
+    // One whose value is made when the program starts may view literals and
+    // other globals, and nothing else.
+    if (type.isConstQualified() && kinds.frozenViews(type) &&
+        StaticViews(kinds).only(variable.getAnyInitializer()))
+      return;
     globals.insert(canonical);
-    kinds.want(at, {.kind = Want::Kind::Const,
-                    .declaration = &variable,
-                    .expression = nullptr,
-                    .keeper = nullptr,
-                    .subjects = {}});
+    if (!type.isConstQualified())
+      kinds.want(at, {.kind = Want::Kind::Const,
+                      .declaration = &variable,
+                      .expression = nullptr,
+                      .keeper = nullptr,
+                      .subjects = {}});
     report(at, rule::ThreadShare,
            "every thread can reach the global '" + variable.getNameAsString() +
                "', and '" +
                type.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
                "' is not safe to share",
            at,
-           "make it 'thread_local' if each thread should have its own, "
-           "'const' if it never changes, or a class that locks its members "
-           "(or WEAVEC_GUARDED, which the audit lists); 'weavec "
-           "explain thread-share' shows each");
+           type.isConstQualified()
+               ? thawed(type)
+               : "make it 'thread_local' if each thread should have its own, "
+                 "'const' if it never changes, or a class that locks its "
+                 "members; 'weavec explain thread-share' shows each");
   }
 
 private:
   llvm::DenseSet<const clang::VarDecl *> globals;
+
+  /// Why a global that is `const` already is not immutable.
+  [[nodiscard]] std::string thawed(clang::QualType type) {
+    const std::string own =
+        "; or make the global 'thread_local', and each thread has its own";
+    const clang::FieldDecl *member = kinds.thaws(type);
+    const clang::QualType held = member != nullptr ? member->getType() : type;
+    const std::string spelled =
+        "'" + held.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
+        "'";
+    const std::string what =
+        member == nullptr
+            ? "a 'const' " + spelled
+            : "the member '" + member->getNameAsString() + "' of '" +
+                  member->getParent()->getNameAsString() + "'";
+    if (member != nullptr && member->isMutable())
+      return what +
+             " is 'mutable', so 'const' does not keep it from changing; "
+             "make it a 'std::atomic', or lock it with a 'std::mutex' "
+             "member" +
+             own;
+    if (kinds.tracked(held) && kinds.frozenViews(held))
+      return what + (member != nullptr ? ", a " + spelled + "," : "") +
+             " may view what is not 'const' or what dies first; initialize it "
+             "only from string literals and other 'const' globals, or keep "
+             "what it views ('std::string')" +
+             own;
+    return what + (member != nullptr ? ", a " + spelled + "," : "") +
+           " leads to what can change through a 'const' object; keep the "
+           "value itself, a 'std::shared_ptr<const T>', or a class that locks "
+           "its members" +
+           own;
+  }
 
   void castError(clang::SourceLocation at, const std::string &message,
                  const std::string &fix) {

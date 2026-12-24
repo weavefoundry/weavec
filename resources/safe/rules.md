@@ -2605,6 +2605,13 @@ const std::vector<int> Primes{2, 3, 5};
 static std::atomic<int> Requests{0};
 ```
 
+A `const` global may hold views, such as `std::string_view`, if they come from string literals or from other globals:
+
+```cpp accepted
+struct Case { std::string_view source, expected; };
+const std::vector<Case> Cases{{"1 + 1", "2"}, {"2 * 3", "6"}};
+```
+
 If code outside the rules looks after a global, mark it `WEAVEC_GUARDED`. The audit lists who uses it.
 
 **Fix:** `const` on a global that is never assigned (certain).

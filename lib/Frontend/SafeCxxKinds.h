@@ -247,6 +247,45 @@ public:
     return fact(Fact::Frozen, type);
   }
 
+  /// §4: as `frozen`, of a `const` global whose views name only literals and
+  /// other globals: a view that only reads is no way to a write, and what it
+  /// reads never changes.
+  [[nodiscard]] bool frozenViews(clang::QualType type) {
+    return fact(Fact::FrozenViews, type);
+  }
+
+  /// The member that keeps a `const` object of `type` from being frozen: in
+  /// it, in a base, or in what a library template of it holds.
+  [[nodiscard]] const clang::FieldDecl *thaws(clang::QualType type,
+                                              unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || depth > 8 || frozen(type))
+      return nullptr;
+    if (isLibrary(*record)) {
+      if (const auto *specialization =
+              llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record))
+        for (const clang::QualType argument : typeArguments(*specialization))
+          if (const clang::FieldDecl *found = thaws(argument, depth + 1))
+            return found;
+      return nullptr;
+    }
+    for (const clang::FieldDecl *field : record->fields())
+      if (field->isMutable() ? !shareable(field->getType())
+                             : !frozen(field->getType())) {
+        const clang::FieldDecl *inner = thaws(field->getType(), depth + 1);
+        return inner != nullptr && !field->isMutable() ? inner : field;
+      }
+    for (const clang::CXXBaseSpecifier &base : record->bases())
+      if (const clang::FieldDecl *found = thaws(base.getType(), depth + 1))
+        return found;
+    return nullptr;
+  }
+
   /// An object of `type` has a `mutable` member, which a `const` path can
   /// write.
   [[nodiscard]] bool holdsMutable(clang::QualType type, unsigned depth = 0) {
@@ -1793,7 +1832,8 @@ private:
     Sendable,
     SendableMember,
     Shareable,
-    Frozen
+    Frozen,
+    FrozenViews
   };
   /// Settled facts; one being computed is assumed to hold (a recursive
   /// type), and a result that leaned on such an assumption is kept only if
@@ -1868,13 +1908,18 @@ private:
 
   [[nodiscard]] bool compute(Fact which, clang::QualType type) {
     const bool sends = which == Fact::Sendable || which == Fact::SendableMember;
+    const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
     if (const clang::ArrayType *array = ast.getAsArrayType(type))
       return fact(which, array->getElementType());
     if (type->isFunctionType())
       return false;
-    if (pointerLike(type))
-      return which == Fact::Shareable ? false
-                                      : shareable(type->getPointeeType());
+    if (pointerLike(type)) {
+      const clang::QualType pointee = type->getPointeeType();
+      return which != Fact::Shareable &&
+             (shareable(pointee) ||
+              (which == Fact::FrozenViews && pointee.isConstQualified() &&
+               fact(which, pointee)));
+    }
     if (!type->isRecordType())
       return which != Fact::Shareable;
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
@@ -1883,7 +1928,7 @@ private:
     record = record->getDefinition();
     if (isLibrary(*record))
       return computeLibrary(which, type, *record);
-    if (which != Fact::Shareable && which != Fact::Frozen && sends) {
+    if (sends) {
       return llvm::all_of(record->bases(),
                           [&](const clang::CXXBaseSpecifier &base) {
                             return fact(which, base.getType());
@@ -1892,16 +1937,16 @@ private:
                return fact(which, field->getType());
              });
     }
-    if (which == Fact::Frozen) {
+    if (freezes) {
       if (shareable(type))
         return true;
       return llvm::all_of(record->bases(),
                           [&](const clang::CXXBaseSpecifier &base) {
-                            return frozen(base.getType());
+                            return fact(which, base.getType());
                           }) &&
              llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
                return field->isMutable() ? shareable(field->getType())
-                                         : frozen(field->getType());
+                                         : fact(which, field->getType());
              });
     }
     const LockedClass &info = lockedClass(*record);
@@ -1928,12 +1973,13 @@ private:
         return fact(of, argument);
       });
     };
+    const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
     const bool synchronized =
         tableIs(type, "lock") || tableIs(type, "shareable");
     if (which == Fact::Shareable)
       return synchronized && all(Fact::Sendable);
     if (synchronized)
-      return which == Fact::Frozen || all(Fact::Sendable);
+      return freezes || all(Fact::Sendable);
     if (guardClass(type))
       return false;
     if (shared(&record)) {
@@ -1941,18 +1987,19 @@ private:
         return false;
       const clang::QualType pointee = arguments.front();
       return shareable(pointee) ||
-             (pointee.isConstQualified() && frozen(pointee));
+             (pointee.isConstQualified() &&
+              fact(freezes ? which : Fact::Frozen, pointee));
     }
     if (threadClass(type))
       return true;
-    if (viewClass(&record))
+    if (viewClass(&record) && which != Fact::FrozenViews)
       return false;
     if (erased(type)) {
       // §8: what an erased object holds is not in its type. A future names
       // its result; a callable's signature names nothing it captured.
       if (which == Fact::SendableMember)
         return true;
-      if (which == Fact::Frozen || arguments.empty())
+      if (freezes || arguments.empty())
         return false;
       return llvm::none_of(arguments,
                            [](clang::QualType argument) {
@@ -1960,6 +2007,10 @@ private:
                            }) &&
              all(Fact::Sendable);
     }
+    // (What an owner keeps, its arguments say.)
+    if (which == Fact::FrozenViews && !holdsOwners(type) &&
+        writesThrough(type, 0, {.owned = true}))
+      return false;
     return all(which);
   }
 
