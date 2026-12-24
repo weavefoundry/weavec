@@ -10,7 +10,7 @@ lead: Look something up. To learn how to do something, start with the guides.
 | ---------------------------------------------- | -------------------------------------------------------------------------------------- |
 | [Command line](/reference/cli/)                | Every option of `weavec-cc` and `weavec-c++`, and the commands that audit and fix code |
 | [Reports](/reference/reports/)                 | Every kind of failure, its usual causes, and the JSON form                             |
-| [Runtime and environment](/reference/runtime/) | The `WEAVEC_RT_…` variables, sweeps and counters                                       |
+| [Runtime settings](/reference/runtime/) | The `WEAVEC_RT_…` variables, sweeps and counters                                       |
 | [Ledger and audit](/reference/ledger/)         | The record of what was checked, and what safe code trusts                              |
 | [weavec.h](/reference/annotations/)            | Every annotation                                                                       |
 | [Rules](/reference/rules/)                     | What Safe C and Safe C++ reject, one page for each, with the rewrite                   |

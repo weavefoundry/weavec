@@ -58,7 +58,6 @@ venv/
 /docs/dist/
 /docs/playwright-report/
 /docs/test-results/
-/docs/public/social-card.png
 
 # Coverage / profiling
 *.gcda
