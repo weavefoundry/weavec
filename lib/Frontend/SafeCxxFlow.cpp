@@ -143,6 +143,8 @@ struct Borrow {
   Loans loans;
   /// Loaded from a pointer member or element: a reference (§8).
   bool reference = false;
+  /// Taken through a shared pointer, whose object has other owners.
+  bool shared = false;
   End end;
 };
 
@@ -150,6 +152,9 @@ struct Borrow {
 struct Value {
   Loans loans;
   bool reference = false;
+  /// RFC 0047 §5.2 (W): reached through a shared pointer, however the
+  /// pointer itself was reached (a member, an element, `std::get_if`).
+  bool shared = false;
   /// The borrow locals it was read through.
   llvm::SmallVector<const clang::VarDecl *, 2> through;
 
@@ -161,6 +166,7 @@ struct Value {
     for (const Loan &loan : other.loans)
       add(loan);
     reference |= other.reference;
+    shared |= other.shared;
     for (const clang::VarDecl *variable : other.through)
       if (!llvm::is_contained(through, variable))
         through.push_back(variable);
@@ -235,6 +241,10 @@ static bool join(Flow &into, const Flow &from) {
       }
     if (borrow.reference && !mine.reference) {
       mine.reference = true;
+      changed = true;
+    }
+    if (borrow.shared && !mine.shared) {
+      mine.shared = true;
       changed = true;
     }
     if (borrow.end.why != End::Why::None && mine.end.why == End::Why::None) {
@@ -629,6 +639,7 @@ private:
     if (found != flow.borrows.end()) {
       value.loans = found->second.loans;
       value.reference = found->second.reference;
+      value.shared = found->second.shared;
     } else {
       value.loans.push_back(
           {.root = {.kind = RootKind::Var, .base = canonical}, .depth = 0});
@@ -688,6 +699,7 @@ private:
         // given, not a part of the object that holds it.
         Value named;
         named.reference = base.reference;
+        named.shared = base.shared;
         named.through = base.through;
         for (Loan loan : viewOf(flow, base).loans) {
           if (loan.root.beyond) {
@@ -866,6 +878,7 @@ private:
       for (const Loan &inner : found->second.loans)
         value.add(inner);
       value.reference |= found->second.reference;
+      value.shared |= found->second.shared;
     }
     if (!value.loans.empty())
       value.reference |= other;
@@ -888,6 +901,7 @@ private:
   [[nodiscard]] static Value viewOf(const Flow &flow, const Value &objects) {
     Value value;
     value.reference = objects.reference;
+    value.shared = objects.shared;
     value.through = objects.through;
     for (const Loan &loan : objects.loans) {
       const clang::VarDecl *variable = loan.root.variable();
@@ -899,6 +913,7 @@ private:
         for (const Loan &inner : found->second.loans)
           value.add(inner);
         value.reference |= found->second.reference;
+        value.shared |= found->second.shared;
       } else {
         Root held = loan.root;
         held.beyond = true;
@@ -1279,6 +1294,23 @@ private:
         call.method->getOverloadedOperator() == clang::OO_Call &&
         CxxKinds::anyCallable(objectType(call)))
       value.add(reachOf(flow, call.object));
+    // RFC 0047 §5.2 (W): what is reached only through a shared pointer.
+    if (!owning) {
+      const llvm::SmallVector<clang::QualType, 4> targets =
+          written(names ? ast.getLValueReferenceType(expression->getType())
+                        : expression->getType());
+      const auto handsOut = [&](const clang::Expr *given) {
+        return !freshShared(given) && sharesOut(given->getType(), targets) &&
+               (given->isGLValue() || given->getType()->isPointerType());
+      };
+      if (call.object != nullptr && (!marked || boundThis))
+        value.shared |= handsOut(call.object->IgnoreParenImpCasts());
+      for (const Call::Argument &argument : call.arguments)
+        if (!marked ||
+            (argument.parameter != nullptr &&
+             argument.parameter->hasAttr<clang::LifetimeBoundAttr>()))
+          value.shared |= handsOut(argument.expression->IgnoreParenImpCasts());
+    }
     // §7: a reference or pointer a function of the program returns with
     // nothing it could point into is the globals'.
     // So is a value that may hold a borrow (`R get()` of a struct of a
@@ -1292,6 +1324,34 @@ private:
     if (names || type->isPointerType())
       return fit(value, type);
     return value;
+  }
+
+  /// The objects a value of `type` (a reference, a pointer, a view) lets its
+  /// holder change: the types it names that are not `const`.
+  [[nodiscard]] llvm::SmallVector<clang::QualType, 4>
+  written(clang::QualType type) {
+    llvm::SmallVector<clang::QualType, 4> named;
+    if (type->isReferenceType() || type->isPointerType())
+      named.push_back(type->getPointeeType());
+    else if (kinds.view(type))
+      (void)kinds.pointsTo(type, named);
+    llvm::erase_if(named, [&](clang::QualType target) {
+      return target.isConstQualified() || !kinds.holdsOwners(target);
+    });
+    return named;
+  }
+
+  /// RFC 0047 §5.2 (W): an object of one of the types `targets` that an
+  /// object of type `given` (or what it points to) leads to is behind a
+  /// shared pointer.
+  [[nodiscard]] bool sharesOut(clang::QualType given,
+                               llvm::ArrayRef<clang::QualType> targets) {
+    given = given.getNonReferenceType();
+    if (given->isPointerType())
+      given = given->getPointeeType();
+    return llvm::any_of(targets, [&](clang::QualType target) {
+      return kinds.reachesShared(given, target);
+    });
   }
 
   /// RFC 0052 §3: a reference or pointer to `type` is at a root only if the
@@ -2117,8 +2177,8 @@ private:
     // RFC 0047 §5.2 (W): through a pointer kept in memory or a shared
     // pointer, only an aliased object is changed, or a library one that
     // holds no storage that changes type in place.
-    const bool shared =
-        !objects.reference && throughShared(objects, expression);
+    const bool shared = !objects.reference &&
+                        (objects.shared || throughShared(objects, expression));
     if (objects.reference || shared) {
       const clang::QualType object = reached(expression);
       const clang::CXXRecordDecl *record = object->getAsCXXRecordDecl();
@@ -2198,7 +2258,9 @@ private:
                  op != nullptr && op->getNumArgs() >= 1 &&
                  (op->getOperator() == clang::OO_Arrow ||
                   op->getOperator() == clang::OO_Star)) {
-        if (sharedType(op->getArg(0)->getType()))
+        // (The operator may be a base's: libstdc++'s
+        // `__shared_ptr_access`.)
+        if (sharedType(op->getArg(0)->IgnoreParenImpCasts()->getType()))
           return !freshShared(op->getArg(0));
         e = op->getArg(0);
       } else if (const auto *call = llvm::dyn_cast<clang::CXXMemberCallExpr>(e);
@@ -2244,6 +2306,11 @@ private:
     const auto visit = [&](const clang::Stmt *statement, const clang::Stmt *up,
                            const auto &self) -> void {
       if (statement == nullptr || !only)
+        return;
+      // (Returned, it is published as the function ends.)
+      if (const auto *ret = llvm::dyn_cast<clang::ReturnStmt>(statement);
+          ret != nullptr && ret->getRetValue() != nullptr &&
+          movedName(ret->getRetValue()->IgnoreImplicit()) == &variable)
         return;
       if (const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(statement);
           use != nullptr && use->getDecl() == &variable) {
@@ -5294,8 +5361,8 @@ private:
     alias(flow, call, call.object != nullptr ? &target : nullptr, targetChanges,
           starts);
     endCharacters(flow, call,
-                  targetChanges &&
-                      (target.reference || throughShared(target, call.object)));
+                  targetChanges && (target.reference || target.shared ||
+                                    throughShared(target, call.object)));
 
     // §5: moves.
     for (const Call::Argument &argument : call.arguments)
@@ -5337,8 +5404,10 @@ private:
         unmove(flow, *place);
       if (view != nullptr) {
         Borrow &borrow = flow.borrows[view];
-        borrow = {
-            .loans = taken.loans, .reference = taken.reference, .end = {}};
+        borrow = {.loans = taken.loans,
+                  .reference = taken.reference,
+                  .shared = taken.shared,
+                  .end = {}};
       } else if (const clang::VarDecl *keeper = ownObject(call.object);
                  keeper != nullptr && call.arguments.size() == 1 &&
                  !kinds.tracked(keeper->getType())) {
@@ -5351,8 +5420,7 @@ private:
           given = temporary->getSubExpr();
         const Value kept = keptBy(flow, given);
         if (!kept.loans.empty())
-          flow.borrows[keeper] = {
-              .loans = kept.loans, .reference = false, .end = {}};
+          flow.borrows[keeper] = {.loans = kept.loans, .end = {}};
         else if (const auto found = flow.borrows.find(keeper);
                  found != flow.borrows.end() && !found->second.loans.empty())
           flow.borrows.erase(found);
@@ -5858,8 +5926,7 @@ private:
     const Value kept = keptBy(flow, variable.getInit());
     if (!kinds.tracked(variable.getType())) {
       if (!kept.loans.empty())
-        flow.borrows[canonical] = {
-            .loans = kept.loans, .reference = false, .end = {}};
+        flow.borrows[canonical] = {.loans = kept.loans, .end = {}};
       return;
     }
     Borrow borrow;
@@ -5869,6 +5936,7 @@ private:
       value.add(kept);
       borrow.loans = value.loans;
       borrow.reference = value.reference;
+      borrow.shared = value.shared;
     }
     flow.borrows[canonical] = std::move(borrow);
   }
@@ -6095,8 +6163,11 @@ private:
       if (const clang::VarDecl *variable = variableOf(*named);
           variable != nullptr && variable->hasLocalStorage() &&
           !variable->getType()->isReferenceType()) {
-        flow.borrows[variable->getCanonicalDecl()] = {
-            .loans = value.loans, .reference = value.reference, .end = {}};
+        flow.borrows[variable->getCanonicalDecl()] = {.loans = value.loans,
+                                                      .reference =
+                                                          value.reference,
+                                                      .shared = value.shared,
+                                                      .end = {}};
         // RFC 0046 §6: the guards taken through it were on another object.
         llvm::erase_if(flow.guards, [&](const HeldGuard &held) {
           return held.object == variable->getCanonicalDecl();

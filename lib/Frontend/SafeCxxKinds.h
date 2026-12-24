@@ -97,10 +97,12 @@ struct HeldGuard {
 };
 
 /// How `CxxKinds::search` takes an object: a private part of an owner
-/// (`owned`), or of just its type (`exact`).
+/// (`owned`), of just its type (`exact`), and what a shared pointer points to
+/// as no part of what holds the pointer (`alone`).
 struct Taken {
   bool owned = false;
   bool exact = false;
+  bool alone = false;
 };
 
 class CxxKinds {
@@ -973,6 +975,28 @@ public:
     return answer;
   }
 
+  /// RFC 0047 §5.2 (W): `given` reaches an object of type `target`, and only
+  /// through a shared pointer: the object has other owners.
+  [[nodiscard]] bool reachesShared(clang::QualType given,
+                                   clang::QualType target) {
+    target = target.getNonReferenceType();
+    if (target->isPointerType())
+      target = target->getPointeeType();
+    if (!reaches(given, target))
+      return false;
+    target = target.getCanonicalType().getUnqualifiedType();
+    given = given.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+    if (target->isVoidType() || target->isIncompleteType())
+      return false;
+    const auto key = std::make_pair(given.getTypePtr(), target.getTypePtr());
+    if (const auto found = alone.find(key); found != alone.end())
+      return !found->second;
+    Seen seen;
+    const bool answer = search(given, target, seen, 0, {.alone = true});
+    alone[key] = answer;
+    return !answer;
+  }
+
   /// RFC 0052 §4 (D4): a view of `type` can change what it points to: it
   /// is, or holds as a member or base, a reference or a pointer to what is
   /// not `const` (`std::span<T>`, `std::reference_wrapper<T>`, an
@@ -1778,6 +1802,9 @@ private:
   llvm::DenseMap<const clang::CXXMethodDecl *, bool> accessors;
   llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
       reaching;
+  /// The same, past no shared pointer (`reachesShared`).
+  llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
+      alone;
   /// RFC 0052 §2: how many classes deep a question about types is followed
   /// before it is taken to reach everything. Each class is visited once per
   /// question, so this bounds only the recursion; the library's own classes
@@ -1952,14 +1979,15 @@ private:
     if (!how.exact && derivable(*record))
       return true;
     if (synchronizer(*record) ||
-        !seen.insert({record, how.owned ? 1U : 0U}).second)
+        !seen.insert({record, how.owned ? 1U : 0U}).second ||
+        (how.alone && shared(record)))
       return false;
     if (isLibrary(*record) &&
         core::LibrarySpec::shipped().classIs(qualifiedName(*record), "erased"))
-      return searchErased(*record, target, seen, depth);
+      return searchErased(*record, target, seen, depth, {.alone = how.alone});
     if (anyElement(*record, [&](clang::QualType element) {
           return !element->isPointerType() &&
-                 search(element, target, seen, depth + 1);
+                 search(element, target, seen, depth + 1, {.alone = how.alone});
         }))
       return true;
     // An owner's pointers are its own blocks.
@@ -1971,11 +1999,13 @@ private:
         return false;
       if (type->isPointerType())
         return owner && !type->isFunctionPointerType() &&
-               search(type->getPointeeType(), target, seen, depth + 1);
+               search(type->getPointeeType(), target, seen, depth + 1,
+                      {.alone = how.alone});
       return search(
           type, target, seen, depth + 1,
           {.owned = owner && privatePart(*record, type->getAsCXXRecordDecl()),
-           .exact = true});
+           .exact = true,
+           .alone = how.alone});
     };
     return llvm::any_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {
@@ -2012,7 +2042,7 @@ private:
   /// nothing; one that names no type (`std::any`) may hold anything.
   [[nodiscard]] bool searchErased(const clang::CXXRecordDecl &record,
                                   clang::QualType target, Seen &seen,
-                                  unsigned depth, Taken how = {}) {
+                                  unsigned depth, Taken how) {
     if (threadClass(ast.getCanonicalTagType(&record)))
       return false;
     const auto *specialization =
