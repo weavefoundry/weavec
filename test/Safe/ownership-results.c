@@ -1,7 +1,6 @@
-// RFC 0043 amendment 18: what a safe function of the unit leaves in the
-// owners it returns, and below its parameters, is known where it is called.
+// RFC 0043 amendment 19: what a safe function of the unit leaves in the
+// owners it returns is known where it is called.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
-// RUN: not %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 %s 2>&1 | FileCheck %s
 #include <stdlib.h>
 #include <string.h>
 #include <weavec.h>
@@ -135,32 +134,3 @@ struct node *WEAVEC_OWNED either_not(int c) {
   n->text = strdup("either"); // expected-error {{'n->text' is assigned over}}
   return n;
 }
-
-// A function that leaves the owners below its parameter null says so: the
-// fix is certain.
-char *WEAVEC_OWNED buf_take(struct buf *b) {
-  char *WEAVEC_OWNED text = b->data;
-  b->data = NULL;
-  b->cap = 0;
-  return text;
-}
-void buf_maybe(struct buf *b, int c) {
-  if (c)
-    free(buf_take(b));
-}
-void buf_fill(struct buf *b);
-char *WEAVEC_OWNED taken(void) {
-  struct buf b = {0};
-  buf_fill(&b);
-  return buf_take(&b); // expected-error {{returning while 'b.data' may still own its block [weavec-safe:owner-leak]}}
-}
-// CHECK: error: returning while 'b.data' may still own its block [weavec-safe:owner-leak]
-// CHECK: note: fix (certain): declare it 'struct buf *WEAVEC_DROPS b'; it leaves every owner below 'b' null
-void not_taken(int c) {
-  struct buf b = {0};
-  buf_fill(&b);
-  buf_maybe(&b, c);
-} // expected-error {{'b.data' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
-// CHECK: error: 'b.data' goes out of scope while it may still own its block [weavec-safe:owner-leak]
-// CHECK-NOT: WEAVEC_DROPS
-// CHECK: note: 'b.data' owns a block since here

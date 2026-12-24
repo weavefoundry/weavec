@@ -99,8 +99,6 @@ struct Want {
     Aliased,
     /// What a function's result borrows from: its parameter (E7).
     Lifetime,
-    /// RFC 0043: a parameter whose owners the function leaves null.
-    Drops,
     /// The declarations of a function, `declaration` and `subjects[0]`
     /// (an earlier one, or the function an override overrides), disagree:
     /// what each states is written on the other (C2).
@@ -165,7 +163,7 @@ void checkUndefined(
 /// (the table's `handler` rows), for the audit of code that is not safe.
 [[nodiscard]] unsigned countHandlers(const clang::FunctionDecl &function);
 
-/// RFC 0043, amendment 18: what a safe function of the unit leaves in
+/// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.
 struct OwnerSummary {
   /// Its flow settled: the rest is so.
@@ -175,8 +173,6 @@ struct OwnerSummary {
   bool fresh = false;
   /// Those that are, by their path.
   std::set<std::vector<const clang::FieldDecl *>> nulls;
-  /// The parameters it may leave an owner below.
-  std::set<unsigned> keeps;
 };
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.

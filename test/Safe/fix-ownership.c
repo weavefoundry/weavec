@@ -1,6 +1,5 @@
-// RFC 0043 amendment 18, RFC 0049: the fixes of ownership's errors that are
-// certain: an element given up is set to null in the next statement, and a
-// function that empties what its parameter points to says WEAVEC_DROPS.
+// RFC 0043 amendment 19, RFC 0049: owner-slot's fix is certain: an element
+// given up is assigned in the next statement.
 // RUN: rm -rf %t && mkdir -p %t && cp %s %t/bag.c
 // RUN: %weavec_cc --weavec-fix -- %weavec_cc -fweavec-safe -c %t/bag.c -o %t/bag.o 2>&1 | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=FIXED < %t/bag.c
@@ -13,7 +12,7 @@ struct bag {
   struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at;
   size_t n;
 };
-// FIX: 5 edits in 1 files; 4 errors before, 0 after
+// FIX: 4 edits in 1 files; 3 errors before, 0 after
 
 void clear(struct bag *b, size_t i) {
   // FIXED: {{^}}  free(b->at[i].name);
@@ -31,17 +30,4 @@ struct item last(struct bag *b) {
   // FIXED-NEXT: {{^}}  b->at[b->n] = (struct item){0};
   struct item it = b->at[--b->n];
   return it;
-}
-
-// FIXED: take(struct item *WEAVEC_DROPS it) {
-char *WEAVEC_OWNED take(struct item *it) {
-  char *WEAVEC_OWNED name = it->name;
-  it->name = NULL;
-  return name;
-}
-void fill(struct item *it);
-char *WEAVEC_OWNED make(void) {
-  struct item it = {0};
-  fill(&it);
-  return take(&it);
 }

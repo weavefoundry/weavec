@@ -1777,8 +1777,6 @@ void vec_free(struct vec *WEAVEC_DROPS v) {
 }
 ```
 
-**Fix:** `WEAVEC_DROPS` on the parameter of a function that you passed the struct to, when that function is in the same file and leaves every owner inside null (certain).
-
 ### Replacing a value
 
 Release the old block before you store the new one. `p = realloc(p, n)` loses the block when `realloc` fails, so assign the result to another local, test it, and then assign `p`.

@@ -4009,33 +4009,6 @@ private:
     }
   }
 
-  /// The owner in `place` came back from the call `since`: if that function
-  /// left every owner its parameter reaches null on every path, the fix is
-  /// that it says so (`WEAVEC_DROPS`).
-  void wantDrops(clang::SourceLocation at, const Place &place,
-                 const clang::Stmt *since) {
-    const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(since);
-    if (fixes == nullptr || !emit || call == nullptr)
-      return;
-    const OwnerSummary &callee = summaryOf(*call);
-    if (!callee.settled)
-      return;
-    const clang::FunctionDecl *definition =
-        call->getDirectCallee()->getDefinition();
-    for (unsigned i = 0;
-         i < call->getNumArgs() && i < definition->getNumParams(); ++i) {
-      const Value value = classify(call->getArg(i));
-      if (value.kind != Value::Kind::Address || !value.place.named ||
-          !value.place.place.covers(place) || callee.keeps.contains(i))
-        continue;
-      Want wanted;
-      wanted.kind = Want::Kind::Drops;
-      wanted.declaration = definition->getParamDecl(i);
-      fixes->want(at, std::move(wanted));
-      return;
-    }
-  }
-
   /// A local's lifetime ends: what it owns must be gone.
   void endLifetime(Flow &flow, const clang::VarDecl &variable,
                    const clang::Stmt *trigger) {
@@ -4059,7 +4032,6 @@ private:
       if ((state.bits & (StateHolds | StatePending)) == 0)
         continue;
       const std::string name = text(place);
-      wantDrops(at, place, state.since);
       error(at, rule::OwnerLeak,
             returning
                 ? "returning while '" + name + "' may still own its block"
@@ -4090,19 +4062,6 @@ private:
   /// At an edge into the exit: the parameters (§3, `owner-leak` and
   /// `owner-moved`).
   void exitChecks(const Flow &flow, clang::SourceLocation at) {
-    if (summary != nullptr)
-      for (const clang::ParmVarDecl *parameter : function.parameters()) {
-        llvm::SmallVector<Place, 8> fields;
-        if (parameter->getType()->isPointerType())
-          ownerFields(parameter->getType()->getPointeeType(),
-                      Place{.root = parameter}.with(StepDeref), fields,
-                      Members::Any);
-        if (!llvm::all_of(fields, [&](const Place &field) {
-              return nowhere(flow, field) ||
-                     stateOf(flow, field).bits == StateNull;
-            }))
-          summary->keeps.insert(parameter->getFunctionScopeIndex());
-      }
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       const Place root{.root = parameter};
       llvm::SmallVector<Place, 8> places;

@@ -1269,16 +1269,13 @@ conversion agents reported (S7). They override the body.
     - **What a function of the unit leaves in owners.** §2 decides each rule
       inside one function, from declarations. One fact now comes from another
       function's body: which owners in the block, or in the struct, that a
-      function returns are null at every return, and below which pointer
-      parameters every owner is null at every exit. It is computed by the
+      function returns are null at every return. It is computed by the
       same dataflow, run on the callee without reporting, only for a safe
       function defined in the unit that no other definition may replace; a
       function that calls itself, a chain more than eight calls deep, or a
       flow that does not settle says nothing. A caller of a constructor sets
       the fields it left null (`struct node *n = new_node(); n->name =
-      strdup(s);`), whose old values it had to release. The fact about
-      parameters is not believed: it makes the fix of the caller's
-      `owner-leak`, `WEAVEC_DROPS` on the parameter, certain.
+      strdup(s);`), whose old values it had to release.
     - **`c ? f() : g()`**, whose arms are each an owned result or null, is an
       owned result. Any other owner through `?:` is still `owner-source`.
     - **A borrow of a place the function names is that place.** After
