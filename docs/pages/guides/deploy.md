@@ -48,7 +48,7 @@ weavec-cc -O2 -static server.c -o server
 
 If the library is missing, the program does not start:
 
-```text
+```text wrap
 ./server: error while loading shared libraries: libweavec_rt.so.49: cannot open shared object file: No such file or directory
 ```
 

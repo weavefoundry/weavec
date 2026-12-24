@@ -86,7 +86,7 @@ These are [rules of safe code](/reference/rules/), checked across files: see [fo
 
 ### The program cannot load `libweavec_rt`
 
-```text
+```text wrap
 error while loading shared libraries: libweavec_rt.so.49: cannot open shared object file: No such file or directory
 ```
 

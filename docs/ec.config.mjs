@@ -1,13 +1,14 @@
 import { defineEcConfig } from '@astrojs/starlight/expressive-code';
 import { dark, light } from './src/code/themes.mjs';
 import { session } from './src/code/session.mjs';
+import { quotedSource } from './src/code/quoted-source.mjs';
 import { verdict } from './src/code/verdict.mjs';
 
 export default defineEcConfig({
   themes: [dark, light],
   // The themes' contrast is chosen, and tested by the site's axe checks.
   minSyntaxHighlightingColorContrast: 0,
-  plugins: [verdict()],
+  plugins: [verdict(), quotedSource()],
   shiki: { langs: [session], langAlias: { console: 'session' } },
   // Sessions wrap: a diagnostic's end, which names its rule, has to show.
   defaultProps: {

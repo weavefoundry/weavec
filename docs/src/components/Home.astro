@@ -106,7 +106,9 @@ const width = (value: number) => `${(value / scale) * 100}%`;
             <dt>{term}</dt>
             <dd>
               {kinds.split(', ').map((kind) => (
-                <code>{kind}</code>
+                <a href={`/reference/reports/#${kind}`}>
+                  <code>{kind}</code>
+                </a>
               ))}
             </dd>
           </div>
@@ -336,6 +338,15 @@ const width = (value: number) => `${(value / scale) * 100}%`;
     gap: 0.125rem 1.25rem;
     color: var(--sl-color-gray-2);
     font-size: 0.9375rem;
+  }
+  dd a {
+    color: inherit;
+    text-decoration-color: transparent;
+    text-underline-offset: 0.25em;
+  }
+  dd a:hover {
+    color: var(--sl-color-text-accent);
+    text-decoration-color: currentColor;
   }
 
   figure {
