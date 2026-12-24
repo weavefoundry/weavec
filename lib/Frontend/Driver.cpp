@@ -9,6 +9,8 @@
 #include "weavec/Frontend/Driver.h"
 
 #include "weavec/Config/Version.h"
+#include "weavec/Frontend/Collector.h"
+#include "weavec/Frontend/Command.h"
 #include "weavec/Frontend/Definitions.h"
 #include "weavec/Frontend/EnforcementLedger.h"
 #include "weavec/Frontend/GuardPass.h"
@@ -167,6 +169,8 @@ bool DriverOptions::consume(llvm::StringRef arg, std::string &error) {
     safe = value;
   } else if (name == "weavec-safe-survey") {
     survey = value;
+  } else if (name == "weavec-check") {
+    check = value;
   } else if (name == "weavec-typed") {
     // RFC 0043 §1: one safe tier.
     error = "'" + arg.str() +
@@ -190,7 +194,7 @@ bool DriverOptions::consume(llvm::StringRef arg, std::string &error) {
 }
 
 llvm::StringRef driverFlagsHelp() {
-  return R"(WeaveC flags of weavec-cc (RFC 0037, RFC 0040, RFC 0041, RFC 0042); every other flag is Clang's.
+  return R"(WeaveC's flags of weavec-cc and weavec-c++; every other flag is Clang's.
 
   -fweavec, -fno-weavec
       Guard memory accesses (the default), or compile as plain Clang.
@@ -229,7 +233,7 @@ llvm::StringRef driverFlagsHelp() {
       A pointer with no declared bound that a safe function indexes, steps
       or gives to a call that reads past its first object is bounded when
       the function runs, by the objects the runtime's records show around
-      it (found, the default; RFC 0056): the ledger and --weavec-audit list
+      it (found, the default; RFC 0056): the ledger and 'weavec audit' list
       these bounds. With declared such a use is an error ('index-single',
       'call-args') and every bound is written.
   -fweavec-contracts=<header>
@@ -240,7 +244,7 @@ llvm::StringRef driverFlagsHelp() {
   -fweavec-safe-survey, -fno-weavec-safe-survey
       Also run the rules over the functions that are not safe, without
       printing or failing on their errors: the ledger counts them by rule,
-      and --weavec-audit prints the files ready to mark WEAVEC_SAFE_FILE
+      and 'weavec audit' prints the files ready to mark WEAVEC_SAFE_FILE
       and what blocks the rest (RFC 0047).
   -fweavec-definitions, -fno-weavec-definitions
       Before a link, compare what its safe units believe of the types,
@@ -250,39 +254,9 @@ llvm::StringRef driverFlagsHelp() {
       Where a linked image finds the runtime's library (libweavec_rt):
       <dir> ($ORIGIN, @loader_path or an installation path) instead of the
       toolchain's runtime directory, or no rpath at all.
-  --weavec-audit [--format=json] <ledger>...
-      What a program's safe functions trust (RFC 0042, RFC 0043): from its
-      ledgers (-fweavec-ledger=<dir>/; files or directories), the functions
-      that are not safe, the accesses of safe functions that kept a guard
-      and why, the library calls that kept a checked wrapper, and the
-      reference fields.
-  --weavec-fix [--dry-run] [--level=certain|likely] [--no-mark]
-              [--only=<path>,...] [--rounds=<n>] [-j<n>] <ledger>...
-  --weavec-fix [options] -- <a compile command>
-      Apply the fixes the rules' errors carry (RFC 0049): from the ledgers a
-      survey wrote (-fweavec-safe-survey -fweavec-ledger=<dir>/), or of the
-      command given, surveyed first. Certain fixes and the likely ones that
-      agree are written, the rules run again on the units an edit reached,
-      a likely fix that brings an error with no fix is taken out, and it
-      repeats until nothing changes; files left with no error are marked
-      WEAVEC_SAFE_FILE. What is left needs judgment (--weavec-audit). It
-      writes no bound for a pointer whose bound is found (RFC 0056).
-  --weavec-fix-bounds[=certain|likely] [--dry-run] [--only=<path>,...]
-              [--rounds=<n>] [-j<n>] <ledger>...
-  --weavec-fix-bounds[=certain|likely] [options] -- <a compile command>
-      Declare the bounds that are found when safe functions run (RFC 0056):
-      the declarations the ledgers' 'found' lists propose, those the
-      evidence makes certain (the default) or the likely ones too, written
-      and checked as --weavec-fix does. A declared bound compares with a
-      count where a found one asks the runtime.
-  --weavec-explain [<rule>... | all]
-      Safe C's rules (RFC 0041, RFC 0042, RFC 0043): what each rejects, why,
-      a rejected example and its accepted rewrite; alone, the list of rules.
-  --weavec-symbolize [<log>...]
-      The runtime's symbolizer: answer `CODE <module> <address>` lines on
-      standard input with each address's functions and lines; with a saved
-      report's path, name the frames it could only give as a module and an
-      offset (RFC 0040).
+
+The project's commands (checking, fixing, explaining, auditing) are weavec's:
+'weavec --help'.
 )";
 }
 
@@ -586,7 +560,7 @@ static bool emitEnforcementLedger(const clang::CompilerInstance &compiler,
   if (weavec.safe)
     unit.safe = weavec.safeFull ? "full" : "fast";
   unit.partial = partial;
-  if (weavec.survey) {
+  if (weavec.survey || weavec.check) {
     unit.command = driverCommand().arguments;
     unit.directory = driverCommand().directory;
     unit.cxx = driverCommand().cxx;
@@ -681,9 +655,22 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
   compiler->createDiagnostics();
   if (!compiler->hasDiagnostics())
     return 1;
+  // RFC 0059 §4: `weavec check` prints what a compile says, once every unit
+  // has said it.
+  DiagnosticCollector collector;
+  if (weavec.check)
+    compiler->getDiagnostics().setClient(&collector, /*ShouldOwnClient=*/false);
   buffer->FlushDiagnostics(compiler->getDiagnostics());
-  if (!success)
+  if (!success) {
+    if (weavec.check) {
+      EnforcementLedger ledger;
+      std::vector<RuleError> none;
+      ledger.diagnostics = collector.settle(none);
+      std::ignore = emitEnforcementLedger(*compiler, weavec, ledger,
+                                          /*partial=*/true);
+    }
     return 1;
+  }
   // RFC 0057 §3.1: the contracts' headers, in every unit of C or C++ that
   // is preprocessed here, after the command line's own `-include` files.
   if (weavec.enabled && !weavec.contracts.empty()) {
@@ -752,6 +739,7 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
   safe->fast = safe->annotates && weavec.fastSafe();
   safe->cxx = lang.CPlusPlus;
   safe->survey = weavec.survey;
+  safe->check = weavec.check;
   safe->defined = weavec.safe;
   // RFC 0049 §5: the declarations other units want facts about.
   if (!weavec.fixWants.empty())
@@ -803,6 +791,13 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
     target.unchecked = safe->unchecked;
     target.defines = safe->definedGlobals;
     target.files = std::move(safe->files);
+    if (weavec.check) {
+      target.diagnostics = collector.settle(target.errors);
+      target.definitions = std::move(safe->definitionRecord);
+      target.files.clear();
+      if (compiler->hasSourceManager())
+        listFiles(compiler->getSourceManager(), target.files, &target.system);
+    }
     for (const SafeUnit::Field &field : safe->fields)
       target.fields.push_back({.record = field.record,
                                .field = field.field,
@@ -1590,6 +1585,9 @@ int runCc1(llvm::ArrayRef<const char *> argv, const char *argv0) {
 }
 
 int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress) {
+  // RFC 0059 §1.
+  if (isCommandName(commandLine[0]))
+    return runCommand(commandLine, mainAddress);
   // RFC 0038 amendment 24: response files (`@file`) expanded first, as
   // Clang's own driver does, so that what is read below (sources, assembly,
   // the sysroot) sees their arguments.
@@ -1621,23 +1619,17 @@ int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress) {
       return runCc1(argv.drop_front(2), argv[0]);
     if (mode == "--weavec-symbolize")
       return runSymbolizer(argv.drop_front(2));
-    if (mode == "--weavec-audit")
-      return runAudit(argv.drop_front(2));
-    if (mode == "--weavec-explain")
-      return runExplain(argv.drop_front(2));
-    if (mode == "--weavec-fix")
-      return runFixer(argv.drop_front(2), argv[0], mainAddress);
-    // RFC 0056 §8.
-    if (llvm::StringRef level = mode;
-        level.consume_front("--weavec-fix-bounds")) {
-      if (level.empty() || level == "=certain")
-        return runFixer(argv.drop_front(2), argv[0], mainAddress, "certain");
-      if (level == "=likely")
-        return runFixer(argv.drop_front(2), argv[0], mainAddress, "likely");
-      llvm::errs() << "weavec-cc: error: '" << mode
-                   << "': expected '--weavec-fix-bounds', "
-                      "'--weavec-fix-bounds=certain' or "
-                      "'--weavec-fix-bounds=likely'\n";
+    // RFC 0059 §1: the commands that were the compiler's options.
+    if (llvm::StringRef command = mode; command.consume_front("--weavec-")) {
+      if (command.starts_with("fix-bounds"))
+        command = "fix --bounds";
+      else
+        command = command.split('=').first;
+      llvm::errs() << "weavec-cc: error: no option '" << mode << "'";
+      if (command == "audit" || command == "explain" || command == "check" ||
+          command.starts_with("fix"))
+        llvm::errs() << ": it is a command, 'weavec " << command << "'";
+      llvm::errs() << '\n';
       return 1;
     }
     if (mode.starts_with("-cc1")) {

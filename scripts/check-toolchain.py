@@ -5,13 +5,16 @@ Unpacks a release archive (weavec-<version>-<os>-<arch>.tar.xz) or takes an
 installed prefix, moves the tree to a new directory, and with nothing but that
 tree and the platform's C toolchain:
 
-  - checks the layout (bin/weavec-cc and bin/weavec-c++, lib/weavec/ with the runtime and
+  - checks the layout (bin/weavec-cc, bin/weavec-c++ and bin/weavec, lib/weavec/ with the runtime and
     weavec.h, lib/clang/<major>/include) and that weavec-cc loads no LLVM
     library from outside the tree;
   - compiles and runs two examples like the README's (a heap overflow, a use after
     free) and checks their reports;
   - links a shared library and a program that uses it, and checks that an
     overflow inside the library stops;
+  - starts a project with `weavec new` and checks it with `weavec check`;
+  - links with --coverage, -fsanitize=undefined and -fsanitize=fuzzer, whose
+    libraries come with Clang;
   - on Linux, links a static program.
 
 usage: check-toolchain.py ARCHIVE_OR_PREFIX [--keep]
@@ -100,6 +103,7 @@ class Checker:
         self.work = work
         self.cc = prefix / "bin" / "weavec-cc"
         self.cxx = prefix / "bin" / "weavec-c++"
+        self.weavec = prefix / "bin" / "weavec"
         self.failures: list[str] = []
         # Nothing of a developer's environment: no LLVM on PATH, no WeaveC
         # variables.
@@ -126,6 +130,7 @@ class Checker:
     def layout(self) -> None:
         self.check(self.cc.is_file(), "bin/weavec-cc is there")
         self.check(self.cxx.is_file(), "bin/weavec-c++ is there")
+        self.check(self.weavec.is_file(), "bin/weavec is there")
         runtime = self.prefix / "lib" / "weavec"
         shared = "libweavec_rt.dylib" if sys.platform == "darwin" else "libweavec_rt.so"
         self.check((runtime / shared).exists(), f"lib/weavec/{shared} is there")
@@ -203,6 +208,30 @@ class Checker:
             self.check(stopped.returncode != 0 and "heap-buffer-overflow" in stopped.stderr,
                        "an -flto program stops an overflow")
 
+    def project(self) -> None:
+        """RFC 0059: a new project in each language passes its own check."""
+        for language in ("c", "c++"):
+            directory = f"new-{language}"
+            made = self.run(self.weavec, "new", f"--lang={language}", directory)
+            flags = ["-std=c++23"] if language == "c++" else []
+            checked = self.run(self.weavec, "check", "--no-cache", "--deny-exempt", "src", "test", "--", "-Isrc",
+                               *flags, cwd=self.work / directory) if made.returncode == 0 else made
+            self.check(checked.returncode == 0, f"weavec new --lang={language} makes a project that passes" + (
+                "" if checked.returncode == 0 else f": {(checked.stdout + checked.stderr).strip()[:600]}"))
+
+    def clang_libraries(self) -> None:
+        """What Clang's own options link beside the program."""
+        for name, flag in (("coverage", "--coverage"), ("profile", "-fprofile-generate"),
+                           ("undefined", "-fsanitize=undefined")):
+            program = self.compile(name, VEC, flag)
+            if program:
+                self.check(self.run(program, "3").returncode == 0, f"a program built with {flag} runs")
+        fuzz = "#include <stddef.h>\nint LLVMFuzzerTestOneInput(const unsigned char *d, size_t n) " \
+               "{ return n > 0 && d[0] == 1 ? 0 : 0; }\n"
+        program = self.compile("fuzz", fuzz, "-fsanitize=fuzzer")
+        if program:
+            self.check(self.run(program, "-runs=100").returncode == 0, "a program built with -fsanitize=fuzzer runs")
+
     def static_program(self) -> None:
         if not sys.platform.startswith("linux"):
             return
@@ -241,6 +270,8 @@ def main(argv: list[str]) -> int:
         checker.examples()
         checker.cxx_program()
         checker.shared_library()
+        checker.project()
+        checker.clang_libraries()
         checker.static_program()
         checker.lto_program()
         if checker.failures:

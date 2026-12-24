@@ -9,11 +9,14 @@
 #include "weavec/Frontend/EnforcementLedger.h"
 
 #include "weavec/Config/Version.h"
+#include "weavec/Frontend/Project.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Demangle/Demangle.h"
+#include "llvm/Support/Base64.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
@@ -104,9 +107,9 @@ static llvm::json::Value rowJson(const LedgerRow &row) {
   };
 }
 
-llvm::json::Value fixJson(const RuleFix &fix) {
+static llvm::json::Array editsJson(llvm::ArrayRef<FixEdit> list) {
   llvm::json::Array edits;
-  for (const FixEdit &edit : fix.edits) {
+  for (const FixEdit &edit : list) {
     llvm::json::Object object{{.K = "file", .V = edit.file},
                               {.K = "offset", .V = edit.offset},
                               {.K = "text", .V = edit.text},
@@ -116,6 +119,20 @@ llvm::json::Value fixJson(const RuleFix &fix) {
       object["removed"] = edit.removed;
     edits.push_back(std::move(object));
   }
+  return edits;
+}
+
+static llvm::json::Array notesJson(llvm::ArrayRef<RuleNote> list) {
+  llvm::json::Array notes;
+  for (const RuleNote &note : list)
+    notes.push_back(llvm::json::Object{{.K = "file", .V = note.file},
+                                       {.K = "line", .V = note.line},
+                                       {.K = "column", .V = note.column},
+                                       {.K = "message", .V = note.message}});
+  return notes;
+}
+
+llvm::json::Value fixJson(const RuleFix &fix) {
   return llvm::json::Object{{.K = "level", .V = fix.level},
                             {.K = "declaration", .V = fix.declaration},
                             {.K = "name", .V = fix.name},
@@ -123,7 +140,7 @@ llvm::json::Value fixJson(const RuleFix &fix) {
                             {.K = "fact", .V = fix.fact},
                             {.K = "text", .V = fix.text},
                             {.K = "evidence", .V = fix.evidence},
-                            {.K = "edits", .V = std::move(edits)}};
+                            {.K = "edits", .V = editsJson(fix.edits)}};
 }
 
 llvm::json::Value errorJson(const RuleError &error) {
@@ -133,7 +150,7 @@ llvm::json::Value errorJson(const RuleError &error) {
   llvm::json::Array fixes;
   for (const RuleFix &fix : error.fixes)
     fixes.push_back(fixJson(fix));
-  return llvm::json::Object{{.K = "rule", .V = error.rule},
+  llvm::json::Object object{{.K = "rule", .V = error.rule},
                             {.K = "file", .V = error.file},
                             {.K = "line", .V = error.line},
                             {.K = "column", .V = error.column},
@@ -145,6 +162,20 @@ llvm::json::Value errorJson(const RuleError &error) {
                             {.K = "surveyed", .V = error.surveyed},
                             {.K = "subjects", .V = std::move(subjects)},
                             {.K = "fixes", .V = std::move(fixes)}};
+  if (!error.notes.empty())
+    object["notes"] = notesJson(error.notes);
+  return object;
+}
+
+llvm::json::Value diagnosticJson(const CompileDiagnostic &each) {
+  return llvm::json::Object{{.K = "level", .V = each.level},
+                            {.K = "option", .V = each.option},
+                            {.K = "file", .V = each.file},
+                            {.K = "line", .V = each.line},
+                            {.K = "column", .V = each.column},
+                            {.K = "message", .V = each.message},
+                            {.K = "notes", .V = notesJson(each.notes)},
+                            {.K = "edits", .V = editsJson(each.edits)}};
 }
 
 static std::string text(const llvm::json::Object &object, llvm::StringRef key) {
@@ -152,6 +183,30 @@ static std::string text(const llvm::json::Object &object, llvm::StringRef key) {
 }
 static unsigned number(const llvm::json::Object &object, llvm::StringRef key) {
   return static_cast<unsigned>(object.getInteger(key).value_or(0));
+}
+
+static void readEdits(const llvm::json::Object &object,
+                      std::vector<FixEdit> &list) {
+  if (const llvm::json::Array *edits = object.getArray("edits"))
+    for (const llvm::json::Value &each : *edits)
+      if (const llvm::json::Object *edit = each.getAsObject())
+        list.push_back(
+            {.file = text(*edit, "file"),
+             .offset = number(*edit, "offset"),
+             .text = text(*edit, "text"),
+             .removed = text(*edit, "removed"),
+             .needsInclude = edit->getBoolean("needsInclude").value_or(false)});
+}
+
+static void readNotes(const llvm::json::Object &object,
+                      std::vector<RuleNote> &list) {
+  if (const llvm::json::Array *notes = object.getArray("notes"))
+    for (const llvm::json::Value &each : *notes)
+      if (const llvm::json::Object *note = each.getAsObject())
+        list.push_back({.file = text(*note, "file"),
+                        .line = number(*note, "line"),
+                        .column = number(*note, "column"),
+                        .message = text(*note, "message")});
 }
 
 bool readFix(const llvm::json::Value &value, RuleFix &fix) {
@@ -165,15 +220,7 @@ bool readFix(const llvm::json::Value &value, RuleFix &fix) {
   fix.fact = text(*object, "fact");
   fix.text = text(*object, "text");
   fix.evidence = text(*object, "evidence");
-  if (const llvm::json::Array *edits = object->getArray("edits"))
-    for (const llvm::json::Value &each : *edits)
-      if (const llvm::json::Object *edit = each.getAsObject())
-        fix.edits.push_back(
-            {.file = text(*edit, "file"),
-             .offset = number(*edit, "offset"),
-             .text = text(*edit, "text"),
-             .removed = text(*edit, "removed"),
-             .needsInclude = edit->getBoolean("needsInclude").value_or(false)});
+  readEdits(*object, fix.edits);
   return true;
 }
 
@@ -201,6 +248,22 @@ bool readError(const llvm::json::Value &value, RuleError &error) {
       if (readFix(each, fix))
         error.fixes.push_back(std::move(fix));
     }
+  readNotes(*object, error.notes);
+  return true;
+}
+
+bool readDiagnostic(const llvm::json::Value &value, CompileDiagnostic &each) {
+  const llvm::json::Object *object = value.getAsObject();
+  if (object == nullptr)
+    return false;
+  each.level = text(*object, "level");
+  each.option = text(*object, "option");
+  each.file = text(*object, "file");
+  each.line = number(*object, "line");
+  each.column = number(*object, "column");
+  each.message = text(*object, "message");
+  readNotes(*object, each.notes);
+  readEdits(*object, each.edits);
   return true;
 }
 
@@ -312,6 +375,112 @@ bool readForeignUse(const llvm::json::Value &value, ForeignUse &use) {
   use.proposal = text(*object, "proposal");
   use.surveyed = object->getBoolean("surveyed").value_or(false);
   return !use.function.empty();
+}
+
+/// Each entry of `object`'s list `key` that `read` reads, added to `out`.
+template <typename Entry>
+static void readList(const llvm::json::Object &object, llvm::StringRef key,
+                     bool (*read)(const llvm::json::Value &, Entry &),
+                     std::vector<Entry> &out) {
+  if (const llvm::json::Array *list = object.getArray(key))
+    for (const llvm::json::Value &each : *list) {
+      Entry entry;
+      if (read(each, entry))
+        out.push_back(std::move(entry));
+    }
+}
+
+static bool readString(const llvm::json::Value &value, std::string &out) {
+  const auto string = value.getAsString();
+  out = string.value_or("").str();
+  return string.has_value();
+}
+static bool readFile(const llvm::json::Value &value, ReadFile &file) {
+  const llvm::json::Object *object = value.getAsObject();
+  if (object == nullptr)
+    return false;
+  file.path = text(*object, "path");
+  file.size =
+      static_cast<std::uint64_t>(object->getInteger("size").value_or(0));
+  file.hash = text(*object, "hash");
+  return true;
+}
+static bool readSystemFile(const llvm::json::Value &value, SystemFile &file) {
+  const llvm::json::Object *object = value.getAsObject();
+  if (object == nullptr)
+    return false;
+  file.path = text(*object, "path");
+  file.size =
+      static_cast<std::uint64_t>(object->getInteger("size").value_or(0));
+  file.changed = object->getInteger("changed").value_or(0);
+  return true;
+}
+static bool readFunction(const llvm::json::Value &value,
+                         LedgerFunction &function) {
+  const llvm::json::Object *object = value.getAsObject();
+  if (object == nullptr)
+    return false;
+  function.function = text(*object, "function");
+  function.tier = text(*object, "tier");
+  function.file = text(*object, "file");
+  function.line = number(*object, "line");
+  function.surveyed = object->getBoolean("surveyed").value_or(false);
+  function.adapter = object->getBoolean("adapter").value_or(false);
+  return true;
+}
+
+bool readLedger(const std::string &path, std::vector<LedgerUnit> &units,
+                std::string &error) {
+  auto buffer = llvm::MemoryBuffer::getFile(path);
+  if (!buffer) {
+    error = "cannot read '" + path + "': " + buffer.getError().message();
+    return false;
+  }
+  llvm::Expected<llvm::json::Value> parsed =
+      llvm::json::parse((*buffer)->getBuffer());
+  if (!parsed)
+    llvm::consumeError(parsed.takeError());
+  const llvm::json::Object *document = parsed ? parsed->getAsObject() : nullptr;
+  const llvm::json::Array *list =
+      document == nullptr ? nullptr : document->getArray("units");
+  if (list == nullptr) {
+    error = "'" + path + "' is not a WeaveC ledger";
+    return false;
+  }
+  for (const llvm::json::Value &value : *list) {
+    const llvm::json::Object *object = value.getAsObject();
+    if (object == nullptr)
+      continue;
+    LedgerUnit unit;
+    unit.raw = value;
+    unit.source = text(*object, "source");
+    if (const llvm::json::Object *command = object->getObject("command")) {
+      unit.directory = text(*command, "directory");
+      unit.cxx = command->getBoolean("cxx").value_or(false);
+      readList(*command, "arguments", readString, unit.command);
+    }
+    readList(*object, "files", readFile, unit.files);
+    readList(*object, "system", readSystemFile, unit.system);
+    readList(*object, "errors", readError, unit.errors);
+    readList(*object, "diagnostics", readDiagnostic, unit.diagnostics);
+    readList(*object, "evidence", readFix, unit.evidence);
+    readList(*object, "found", readFound, unit.found);
+    readList(*object, "functions", readFunction, unit.functions);
+    readList(*object, "foreign", readForeign, unit.foreign);
+    readList(*object, "defines", readString, unit.defines);
+    std::vector<char> bytes;
+    if (llvm::Error bad =
+            llvm::decodeBase64(text(*object, "definitions"), bytes))
+      llvm::consumeError(std::move(bad));
+    else
+      unit.definitions.assign(bytes.begin(), bytes.end());
+    for (LedgerFunction &function : unit.functions)
+      function.file = absoluteFrom(function.file, unit.directory);
+    for (RuleError &each : unit.errors)
+      each.ownerFile = absoluteFrom(each.ownerFile, unit.directory);
+    units.push_back(std::move(unit));
+  }
+  return true;
 }
 
 bool isLedgerDirectory(llvm::StringRef value) {
@@ -460,6 +629,15 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
     files.push_back(llvm::json::Object{{.K = "path", .V = file.path},
                                        {.K = "size", .V = file.size},
                                        {.K = "hash", .V = file.hash}});
+  // RFC 0059 §4, §5.
+  llvm::json::Array diagnostics;
+  for (const CompileDiagnostic &each : ledger.diagnostics)
+    diagnostics.push_back(diagnosticJson(each));
+  llvm::json::Array system;
+  for (const SystemFile &file : ledger.system)
+    system.push_back(llvm::json::Object{{.K = "path", .V = file.path},
+                                        {.K = "size", .V = file.size},
+                                        {.K = "changed", .V = file.changed}});
   llvm::json::Array command;
   for (const std::string &argument : unit.command)
     command.push_back(argument);
@@ -570,7 +748,10 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
                                     {.K = "arguments", .V = std::move(command)},
                                     {.K = "cxx", .V = unit.cxx}}},
            {.K = "files", .V = std::move(files)},
+           {.K = "system", .V = std::move(system)},
            {.K = "errors", .V = std::move(errors)},
+           {.K = "diagnostics", .V = std::move(diagnostics)},
+           {.K = "definitions", .V = llvm::encodeBase64(ledger.definitions)},
            {.K = "evidence", .V = std::move(evidence)},
            {.K = "found", .V = std::move(found)},
            {.K = "foreign", .V = std::move(foreign)},
@@ -772,10 +953,28 @@ void ledgersOf(llvm::StringRef operand, std::vector<std::string> &paths) {
   std::ranges::sort(paths);
 }
 
+bool namesLedgers(llvm::StringRef operand) {
+  if (!llvm::sys::fs::is_directory(operand))
+    return operand.ends_with(".json") &&
+           !operand.ends_with("compile_commands.json");
+  // A directory of the project has sources; one of ledgers does not.
+  std::error_code error;
+  bool any = false;
+  for (llvm::sys::fs::recursive_directory_iterator it(operand, error), end;
+       it != end && !error; it.increment(error)) {
+    if (llvm::sys::path::filename(it->path()) == "weavec-fix")
+      it.no_push();
+    if (isSource(it->path()))
+      return false;
+    any |= llvm::StringRef(it->path()).ends_with(".ledger.json");
+  }
+  return any;
+}
+
 static bool auditLedger(llvm::StringRef path, Audit &audit) {
   auto buffer = llvm::MemoryBuffer::getFile(path);
   if (!buffer) {
-    llvm::errs() << "weavec-cc: error: cannot read '" << path
+    llvm::errs() << "weavec: audit: cannot read '" << path
                  << "': " << buffer.getError().message() << '\n';
     return false;
   }
@@ -787,8 +986,7 @@ static bool auditLedger(llvm::StringRef path, Audit &audit) {
   if (units == nullptr) {
     if (!parsed)
       llvm::consumeError(parsed.takeError());
-    llvm::errs() << "weavec-cc: error: '" << path
-                 << "' is not a WeaveC ledger\n";
+    llvm::errs() << "weavec: audit: '" << path << "' is not a WeaveC ledger\n";
     return false;
   }
   for (const llvm::json::Value &each : *units) {
@@ -1088,20 +1286,104 @@ static std::string where(const llvm::json::Object &entry) {
   return text;
 }
 
-int runAudit(llvm::ArrayRef<const char *> operands) {
+static constexpr llvm::StringLiteral AuditHelp =
+    R"(weavec audit [options] [<path>...] [-- <flags>...]
+
+Lists what the project's safe code trusts: the functions that are not safe,
+the accesses of safe functions that kept a guard and why, the library calls
+that kept a checked wrapper, the reference members, the bounds that are found,
+the contracts of foreign code; and what stands between a file and
+WEAVEC_SAFE_FILE. Reads the ledgers a build wrote (-fweavec-ledger=<dir>/:
+files, or directories), or finds the project's sources as 'weavec check' does
+and compiles each once.
+
+  -p <path>       the compile database, or its directory
+  --format=json   the lists as one JSON object
+  -j<n>           compile n files at once
+)";
+
+/// RFC 0059 §8: the ledgers of the project's units, each compiled as the
+/// build does, and surveyed, into `directory`.
+static bool auditProject(const ProjectQuery &query,
+                         const std::string &executable, unsigned jobs,
+                         llvm::StringRef directory, std::string &error) {
+  Project project;
+  if (!findProject(query, project, error))
+    return false;
+  std::vector<CompilerRun> runs;
+  for (const ProjectUnit &unit : project.units) {
+    if (unit.foreign)
+      continue;
+    const std::string name = (directory + "/" + llvm::Twine(runs.size())).str();
+    CompilerRun run{
+        .directory = unit.directory, .arguments = {}, .log = name + ".log"};
+    if (unit.cxx)
+      run.arguments.emplace_back("--driver-mode=g++");
+    llvm::append_range(run.arguments, unit.flags);
+    for (const std::string &each :
+         {std::string("-c"), std::string("-o"), name + ".o",
+          std::string("-fweavec-safe-survey"),
+          std::string("-fno-weavec-summary"),
+          "-fweavec-ledger=" + name + ".ledger.json", unit.source})
+      run.arguments.push_back(each);
+    runs.push_back(std::move(run));
+  }
+  return runCompilers(executable, runs, jobs, error);
+}
+
+int runAudit(llvm::ArrayRef<const char *> operands,
+             const std::string &executable) {
   bool json = false;
+  unsigned jobs = defaultJobs();
   std::vector<std::string> paths;
-  for (const char *operand : operands) {
-    const llvm::StringRef text(operand);
-    if (text == "--format=json")
-      json = true;
-    else if (text != "--format=text")
-      ledgersOf(text, paths);
+  ProjectQuery query;
+  for (std::size_t i = 0; i < operands.size(); ++i) {
+    const llvm::StringRef arg = operands[i];
+    llvm::StringRef value = arg;
+    if (arg == "--") {
+      query.flagsGiven = true;
+      for (++i; i < operands.size(); ++i)
+        query.flags.emplace_back(operands[i]);
+    } else if (arg == "--help" || arg == "-h") {
+      llvm::outs() << AuditHelp;
+      return 0;
+    } else if (arg == "--format=json" || arg == "--format=text") {
+      json = arg == "--format=json";
+    } else if (arg == "-p" && i + 1 < operands.size()) {
+      query.database = operands[++i];
+    } else if (value.consume_front("-j") && !value.getAsInteger(10, jobs) &&
+               jobs != 0) {
+      continue;
+    } else if (arg.starts_with("-")) {
+      llvm::errs() << "weavec: audit: unknown option '" << arg
+                   << "' ('weavec audit --help' lists the options)\n";
+      return 2;
+    } else if (namesLedgers(arg)) {
+      ledgersOf(arg, paths);
+    } else {
+      query.paths.push_back(arg.str());
+    }
+  }
+  llvm::SmallString<256> work;
+  if (paths.empty()) {
+    std::string error;
+    if (llvm::sys::fs::createUniqueDirectory("weavec-audit", work))
+      error = "cannot make a directory for the ledgers";
+    if (!error.empty() ||
+        !auditProject(query, executable, jobs, work.str(), error)) {
+      llvm::errs() << "weavec: audit: " << error << '\n';
+      if (!work.empty())
+        std::ignore = llvm::sys::fs::remove_directories(work);
+      return 2;
+    }
+    ledgersOf(work.str(), paths);
   }
   Audit audit;
   bool ok = true;
   for (const std::string &path : paths)
     ok = auditLedger(path, audit) && ok;
+  if (!work.empty())
+    std::ignore = llvm::sys::fs::remove_directories(work);
   // RFC 0058 §10: each reference member's marks, and the members whose
   // targets take the quarantine (a store marked through them).
   std::size_t quarantined = 0;
@@ -1354,7 +1636,7 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
     // RFC 0049 §8: what the fixer writes, what is left to decide, and what
     // needs a rewrite.
     out << "fixes: " << levels["certain"] << " certain, " << levels["likely"]
-        << " likely ('weavec-cc --weavec-fix <ledger>' applies them)\n";
+        << " likely ('weavec fix' applies them)\n";
     out << "choices, most errors first:\n";
     for (const auto &[text, count] : choices)
       out << "  " << text << "  " << count
@@ -1376,8 +1658,8 @@ int runAudit(llvm::ArrayRef<const char *> operands) {
   // RFC 0056 §8: what is found when the program runs, by declaration.
   if (!found.empty()) {
     out << "\nbounds found when safe functions run (a declared bound "
-           "compares with a count instead; 'weavec-cc --weavec-fix-bounds "
-           "<ledger>' writes the certain ones), most needed first:\n";
+           "compares with a count instead; 'weavec fix --bounds' writes the "
+           "certain ones), most needed first:\n";
     for (const FoundBound *entry : found) {
       out << "  " << entry->file << ':' << entry->line << ": " << entry->kind
           << " '" << entry->name << "'";

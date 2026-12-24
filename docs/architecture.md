@@ -310,7 +310,7 @@ Design: [RFC 0035](rfcs/0035-guard-by-default.md) §2.6 and amendment 8.
 
 A function marked `WEAVEC_SAFE`, and every function of a unit compiled with `-fweavec-safe`, is _safe_. The rules check it when it compiles, and its guards become cheaper checks. [Safe C](/guides/safe-c/) and [Safe C++](/guides/safe-cxx/) describe the language; this is how it is built.
 
-`createSafeChecker` (`lib/Frontend/SafeCheck.cpp`) adds a consumer of the AST that runs before code is made, and under `-fsyntax-only` too. Each error ends in `[weavec-safe:<rule>]`. The rules' pages, [`resources/safe/rules.md`](../resources/safe/rules.md), are embedded in the compiler for `--weavec-explain`.
+`createSafeChecker` (`lib/Frontend/SafeCheck.cpp`) adds a consumer of the AST that runs before code is made, and under `-fsyntax-only` too. Each error ends in `[weavec-safe:<rule>]`. The rules' pages, [`resources/safe/rules.md`](../resources/safe/rules.md), are embedded in the compiler for `weavec explain`.
 
 ### The rules of Safe C
 
@@ -333,7 +333,7 @@ Design: [RFC 0044](rfcs/0044-safe-cxx.md), [RFC 0046](rfcs/0046-thread-safety.md
 
 ### Fixes
 
-Where a rule reports an error, it also says what it wants (`want(...)`). `FixPlanner` (`SafeFix.cpp`) turns that into edits. It is certain of an edit only when the function's own code shows it is right. `Fixer.cpp` is `--weavec-fix`: it applies the edits over a whole build, runs the rules again, and repeats.
+Where a rule reports an error, it also says what it wants (`want(...)`). `FixPlanner` (`SafeFix.cpp`) turns that into edits. It is certain of an edit only when the function's own code shows it is right. `Fixer.cpp` is `weavec fix`: it applies the edits over a whole build, runs the rules again, and repeats.
 
 Design: [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md).
 
@@ -442,7 +442,7 @@ The ledger records what became of each access. `GuardInsert` adds a row for ever
 
 The outcomes and their reasons, the lists that come with them and the audit's format are in [Ledger and audit](/reference/ledger/).
 
-`EnforcementLedger.cpp` writes the JSON, prints the summary line, and is also `--weavec-audit`. Raise `EnforcementLedgerVersion` when you change the format.
+`EnforcementLedger.cpp` writes the JSON, prints the summary line, and is also `weavec audit`. Raise `EnforcementLedgerVersion` when you change the format.
 
 A path that ends in `/`, or an existing directory, gets one file for each unit. Files are written beside their place and renamed into it, so a build that runs in parallel never leaves half a ledger.
 
@@ -583,7 +583,7 @@ The runtime does not read debug information. It asks another program, started on
 - On Linux, `weavec-cc --weavec-symbolize` (`lib/Frontend/Symbolizer.cpp`), found beside the runtime.
 - On Darwin, `atos`, or `weavec-cc` if that fails.
 
-It has five seconds for each report. If it cannot run, a frame is printed as a module and an offset, which `weavec-cc --weavec-symbolize <log>` can name later.
+It has five seconds for each report. If it cannot run, a frame is printed as a module and an offset, which `weavec symbolize <log>` can name later.
 
 Design: [RFC 0040](rfcs/0040-actionable-reports.md) §4.
 
@@ -638,17 +638,20 @@ CMake embeds the text, and `LibrarySpec::shipped()` parses it once. How a librar
 | `GuardSafe.cpp`, `GuardTyped.cpp`, `GuardTypes.cpp`, `GuardFast.cpp`, `GuardDefine.cpp` | What safe functions compile to |
 | `SafeCheck.cpp`, `SafeOwnership.cpp`, `SafeTypes.cpp`, `SafeUndefined.cpp`, `SafeForeign.cpp` | The rules of Safe C, and those that both languages share |
 | `SafeCxx.cpp`, `SafeCxxFlow.cpp`, `SafeCxxKinds.h` | The rules of Safe C++ |
-| `SafeFix.cpp`, `Fixer.cpp` | The fixes that errors carry, and `--weavec-fix` |
+| `SafeFix.cpp`, `Fixer.cpp` | The fixes that errors carry, and `weavec fix` |
 | `Definitions.cpp` | What safe units record for the link, and the comparison |
 | `EnforcementLedger.cpp` | The ledger, the summary line and the audit |
+| `Command.cpp`, `Project.cpp`, `Check.cpp`, `Collector.cpp`, `New.cpp` | [`weavec`](#toolsweavec-cc), the command |
 | `UnsafeRegions.cpp` | [Unsafe regions](#unsafe-regions) |
-| `Symbolizer.cpp` | `--weavec-symbolize` |
+| `Symbolizer.cpp` | `weavec symbolize` |
 
 ## `tools/weavec-cc`
 
-`main.cpp` calls the driver, and there is no other tool. Invoked as `weavec-c++`, a link that the build and the installation make, it is in Clang's `g++` mode.
+`main.cpp` calls the driver, and there is no other tool. Invoked as `weavec-c++`, a link that the build and the installation make, it is in Clang's `g++` mode. Invoked as `weavec`, another link, it runs a [command](/reference/weavec/) (`Command.cpp`).
 
-`DriverOptions::consume` splits WeaveC's own options from Clang's. An unknown `-fweavec-*` option is an error, and everything else is Clang's. [Command line](/reference/cli/) describes them all, and `driverFlagsHelp` is what `--help-weavec` prints. Change both together.
+A command that works on a project finds its units in a compile database (`Project.cpp`) and starts one `weavec-cc` for each, with the unit's flags. For `weavec check` that compile is `-fsyntax-only` with `-fweavec-check`, an internal flag: a `DiagnosticCollector` replaces Clang's printer, and the ledger receives each diagnostic as data, with the files the unit read. `Check.cpp` keeps those ledgers in the user's cache, merges what they say, and prints it.
+
+`DriverOptions::consume` splits WeaveC's own options from Clang's. An unknown `-fweavec-*` option is an error, and everything else is Clang's. [Compiler options](/reference/cli/) describes them all, and `driverFlagsHelp` is what `--help-weavec` prints. Change both together.
 
 When WeaveC is on, the driver defines `__WEAVEC__` and adds the directory of `weavec.h` with `-isystem`.
 

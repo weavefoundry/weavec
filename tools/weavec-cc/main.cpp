@@ -1,4 +1,5 @@
-//===- main.cpp - The weavec-cc compiler driver ---------------------------===//
+//===- main.cpp - weavec-cc, weavec-c++ and weavec
+//-------------------------===//
 //
 // Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
 // See LICENSE for license information.
@@ -6,21 +7,16 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// `weavec-cc` is a drop-in C compiler (RFC 0005): Clang's driver with
-// WeaveC's analysis in every compile and a whole-program check before every
-// link.
+// One program under three names. `weavec-cc` and `weavec-c++` are drop-in C and
+// C++ compilers: Clang's driver with WeaveC's passes and rules in every
+// compile (RFC 0035, RFC 0039, RFC 0041), and its runtime in every link.
+// `weavec` is the command that works on a project (RFC 0059).
 //
 //   weavec-cc -c foo.c -o foo.o
-//   weavec-cc foo.o bar.o -o prog
 //   CC=weavec-cc make
+//   weavec check
 //
-// WeaveC's flags (RFC 0030 §16; `weavec-cc --help-weavec` lists them):
-// -f[no-]weavec, -fweavec-checks=, -f[no-]weavec-zero-init,
-// -fweavec-require=, -fweavec-ledger=, -fweavec-ledger-format=,
-// -f[no-]weavec-summary, -fweavec-budget=, -f[no-]weavec-link,
-// -fweavec-print-prelude, -fweavec-dump-analysis,
-// -fweavec-analysis-stats=, -W[no-]weavec[-<id>] and
-// -W[no-]error=weavec[-<id>]. Everything else is Clang's.
+// `weavec-cc --help-weavec` lists WeaveC's flags; every other is Clang's.
 //
 //===----------------------------------------------------------------------===//
 

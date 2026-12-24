@@ -63,7 +63,7 @@
  *
  * A safe function is checked against Safe C's rules when it is compiled and
  * rejected with an error naming the rule and the fix when it breaks one
- * (`weavec-cc --weavec-explain <rule>` explains each); once accepted, its
+ * (`weavec explain <rule>` explains each); once accepted, its
  * accesses are checked against the bounds its pointers carry. The bounds of
  * struct fields are believed where pointers are loaded and checked where
  * they are stored (RFC 0042), and the owners a function holds are followed

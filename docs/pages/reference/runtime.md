@@ -37,7 +37,7 @@ Keeping them costs a program that allocates constantly some CPU time, so `0` is 
 
 ### `WEAVEC_RT_SYMBOLIZE`
 
-`WEAVEC_RT_SYMBOLIZE=0` leaves addresses in a report as a module and an offset. `weavec-cc --weavec-symbolize <log>` can name them later. A set-user-ID program always does this.
+`WEAVEC_RT_SYMBOLIZE=0` leaves addresses in a report as a module and an offset. `weavec symbolize <log>` can name them later. A set-user-ID program always does this.
 
 ### `WEAVEC_RT_SYMBOLIZER`
 

@@ -2,7 +2,7 @@
 title: Convert existing C
 description: Take a C file from its first Safe C error to a clean audit, one step at a time, with a real leak found on the way.
 lead: Convert one file at a time. The program builds, runs and stays guarded the whole way, and you can stop whenever you like.
-keywords: [migrate, port, '--weavec-fix']
+keywords: [migrate, port, 'weavec fix']
 ---
 
 <!-- since 0.26.0 -->
@@ -189,7 +189,7 @@ Barbara
 Donald
 ```
 
-[`--weavec-fix-bounds`](/reference/cli/#--weavec-fix-bounds) writes the suggestions into your files. On its own it writes those that are certain. With `=likely` it writes guesses like this one too, so run the tests after it. A bound that is too small stops the program, and never makes it unsafe.
+[`weavec fix --bounds`](/reference/weavec/#weavec-fix) writes the suggestions into your files. On its own it writes those that are certain. With `=likely` it writes guesses like this one too, so run the tests after it. A bound that is too small stops the program, and never makes it unsafe.
 
 ## 5. Make it stay
 
@@ -197,17 +197,17 @@ Put `WEAVEC_SAFE_FILE` below the includes, so that the file is always checked as
 
 ## A whole project
 
-Survey it first. A survey builds the program as usual, and writes down what the rules would have said:
+Survey it first. If the build writes a `compile_commands.json`, as CMake and Meson can, `weavec audit` finds the files there and does it all. With another build, let the survey build the program as usual, and write down what the rules would have said:
 
 ```sh
 make CC=weavec-cc CFLAGS="-O2 -g -fweavec-safe-survey -fweavec-ledger=$PWD/ledger/"
-weavec-cc --weavec-audit ledger/
+weavec audit ledger/
 ```
 
 The audit lists the files closest to being safe, and the declarations behind the most errors. Then let the compiler write what it can. It edits your files, so commit first:
 
 ```sh
-weavec-cc --weavec-fix ledger/
+weavec fix ledger/
 ```
 
 It writes `WEAVEC_ESCAPES` on parameters a function keeps, `WEAVEC_LIFETIMEBOUND` on those it returns, and the tags of unions that are always read under a test. It marks each file with no errors left `WEAVEC_SAFE_FILE`. `--dry-run` shows the changes and writes none. Who owns what is up to you: it does not write `WEAVEC_OWNED`.

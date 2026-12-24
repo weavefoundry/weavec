@@ -1,4 +1,4 @@
-//===- Fixer.cpp - weavec-cc --weavec-fix ---------------------------------===//
+//===- Fixer.cpp - weavec fix ---------------------------------------------===//
 //
 // Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
 // See LICENSE for license information.
@@ -17,8 +17,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "weavec/Frontend/Driver.h"
+#include "weavec/Frontend/Command.h"
 #include "weavec/Frontend/EnforcementLedger.h"
+#include "weavec/Frontend/Project.h"
 #include "weavec/Frontend/RuleFix.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -29,46 +30,21 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
-#include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/xxhash.h"
 
 #include <algorithm>
 #include <array>
 #include <map>
-#include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace weavec::frontend {
 
 namespace {
-
-/// One unit, as its latest ledger records it.
-struct Unit {
-  std::string source;
-  std::string directory;
-  std::vector<std::string> command;
-  bool cxx = false;
-  std::vector<ReadFile> files;
-  std::vector<RuleError> errors;
-  std::vector<RuleFix> evidence;
-  /// RFC 0056 §8: the declarations whose bound is found.
-  std::vector<FoundBound> found;
-  /// Each function: file (absolute), line, name; safe, or surveyed.
-  struct Function {
-    std::string file;
-    unsigned line = 0;
-    std::string name;
-    bool safe = false;
-    bool surveyed = false;
-  };
-  std::vector<Function> functions;
-  /// The unit's ledger as read, for the ledger the fixer leaves.
-  llvm::json::Value raw = nullptr;
-};
 
 /// An insertion the fixer made, kept so that it can be taken out; RFC 0051
 /// §4.1: with the text it removed there first, put back when it is.
@@ -87,7 +63,7 @@ struct Fixer {
   bool dryRun = false;
   bool certainOnly = false;
   bool mark = true;
-  /// RFC 0056 §8: `--weavec-fix-bounds`: what is written is what the
+  /// RFC 0056 §8: `--bounds`: what is written is what the
   /// units' lists of found bounds propose, not the errors' fixes.
   bool bounds = false;
   std::vector<std::string> only;
@@ -95,7 +71,7 @@ struct Fixer {
   unsigned jobs = 1;
   std::string work;
   /// The units, by directory and source.
-  std::map<std::string, Unit> units;
+  std::map<std::string, LedgerUnit> units;
   /// The files' current text, and what the fixer inserted in each.
   std::map<std::string, std::string> texts;
   std::map<std::string, std::vector<Inserted>> inserted;
@@ -109,103 +85,29 @@ struct Fixer {
   /// The first error of the last run that is not a rule's.
   std::string broken;
 
-  static std::string absolute(llvm::StringRef path, llvm::StringRef base) {
-    llvm::SmallString<256> full(path);
-    if (!llvm::sys::path::is_absolute(full)) {
-      full = base;
-      llvm::sys::path::append(full, path);
-    }
-    llvm::sys::path::remove_dots(full, /*remove_dot_dot=*/true);
-    return full.str().str();
-  }
-
   //===--------------------------------------------------------------------===//
   // Ledgers
   //===--------------------------------------------------------------------===//
 
   bool read(const std::string &path) {
-    auto buffer = llvm::MemoryBuffer::getFile(path);
-    if (!buffer) {
-      llvm::errs() << "weavec: fix: cannot read '" << path
-                   << "': " << buffer.getError().message() << '\n';
+    std::vector<LedgerUnit> list;
+    std::string error;
+    if (!readLedger(path, list, error)) {
+      llvm::errs() << "weavec: fix: " << error << '\n';
       return false;
     }
-    llvm::Expected<llvm::json::Value> parsed =
-        llvm::json::parse((*buffer)->getBuffer());
-    if (!parsed) {
-      llvm::consumeError(parsed.takeError());
-      llvm::errs() << "weavec: fix: '" << path << "' is not a WeaveC ledger\n";
-      return false;
-    }
-    const llvm::json::Object *document = parsed->getAsObject();
-    const llvm::json::Array *list =
-        document == nullptr ? nullptr : document->getArray("units");
-    if (list == nullptr) {
-      llvm::errs() << "weavec: fix: '" << path << "' is not a WeaveC ledger\n";
-      return false;
-    }
-    for (const llvm::json::Value &value : *list) {
-      const llvm::json::Object *object = value.getAsObject();
-      if (object == nullptr)
-        continue;
-      Unit unit;
-      unit.raw = value;
-      unit.source = object->getString("source").value_or("").str();
-      const llvm::json::Object *command = object->getObject("command");
-      if (command != nullptr) {
-        unit.directory = command->getString("directory").value_or("").str();
-        unit.cxx = command->getBoolean("cxx").value_or(false);
-        if (const llvm::json::Array *arguments = command->getArray("arguments"))
-          for (const llvm::json::Value &each : *arguments)
-            unit.command.push_back(each.getAsString().value_or("").str());
-      }
+    for (LedgerUnit &unit : list) {
       if (unit.command.empty()) {
         llvm::errs() << "weavec: fix: '" << path
                      << "' records no command; it was not written under "
                         "-fweavec-safe-survey\n";
         return false;
       }
-      if (const llvm::json::Array *files = object->getArray("files"))
-        for (const llvm::json::Value &each : *files)
-          if (const llvm::json::Object *file = each.getAsObject())
-            unit.files.push_back(
-                {.path = file->getString("path").value_or("").str(),
-                 .size = static_cast<std::uint64_t>(
-                     file->getInteger("size").value_or(0)),
-                 .hash = file->getString("hash").value_or("").str()});
-      if (const llvm::json::Array *errors = object->getArray("errors"))
-        for (const llvm::json::Value &each : *errors) {
-          RuleError error;
-          if (readError(each, error))
-            unit.errors.push_back(std::move(error));
-        }
-      if (const llvm::json::Array *evidence = object->getArray("evidence"))
-        for (const llvm::json::Value &each : *evidence) {
-          RuleFix fix;
-          if (readFix(each, fix))
-            unit.evidence.push_back(std::move(fix));
-        }
-      if (const llvm::json::Array *found = object->getArray("found"))
-        for (const llvm::json::Value &each : *found) {
-          FoundBound entry;
-          if (readFound(each, entry))
-            unit.found.push_back(std::move(entry));
-        }
-      if (const llvm::json::Array *functions = object->getArray("functions"))
-        for (const llvm::json::Value &each : *functions)
-          if (const llvm::json::Object *function = each.getAsObject())
-            unit.functions.push_back(
-                {.file = absolute(function->getString("file").value_or(""),
-                                  unit.directory),
-                 .line = static_cast<unsigned>(
-                     function->getInteger("line").value_or(0)),
-                 .name = function->getString("function").value_or("").str(),
-                 .safe = function->getString("tier") == "safe",
-                 .surveyed = function->getBoolean("surveyed").value_or(false)});
-      for (RuleError &error : unit.errors)
-        error.ownerFile = absolute(error.ownerFile, unit.directory);
-      units[unit.directory + "\n" + absolute(unit.source, unit.directory)] =
-          std::move(unit);
+      std::string key =
+          unit.directory + "\n" + absoluteFrom(unit.source, unit.directory);
+      for (const std::string &flag : flagsOf(unit))
+        key += "\n" + flag;
+      units[std::move(key)] = std::move(unit);
     }
     return true;
   }
@@ -214,87 +116,57 @@ struct Fixer {
   // Running the rules again
   //===--------------------------------------------------------------------===//
 
-  /// A unit's command, made a survey that writes its ledger to `ledger`.
-  std::vector<std::string> surveyCommand(const std::vector<std::string> &given,
-                                         bool cxx, const std::string &ledger,
-                                         const std::string &wants) const {
-    std::vector<std::string> args{executable};
-    if (cxx)
-      args.emplace_back("--driver-mode=g++");
-    static constexpr std::array<llvm::StringLiteral, 4> WithValue{"-o", "-MF",
-                                                                  "-MT", "-MQ"};
-    for (std::size_t i = 1; i < given.size(); ++i) {
-      const llvm::StringRef arg = given[i];
-      if (llvm::is_contained(WithValue, arg)) {
-        ++i;
-        continue;
-      }
-      if (arg == "-c" || arg == "-S" || arg == "-E" || arg == "-M" ||
-          arg == "-MM" || arg == "-MD" || arg == "-MMD" || arg == "-MP" ||
-          arg == "-fsyntax-only" || arg.starts_with("-fweavec-ledger=") ||
-          arg.starts_with("-fweavec-fix-wants=") ||
-          arg.starts_with("--driver-mode=") ||
-          (arg.starts_with("-o") && arg.size() > 2) ||
-          (arg.starts_with("-MF") && arg.size() > 3))
-        continue;
-      args.push_back(arg.str());
-    }
-    args.emplace_back("-fsyntax-only");
-    args.emplace_back("-fweavec-safe-survey");
-    args.emplace_back("-fno-weavec-summary");
-    args.push_back("-fweavec-ledger=" + ledger);
-    if (!wants.empty())
-      args.push_back("-fweavec-fix-wants=" + wants);
-    return args;
+  /// The flags of a unit's command (the compiler's name first), its source
+  /// among them, without the command's other sources and what a survey adds.
+  static std::vector<std::string> flagsOf(const LedgerUnit &unit) {
+    std::vector<std::string> flags =
+        withoutOutputs(llvm::ArrayRef(unit.command).drop_front());
+    const std::string source = absoluteFrom(unit.source, unit.directory);
+    llvm::erase_if(flags, [&](llvm::StringRef flag) {
+      return flag == "-fweavec-safe-survey" || flag == "-fno-weavec-summary" ||
+             flag.starts_with("--driver-mode=") ||
+             (!flag.starts_with("-") && isSource(flag) &&
+              absoluteFrom(flag, unit.directory) != source);
+    });
+    return flags;
   }
 
-  /// Runs each command (directory, arguments), `jobs` at a time; their
-  /// ledgers replace the units'.
-  using Commands =
-      std::vector<std::pair<std::string, std::vector<std::string>>>;
-  bool runAll(const Commands &commands) {
+  /// A unit to survey: its directory, its flags with its source, and
+  /// whether it is the C++ driver's.
+  using Survey = std::tuple<std::string, std::vector<std::string>, bool>;
+
+  /// Surveys each unit, `jobs` at a time; their ledgers replace the units'.
+  bool runAll(const std::set<Survey> &surveys, const std::string &wants) {
     // Emptied first: an earlier fixer run's ledgers are not this one's.
     const std::string dir = work + "/run-" + std::to_string(++run) + "/";
     std::ignore = llvm::sys::fs::remove_directories(dir);
     std::ignore = llvm::sys::fs::create_directories(dir);
-    llvm::SmallString<256> start;
-    std::ignore = llvm::sys::fs::current_path(start);
-    std::vector<llvm::sys::ProcessInfo> running;
-    std::vector<std::string> outputs;
-    bool ok = true;
-    const auto wait = [&](std::size_t keep) {
-      while (running.size() > keep) {
-        std::string error;
-        const llvm::sys::ProcessInfo done = llvm::sys::Wait(
-            running.front(), /*SecondsToWait=*/std::nullopt, &error);
-        (void)done;
-        running.erase(running.begin());
-      }
-    };
-    for (const auto &[directory, arguments] : commands) {
-      std::vector<llvm::StringRef> args(arguments.begin(), arguments.end());
-      outputs.push_back(dir + std::to_string(outputs.size()) + ".log");
-      const std::array<std::optional<llvm::StringRef>, 3> redirects{
-          std::nullopt, llvm::StringRef(outputs.back()),
-          llvm::StringRef(outputs.back())};
-      std::ignore = llvm::sys::fs::set_current_path(directory);
-      std::string error;
-      bool failed = false;
-      running.push_back(llvm::sys::ExecuteNoWait(
-          executable, args, std::nullopt, redirects, 0, &error, &failed));
-      std::ignore = llvm::sys::fs::set_current_path(start);
-      if (failed) {
-        llvm::errs() << "weavec: fix: the rules could not be run for '"
-                     << directory << "': " << error << '\n';
-        ok = false;
-      }
-      wait(jobs - 1);
+    std::vector<CompilerRun> runs;
+    for (const auto &[directory, flags, cxx] : surveys) {
+      const std::string name = dir + std::to_string(runs.size());
+      CompilerRun each{
+          .directory = directory, .arguments = {}, .log = name + ".log"};
+      if (cxx)
+        each.arguments.emplace_back("--driver-mode=g++");
+      llvm::append_range(each.arguments, flags);
+      llvm::append_range(each.arguments,
+                         std::array<std::string, 4>{
+                             "-fsyntax-only", "-fweavec-safe-survey",
+                             "-fno-weavec-summary",
+                             "-fweavec-ledger=" + name + ".ledger.json"});
+      if (!wants.empty())
+        each.arguments.push_back("-fweavec-fix-wants=" + wants);
+      runs.push_back(std::move(each));
     }
-    wait(0);
+    std::string error;
+    bool ok = runCompilers(executable, runs, jobs, error);
+    if (!ok)
+      llvm::errs() << "weavec: fix: the rules could not be run: " << error
+                   << '\n';
     // A compile that fails other than by a rule: an edit broke it.
     broken.clear();
-    for (const std::string &output : outputs)
-      if (auto printed = llvm::MemoryBuffer::getFile(output))
+    for (const CompilerRun &each : runs)
+      if (auto printed = llvm::MemoryBuffer::getFile(each.log))
         for (llvm::StringRef line : llvm::split((*printed)->getBuffer(), '\n'))
           if (line.contains(" error: ") && !line.contains("[weavec-safe:") &&
               broken.empty())
@@ -308,19 +180,13 @@ struct Fixer {
 
   /// The units that read one of `changed`, run again.
   bool rerun(const std::set<std::string> &changed) {
-    std::set<std::pair<std::string, std::vector<std::string>>> commands;
+    std::set<Survey> surveys;
     for (const auto &[key, unit] : units)
       if (llvm::any_of(unit.files, [&](const ReadFile &file) {
             return changed.contains(file.path);
           }))
-        commands.insert(
-            {unit.directory,
-             surveyCommand(unit.command, unit.cxx,
-                           work + "/run-" + std::to_string(run + 1) + "/",
-                           wantsFile())});
-    if (commands.empty())
-      return true;
-    return runAll({commands.begin(), commands.end()});
+        surveys.emplace(unit.directory, flagsOf(unit), unit.cxx);
+    return surveys.empty() || runAll(surveys, wantsFile());
   }
 
   /// §5: the declarations whose bound an error wants, for every unit to
@@ -380,8 +246,8 @@ struct Fixer {
         proposed[keyOf(first)].push_back(&first);
     };
     for (const auto &[key, unit] : units) {
-      // RFC 0056 §8: a found bound is no error, and `--weavec-fix` writes
-      // none; `--weavec-fix-bounds` writes those and nothing else.
+      // RFC 0056 §8: a found bound is no error, and `weavec fix` writes
+      // none; `weavec fix --bounds` writes those and nothing else.
       if (bounds) {
         for (const FoundBound &found : unit.found)
           propose(found.fixes);
@@ -741,14 +607,15 @@ struct Fixer {
         erring.insert({error->ownerFile, error->ownerLine, error->owner});
     }
     for (const auto &[key, unit] : units)
-      for (const Unit::Function &function : unit.functions) {
+      for (const LedgerFunction &function : unit.functions) {
         auto &[open, clean] =
             files.try_emplace(function.file, false, true).first->second;
-        if (function.safe)
+        if (function.tier == "safe")
           continue;
         open = true;
-        clean = clean && function.surveyed &&
-                !erring.contains({function.file, function.line, function.name});
+        clean =
+            clean && function.surveyed &&
+            !erring.contains({function.file, function.line, function.function});
       }
     std::set<std::string> found;
     for (const auto &[file, state] : files)
@@ -831,49 +698,99 @@ struct Fixer {
 
 } // namespace
 
-int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
-             void *mainAddress, llvm::StringRef bounds) {
+static constexpr llvm::StringLiteral FixHelp =
+    R"(weavec fix [options] [<path>...] [-- <flags>...]
+
+Writes the fixes that the errors of the project carry: finds its sources as
+'weavec check' does (or reads the ledgers named, which a build wrote with
+-fweavec-safe-survey -fweavec-ledger=<dir>/), writes the certain fixes and the
+likely ones that agree, runs the rules again on what an edit reached, takes
+out a likely fix that brings an error with no fix, and repeats until nothing
+changes. Files left with no error are marked WEAVEC_SAFE_FILE. What is left
+needs a decision: 'weavec check' prints it.
+
+  -p <path>                  the compile database, or its directory
+  --dry-run                  print what the first round would write
+  --level=certain|likely     write only the certain fixes, or both (likely)
+  --no-mark                  mark no file
+  --only=<path>,...          write only in these files and directories
+  --rounds=<n>               stop after n rounds (16)
+  --bounds[=certain|likely]  write instead the bounds that are found when safe
+                             functions run: those the evidence makes certain,
+                             or the likely ones too
+  -j<n>                      compile n files at once
+)";
+
+int runFix(llvm::ArrayRef<const char *> operands,
+           const std::string &executable) {
   Fixer fixer;
-  fixer.executable = llvm::sys::fs::getMainExecutable(argv0, mainAddress);
-  // RFC 0056 §8: the bounds the evidence makes certain, or the likely
-  // ones too; no file is marked, since no function's tier changes.
-  if (!bounds.empty()) {
-    fixer.bounds = true;
-    fixer.certainOnly = bounds == "certain";
-    fixer.mark = false;
-  }
+  fixer.executable = executable;
+  fixer.jobs = defaultJobs();
   std::vector<std::string> paths;
-  std::vector<std::string> command;
+  ProjectQuery query;
+  std::string level;
   for (std::size_t i = 0; i < operands.size(); ++i) {
     const llvm::StringRef arg = operands[i];
-    if (arg == "--") {
-      for (++i; i < operands.size(); ++i)
-        command.emplace_back(operands[i]);
-      break;
-    }
     llvm::StringRef value = arg;
-    unsigned n = 0;
-    if (arg == "--dry-run") {
+    const auto wrong = [&](llvm::StringRef what) {
+      llvm::errs() << "weavec: fix: " << what << " '" << arg
+                   << "' ('weavec fix --help' lists the options)\n";
+      return 2;
+    };
+    if (arg == "--") {
+      query.flagsGiven = true;
+      for (++i; i < operands.size(); ++i)
+        query.flags.emplace_back(operands[i]);
+    } else if (arg == "--help" || arg == "-h") {
+      llvm::outs() << FixHelp;
+      return 0;
+    } else if (arg == "--dry-run") {
       fixer.dryRun = true;
-    } else if (!fixer.bounds &&
-               (arg == "--level=certain" || arg == "--level=likely")) {
-      fixer.certainOnly = arg == "--level=certain";
+    } else if (arg == "--level=certain" || arg == "--level=likely") {
+      level = value.split('=').second.str();
     } else if (arg == "--no-mark") {
       fixer.mark = false;
+    } else if (arg == "--bounds" || arg == "--bounds=certain" ||
+               arg == "--bounds=likely") {
+      // RFC 0056 §8: no file is marked, since no function's tier changes.
+      fixer.bounds = true;
+      fixer.certainOnly = arg != "--bounds=likely";
+      fixer.mark = false;
     } else if (value.consume_front("--only=")) {
-      llvm::SmallString<256> here;
-      std::ignore = llvm::sys::fs::current_path(here);
       for (llvm::StringRef each : llvm::split(value, ','))
-        fixer.only.push_back(Fixer::absolute(each, here));
+        fixer.only.push_back(absoluteFrom(each));
     } else if (value.consume_front("--rounds=")) {
-      if (llvm::to_integer(value, n) && n != 0)
-        fixer.rounds = n;
+      if (value.getAsInteger(10, fixer.rounds) || fixer.rounds == 0)
+        return wrong("not a number of rounds:");
+    } else if (arg == "-p") {
+      if (++i == operands.size())
+        return wrong("no path after");
+      query.database = operands[i];
     } else if (value.consume_front("-j")) {
-      if (llvm::to_integer(value, n) && n != 0)
-        fixer.jobs = n;
-    } else {
+      if (value.empty() && i + 1 < operands.size())
+        value = operands[++i];
+      if (value.getAsInteger(10, fixer.jobs) || fixer.jobs == 0)
+        return wrong("not a number of jobs:");
+    } else if (arg.starts_with("-")) {
+      return wrong("unknown option");
+    } else if (namesLedgers(arg)) {
       ledgersOf(arg, paths);
+    } else {
+      query.paths.push_back(arg.str());
     }
+  }
+  if (!level.empty())
+    fixer.certainOnly = level == "certain";
+  Project project;
+  if (paths.empty()) {
+    if (std::string why; !findProject(query, project, why)) {
+      llvm::errs() << "weavec: fix: " << why << '\n';
+      return 2;
+    }
+  } else if (!query.paths.empty()) {
+    llvm::errs() << "weavec: fix: '" << query.paths.front()
+                 << "' is not a ledger, and the others are\n";
+    return 2;
   }
   llvm::SmallString<256> work;
   if (!paths.empty()) {
@@ -886,6 +803,9 @@ int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
           first.starts_with(llvm::StringRef(operand).rtrim("/")))
         first = llvm::StringRef(operand).rtrim("/");
     work = llvm::sys::path::parent_path(first);
+    llvm::sys::path::append(work, "weavec-fix");
+  } else if (!project.database.empty()) {
+    work = llvm::sys::path::parent_path(project.database);
     llvm::sys::path::append(work, "weavec-fix");
   } else {
     std::ignore = llvm::sys::fs::createUniqueDirectory("weavec-fix", work);
@@ -909,16 +829,23 @@ int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
           fixer.withdrawn[entry->getString("fix").value_or("").str()] =
               entry->getString("fact").value_or("").str();
   }
-  if (!command.empty()) {
-    // The `--` form: the command itself, surveyed first.
-    llvm::SmallString<256> here;
-    std::ignore = llvm::sys::fs::current_path(here);
-    const bool cxx = llvm::sys::path::stem(command.front()).ends_with("++") ||
-                     llvm::is_contained(command, "--driver-mode=g++");
-    if (!fixer.runAll(
-            {{here.str().str(),
-              fixer.surveyCommand(command, cxx, fixer.work + "/run-1/", "")}}))
+  // RFC 0059 §8: the project's units, surveyed first.
+  std::set<Fixer::Survey> surveys;
+  for (const ProjectUnit &unit : project.units) {
+    if (unit.foreign)
+      continue;
+    std::vector<std::string> flags = unit.flags;
+    flags.push_back(unit.source);
+    surveys.emplace(unit.directory, std::move(flags), unit.cxx);
+  }
+  if (!surveys.empty()) {
+    if (!fixer.runAll(surveys, ""))
       return 1;
+    if (!fixer.broken.empty()) {
+      llvm::errs() << "weavec: fix: a source does not compile: " << fixer.broken
+                   << '\n';
+      return 1;
+    }
   }
   for (const std::string &path : paths)
     if (!fixer.read(path))
@@ -1111,9 +1038,12 @@ int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
                  << " have a choice or a fix withdrawn, " << none
                  << " have no fix\n";
   }
-  llvm::outs() << "weavec: fix: '" << llvm::sys::path::filename(argv0)
-               << " --weavec-audit " << fixer.work << "/ledger"
-               << "' prints what is left; " << log << " is the log\n";
+  if (paths.empty())
+    llvm::outs() << "weavec: fix: 'weavec check' prints what is left; ";
+  else
+    llvm::outs() << "weavec: fix: 'weavec audit " << shownPath(fixer.work)
+                 << "/ledger' prints what is left; ";
+  llvm::outs() << shownPath(log) << " is the log\n";
   return leave(0);
 }
 

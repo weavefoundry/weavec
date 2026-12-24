@@ -20,6 +20,7 @@
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
+#include "weavec/Frontend/Command.h"
 #include "weavec/Frontend/Definitions.h"
 #include "weavec/Frontend/UnsafeRegions.h"
 
@@ -3991,13 +3992,11 @@ private:
     if (!error.fixes.empty())
       ++printedFixes;
     out->errors.push_back(std::move(error));
-    if (!explained) {
+    if (!explained && !out->check) {
       explained = true;
       diagnostics.Report(at, diagnostics.getCustomDiagID(
                                  clang::DiagnosticsEngine::Note,
-                                 "'%0 --weavec-explain %1' explains this "
-                                 "rule"))
-          << (compiler.getLangOpts().CPlusPlus ? "weavec-c++" : "weavec-cc")
+                                 "'weavec explain %0' explains this rule"))
           << rule;
     }
   }
@@ -4110,14 +4109,12 @@ private:
   /// RFC 0049 §2, §5, §6: the closing note, what the unit says of the
   /// declarations other units want, and the files it read.
   void finish() {
-    if (printedFixes != 0) {
+    if (printedFixes != 0 && !out->check) {
       clang::DiagnosticsEngine &diagnostics = compiler.getDiagnostics();
       diagnostics.Report(diagnostics.getCustomDiagID(
           clang::DiagnosticsEngine::Note,
-          "%0 of %1 errors carry a fix; '%2 --weavec-fix -- <this command>' "
-          "applies them"))
-          << printedFixes << printed
-          << (compiler.getLangOpts().CPlusPlus ? "weavec-c++" : "weavec-cc");
+          "%0 of %1 errors carry a fix; 'weavec fix' applies them"))
+          << printedFixes << printed;
     }
     // RFC 0057: the unit's contracts, as rows for the passes, and what its
     // code calls that it does not define.
@@ -4141,11 +4138,11 @@ private:
       owner.reset();
     }
     fixes().evidence(out->wants, out->evidence);
-    if (out->survey)
+    if (out->survey || out->check)
       fixes().files(out->files);
     // RFC 0051 §5: what the unit's safe code believes of the names it
     // shares, for the link to compare.
-    if (out->annotates && compiler.hasASTContext())
+    if ((out->annotates || out->check) && compiler.hasASTContext())
       out->definitionRecord = recordDefinitions(compiler.getASTContext(), *out);
   }
   /// The definitions that are guarded, for the survey: with their index in
@@ -4407,9 +4404,9 @@ int runExplain(llvm::ArrayRef<const char *> operands) {
   llvm::raw_ostream &out = llvm::outs();
   if (operands.empty()) {
     out << "The rules of Safe C and Safe C++ ('safe-cxx' introduces the C++ "
-           "ones, 'fix' the fixes errors carry); '--weavec-explain <rule>' "
-           "explains one, '--weavec-explain all' every one, and "
-           "'--weavec-explain undefined' the list of undefined behavior and "
+           "ones, 'fix' the fixes errors carry); 'weavec explain <rule>' "
+           "explains one, 'weavec explain all' every one, and "
+           "'weavec explain undefined' the list of undefined behavior and "
            "what keeps a safe function from each:\n";
     for (const llvm::StringRef id : order)
       out << "  " << id << '\n';
@@ -4425,8 +4422,8 @@ int runExplain(llvm::ArrayRef<const char *> operands) {
     id.consume_front("weavec-safe:");
     const auto found = rules.find(id);
     if (found == rules.end()) {
-      llvm::errs() << "weavec-cc: error: no rule '" << id
-                   << "'; 'weavec-cc --weavec-explain' lists them\n";
+      llvm::errs() << "weavec: explain: no rule '" << id
+                   << "'; 'weavec explain' lists them\n";
       ok = false;
       continue;
     }

@@ -7,7 +7,7 @@ moved:
   raw-pointers-keep-their-place: /guides/convert-cxx/#pointers-can-stay
   objects-changed-through-pointers: /guides/convert-cxx/#a-class-that-others-point-to
   owners: /guides/convert-cxx/#new-and-delete
-keywords: [migrate, port, '--weavec-fix']
+keywords: [migrate, port, 'weavec fix']
 ---
 
 <!-- since 0.26.0 -->
@@ -92,10 +92,10 @@ A survey builds the program as usual, and records what the rules would say about
 ```console run
 $ weavec-c++ -std=c++20 -O2 -fweavec-safe-survey -fweavec-ledger=ledger/ -c log.cpp
 ...
-$ weavec-c++ --weavec-audit ledger/
+$ weavec audit ledger/
 ...
 conversion: 0 of 10 functions safe (0%); 8 more have no error
-fixes: 2 certain, 1 likely ('weavec-cc --weavec-fix <ledger>' applies them)
+fixes: 2 certain, 1 likely ('weavec fix' applies them)
 ...
 by rule: escape 2
 ...
@@ -103,12 +103,11 @@ by rule: escape 2
 
 Eight of the ten functions could be marked safe as they are. That is typical of modern C++, and more so of code that already uses the standard library's owners.
 
-For a CMake project, survey in a build directory of its own:
+A project with a `compile_commands.json` needs no survey build. `weavec audit` and `weavec fix` read the files and their flags from it, whatever compiler it was made for:
 
 ```sh
-cmake -S . -B build-survey -DCMAKE_CXX_COMPILER=weavec-c++ \
-  -DCMAKE_CXX_FLAGS="-fweavec-safe-survey -fweavec-ledger=$PWD/ledger/"
-cmake --build build-survey
+cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+weavec audit
 ```
 
 ## Let the compiler write its part
@@ -116,7 +115,7 @@ cmake --build build-survey
 This edits your files, so commit first. `--dry-run` shows the changes and writes none.
 
 ```console run
-$ weavec-c++ --weavec-fix ledger/
+$ weavec fix ledger/
 weavec: fix: round 1: 2 edits in 2 files (1 certain, 1 likely); 0 errors after
 weavec: fix: round 2: nothing to apply
 weavec: fix: marked 2 files WEAVEC_SAFE_FILE
@@ -147,7 +146,7 @@ The fixer edits every declaration, runs the rules again on each file that includ
 On a real project some errors remain. The audit sorts them for you:
 
 ```sh
-weavec-c++ --weavec-audit weavec-fix/ledger
+weavec audit weavec-fix/ledger
 ```
 
 ```text
@@ -180,7 +179,7 @@ You do not have to turn every pointer and length into a `std::span`. Declare wha
 | A member and its count         | `char *WEAVEC_COUNTED_BY(size_) data_;` next to `std::size_t size_;` |
 | A function that returns an end | `const char *WEAVEC_COUNTED_BY(0) end() const`                       |
 
-This is not required either. [With no declaration](/guides/safe-c/bounds/#when-you-declare-nothing), the runtime looks up how large the object is. `--weavec-fix-bounds ledger/` writes the bounds that the compiler can tell from how a pointer is used.
+This is not required either. [With no declaration](/guides/safe-c/bounds/#when-you-declare-nothing), the runtime looks up how large the object is. `weavec fix --bounds ledger/` writes the bounds that the compiler can tell from how a pointer is used.
 
 ## A class that others point to
 

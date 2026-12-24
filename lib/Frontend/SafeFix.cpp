@@ -24,6 +24,7 @@
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "weavec/Core/LibrarySpec.h"
+#include "weavec/Frontend/Collector.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
@@ -46,7 +47,6 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/Path.h"
-#include "llvm/Support/xxhash.h"
 
 #include <map>
 #include <set>
@@ -181,16 +181,7 @@ struct FixPlanner::Impl {
 
   /// The absolute path of a location's file.
   std::string path(clang::SourceLocation at) const {
-    const clang::FileID file = sources.getFileID(sources.getExpansionLoc(at));
-    const clang::OptionalFileEntryRef entry =
-        sources.getFileEntryRefForID(file);
-    if (!entry)
-      return {};
-    llvm::StringRef real = entry->getFileEntry().tryGetRealPathName();
-    llvm::SmallString<256> name(real.empty() ? entry->getName() : real);
-    std::ignore = llvm::sys::fs::make_absolute(name);
-    llvm::sys::path::remove_dots(name, /*remove_dot_dot=*/true);
-    return name.str().str();
+    return absolutePath(sources, at);
   }
 
   std::string where(clang::SourceLocation at) const {
@@ -2255,7 +2246,8 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
   impl->pending.reset();
   impl->boundWanted.reset();
   if (at.isValid()) {
-    const clang::SourceLocation place = impl->sources.getExpansionLoc(at);
+    // Where Clang prints it: in a macro's argument, the argument.
+    const clang::SourceLocation place = impl->sources.getFileLoc(at);
     error.file = impl->path(place);
     error.line = impl->sources.getSpellingLineNumber(place);
     error.column = impl->sources.getSpellingColumnNumber(place);
@@ -2352,31 +2344,7 @@ void FixPlanner::evidence(const std::vector<std::string> &wants,
 }
 
 void FixPlanner::files(std::vector<ReadFile> &out) const {
-  const clang::SourceManager &sources = impl->sources;
-  std::set<std::string> seen;
-  for (unsigned i = 0; i < sources.local_sloc_entry_size(); ++i) {
-    const clang::SrcMgr::SLocEntry &entry = sources.getLocalSLocEntry(i);
-    if (!entry.isFile() ||
-        entry.getFile().getFileCharacteristic() != clang::SrcMgr::C_User)
-      continue;
-    const clang::SrcMgr::ContentCache &content =
-        entry.getFile().getContentCache();
-    if (!content.OrigEntry)
-      continue;
-    const clang::FileID file = sources.translateFile(*content.OrigEntry);
-    if (file.isInvalid())
-      continue;
-    const std::string path = impl->path(sources.getLocForStartOfFile(file));
-    if (path.empty() || !seen.insert(path).second)
-      continue;
-    bool invalid = false;
-    const llvm::StringRef data = sources.getBufferData(file, &invalid);
-    if (invalid)
-      continue;
-    out.push_back({.path = path,
-                   .size = data.size(),
-                   .hash = llvm::utohexstr(llvm::xxh3_64bits(data))});
-  }
+  listFiles(impl->sources, out);
 }
 
 } // namespace weavec::frontend

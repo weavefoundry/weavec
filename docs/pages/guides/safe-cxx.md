@@ -55,7 +55,7 @@ grow.cpp:9:16: error: 'first' points into 'names', which 'push_back' may have ch
 grow.cpp:8:9: note: changed here; take 'first' again after this, or keep an index instead of a reference
     8 |   names.push_back("Edsger");
       |         ^
-grow.cpp:9:16: note: 'weavec-c++ --weavec-explain stale-borrow' explains this rule
+grow.cpp:9:16: note: 'weavec explain stale-borrow' explains this rule
     9 |   std::cout << first << '\n';
       |                ^
 1 error generated.
@@ -122,4 +122,4 @@ Deadlocks are outside the rules, and so is a wrong answer.
 - [Borrows and lifetimes](/guides/safe-cxx/borrows/), for what ends a borrow and how to write around it.
 - [Patterns](/guides/safe-cxx/patterns/), for code to start from.
 - [Threads](/guides/safe-cxx/threads/), for how data races are ruled out.
-- `weavec-c++ --weavec-explain safe-cxx`, for the whole model on one page, in the terminal.
+- `weavec explain safe-cxx`, for the whole model on one page, in the terminal.

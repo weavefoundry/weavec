@@ -285,7 +285,7 @@ A block that a reference points to is not reused while the reference is there. I
 In version %VERSION%, loading the stale reference stops the program in both builds, unless the fast build has already reused the block.
 <!-- /since -->
 
-If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec-cc --weavec-audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
+If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
 
 ## Structs that hold owners
 

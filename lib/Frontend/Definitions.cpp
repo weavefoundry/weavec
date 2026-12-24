@@ -556,7 +556,7 @@ std::string recordDefinitions(clang::ASTContext &ast, const SafeUnit &unit) {
   // function (a file of globals), and a WEAVEC_SAFE function makes one.
   const bool safe = !unit.definedSafe.empty() || unit.defined;
   // (A unit of guarded code has a record where it has an object.)
-  if (!safe && !unit.annotates)
+  if (!safe && !unit.annotates && !unit.check)
     return {};
   Recorder recorder(ast);
   if (safe)
@@ -911,12 +911,14 @@ static void readInput(const std::string &path, const Wanted &wanted,
 /// The comparison of what each input's read found.
 static DefinitionsCompared compareRecords(std::vector<Records> &each,
                                           bool compare,
-                                          llvm::raw_ostream &errors);
+                                          std::vector<LinkError> &errors);
 /// RFC 0057 §7.2: the foreign uses of the inputs' records, each looked for
-/// among what the inputs WeaveC compiled define.
+/// among what the inputs WeaveC compiled define (or, for units that have no
+/// objects yet, what `defined` knows).
 static ForeignChecked checkForeignUses(const std::vector<Records> &each,
                                        bool counts, bool partial,
-                                       llvm::raw_ostream &errors);
+                                       std::vector<LinkError> &errors,
+                                       DefinedSymbol defined = nullptr);
 
 /// Compares one entry with those met before of its kind and name.
 static void compareEntry(
@@ -924,7 +926,7 @@ static void compareEntry(
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
     llvm::DenseSet<std::uint64_t> &reported,
     llvm::ArrayRef<llvm::StringRef> names, DefinitionsCompared &found,
-    llvm::raw_ostream &errors);
+    std::vector<LinkError> &errors);
 
 /// What the error says the two places disagree on.
 static llvm::StringRef what(char kind) {
@@ -962,13 +964,55 @@ LinkRead readLink(llvm::ArrayRef<std::string> inputs, const LinkWanted &want,
       read.allocator = inputs[i];
       break;
     }
-  read.definitions = compareRecords(each, compare, errors);
-  read.foreign = checkForeignUses(each, counts, want.partial, errors);
+  std::vector<LinkError> found;
+  read.definitions = compareRecords(each, compare, found);
+  read.foreign = checkForeignUses(each, counts, want.partial, found);
+  for (const LinkError &error : found) {
+    errors << (error.input.empty() ? llvm::StringRef("weavec-cc")
+                                   : llvm::StringRef(error.input))
+           << ": error: " << error.message << " [weavec-safe:" << error.rule
+           << "]\n";
+    for (const LinkError::Note &note : error.notes)
+      errors << (note.place.empty() ? llvm::StringRef("weavec-cc")
+                                    : llvm::StringRef(note.place))
+             << ": note: " << note.message << '\n';
+    if (error.rule == "foreign-call")
+      errors << "note: 'weavec explain foreign-call' explains this "
+                "rule\n";
+  }
   if (want.join)
     for (const Records &one : each)
       for (const llvm::StringRef section : one.sections)
         read.joined += section;
   return read;
+}
+
+/// The records of units that have no objects, as a link reads objects'.
+static std::vector<Records> readUnits(UnitRecords records) {
+  std::vector<Records> each(records.size());
+  for (std::size_t i = 0; i < records.size(); ++i) {
+    each[i].names.push_back(records[i].first);
+    std::ignore = readRecords(records[i].second, 0, each[i]);
+  }
+  return each;
+}
+
+std::vector<LinkError> disagreements(UnitRecords records) {
+  std::vector<Records> each = readUnits(records);
+  std::vector<LinkError> errors;
+  std::ignore = compareRecords(each, /*compare=*/true, errors);
+  return errors;
+}
+
+std::vector<LinkError> undefinedUses(UnitRecords records,
+                                     DefinedSymbol defined) {
+  std::vector<Records> each = readUnits(records);
+  std::vector<LinkError> errors;
+  // (This numbers the units' names, by which the uses give theirs.)
+  std::ignore = compareRecords(each, /*compare=*/false, errors);
+  std::ignore = checkForeignUses(each, /*counts=*/false, /*partial=*/false,
+                                 errors, defined);
+  return errors;
 }
 
 /// The symbols of `file` that are defined and global, each without the
@@ -1006,7 +1050,8 @@ static void definedSymbols(const llvm::object::SymbolicFile &file,
 
 static ForeignChecked checkForeignUses(const std::vector<Records> &each,
                                        bool counts, bool partial,
-                                       llvm::raw_ostream &errors) {
+                                       std::vector<LinkError> &errors,
+                                       DefinedSymbol defined) {
   ForeignChecked checked;
   // The uses by symbol, in the link's order; the first names the input.
   struct Use {
@@ -1095,55 +1140,61 @@ static ForeignChecked checkForeignUses(const std::vector<Records> &each,
     const Use &use = uses[symbol];
     if (use.defined)
       continue;
-    ++checked.missing;
     const Recorded &entry = *use.first;
     llvm::SmallVector<llvm::StringRef, 4> fields;
     entry.text(entry.users).split(fields, '\t');
     const llvm::StringRef kind = !fields.empty() ? fields[0] : "call";
     const llvm::StringRef caller = fields.size() > 1 ? fields[1] : "";
     const llvm::StringRef shown = fields.size() > 3 ? fields[3] : symbol;
-    const llvm::StringRef place = entry.text(entry.place);
-    const llvm::StringRef proposal = entry.text(entry.description);
-    errors << use.input << ": error: ";
-    if (kind == "global")
-      errors << "'" << shown << "' is named by safe code";
-    else if (kind == "address")
-      errors << "the address of '" << shown << "' is taken by safe code";
-    else
-      errors << "'" << shown << "' is called by safe code";
-    errors << " and no code WeaveC compiled defines it "
-              "[weavec-safe:foreign-call]\n";
+    if (defined && defined(symbol, shown))
+      continue;
+    ++checked.missing;
+    const std::string place = entry.text(entry.place).str();
+    const std::string proposal = entry.text(entry.description).str();
+    const std::string named = "'" + shown.str() + "'";
+    LinkError error;
+    error.rule = "foreign-call";
+    error.input = use.input.str();
     llvm::StringRef done = "called";
     llvm::StringRef verb = "call";
     if (kind == "global") {
+      error.message = named + " is named by safe code";
       done = "named";
       verb = "name";
     } else if (kind == "address") {
+      error.message = "the address of " + named + " is taken by safe code";
       done = "taken";
       verb = "take";
+    } else {
+      error.message = named + " is called by safe code";
     }
-    errors << place << ": note: " << done << " here";
+    error.message += " and no code WeaveC compiled defines it";
+    std::string here = done.str() + " here";
     if (!caller.empty())
-      errors << ", in '" << caller << "'";
+      here += ", in '" + caller.str() + "'";
     if (use.places > 1)
-      errors << " (and " << (use.places - 1) << " more place"
-             << (use.places == 2 ? "" : "s") << ")";
-    errors << "\n"
-           << place << ": note: "
-           << (kind == "global" ? "say what it points to"
-                                : "say what it does with what it is given")
-           << ": '" << proposal
-           << "'; or compile its library with weavec-cc; or " << verb
-           << " it from a function that is not safe\n";
-    errors << "note: 'weavec-cc --weavec-explain foreign-call' explains "
-              "this rule\n";
+      here += " (and " + std::to_string(use.places - 1) + " more place" +
+              (use.places == 2 ? "" : "s") + ")";
+    error.notes.push_back(
+        {.place = place, .message = std::move(here), .input = error.input});
+    error.notes.push_back(
+        {.place = place,
+         .message =
+             (kind == "global" ? std::string("say what it points to")
+                               : std::string("say what it does with what it is "
+                                             "given")) +
+             ": '" + proposal +
+             "'; or compile its library with weavec-cc; or " + verb.str() +
+             " it from a function that is not safe",
+         .input = error.input});
+    errors.push_back(std::move(error));
   }
   return checked;
 }
 
 static DefinitionsCompared compareRecords(std::vector<Records> &each,
                                           bool compare,
-                                          llvm::raw_ostream &errors) {
+                                          std::vector<LinkError> &errors) {
   // The entries stay where each input's read put them: the comparison
   // walks them in the link's order, naming their inputs from `names`.
   DefinitionsCompared found;
@@ -1204,7 +1255,7 @@ static void compareEntry(
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
     llvm::DenseSet<std::uint64_t> &reported,
     llvm::ArrayRef<llvm::StringRef> names, DefinitionsCompared &found,
-    llvm::raw_ostream &errors) {
+    std::vector<LinkError> &errors) {
   const Recorded *against = nullptr;
   bool same = false;
   for (const Recorded *other : seen) {
@@ -1233,18 +1284,27 @@ static void compareEntry(
     if (open != llvm::StringRef::npos)
       shown = description.take_front(open).rsplit(' ').second;
   }
-  errors << "weavec-cc: error: '" << shown << "' is " << what(entry.kind)
-         << " differently in two safe units "
-            "[weavec-safe:definition-mismatch]\n";
+  LinkError error;
+  error.rule = "definition-mismatch";
+  error.message = "'" + shown.str() + "' is " + what(entry.kind).str() +
+                  " differently in two safe units";
   for (const Recorded *side : {against, &entry}) {
-    const bool declared = side->kind == 'F' || side->kind == 'G';
-    errors << side->text(side->place) << ": note: here it is "
-           << (declared ? "'" : "") << side->text(side->description)
-           << (declared ? "'" : "") << " (" << names[side->from] << ")\n";
+    const llvm::StringRef quote =
+        side->kind == 'F' || side->kind == 'G' ? "'" : "";
+    error.notes.push_back(
+        {.place = side->text(side->place).str(),
+         .message = ("here it is " + quote + side->text(side->description) +
+                     quote + " (" + names[side->from] + ")")
+                        .str(),
+         .input = names[side->from].str()});
   }
-  errors << "weavec-cc: note: a program has one definition of each name: "
-            "put a type only one file uses in an unnamed namespace, or "
-            "define it in one header both include\n";
+  error.notes.push_back(
+      {.place = "",
+       .message = "a program has one definition of each name: put a type only "
+                  "one file uses in an unnamed namespace, or define it in one "
+                  "header both include",
+       .input = ""});
+  errors.push_back(std::move(error));
 }
 
 } // namespace weavec::frontend

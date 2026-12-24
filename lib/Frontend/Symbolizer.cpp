@@ -1,4 +1,4 @@
-//===- Symbolizer.cpp - weavec-cc --weavec-symbolize ----------------------===//
+//===- Symbolizer.cpp - weavec symbolize ----------------------------------===//
 //
 // Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
 // See LICENSE for license information.

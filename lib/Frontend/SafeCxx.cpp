@@ -641,8 +641,8 @@ public:
            at,
            "make it 'thread_local' if each thread should have its own, "
            "'const' if it never changes, or a class that locks its members "
-           "(or WEAVEC_GUARDED, which the audit lists); 'weavec-c++ "
-           "--weavec-explain thread-share' shows each");
+           "(or WEAVEC_GUARDED, which the audit lists); 'weavec "
+           "explain thread-share' shows each");
   }
 
 private:

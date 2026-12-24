@@ -1,4 +1,4 @@
-// RFC 0049 §6: `weavec-cc --weavec-fix` over the ledgers of a survey of two
+// RFC 0049 §6: `weavec fix` over the ledgers of a survey of two
 // units that share a header. It writes the certain fixes and the likely
 // ones that agree, on every declaration; runs the rules again on the units
 // an edit reached; takes out a likely fix that brought an error with no
@@ -10,11 +10,11 @@
 // where a pointer with no declared bound is one object.
 // RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/fix-buffer.h %S/Inputs/fix-count.cpp %t/ && cp %s %t/main.cpp
 // RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-safe-bounds=declared -fweavec-ledger=%t/ledger/ -fsyntax-only main.cpp fix-count.cpp
-// RUN: cd %t && %weavec_cxx --weavec-fix --dry-run %t/ledger | FileCheck %s --check-prefix=DRY
+// RUN: cd %t && %weavec fix --dry-run %t/ledger | FileCheck %s --check-prefix=DRY
 // RUN: cmp %S/Inputs/fix-buffer.h %t/fix-buffer.h
 // An earlier run's ledger left in the fixer's run directory is not read.
 // RUN: mkdir -p %t/weavec-fix/run-1 && echo '{"units": [{"source": "ghost.cpp", "command": {"directory": "/", "arguments": ["cc"]}, "errors": [{"rule": "index-single", "file": "/ghost.cpp", "line": 1, "message": "ghost", "fixes": []}]}]}' > %t/weavec-fix/run-1/ghost.ledger.json
-// RUN: cd %t && %weavec_cxx --weavec-fix -j2 %t/ledger | FileCheck %s --check-prefix=FIX
+// RUN: cd %t && %weavec fix -j2 %t/ledger | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=HEADER < %t/fix-buffer.h
 // RUN: FileCheck %s --check-prefix=COUNT < %t/fix-count.cpp
 // RUN: FileCheck %s --check-prefix=MAIN < %t/main.cpp
@@ -24,11 +24,11 @@
 // RUN: cd %t && %weavec_cxx -std=c++20 -O1 main.cpp fix-count.cpp -o %t/prog && %t/prog | FileCheck %s --check-prefix=OUT
 // A second survey and fixer apply nothing.
 // RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-safe-bounds=declared -fweavec-ledger=%t/again/ -fsyntax-only main.cpp fix-count.cpp
-// RUN: cd %t && %weavec_cxx --weavec-fix %t/again | FileCheck %s --check-prefix=AGAIN
+// RUN: cd %t && %weavec fix %t/again | FileCheck %s --check-prefix=AGAIN
 // A file edited after the survey is not written.
 // RUN: mkdir -p %t/s && cd %t/s && echo 'int pair(const int *p) { return p[0] + p[1]; }' > stale.cpp
 // RUN: cd %t/s && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-safe-bounds=declared -fweavec-ledger=%t/s/ledger/ -fsyntax-only stale.cpp && echo "// edited" >> stale.cpp
-// RUN: cd %t/s && not %weavec_cxx --weavec-fix %t/s/ledger 2>&1 | FileCheck %s --check-prefix=STALE
+// RUN: cd %t/s && not %weavec fix %t/s/ledger 2>&1 | FileCheck %s --check-prefix=STALE
 // RUN: FileCheck %s --check-prefix=STALELOG < %t/s/weavec-fix/weavec-fix.json
 #include "fix-buffer.h"
 #include <cctype>
@@ -69,7 +69,7 @@ int main() {
 // FIX: weavec: fix: round {{[0-9]+}}: nothing to apply
 // FIX: weavec: fix: marked {{[1-9]}} files WEAVEC_SAFE_FILE
 // FIX: weavec: fix: {{[0-9]+}} edits in 2 files; 6 errors before, 2 after: 1 have a choice or a fix withdrawn, 1 have no fix
-// FIX: --weavec-audit {{.*}}weavec-fix/ledger' prints what is left
+// FIX: weavec audit {{.*}}weavec-fix/ledger' prints what is left
 
 // HEADER: #include <weavec.h>
 // HEADER: Buffer(const char *WEAVEC_COUNTED_BY(n) d, std::size_t n)

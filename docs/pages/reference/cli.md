@@ -1,7 +1,7 @@
 ---
-title: Command line
-description: Every option of weavec-cc and weavec-c++, with its default, from what a failed check does to the commands that audit a program and fix it for you.
-lead: Every option WeaveC adds to Clang. Clang's own options for compiling and linking work too.
+title: Compiler options
+description: Every option of weavec-cc and weavec-c++, with its default, from what a failed check does to how safe code is checked.
+lead: Every option WeaveC adds to Clang. Clang's own options for compiling and linking work too. For the commands that check, fix and audit a project, see weavec.
 moved:
   reports: /reference/reports/
   bad-releases: /reference/reports/#bad-releases
@@ -11,6 +11,11 @@ moved:
   ledger-and-summary-line: /reference/ledger/
   report-and-verify-modes: /reference/cli/#-fweavec-checks
   check-modes: /reference/cli/#-fweavec-checks
+  --weavec-explain: /reference/weavec/#weavec-explain
+  --weavec-audit: /reference/weavec/#weavec-audit
+  --weavec-fix: /reference/weavec/#weavec-fix
+  --weavec-fix-bounds: /reference/weavec/#weavec-fix
+  --weavec-symbolize: /reference/weavec/#weavec-symbolize
   addresssanitizer-compatibility: /reference/compatibility/#addresssanitizer
   fortification-and-the-c-libraries-checks: /reference/compatibility/#fortification-and-hardening
 keywords: [flags, options, command line, weavec-cc, weavec-c++]
@@ -90,7 +95,7 @@ Version %VERSION% does not have this option.
 
 ### `-fweavec-safe-survey`
 
-`-fweavec-safe-survey`, `-fno-weavec-safe-survey`. Default: off. Also check code that is not safe against the rules, and record what it would have to change in the ledger. Nothing is printed, and nothing fails to compile. [`--weavec-audit`](#--weavec-audit) and [`--weavec-fix`](#--weavec-fix) use the result.
+`-fweavec-safe-survey`, `-fno-weavec-safe-survey`. Default: off. Also check code that is not safe against the rules, and record what it would have to change in the ledger. Nothing is printed, and nothing fails to compile. [`weavec audit`](/reference/weavec/#weavec-audit) and [`weavec fix`](/reference/weavec/#weavec-fix) use the result.
 
 ## Records
 
@@ -114,66 +119,7 @@ Version %VERSION% does not have this option.
 
 The link also stops when safe code calls a function that WeaveC did not compile and that has no contract. No option turns that off.
 
-## Commands
-
-These run instead of a compile.
-
-### `--weavec-explain`
-
-```sh
-weavec-cc --weavec-explain owner-moved
-```
-
-Print the page of a rule, or of every rule with `all`. Alone, it lists them. The same pages are [on this site](/reference/rules/).
-
-### `--weavec-audit`
-
-```sh
-weavec-cc --weavec-audit [--format=json] <ledger>...
-```
-
-Print [what safe code trusts](/guides/audit/), from ledgers or directories of them.
-
-### `--weavec-fix`
-
-```sh
-weavec-cc --weavec-fix [options] <ledger>...
-weavec-cc --weavec-fix [options] -- <compile command>
-```
-
-Write the changes that rule errors propose into your source, check again, and repeat until nothing changes. It works from the ledgers of a [survey](#-fweavec-safe-survey), or from one compile command. [Convert existing C](/guides/convert-c/) shows it at work.
-
-| Option              |                                                                |
-| ------------------- | -------------------------------------------------------------- |
-| `--dry-run`         | Print the first round as a diff, and write nothing             |
-| `--level=certain`   | Leave out the fixes that are only likely                       |
-| `--no-mark`         | Do not add `WEAVEC_SAFE_FILE` to files that end with no errors |
-| `--only=<path>,...` | Edit only files under these paths                              |
-| `--rounds=<n>`      | Stop after this many rounds. Default: 16                       |
-| `-j<n>`             | Run this many compiles at once                                 |
-
-### `--weavec-fix-bounds`
-
-<!-- since 0.26.0 -->
-
-Version %VERSION% does not have this option.
-<!-- /since -->
-
-```sh
-weavec-cc --weavec-fix-bounds[=certain|likely] [options] <ledger>...
-```
-
-Write declarations for the bounds that safe code [finds when it runs](/guides/safe-c/bounds/): those the compiler is certain of, or with `=likely` its best guesses too. It takes the options of `--weavec-fix`, except `--level` and `--no-mark`.
-
-### `--weavec-symbolize`
-
-```sh
-weavec-cc --weavec-symbolize [<log>...]
-```
-
-Print saved reports with functions and lines in place of module offsets. Run it where the same binaries are. It passes JSON reports through [as they are](/guides/deploy/#read-a-report-from-the-field).
-
-### `--help-weavec`
+## `--help-weavec`
 
 List WeaveC's options.
 

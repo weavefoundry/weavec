@@ -49,4 +49,4 @@ const char *same(const char *p) { return p; }
 // CHECK: error: 'p' is borrowed for this call and cannot be returned [weavec-safe:escape]
 // CHECK: note: fix (likely): declare it 'const char *p WEAVEC_LIFETIMEBOUND'; every return of 'same' gives 'p'
 // CHECK: fix-it:"{{.*}}fix-bounds.c":{48:31-48:31}:" WEAVEC_LIFETIMEBOUND"
-// CHECK: note: 6 of 6 errors carry a fix; 'weavec-cc --weavec-fix -- <this command>' applies them
+// CHECK: note: 6 of 6 errors carry a fix; 'weavec fix' applies them

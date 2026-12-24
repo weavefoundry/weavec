@@ -1975,7 +1975,7 @@ private:
                 ", whose contents change type, is stored in " + where,
             at,
             "keep the index or the key and look the value up when it is "
-            "used; 'weavec-cc --weavec-explain escape' shows the forms");
+            "used; 'weavec explain escape' shows the forms");
       return;
     }
   }

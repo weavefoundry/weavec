@@ -2,9 +2,9 @@
 
 A safe function is checked against these rules when it compiles. A function is safe when it is marked `WEAVEC_SAFE`, and so is every function in a file compiled with `-fweavec-safe`.
 
-Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec-cc --weavec-explain owner-leak` prints that rule's section of this page, and `--weavec-explain all` prints everything.
+Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec explain owner-leak` prints that rule's section of this page, and `weavec explain all` prints everything.
 
-The rules look at one function at a time, with the declarations it can see. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec-cc --weavec-audit` lists.
+The rules look at one function at a time, with the declarations it can see. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
 
 Where C and C++ share a rule, the C part comes first and _In C++_ follows. Before you write Safe C++, read [`safe-cxx`](#safe-cxx).
 
@@ -95,17 +95,15 @@ A fix is only text in your source. The rules check an annotation that the compil
 
 ### Apply them all
 
-Survey the build first, with `-fweavec-safe-survey -fweavec-ledger=ledger/`. Then:
-
 ```text
-$ weavec-c++ --weavec-fix -j8 ledger/
+$ weavec fix
 weavec: fix: round 1: 212 edits in 9 files (171 certain, 41 likely), 2 withdrawn; 388 errors after
 weavec: fix: round 2: nothing to apply
 weavec: fix: marked 14 files WEAVEC_SAFE_FILE
 weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 have a choice or a fix withdrawn, 266 have no fix
 ```
 
-For a single file, give it the compile command: `weavec-c++ --weavec-fix -- weavec-c++ -std=c++20 -c parser.cpp`.
+It finds the files and their flags in `compile_commands.json`. For a file without one, give the flags: `weavec fix parser.cpp -- -std=c++20`. It also reads the ledgers of a build with `-fweavec-safe-survey -fweavec-ledger=ledger/`: `weavec fix ledger/`.
 
 Each round writes the certain fixes, and the likely ones that every file agrees on. It then checks the files again, and takes back a likely fix that led to an error without a fix. When nothing is left to apply, it marks the files that have no errors with `WEAVEC_SAFE_FILE`.
 
@@ -116,7 +114,7 @@ Each round writes the certain fixes, and the likely ones that every file agrees 
 | `--only=<dir>,…` | Edits only files in these directories |
 | `--no-mark` | Marks no file |
 
-`weavec-fix/weavec-fix.json` logs every fix with its evidence. `weavec-cc --weavec-audit weavec-fix/ledger` prints what is left. Review the changes as you would a colleague's: a likely bound is what the uses agree on, and nobody proved it.
+`weavec-fix/weavec-fix.json` logs every fix with its evidence. `weavec audit weavec-fix/ledger` prints what is left. Review the changes as you would a colleague's: a likely bound is what the uses agree on, and nobody proved it.
 
 Design: [RFC 0049](/rfcs/0049-errors-that-carry-their-fix/).
 
@@ -140,7 +138,7 @@ You can index them. The function finds the bound when it runs, from the runtime'
 int third(const int *p) { return p[2]; }
 ```
 
-A declared bound is still better. It costs less to check, and it stops at the end of what you meant and not at the end of the block. The audit lists the declarations without one, and `weavec-cc --weavec-fix-bounds` writes the bounds that their uses suggest.
+A declared bound is still better. It costs less to check, and it stops at the end of what you meant and not at the end of the block. The audit lists the declarations without one, and `weavec fix --bounds` writes the bounds that their uses suggest.
 
 ### With declared bounds only
 
@@ -2790,7 +2788,7 @@ They keep Clang's own name:
 sign.c:5:1: error: non-void function does not return a value in all control paths [-Werror,-Wreturn-type]
 ```
 
-`weavec-cc --weavec-explain undefined` goes through every item in the standards' lists of undefined behavior.
+`weavec explain undefined` goes through every item in the standards' lists of undefined behavior.
 
 Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
@@ -2826,7 +2824,7 @@ The error comes from the link, since only then is it known who defines the funct
 main.o: error: 'lib_fill' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
 main.c:10:24: note: called here, in 'main'
 main.c:10:24: note: say what it does with what it is given: 'WEAVEC_FOREIGN int lib_fill(char *WEAVEC_COUNTED_BY(n) out, int n);'; or compile its library with weavec-cc; or call it from a function that is not safe
-note: 'weavec-cc --weavec-explain foreign-call' explains this rule
+note: 'weavec explain foreign-call' explains this rule
 ```
 
 A function that neither takes nor returns a pointer needs no contract.
@@ -2971,7 +2969,7 @@ WEAVEC_GUARDED int name(struct device *device,
 
 Before each call, the bytes that the contract mentions are compared with what the caller really has. A call that asks for too much stops with `pointer-out-of-bounds`, and the report names the contract.
 
-A contract is trusted: nothing proves that the library keeps to it. The checked build watches the bytes after each buffer, and stops with `foreign-overflow` if the library wrote past the end. `weavec-cc --weavec-audit` lists every contract and who relies on it.
+A contract is trusted: nothing proves that the library keeps to it. The checked build watches the bytes after each buffer, and stops with `foreign-overflow` if the library wrote past the end. `weavec audit` lists every contract and who relies on it.
 
 ### In C++
 

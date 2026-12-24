@@ -5,7 +5,7 @@
 // where a pointer with no declared bound is one object.
 // RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/fix-pair.h %t/ && cp %S/Inputs/fix-pair-first.cpp %t/a.cpp && cp %s %t/b.cpp
 // RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-survey -fweavec-safe-bounds=declared -fweavec-ledger=%t/ledger/ -fsyntax-only a.cpp b.cpp
-// RUN: cd %t && %weavec_cxx --weavec-fix --no-mark %t/ledger | FileCheck %s
+// RUN: cd %t && %weavec fix --no-mark %t/ledger | FileCheck %s
 // RUN: FileCheck %s --check-prefix=HEADER < %t/fix-pair.h
 // RUN: cd %t && %weavec_cxx -std=c++20 -fweavec-safe-bounds=declared -fsyntax-only b.cpp
 #include "fix-pair.h"
