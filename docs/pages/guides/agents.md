@@ -2,6 +2,7 @@
 title: Work with coding agents
 description: Let a coding agent write or convert C and C++ against rules the compiler enforces, with instructions to copy, errors that carry their fix, and what to review yourself.
 lead: An agent can write C and C++ quickly. With safe code, the compiler can tell it when it is wrong, in words that say what to do instead.
+keywords: [AI, LLM, Claude, Copilot, Cursor, llms.txt]
 ---
 
 Tests show an agent that something broke. A rule error names the line, the reason and the rewrite, before anything runs. That makes a loop an agent can work through on its own, and a much smaller change for you to review.

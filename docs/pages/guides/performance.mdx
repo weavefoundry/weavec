@@ -1,14 +1,15 @@
 ---
-title: Measure and tune
+title: Performance
 description: What guarded and safe programs cost in run time and memory in the project's own measurements, how to measure yours, and what to change when it is too much.
 lead: Checks cost time and memory. Here is how much they have cost so far, how to find out what they cost you, and what to do about it.
+keywords: [performance, overhead, slowdown, benchmark, memory usage, profile]
 ---
 
 import CostChart from '../../src/components/CostChart.astro';
 
 ## What has been measured
 
-These are run times as multiples of the same program built with Clang alone, at the vertical line. They come from the project's own benchmarks on two kinds of machine, and yours will differ.
+These are run times as multiples of the same program built with Clang alone, at the vertical line. They come from the project's own benchmarks on two kinds of machine, both of them Arm: Apple silicon, and Linux on AArch64. There are no figures for x86-64 yet. Yours will differ.
 
 ### Guarded code
 
@@ -40,7 +41,7 @@ These are run times as multiples of the same program built with Clang alone, at 
   ]}
 />
 
-Programs that wait for a disk or a network lose much less than this. Interpreters and tight loops over pointers lose the most. Recording [allocation stacks](/reference/runtime/#weavec_rt_heap_stacks) came later than the C figures. It added 8% on average over three of those programs, and 22% to the one that allocates most.
+Programs that wait for a disk or a network lose less: Redis kept 86% to 88% of its requests per second ([RFC 0037](/rfcs/0037-complete-sweep-and-colors/#measured-gates)). Interpreters and tight loops over pointers lose the most. Recording [allocation stacks](/reference/runtime/#weavec_rt_heap_stacks) came later than the C figures. It added 8% on average over three of those programs, and 22% to the one that allocates most.
 
 ### Safe code
 
@@ -55,11 +56,17 @@ Programs that wait for a disk or a network lose much less than this. Interpreter
   ]}
 />
 
-Safe code needs fewer checks when it runs because more was settled when it compiled. A later change, which stops freed blocks from being reused while another object points to them, added 3% to 6% to most of these and 12% to tinyxml2 ([RFC 0058](/rfcs/0058-no-reuse-while-referenced/#measured-gates)). [The checked build](/guides/builds/) of the same programs costs more than guarded code does.
+Safe code needs fewer checks when it runs because more was settled when it compiled. A later change, which stops freed blocks from being reused while another object points to them, added 3% to 6% to most of these and 12% to tinyxml2 ([RFC 0058](/rfcs/0058-no-reuse-while-referenced/#measured-gates)). With it, expect about 1.0 to 1.3 times for code written as safe, and 1.6 for that one converted library. [The checked build](/guides/builds/) of the same programs costs more than guarded code does.
 
 ### Memory
 
 Guards add one byte of shadow for every 16 bytes the program uses, and gaps around objects. The larger part is freed memory waiting for a sweep: up to 64 MiB, or a quarter of the live heap when that is more, and at most twice as much. A sweep over a live heap of 1 GiB paused the program for at most 71 ms.
+
+In a fast safe program, only the freed blocks that another object still pointed to wait. Where most blocks are like that, memory grows by as much as it does in guarded code.
+
+### Build time
+
+C++ builds took 1.8 times as long as Clang's on average over 13 projects, with the guards ([RFC 0039](/rfcs/0039-cxx/#measured-gates)).
 
 ## Measure yours
 

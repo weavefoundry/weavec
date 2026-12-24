@@ -2,11 +2,12 @@
 title: Add it to your build
 description: Use weavec-cc and weavec-c++ with Make, CMake, configure scripts and Meson, and see exactly what changes in the objects and the link.
 lead: Replace the compiler, and leave the rest of the build alone.
+keywords: [Make, CMake, Meson, Autotools, Bazel, Ninja, CC, CXX]
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-`weavec-cc` takes the place of `cc` or `clang`, and `weavec-c++` the place of `c++` or `clang++`. They accept every Clang option.
+`weavec-cc` takes the place of `cc` or `clang`, and `weavec-c++` the place of `c++` or `clang++`. They accept Clang's options for compiling and linking, but not `--analyze` or plug-ins.
 
 <Tabs syncKey="build">
 <TabItem label="Make">

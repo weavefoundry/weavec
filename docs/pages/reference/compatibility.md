@@ -2,6 +2,22 @@
 title: Compatibility
 description: The platforms, languages and libraries WeaveC supports, and everything a program can notice when weavec-cc compiles it, from the allocator to preprocessor macros.
 lead: What WeaveC runs on, and everything a correct program can notice about being compiled with it.
+moved:
+  c-c-and-clang: /reference/compatibility/#languages
+  weavech: /reference/annotations/
+  what-changes-in-compiled-code: /guides/build-integration/#what-changes-in-each-object
+  preprocessor-macros-and-fortification: /reference/compatibility/#fortification-and-hardening
+  frames-and-globals: /reference/compatibility/#frames-globals-and-locals
+  zero-initialization: /reference/compatibility/#frames-globals-and-locals
+  the-shadow-and-the-arena: /reference/compatibility/#address-space
+  code-that-can-trap: /reference/compatibility/#correct-code-that-stops
+  run-time-cost: /guides/performance/
+  sanitizers: /reference/compatibility/#addresssanitizer
+  llvm-versions-and-platforms: /reference/compatibility/#platforms
+  external-code-and-object-files: /reference/compatibility/#code-from-other-compilers
+  version-changes: /reference/compatibility/#versions
+keywords:
+  [AddressSanitizer, ASan, UBSan, MSan, TSan, Valgrind, GCC, Windows, cross-compile, sanitizer]
 ---
 
 ## Platforms
@@ -45,7 +61,7 @@ A guarded file sees what it would see under ASan: `__SANITIZE_ADDRESS__` is defi
 
 ## Other sanitizers
 
-A sanitizer that brings its own allocator cannot share a program with WeaveC's runtime: `address`, `hwaddress`, `memory`, `thread`, `leak` and `kernel-address`. With one of them, or with `-ffreestanding`, `-nostdlib`, `-nodefaultlibs` or `-nolibc`, `weavec-cc` compiles without guards and prints a note that says so.
+A sanitizer that brings its own allocator cannot share a program with WeaveC's runtime: `address`, `hwaddress`, `memory`, `thread`, `leak` and `kernel-address`. With one of them, or with `-ffreestanding`, `-nostdlib`, `-nodefaultlibs` or `-nolibc`, `weavec-cc` compiles without guards. It prints a note that says so when it links, and nothing when it only compiles with `-c`.
 
 `-fsanitize=undefined` and the rest work beside the guards. A release toolchain does not carry their libraries, so add `-fsanitize-trap=undefined`, which needs none, or use a WeaveC built against a full LLVM installation. The same goes for `--coverage` and profile-guided builds ([issue 93](https://github.com/weavefoundry/weavec/issues/93)).
 
@@ -55,7 +71,7 @@ A program linked by `weavec-cc` uses WeaveC's `malloc` family and `operator new`
 
 - **Blocks are zero-filled**, and exactly as large as requested. `malloc_usable_size` returns the size you asked for, and the bytes after it are off limits.
 - **`malloc(0)`** returns a block of zero bytes. `realloc(p, 0)` does too, and does not return null.
-- **Freed blocks are reused later**, once a [sweep](/reference/runtime/) finds no pointer to them. A program that frees and allocates a great deal holds more memory than it did.
+- **Freed blocks are reused later**, once a [sweep](/reference/runtime/#when-a-sweep-runs) finds no pointer to them. A program that frees and allocates a great deal holds more memory than it did.
 - **Sweeps stop the program briefly.** On Linux they stop its threads with a signal, `SIGPWR`. With 64 MiB or more of live heap, the runtime starts up to seven threads of its own to share the work.
 - **Bad releases stop the program**, in guarded code and in libraries alike.
 - **Allocator introspection** (`mallopt`, a private `malloc_zone_t`) sees WeaveC's allocator, not the system's.
@@ -91,9 +107,10 @@ Some code reads outside an object on purpose, and works on every machine it was 
 - string functions and hashes that read a whole word at a time, past the end;
 - code that uses the spare bytes after a heap block;
 - an index past an inner array's bound: `m[0][k]` in `int m[4][4]` with `k` of 4 or more;
+- memory from `new[]` released with `delete`, or from `new` with `free`;
 - `new + (p - old)`, to move a pointer into a block `realloc` has moved, while the old block is still held. `-fno-weavec-colors` allows it.
 
-If the code already avoids this under ASan, it needs no change. Otherwise mark the function [`WEAVEC_UNSAFE`](/guides/unsafe/). [Safety guarantees](/reference/guarantees/#correct-programs-keep-running) lists every case.
+If the code already avoids this under ASan, it needs no change. Otherwise mark the function [`WEAVEC_UNSAFE`](/guides/unsafe/).
 
 ## Versions
 

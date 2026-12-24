@@ -2,6 +2,7 @@
 title: Convert existing C
 description: Take a C file from its first Safe C error to a clean audit, one step at a time, with a real leak found on the way.
 lead: Convert one file at a time. The program builds, runs and stays guarded the whole way, and you can stop whenever you like.
+keywords: [migrate, port, '--weavec-fix']
 ---
 
 This guide converts a small file that collects names. It works, it is guarded, and it has a leak that no test has noticed:
@@ -196,7 +197,7 @@ make CC=weavec-cc CFLAGS="-O2 -g -fweavec-safe-survey -fweavec-ledger=$PWD/ledge
 weavec-cc --weavec-audit ledger/
 ```
 
-The audit lists the files closest to being safe, and the declarations behind the most errors. Then let the compiler write what it can:
+The audit lists the files closest to being safe, and the declarations behind the most errors. Then let the compiler write what it can. It edits your files, so commit first:
 
 ```sh
 weavec-cc --weavec-fix ledger/

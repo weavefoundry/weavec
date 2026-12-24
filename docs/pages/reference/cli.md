@@ -1,7 +1,7 @@
 ---
 title: Command line
 description: Every option of weavec-cc and weavec-c++, with its default, from what a failed check does to the commands that audit a program and fix it for you.
-lead: Every option WeaveC adds to Clang. All of Clang's own options work too.
+lead: Every option WeaveC adds to Clang. Clang's own options for compiling and linking work too.
 moved:
   reports: /reference/reports/
   bad-releases: /reference/reports/#bad-releases
@@ -13,6 +13,7 @@ moved:
   check-modes: /reference/cli/#-fweavec-checks
   addresssanitizer-compatibility: /reference/compatibility/#addresssanitizer
   fortification-and-the-c-libraries-checks: /reference/compatibility/#fortification-and-hardening
+keywords: [flags, options, command line, weavec-cc, weavec-c++]
 ---
 
 ```sh
@@ -34,10 +35,10 @@ Most builds need none of these.
 | -------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `trap`   | Prints a report and stops the program                                                           | Always, unless there is a reason not to        |
 | `report` | Prints a report once for each place, and carries on                                             | To survey a program with many failures         |
-| `verify` | As `trap`, and also keeps the guards it could have removed, to test that removing them is right | To test WeaveC itself                          |
+| `verify` | As `trap`, and also keeps the guards it could have removed, to test that removing them is right | To test what the compiler and the rules assume |
 | `none`   | Nothing is guarded, and the runtime is not linked                                               | For a component that cannot pay for its checks |
 
-`report` gives no protection: the bad access goes ahead. A bad `free` stops the program in every mode.
+`report` gives no protection: the bad access goes ahead. A bad `free` stops the program in every mode. So do a failed library assertion, a division that has no result, and code that must not be reached.
 
 ### `-fweavec`
 
@@ -49,7 +50,7 @@ Most builds need none of these.
 
 ### `-fweavec-zero-init`
 
-`-fweavec-zero-init`, `-fno-weavec-zero-init`. Default: on. Start locals of up to 4 KiB at zero. `-ftrivial-auto-var-init-max-size=<bytes>` changes the limit.
+`-fweavec-zero-init`, `-fno-weavec-zero-init`. Default: on. Start locals of up to 4 KiB at zero, and with `-fweavec-safe` locals of any size. To change the limit, pass `-ftrivial-auto-var-init=zero -ftrivial-auto-var-init-max-size=<bytes>`.
 
 ### `-fweavec-asan-compat`
 
@@ -89,7 +90,7 @@ The file also gets [defined results](/reference/undefined/) for arithmetic that 
 
 ### `-fweavec-ledger`
 
-`-fweavec-ledger=<path>`. Write [the ledger](/reference/ledger/): what was guarded, proved or left alone, access by access. End the path with `/` to write one file for each object into a directory.
+`-fweavec-ledger=<path>`. Write [the ledger](/reference/ledger/): what was guarded, proved or left alone, access by access. End the path with `/` to write one file for each object into a directory. It turns on the summary line, too, unless you pass `-fno-weavec-summary`.
 
 ## Linking
 
@@ -168,7 +169,7 @@ An ordinary compile also gets these, unless your command line says otherwise:
 - line tables, as with `-gline-tables-only`. `-g0` at the end turns them off;
 - on x86-64 Linux, frame pointers, which the runtime uses to walk the stack. `-fomit-frame-pointer` at the end turns them off;
 - on glibc with optimization, `-D_FORTIFY_SOURCE=3`;
-- in C++, `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` and `-D_GLIBCXX_ASSERTIONS`;
+- in C++, `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` `-D_GLIBCXX_ASSERTIONS` and `-D_GLIBCXX_SANITIZE_VECTOR=1`;
 - `-D__WEAVEC__=1`, and the directory of `weavec.h` on the include path.
 
 `weavec-cc --version` prints Clang's version first, so configure scripts recognize it. WeaveC's own version, LLVM's, and the runtime's interface version follow.

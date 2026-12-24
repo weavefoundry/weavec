@@ -2,6 +2,7 @@
 title: Threads
 description: How Safe C++ rules out data races when it compiles, what may be passed to a std::jthread, and examples of queues, locks, pools and snapshots.
 lead: Safe C++ has no data races. The compiler settles that from the types of what threads share, so there is nothing to check when the program runs.
+keywords: [data race, mutex, 'std::thread', atomic, WEAVEC_SENDS]
 ---
 
 ## What can cross

@@ -27,7 +27,7 @@ export function sections(markdown) {
 
 // The status an RFC declares in its header block (`- **Status**: Superseded`).
 export function rfcStatus(markdown) {
-  return markdown.match(/\*\*Status\*\*:\s*(.+)/)?.[1]?.trim() || 'Draft';
+  return markdown.match(/\*\*Status\*\*:\s*(\w+)/)?.[1] || 'Draft';
 }
 
 export function rewriteUrl(url, source, routes) {

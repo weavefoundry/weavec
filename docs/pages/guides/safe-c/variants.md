@@ -2,6 +2,7 @@
 title: Values of several types
 description: Use tagged unions, structs that begin with another struct, void pointers and container_of in Safe C, with a check that the type is the right one.
 lead: C often keeps one of several types in one place. Safe C lets you, and checks that you use the one that is there.
+keywords: [WEAVEC_TAGGED_BY, WEAVEC_WHEN, union, void pointer, container_of, cast]
 ---
 
 ## Tagged unions

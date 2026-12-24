@@ -8,6 +8,7 @@ import {
   rfcStatus,
   sections,
 } from './content.mjs';
+import { summaryOnly } from './search-scope.mjs';
 
 const routes = {
   'docs/architecture.md': '/internals/architecture/',
@@ -76,4 +77,15 @@ test('a description is the first paragraph as plain text, cut at a sentence', ()
     'A sentence that is long enough to stand alone as one. '.repeat(2).trim(),
   );
   assert.ok(describe('word '.repeat(60)).endsWith('…'));
+});
+test('search reads an RFC up to the end of its summary', () => {
+  const heading = (id) =>
+    `<div class="sl-heading-wrapper level-h2"><h2 id="${id}">${id}</h2></div>`;
+  const html = summaryOnly(
+    `<div class="sl-markdown-content"><p>Status</p>${heading('summary')}<p>kept</p>` +
+      `${heading('motivation')}<p>left out</p></div>`,
+  );
+  assert.match(html, /<p>Status<\/p>/);
+  assert.match(html, /<p>kept<\/p>/);
+  assert.match(html, /<p data-pagefind-ignore="">left out<\/p>/);
 });

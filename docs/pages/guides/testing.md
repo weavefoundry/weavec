@@ -2,6 +2,7 @@
 title: Test and fuzz
 description: Get the most out of a guarded build with your unit tests, a fuzzer and CI. Includes a complete libFuzzer example with weavec-cc and a way to replay inputs.
 lead: A guard only checks code that runs. These are ways to run more of it.
+keywords: [fuzzing, libFuzzer, AFL, CI, continuous integration, GitHub Actions, unit tests]
 ---
 
 ## Your tests
@@ -10,11 +11,11 @@ Use the default mode. A failure stops the test at the exact access, and the test
 
 Some habits help:
 
-- **Test without optimization too.** Guards work at every level, and `-O0` keeps accesses that the optimizer would have removed.
+- **Test without optimization too.** Guards work at every optimization level, and `-O0` keeps accesses that the optimizer would have removed.
 - **Do not hide standard error.** If your runner does, set [`WEAVEC_RT_REPORT_LOG`](/reference/runtime/#weavec_rt_report_log).
 - **Test the error paths.** Memory bugs gather where a function cleans up early.
 
-A guarded build makes other checks redundant. Drop the AddressSanitizer job if this one replaces it, but keep ThreadSanitizer and MemorySanitizer: WeaveC does not look for races or uninitialized reads in guarded code. A program cannot use WeaveC's runtime and one of those sanitizers at once, so give each its own build.
+This build can replace an AddressSanitizer job, with one loss: ASan on Linux also reports leaks. Keep LeakSanitizer if you rely on that, and keep ThreadSanitizer and MemorySanitizer, since WeaveC does not look for races or uninitialized reads in guarded code. A program cannot use WeaveC's runtime and one of these at once, so give each its own build.
 
 ## Fuzzing
 

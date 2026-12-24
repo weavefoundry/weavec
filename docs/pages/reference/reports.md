@@ -55,7 +55,13 @@ An index is outside an array whose size its type declares. Inner bounds count to
 
 ### `intra-object-overflow`
 
-A string or memory call wrote past the field or object it was given, into something else in the same struct. The C library's fortified calls know the size of the destination. With macOS's headers that is the field. With glibc's it is the rest of the struct, so a write that stays inside the struct is not reported there.
+```text
+weavec: intra-object-overflow at f.c:10:5: write of 12 bytes at 0x7ffeeba5ebe4
+```
+
+A library call wrote past the field or the object it was given, into something else that the program may use. `strcpy`, `sprintf` and their relatives are held to the field, unless it is the last one in its struct. `memcpy` and `memset` are held to the whole struct, since code often copies several fields at once.
+
+A field of a global struct is [not checked this way yet](https://github.com/weavefoundry/weavec/issues/98).
 
 ### `container-overflow`
 
@@ -227,7 +233,7 @@ The memory is not accessible, and the runtime cannot tell what it was. An overwr
 
 ## Undefined behavior in safe code
 
-A [safe function](/reference/undefined/) stops where C and C++ would leave the result undefined.
+A [safe function](/guides/safe-c/) stops where C and C++ would leave the result undefined.
 
 ### `division-by-zero`
 
@@ -261,11 +267,13 @@ weavec: missing-return at f.c:2:49: the function ended without returning a value
 weavec: stack-exhaustion at deep.c:2: thread T0's stack of 8176 KiB is full
 ```
 
-Usually recursion with no end. The program then dies of the signal the full stack raised.
+Usually recursion with no end. Guarded code reports this one too. The program then dies of the signal the full stack raised.
 
-## Faults in WeaveC
+## A guard that should not have been removed
 
-A report whose kind follows `weavec.proven:` is a bug in WeaveC, not in the program. It appears only under `-fweavec-checks=verify`, when a guard the compiler removed as unnecessary turns out to have been needed.
+A kind that follows `weavec.proven:` appears only under `-fweavec-checks=verify`. The compiler had removed a guard as unnecessary, and the guard would have failed.
+
+In guarded code that is a bug in WeaveC: [please report it](/reference/troubleshooting/#report-a-problem). In safe code, look first at the program. The fast build believes some things that the rules cannot check, and this is what it looks like when one is false: an object kept [a pointer to another](/guides/builds/#see-the-difference) that is gone, or a guarded function broke a promise.
 
 ```text
 weavec: weavec.proven: heap-buffer-overflow at main.c:12:9: read of 4 bytes at 0x76ee80000010
@@ -303,20 +311,20 @@ With `WEAVEC_RT_REPORT_FORMAT=json` each report is one line of JSON:
 }
 ```
 
-It is broken over lines here to be readable. `weavec` is the version of the format.
+It is broken over lines here to be readable. `weavec` is the version of the runtime's interface. It goes up when the runtime changes, even if the format does not.
 
-| Field      | Meaning                                                                                                                                         |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`     | One of the kinds above                                                                                                                          |
-| `proven`   | `true` for a `weavec.proven` report                                                                                                             |
-| `site`     | Where it happened. `file` is `null` when unknown, and `column` is 0 when there is none                                                          |
-| `what`     | The text of the first line after the location                                                                                                   |
-| `access`   | `op` is `read`, `write` or `access`, or the function of a bad release, such as `free`. Absent for `index-out-of-bounds` and `library-assertion` |
-| `message`  | The library's text, for `library-assertion`                                                                                                     |
-| `thread`   | The thread's number. The main thread is 0                                                                                                       |
-| `stack`    | Frames, innermost first. `inlined` marks one that was inlined into the next                                                                     |
-| `object`   | What the address is in or next to. `memory` is `heap`, `stack`, `global` or `destination`                                                       |
-| `bounds`   | For a bound that was found: its addresses, where it came from, and the declaration without one                                                  |
-| `contract` | For a call checked against a contract: where that is declared                                                                                   |
+| Field      | Meaning                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `kind`     | One of the kinds above                                                                                                                                                               |
+| `proven`   | `true` for a `weavec.proven` report                                                                                                                                                  |
+| `site`     | Where it happened. `file` is `null` when unknown, and `column` is 0 when there is none                                                                                               |
+| `what`     | The text of the first line after the location                                                                                                                                        |
+| `access`   | `op` is `read`, `write` or `access`, or the function of a bad release, such as `free`. Absent when the failure is not an access, such as an index, a division or a library assertion |
+| `message`  | The text of a failure that is not an access, such as a library assertion or a division                                                                                               |
+| `thread`   | The thread's number. The main thread is 0                                                                                                                                            |
+| `stack`    | Frames, innermost first. `inlined` marks one that was inlined into the next                                                                                                          |
+| `object`   | What the address is in or next to. `memory` is `heap`, `stack`, `global` or `destination`                                                                                            |
+| `bounds`   | For a bound that was found: its addresses, where it came from, and the declaration without one                                                                                       |
+| `contract` | For a call checked against a contract: where that is declared, or `"table"` for one of WeaveC's own                                                                                  |
 
 A heap object has `base`, `size`, `type` when it is known, `state` (`live` or `released`) and its two stacks. A stack object has `function`, `name` and `locals`. A global has `name`, `location`, `base` and `size`.

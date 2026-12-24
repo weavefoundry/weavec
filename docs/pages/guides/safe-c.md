@@ -17,6 +17,14 @@ moved:
   converting-a-module: /guides/convert-c/
   testing: /guides/builds/
   typed-memory: /guides/safe-c/#what-it-trusts
+  what-the-flag-claims: /guides/safe-c/#what-the-rules-cover
+  a-constructor-and-a-destructor: /guides/safe-c/ownership/
+  a-setter: /guides/safe-c/ownership/#replace-what-a-field-owns
+  growing-with-realloc: /guides/safe-c/ownership/#grow-a-block-with-realloc
+  moving-out-of-a-slot-pop-take-and-clear: /guides/safe-c/ownership/#containers-of-owners
+  what-else-the-rules-follow: /guides/safe-c/ownership/
+  writing-new-code-or-porting-from-another-language: /guides/agents/
+  notes-from-conversions: /guides/convert-c/#things-that-come-up
 ---
 
 [Guards](/getting-started/introduction/) stop a bug when it runs. A **safe function** goes further: the compiler checks it against a set of rules, and rejects it with an error that names the rule and says what to write.

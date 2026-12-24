@@ -2,6 +2,16 @@
 title: Borrows and lifetimes
 description: What ends a borrow in Safe C++, why the compiler rejects a reference after push_back or a returned string_view, and the ways to write around it.
 lead: A reference is good for as long as what it points into stays put. These are the rules the compiler uses to decide, and what to write when it says no.
+keywords:
+  [
+    lifetime,
+    dangling reference,
+    iterator invalidation,
+    WEAVEC_LIFETIMEBOUND,
+    WEAVEC_ESCAPES,
+    string_view,
+    span,
+  ]
 ---
 
 ## What ends a borrow
@@ -63,6 +73,8 @@ void examples(std::vector<std::string> &names) {
 std::size_t longest(const std::vector<std::string> &names);
 ```
 
+**If you are sure that the code is right,** put `WEAVEC_GUARDED` before the function. The rules no longer apply to it, and guards check it when it runs. There is no way to silence one error or one line. To turn the rules off for a whole file, compile it without `-fweavec-safe`.
+
 To change a container while you go through it, collect the changes and apply them after the loop, or use `std::erase_if`.
 
 ## Return a borrow
@@ -109,9 +121,9 @@ struct Registry {
 };
 ```
 
-From there on the pointer is a [reference](/guides/safe-cxx/#four-words), and the runtime takes over from the rules. To keep `this`, put the annotation after the parameter list: `void attach(Panel &panel) WEAVEC_ESCAPES;`.
+From there on it is a [kept pointer](/guides/safe-cxx/#four-words), which the rules do not follow. To keep `this`, put the annotation after the parameter list: `void attach(Panel &panel) WEAVEC_ESCAPES;`.
 
-A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere, and is checked when the program runs.
+A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere. If its lexer is gone, the checked build stops at the use, and the fast build reads zeros.
 
 ## Two arguments that overlap
 

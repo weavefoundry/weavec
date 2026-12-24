@@ -16,14 +16,14 @@ This is not a rule. It explains the words that the rules of Safe C++ use.
 
 `weavec-c++ -fweavec-safe` checks every function that your own files define, with their lambdas and each instantiation of their templates. It does not check the standard library, or anything else that comes from a system include directory.
 
-### Four kinds of pointer
+### Four kinds of thing
 
-Every object, reference and pointer in a safe function is one of these:
+Every object, reference and pointer in a safe function is one of these. The guides call the last one a _kept pointer_, since C++ has references of its own.
 
 - An **owner** is an object: a local, a member, an element, and whatever a `std::vector`, `std::string`, `std::unique_ptr` or `std::optional` holds. Destructors release things, so safe code writes no `new` and no `delete` ([`raw-owner`](#raw-owner)).
 - A **borrow** is a reference, pointer or iterator in a local variable or a parameter. So is a `std::string_view`, a `std::span`, or a lambda that captures by reference. It ends when what it points into is destroyed, moved, assigned or changed. Using it after that is [`stale-borrow`](#stale-borrow).
 - A **view** is an object that contains a borrow, such as a struct with a `std::string_view` member or a `std::vector<std::string_view>`. It follows the rules of a borrow. It also may not be returned or stored where it would outlive what it points into ([`escape`](#escape)).
-- A **reference** is a raw pointer kept in a member or in a container's element. The rules do not follow it. You can read through it, but not change what its object owns, unless that object's class is declared `WEAVEC_ALIASED` ([`owner-path`](#owner-path)).
+- A **reference** is a raw pointer kept in a member of an object that outlives the function, or in an element of one. The rules do not follow it. In a local struct or vector, the same pointer makes a view, and is followed. You can read through it, but not change what its object owns, unless that object's class is declared `WEAVEC_ALIASED` ([`owner-path`](#owner-path)).
 
 A member function that has a `const` twin with the same parameters, such as `operator[]`, `at`, `begin` or `find`, only gives access. It ends no borrow.
 
@@ -1078,7 +1078,7 @@ Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/), [RFC 0048](/rfcs/00
 
 ## variadic
 
-A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So safe code does not call a variadic function that the file defines either.
+A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C does not call a variadic function that the file defines either.
 
 ```c rejected
 int total(int count, ...) { return count; }
@@ -1120,7 +1120,7 @@ If a system header or a contract declares the function, the error is [`foreign-c
 
 ### In C++
 
-The same. Use a parameter pack, a `std::initializer_list` or a `std::span`.
+A safe function may call a variadic function, but it does not read the arguments of one. Use a parameter pack, a `std::initializer_list` or a `std::span`.
 
 ```cpp rejected
 int sum(int count, ...) {
@@ -1160,7 +1160,7 @@ Move it into a small `WEAVEC_GUARDED` helper. An empty barrier, `asm volatile(""
 
 ### In C++
 
-The same.
+The same, but the empty barrier is rejected too. `std::atomic_signal_fence` takes its place.
 
 ```cpp rejected
 int pause() {
@@ -1534,7 +1534,7 @@ void forget(struct item *it) {
 
 ### In C++
 
-`std::move` gives an object away. Afterwards you can assign it or let it be destroyed, and nothing else. That includes `clear()` and `size()`. Moving a number is a copy, and gives nothing away.
+`std::move` gives an object away. Afterwards you can assign it, `clear()` it or let it be destroyed, and nothing else. Even `size()` is rejected. Moving a number is a copy, and gives nothing away.
 
 ```cpp rejected
 struct Job { std::string name; };

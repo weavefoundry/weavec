@@ -2,6 +2,7 @@
 title: Audit what is trusted
 description: Use WeaveC's audit to see which functions are not safe, which outside code a program believes, and where its safe code still relies on something unchecked.
 lead: Safe code is only as good as what it believes. The audit lists all of it, so that you can review those parts and skip the rest.
+keywords: [ledger, coverage, trusted code]
 ---
 
 ## Run it

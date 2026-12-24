@@ -2,6 +2,7 @@
 title: Runtime settings
 description: The library that guarded programs load, the environment variables that tune it, when it sweeps freed memory, and what its counters mean.
 lead: The library every guarded program loads, and the environment variables that change what it does.
+keywords: [environment variables, WEAVEC_RT, quarantine, sweep, libweavec_rt]
 ---
 
 The runtime holds the shadow memory, the allocator, the checked versions of C library functions, and the code that prints reports. It is one shared library, and everything WeaveC linked in a process shares it.
@@ -32,7 +33,7 @@ The number is the version of its interface. It changes when objects compiled for
 
 `WEAVEC_RT_HEAP_STACKS=<n>` sets how many frames are kept for each allocation and each `free`: 8 by default, at most 32, and `0` for none.
 
-Keeping them costs a program that allocates constantly some CPU time, so `0` is worth trying in production. A program with [fast safe code](/guides/builds/) keeps none unless you set this.
+Keeping them costs a program that allocates constantly some CPU time, so `0` is worth trying in production. A program with Safe C code, or with [fast](/guides/builds/) Safe C++ code, keeps none unless you set this.
 
 ### `WEAVEC_RT_SYMBOLIZE`
 
@@ -64,7 +65,7 @@ Keeping them costs a program that allocates constantly some CPU time, so `0` is 
 
 ### `WEAVEC_RT_CONTAINERS`
 
-`WEAVEC_RT_CONTAINERS=0` turns off `container-overflow`, for a program where code WeaveC did not compile changes the size of a standard container. They are off by default in a program with fast safe C++ code, and `1` turns them on.
+`WEAVEC_RT_CONTAINERS=0` turns off `container-overflow`, for a program where code WeaveC did not compile changes the size of a standard container. A program with fast safe C++ code has them off, since that code does not record where a container's elements end. There, `1` turns them on for the containers that only guarded files use. The checked build has them for all.
 
 ### `WEAVEC_RT_FAULTS`
 
@@ -116,7 +117,8 @@ The counters are not synchronized between threads, so treat them as estimates. I
 The runtime implements these functions of ASan's, with ASan's meaning:
 
 - `__asan_poison_memory_region` and `__asan_unpoison_memory_region`, which `ASAN_POISON_MEMORY_REGION` and its opposite call. Whole groups of 16 bytes inside the region are marked;
-- `__asan_address_is_poisoned`, `__asan_region_is_poisoned` and `__asan_describe_address`;
+- `__asan_address_is_poisoned` and `__asan_region_is_poisoned`;
+- `__asan_handle_no_return`;
 - `__sanitizer_annotate_contiguous_container` and its double-ended form, with their `verify` and `find_bad_address` queries.
 
-It accepts and ignores `__asan_handle_no_return`, the fake-stack queries, `__sanitizer_print_stack_trace`, `__sanitizer_set_report_path`, the fiber hooks and LeakSanitizer's `__lsan_*` functions. WeaveC does not look for leaks when a program runs.
+It accepts and ignores `__asan_describe_address`, the fake-stack queries, `__sanitizer_print_stack_trace`, `__sanitizer_set_report_path`, the fiber hooks and LeakSanitizer's `__lsan_*` functions. WeaveC does not look for leaks when a program runs.

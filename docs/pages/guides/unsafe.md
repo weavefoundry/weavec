@@ -2,6 +2,7 @@
 title: Unsafe boundaries
 description: Leave a function or a block unguarded with WEAVEC_UNSAFE when correct code has to touch memory a guard would reject, and keep track of every place that does.
 lead: Some correct code touches memory that a guard rejects. WEAVEC_UNSAFE marks it, at a boundary small enough to review.
+keywords: [suppress, exclude, ignore, WEAVEC_UNSAFE, WEAVEC_GUARDED, no_sanitize]
 ---
 
 ## When you need one

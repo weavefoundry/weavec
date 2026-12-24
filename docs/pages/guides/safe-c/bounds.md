@@ -2,6 +2,15 @@
 title: Bounds
 description: Say how many elements a C pointer reaches with WEAVEC_COUNTED_BY and its relatives, and what Safe C does with a pointer that says nothing.
 lead: A safe function never reads or writes outside the object its pointer points into. You can also hold it to a tighter limit, the one your program means.
+keywords:
+  [
+    WEAVEC_COUNTED_BY,
+    WEAVEC_SIZED_BY,
+    WEAVEC_ENDED_BY,
+    WEAVEC_NULL_TERMINATED,
+    buffer overflow,
+    array length,
+  ]
 ---
 
 ## Say how far a pointer reaches
@@ -119,7 +128,9 @@ weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap
 ...
 ```
 
-That bound is the whole object, and not what the program means by it. A read of `b->data[b->length]` is inside the 64 bytes, so it goes ahead. `WEAVEC_COUNTED_BY(length)` would stop it. It would also save the question, which takes longer than a comparison.
+Memory that WeaveC did not allocate or define, such as a file you mapped, has no record there. A pointer into it counts as a pointer to one element, so declare its bound.
+
+For a heap block, the bound is the whole object, and not what the program means by it. A read of `b->data[b->length]` is inside the 64 bytes, so it goes ahead. `WEAVEC_COUNTED_BY(length)` would stop it. It would also save the question, which takes longer than a comparison.
 
 So declare the bounds that are part of an interface, and leave the rest until they matter. The compiler can write many of them for you:
 
@@ -135,4 +146,4 @@ Most pointers point to a single object, and need nothing: `struct session *s`. F
 
 - [index-single](/reference/rules/index-single/) and [call-args](/reference/rules/call-args/), for what cannot be indexed or passed on.
 - [All of `weavec.h`](/reference/annotations/).
-- [Bounds in the safety guarantees](/reference/guarantees/), for exactly what a bound promises.
+- [What a bound promises](/reference/specification/#safe-functions), precisely.

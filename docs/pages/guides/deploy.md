@@ -2,7 +2,28 @@
 title: Ship a guarded program
 description: Install the WeaveC runtime with your program, choose an rpath or a static link, collect reports from production, and name their stack frames afterwards.
 lead: A guarded program needs one library beside it. This covers how to ship that, and what to do when a program stops on someone else's machine.
+keywords: [production, release, Docker, rpath, runtime library, LD_LIBRARY_PATH, hardening]
 ---
+
+## Before you ship
+
+Five things to know before you decide:
+
+- **A caught bug is a crash.** The bad access does not happen, but whoever can trigger it can stop the program, again and again. Run it under something that restarts it, and look at each report.
+- **Some bugs get past the guards.** [What can get past](/reference/guarantees/#what-can-get-past-the-guards) is a short list. Read it against what an attacker of your program controls.
+- **Not everything in the process is checked.** Libraries that another compiler built are not, and neither are unsafe regions. [Leave a record](/guides/unsafe/#keep-count) of the regions, and rebuild the libraries that handle input.
+- **It costs time and memory.** [Measure](/guides/performance/) under your own load, with the pauses of its sweeps.
+- **Only the latest release gets security fixes,** while WeaveC is at version 0.x. Plan to update.
+
+:::caution[If the runtime cannot start, nothing is checked]
+The runtime reserves a large range of addresses when the program starts. If the system refuses, the program runs with no checks at all, and says so once on standard error:
+
+```text
+weavec: warning: the shadow memory could not be reserved; memory accesses are not checked
+```
+
+`ulimit -v` and systemd's `LimitAS=` cause this. Test the program under the limits it will have in production, and raise an alarm on that line.
+:::
 
 ## Ship the runtime with it
 
@@ -35,7 +56,9 @@ Ship the library from the same toolchain that built the program.
 
 ## When it stops
 
-A failed check prints a report on standard error and ends the process with a signal. A service manager sees a crash and can restart the program. The bad access has not happened.
+A failed check prints a report on standard error and ends the process with a signal: `SIGILL` on x86-64, `SIGTRAP` on Arm. A service manager sees a crash and can restart the program. The bad access has not happened.
+
+A program that handles that signal and jumps back into its own code is not stopped. Check your crash handler: it may log and clean up, but it must let the process end.
 
 Send reports somewhere you will see them:
 
@@ -47,7 +70,7 @@ Environment=WEAVEC_RT_REPORT_FORMAT=json
 Restart=on-failure
 ```
 
-Without the log, reports are in the service's journal with the rest of its errors.
+Without the log, reports are in the service's journal with the rest of its errors. They contain addresses, so do not show them to users.
 
 ## Read a report from the field
 
@@ -82,5 +105,5 @@ None of them weakens what is checked.
 
 ## Containers and sandboxes
 
-- The runtime reserves a large range of addresses and uses little of it. Limit memory with cgroups, as container runtimes do, and not with `ulimit -v`.
+- The runtime reserves a large range of addresses and uses little of it. Limit memory with cgroups, as container runtimes do, and not with `ulimit -v`, which can leave the program [unchecked](#before-you-ship).
 - On Linux a sweep reads `/proc/self` and signals the program's own threads. In a sandbox that allows neither, sweeps cannot finish, and freed memory is never reused. Run with `WEAVEC_RT_STATS=1` under the sandbox you ship, and look for `recycled slots`.

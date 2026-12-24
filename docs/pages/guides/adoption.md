@@ -2,6 +2,11 @@
 title: Adopt it on a codebase
 description: A plan for bringing WeaveC to an existing C or C++ project, from the first build and a survey of what fails to CI, production and safer code.
 lead: You can go from nothing to a guarded test run in an afternoon. This is the order that works well.
+moved:
+  2-survey-what-traps: /guides/adoption/#2-survey-what-fails
+  3-read-each-report: /guides/reports/
+  4-measure-the-cost: /guides/performance/
+  5-keep-the-result-reproducible: /guides/adoption/#4-keep-it-that-way
 ---
 
 ## 1. Build all of it
@@ -27,7 +32,7 @@ WEAVEC_RT_REPORT_LOG=$PWD/reports.log ctest --test-dir build-survey
 grep 'weavec: summary' reports.log | sort | uniq -c | sort -rn
 ```
 
-Fix from the top of that list. One bug often causes several entries.
+Fix from the top of that list. One bug often causes several entries. Take each to be [a real bug](/guides/reports/#is-it-a-real-bug) until you have read the code, because it almost always is.
 
 ## 3. Sort out the exceptions
 

@@ -3,7 +3,6 @@ import { readFile, writeFile, readdir, mkdir, rm, rename } from 'node:fs/promise
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import sharp from 'sharp';
 import GithubSlugger from 'github-slugger';
 import {
   repository,
@@ -72,6 +71,7 @@ async function split(source, routeOf, extraOf = () => ({})) {
   const parts = sections(markdown);
   for (const part of parts) {
     const route = routeOf(part);
+    const extra = extraOf(part);
     routes[`${source}#${part.slug}`] = `/${route}/`;
     const slugger = new GithubSlugger();
     for (const heading of part.body.matchAll(/^#{3,6} (.+)$/gm)) {
@@ -82,7 +82,7 @@ async function split(source, routeOf, extraOf = () => ({})) {
     const body = part.body
       .replace(/^## .+\n+/, '')
       .replace(/^```[\s\S]*?^```|^#(?=##+ )/gm, (match) => (match === '#' ? '' : match));
-    add(source, route, part.title, body, extraOf(part));
+    add(source, route, part.title, body, extra);
   }
   const intro = markdown.slice(0, markdown.indexOf('\n## ')).replace(/^# .+\n+/, '');
   return { intro, parts };
@@ -106,7 +106,19 @@ const rules = await split(
   (part) => {
     const entry = ruleEntries.find(({ name }) => name === part.title);
     if (!entry) throw new Error(`scripts/rules.mjs does not list the rule ${part.title}`);
-    return { lead: entry.summary, languages: entry.languages, description: entry.summary };
+    // What an error prints, so that a search for it finds the rule.
+    const inCxx = part.body.includes('\n### In C++\n') ? ' For C++, go to [In C++](#in-c).' : '';
+    if (!['safe-cxx', 'fix', 'defined'].includes(part.title))
+      part.body = part.body.replace(
+        /^(## .+\n+)/,
+        `$1Its errors end in \`[weavec-safe:${part.title}]\`.${inCxx}\n\n`,
+      );
+    return {
+      lead: entry.summary,
+      languages: entry.languages,
+      description: entry.summary,
+      keywords: [`weavec-safe:${part.title}`],
+    };
   },
 );
 for (const name of ruleNames)
@@ -140,7 +152,11 @@ for (const filename of (await readdir(path.join(docs, 'rfcs'))).sort()) {
   const body = await read(source);
   const status = rfcStatus(body);
   const route = `rfcs/${filename.replace(/\.md$/, '')}`;
-  await whole(source, route, { rfcStatus: status });
+  // A superseded design is kept to be read, and would mislead whoever searches.
+  await whole(source, route, {
+    rfcStatus: status,
+    ...(status === 'Superseded' && { pagefind: false }),
+  });
   rfcs.push({
     number: filename.slice(0, 4),
     title: cleanTitle(body.match(/^# RFC \d+: (.+)$/m)?.[1] || filename),
@@ -154,7 +170,11 @@ try {
   pages.at(-1).title = 'Release notes';
   pages.at(-1).body =
     'What changed in each version. Toolchains, source archives and checksums are on [GitHub Releases](https://github.com/weavefoundry/weavec/releases); [Install](/getting-started/installation/) says how to use them.\n\n' +
-    pages.at(-1).body;
+    pages
+      .at(-1)
+      .body.replaceAll('### ⚠ BREAKING CHANGES', '### Breaking changes')
+      // Release Please copies commit subjects, whose options are not in code spans.
+      .replace(/(?<=\s)--[a-z][\w-]*/g, '`$&`');
 } catch (error) {
   if (error.code !== 'ENOENT') throw error;
   add(
@@ -236,8 +256,4 @@ await writeChanged(
 );
 stale.delete('project.json');
 for (const filename of stale) await rm(path.join(output, filename));
-await writeChanged(
-  path.join(docs, 'public/social-card.png'),
-  await sharp(path.join(docs, 'public/social-card.svg')).png().toBuffer(),
-);
 console.log(`Prepared ${pages.length} pages and ${rfcs.length} RFCs for WeaveC ${version}.`);

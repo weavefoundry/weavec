@@ -38,7 +38,9 @@ CXX_HEADERS = ("weavec.h", "algorithm", "array", "atomic", "bit", "condition_var
                "shared_mutex", "span", "string", "string_view", "thread", "unordered_map",
                "utility", "variant", "vector")
 FENCE = re.compile(r"^```(\w+)([^\n]*)\n(.*?)^```$", re.S | re.M)
-STARTUP = re.compile(r"^\s+#\d+ 0x[0-9a-f]+ in (?:__libc_start\w*|_start|start)\b")
+# The frames that call `main`, which the examples leave out. A C library without
+# its symbols has one with no name.
+STARTUP = re.compile(r"^\s+#\d+ 0x[0-9a-f]+ in (?:__libc_start\w*\b|_start\b|start\b|\? \(\S*/libc\.so)")
 SHELL = re.compile(r"(?:Illegal instruction|Trace/breakpoint trap|Trace/BPT trap)")
 
 

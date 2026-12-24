@@ -23,6 +23,13 @@ moved:
   a-signal-handler: /guides/safe-cxx/patterns/#a-signal-handler
   threads: /guides/safe-cxx/threads/
   coming-from-rust: /guides/safe-cxx/patterns/#coming-from-rust
+  tasks-that-own-their-input: /guides/safe-cxx/threads/#give-each-task-its-own-data
+  readers-of-a-const-local-and-a-local-lent-to-one-worker: /guides/safe-cxx/threads/#lend-a-local
+  a-queue-a-class-that-locks-its-members: /guides/safe-cxx/threads/#put-the-lock-and-the-data-in-one-class
+  a-class-that-owns-its-worker-thread: /guides/safe-cxx/threads/#a-class-with-its-own-thread
+  a-pool-that-takes-tasks: /guides/safe-cxx/threads/#a-pool
+  a-snapshot-and-lockedt: /guides/safe-cxx/threads/#snapshots-and-lockedt
+  what-the-rules-do-not-see: /guides/safe-cxx/#what-it-does-not-follow
 ---
 
 [Guards](/getting-started/introduction/) stop a bug when it runs. In a **safe function**, the compiler also looks for the bug, and rejects the code with an error that says what to do instead.
@@ -64,6 +71,8 @@ There is nothing WeaveC-specific in that file. Most safe C++ looks like this: th
 | One function, or every member of a class | `WEAVEC_SAFE` before the function, or after `class` or `struct`        |
 | Everything except one function or class  | `WEAVEC_GUARDED` in the same places                                    |
 
+The marks are in `<weavec.h>`, which `weavec-c++` finds by itself. With `-fweavec-safe` alone, a file needs no include.
+
 You need C++17 or later. Safe and guarded code call each other freely, so you can go a file at a time.
 
 System headers are never checked, and neither is anything you include with `-isystem`. Use that for third-party headers. Your own headers are checked in each safe file that includes them.
@@ -74,11 +83,11 @@ The errors use four words for the things that can hold a pointer.
 
 An **owner** is an object: a local, a member, an element of a vector, or what a `std::unique_ptr` holds. Its destructor cleans up, so safe code writes no `new` and no `delete`.
 
-A **borrow** points into something that an owner holds: a reference, a pointer, an iterator, a `std::string_view` or a `std::span`. It ends when the thing it points into is destroyed, moved or changed. [Borrows and lifetimes](/guides/safe-cxx/borrows/) has the details, and they are most of what there is to learn.
+A **borrow** points into something that an owner holds: a reference, a pointer, an iterator, a `std::string_view` or a `std::span`. It ends when the thing it points into is destroyed, moved or changed, and using it after that is an error. [Borrows and lifetimes](/guides/safe-cxx/borrows/) has the details, and they are most of what there is to learn.
 
 A **view** is an object with a borrow inside it: a struct with a `std::string_view` member, a `std::vector` of pointers, a lambda that captures by reference. It must not outlive what it looks at.
 
-A **reference** in this narrower sense is a raw pointer kept in a member. The rules do not follow it, because it may point anywhere. The runtime does instead: the object it points to is not reused while the pointer is there.
+A **kept pointer** is a raw pointer in a member of an object that outlives the function. The errors and the design documents call it a _reference_, in a narrower sense than C++'s own. The rules do not follow it, because it may point anywhere. The runtime sees to it instead that the object it points to is not reused while the pointer is there.
 
 ## What you change
 
@@ -100,8 +109,11 @@ A few mistakes get past the rules. In [the checked build](/guides/builds/) each 
 
 - a raw pointer member whose object is gone;
 - an object of a class marked `WEAVEC_ALIASED`, changed by someone else while you borrow from it;
-- an element used again after `std::move(items[i])`;
-- an index or an iterator out of range, a null `std::unique_ptr`, or an empty `std::optional`. These stop in the fast build as well.
+- an index out of range, a null `std::unique_ptr`, or an empty `std::optional`. These stop in the fast build as well.
+
+Compare an iterator with `end()` before you use it. Reading through `end()` is not always caught: for a `std::vector` the checked build stops it, and for a `std::map`, a `std::list` or a `std::deque` neither build may.
+
+An element used again after `std::move(items[i])` is not reported by either build. It holds what the move left behind: an empty string, or a null `std::unique_ptr`, which stops the program if you use it.
 
 Deadlocks are outside the rules, and so is a wrong answer.
 

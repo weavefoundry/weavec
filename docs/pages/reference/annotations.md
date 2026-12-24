@@ -6,6 +6,31 @@ moved:
   safe-functions: /reference/annotations/#levels
   contracts: /reference/annotations/#other-peoples-code
   in-c: /reference/annotations/#c-only
+keywords:
+  [
+    WEAVEC_ALIASED,
+    WEAVEC_BORROWED,
+    WEAVEC_COUNTED_BY,
+    WEAVEC_COUNTED_BY_OR_NULL,
+    WEAVEC_DROPS,
+    WEAVEC_ENDED_BY,
+    WEAVEC_ESCAPES,
+    WEAVEC_FOREIGN,
+    WEAVEC_FOREIGN_FIELD,
+    WEAVEC_GUARDED,
+    WEAVEC_LIFETIMEBOUND,
+    WEAVEC_NULL_TERMINATED,
+    WEAVEC_NULL_TERMINATED_OR_NULL,
+    WEAVEC_OWNED,
+    WEAVEC_SAFE,
+    WEAVEC_SAFE_FILE,
+    WEAVEC_SENDS,
+    WEAVEC_SIZED_BY,
+    WEAVEC_SIZED_BY_OR_NULL,
+    WEAVEC_TAGGED_BY,
+    WEAVEC_UNSAFE,
+    WEAVEC_WHEN,
+  ]
 ---
 
 ```c
@@ -20,12 +45,12 @@ In the tables, `T` is any type. Annotations on a pointer go after its `*`.
 
 Which checks a piece of code gets. See [Choose a level](/getting-started/levels/).
 
-| Annotation         | Where                                           | What it does                                                                                                                                            |
-| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WEAVEC_SAFE_FILE` | Once, after the includes                        | Makes every function defined below it in the file [safe](/guides/safe-c/). It does not reach the headers the file includes                              |
-| `WEAVEC_SAFE`      | Before a function, or after `class` or `struct` | Makes that function safe, or every member function of the class. On a declaration, it says that the definition is safe, and the link fails if it is not |
-| `WEAVEC_GUARDED`   | The same places                                 | Keeps the function or class guarded in a safe file                                                                                                      |
-| `WEAVEC_UNSAFE`    | Before a function or a block                    | Leaves its accesses [unchecked](/guides/unsafe/). Safe functions cannot contain an unsafe block                                                         |
+| Annotation         | Where                                           | What it does                                                                                                                                                                    |
+| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WEAVEC_SAFE_FILE` | Once, after the includes                        | Makes every function defined below it in the file [safe](/guides/safe-c/). It does not reach the headers the file includes                                                      |
+| `WEAVEC_SAFE`      | Before a function, or after `class` or `struct` | Makes that function safe, or every member function of the class. On a declaration, it says that the definition is safe. If it is not, a link with safe code that calls it fails |
+| `WEAVEC_GUARDED`   | The same places                                 | Keeps the function or class guarded in a safe file                                                                                                                              |
+| `WEAVEC_UNSAFE`    | Before a function or a block                    | Leaves its accesses [unchecked](/guides/unsafe/). Safe functions cannot contain an unsafe block                                                                                 |
 
 `__attribute__((no_sanitize("address")))` on a function has the effect of `WEAVEC_UNSAFE`.
 

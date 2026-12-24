@@ -20,6 +20,8 @@ WeaveC has one compiler and three levels. The level is chosen for each file or e
 
 The costs are what the project [has measured](/guides/performance/) on its own benchmarks. Yours will differ.
 
+The table is about safe code as you would ship it, in the [fast build](/guides/builds/). It trades some of the guards for speed. For instance, a raw pointer that reads past a vector's last element, but inside its spare room, is reported in guarded code and in the checked build, and not in the fast one. An index, `v[i]`, is checked in all of them.
+
 ## Guarded: for all of it
 
 Every file `weavec-cc` compiles is at least guarded. It needs no source changes, so it is the way to protect code you did not write, cannot rewrite, or have not got to yet. Your tests, your fuzzers and your users all run it.
@@ -72,7 +74,15 @@ Start with [Safe C](/guides/safe-c/) or [Safe C++](/guides/safe-cxx/). To move e
 
 Safe code trusts what it is given: that a caller passes the bounds and the owners its signature declares. A safe caller has been checked for that. A guarded one has not, so safe functions check their arguments when guarded code calls them.
 
-You can see where a program still depends on trust. [The audit](/guides/audit/) lists each function that is not safe, each unsafe region and each call to code WeaveC did not compile.
+You can see where safe code still depends on trust. [The audit](/guides/audit/) lists each function that is not safe, and each call to code WeaveC did not compile.
+
+## Every choice in one place
+
+| Question                               | Choices                                               | Default                                                                  |
+| -------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
+| Which rules does the code follow?      | guarded, safe, or unsafe for an exception             | guarded                                                                  |
+| How is safe code checked when it runs? | [fast or checked](/guides/builds/)                    | fast with optimization and `-fweavec-safe`, checked without optimization |
+| What does a failed check do?           | [`trap` or `report`](/reference/cli/#-fweavec-checks) | `trap`, which stops the program                                          |
 
 ## Leaving something out
 

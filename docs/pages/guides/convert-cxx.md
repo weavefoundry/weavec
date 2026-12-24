@@ -7,6 +7,7 @@ moved:
   raw-pointers-keep-their-place: /guides/convert-cxx/#pointers-can-stay
   objects-changed-through-pointers: /guides/convert-cxx/#a-class-that-others-point-to
   owners: /guides/convert-cxx/#new-and-delete
+keywords: [migrate, port, '--weavec-fix']
 ---
 
 ## Survey the build
@@ -106,6 +107,8 @@ cmake --build build-survey
 ```
 
 ## Let the compiler write its part
+
+This edits your files, so commit first. `--dry-run` shows the changes and writes none.
 
 ```console run
 $ weavec-c++ --weavec-fix ledger/

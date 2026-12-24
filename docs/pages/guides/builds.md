@@ -2,6 +2,7 @@
 title: Fast and checked builds
 description: Safe code can be built two ways. Test the checked build, which keeps every guard, and ship the fast one, which relies on the rules.
 lead: Safe code can be built two ways, like a debug and a release build. Test the one that checks everything, and ship the one that is fast.
+keywords: [debug, release, optimization, '-O0', '-O2', '-fweavec-safe-checks']
 ---
 
 ## Choose a build
@@ -12,8 +13,8 @@ lead: Safe code can be built two ways, like a debug and a release build. Test th
 | Get it with                 | No optimization, or `-fweavec-safe-checks=full`                                         | `-fweavec-safe` and `-O1` or above                                                     |
 | When it runs                | Every access is guarded, as in ordinary guarded code, and the rules' own checks run too | Only what the rules cannot settle is checked, mostly indices                           |
 | Freed memory                | Waits until nothing points to it                                                        | Goes straight to the next object of the same type, unless something still refers to it |
-| A bug the rules missed      | Stops, with a full report                                                               | Cannot reach an object of another type                                                 |
-| Typical cost, against Clang | About 3.5×                                                                              | 1.0 to 1.6×                                                                            |
+| A bug the rules missed      | Stops, with a full report                                                               | Goes unreported. It reads zeros, or an object of the same type                         |
+| Typical cost, against Clang | About 3.5×                                                                              | 1.0 to 1.3×, or 1.6× for the one converted library measured                            |
 
 The rules are the same in both. What compiles in one compiles in the other, and files built either way link together.
 
@@ -89,7 +90,7 @@ The answer is wrong, and the memory is still safe: `last_seen` reads its own dea
 ## Test all three
 
 1. **Checked**, for your whole test suite. Set `WEAVEC_RT_HEAP_STACKS=8` to see where a block was allocated and freed. A program with safe files does not record that unless you ask.
-2. **Verify**, now and then. `-fweavec-checks=verify` keeps every guard the compiler removed, and reports one that would have failed as `weavec.proven`. In safe code that means some code that is _not_ safe broke a promise, or that WeaveC has a bug.
+2. **Verify**, now and then. `-fweavec-checks=verify` keeps every guard the compiler removed, and reports one that would have failed as `weavec.proven`. In safe code, look first for a pointer that one object keeps to another, as in the example above, then for a guarded function that broke a promise. If it is neither, WeaveC has a bug: [please report it](/reference/troubleshooting/#report-a-problem).
 3. **Fast**, before you ship it. A report about heap memory ends with a note that the program was built for speed. Rebuild it checked to see more.
 
 ## What makes the fast build fast

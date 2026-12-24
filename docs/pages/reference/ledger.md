@@ -66,7 +66,7 @@ Each row is one access the compiler considered. `function` is the symbol and `di
 |             | `checked-call`    | The call goes to the runtime's checked version of the function             |
 |             | `typed-unbounded` | In a safe function, a pointer whose bound the compiler does not know       |
 |             | `view`            | A `std::string_view` or `std::span` checked once, where it is made         |
-| `proven`    | `in-bounds`       | Inside a local or a global, at a known offset                              |
+| `proven`    | `in-bounds`       | Inside a local or a global, at an index that cannot leave it               |
 |             | `dominated`       | An earlier guard covers the same bytes                                     |
 |             | `merged`          | Checked together with nearby accesses                                      |
 |             | `optimized`       | The optimizer removed the access                                           |
@@ -79,17 +79,17 @@ An access to a local or global at a constant offset inside it has no row.
 
 ### Lists
 
-| List        | One entry for each                                                                                                                                                                              |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `functions` | Function, with its `tier`: `safe`, `guarded`, `unsafe`, or `unsettled` for a safe function too large for the ownership check to finish. `owns` says a parameter or the result is `WEAVEC_OWNED` |
-| `fields`    | Pointer member, with its `kind`: `owner`, `reference`, `borrowed`, `counted`, `shared`, `erased`, `lock`, `locked` or `thread`                                                                  |
-| `foreign`   | Function with a contract that the file calls: from the library table (`table`) or a `WEAVEC_FOREIGN` declaration (`declared`)                                                                   |
-| `expects`   | Function that safe code calls with no contract, which the link must find in code WeaveC compiled                                                                                                |
-| `unchecked` | The same, called from code that is not safe                                                                                                                                                     |
-| `found`     | Declaration without a bound that safe code indexes, with the bound the compiler would write                                                                                                     |
-| `errors`    | Broken rule, with the fixes the compiler can make. `surveyed` marks those of code that is not safe yet                                                                                          |
+| List        | One entry for each                                                                                                                                                                                                                                  |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `functions` | Function, with its `tier`: `safe`, `guarded`, `unsafe`, or `unsettled` for a safe function too large for the ownership check to finish. `owns` says a parameter or the result is `WEAVEC_OWNED`                                                     |
+| `fields`    | Member that the rules treat specially, with its `kind`: `owner`, `reference`, `borrowed`, `counted`, `shared`, `erased`, `aliased`, `lock`, `locked` or `thread`. In C++, classes (`class`) and globals (`global`, `writable`, `thread-global`) too |
+| `foreign`   | Function with a contract that the file calls: from the library table (`table`) or a `WEAVEC_FOREIGN` declaration (`declared`)                                                                                                                       |
+| `expects`   | Function that safe code calls with no contract, which the link must find in code WeaveC compiled                                                                                                                                                    |
+| `unchecked` | The same, called from code that is not safe                                                                                                                                                                                                         |
+| `found`     | Declaration without a bound that safe code indexes, with the bound the compiler would write                                                                                                                                                         |
+| `errors`    | Broken rule, with the fixes the compiler can make. `surveyed` marks those of code that is not safe yet                                                                                                                                              |
 
-The `summary` object also counts what each of these holds, and `referenceMarks`: the stores that make a freed block wait for a sweep.
+The `summary` object counts the accesses by result, the bounds found, the checked casts and union members, and `referenceMarks`: the stores that make a freed block wait for a sweep.
 
 A file that fails to compile still writes a ledger of what was checked, with `"partial": true`.
 
@@ -108,4 +108,4 @@ The audit reads ledgers, or directories of them, and prints what the program's s
 5. pointer members that refer to an object something else owns, and how many stores mark one;
 6. members, globals and classes that safe code cannot follow all the way: shared, erased, aliased, or writable by code that is not safe.
 
-With ledgers written under `-fweavec-safe-survey` it starts with a plan for making the program safe. `--format=json` writes the same as `weavec-audit` JSON, version 13.
+With ledgers written under `-fweavec-safe-survey` it also prints a plan for making the program safe. `--format=json` writes the same as `weavec-audit` JSON, version 13.

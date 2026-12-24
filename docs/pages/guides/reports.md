@@ -2,6 +2,7 @@
 title: Read a report
 description: How to go from a WeaveC report to the bug, using its first line, the stacks, the object it names and its history, and how to collect reports from tests and CI.
 lead: A report names the bad access, the object it missed, and where that object came from. Usually that is enough to find the bug without a debugger.
+keywords: [crash, stack trace, symbolize, SIGILL, SIGTRAP, trap]
 ---
 
 Here is a use after free from start to finish.
@@ -73,7 +74,7 @@ If your own frames have no lines:
   weavec-cc --weavec-symbolize report.log
   ```
 
-If a heap report says a stack was `not recorded`, stacks are turned off, or the program has safe code compiled for speed. Run it with `WEAVEC_RT_HEAP_STACKS=8`.
+If a heap report says a stack was `not recorded`, stacks are turned off, or the program has safe code. Run it with `WEAVEC_RT_HEAP_STACKS=8`.
 
 ## In a debugger
 
@@ -102,6 +103,6 @@ Almost always. A report on code you know to be correct is one of these:
 
 - **It reads past an object on purpose**, such as a word at a time. See [Unsafe boundaries](/guides/unsafe/).
 - **A container was resized by code WeaveC did not compile**, and the kind is `container-overflow`.
-- **Its kind starts with `weavec.proven:`**, which means WeaveC itself is wrong.
+- **Its kind starts with `weavec.proven:`** and the function it names is not safe. WeaveC removed a guard that it should have kept. [In safe code](/reference/reports/#a-guard-that-should-not-have-been-removed) it can also be a bug of yours.
 
 [Compatibility](/reference/compatibility/#correct-code-that-stops) has the full list. If you think a report is wrong for another reason, please [open an issue](https://github.com/weavefoundry/weavec/issues/new?template=bug_report.yml).

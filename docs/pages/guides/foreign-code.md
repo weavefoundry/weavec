@@ -17,6 +17,7 @@ moved:
   what-is-checked-when-the-program-runs: /guides/foreign-code/#what-is-checked
   reviewing-what-a-program-rests-on: /guides/foreign-code/#what-is-checked
   limits: /guides/foreign-code/#what-a-contract-cannot-do
+keywords: [WEAVEC_FOREIGN, WEAVEC_FOREIGN_FIELD, third-party library, FFI, contract]
 ---
 
 The C library is ready: WeaveC knows what each of its functions does with each pointer. For any other library, you write a **contract**, which is the library's own prototype with [annotations](/reference/annotations/) on its pointers.

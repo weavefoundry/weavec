@@ -2,6 +2,7 @@
 title: Ownership
 description: Every heap block in Safe C has one owner. How to write constructors, destructors, setters, realloc and containers that the compiler accepts, with WEAVEC_OWNED.
 lead: Every heap block has one owner, the pointer responsible for freeing it. Say which one it is, and the compiler finds leaks, double frees and uses after free before the program runs.
+keywords: [WEAVEC_OWNED, WEAVEC_BORROWED, use after free, double free, memory leak]
 ---
 
 ## Owners and borrows
@@ -188,7 +189,7 @@ struct node *second(struct node *n WEAVEC_LIFETIMEBOUND) {
 }
 ```
 
-An argument that is kept must not point into the stack. A caller that passes the address of a local is stopped with `stack-escape`.
+An argument that is kept must not point into the stack. A guarded caller that passes the address of a local is stopped with `stack-escape`. In a safe caller, the compiler puts the local on the heap instead.
 
 A struct that lives on the stack and holds a borrowed pointer, such as a cursor over some text, marks the field `WEAVEC_BORROWED`:
 

@@ -12,6 +12,14 @@ moved:
   code-that-reads-past-an-object-on-purpose: /guides/unsafe/
   code-written-for-addresssanitizer-behaves-differently: /reference/compatibility/#addresssanitizer
   the-program-is-slower-or-uses-more-memory: /guides/performance/
+  filecheck-or-lit-is-missing: /reference/troubleshooting/#lit-or-filecheck-is-missing
+  the-compiler-cannot-locate-clangs-headers-or-weavecs-files: /reference/troubleshooting/#the-compiler-cannot-find-stddefh-or-weavech
+  the-link-cannot-find-the-weavec-runtime: /reference/troubleshooting/#the-link-prints-building-without-the-weavec-runtime
+  a-program-cannot-load-libweavec_rt: /reference/troubleshooting/#the-program-cannot-load-libweavec_rt
+  the-program-warns-that-the-shadow-memory-could-not-be-reserved: /reference/troubleshooting/#the-shadow-memory-could-not-be-reserved
+  a-program-that-uses-sigpwr-on-linux: /reference/troubleshooting/#the-program-uses-sigpwr
+  report-an-issue: /reference/troubleshooting/#report-a-problem
+keywords: [false positive, link error, undefined reference, error, help]
 ---
 
 A program that stopped with a report is not here: see [Read a report](/guides/reports/).
@@ -58,11 +66,11 @@ weavec-cc: note: 'alloc.o' defines the allocator, which serves the program inste
 
 The program has its own `malloc` and keeps it. Locals and globals are checked, and the heap is not. Many projects have a switch for this, such as `--without-jemalloc`. Use it in the guarded build.
 
-### Undefined symbols that start with __weavec_rt_
+### Undefined symbols that start with `__weavec_rt_`
 
 The link did not go through `weavec-cc`, or an object was compiled by another version. Link with `weavec-cc` or `weavec-c++`, and rebuild every object with the same one.
 
-### Undefined symbols that start with __asan_ or __sanitizer_
+### Undefined symbols that start with `__asan_` or `__sanitizer_`
 
 The project took its AddressSanitizer path, and called a function of ASan's that [the runtime does not have](/reference/runtime/#addresssanitizers-interface). Compile that file with `-fno-weavec-asan-compat`.
 
@@ -76,7 +84,7 @@ These are [rules of safe code](/reference/rules/), checked across files: see [fo
 
 ## Starting
 
-### The program cannot load libweavec_rt
+### The program cannot load `libweavec_rt`
 
 ```text
 error while loading shared libraries: libweavec_rt.so.%ABI%: cannot open shared object file: No such file or directory
@@ -112,7 +120,7 @@ A limit on virtual memory, usually `ulimit -v`, is smaller than the range of add
 
 ### The program holds more memory than before
 
-Freed memory waits for a sweep. [Measure and tune](/guides/performance/#what-to-change) says how to see how much, and how to change it. If it grows without end, either a pointer to freed blocks is never cleared, or sweeps cannot finish. `WEAVEC_RT_STATS=1` tells you which.
+Freed memory waits for a sweep. [Performance](/guides/performance/#what-to-change) says how to see how much, and how to change it. If it grows without end, either a pointer to freed blocks is never cleared, or sweeps cannot finish. `WEAVEC_RT_STATS=1` tells you which.
 
 ### The program uses SIGPWR
 

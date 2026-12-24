@@ -23,6 +23,7 @@ moved:
   false-traps: /reference/guarantees/#correct-programs-keep-running
   without-the-runtime: /reference/guarantees/#when-nothing-is-promised
   safe-c++-functions: /reference/guarantees/#safe-code
+keywords: [memory safety, soundness, threat model, limits, false negative]
 ---
 
 This page is the short version, in plain words. [The precise statement](/reference/specification/) gives each guarantee a label and lists every assumption behind it.
@@ -35,11 +36,11 @@ This is C or C++ compiled with `weavec-cc` or `weavec-c++`, with no other option
 
 **Freed memory stays freed.** A heap block is not reused while anything still points to it. A use after free is therefore caught however long after the free it happens, and not only when you are lucky.
 
-**An array index stays in its array,** when the array's type says how long it is. This holds inside a struct too, so `user.name[i]` cannot reach the next field.
+**An array index stays in its array,** when the array's type says how long it is. This holds inside a struct too, so `user.name[i]` cannot reach the next field. The exception is an array that is the last member of its struct, which C lets run on. In a struct inside another one, an index past it can reach what follows.
 
 **Every release is a valid one.** Freeing twice, freeing the middle of a block, or mixing up `free`, `delete` and `delete[]` stops the program.
 
-**Uninitialized memory is zero,** in locals and heap blocks.
+**Memory starts as zero:** every heap block, and every local of up to 4 KiB, or of any size with `-fweavec-safe`. A larger local that nobody initialized holds whatever was on the stack.
 
 ## What can get past the guards
 
@@ -57,9 +58,9 @@ A guard asks whether memory may be used. It does not know which object you meant
 
 In [a safe function](/guides/safe-c/), the compiler settles more before the program runs. Whatever build you ship:
 
-**Ownership is right.** Each block is released once. Nothing uses it afterwards, and no path loses it. In C++, nothing uses an object that has been moved from, or a reference to something that changed or is gone.
+**Ownership is right.** Each block has one owner, which releases it once and never loses it. Nothing uses an owner after its block was released or given away, or a borrow after what it points into changed or went away.
 
-**Every access stays in its object,** or in the bound that its pointer declares. This is a comparison with the object's real limits, with no chance involved. The few pointers whose limits nobody knows keep their guard, and [the audit](/guides/audit/) lists them.
+**Every access stays in its object,** or in the bound that its pointer declares. This is a comparison with the object's real limits, with no chance involved. The few pointers whose limits nobody knows keep their guard, and [the audit](/guides/audit/) lists them. Safe C++ has a gap here today: a raw pointer that is already past its end, given to `std::next`, to a `std::function` or to a container built from a range, [may go unreported](/reference/specification/#found-bounds).
 
 **Types are what they say.** A union is read as what was stored in it. A cast to a more specific type is checked.
 
@@ -67,7 +68,11 @@ In [a safe function](/guides/safe-c/), the compiler settles more before the prog
 
 **Safe C++ has no data races.** Safe C functions cannot start threads, so threads that guarded code starts remain that code's business.
 
-Compared with guarded code, that closes the first two gaps in the list above, and the ones about returned locals and hidden pointers. What remains is what safe code _trusts_: guarded functions that it calls, and [contracts](/guides/foreign-code/) for libraries. [The audit](/guides/audit/) lists them.
+Compared with guarded code, that closes the first two gaps in the list above, and the ones about returned locals and hidden pointers. Three things remain:
+
+- **A pointer that one object keeps to another** without owning it. The rules do not follow it. If its target is freed, the checked build stops at the use, and the fast build reads zeros.
+- **An element moved out of a container** in C++, with `std::move(items[i])`. It holds what the move left, such as an empty string, and using it again is not reported.
+- **What safe code trusts:** the guarded functions it calls, and [contracts](/guides/foreign-code/) for libraries. [The audit](/guides/audit/) lists them.
 
 ## The fast build
 
@@ -78,11 +83,9 @@ Compared with guarded code, that closes the first two gaps in the list above, an
 
 One mistake rests on the rules alone: a reference into storage that changes type, such as what a `std::variant` holds, used after the change. The rules reject it wherever they can see it.
 
-Neither build lets a pointer reach memory of an unrelated type in any other way.
-
 ## What it depends on
 
-- The whole program was compiled with `weavec-cc`, or you accept that the rest is unchecked. [Libraries built by other compilers](/reference/compatibility/) are only checked where your program calls them.
+- The whole program was compiled with `weavec-cc`, or you accept that the rest is unchecked. [Libraries built by other compilers](/reference/compatibility/#code-from-other-compilers) are only checked where your program calls them.
 - The program uses WeaveC's allocator, as it does unless it brings its own.
 - `-fweavec-checks` is `trap`, the default, or `verify`. `report` carries on after a failure.
 - Code that is not safe keeps the promises its declarations make to safe code.
@@ -92,12 +95,7 @@ Neither build lets a pointer reach memory of an unrelated type in any other way.
 
 ## Correct programs keep running
 
-A program that follows the rules of C and C++ is not stopped. Some programs break the rules in ways that usually work, and those are stopped, as they are by AddressSanitizer:
-
-- reading a word at a time past the end of a string;
-- using the spare room after a block that `malloc_usable_size` used to report;
-- indexing a row of a two-dimensional array past its end, into the next row;
-- releasing `new[]` memory with `delete`.
+A program that follows the rules of C and C++ is not stopped. Some programs break the rules in ways that usually work, such as reading a word at a time past the end of a string, or releasing `new[]` memory with `delete`. Those are stopped, as they are by AddressSanitizer. [Compatibility](/reference/compatibility/#correct-code-that-stops) has the full list.
 
 Fix them, or [mark the exception](/guides/unsafe/).
 
@@ -106,3 +104,5 @@ If WeaveC stops a program that does follow the rules, [that is a bug](https://gi
 ## When nothing is promised
 
 Under `-fweavec-checks=none`, `-ffreestanding`, `-nostdlib`, a sanitizer with its own allocator such as `-fsanitize=address`, or on another platform, `weavec-cc` builds what Clang would, with no checks. The link says so when it was not you who asked.
+
+A guarded program also runs with no checks if the runtime cannot reserve the addresses it needs when the program starts. It says so once, on standard error. [Before you ship](/guides/deploy/#before-you-ship) shows how to notice.
