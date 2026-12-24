@@ -1340,6 +1340,11 @@ building it and from what the gates found. They override the body.
     does not copy), and calls only functions and constructors whose bodies
     the unit has and that do the same. For one that is not, the note names
     the member (a view, a `mutable` one) and what to do with it.
+24. **Access through `std::get` (§2, D4).** What `std::get(v)` or
+    `std::get_if(&v)` returns is read through a `const` path if what is done
+    with it only reads. The rule looked at the parameter alone, which is not
+    `const` for an object behind a `std::unique_ptr`. `std::get_if` ends no
+    borrow, as `std::get` does not.
 
 ## Measured gates
 

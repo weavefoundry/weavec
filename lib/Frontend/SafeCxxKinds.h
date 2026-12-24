@@ -1731,7 +1731,7 @@ public:
   /// same object as const (`std::get`, `std::begin`): the function only
   /// gives access through it.
   [[nodiscard]] static bool
-  accessorParameter(const clang::ParmVarDecl &parameter) {
+  accessorParameter(const clang::ParmVarDecl &parameter, bool pointer = false) {
     const auto *function =
         llvm::dyn_cast<clang::FunctionDecl>(parameter.getDeclContext());
     if (function == nullptr || !isLibrary(*function) ||
@@ -1746,8 +1746,10 @@ public:
     if (index >= mine.getNumParams() || changesOnly(*function))
       return false;
     const clang::QualType type = mine.getParamDecl(index)->getType();
-    if (!type->isLValueReferenceType() ||
-        type->getPointeeType().isConstQualified())
+    const auto passes = [&](clang::QualType each) {
+      return pointer ? each->isPointerType() : each->isLValueReferenceType();
+    };
+    if (!passes(type) || type->getPointeeType().isConstQualified())
       return false;
     return llvm::any_of(
         mine.getDeclContext()->getRedeclContext()->lookup(mine.getDeclName()),
@@ -1758,8 +1760,7 @@ public:
             return false;
           const clang::QualType twin =
               candidate->getParamDecl(index)->getType();
-          return twin->isLValueReferenceType() &&
-                 twin->getPointeeType().isConstQualified() &&
+          return passes(twin) && twin->getPointeeType().isConstQualified() &&
                  clang::ASTContext::hasSameUnqualifiedType(
                      twin->getPointeeType(), type->getPointeeType());
         });

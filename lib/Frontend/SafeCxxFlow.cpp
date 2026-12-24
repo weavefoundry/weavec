@@ -1760,7 +1760,7 @@ private:
     // RFC 0053 §7 (D7): `mutable` makes `const` shallow for the caller.
     return (!target.isConstQualified() || kinds.mutableOwners(target)) &&
            kinds.holdsOwners(target) &&
-           !CxxKinds::accessorParameter(*parameter);
+           !CxxKinds::accessorParameter(*parameter, type->isPointerType());
   }
 
   /// What a call may change of an argument: nothing it owns; what its
@@ -2262,6 +2262,7 @@ private:
       // under its lock, which a borrow of its members does not outlive.
       if (record != nullptr &&
           (CxxKinds::aliased(record) || kinds.shareable(object) ||
+           inLocked(expression) ||
            (isLibrary(*record) &&
             !kinds.switchesAny(object, /*strings=*/true))))
         return;
@@ -2309,6 +2310,21 @@ private:
             "change it in a member function that is not 'const' and has no "
             "'const' twin, or in a WEAVEC_GUARDED helper");
   }
+  /// RFC 0046 §6: the place is, or is a member of, a member that is itself
+  /// shareable (an object that locks its members): what reaches it, however
+  /// it is shared, changes it under its lock.
+  [[nodiscard]] bool inLocked(const clang::Expr *expression) {
+    const clang::Expr *e = expression->IgnoreParenImpCasts();
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
+      if (kinds.shareable(e->getType()))
+        return true;
+      if (member->isArrow())
+        break;
+      e = member->getBase()->IgnoreParenImpCasts();
+    }
+    return false;
+  }
+
   /// RFC 0047 §5.2 (W): whether `expression` (or the borrow it names) is
   /// reached through a `std::shared_ptr`.
   [[nodiscard]] bool throughShared(const Value &objects,
@@ -3081,11 +3097,12 @@ private:
                         i - shift < callee->getNumParams()
                     ? callee->getParamDecl(i - shift)
                     : nullptr;
-            if (parameter != nullptr && !pointer &&
-                parameter->getType()->isLValueReferenceType() &&
-                !parameter->getType()->getPointeeType().isConstQualified() &&
-                CxxKinds::accessorParameter(*parameter) &&
-                call->getType()->isReferenceType()) {
+            // `std::get(v)`, `std::get_if(&v)`: what is done with the part.
+            if (parameter != nullptr &&
+                pointer == parameter->getType()->isPointerType() &&
+                CxxKinds::accessorParameter(*parameter, pointer) &&
+                (pointer ? call->getType()->isPointerType()
+                         : call->isLValue())) {
               at = call;
               break;
             }

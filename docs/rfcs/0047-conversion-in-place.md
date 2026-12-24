@@ -1129,6 +1129,10 @@ building it and from what the gates found. They override the body.
     A shared pointer the function made and has not given away
     (`auto list = std::make_shared<List>()`, filled and then returned) is
     still its only holder.
+22. **A member that locks itself (§5.2, W).** `env->names.add("a")`, where
+    `names` is of a class that locks its members (RFC 0046 §6), is a change
+    under a lock whatever reaches `env`: the rule asks of the member, or a
+    member it is in, what it asked of the whole object.
 
 ## Measured gates
 
