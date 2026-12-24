@@ -40,6 +40,7 @@ for (const [url, { $ }] of pages) {
   const prose = $('.sl-markdown-content').clone();
   for (const { tagName } of prose.find('*').toArray())
     if (!/-/.test(tagName) && !knownElements.has(tagName)) missing(`unknown element <${tagName}>`);
+  if (prose.find('pre:not([data-language])').length) missing('a code block without highlighting');
   prose.find('pre, code, script, .not-content').remove();
   if (prose.text().includes('`')) missing('a code span did not close: a backtick is in the text');
   // Anchors that moved to another page (the `moved` frontmatter).

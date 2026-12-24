@@ -37,7 +37,7 @@
 /* An option is not cut after its hyphen: scripts/tidy-html.mjs marks what is
    short enough to move to the next line whole. */
 @media (min-width: 24rem) {
-  .sl-markdown-content code.whole:not(:where(.not-content *, td *)) {
+  .sl-markdown-content :is(code.whole, code > .whole):not(:where(.not-content *, td *)) {
     white-space: nowrap;
   }
 }
@@ -72,12 +72,24 @@
   white-space: nowrap;
 }
 
+/* Five columns are as many as fit. */
+.sl-markdown-content table:has(th:nth-child(5)) :is(th, td):not(:where(.not-content *)) {
+  padding-inline: 0.45rem;
+}
+
+/* A row of headings that are all empty. */
+.sl-markdown-content thead:not(:has(th)):not(:where(.not-content *)) {
+  display: none;
+}
+
 .sl-markdown-content td:first-child code:not(:where(.not-content *)) {
   overflow-wrap: normal;
 }
 
 @media (min-width: 50rem) {
-  .sl-markdown-content td:first-child > code:only-child:not(:where(.not-content *)) {
+  .sl-markdown-content
+    td:first-child
+    > :is(a, code):only-child:not(:has(wbr)):not(:where(.not-content *)) {
     white-space: nowrap;
   }
 }

@@ -1,7 +1,9 @@
 // A TextMate grammar for terminal sessions: prompts and commands, Clang's
-// diagnostics, Safe C's rule errors and WeaveC's run-time reports.
+// diagnostics, Safe C's rule errors and WeaveC's run-time reports. What a
+// diagnostic starts with is a place in a file, or a program or an object, or
+// nothing.
 const diagnostic = (level, scope) => ({
-  match: `^(\\S+?:\\d+(?::\\d+)?:) (${level}:)(.*?)(\\[[\\w=:-]+\\])?$`,
+  match: `^(?:(\\S+?:\\d+(?::\\d+)?:|(?!weavec:)\\S+:) )?(${level}:)(.*?)(\\[[\\w=:-]+\\])?$`,
   captures: {
     1: { name: 'comment.location.session' },
     2: { name: scope },
