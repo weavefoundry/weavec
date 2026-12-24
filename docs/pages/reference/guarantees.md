@@ -36,7 +36,7 @@ This is C or C++ compiled with `weavec-cc` or `weavec-c++`, with no other option
 
 **Freed memory stays freed.** A heap block is not reused while anything still points to it. A use after free is therefore caught however long after the free it happens, and not only when you are lucky.
 
-**An array index stays in its array,** when the array's type says how long it is. This holds inside a struct too, so `user.name[i]` cannot reach the next field. The exception is an array that is the last member of its struct, which C lets run on. In a struct inside another one, an index past it can reach what follows. That is so in safe code too, where it is [a bug](https://github.com/weavefoundry/weavec/issues/99).
+**An array index stays in its array,** when the array's type says how long it is. This holds inside a struct too, so `user.name[i]` cannot reach the next field. The exception is an array that is the last member of its struct, which C lets run on. In code that isn't safe, an index past such an array can reach what follows the struct. In a safe unit, only a last array of one element, of none or of no size may run on, and only where nothing follows its struct.
 
 **Every release is a valid one.** Freeing twice, freeing the middle of a block, or mixing up `free`, `delete` and `delete[]` stops the program.
 

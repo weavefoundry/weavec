@@ -518,6 +518,12 @@ configureEnforcement(clang::CompilerInstance &compiler,
     codegen.StrictFloatCastOverflow = false;
     codegen.StrictEnums = false;
     codegen.StrictVTablePointers = false;
+    // RFC 0042 amendment 24: a struct's last array of more than one element
+    // is as long as it says, and `array-bounds` compares an index with it.
+    if (lang.getStrictFlexArraysLevel() ==
+        clang::LangOptions::StrictFlexArraysLevelKind::Default)
+      lang.setStrictFlexArraysLevel(
+          clang::LangOptions::StrictFlexArraysLevelKind::OneZeroOrIncomplete);
   }
   // Lifetime markers at every optimization level, for the scopes of
   // section 3.3 (Clang emits them at -O0 for this flag only).

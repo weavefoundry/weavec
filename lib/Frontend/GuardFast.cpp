@@ -451,9 +451,8 @@ bool believedAccess(const ModuleContext &module, const llvm::Function &function,
     return false;
   const llvm::DataLayout &layout = module.layout;
   llvm::APInt offset(layout.getIndexTypeSizeInBits(pointer->getType()), 0);
-  const llvm::Value *base = pointer->stripAndAccumulateConstantOffsets(
-      layout, offset, /*AllowNonInbounds=*/true);
-  if (offset.isNegative() || offset.getActiveBits() > 32)
+  const llvm::Value *base = strippedBase(pointer, width, offset, layout);
+  if (base == nullptr || offset.isNegative() || offset.getActiveBits() > 32)
     return false;
   const std::uint64_t end = offset.getZExtValue() + width;
   return end <= BelievedLimit && end <= believedBytes(module, base);

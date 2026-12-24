@@ -1520,24 +1520,24 @@ public:
   bool VisitStmt(clang::Stmt *statement) {
     const auto *subscript =
         llvm::dyn_cast<clang::ArraySubscriptExpr>(statement);
-    // (A member a library function is passed is limited to the member by
-    // the call's own field limit, RFC 0037 §10: `intra-object-overflow`.)
-    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
-      const clang::FunctionDecl *callee = call->getDirectCallee();
-      if (callee != nullptr && (callee->getBuiltinID() != 0 ||
+    // `&a[i]` is a pointer into the array, whose accesses go on from there:
+    // the index alone bounds the one access `a[i]`. C code walks all of a
+    // two-dimensional array from `&a[0][0]`, and clears it from `a[0]`.
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(statement);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+      addressed.insert(wholeOf(address->getSubExpr()->IgnoreParens()));
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
+      if (const clang::FunctionDecl *callee = call->getDirectCallee();
+          callee != nullptr && (callee->getBuiltinID() != 0 ||
                                 marks.ast.getSourceManager().isInSystemHeader(
                                     callee->getLocation())))
         for (const clang::Expr *argument : call->arguments())
-          for (const clang::Expr *each = argument; each != nullptr;) {
-            libraryArguments.insert(each);
-            if (each->IgnoreParens() != each)
-              each = each->IgnoreParens();
-            else if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(each))
-              each = cast->getSubExpr();
-            else
-              each = nullptr;
+          if (const auto *row = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+                  argument->IgnoreParenCasts());
+              row != nullptr && row->getType()->isArrayType()) {
+            addressed.insert(wholeOf(row));
+            libraryRows.insert(row);
           }
-    }
     for (clang::Stmt *&child : statement->children()) {
       const auto *expression = llvm::dyn_cast_or_null<clang::Expr>(child);
       if (expression == nullptr || marks.seen(expression))
@@ -1547,10 +1547,10 @@ public:
         continue;
       }
       // (An array indexed where it is named is compared with its own
-      // bound already, `index-out-of-bounds`.)
-      if (subscript != nullptr && subscript->getBase() == expression)
-        continue;
-      if (libraryArguments.contains(expression))
+      // bound already, `index-out-of-bounds`, but one Clang takes as
+      // flexible.)
+      if (subscript != nullptr && subscript->getBase() == expression &&
+          !addressed.contains(subscript) && !comparedElsewhere(*expression))
         continue;
       if (const auto bytes = extentOf(*expression))
         marks.extent(&child, *bytes);
@@ -1605,6 +1605,22 @@ public:
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
 
 private:
+  /// The subscript of the outermost array `element` is an element of:
+  /// `m[i]` of `m[i][j]`.
+  static const clang::Expr *wholeOf(const clang::Expr *element) {
+    while (true) {
+      const auto *subscript =
+          llvm::dyn_cast<clang::ArraySubscriptExpr>(element);
+      const auto *row = subscript != nullptr
+                            ? llvm::dyn_cast<clang::ArraySubscriptExpr>(
+                                  subscript->getBase()->IgnoreParenImpCasts())
+                            : nullptr;
+      if (row == nullptr || !row->getType()->isArrayType())
+        return element;
+      element = row;
+    }
+  }
+
   /// A pointer the function gets where `expression` is evaluated: read
   /// from a variable or from memory, a call's result, a variadic argument.
   /// A member function of a class of the library (`std::string::c_str`)
@@ -1653,36 +1669,123 @@ private:
       return std::nullopt;
     const clang::Expr *array = decay->getSubExpr()->IgnoreParens();
     const auto *constant = marks.ast.getAsConstantArrayType(array->getType());
+    // (An array of no elements in the middle of an object has none.)
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(array);
+        member != nullptr && !array->getType()->isDependentType() &&
+        (constant != nullptr ? constant->getSize() == 0
+                             : array->getType()->isIncompleteArrayType()))
+      return !member->isArrow() && memberBounded(*member)
+                 ? std::optional<std::uint64_t>(0)
+                 : std::nullopt;
     if (constant == nullptr || array->getType()->isDependentType() ||
         constant->getSize() == 0)
       return std::nullopt;
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(array)) {
       if (!memberBounded(*member))
         return std::nullopt;
-    } else if (!llvm::isa<clang::ArraySubscriptExpr>(array)) {
+    } else if (!llvm::isa<clang::ArraySubscriptExpr>(array) ||
+               libraryRows.contains(array)) {
       return std::nullopt;
     }
     return static_cast<std::uint64_t>(
         marks.ast.getTypeSizeInChars(constant).getQuantity());
   }
 
+  /// Whether `decay`, an array the function indexes where it names it, is
+  /// one Clang's `array-bounds` does not check, as it may be flexible, and
+  /// its struct may not extend.
+  [[nodiscard]] bool comparedElsewhere(const clang::Expr &decay) const {
+    const auto *cast =
+        llvm::dyn_cast<clang::ImplicitCastExpr>(decay.IgnoreParens());
+    const auto *member =
+        cast != nullptr && cast->getCastKind() == clang::CK_ArrayToPointerDecay
+            ? llvm::dyn_cast<clang::MemberExpr>(
+                  cast->getSubExpr()->IgnoreParens())
+            : nullptr;
+    return member != nullptr &&
+           member->isFlexibleArrayMemberLike(
+               marks.ast, marks.ast.getLangOpts().getStrictFlexArraysLevel(),
+               false) &&
+           memberBounded(*member);
+  }
+
   /// Whether `member` is a field of a struct or class (not a union's, not
-  /// a bit-field) that its struct may not extend: not a trailing array
-  /// Clang takes as flexible.
+  /// a bit-field) that its struct may not extend: not a trailing array of
+  /// at most one element (RFC 0042 amendment 15), or one in a struct that
+  /// is itself followed by something.
   [[nodiscard]] bool memberBounded(const clang::MemberExpr &member) const {
     const auto *field =
         llvm::dyn_cast<clang::FieldDecl>(member.getMemberDecl());
-    return field != nullptr && !field->getParent()->isUnion() &&
-           !field->isBitField() &&
-           !member.isFlexibleArrayMemberLike(
-               marks.ast, marks.ast.getLangOpts().getStrictFlexArraysLevel(),
-               true);
+    if (field == nullptr || field->getParent()->isUnion() ||
+        field->isBitField())
+      return false;
+    return !member.isFlexibleArrayMemberLike(
+               marks.ast,
+               clang::LangOptions::StrictFlexArraysLevelKind::
+                   OneZeroOrIncomplete,
+               true) ||
+           (member.isArrow() ? extended(*member.getBase())
+                             : followed(*member.getBase()));
+  }
+
+  /// Whether `base`, converted from a derived class to a base of it (`p->m`
+  /// of an inherited member), is followed by members of the derived class.
+  [[nodiscard]] static bool extended(const clang::Expr &base) {
+    const auto *cast = llvm::dyn_cast<clang::CastExpr>(base.IgnoreParens());
+    if (cast == nullptr ||
+        (cast->getCastKind() != clang::CK_DerivedToBase &&
+         cast->getCastKind() != clang::CK_UncheckedDerivedToBase))
+      return false;
+    const clang::QualType from = cast->getSubExpr()->getType();
+    const clang::CXXRecordDecl *derived = from->isPointerType()
+                                              ? from->getPointeeCXXRecordDecl()
+                                              : from->getAsCXXRecordDecl();
+    return (derived != nullptr && !derived->field_empty()) ||
+           extended(*cast->getSubExpr());
+  }
+
+  /// Whether the struct `lvalue` names is part of an object that goes on
+  /// after it, so that its last member ends where it says: a member that is
+  /// not its struct's last, an element of an array, a base of a class with
+  /// members of its own.
+  [[nodiscard]] static bool followed(const clang::Expr &lvalue) {
+    const clang::Expr *at = lvalue.IgnoreParens();
+    while (true) {
+      if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(at)) {
+        if (extended(*cast))
+          return true;
+        if (!cast->isGLValue())
+          return false;
+        at = cast->getSubExpr()->IgnoreParens();
+        continue;
+      }
+      if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(at))
+        return subscript->getBase()
+            ->IgnoreParenImpCasts()
+            ->getType()
+            ->isConstantArrayType();
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(at);
+      const auto *field =
+          member != nullptr
+              ? llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl())
+              : nullptr;
+      if (field == nullptr)
+        return false;
+      if (!field->getParent()->isUnion() &&
+          field->getFieldIndex() + 1 != field->getParent()->getNumFields())
+        return true;
+      if (member->isArrow())
+        return false;
+      at = member->getBase()->IgnoreParens();
+    }
   }
 
   TypeMarks &marks;
   llvm::SmallPtrSet<const clang::Expr *, 4> tailCalls;
-  /// The arguments of the library's calls, and what they convert.
-  llvm::SmallPtrSet<const clang::Expr *, 8> libraryArguments;
+  /// The elements whose address is taken, by the subscript of the whole
+  /// array they are in, and the rows a library call is passed.
+  llvm::SmallPtrSet<const clang::Expr *, 8> addressed;
+  llvm::SmallPtrSet<const clang::Expr *, 4> libraryRows;
 };
 
 } // namespace

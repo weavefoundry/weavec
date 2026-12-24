@@ -198,9 +198,8 @@ static const llvm::Value *namedObject(const llvm::Value *pointer,
                                       std::uint64_t width,
                                       const llvm::DataLayout &layout) {
   llvm::APInt offset(layout.getIndexTypeSizeInBits(pointer->getType()), 0);
-  const llvm::Value *base = pointer->stripAndAccumulateConstantOffsets(
-      layout, offset, /*AllowNonInbounds=*/true);
-  if (offset.getSignificantBits() <= 63 &&
+  const llvm::Value *base = strippedBase(pointer, width, offset, layout);
+  if (base != nullptr && offset.getSignificantBits() <= 63 &&
       insideAt(base, offset.getSExtValue(), width, layout))
     return base;
   return nullptr;
