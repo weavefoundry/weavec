@@ -998,6 +998,58 @@ const SafeUnit::Contract *contractOf(const ModuleContext &module,
                                                        : &found->second;
 }
 
+/// Whether a mangled name is a function's of the C++ standard library:
+/// namespace `std`'s, or a member's of one of the classes the Itanium ABI
+/// abbreviates (`std::string` before C++11's, the narrow streams).
+static bool namesStandardLibrary(llvm::StringRef name) {
+  if (!name.consume_front("_Z"))
+    return false;
+  if (name.consume_front("N"))
+    name = name.ltrim("rVK"); // (A member's qualifiers.)
+  return name.size() > 1 && name[0] == 'S' &&
+         llvm::StringRef("tabsiod").contains(name[1]);
+}
+
+/// RFC 0039 amendment 20: a call of a function that the standard library's
+/// shared object defines, with no row: each reference it takes, and its
+/// object, is a live object of the size its type says (`dereferenceable`,
+/// which Clang gives a reference parameter and `this` at every level). The
+/// callee is not guarded, so a dangling one is read, or written, there.
+static void guardReferences(ModuleContext &module, llvm::CallBase &call,
+                            const llvm::Function &callee) {
+  for (unsigned index = 0; index < call.arg_size(); ++index) {
+    llvm::Value *pointer = call.getArgOperand(index);
+    const std::uint64_t bytes = call.getParamDereferenceableBytes(index);
+    // (Not a result's memory, nor an argument passed by value, which the
+    // caller makes for the call.)
+    if (bytes == 0 || !pointer->getType()->isPointerTy() ||
+        call.paramHasAttr(index, llvm::Attribute::StructRet) ||
+        call.isByValArgument(index))
+      continue;
+    if (namedObject(pointer, bytes, module.layout) != nullptr)
+      continue;
+    // RFC 0045 §4: a reference a fast unit's code was given is believed
+    // here as it is where the code accesses it.
+    llvm::Function &function = *call.getFunction();
+    const bool believed = believedAccess(module, function, pointer, bytes);
+    const unsigned record = module.row(
+        function, call.getDebugLoc(), ("call:" + callee.getName()).str(), bytes,
+        believed ? LedgerRow::Outcome::Proven : LedgerRow::Outcome::Guarded,
+        believed ? "believed" : "range");
+    if (believed && !module.verify())
+      continue;
+    const unsigned flags = believed ? MarkerProven | MarkerBelieved : 0;
+    // (A big object, a random engine's state, is a range the runtime walks.)
+    if (bytes > 113)
+      module.insertRange(&call, pointer,
+                         llvm::ConstantInt::get(module.i64, bytes), flags,
+                         record);
+    else
+      module.insertGuard(&call, pointer, bytes, llvm::Align(1), flags, nullptr,
+                         record);
+  }
+}
+
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late) {
   std::vector<llvm::CallBase *> calls;
@@ -1027,8 +1079,13 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
     }
     const std::optional<core::LibraryMatch> match =
         libraryRow(module, name, call->arg_size());
-    if (!match || match->entry == nullptr)
+    if (!match || match->entry == nullptr) {
+      const llvm::Function &callee = *call->getCalledFunction();
+      if (!late && callee.isDeclarationForLinker() &&
+          namesStandardLibrary(callee.getName()))
+        guardReferences(module, *call, callee);
       continue;
+    }
     // RFC 0057 §5.1: a report at the call names its declared contract.
     if (const SafeUnit::Contract *contract =
             contractOf(module, match->entry->name))
