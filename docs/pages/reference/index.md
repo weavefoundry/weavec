@@ -4,7 +4,7 @@ description: Look up a WeaveC option, report, environment variable, annotation o
 lead: Look something up. To learn how to do something, start with the guides.
 ---
 
-## Look up
+## Options, reports and rules
 
 |                                         |                                                                                        |
 | --------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -15,7 +15,7 @@ lead: Look something up. To learn how to do something, start with the guides.
 | [weavec.h](/reference/annotations/)     | Every annotation                                                                       |
 | [Rules](/reference/rules/)              | What Safe C and Safe C++ reject, one page for each, with the rewrite                   |
 
-## Read closely
+## Guarantees and platforms
 
 |                                                    |                                                              |
 | -------------------------------------------------- | ------------------------------------------------------------ |

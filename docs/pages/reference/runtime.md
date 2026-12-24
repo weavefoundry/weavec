@@ -51,7 +51,7 @@ Keeping them costs a program that allocates constantly some CPU time, so `0` is 
 
 ### `WEAVEC_RT_QUARANTINE`
 
-`WEAVEC_RT_QUARANTINE=<bytes>` sets how much memory may be freed before a sweep looks for blocks to reuse: 64 MiB by default. A smaller value holds less memory and sweeps more often. No value lets a block be reused without a sweep, so this does not change what is caught.
+`WEAVEC_RT_QUARANTINE=<bytes>` sets how much memory may be freed before a sweep looks for blocks to reuse: 64 MiB by default. The _quarantine_ is the freed memory that waits for a sweep. A smaller value holds less memory and sweeps more often. No value lets a block be reused without a sweep, so this does not change what is caught.
 
 ### `WEAVEC_RT_SWEEP_THREADS`
 
@@ -78,7 +78,7 @@ A freed block is reused once a _sweep_ finds no pointer to it. A sweep stops the
 One runs when both are true:
 
 - the program has freed more than `WEAVEC_RT_QUARANTINE` bytes, and more than a quarter of the live heap, since the last;
-- the last ended at least eight times as long ago as it took.
+- the time since the last sweep is at least eight times as long as that sweep took.
 
 The second keeps sweeps to about a ninth of the run time. Past twice the first limit, and half the live heap, a sweep runs at once.
 

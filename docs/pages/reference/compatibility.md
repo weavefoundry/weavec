@@ -10,7 +10,7 @@ moved:
   frames-and-globals: /reference/compatibility/#frames-globals-and-locals
   zero-initialization: /reference/compatibility/#frames-globals-and-locals
   the-shadow-and-the-arena: /reference/compatibility/#address-space
-  code-that-can-trap: /reference/compatibility/#correct-code-that-stops
+  code-that-can-trap: /reference/compatibility/#working-code-that-stops
   run-time-cost: /guides/performance/
   sanitizers: /reference/compatibility/#addresssanitizer
   llvm-versions-and-platforms: /reference/compatibility/#platforms
@@ -100,9 +100,9 @@ At start-up the runtime reserves address space for its shadow and its heap witho
 
 Under a limit on virtual memory such as `ulimit -v`, the reservation can fail. The program then warns that its accesses are not checked, and runs unguarded.
 
-## Correct code that stops
+## Working code that stops
 
-Some code reads outside an object on purpose, and works on every machine it was written for. WeaveC stops it, as AddressSanitizer does:
+Some code breaks the rules of C or C++, and still works on every machine it was written for. WeaveC stops it, as AddressSanitizer does:
 
 - string functions and hashes that read a whole word at a time, past the end;
 - code that uses the spare bytes after a heap block;

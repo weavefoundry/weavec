@@ -293,9 +293,7 @@ weavec: weavec.proven: heap-buffer-overflow at main.c:12:9: read of 4 bytes at 0
 Version %VERSION% does not report this.
 <!-- /since -->
 
-One of these: the runtime found a pointer to a freed block that the program's own bookkeeping had missed.
-
-Please [report either one](https://github.com/weavefoundry/weavec/issues/new?template=bug_report.yml) with the source that caused it.
+This kind also follows `weavec.proven:`. The runtime found a pointer to a freed block that the compiler had failed to record. That is a bug in WeaveC: please [report it](https://github.com/weavefoundry/weavec/issues/new?template=bug_report.yml) with the source that caused it.
 
 ## Exit status
 

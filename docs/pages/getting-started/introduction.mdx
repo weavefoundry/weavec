@@ -24,7 +24,7 @@ The runtime keeps one _shadow_ byte for every 16 bytes of memory. It says whethe
 
 A guard loads the shadow byte for the address and tests it. If the byte says the memory is fine, which is almost always, the access goes ahead: three or four instructions in all. If not, the runtime takes a closer look and stops the program with [a report](/guides/reports/).
 
-For this to catch anything, objects must not touch. Every heap block has at least one byte after it that belongs to nobody, and the compiler puts gaps called _redzones_ around globals and around the locals a pointer can reach.
+For this to catch anything, objects must not touch. Every heap block has at least one byte after it that belongs to nobody, and the compiler puts gaps around globals and around the locals a pointer can reach.
 
 An index can also jump clean over a gap into the next object. So each object has a _color_, stored in the same shadow byte, and an access computed from a pointer must land on the color its pointer started from.
 
@@ -36,7 +36,7 @@ Most tools catch a use after free for a while, until the allocator hands the blo
 
 <BlockLife />
 
-So a use after free is caught however long ago the `free` was, as long as the program reached the block through a pointer it was holding. Sweeps are paced to take a small share of the run time.
+So a use after free is caught however long ago the `free` was, as long as the program reached the block through a pointer it was holding. To find such pointers, the runtime now and then searches the program's memory. This is a _sweep_, and sweeps are paced to take a small share of the run time.
 
 ## Three levels
 

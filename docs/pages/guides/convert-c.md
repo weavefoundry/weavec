@@ -214,7 +214,7 @@ It writes `WEAVEC_ESCAPES` on parameters a function keeps, `WEAVEC_LIFETIMEBOUND
 
 **Run the tests again after this.** `WEAVEC_ESCAPES` is a promise that callers have to keep, and guarded callers are only checked when they run. One that passes the address of a local now stops with [`stack-escape`](/reference/reports/#stack-escape), even if the local lives long enough.
 
-Start with the files at the bottom, the ones that call little else: strings, buffers, lists. Their declarations are what the rest of the program is checked against.
+Start with the files that the rest of the program is built on and that call little else: strings, buffers, lists. Their declarations are what the rest of the program is checked against.
 
 ## Things that come up
 

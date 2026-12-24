@@ -4,7 +4,7 @@ description: The JSON record of what weavec-cc guarded, proved and left unguarde
 lead: The compiler's own record of what it checked in each file and what it did not, and the audit that reads it.
 ---
 
-[Audit a program](/guides/audit/) shows how to use both. This page describes the formats.
+[Audit what is trusted](/guides/audit/) shows how to use both. This page describes the formats.
 
 <!-- since 0.26.0 -->
 

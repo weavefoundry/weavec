@@ -9,9 +9,9 @@ keywords: [data race, mutex, 'std::thread', atomic, WEAVEC_SENDS]
 
 Every rule about threads comes down to two questions about a type.
 
-**Can it be handed to another thread?** Yes, if it owns what it holds: a `std::string`, a `std::vector` of them, a `std::unique_ptr<Job>`. No, if it holds a pointer or a view into something that stays behind. Such a type is _sendable_.
+**Can it be handed to another thread?** Yes, if it owns what it holds: a `std::string`, a `std::vector` of them, a `std::unique_ptr<Job>`. No, if it holds a pointer or a view into something that stays behind. A type that can be handed over is _sendable_.
 
-**Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. Such a type is _shareable_. What the mutex guards has to own its data: an index of `std::string_view` makes the whole class unfit to share, and the error does not say which member is to blame. A `const` object that really never changes will do as well.
+**Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. A type that two threads can use is _shareable_. What the mutex guards has to own its data: an index of `std::string_view` makes the whole class unfit to share, and the error does not say which member is to blame. A `const` object that really never changes will do as well.
 
 From those follow the rules:
 
@@ -298,7 +298,7 @@ std::size_t record(Locked<std::vector<std::string>> &log,
 }
 ```
 
-## What is rejected although it is right
+## Correct code that the rules reject
 
 The rules know these patterns and no others. They turn down some correct code:
 

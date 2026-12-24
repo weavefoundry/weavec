@@ -9,8 +9,8 @@ moved:
 ## Today
 
 - **Guarded C and C++.** Every access is checked, on macOS and Linux. This is the most mature part. It is tried on a corpus of open source projects with every change.
-- **Safe C.** Bounds, ownership and types, checked at compile time.
-- **Safe C++.** Borrows, moves and threads, checked at compile time.
+- **Safe C.** Ownership is checked when the code compiles. Bounds, casts and unions are mostly checked when it runs.
+- **Safe C++.** Borrows, moves and threads are checked when the code compiles.
 - **Conversion in place.** Surveys, fixes that the compiler writes, and an audit of what is trusted.
 
 WeaveC is 0.x software. Expect flags and formats to change between minor versions, and read [the release notes](/project/releases/) before you update.

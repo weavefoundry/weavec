@@ -101,7 +101,7 @@ A string is for reading. To build one, write into a counted buffer, and hand it 
 In version %VERSION%, an index through a pointer that declares no bound is an error, [`index-single`](/reference/rules/index-single/). Declare every bound there.
 <!-- /since -->
 
-You do not have to annotate everything. When a safe function indexes a pointer that declares no bound, it asks the runtime what the pointer points into, once, where the pointer arrives:
+You do not have to annotate everything. When a safe function indexes a pointer that declares no bound, it looks the bound up in the runtime's records, once, when it receives the pointer or loads it:
 
 ```c title="put.c"
 #include <stdlib.h>
@@ -135,7 +135,7 @@ weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap
 
 Memory that WeaveC did not allocate or define, such as a file you mapped, has no record there. A pointer into it counts as a pointer to one element, so declare its bound.
 
-For a heap block, the bound is the whole object, and not what the program means by it. A read of `b->data[b->length]` is inside the 64 bytes, so it goes ahead. `WEAVEC_COUNTED_BY(length)` would stop it. It would also save the question, which takes longer than a comparison.
+For a heap block, the bound is the whole object, and not what the program means by it. A read of `b->data[b->length]` is inside the 64 bytes, so it goes ahead. `WEAVEC_COUNTED_BY(length)` would stop it. It would also save the lookup, which takes longer than a comparison.
 
 So declare the bounds that are part of an interface, and leave the rest until they matter. The compiler can write many of them for you:
 

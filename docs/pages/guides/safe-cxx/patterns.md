@@ -192,7 +192,7 @@ private:
 
 ## An LRU cache
 
-The map owns the entries. The order is a list of links between them that own nothing, so they can be changed through plain pointers. A pointer kept in memory to something that owns a string could not be: that is [`owner-path`](/reference/rules/owner-path/).
+The map owns the entries. The order is a list of links between them that own nothing, so they can be changed through plain pointers. If a link owned something, such as a string, you could not change it through a pointer kept in a member: that is [`owner-path`](/reference/rules/owner-path/).
 
 ```cpp accepted
 struct Link {                              // owns nothing

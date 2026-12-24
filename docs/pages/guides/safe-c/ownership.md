@@ -276,17 +276,22 @@ Such a struct can be passed down to other functions. It cannot be returned or st
 
 ## Pointers that only refer
 
-A pointer field with neither annotation is a _reference_: a parent pointer, a cache entry, the last element of a list. You can store one whenever you like. The rules do not follow it, so the runtime does.
+A pointer field marked neither `WEAVEC_OWNED` nor `WEAVEC_BORROWED` is a _reference_: a parent pointer, a cache entry, the last element of a list. You can store one whenever you like. The rules do not follow it, so the runtime does.
 
 A block that a reference points to is not reused while the reference is there. If the block is freed anyway and something reads it through the reference, a checked build stops with `heap-use-after-free`. A [fast build](/guides/builds/) reads a block of zeros, and never another object.
 
-Every such store makes a freed block wait for a sweep. In a structure made of raw pointers between nodes, that has a cost. `weavec-cc --weavec-audit` lists each reference and how many stores go through it. An owner or an index in its place avoids it.
+<!-- since 0.26.0 -->
+
+In version %VERSION%, loading the stale reference stops the program in both builds, unless the fast build has already reused the block.
+<!-- /since -->
+
+If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec-cc --weavec-audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
 
 ## Structs that hold owners
 
 - **Start it empty,** with `= {0}` or `calloc`, or return it by value from a function. An `init` function that stores null through a pointer is rejected: the field might already own something.
 - **Copying** such a struct moves its owners to the copy. If the original stays reachable, as it does through a parameter, set its owners to null in the next statement.
-- **A struct you keep by value** has no block of its own to free. Give its destructor a `WEAVEC_DROPS` parameter: it releases what is inside and leaves it null, and the compiler checks that callers reach it.
+- **A struct you keep by value** has no block of its own to free. Give its destructor a `WEAVEC_DROPS` parameter: it releases what is inside and leaves it null. A caller that forgets to call it gets an `owner-leak` error.
 - **`const` matters.** A call that receives a non-`const` pointer to a struct may change the owners in it, so it ends your borrows from them. Take `const` in functions that only read.
 - **Callbacks** carry the annotations in their type: `void (*release)(void *WEAVEC_OWNED)`.
 

@@ -1,7 +1,7 @@
 ---
 title: Safe C
 description: Safe C is ordinary C whose functions are checked for bounds, ownership and type errors when they compile. Mark a function, read its errors, and call it from anywhere.
-lead: Ordinary C, checked when it compiles for mistakes with bounds, ownership and types.
+lead: Ordinary C that follows a set of rules. Ownership mistakes become compile errors, and a bad index or cast stops the program.
 moved:
   making-functions-safe: /guides/safe-c/#turn-it-on
   bounds: /guides/safe-c/bounds/
@@ -85,7 +85,7 @@ weavec-cc -fsyntax-only -fweavec-safe session.c
 
 ## What the rules cover
 
-**[Bounds](/guides/safe-c/bounds/).** A pointer can say how many elements it reaches. Every access is compared with that, and with the size of the object itself when it says nothing.
+**[Bounds](/guides/safe-c/bounds/).** A pointer can say how many elements it reaches. Every access is compared with that bound, or, if the pointer declares none, with the size of the object it points into.
 
 **[Ownership](/guides/safe-c/ownership/).** One pointer owns each heap block. It is released once, not leaked, and nothing uses the block afterwards.
 
@@ -99,7 +99,7 @@ Each rule has [its own page](/reference/rules/), with an example that is rejecte
 weavec-cc --weavec-explain owner-leak
 ```
 
-The rules look at one function at a time and never try to prove your algorithm right. If one rejects code you believe is correct, there is a way to write it that passes, and the error says what it is.
+The rules look at one function at a time and never try to prove your algorithm right. If one rejects code you believe is correct, the error says how to write it so that it passes. The exceptions are mistakes in the compiler, [listed below](#correct-code-that-is-rejected-today).
 
 ## Correct code that is rejected today
 
@@ -118,7 +118,7 @@ One mistake goes the other way. After a call to a `WEAVEC_DROPS` function, the c
 
 ## When code cannot be safe
 
-Some things are not allowed in a safe function: inline assembly, `setjmp`, making a pointer from an integer, reading `va_arg`, and a `WEAVEC_UNSAFE` block. Move that piece into a small helper marked `WEAVEC_GUARDED`, and call the helper:
+Some things are not allowed in a safe function: inline assembly, `setjmp`, making a pointer from an integer, and reading `va_arg`. Move that piece into a small helper marked `WEAVEC_GUARDED`, and call the helper:
 
 ```c accepted
 WEAVEC_GUARDED static uint32_t read_register(uintptr_t address) {
@@ -130,9 +130,11 @@ int ready(void) { return (read_register(0x40021000) & 1) != 0; }
 
 The helper is guarded like any other code. It is also on the list of what your safe code trusts.
 
+A `WEAVEC_UNSAFE` block is not allowed either. Put that code in a function of its own, marked [`WEAVEC_UNSAFE`](/guides/unsafe/).
+
 ## What it trusts
 
-Safe code believes what declarations say. When it loads a pointer that is declared to reach `n` elements, it does not ask whether that is so: every safe function that stores one was checked. Code that is not safe was not, so it is _trusted_ to keep the same promises, as Rust trusts `unsafe` code.
+Safe code believes what declarations say. When it loads a pointer that is declared to reach `n` elements, it does not ask whether that is so: every safe function that stores one was checked. Guarded code is not checked against the rules, so it is _trusted_ to keep the same promises, as Rust trusts `unsafe` code.
 
 When guarded code calls a safe function, the pointers it passes are checked on the way in. [The audit](/guides/audit/) lists everything else your safe code has to take on trust.
 

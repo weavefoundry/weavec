@@ -31,10 +31,10 @@ Marks in the source turn the rules on, but not the whole fast build. Without `-f
 
 <!-- since 0.26.0 -->
 
-In version %VERSION%, both builds stop here with `heap-use-after-free`, at the moment the stale pointer is loaded. A load through one that the fast build has already reused is not caught.
+In version %VERSION%, both builds stop here with `heap-use-after-free`, at the moment the stale pointer is loaded. If the fast build has already reused the block, the load is not caught.
 <!-- /since -->
 
-The rules follow owners and borrows. They do not follow a pointer that one object keeps to another without owning it. Here is a bug they cannot see:
+The rules follow owners and borrows. They do not follow a pointer that one object keeps to another without owning it. The Safe C guide calls this a [reference](/guides/safe-c/ownership/#pointers-that-only-refer), and the Safe C++ guide a [kept pointer](/guides/safe-cxx/#four-words). Here is a bug they cannot see:
 
 ```c title="cache.c"
 #include <stdio.h>
@@ -92,7 +92,7 @@ last seen: 0
 
 The answer is wrong, and the memory is still safe: `last_seen` reads its own dead block, never user 8 or anything else. That is why you test the other build.
 
-## Test all three
+## What to test, and when
 
 1. **Checked**, for your whole test suite. Set `WEAVEC_RT_HEAP_STACKS=8` to see where a block was allocated and freed. A program with safe files does not record that unless you ask.
 2. **Verify**, now and then. `-fweavec-checks=verify` keeps every guard the compiler removed, and reports one that would have failed as `weavec.proven`. In safe code, look first for a pointer that one object keeps to another, as in the example above, then for a guarded function that broke a promise. If it is neither, WeaveC has a bug: [please report it](/reference/troubleshooting/#report-a-problem).
@@ -100,10 +100,10 @@ The answer is wrong, and the memory is still safe: `last_seen` reads its own dea
 
 ## What makes the fast build fast
 
-- **Types instead of a quarantine.** The compiler knows the type of most allocations. A freed block is cleared and reused at once, by the next object of its type, with no lock taken.
+- **Freed memory is reused by type.** The compiler knows the type of most allocations. A freed block is cleared and reused at once, by the next object of its type, with no lock taken.
 - **Trust in declarations.** A pointer that safe code receives or loads is what its type says. Reaching a field through it needs no check.
 - **One check for each fact.** An index is compared with its bound, once, and often that moves out of the loop. The standard library's own checks are not repeated.
 
-What still costs the most is a pointer that one object keeps to another. Freeing its target has to wait for a sweep. [The audit](/guides/audit/) lists these, with how many stores each one has.
+What still costs the most is a pointer that one object keeps to another. When its target is freed, that memory cannot be reused before a sweep. [The audit](/guides/audit/) lists these, with how many stores each one has.
 
 [Performance](/guides/performance/) has the measurements, and how to make your own.

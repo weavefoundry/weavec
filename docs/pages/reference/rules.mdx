@@ -10,7 +10,7 @@ import RuleIndex from '../../src/components/RuleIndex.astro';
 $ weavec-cc --weavec-explain owner-moved
 ```
 
-A safe function is one marked `WEAVEC_SAFE`, or any function of a file compiled with `-fweavec-safe`. Every rule is decided inside one function, from the declarations it can see. A rule rejects a construct and says what to write instead; none of them tries to prove that code it does not accept is correct.
+A safe function is one marked `WEAVEC_SAFE`, a member of a class marked so, or any function of a file that has `WEAVEC_SAFE_FILE` or is compiled with `-fweavec-safe`, unless it is marked `WEAVEC_GUARDED`. Every rule is decided inside one function, from the declarations it can see. A rule rejects a construct and says what to write instead; none of them tries to prove that code it does not accept is correct.
 
 What cannot be written in a safe function goes in a small `WEAVEC_GUARDED` helper, which [the audit](/guides/audit/) lists.
 

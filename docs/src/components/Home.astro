@@ -93,9 +93,12 @@ const width = (value: number) => `${(value / scale) * 100}%`;
     <div>
       <h2 id="stops">What stops the program</h2>
       <p>
-        Not only the byte next door. An index that jumps clean over a neighbor, a pointer freed a
-        million allocations ago and a <code>strcpy</code> that runs from one field into the next are caught
-        too.
+        Not only the byte next door. A pointer freed a million allocations ago is caught, and so is
+        a
+        <code>strcpy</code> that runs from one field into the next. An index that jumps clean over a neighbor
+        is caught too, <a href="/reference/guarantees/#what-can-get-past-the-guards"
+          >nearly always</a
+        >.
       </p>
       <a href="/reference/reports/">Every kind of report</a>
     </div>

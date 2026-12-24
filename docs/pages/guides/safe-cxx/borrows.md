@@ -157,7 +157,7 @@ void repeat_first(Log &log) {
 }
 ```
 
-`push_back` may move the strings while `line` still points to one of them. Take the parameter by value instead, and move it in.
+`add` may change `lines` and then read `line`, which points into it. The compiler does not look inside `add`, so it rejects the call. Take the parameter by value instead, and move it in.
 
 A lambda counts too. Passing a vector together with a lambda that changes that vector is rejected.
 

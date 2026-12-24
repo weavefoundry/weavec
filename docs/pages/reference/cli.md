@@ -42,7 +42,7 @@ Most builds need none of these.
 
 ### `-fweavec`
 
-`-fweavec`, `-fno-weavec`. Default: on. `-fno-weavec` turns WeaveC off entirely, and compiles as plain Clang.
+`-fweavec`, `-fno-weavec`. Default: on. `-fno-weavec` turns WeaveC off entirely. Like `-fweavec-checks=none`, it compiles as plain Clang, and `weavec.h` and `__WEAVEC__` are missing too. To leave one component of a project unguarded, prefer `-fweavec-checks=none`.
 
 ### `-fweavec-colors`
 

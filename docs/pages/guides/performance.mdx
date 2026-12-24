@@ -43,7 +43,7 @@ These are run times as multiples of the same program built with Clang alone, at 
 
 Programs that wait for a disk or a network lose less: Redis kept 86% to 88% of its requests per second ([RFC 0037](/rfcs/0037-complete-sweep-and-colors/#measured-gates)). Interpreters and tight loops over pointers lose more.
 
-The worst case is a program that does little but allocate and free small blocks. It can take several times as long, and `WEAVEC_RT_HEAP_STACKS=0` gets back about half of that. Recording [allocation stacks](/reference/runtime/#weavec_rt_heap_stacks) came later than the C figures. It added 8% on average over three of those programs, and 22% to the one that allocates most.
+The worst case is a program that does little but allocate and free small blocks. It can take several times as long, and `WEAVEC_RT_HEAP_STACKS=0` gets back about half of that. The C figures are from before WeaveC recorded [allocation stacks](/reference/runtime/#weavec_rt_heap_stacks), so they leave out that cost: 8% on average over three of those programs, and 22% for the one that allocates most.
 
 ### Safe code
 

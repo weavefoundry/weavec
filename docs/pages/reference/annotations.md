@@ -4,7 +4,7 @@ description: Every annotation in weavec.h, WeaveC's one header. Where each goes,
 lead: The one header, and every annotation in it. All of them expand to nothing in other compilers, so annotated code still builds anywhere.
 moved:
   safe-functions: /reference/annotations/#levels
-  contracts: /reference/annotations/#other-peoples-code
+  contracts: /reference/annotations/#foreign-code
   in-c: /reference/annotations/#c-only
 keywords:
   [
@@ -111,11 +111,11 @@ Which member a union holds. See [Values of several types](/guides/safe-c/variant
 | `WEAVEC_TAGGED_BY(tag, mask)` | The same               | The tag is `tag & mask`                                        |
 | `WEAVEC_WHEN(value, …)`       | After a member         | The member is stored when the tag has one of these values      |
 
-## Other people's code
+## Foreign code
 
 <!-- since 0.26.0 -->
 
-Version %VERSION% does not have these two.
+Version %VERSION% has none of these.
 <!-- /since -->
 
 Contracts for libraries that WeaveC did not compile. See [Call other libraries](/guides/foreign-code/).

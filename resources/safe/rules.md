@@ -377,7 +377,7 @@ Design: [RFC 0054](/rfcs/0054-one-of-several-types/) and [RFC 0051](/rfcs/0051-n
 
 ## pointer-bytes
 
-Memory that holds pointers is not written as bytes, or only in part. A half-written pointer points anywhere.
+Do not write bytes over memory that holds pointers, and do not write only part of it. A half-written pointer could point anywhere. Copying or clearing a whole object is fine.
 
 ```c rejected
 struct item { char *WEAVEC_OWNED name; int v; };
@@ -1502,7 +1502,7 @@ The same for a `WEAVEC_NULL_TERMINATED` pointer, and for what `c_str()` returns.
 
 ## string-write
 
-A string is read-only in safe code. If you overwrite its zero byte, everyone who reads it runs past the end. Give a buffer that you write a count.
+A string is read-only in safe code. If you overwrite its zero byte, everyone who reads it runs past the end. If you write to a buffer, declare its count.
 
 ```c rejected
 void trim(char *WEAVEC_NULL_TERMINATED s) { s[0] = 0; }
@@ -1638,7 +1638,7 @@ struct Queue {
 
 ## owner-leak
 
-A pointer that owns a block is not dropped while it still has it. It is dropped when its scope ends, when you assign over it, and when the struct that holds it is freed.
+Free a block, or give it away, before its owner goes away. An owner goes away when its scope ends, when you assign over it, and when the struct that holds it is freed.
 
 ```c rejected
 struct item { char *WEAVEC_OWNED name; int v; };
@@ -1951,7 +1951,7 @@ The same goes for `*pp`, and for a field that you reach through a borrow. Taking
 
 ## stale-borrow
 
-A pointer into something is not used after that thing was freed, moved or changed. A growing array may move, and a pointer into the old one is left behind.
+Do not use a pointer into something after that thing was freed, moved or changed. A growing array may move, and a pointer into the old one is left behind.
 
 ```c rejected
 struct vec {
@@ -2348,7 +2348,7 @@ Design: [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-
 
 ## raw-owner
 
-This rule is for C++. An object owns each block, and never a raw pointer. Then a leak, a double release or a mismatched `delete` cannot be written.
+This rule is for C++. Each block is owned by an object, never by a raw pointer. Then a leak, a double release or a mismatched `delete` cannot be written.
 
 ```cpp rejected
 struct Item { int id = 0; };

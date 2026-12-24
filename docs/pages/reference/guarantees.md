@@ -52,7 +52,7 @@ A guard asks whether memory may be used. It does not know which object you meant
 - **Walking from one field of a struct to the next** with pointer arithmetic. The object is the same, so the guard passes.
 - **Some uses of a local after its function returned,** once another call has covered that part of the stack.
 - **Memory WeaveC does not know:** mappings, another allocator's memory, and whatever a library does that WeaveC did not compile.
-- **A pointer you hide,** for example by storing it XORed with another. It does not stop its block from being reused.
+- **A pointer you hide,** for example by storing it XORed with another. A sweep does not recognize it, so its block may be reused.
 - **Two threads.** A block that one thread frees between another's guard and its access is not caught.
 - **Leaks, deadlocks and wrong answers.**
 
@@ -101,7 +101,7 @@ One mistake rests on the rules alone: a reference into storage that changes type
 
 ## Correct programs keep running
 
-A program that follows the rules of C and C++ is not stopped. Some programs break the rules in ways that usually work, such as reading a word at a time past the end of a string, or releasing `new[]` memory with `delete`. Those are stopped, as they are by AddressSanitizer. [Compatibility](/reference/compatibility/#correct-code-that-stops) has the full list.
+A program that follows the rules of C and C++ is not stopped. Some programs break the rules in ways that usually work, such as reading a word at a time past the end of a string, or releasing `new[]` memory with `delete`. Those are stopped, as they are by AddressSanitizer. [Compatibility](/reference/compatibility/#working-code-that-stops) has the full list.
 
 Fix them, or [mark the exception](/guides/unsafe/).
 

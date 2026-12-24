@@ -79,13 +79,13 @@ System headers are never checked, and neither is anything you include with `-isy
 
 ## Four words
 
-The errors use four words for the things that can hold a pointer.
+Four words name the things that can hold a pointer. The errors use the first three, and have another name for the last.
 
 An **owner** is an object: a local, a member, an element of a vector, or what a `std::unique_ptr` holds. Its destructor cleans up, so safe code writes no `new` and no `delete`.
 
-A **borrow** points into something that an owner holds: a reference, a pointer, an iterator, a `std::string_view` or a `std::span`. It ends when the thing it points into is destroyed, moved or changed, and using it after that is an error. [Borrows and lifetimes](/guides/safe-cxx/borrows/) has the details, and they are most of what there is to learn.
+A **borrow** points into something that an owner holds: a reference, a pointer, an iterator, a `std::string_view`, a `std::span`, or a lambda that captures by reference. It ends when the thing it points into is destroyed, moved or changed, and using it after that is an error. [Borrows and lifetimes](/guides/safe-cxx/borrows/) has the details, and they are most of what there is to learn.
 
-A **view** is an object with a borrow inside it: a struct with a `std::string_view` member, a `std::vector` of pointers, a lambda that captures by reference. It must not outlive what it looks at.
+A **view** is an object with a borrow inside it: a struct with a `std::string_view` member, or a `std::vector` of pointers. It must not outlive what it looks at.
 
 A **kept pointer** is a raw pointer in a member of an object that outlives the function. The errors and the design documents call it a _reference_, in a narrower sense than C++'s own. The rules do not follow it, because it may point anywhere. The runtime sees to it instead that the object it points to is not reused while the pointer is there.
 

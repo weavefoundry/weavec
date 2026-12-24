@@ -3,8 +3,8 @@ title: Call other libraries
 description: Safe code can call a library WeaveC did not compile once a contract says what the library does with each pointer. How to write one for zlib, SQLite or your own.
 lead: A safe program still calls zlib, SQLite and the operating system. WeaveC did not compile those, so you tell it what they do with the pointers you pass.
 moved:
-  three-kinds-of-code: /guides/foreign-code/#what-counts-as-other-code
-  what-needs-a-contract: /guides/foreign-code/#what-counts-as-other-code
+  three-kinds-of-code: /guides/foreign-code/#what-counts-as-foreign-code
+  what-needs-a-contract: /guides/foreign-code/#what-counts-as-foreign-code
   what-happens-without-one: /guides/foreign-code/#your-first-contract
   writing-a-contract: /guides/foreign-code/#what-to-write
   counts-that-go-in-and-come-back: /guides/foreign-code/#what-to-write
@@ -26,6 +26,10 @@ Contracts come with the next version. Version %VERSION% lets safe code call any 
 <!-- /since -->
 
 The C library is ready: WeaveC knows what each of its functions does with each pointer. For any other library, you write a **contract**, which is the library's own prototype with [annotations](/reference/annotations/) on its pointers.
+
+## What counts as foreign code
+
+Code is _foreign_ when nothing `weavec-cc` compiled defines it: system libraries, assembly, files built with `-fno-weavec`, or a Rust or Go archive. A shared library that `weavec-cc` built whole is not foreign. Neither is the C++ standard library.
 
 ## Your first contract
 
@@ -246,9 +250,5 @@ This works for guarded code as well. An existing program does not need contracts
 - It does not say that a later call ends an earlier result, as the next `db_step` ends the text of `db_text`. Copy such a result if you need it for longer.
 - It says nothing about what the library does with its own memory. To check that, [compile the library with `weavec-cc`](/guides/build-integration/) as well. Then you need no contract.
 - It cannot describe a member function of a C++ class from the library. If a raw pointer crosses one, call it from a `WEAVEC_GUARDED` function.
-
-## What counts as other code
-
-Code is _foreign_ when nothing `weavec-cc` compiled defines it: system libraries, assembly, files built with `-fno-weavec`, or a Rust or Go archive. A shared library that `weavec-cc` built whole is not foreign. Neither is the C++ standard library.
 
 The rule is [foreign-call](/reference/rules/foreign-call/), and the design is [RFC 0057](/rfcs/0057-foreign-code-by-contract/).

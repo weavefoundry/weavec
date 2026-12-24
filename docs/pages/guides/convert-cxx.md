@@ -163,7 +163,7 @@ ready (marked or to mark WEAVEC_SAFE_FILE):
 
 1. **Take the choices first.** Each is a design decision that settles many errors at once. Survey and fix again afterwards, since one answer often lets the fixer write more.
 2. **Then the files with the fewest errors.** Add `WEAVEC_SAFE_FILE` after the includes, compile, and follow the notes.
-3. **Leave what does not fit.** `WEAVEC_GUARDED` keeps one function or class out. An arena or a reference-counted class is the inside of an owner, and belongs there.
+3. **Leave what does not fit.** `WEAVEC_GUARDED` keeps one function or class out. An arena or a reference-counted class manages memory itself, so leave it guarded.
 4. **Run your tests in [a checked build](/guides/builds/)** after each step.
 
 Expect about five errors for each hundred lines of older C++. Most ask for a class to be marked, or for an owner. The few about moves and borrows are the ones to read twice, because they are often real bugs.
@@ -197,7 +197,7 @@ private:
 };
 ```
 
-Do this for the classes that the survey names, and no others. It weakens what the rules can promise about that class: a borrow into it that somebody else ends is only caught when a checked build runs.
+Do this for the classes that the survey names, and no others. It weakens what the rules can promise about that class: if other code changes such an object while you borrow from it, only the checked build notices, when it runs.
 
 If one object owns another, say that instead, with a `std::unique_ptr` member. If it only ever needs it during a call, pass it as a parameter.
 

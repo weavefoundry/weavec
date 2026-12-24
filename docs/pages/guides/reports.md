@@ -106,4 +106,4 @@ Almost always. A report on code you know to be correct is one of these:
 - **A container was resized by code WeaveC did not compile**, and the kind is `container-overflow`.
 - **Its kind starts with `weavec.proven:`** and the function it names is not safe. WeaveC removed a guard that it should have kept. [In safe code](/reference/reports/#a-guard-that-should-not-have-been-removed) it can also be a bug of yours.
 
-[Compatibility](/reference/compatibility/#correct-code-that-stops) has the full list. If you think a report is wrong for another reason, please [open an issue](https://github.com/weavefoundry/weavec/issues/new?template=bug_report.yml).
+[Compatibility](/reference/compatibility/#working-code-that-stops) has the full list. If you think a report is wrong for another reason, please [open an issue](https://github.com/weavefoundry/weavec/issues/new?template=bug_report.yml).
