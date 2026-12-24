@@ -96,6 +96,13 @@ struct HeldGuard {
   bool operator==(const HeldGuard &) const = default;
 };
 
+/// How `CxxKinds::search` takes an object: a private part of an owner
+/// (`owned`), or of just its type (`exact`).
+struct Taken {
+  bool owned = false;
+  bool exact = false;
+};
+
 class CxxKinds {
 public:
   explicit CxxKinds(const clang::ASTContext &ast) : ast(ast) {}
@@ -945,7 +952,10 @@ public:
   /// `void *` erases what it points to); bytes reach only bytes, since safe
   /// code makes no object in them; an incomplete class, and a chain deeper
   /// than `Deepest` classes, reach everything. A search of the types'
-  /// graph, each class visited once; the answer is kept per pair.
+  /// graph, each class visited once; the answer is kept per pair. A
+  /// polymorphic class that is not final reaches everything: the object may
+  /// be of a derived class, whose members the search does not see (`label()`
+  /// returns a string the base does not have). (A member of its type is one.)
   [[nodiscard]] bool reaches(clang::QualType given, clang::QualType target) {
     target = target.getNonReferenceType();
     if (target->isPointerType())
@@ -989,8 +999,7 @@ public:
       return false;
     // RFC 0053 §6 (D5): a class derived from a polymorphic one may write
     // through what it holds.
-    if (!isLibrary(*record) && record->isPolymorphic() &&
-        !record->hasAttr<clang::FinalAttr>())
+    if (derivable(*record))
       return true;
     if (const auto found = writers.find(record); found != writers.end())
       return found->second;
@@ -1422,7 +1431,7 @@ public:
     if (record == nullptr || depth > 4)
       return false;
     if (!isLibrary(*record))
-      return record->isPolymorphic() && !record->hasAttr<clang::FinalAttr>();
+      return derivable(*record);
     const auto *specialization =
         llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
     return specialization != nullptr &&
@@ -1922,7 +1931,7 @@ private:
   }
 
   [[nodiscard]] bool search(clang::QualType given, clang::QualType target,
-                            Seen &seen, unsigned depth, bool owned = false) {
+                            Seen &seen, unsigned depth, Taken how = {}) {
     given = given.getNonReferenceType().getCanonicalType();
     while (const clang::ArrayType *array = ast.getAsArrayType(given))
       given = array->getElementType().getCanonicalType();
@@ -1940,7 +1949,10 @@ private:
     record = record->getDefinition();
     if (record == nullptr)
       return true;
-    if (synchronizer(*record) || !seen.insert({record, owned ? 1U : 0U}).second)
+    if (!how.exact && derivable(*record))
+      return true;
+    if (synchronizer(*record) ||
+        !seen.insert({record, how.owned ? 1U : 0U}).second)
       return false;
     if (isLibrary(*record) &&
         core::LibrarySpec::shipped().classIs(qualifiedName(*record), "erased"))
@@ -1951,7 +1963,7 @@ private:
         }))
       return true;
     // An owner's pointers are its own blocks.
-    const bool owner = ownsPointers(*record, owned);
+    const bool owner = ownsPointers(*record, how.owned);
     const auto member = [&](clang::QualType type) {
       while (const clang::ArrayType *array = ast.getAsArrayType(type))
         type = array->getElementType();
@@ -1960,8 +1972,10 @@ private:
       if (type->isPointerType())
         return owner && !type->isFunctionPointerType() &&
                search(type->getPointeeType(), target, seen, depth + 1);
-      return search(type, target, seen, depth + 1,
-                    owner && privatePart(*record, type->getAsCXXRecordDecl()));
+      return search(
+          type, target, seen, depth + 1,
+          {.owned = owner && privatePart(*record, type->getAsCXXRecordDecl()),
+           .exact = true});
     };
     return llvm::any_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {
@@ -1985,6 +1999,12 @@ private:
            llvm::any_of(typeArguments(*specialization), holds);
   }
 
+  /// A class of the program an object of which may be of a derived class.
+  [[nodiscard]] static bool derivable(const clang::CXXRecordDecl &record) {
+    return !isLibrary(record) && record.isPolymorphic() &&
+           !record.hasAttr<clang::FinalAttr>();
+  }
+
   /// `search`, for a class the table calls `erased`, whose private members
   /// say `void *`: what safe code can reach an object in it through. A
   /// callable gives the callable it holds (`target`) and what its call
@@ -1992,7 +2012,7 @@ private:
   /// nothing; one that names no type (`std::any`) may hold anything.
   [[nodiscard]] bool searchErased(const clang::CXXRecordDecl &record,
                                   clang::QualType target, Seen &seen,
-                                  unsigned depth) {
+                                  unsigned depth, Taken how = {}) {
     if (threadClass(ast.getCanonicalTagType(&record)))
       return false;
     const auto *specialization =
@@ -2005,11 +2025,11 @@ private:
     return llvm::any_of(arguments, [&](clang::QualType argument) {
       const auto *called = argument->getAs<clang::FunctionType>();
       if (called == nullptr)
-        return search(argument, target, seen, depth + 1);
+        return search(argument, target, seen, depth + 1, how);
       const clang::QualType result = called->getReturnType();
       return hasCallOperator(target->getAsCXXRecordDecl()) ||
              (pointerLike(result) &&
-              search(result->getPointeeType(), target, seen, depth + 1));
+              search(result->getPointeeType(), target, seen, depth + 1, how));
     });
   }
 
@@ -2045,8 +2065,10 @@ private:
       if (type->isPointerType())
         return owner && !type->isFunctionPointerType() &&
                search(type->getPointeeType(), target, seen, depth + 1);
-      return search(type, target, seen, depth + 1,
-                    owner && privatePart(*record, type->getAsCXXRecordDecl()));
+      return search(
+          type, target, seen, depth + 1,
+          {.owned = owner && privatePart(*record, type->getAsCXXRecordDecl()),
+           .exact = true});
     });
   }
 

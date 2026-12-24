@@ -1174,11 +1174,14 @@ private:
       if (kinds.tracked(objectType(call)))
         value.add(points(flow, call.object));
     } else if (call.object != nullptr && (!marked || boundThis) && !owning &&
-               (!onlyPolymorphic(expression->getType()) ||
+               (names || type->isPointerType() ||
+                !onlyPolymorphic(expression->getType()) ||
                 kinds.mayBorrow(expression->getType()->getAsCXXRecordDecl(),
                                 objectType(call)))) {
       // RFC 0053 §6 (D5): a smart pointer to a base a member function
-      // returns borrows its object only if its type could.
+      // returns by value borrows its object only if its type could. (A
+      // reference or a pointer to a base points into the object, as one to
+      // any class does: `*p`, `p.get()`, `shapes[0]`.)
       value.add(through(flow, call.object, namesView));
     }
     // §7: but what it copies out of a local that was given a callable with a

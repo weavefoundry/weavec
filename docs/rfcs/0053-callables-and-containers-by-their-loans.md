@@ -803,6 +803,16 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     (`entries.push_back({1, task})`, a local `Entry` first, a function that
     takes an `Entry` by value). What such an object is made from is read
     through braces, constructors, copies and locals.
+32. **A reference to a polymorphic object points into its owner (§6).** D5
+    let a call on a holder of a polymorphic object return "by its type
+    only": meant for a result by value, it was applied to `*p`, `p->…`,
+    `p.get()` and `shapes[0]` too, and a borrow of `*p` outlived
+    `p.reset()`. A reference or pointer result points into the object it is
+    taken from, whatever its class. And an object of a class of the program
+    with virtual functions that is not `final` may be of a derived class,
+    whose members the search of the types does not see: it reaches
+    everything (`const std::string &label() const` of a base that has no
+    string); a base subobject or a member of the class is of just the class.
 
 ## Measured gates
 
