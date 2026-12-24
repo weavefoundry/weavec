@@ -1,7 +1,7 @@
 // RFC 0054 §3: a union that says its tag is used under a comparison of the
 // tag; the uses that would let a pointer into a member outlive that check
 // are union-pointer, and the declaration's mistakes bad-annotation.
-// RUN: %weavec_cc -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <stdlib.h>
 #include <weavec.h>
 
@@ -29,7 +29,38 @@ struct value make(double d) {
   struct value v = {.kind = KIND_NUMBER, .as.number = d};
   return v;
 }
-void copy(struct value *to, const struct value *from) { *to = *from; }
+// (Copying moves the owner it may hold.)
+void copy(struct value *to, const struct value *from) {
+  *to = *from; // expected-error {{'*from' is reached through a pointer to const ('from') and cannot be moved or released [weavec-safe:owner-path]}}
+}
+void move(struct value *to, struct value *from) {
+  *to = *from;
+  from->kind = KIND_NUMBER;
+}
+void duplicate(struct value *to, struct value *from) {
+  *to = *from;
+} // expected-error {{'from->as.items' is left moved when 'duplicate' returns [weavec-safe:owner-moved]}}
+struct value wrap(struct list *WEAVEC_OWNED items) {
+  struct value v = {.kind = KIND_LIST, .as.items = items};
+  return v;
+}
+struct value wrapLiteral(struct list *WEAVEC_OWNED items) {
+  return (struct value){.kind = KIND_LIST, .as.items = items};
+}
+void replace(struct value *v, struct list *WEAVEC_OWNED items) {
+  if (v->kind == KIND_LIST)
+    free(v->as.items);
+  *v = (struct value){.kind = KIND_LIST, .as.items = items};
+}
+struct value wrapBorrowed(struct list *items) {
+  return (struct value){.kind = KIND_LIST, .as.items = items}; // expected-error {{'items' is an owner and 'items' is borrowed for this call [weavec-safe:owner-source]}}
+}
+struct value twoWraps(struct list *WEAVEC_OWNED items) {
+  struct value v = {.kind = KIND_LIST, .as.items = items};
+  struct value w = {.kind = KIND_LIST, .as.items = items}; // expected-error {{'items' is used after it was moved into 'v' [weavec-safe:owner-moved]}}
+  (void)w;
+  return v;
+}
 // A pointer to `const` of a member that holds no pointer.
 double peek(const struct value *v) {
   const double *d = &v->as.number;

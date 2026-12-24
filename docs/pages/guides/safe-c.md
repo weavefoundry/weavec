@@ -103,14 +103,11 @@ The rules look at one function at a time and never try to prove your algorithm r
 
 ## Correct code that is rejected today
 
-These are mistakes in the compiler, each with a way around it:
+This is a mistake in the compiler, with a way around it:
 
 | What is rejected                                                                                                                  | Until it is fixed                                      |
 | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| An owner in the initializer of a tagged union ([issue 115](https://github.com/weavefoundry/weavec/issues/115))                    | Initialize the tag alone, then assign the member       |
 | `printf("%p", (void *)p)`, where `p` points to something `const` ([issue 116](https://github.com/weavefoundry/weavec/issues/116)) | `(const void *)p`                                      |
-
-One mistake goes the other way. After a call to a `WEAVEC_DROPS` function, the compiler can miss that an owner was [moved out of a struct](https://github.com/weavefoundry/weavec/issues/112). The program then stops with `double-free` when it runs.
 
 ## When code cannot be safe
 

@@ -1793,7 +1793,7 @@ void drop_next(struct node *n) {
 }
 ```
 
-Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned is not such a pointer, so search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
+Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
 A pointer to `const` does not change owners either.
 
@@ -1948,6 +1948,40 @@ void drop(struct bag *b, size_t i) {
 ```
 
 The same goes for `*pp`, and for a field that you reach through a borrow. Taking the last element, `x = a[--n]; a[n] = NULL;`, and swapping through a local are fine.
+
+You can free several fields of an element first and then set them to null, as long as nothing else happens in between:
+
+```c accepted
+struct entry { char *WEAVEC_OWNED key, *WEAVEC_OWNED value; };
+void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
+  free(e[i].key);
+  free(e[i].value);
+  e[i].key = NULL;
+  e[i].value = NULL;
+}
+```
+
+### Elements that are structs
+
+Copying a struct moves what it owns, so the element it came from is assigned next, too:
+
+```c rejected
+struct item { char *WEAVEC_OWNED name; int count; };
+struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
+  return items[n - 1];
+}
+```
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
+  struct item it = items[n - 1];
+  items[n - 1] = (struct item){0};
+  return it;
+}
+```
+
+To remove an element from the middle, put the last one in its place and clear the last. To keep the order, swap each element with the next one.
 
 ## stale-borrow
 

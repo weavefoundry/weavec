@@ -427,7 +427,8 @@ private:
     if (depth > 8)
       return false;
     if (depth == 0) {
-      const void *key = type.getCanonicalType().getAsOpaquePtr();
+      // (Not the canonical type's: an array's elements carry annotations.)
+      const void *key = type.getAsOpaquePtr();
       if (const auto found = holding.find(key); found != holding.end())
         return found->second;
       const bool holds = holdsOwners(type, 1);
@@ -452,7 +453,8 @@ private:
     /// Those it always has: a union's depend on which member it holds, which
     /// the flow does not follow.
     Always,
-    /// Those it may have: every member of a union too.
+    /// Those it may have: every member of a union too, and an array of
+    /// owners as one place, the array's.
     Any,
   };
 
@@ -474,6 +476,9 @@ private:
         out.push_back(place);
       else if (field->getType()->isRecordType())
         ownerFields(field->getType(), place, out, members, depth + 1);
+      else if (members == Members::Any && field->getType()->isArrayType() &&
+               holdsOwners(field->getType()))
+        out.push_back(place);
     }
   }
 
@@ -651,6 +656,26 @@ private:
     if (deref)
       out = "*" + out;
     return out;
+  }
+
+  /// How to assign an owner that was moved out of `place`: null, or, for a
+  /// tagged union's, its tag, and for an array's, the struct.
+  [[nodiscard]] static std::string assignment(const Place &place) {
+    Place at{.root = place.root};
+    for (const std::uintptr_t step : place.path) {
+      if (step != StepDeref && step != StepIndex) {
+        const clang::FieldDecl *field = fieldOf(step);
+        if (const auto tagged = taggedUnion(*field);
+            tagged && tagged->tag != nullptr)
+          return text(at.with(stepOf(tagged->tag))) +
+                 " = …;' (another value: storing the tag clears the union)";
+        if (field->getType()->isArrayType() && field->getParent()->isStruct())
+          return cat(text(at), " = (struct ",
+                     field->getParent()->getNameAsString(), "){0};'");
+      }
+      at.path.push_back(step);
+    }
+    return text(place) + " = NULL;'";
   }
 
   [[nodiscard]] std::string described(How how, const clang::Stmt *cause) const {
@@ -879,9 +904,31 @@ private:
     return {};
   }
 
+  /// The expression whose value `expression` has: the last of a comma's or
+  /// of a statement expression's, and `a` for the `a` of `a ?: b`.
+  [[nodiscard]] static const clang::Expr *
+  throughValue(const clang::Expr *expression) {
+    const clang::Expr *e = expression->IgnoreParens();
+    while (true) {
+      const clang::Expr *next = nullptr;
+      if (const auto *comma = llvm::dyn_cast<clang::BinaryOperator>(e);
+          comma != nullptr && comma->getOpcode() == clang::BO_Comma)
+        next = comma->getRHS();
+      else if (const auto *opaque = llvm::dyn_cast<clang::OpaqueValueExpr>(e))
+        next = opaque->getSourceExpr();
+      else if (const auto *statement = llvm::dyn_cast<clang::StmtExpr>(e);
+               statement != nullptr && !statement->getSubStmt()->body_empty())
+        next =
+            llvm::dyn_cast<clang::Expr>(statement->getSubStmt()->body_back());
+      if (next == nullptr)
+        return e;
+      e = next->IgnoreParens();
+    }
+  }
+
   [[nodiscard]] Value classify(const clang::Expr *expression) const {
     Value value;
-    const clang::Expr *e = expression->IgnoreParens();
+    const clang::Expr *e = throughValue(expression);
     while (true) {
       if (e->isNullPointerConstant(ast,
                                    clang::Expr::NPC_ValueDependentIsNotNull)) {
@@ -892,7 +939,7 @@ private:
       if (cast == nullptr || cast->getCastKind() == clang::CK_LValueToRValue ||
           cast->getCastKind() == clang::CK_ArrayToPointerDecay)
         break;
-      e = cast->getSubExpr()->IgnoreParens();
+      e = throughValue(cast->getSubExpr());
     }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
       value.call = call;
@@ -945,10 +992,17 @@ private:
       value.kind = Value::Kind::Literal;
       return value;
     }
-    // `a = b = NULL`: the value of an assignment is its right-hand side's.
+    // `a = b = NULL`: null; `a = b = f()`: what `b` holds now.
     if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(e);
-        assign != nullptr && assign->getOpcode() == clang::BO_Assign)
-      return classify(assign->getRHS());
+        assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+      if (classify(assign->getRHS()).kind == Value::Kind::Null) {
+        value.kind = Value::Kind::Null;
+        return value;
+      }
+      value.place = placeOf(assign->getLHS());
+      value.kind = value.place.known ? Value::Kind::Load : Value::Kind::Other;
+      return value;
+    }
     if (llvm::isa<clang::AbstractConditionalOperator>(e))
       value.kind = Value::Kind::Conditional;
     return value;
@@ -1000,6 +1054,11 @@ private:
            holdsOwners(parameter->getType())))
         relevant = true;
     forEachStatement(body, [&](const clang::Stmt *statement) {
+      if (const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+          !relevant && expression != nullptr)
+        // A struct with owners used as a whole: copying it moves them.
+        relevant = expression->getType()->isRecordType() &&
+                   holdsOwners(expression->getType());
       if (!relevant) {
         if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(statement)) {
           relevant = isOwnerType(member->getMemberDecl()->getType());
@@ -1157,7 +1216,27 @@ private:
                 stripCasts(expression)))
       return onPathExpr(conditional->getTrueExpr()) &&
              onPathExpr(conditional->getFalseExpr());
-    return onPath(classify(expression));
+    const Value value = classify(expression);
+    // What a call returns through a `lifetimebound` parameter is below its
+    // argument (amendment 9), kept in a local or not.
+    if (value.kind == Value::Kind::Other && value.call != nullptr)
+      if (const clang::FunctionDecl *callee = value.call->getDirectCallee()) {
+        bool bound = false;
+        for (unsigned i = 0;
+             i < value.call->getNumArgs() && i < callee->getNumParams(); ++i)
+          if (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>()) {
+            const clang::Expr *argument = value.call->getArg(i);
+            const clang::QualType given =
+                argument->IgnoreParenImpCasts()->getType();
+            if (!onPathExpr(argument) ||
+                (given->isPointerType() &&
+                 given->getPointeeType().isConstQualified()))
+              return false;
+            bound = true;
+          }
+        return bound;
+      }
+    return onPath(value);
   }
 
   [[nodiscard]] bool onPath(const Value &value) const {
@@ -1609,6 +1688,10 @@ private:
       endUnnamed(flow, located, how, by);
       return;
     }
+    // (Its load was looked at when it was evaluated: one moved since, by the
+    // same statement, is `{p, p}`.)
+    if ((stateOf(flow, located.place).bits & StateMoved) != 0)
+      useOwner(flow, located, expr);
     // A null owner releases nothing.
     if (emit && how == How::Released &&
         (stateOf(flow, located.place).bits & (StateHolds | StatePending)) !=
@@ -1674,8 +1757,8 @@ private:
             cat(what(), " while '", name,
                 "' was moved out of it and not assigned"),
             locationOf(state.cause),
-            cat("'", name, "' was moved here; assign it ('", name,
-                " = NULL;') before"));
+            cat("'", name, "' was moved here; before this, assign it: '",
+                assignment(inner)));
       return;
     }
   }
@@ -1793,36 +1876,161 @@ private:
     return false;
   }
 
-  /// `owner-slot`: an owner the function does not name is moved out of only
-  /// in a statement followed at once by an assignment to the same place.
-  void checkSlot(const clang::Expr *slot, const clang::Stmt *by) {
-    if (!emit)
-      return;
-    const auto [compound, statement] = statementOf(by);
-    bool assigned = false;
-    if (compound != nullptr) {
-      const auto *it = llvm::find(compound->body(), statement);
-      if (it != compound->body_end() && std::next(it) != compound->body_end()) {
-        const clang::Stmt *next = *std::next(it);
-        if (const auto *expression = llvm::dyn_cast<clang::Expr>(next))
-          next = expression->IgnoreParenImpCasts();
-        if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next);
-            assign != nullptr && assign->getOpcode() == clang::BO_Assign)
-          assigned = sameSlot(slot, assign->getLHS());
-      }
-      // `x = a[i]; a[i] = y;` where the move is itself that statement's
-      // right-hand side and the next statement is the reassignment: done
-      // above. A swap's middle statement assigns the slot it moves to.
-      if (!assigned)
-        if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(
-                statement->IgnoreContainers());
-            assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
-            sameSlot(slot, assign->getLHS()))
-          assigned = true;
+  /// Whether the expression statement `statement` can come between the move
+  /// out of `slot` and its assignment: it only releases blocks and assigns
+  /// values, calls nothing else, reads no place that could be the slot, and
+  /// leaves what names the slot alone.
+  [[nodiscard]] bool keepsAway(const clang::Stmt *statement,
+                               const clang::Expr *slot) const {
+    if (!llvm::isa<clang::Expr>(statement))
+      return false;
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(slot->IgnoreParenImpCasts());
+    if (member == nullptr)
+      return false;
+    llvm::DenseSet<const clang::ValueDecl *> names;
+    forEachStatement(member->getBase(), [&](const clang::Stmt *each) {
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        names.insert(reference->getDecl());
+      else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each))
+        names.insert(field->getMemberDecl());
+    });
+    const auto changes = [&](const clang::Expr *lvalue) {
+      const clang::Expr *at = lvalue->IgnoreParens();
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(at))
+        return names.contains(reference->getDecl());
+      if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(at))
+        return names.contains(field->getMemberDecl());
+      return true;
+    };
+    bool away = true;
+    forEachStatement(statement, [&](const clang::Stmt *each) {
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
+        away = away && call->getNumArgs() == 1 &&
+               effectOf(*call, 0) == Effect::Release;
+      else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each))
+        away = away && field->getMemberDecl() != member->getMemberDecl();
+      else if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+               assign != nullptr && assign->isAssignmentOp())
+        away = away && !changes(assign->getLHS()) &&
+               !assign->getType()->isRecordType();
+      else if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+               step != nullptr && step->isIncrementDecrementOp())
+        away = away && !changes(step->getSubExpr());
+      else if (llvm::isa<clang::StmtExpr>(each))
+        away = false;
+    });
+    return away;
+  }
+
+  /// The path of the member of `slot` that `lvalue` names, if it is one.
+  [[nodiscard]] std::optional<Place> memberOf(const clang::Expr *lvalue,
+                                              const clang::Expr *slot) const {
+    const clang::Expr *at = lvalue->IgnoreParenImpCasts();
+    if (sameSlot(slot, at))
+      return Place{};
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(at);
+    if (member == nullptr)
+      return std::nullopt;
+    const auto *field =
+        llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+    if (field == nullptr)
+      return std::nullopt;
+    if (member->isArrow()) {
+      // `p->name` for the slot `*p`.
+      const auto *deref =
+          llvm::dyn_cast<clang::UnaryOperator>(slot->IgnoreParenImpCasts());
+      if (deref == nullptr || deref->getOpcode() != clang::UO_Deref ||
+          !sameSlot(deref->getSubExpr(), member->getBase()))
+        return std::nullopt;
+      return Place{}.with(stepOf(field));
     }
-    if (assigned)
+    const std::optional<Place> base = memberOf(member->getBase(), slot);
+    return base ? std::optional(base->with(stepOf(field))) : std::nullopt;
+  }
+
+  /// Whether the statements after `by`, which moved the owners out of
+  /// `slot`, assign them before anything can see the slot: the next one, or
+  /// one after others that keep away from it. A struct's owners may each
+  /// have their own assignment, a tagged union's its tag's.
+  [[nodiscard]] bool assignedNext(const clang::Expr *slot,
+                                  const clang::Stmt *by) const {
+    const auto [compound, statement] = statementOf(by);
+    if (compound == nullptr)
+      return false;
+    // `a[i] = grow(a[i]);`, and `a[i] = a[i]` (the pair of a count that
+    // shrank): the statement assigns the slot it moves from.
+    if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(
+            statement->IgnoreContainers());
+        assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+        sameSlot(slot, assign->getLHS()))
+      return true;
+    llvm::SmallVector<Place, 8> left;
+    if (slot->getType()->isRecordType())
+      ownerFields(slot->getType(), Place{}, left, Members::Any);
+    const auto *it = llvm::find(compound->body(), statement);
+    if (it == compound->body_end())
+      return false;
+    for (++it; it != compound->body_end(); ++it) {
+      const clang::Stmt *next = *it;
+      if (const auto *expression = llvm::dyn_cast<clang::Expr>(next))
+        next = expression->IgnoreParenImpCasts();
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(next);
+          call != nullptr && isFill(*call)) {
+        const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+            call->getArg(0)->IgnoreParenCasts());
+        return address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
+               sameSlot(slot, address->getSubExpr());
+      }
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+        if (const std::optional<Place> member =
+                memberOf(assign->getLHS(), slot)) {
+          if (member->path.empty())
+            return true;
+          const auto *target = llvm::dyn_cast<clang::MemberExpr>(
+              assign->getLHS()->IgnoreParenImpCasts());
+          const auto *field =
+              target != nullptr
+                  ? llvm::dyn_cast<clang::FieldDecl>(target->getMemberDecl())
+                  : nullptr;
+          const clang::FieldDecl *cleared =
+              field != nullptr ? tagOf(*field) : nullptr;
+          Place gone = *member;
+          if (cleared != nullptr)
+            gone.path.back() = stepOf(cleared);
+          llvm::erase_if(
+              left, [&](const Place &owner) { return gone.covers(owner); });
+          if (left.empty() && slot->getType()->isRecordType())
+            return true;
+          if (slot->getType()->isRecordType())
+            continue;
+        }
+      }
+      if (!keepsAway(next, slot))
+        return false;
+    }
+    return false;
+  }
+
+  /// `owner-slot`: an owner the function does not name is moved out of only
+  /// where the statements that follow assign the same place, before anything
+  /// else can read it.
+  void checkSlot(const clang::Expr *slot, const clang::Stmt *by) {
+    if (!emit || assignedNext(slot, by))
       return;
     const std::string name = text(slot);
+    if (slot->getType()->isRecordType()) {
+      const std::string type =
+          slot->getType().getUnqualifiedType().getAsString();
+      error(slot->getExprLoc(), rule::OwnerSlot,
+            "the owners in '" + name +
+                "' are moved out and it still holds them",
+            {},
+            "assign it in the next statement: '" + name + " = (" + type +
+                "){0};', or another of its elements to swap them");
+      return;
+    }
     error(slot->getExprLoc(), rule::OwnerSlot,
           "'" + name + "' is moved out and still holds the pointer", {},
           "assign it in the next statement: '" + name + " = NULL;'");
@@ -1898,12 +2106,11 @@ private:
           destination + " is an owner and " + why, {}, note);
   }
 
-  /// Stores `source` into the owner place `destination`.
-  void storeOwner(Flow &flow, const Located &destination,
-                  const clang::Expr *target, const clang::Expr *source,
-                  const clang::Stmt *by, bool drop) {
-    if (!checkPath(destination, target, How::Replaced))
-      return;
+  /// What an owner holds once it took the value of `source`, which gives it
+  /// up; `destination` says what takes it, for an error.
+  OwnerState takeOwner(Flow &flow, const clang::Expr *source,
+                       const std::string &destination, How how,
+                       const clang::Stmt *by) {
     const Value value = classify(source);
     OwnerState next;
     next.bits = StateHolds | StateNull;
@@ -1918,25 +2125,35 @@ private:
       break;
     case Value::Kind::Load:
       if (value.place.owner) {
-        if (destination.named && value.place.named &&
-            value.place.place == destination.place)
-          return; // `p = p` (the pair of a count that shrank)
         if (value.place.named) {
           next.since = stateOf(flow, value.place.place).since;
           next.took = by;
           next.from = value.place.place;
         }
-        if (drop && destination.named)
-          dropCheck(flow, destination.place, target, "is assigned over");
-        drop = false;
-        moveOut(flow, value.place, source, How::Stored, by);
+        moveOut(flow, value.place, source, how, by);
         break;
       }
       [[fallthrough]];
     default:
-      ownerSource(value, source, "'" + text(target) + "'");
+      ownerSource(value, source, destination);
       break;
     }
+    return next;
+  }
+
+  /// Stores `source` into the owner place `destination`.
+  void storeOwner(Flow &flow, const Located &destination,
+                  const clang::Expr *target, const clang::Expr *source,
+                  const clang::Stmt *by, bool drop) {
+    if (!checkPath(destination, target, How::Replaced))
+      return;
+    if (const Value value = classify(source);
+        value.kind == Value::Kind::Load && value.place.owner &&
+        destination.named && value.place.named &&
+        value.place.place == destination.place)
+      return; // `p = p` (the pair of a count that shrank)
+    const OwnerState next =
+        takeOwner(flow, source, "'" + text(target) + "'", How::Stored, by);
     if (destination.named) {
       if (drop)
         dropCheck(flow, destination.place, target, "is assigned over");
@@ -1945,6 +2162,204 @@ private:
       endBelow(flow, destination.place, How::Replaced, by);
     } else {
       endUnnamed(flow, destination, How::Replaced, by);
+    }
+  }
+
+  //===--------------------------------------------------------------------===//
+  // Structs that hold owners (§2)
+  //===--------------------------------------------------------------------===//
+
+  /// What the owners of a struct hold once it took a value: each by its path
+  /// below the struct.
+  using Taken = std::map<Place, OwnerState>;
+
+  /// The value of a struct expression: an initializer list, a load, or what
+  /// else makes one.
+  [[nodiscard]] static const clang::Expr *
+  recordValue(const clang::Expr *expression) {
+    const clang::Expr *e = throughValue(expression);
+    while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
+      if (cast->getCastKind() == clang::CK_LValueToRValue) {
+        const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(
+            cast->getSubExpr()->IgnoreParens());
+        if (literal == nullptr)
+          return cast;
+        e = throughValue(literal->getInitializer());
+        continue;
+      }
+      e = throughValue(cast->getSubExpr());
+    }
+    return e;
+  }
+
+  /// The owners of the struct `source` move to the one that takes its value.
+  /// `at` is that one's path below what `out` describes.
+  void takeRecord(Flow &flow, const clang::Expr *source, const Place &at,
+                  How how, const clang::Stmt *by, Taken &out) {
+    const clang::Expr *value = recordValue(source);
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(value)) {
+      takeList(flow, *list, at, how, by, out);
+      return;
+    }
+    llvm::SmallVector<Place, 8> fields;
+    ownerFields(source->getType(), Place{}, fields, Members::Any);
+    const auto below = [](Place place, const Place &path) {
+      place.path.append(path.path.begin(), path.path.end());
+      return place;
+    };
+    for (const Place &field : fields)
+      out[below(at, field)] =
+          OwnerState{.bits = StateHolds | StateNull, .since = by};
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(value)) {
+      for (const clang::Expr *arm :
+           {conditional->getTrueExpr(), conditional->getFalseExpr()}) {
+        if (llvm::isa<clang::CallExpr, clang::InitListExpr>(recordValue(arm))) {
+          Taken unused;
+          takeRecord(flow, arm, Place{}, how, by, unused);
+          continue;
+        }
+        error(arm->getExprLoc(), rule::OwnerSource,
+              "'" + text(arm) +
+                  "' holds owners, and they are moved from one struct, not "
+                  "through '?:'",
+              {}, "assign in each branch of an 'if' instead");
+      }
+      return;
+    }
+    const clang::Expr *lvalue = nullptr;
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(value))
+      lvalue = cast->getSubExpr();
+    else if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(value);
+             assign != nullptr && assign->getOpcode() == clang::BO_Assign)
+      lvalue = assign->getLHS();
+    if (lvalue == nullptr)
+      return; // a call's result: the struct that takes it is the only one
+    // (A tagged union copied apart from its tag is `union-pointer`.)
+    if (const auto *member =
+            llvm::dyn_cast<clang::MemberExpr>(lvalue->IgnoreParens());
+        member != nullptr && source->getType()->isUnionType())
+      if (const auto *field =
+              llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+          field != nullptr && taggedUnion(*field))
+        return;
+    const Located from = placeOf(lvalue);
+    if (!from.known) {
+      error(lvalue->getExprLoc(), rule::OwnerSource,
+            "copying '" + text(lvalue) +
+                "' moves its owners, and this function does not know what "
+                "owns it",
+            {},
+            "reach it from a parameter or a local through owners, or have "
+            "the function that gives it return the struct, which moves it");
+      return;
+    }
+    if (!checkPath(from, lvalue, How::Moved))
+      return;
+    if (!from.named) {
+      checkSlot(lvalue, by);
+      noteEmptied(flow, from);
+      endUnnamed(flow, from, how, by);
+      return;
+    }
+    checkWhole(flow, from.place, lvalue,
+               [&] { return cat("'", text(lvalue), "' is copied"); });
+    for (const Place &field : fields) {
+      const Place owner = below(from.place, field);
+      if ((stateOf(flow, owner).bits & StatePending) != 0) {
+        Located pending;
+        pending.known = pending.named = pending.owner = true;
+        pending.place = owner;
+        useOwner(flow, pending, lvalue);
+      }
+      const OwnerState state = stateOf(flow, owner);
+      const unsigned held = state.bits & (StateHolds | StateNull);
+      out[below(at, field)] =
+          OwnerState{.bits = held != 0 ? held : StateNull,
+                     .since = state.since != nullptr ? state.since : by};
+      OwnerState &moved = flow.owners[owner];
+      moved = OwnerState{.bits = StateMoved, .how = how, .cause = by};
+      eraseBelow(flow, owner);
+      endBelow(flow, owner, how, by);
+    }
+  }
+
+  /// An initializer list gives each owner its value, and null to those it
+  /// does not name.
+  void takeList(Flow &flow, const clang::InitListExpr &visited, const Place &at,
+                How how, const clang::Stmt *by, Taken &out) {
+    const clang::InitListExpr &list =
+        visited.isSyntacticForm() && visited.getSemanticForm() != nullptr
+            ? *visited.getSemanticForm()
+            : visited;
+    const auto element = [&](const clang::Expr *value, clang::QualType type,
+                             const Place &place, const std::string &name) {
+      if (value == nullptr || llvm::isa<clang::ImplicitValueInitExpr>(value))
+        return;
+      if (isOwnerType(type))
+        out[place] = takeOwner(flow, value, name, how, by);
+      else if (!holdsOwners(type))
+        return;
+      else if (type->isRecordType())
+        takeRecord(flow, value, place, how, by, out);
+      else if (const auto *nested =
+                   llvm::dyn_cast<clang::InitListExpr>(value->IgnoreParens()))
+        takeList(flow, *nested, place, how, by, out);
+    };
+    if (const auto *array = ast.getAsArrayType(list.getType())) {
+      // (An array's elements are not followed: they take their values, and
+      // the array may hold blocks.)
+      const unsigned given = list.getNumInits();
+      Taken elements;
+      for (unsigned i = 0; i < given; ++i) {
+        std::swap(out, elements);
+        element(list.getInit(i), array->getElementType(), at,
+                "element " + std::to_string(i));
+        std::swap(out, elements);
+      }
+      if (llvm::any_of(elements, [](const auto &each) {
+            return each.second.bits != StateNull;
+          }))
+        out[at] = OwnerState{.bits = StateHolds | StateNull, .since = by};
+      return;
+    }
+    const clang::RecordDecl *record = list.getType()->getAsRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr)
+      return;
+    llvm::SmallVector<Place, 8> fields;
+    ownerFields(list.getType(), at, fields, Members::Any);
+    for (const Place &field : fields)
+      out[field] = OwnerState{.bits = StateNull};
+    const auto field = [&](const clang::FieldDecl *each,
+                           const clang::Expr *value) {
+      element(value, each->getType(), at.with(stepOf(each)),
+              "'" + each->getName().str() + "'");
+    };
+    if (record->isUnion()) {
+      if (const clang::FieldDecl *chosen = list.getInitializedFieldInUnion();
+          chosen != nullptr && list.getNumInits() != 0)
+        field(chosen, list.getInit(0));
+      return;
+    }
+    unsigned index = 0;
+    for (const clang::FieldDecl *each : record->getDefinition()->fields()) {
+      if (each->isUnnamedBitField())
+        continue;
+      if (index >= list.getNumInits())
+        break;
+      field(each, list.getInit(index++));
+    }
+  }
+
+  /// A struct took a value: its owners hold what `taken` says.
+  void storeRecord(Flow &flow, const Located &destination, const Taken &taken,
+                   const clang::Stmt *by) {
+    for (const auto &[path, state] : taken) {
+      Place place = destination.place;
+      place.path.append(path.path.begin(), path.path.end());
+      flow.owners[place] = state;
+      eraseBelow(flow, place);
+      endBelow(flow, place, How::Replaced, by);
     }
   }
 
@@ -1989,8 +2404,29 @@ private:
           handleDecl(flow, *variable, declaration);
       return;
     }
-    if (const auto *ret = llvm::dyn_cast<clang::ReturnStmt>(statement))
+    if (const auto *ret = llvm::dyn_cast<clang::ReturnStmt>(statement)) {
       handleReturn(flow, *ret);
+      return;
+    }
+    // `f(&(struct s){p})`: the literal is an object, which took `p`. (One
+    // read as a value is what takes that value's.)
+    if (const auto *literal =
+            llvm::dyn_cast<clang::CompoundLiteralExpr>(statement);
+        literal != nullptr && holdsOwners(literal->getType())) {
+      const clang::Stmt *parent = parents.getParentIgnoreParens(
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          const_cast<clang::CompoundLiteralExpr *>(literal));
+      const auto *cast =
+          llvm::dyn_cast_or_null<clang::ImplicitCastExpr>(parent);
+      const auto *list =
+          llvm::dyn_cast<clang::InitListExpr>(literal->getInitializer());
+      if (list != nullptr &&
+          (cast == nullptr ||
+           cast->getCastKind() != clang::CK_LValueToRValue)) {
+        Taken unused;
+        takeList(flow, *list, Place{}, How::Stored, literal, unused);
+      }
+    }
   }
 
   void recordInPlace(const Located &located, const clang::Expr *at) {
@@ -2073,9 +2509,39 @@ private:
               "(...);') and release it");
   }
 
+  /// `memset`, `bzero` and their built-in forms.
+  [[nodiscard]] static bool isFill(const clang::CallExpr &call) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (callee == nullptr || call.getNumArgs() == 0)
+      return false;
+    const unsigned id = callee->getBuiltinID();
+    return id == clang::Builtin::BImemset ||
+           id == clang::Builtin::BI__builtin_memset ||
+           id == clang::Builtin::BI__builtin___memset_chk ||
+           id == clang::Builtin::BIbzero ||
+           id == clang::Builtin::BI__builtin_bzero;
+  }
+
+  /// A struct a call returns by value holds its owners: something keeps it.
+  void checkRecordKept(const clang::CallExpr &call) {
+    const clang::Stmt *parent = parents.getParentIgnoreParenCasts(&call);
+    if (parent != nullptr &&
+        llvm::isa<clang::Expr, clang::DeclStmt, clang::ReturnStmt>(parent) &&
+        !llvm::isa<clang::MemberExpr, clang::StmtExpr>(parent) &&
+        !(llvm::isa<clang::BinaryOperator>(parent) &&
+          !llvm::cast<clang::BinaryOperator>(parent)->isAssignmentOp()))
+      return;
+    error(call.getExprLoc(), rule::OwnerLeak,
+          "the result of '" + calleeName(call) +
+              "' holds owners and is not kept",
+          {}, "store it in a local, and release what it owns");
+  }
+
   void handleCall(Flow &flow, const clang::CallExpr &call) {
     if (returnsOwner(call))
       checkKept(call);
+    if (call.getType()->isRecordType() && holdsOwners(call.getType()))
+      checkRecordKept(call);
     // Byte copies and fills of what holds owners.
     if (const clang::FunctionDecl *callee = call.getDirectCallee()) {
       const unsigned id = callee->getBuiltinID();
@@ -2083,11 +2549,7 @@ private:
       if (id == clang::Builtin::BI__builtin_object_size ||
           id == clang::Builtin::BI__builtin_dynamic_object_size)
         return;
-      const bool fill = id == clang::Builtin::BImemset ||
-                        id == clang::Builtin::BI__builtin_memset ||
-                        id == clang::Builtin::BI__builtin___memset_chk ||
-                        id == clang::Builtin::BIbzero ||
-                        id == clang::Builtin::BI__builtin_bzero;
+      const bool fill = isFill(call);
       const bool copy = id == clang::Builtin::BImemcpy ||
                         id == clang::Builtin::BI__builtin_memcpy ||
                         id == clang::Builtin::BI__builtin___memcpy_chk ||
@@ -2113,10 +2575,12 @@ private:
             if (target.known && target.named) {
               llvm::SmallVector<Place, 8> fields;
               ownerFields(pointee, target.place, fields);
-              for (const Place &field : fields) {
+              for (const Place &field : fields)
                 dropCheck(flow, field, &call, "is cleared");
+              fields.clear();
+              ownerFields(pointee, target.place, fields, Members::Any);
+              for (const Place &field : fields)
                 flow.owners[field] = OwnerState{.bits = StateNull};
-              }
             }
           }
           // A fill sets its owners to null; a copy was rejected.
@@ -2238,6 +2702,13 @@ private:
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       const Argument &argument = arguments[i];
       const clang::Expr *expression = call.getArg(i);
+      // A struct passed by value is copied, which moves its owners.
+      if (expression->getType()->isRecordType() &&
+          holdsOwners(expression->getType())) {
+        Taken unused;
+        takeRecord(flow, expression, Place{}, How::Moved, &call, unused);
+        continue;
+      }
       switch (argument.effect) {
       case Effect::Consume:
       case Effect::Release:
@@ -2442,11 +2913,18 @@ private:
     const Located destination = placeOf(target);
     if (target->getType()->isRecordType()) {
       if (holdsOwners(target->getType()))
-        copyRecord(flow, destination, target, source, by);
+        assignRecord(flow, destination, target, source, by);
       return;
     }
-    if (!destination.known)
+    if (!destination.known) {
+      if (const auto *member =
+              llvm::dyn_cast<clang::MemberExpr>(target->IgnoreParens());
+          isOwnerType(member != nullptr ? member->getMemberDecl()->getType()
+                                        : target->getType()) &&
+          classify(source).kind != Value::Kind::Null)
+        unknownStore(target);
       return;
+    }
     if (destination.owner) {
       storeOwner(flow, destination, target, source, by, /*drop=*/true);
       return;
@@ -2529,41 +3007,41 @@ private:
               : "keep the result in an owner, and store a reference to it");
   }
 
-  /// A struct that holds owners, copied as a whole: its owners move.
-  void copyRecord(Flow &flow, const Located &destination,
-                  const clang::Expr *target, const clang::Expr *source,
-                  const clang::Stmt *by) {
+  /// A struct that holds owners, assigned as a whole: the owners of its
+  /// value move into it.
+  void assignRecord(Flow &flow, const Located &destination,
+                    const clang::Expr *target, const clang::Expr *source,
+                    const clang::Stmt *by) {
+    if (!destination.known) {
+      unknownStore(target);
+      return;
+    }
+    Taken taken;
+    takeRecord(flow, source, Place{}, How::Stored, by, taken);
+    if (!checkPath(destination, target, How::Replaced))
+      return;
+    if (!destination.named) {
+      endUnnamed(flow, destination, How::Replaced, by);
+      return;
+    }
     llvm::SmallVector<Place, 8> fields;
-    if (destination.known && destination.named)
-      ownerFields(target->getType(), destination.place, fields);
+    ownerFields(target->getType(), destination.place, fields);
     for (const Place &field : fields)
       dropCheck(flow, field, target, "is assigned over");
-    const Value value = classify(source);
-    if (value.kind == Value::Kind::Load && value.place.known &&
-        !checkPath(value.place, source, How::Moved))
-      return;
-    if (value.kind == Value::Kind::Load && value.place.known &&
-        value.place.named) {
-      llvm::SmallVector<Place, 8> moved;
-      ownerFields(source->getType(), value.place.place, moved);
-      for (const Place &field : moved) {
-        OwnerState &state = flow.owners[field];
-        if (state.bits == 0)
-          state = absent(flow, field);
-        state.bits = StateMoved;
-        state.how = How::Stored;
-        state.cause = by;
-        endBelow(flow, field, How::Stored, by);
-      }
-    }
-    if (destination.known && destination.named) {
-      for (const Place &field : fields) {
-        flow.owners[field] =
-            OwnerState{.bits = StateHolds | StateNull, .since = by};
-        eraseBelow(flow, field);
-      }
+    storeRecord(flow, destination, taken, by);
+    if (destination.place.path.empty())
       flow.owners[destination.place].fresh = false;
-    }
+  }
+
+  /// An owner stored in a place the function cannot follow.
+  void unknownStore(const clang::Expr *target) {
+    error(target->getExprLoc(), rule::OwnerPath,
+          "'" + text(target) +
+              "' takes an owner, and this function does not know what owns it",
+          {},
+          "reach it from a parameter or a local through owners; a function "
+          "that returns a pointer into its argument marks that parameter "
+          "'WEAVEC_LIFETIMEBOUND'");
   }
 
   void handleDecl(Flow &flow, const clang::VarDecl &variable,
@@ -2595,59 +3073,27 @@ private:
           init != nullptr ? borrowOf(flow, init) : BorrowState{};
       return;
     }
-    if (!variable.getType()->isRecordType() || !holdsOwners(variable.getType()))
+    if (!holdsOwners(variable.getType()))
       return;
     eraseBelow(flow, located.place);
-    OwnerState record;
-    record.fresh = true;
-    if (init == nullptr) {
-      flow.owners[located.place] = record;
-      return;
-    }
-    const auto *list =
-        llvm::dyn_cast<clang::InitListExpr>(init->IgnoreParens());
-    if (list == nullptr) {
-      // A declaration drops nothing: its owners take the value's.
-      flow.owners[located.place] = record;
-      clang::DeclRefExpr reference(
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-          ast, const_cast<clang::VarDecl *>(&variable), false,
-          variable.getType(), clang::VK_LValue, variable.getLocation());
-      copyRecord(flow, located, &reference, init, by);
-      return;
-    }
-    flow.owners[located.place] = record;
-    initRecord(flow, located, *list, by);
-  }
-
-  /// A struct's initializer list: each owner field takes its value.
-  void initRecord(Flow &flow, const Located &located,
-                  const clang::InitListExpr &visited, const clang::Stmt *by) {
-    const clang::InitListExpr &list =
-        visited.isSyntacticForm() && visited.getSemanticForm() != nullptr
-            ? *visited.getSemanticForm()
-            : visited;
-    const clang::RecordDecl *record = list.getType()->getAsRecordDecl();
-    if (record == nullptr || record->isUnion())
-      return;
-    unsigned index = 0;
-    for (const clang::FieldDecl *field : record->fields()) {
-      if (index >= list.getNumInits())
-        break;
-      const clang::Expr *element = list.getInit(index++);
-      Located inner = located;
-      inner.place.path.push_back(stepOf(field));
-      inner.type = field->getType();
-      inner.owner = isOwnerType(field->getType());
-      if (inner.owner) {
-        if (llvm::isa<clang::ImplicitValueInitExpr>(element))
-          continue;
-        storeOwner(flow, inner, element, element, by, /*drop=*/false);
-      } else if (const auto *nested = llvm::dyn_cast<clang::InitListExpr>(
-                     element->IgnoreParens())) {
-        initRecord(flow, inner, *nested, by);
+    if (!variable.getType()->isRecordType()) {
+      // An array of owners, or of structs that hold them.
+      if (const auto *list = llvm::dyn_cast_or_null<clang::InitListExpr>(
+              init != nullptr ? init->IgnoreParens() : nullptr)) {
+        Taken unused;
+        takeList(flow, *list, Place{}, How::Stored, by, unused);
       }
+      return;
     }
+    OwnerState record;
+    record.fresh =
+        init == nullptr || llvm::isa<clang::InitListExpr>(init->IgnoreParens());
+    flow.owners[located.place] = record;
+    if (init == nullptr)
+      return;
+    Taken taken;
+    takeRecord(flow, init, Place{}, How::Stored, by, taken);
+    storeRecord(flow, located, taken, by);
   }
 
   void handleReturn(Flow &flow, const clang::ReturnStmt &ret) {
@@ -2685,17 +3131,8 @@ private:
       return;
     }
     if (value->getType()->isRecordType() && holdsOwners(value->getType())) {
-      const Value classified = classify(value);
-      if (classified.kind == Value::Kind::Load && classified.place.named) {
-        llvm::SmallVector<Place, 8> fields;
-        ownerFields(value->getType(), classified.place.place, fields);
-        for (const Place &field : fields) {
-          OwnerState &state = flow.owners[field];
-          state.bits = StateMoved;
-          state.how = How::Returned;
-          state.cause = &ret;
-        }
-      }
+      Taken unused;
+      takeRecord(flow, value, Place{}, How::Returned, &ret, unused);
     }
   }
 
@@ -2806,7 +3243,7 @@ private:
                 "' returns",
             locationOf(state.cause),
             "it was " + described(state.how, state.cause) +
-                " here; assign it before returning: '" + name + " = NULL;'");
+                " here; assign it before returning: '" + assignment(place));
     }
   }
 
