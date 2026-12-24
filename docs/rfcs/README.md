@@ -14,7 +14,8 @@ Write an RFC when a change would:
 - change the shadow encoding, frame layout, global redzones, the
   quarantine or the sweep;
 - change the runtime's checked library wrappers, its report kinds or their
-  formats, or the library table (`lib/Core/LibrarySpec.txt`);
+  formats, or the grammar of the library table (`lib/Core/LibrarySpec.txt`;
+  a row for one more function needs none);
 - change the enforcement ledger's format or the driver's `-fweavec-*` flags;
 - add or change an annotation in `resources/include/weavec.h`;
 - change what WeaveC guarantees, including trading soundness for cost.

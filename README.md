@@ -88,17 +88,17 @@ It checks the code it compiles, and not the libraries that another compiler buil
 
 ## Building
 
-You need CMake 3.25, Ninja, a C++20 compiler, and the LLVM and Clang libraries (23 is best, 20 the oldest). The tests also need `lit`.
+You need CMake 3.25, Ninja, Clang, and the LLVM and Clang libraries (23 is best, 20 the oldest). The tests also need `lit`.
 
 ```sh
 # macOS
-brew install llvm ninja lit
+brew install cmake llvm ninja lit
 export WEAVEC_LLVM_PREFIX="$(brew --prefix llvm)"
 
 # Ubuntu / Debian
 wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 23 all
-sudo apt-get install -y ninja-build && pip install lit
-export WEAVEC_LLVM_PREFIX=/usr/lib/llvm-23
+sudo apt-get install -y cmake ninja-build pipx && pipx install lit
+export WEAVEC_LLVM_PREFIX=/usr/lib/llvm-23 CC=clang-23 CXX=clang++-23
 
 # Both
 cmake --preset dev

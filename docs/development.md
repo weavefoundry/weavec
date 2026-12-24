@@ -26,11 +26,13 @@ On Ubuntu or Debian:
 
 ```sh
 wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 23 all
-sudo apt-get install -y ninja-build ccache
-pip install lit==23.1.0
+sudo apt-get install -y cmake ninja-build ccache pipx
+pipx install lit==23.1.0
 export WEAVEC_LLVM_PREFIX=/usr/lib/llvm-23
 export CC=clang-23 CXX=clang++-23
 ```
+
+If CMake says that the runtime must be built with Clang, it found another compiler first. Set `CC` and `CXX`, delete `build/dev`, and configure again.
 
 For any other LLVM, point `CMAKE_PREFIX_PATH` at it. If you build LLVM yourself, use `-DLLVM_ENABLE_PROJECTS=clang -DLLVM_INSTALL_UTILS=ON`.
 
@@ -80,6 +82,17 @@ Set these with `-D`, or in `CMakeUserPresets.json`:
 
 Name tests after the feature, not after an RFC. A correct program that WeaveC stopped gets a `CLEAN` case.
 
+### A row of the library table
+
+The comment at the top of `lib/Core/LibrarySpec.txt` is the grammar. `scripts/check-table.py --extensions` lists functions of your platform's headers that have no row, and `--propose` drafts rows for them. Check a draft against the function's manual page.
+
+The test has a short notation of its own, such as `RW bytes=a1 nullable-if=a1`, and one table for each header or family. Copy the entry of a similar function, then build and run it:
+
+```sh
+cmake --build --preset dev --target WeaveCCoreTests
+build/dev/unittests/WeaveCCoreTests
+```
+
 ### Unit tests
 
 GoogleTest, with one binary for each library. Select tests with `--gtest_filter='GuardExpand*'`. The library table is checked against an expectation that is written by hand for every row.
@@ -108,6 +121,7 @@ lit -a build/dev/test/Guards/heap-overflow.c
 
 A case is a C or C++ program with comments that say where it must stop, and what must stay guarded. `scripts/run-cases.py` builds it, runs it and compares. [test/cases/README.md](../test/cases/README.md) has the grammar.
 
+- `--build-dir build/dev` tests that build. Without it, a build in `build/release` comes first.
 - `--checks verify` keeps every guard that was removed and reports a wrong removal.
 - `--asan` compares with AddressSanitizer.
 
@@ -127,14 +141,14 @@ python3 docs/scripts/check-examples.py --weavec-cc build/dev/bin/weavec-cc
 
 | Command | Checks |
 | --- | --- |
-| `scripts/check-format.sh` | C++ formatting. `scripts/format.sh` applies it |
-| `scripts/check-cmake-format.sh` | CMake formatting |
+| `scripts/check-format.sh` | C++ formatting. `scripts/format.sh` applies it. It needs clang-format 23, since other versions format differently: set `CLANG_FORMAT=clang-format-23` |
+| `scripts/check-cmake-format.sh` | CMake formatting, with `cmake-format` from the `cmakelang` package |
 | `scripts/check-spelling.py` | American English. `--fix` corrects it |
 | `scripts/check-hygiene.py` | Layering, the table and the runtime's exports |
 | `scripts/run-clang-tidy.sh` | clang-tidy, over the compile database |
 | `cmake --workflow --preset ci-debug` | Everything, under AddressSanitizer and UBSan. Run it for changes to the passes |
 
-`pre-commit install` runs the quick ones when you commit.
+`pre-commit install` runs the formatters when you commit. Run the spelling and hygiene checks yourself.
 
 For clangd, link the compile database to where `.clangd` expects it:
 
@@ -153,10 +167,14 @@ weavec-cc -O2 -S -emit-llvm file.c -o -
 **Follow a guard through the optimizer.** The guards start as markers such as `__weavec.guard`, which `GuardInsertPass` adds and `GuardExpandPass` turns into tests:
 
 ```sh
-weavec-cc -O2 -c file.c -mllvm -print-after-all -mllvm -filter-print-funcs=parse 2> passes.txt
+weavec-cc -O2 -c file.c -mllvm -print-after-all -mllvm -filter-print-funcs=<function> 2> passes.txt
 ```
 
-**Ask why an access has no guard.** [The ledger](/reference/ledger/) lists every access of a file with the reason.
+**Ask why an access has no guard.** [The ledger](/reference/ledger/) lists every access of a file with the reason:
+
+```sh
+weavec-cc -O2 -g -fweavec-ledger=out/ -c file.c
+```
 
 **Check that a removal was right.** `-fweavec-checks=verify` keeps removed guards as monitors, and a failure starts with `weavec.proven`.
 

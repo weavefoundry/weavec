@@ -78,6 +78,7 @@ Examples are compiled and sessions are run, so what readers see is what they get
 | `console run`                  | Commands, after `$`, and exactly what they print. A line of `...` stands for any lines |
 | `c accepted`                   | Safe code that compiles. `cpp` works too                                               |
 | `c rejected owner-leak`        | Safe code that this rule rejects                                                       |
+| `c rejected … declared`        | The same, compiled with `-fweavec-safe-bounds=declared`                                |
 
 Check a page, or all of them, with a built compiler:
 
@@ -96,12 +97,13 @@ python3 scripts/check-examples.py --weavec-cc ../build/dev/bin/weavec-cc pages/g
 ## Test it
 
 ```sh
+npm run format:check
 npm test
 npm run build
 npm run test:browser
 ```
 
-The tests also check that the reference has every option, environment variable, kind of report and macro that the sources have. The build fails on a broken link, a missing anchor or a page without a description. The browser tests cover navigation, search, both themes, small screens and accessibility. They need a browser once: `npx playwright install chromium`.
+The tests also check that the reference has every option, environment variable, kind of report and macro that the sources have. The build fails on a broken link, a missing anchor or a page without a description, and when the introduction of `docs/architecture.md` does not link each of its parts. The browser tests cover navigation, search, both themes, small screens and accessibility. They need a browser once: `npx playwright install chromium`.
 
 If you change how code is highlighted, delete `node_modules/.astro` before you build. Astro keeps rendered pages there.
 

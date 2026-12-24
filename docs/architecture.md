@@ -56,7 +56,7 @@ Nothing else changes. A unit compiled with `-fweavec-checks=none` or `-fno-weave
 `configureEnforcement`, in `lib/Frontend/Driver.cpp`, sets these before the parser starts:
 
 - **Locals start as zero.** `-ftrivial-auto-var-init=zero`, for locals up to 4 KiB unless the command line sets its own limit.
-- **Array indexes are checked.** `-fsanitize=array-bounds`, reported through the runtime's own weak handlers, unless the command line already asks for a sanitizer.
+- **Array indexes are checked.** `-fsanitize=array-bounds`, reported through the runtime's own weak handlers. A sanitizer on the command line keeps its own handlers beside it.
 - **Every frame has a line.** Without `-g`, the unit gets line tables (`-gline-tables-only`), and on x86-64 Linux frame pointers. Locals keep their names for the reports. A command line that ends in `-g0` gets none of this.
 - **Lifetimes are marked at every level,** so that a use after scope stops the program at `-O0` too.
 - **glibc's fortified functions are on.** An optimizing build that says nothing about `_FORTIFY_SOURCE` gets `-D_FORTIFY_SOURCE=3`. Darwin's SDK already uses level 2.
@@ -69,7 +69,7 @@ Design: [RFC 0035](rfcs/0035-guard-by-default.md) §1 and amendment 1, [RFC 0036
 
 ### The passes
 
-`registerGuardPasses`, in `lib/Frontend/GuardPass.cpp`, adds five LLVM passes at every optimization level:
+`registerGuardPasses`, in `lib/Frontend/GuardPass.cpp`, adds five LLVM passes. At `-O0` only the first and the last run, and `GuardExpand` places the reference marks as well:
 
 | Pass | Where it runs | What it does |
 | --- | --- | --- |
@@ -94,7 +94,7 @@ i64  __weavec.strlen(ptr string, i64 max, i32 flags, i32 row)
 void __weavec.disjoint(ptr destination, ptr source, i64 length)
 ```
 
-The markers read only the runtime's memory, capture nothing, and are not `willreturn`. The optimizer may not drop or merge them, or move an access past one. It may hoist them and remove duplicates, as it does with loads.
+The markers read only the runtime's memory (`__weavec.strlen` reads its string too), capture nothing, and are not `willreturn`. The optimizer may not drop or merge them, or move an access past one. It may hoist them and remove duplicates, as it does with loads.
 
 `GuardInsert` also puts a `__weavec.scope()` beside each lifetime marker. It writes the runtime's memory, so no guard is hoisted above the start of a local declared in a loop.
 
@@ -193,7 +193,7 @@ A guard of the same base value whose bytes cover it ran on every path to it, wit
 
 ### 6.3 Merged in a block
 
-The guards of one block on one base, at constant offsets within 32 bytes of each other, become one guard at the first of them. Its slow path checks each access it covers, so that a failure still names the right one.
+The guards of one block on one base, at constant offsets that together span at most 64 bytes, become one guard at the first of them. Its slow path checks each access it covers, so that a failure still names the right one.
 
 ### 6.4 Whole loops
 
@@ -273,7 +273,8 @@ Design: [RFC 0035](rfcs/0035-guard-by-default.md) §2.5 and amendment 7, [RFC 00
 - **Strings.** `__weavec_rt_strlen` scans a `str` argument, and fails with `unterminated-string` if no terminator is in reach. A `printf` or `scanf` call with a constant format guards each `%s` argument as a string, and each `%n` as an `int`.
 - **Null** passes where the row accepts it (`null-ok`).
 - **Overlap.** The operands of `memcpy`, and of any row with a `disjoint` clause, must not overlap. If they do, the report is `overlapping-copy`.
-- **Wide strings.** A `wide` row counts in `wchar_t`s. Wide strings are not scanned, which is a known gap.
+- **Wide strings.** A `wide` row counts in `wchar_t`s. `__weavec_rt_wcslen` scans its strings.
+- **Searches.** `strchr`, `memchr` and the other `scan` arguments are guarded after the call, over the bytes that the call read before it stopped.
 
 ### Fortified calls
 
@@ -287,7 +288,7 @@ Some calls cannot be checked from their arguments alone. A row's `wrapper(NAME)`
 | --- | --- |
 | `strcpy`, `strcat`, `sprintf`, `snprintf`, `gets` and their relatives | What the call will write, before it writes |
 | The `scanf` family | What each conversion wrote |
-| `memchr`, `strchr`, `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp` | Only the bytes the call read, up to where it stopped |
+| `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp` | Only the bytes the call read, up to where it stopped |
 | `strtol` to `strtold`, `atoi` and the other number parsers | The bytes the library read, after the call |
 | `free`, `realloc`, `operator delete` | Nothing more: they pass the call's place on to the allocator, for its report |
 | `mmap`, `munmap` | Nothing: they clear the shadow of what they map |

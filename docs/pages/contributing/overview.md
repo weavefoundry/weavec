@@ -34,9 +34,9 @@ Some changes need a design document, an RFC, before any code:
 | Needs an RFC                                     | Does not                                     |
 | ------------------------------------------------ | -------------------------------------------- |
 | What is guarded, or when a guard may be left out | Fixing code so that it does what an RFC says |
-| The allocator, the sweep or the shadow           | Error messages, the driver, the build and CI |
-| A new annotation, or a new kind of report        | Tests and documentation                      |
-| A rule of Safe C or Safe C++                     |                                              |
+| The allocator, the sweep or the shadow           | Error messages, the build and CI             |
+| A new annotation, flag or kind of report         | Tests and documentation                      |
+| A rule of Safe C or Safe C++                     | A row of the library table for a function    |
 
 [The RFC process](/rfcs/process/) explains how. If you are not sure, ask in an issue first.
 

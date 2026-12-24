@@ -53,11 +53,14 @@ links each milestone to the RFC that specifies it.
 Anything that changes what WeaveC guarantees needs an RFC before code:
 
 - what is guarded or how: frames, globals, the sweep, library-call guards and
-  the library table;
+  the grammar of the library table;
 - a rule that removes a guard, or one that safe code has to follow;
 - the runtime's allocator, quarantine, sweep or shadow encoding;
 - a new kind of run-time report, or a report's format;
-- an annotation in `weavec.h`.
+- an annotation in `weavec.h`, or a `-fweavec-*` flag.
+
+A row of the library table that describes a function in the existing grammar
+needs no RFC. Name RFC 0057, which specifies the rows, in the PR.
 
 Copy [`docs/rfcs/0000-template.md`](docs/rfcs/0000-template.md) to
 `docs/rfcs/NNNN-short-title.md` with the next unused number, fill it in (the
@@ -67,7 +70,7 @@ Once there is consensus the RFC is merged as **Accepted**, and implementation
 proceeds in follow-up PRs that reference it.
 [`docs/rfcs/README.md`](docs/rfcs/README.md) has the full process and the index.
 
-Driver, CLI, build, CI, documentation and rendering changes, and bug fixes
+Driver plumbing, build, CI and documentation changes, and bug fixes
 that bring the implementation in line with an accepted RFC, do not need one.
 
 ## Coding standards
@@ -79,10 +82,10 @@ with a few deliberate deviations, all enforced by `.clang-format` / `.clang-tidy
 | ----------------------- | ---------------------- | ------------------------------- |
 | Namespaces              | `lower_case`           | `weavec::core`                  |
 | Types                   | `CamelCase`            | `ModuleContext`, `LedgerRow`    |
-| Functions and methods   | `camelBack`            | `layoutFrame`, `checkEscape`    |
+| Functions and methods   | `camelBack`            | `layoutFrame`, `escapeCheck`    |
 | Variables and members   | `camelBack`            | `tracked`, `ledger`             |
 | Enumerators             | `CamelCase`            | `LedgerRow::Outcome::Guarded`   |
-| Compile-time constants  | `CamelCase`            | `EnforcementLedgerVersion`, `LocalAlign` |
+| Compile-time constants  | `CamelCase`            | `EnforcementLedgerVersion`, `MaxHull`    |
 | Macros                  | `UPPER_CASE`           | `WEAVEC_UNSAFE`                 |
 | Header guards           | `WEAVEC_<PATH>_H`      | `WEAVEC_CORE_LIBRARYSPEC_H`     |
 
