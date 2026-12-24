@@ -34,7 +34,7 @@
   overflow-wrap: anywhere;
 }
 
-/* An option is not cut after its hyphen: scripts/code-breaks.mjs marks what is
+/* An option is not cut after its hyphen: scripts/tidy-html.mjs marks what is
    short enough to move to the next line whole. */
 @media (min-width: 24rem) {
   .sl-markdown-content code.whole:not(:where(.not-content *, td *)) {

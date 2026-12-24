@@ -2,14 +2,14 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { satteri } from '@astrojs/markdown-satteri';
 import { watchContent } from './scripts/watch-content.mjs';
-import { codeBreaks } from './scripts/code-breaks.mjs';
+import { tidyHtml } from './scripts/tidy-html.mjs';
 import { searchScope } from './scripts/search-scope.mjs';
 import { sidebar } from './navigation.mjs';
 
 export default defineConfig({
   site: 'https://weavec.com',
   trailingSlash: 'always',
-  markdown: { processor: satteri({ hastPlugins: [codeBreaks] }) },
+  markdown: { processor: satteri({ hastPlugins: [tidyHtml] }) },
   integrations: [
     watchContent(),
     searchScope(),

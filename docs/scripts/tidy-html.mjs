@@ -1,10 +1,27 @@
-// Where code in the text may break. The styles are in src/styles/prose.css.
+// Small corrections to the HTML that Markdown turns into. The styles for where
+// code may break are in src/styles/prose.css.
 const wordBreak = { type: 'element', tagName: 'wbr', properties: {}, children: [] };
 
-export function codeBreaks() {
+export function tidyHtml() {
   return {
-    name: 'code-breaks',
+    name: 'tidy-html',
     element: [
+      {
+        // A heading cell with nothing in it is no heading.
+        filter: ['th'],
+        visit(node, context) {
+          if (node.children.length === 0)
+            context.replaceNode(node, { ...node, type: 'element', tagName: 'td', children: [] });
+        },
+      },
+      {
+        // A note is part of the text. As a landmark it would need a name of
+        // its own, and pages have several notes with one title.
+        filter: ['aside'],
+        visit(node, context) {
+          context.setProperty(node, 'role', 'note');
+        },
+      },
       {
         // Short code with a hyphen moves to the next line whole.
         filter: ['code'],
