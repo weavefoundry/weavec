@@ -1028,6 +1028,20 @@ bytes at <address>` (the destination is not named); its object line is
     null pointer has no elements whatever its count, and nothing is believed:
     a count stored after its pointer grows alone (amendment 2), and a
     pointer stored after its count is compared with it (§6).
+25. **The last array of a struct inside another ends where it says
+    (issue 99).** Clang's default (`-fstrict-flex-arrays=0`) takes every
+    last array of a struct as one that may run on, so that `o->in.name[i]`
+    with a constant size of eight had no index check, and its guard let it
+    overwrite the member of `*o` that follows `in`, a pointer included. A
+    unit with safe code is now compiled at level 1, where only an array of
+    one element, of none or of no size may run on, unless its command says
+    otherwise. Such an array is compared with its own bytes too where
+    something follows its struct in the object the access names: a member
+    that is not the outer struct's last, an element of an array, a base of a
+    class with members of its own (`memberBounded` in `SafeTypes.cpp`). One
+    reached through a pointer to its own struct alone (`struct one *in =
+    &o->in; in->name[i]`) keeps its guard only: nothing at the access says
+    what follows. Tests `test/Guards/nested-arrays.c`, `nested-arrays.cpp`.
 
 ## Measured gates
 

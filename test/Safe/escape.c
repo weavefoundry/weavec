@@ -1,7 +1,8 @@
 // RFC 0041 §3, §5, rule escape: a parameter is borrowed for the call
 // unless WEAVEC_ESCAPES; it is returned only through a lifetimebound
-// parameter. The address of a local is never an error (§6).
-// RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// parameter. The address of a local may be kept, which places the local on
+// the heap (§6), but not returned (amendment 20).
+// RUN: %weavec_cc -fsyntax-only -Wno-return-stack-address -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stddef.h>
 
@@ -55,4 +56,81 @@ WEAVEC_SAFE struct node *loaded(struct node *n) {
 
 WEAVEC_SAFE long difference(char *s, char *end) {
   return end - s;                 // an integer carries no pointer
+}
+
+WEAVEC_SAFE int *local_result(int x) {
+  int v = x;
+  return &v;                      // expected-error {{the address of local 'v' cannot be returned: it is gone when 'local_result' returns [weavec-safe:escape]}}
+}
+
+WEAVEC_SAFE int *parameter_result(int x) {
+  return &x;                      // expected-error {{the address of parameter 'x' cannot be returned}}
+}
+
+struct pair { int a[4]; int b; };
+WEAVEC_SAFE int *member_result(int x) {
+  struct pair v = {{x}, 0};
+  return x ? &v.a[1] : 0;         // expected-error {{the address of local 'v'}}
+}
+
+WEAVEC_SAFE int *literal_result(int x) {
+  return (int[]){x, 2};           // expected-error {{the address of a compound literal cannot be returned}}
+}
+
+WEAVEC_SAFE char *stepped_result(int x) {
+  char text[8] = "a";
+  text[1] = (char)x;
+  char *end = text;
+  while (*end)
+    ++end;
+  return end;                     // expected-error {{the address of local 'text'}}
+}
+
+WEAVEC_SAFE struct node *passed_result(void) {
+  struct node mine = {0, 1};
+  return pass(&mine);             // expected-error {{the address of local 'mine'}}
+}
+
+struct holder { int n; int *p; };
+WEAVEC_SAFE struct holder held_result(int x) {
+  int v = x;
+  return (struct holder){1, &v};  // expected-error {{the address of local 'v'}}
+}
+
+WEAVEC_SAFE int *scoped_result(int x) {
+  int *p;
+  {
+    int v = x;
+    p = &v;
+  }
+  return p;                       // expected-error {{the address of local 'v'}}
+}
+
+// A static local lasts, and a pointer that may hold something else as well
+// is compared at run time (test/Guards/stack-escape-local.c).
+WEAVEC_SAFE int *static_result(int x) {
+  static int v;
+  v = x;
+  return &v;
+}
+
+WEAVEC_SAFE int *mixed_result(int *q WEAVEC_LIFETIMEBOUND, int x) {
+  int v = x;
+  int *p = &v;
+  if (*p < 3)
+    p = q;
+  return p;
+}
+
+WEAVEC_SAFE int *cleared_result(int x) {
+  int v = x;
+  int *p = &v;
+  x = *p;
+  p = 0;
+  return x ? p : 0;
+}
+
+WEAVEC_SAFE long offset_result(int i) {
+  int v[4] = {0};
+  return &v[i & 3] - v;
 }

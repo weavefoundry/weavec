@@ -1439,6 +1439,20 @@ building it and from what the gates found. They override the body.
       a safe function that takes a `void *` and writes bytes behind it is
       not seen from its caller; that conversion is the next design's
       (`test/Safe/cxx-pointer-bytes.cpp`).
+19. **An access through a null pointer (J.2 items 18 and 39; issue 111).**
+    The list said that one stops, with `null-dereference` or a fault, and in
+    a fast unit nothing but the fault does: the access has no guard. But
+    where LLVM can tell that the pointer is null, once a callee is inlined,
+    it takes the access to be unreachable or its value to be undefined, and
+    the program went on with whatever a register held. Every function of a
+    unit compiled with `-fweavec-safe`, and a safe function of any other,
+    now has LLVM's `null_pointer_is_valid`, and nothing says there that a
+    parameter, a result or a loaded pointer is not null (`nonnull`,
+    `!nonnull`; `defineNull`, GuardDefine.cpp), so the access is made and
+    the lowest page faults. A reference keeps `dereferenceable`, which the
+    believed accesses of RFC 0045 read. Clang's option for the same
+    (`-fno-delete-null-pointer-checks`) is not used, as it takes
+    `dereferenceable` from `this`. Test: `test/Guards/null-safe.c`.
 
 ## Measured gates
 

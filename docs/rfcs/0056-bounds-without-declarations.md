@@ -1055,6 +1055,21 @@ building it and from what S0 and the gates found. They override the body.
     and stopped on Darwin, where the call is the library's. A safe function's call of such a definition now gets the
     row's guards at the call, which the bounds it holds or finds replace
     (`guardLibraryCalls`, `test/Guards/found-bounds-members.c`).
+39. **A member's bound holds at a constant offset, from an element and in a
+    library call** (with RFC 0042 amendment 24). Three gaps of amendment 29.
+    LLVM's own walk to a pointer's base goes through `__weavec.object`,
+    whose argument is `returned`, so a guard at a constant distance past a
+    member of a global, a local or a reference (`int *p = g.a; p[2]`) was
+    proved inside the whole object and removed; the passes' walk now stops
+    at an object the bytes are not inside (`strippedBase`). `&s->a[i]` had no
+    mark, as `s->a[i]` has its index check, and so reached past `a` when
+    moved; it is now bounded by the array it names an element of, the whole
+    one for `&m[0][0]`, which C code walks. And a member passed to a library
+    function is marked too: the field limit covers only the first argument a
+    call writes, and only when LLVM still names the member (a global's
+    address is a constant that does not); the limit is now the rest of the
+    marked object where there is one. A row passed to a library function
+    (`memset(m[0], 0, sizeof m)`) is bounded by the whole array.
 
 ## Measured gates
 

@@ -28,7 +28,8 @@
 #              | 'null-if-zero(' term ')' | 'release' | 'realloc'
 #              | 'scan' | 'scan(' term ')' | 'owner' | 'kept'
 #   result   ::= 'void' | 'int' [ ':value(' term ')' ]
-#              | 'ptr' [ ':owned' | ':str' | ':bytes(' term ')' | ':of(a' N ')' ]
+#              | 'ptr' [ ':owned' | ':str' | ':bytes(' term ')' | ':of(a' N ')'
+#                      | ':table(' INT ',' INT ')' ]
 #   gkind    ::= 'handle' | 'str' | 'strings' | 'object'
 #   clause   ::= 'disjoint(' INT ',' INT ',' term ')' | 'wide'
 #              | 'printf(' INT ',' INT ')' | 'scanf(' INT ',' INT ')'
@@ -86,6 +87,10 @@
 #                    These are what a declared contract's result lowers to
 #                    (WEAVEC_FOREIGN, section 4.1); a row of this file says
 #                    them where they hold.
+#   ptr:table(M,N)   the result points to a pointer into a table of the
+#                    library's, which has M bytes before the place it points
+#                    to and N from there on. Safe code that indexes the table
+#                    (the macros of <ctype.h>) is compared with them.
 #   value(t)         the result equals t (strlen: strlen(a0)); a call whose
 #                    result only a value computes from what it reads is
 #                    replaced by the guards that compute t.
@@ -1273,12 +1278,13 @@ pvalloc (int) -> ptr:owned;
 malloc_usable_size (handle) -> int;
 malloc_info (int, handle) -> int;
 
-# errno, and glibc's tables of <ctype.h>.
+# errno, and glibc's tables of <ctype.h>, of 2 and of 4 bytes for each of
+# -128 to 255.
 __error () -> ptr;
 __errno_location () -> ptr;
-__ctype_b_loc () -> ptr;
-__ctype_tolower_loc () -> ptr;
-__ctype_toupper_loc () -> ptr;
+__ctype_b_loc () -> ptr:table(256, 512);
+__ctype_tolower_loc () -> ptr:table(512, 1024);
+__ctype_toupper_loc () -> ptr:table(512, 1024);
 
 # <setjmp.h>: glibc's setjmp is _setjmp, its sigsetjmp __sigsetjmp.
 setjmp (w) -> int;

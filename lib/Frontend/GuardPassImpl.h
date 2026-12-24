@@ -123,6 +123,15 @@ inline constexpr unsigned MarkerHeapString = 1U << 19U;
 [[nodiscard]] std::optional<std::uint64_t>
 exactSize(const llvm::Value *object, const llvm::DataLayout &layout);
 
+/// What `pointer` is a constant offset from, that offset added to `offset`;
+/// null when the `width` bytes at `pointer` do not lie inside an object of
+/// known size on the way (`checkedObject`: a checked conversion's, or the
+/// array member a pointer was made from).
+[[nodiscard]] const llvm::Value *strippedBase(const llvm::Value *pointer,
+                                              std::uint64_t width,
+                                              llvm::APInt &offset,
+                                              const llvm::DataLayout &layout);
+
 /// Whether `width` bytes at a constant `offset` lie inside `object`.
 [[nodiscard]] bool insideAt(const llvm::Value *object, std::int64_t offset,
                             std::uint64_t width,
@@ -370,6 +379,9 @@ inline void appendRun(ShadowRuns &runs, std::uint64_t count,
 void defineSafe(ModuleContext &module, llvm::Function &function);
 /// RFC 0051 §2.3: in a unit with a safe function, no allocation call says
 /// that its block's bytes are undefined (nor zeroes: a program's own
+/// RFC 0051: an access through a null pointer faults, in every function of
+/// a unit compiled with -fweavec-safe and in any other's safe functions.
+void defineNull(const ModuleContext &module, llvm::Module &ir);
 /// allocator may serve it), so that the optimizer loads them.
 void defineAllocations(ModuleContext &module, llvm::Module &ir);
 /// RFC 0051 §5: the unit's record of what its safe code believes of the

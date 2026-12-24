@@ -1456,6 +1456,14 @@ public:
                          &function);
       return true;
     }
+    if (const auto own = ownStorage(*value, /*all=*/false))
+      report(value->getExprLoc(), rule::Escape,
+             "the address of " + *own +
+                 " cannot be returned: it is gone when "
+                 "'" +
+                 function.getNameAsString() + "' returns",
+             "return the value, write it through a pointer the caller "
+             "passes, or allocate it and return a WEAVEC_OWNED pointer");
     for (const clang::NamedDecl *origin : originsOf(value))
       if (!origin->hasAttr<clang::LifetimeBoundAttr>() ||
           !llvm::isa<clang::ParmVarDecl>(origin)) {
@@ -1614,6 +1622,9 @@ private:
   Report report;
   /// RFC 0049: the unit's fix planner (null: no fixes).
   FixPlanner *fixes = nullptr;
+  /// Local pointer variables that always point into the function's own
+  /// storage (`ownStorage`), and what they point into.
+  llvm::DenseMap<const clang::VarDecl *, std::string> localOwn;
   /// Locals that may hold a pointer to more than one object.
   llvm::DenseMap<const clang::VarDecl *, bool> localBounded;
   llvm::DenseMap<const clang::VarDecl *, Origins> localOrigins;
@@ -1638,6 +1649,23 @@ private:
     for (const clang::VarDecl *variable : addressed)
       localBounded[variable] =
           boundedBy(annotationsOf(variable->getType(), ast));
+    // (A pointer that may hold something else as well is the run time's.)
+    for (bool changed = !cxx; changed;) {
+      changed = false;
+      for (const auto &[variable, values] : assigned) {
+        if (addressed.contains(variable) || localOwn.contains(variable) ||
+            values.empty())
+          continue;
+        std::optional<std::string> own;
+        for (const clang::Expr *value : values)
+          if (own = ownStorage(*value, /*all=*/true); !own)
+            break;
+        if (own) {
+          localOwn[variable] = *own;
+          changed = true;
+        }
+      }
+    }
     collectTyped(function.getBody());
     for (bool changed = true; changed;) {
       changed = false;
@@ -1813,6 +1841,103 @@ private:
       return bounded(conditional->getTrueExpr()) &&
              bounded(conditional->getFalseExpr());
     return false;
+  }
+
+  /// What `value` points into when it is an address in the function's own
+  /// storage, which is gone when it returns: a local, a parameter or a
+  /// compound literal. With `all`, on every path of `value`; otherwise on
+  /// some path a `?:` of it takes, which is as wrong to return.
+  std::optional<std::string> ownStorage(const clang::Expr &value,
+                                        bool all) const {
+    const clang::Expr *e = value.IgnoreParens();
+    if (e->getType()->isRecordType())
+      if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(
+              e->IgnoreParenImpCasts()))
+        e = literal->getInitializer()->IgnoreParens();
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e)) {
+      // A struct returned by value, with such an address in it.
+      for (const clang::Expr *each : list->inits())
+        if (const auto own = ownStorage(*each, all))
+          return own;
+      return std::nullopt;
+    }
+    if (!e->getType()->isPointerType())
+      return std::nullopt;
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
+      if (cast->getCastKind() == clang::CK_ArrayToPointerDecay)
+        return ownObject(*cast->getSubExpr());
+      if (cast->getCastKind() == clang::CK_LValueToRValue) {
+        const clang::VarDecl *variable = localPointerOf(cast->getSubExpr());
+        const auto found = localOwn.find(variable);
+        return variable != nullptr && found != localOwn.end()
+                   ? std::optional(found->second)
+                   : std::nullopt;
+      }
+      return ownStorage(*cast->getSubExpr(), all);
+    }
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e))
+      return op->getOpcode() == clang::UO_AddrOf ? ownObject(*op->getSubExpr())
+             : op->isIncrementDecrementOp() ? ownStorage(*op->getSubExpr(), all)
+                                            : std::nullopt;
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (op->isAdditiveOp())
+        return ownStorage(op->getLHS()->getType()->isPointerType()
+                              ? *op->getLHS()
+                              : *op->getRHS(),
+                          all);
+      return op->getOpcode() == clang::BO_Assign ||
+                     op->getOpcode() == clang::BO_Comma
+                 ? ownStorage(*op->getRHS(), all)
+                 : std::nullopt;
+    }
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
+      const auto first = ownStorage(*conditional->getTrueExpr(), all);
+      const auto second = ownStorage(*conditional->getFalseExpr(), all);
+      return all && !(first && second) ? std::nullopt : first ? first : second;
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      if (callee == nullptr)
+        return std::nullopt;
+      const auto match =
+          callee->isDefined() || callee->getDeclName().isEmpty()
+              ? std::nullopt
+              : core::LibrarySpec::shipped().lookup(callee->getNameAsString(),
+                                                    call->getNumArgs());
+      for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
+           ++i)
+        if (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>() ||
+            (match && match->entry != nullptr && match->entry->resultOf == i))
+          if (const auto own = ownStorage(*call->getArg(i), all))
+            return own;
+    }
+    return std::nullopt;
+  }
+
+  /// `ownStorage` for the address of `lvalue`.
+  std::optional<std::string> ownObject(const clang::Expr &lvalue) const {
+    const clang::Expr *e = lvalue.IgnoreParens();
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+      return member->isArrow() ? ownStorage(*member->getBase(), true)
+                               : ownObject(*member->getBase());
+    if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(e))
+      return ownStorage(*subscript->getBase(), true);
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e);
+        op != nullptr && op->getOpcode() == clang::UO_Deref)
+      return ownStorage(*op->getSubExpr(), true);
+    if (llvm::isa<clang::CompoundLiteralExpr>(e))
+      return "a compound literal";
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e);
+    const auto *variable =
+        reference != nullptr
+            ? llvm::dyn_cast<clang::VarDecl>(reference->getDecl())
+            : nullptr;
+    if (variable == nullptr || !variable->hasLocalStorage())
+      return std::nullopt;
+    return (llvm::isa<clang::ParmVarDecl>(variable) ? "parameter '"
+                                                    : "local '") +
+           variable->getNameAsString() + "'";
   }
 
   /// The borrowed parameters `expression` may derive from (§5).
@@ -2669,8 +2794,9 @@ private:
   llvm::DenseSet<const clang::CastExpr *> containerCasts;
 
   void single(clang::SourceLocation at, const clang::Expr *pointer) {
-    // A system header's macro (glibc's ctype through __ctype_b_loc) is not
-    // the program's to annotate; its access keeps its guard.
+    // A system header's macro is not the program's to annotate: its access
+    // keeps its guard, or has the bound the table states (`ptr:table`,
+    // glibc's ctype through __ctype_b_loc).
     if (ast.getSourceManager().isInSystemMacro(at))
       return;
     // RFC 0054 §2.1 (c): container_of's subtraction is checked where its

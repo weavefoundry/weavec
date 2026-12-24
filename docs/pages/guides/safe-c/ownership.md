@@ -363,7 +363,7 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 
 You can take the address of a local, and pass it to a function that keeps it. The compiler then puts the local on the heap, so a pointer that is kept too long still reaches only that object. `-Rpass=weavec-safe` lists the locals it moved.
 
-Returning the address is a mistake, which Clang warns about when it can see it. The program should stop with `stack-escape`. Today it returns a null pointer instead, and an optimized fast build [can read through that](https://github.com/weavefoundry/weavec/issues/111). `-Werror=return-stack-address` turns the warning into an error.
+Returning the address is a mistake, since the local is gone when the function returns. The compiler rejects it where it can see it ([`escape`](/reference/rules/escape/)). Where the pointer took a longer way, through a struct or a call, the program stops at the `return` with [`stack-escape`](/reference/reports/#stack-escape), in the fast build too.
 
 ## The rules behind this
 

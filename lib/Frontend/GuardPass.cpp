@@ -70,6 +70,44 @@ bool insideAt(const llvm::Value *object, std::int64_t offset,
          width <= *size - static_cast<std::uint64_t>(offset);
 }
 
+const llvm::Value *strippedBase(const llvm::Value *pointer, std::uint64_t width,
+                                llvm::APInt &offset,
+                                const llvm::DataLayout &layout) {
+  const unsigned bits = offset.getBitWidth();
+  while (true) {
+    // One step at a time: LLVM's own walk goes through the marker, whose
+    // argument is `returned`, and forgets its size.
+    llvm::APInt from(bits, 0);
+    if (const auto *gep = llvm::dyn_cast<llvm::GEPOperator>(pointer)) {
+      if (gep->getType()->isVectorTy() ||
+          !gep->accumulateConstantOffset(layout, from))
+        return pointer;
+      offset += from;
+      pointer = gep->getPointerOperand();
+      continue;
+    }
+    if (const auto size = checkedObject(*pointer)) {
+      if (offset.isNegative() || offset.getActiveBits() > 63 ||
+          offset.getZExtValue() > *size ||
+          width > *size - offset.getZExtValue())
+        return nullptr;
+      pointer = llvm::cast<llvm::CallInst>(pointer)->getArgOperand(0);
+      continue;
+    }
+    const llvm::Value *next = nullptr;
+    if (const auto *call = llvm::dyn_cast<llvm::CallBase>(pointer))
+      next = call->getReturnedArgOperand();
+    else if (const auto *cast = llvm::dyn_cast<llvm::BitCastOperator>(pointer))
+      next = cast->getOperand(0);
+    else if (const auto *alias = llvm::dyn_cast<llvm::GlobalAlias>(pointer);
+             alias != nullptr && !alias->isInterposable())
+      next = alias->getAliasee();
+    if (next == nullptr)
+      return pointer;
+    pointer = next;
+  }
+}
+
 /// The lifetime marker `instruction` is of `alloca`: +1 a start, -1 an end,
 /// 0 none.
 static int markerFor(const llvm::Instruction &instruction,
@@ -1227,6 +1265,7 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
     if (!guard::skips(function) && guard::isSafe(context, function))
       safe.push_back(&function);
   // RFC 0048 §5.1: the locals whose address is kept, in every function.
+  guard::defineNull(context, module);
   if (options.safe != nullptr && options.safe->cxx)
     for (llvm::Function &function : module)
       if (!guard::skips(function))
