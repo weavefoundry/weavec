@@ -2288,6 +2288,87 @@ private:
            sameBase(member->getBase(), base);
   }
 
+  /// The local struct that `base` is in, or that it points to, if `block`
+  /// declares it and all of it is zero there: a local that is not copied
+  /// from another, or a pointer to an allocation (the runtime zeroes it).
+  static const clang::VarDecl *startedIn(const clang::CompoundStmt &block,
+                                         const clang::Expr *base) {
+    base = base->IgnoreParenImpCasts();
+    bool arrow = base->getType()->isPointerType();
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(base)) {
+      // (Below another pointer is another object.)
+      if (arrow)
+        return nullptr;
+      arrow = member->isArrow();
+      base = member->getBase()->IgnoreParenImpCasts();
+    }
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(base);
+    const auto *variable =
+        reference == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+    if (variable == nullptr || !variable->hasLocalStorage() ||
+        llvm::none_of(block.body(), [&](const clang::Stmt *each) {
+          const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(each);
+          return declaration != nullptr &&
+                 llvm::is_contained(declaration->decls(), variable);
+        }))
+      return nullptr;
+    const clang::Expr *init = variable->getInit();
+    if (!arrow)
+      return variable->getType()->isRecordType() &&
+                     (init == nullptr || llvm::isa<clang::InitListExpr>(
+                                             init->IgnoreParenImpCasts()))
+                 ? variable
+                 : nullptr;
+    const auto *call =
+        init == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::CallExpr>(init->IgnoreParenCasts());
+    const clang::FunctionDecl *callee =
+        call == nullptr ? nullptr : call->getDirectCallee();
+    return callee != nullptr && callee->hasAttr<clang::AllocSizeAttr>() &&
+                   callee->getBuiltinID() != clang::Builtin::BIrealloc
+               ? variable
+               : nullptr;
+  }
+
+  /// Whether `block` sets up a struct that starts as zero, and `assignment`
+  /// gives it the only count it has there, before or after one of `pointers`
+  /// is assigned: `s->p = calloc(n, …); if (!s->p) return …; s->n = n;`. The
+  /// pair is never wrong meanwhile, since a count of 0 is true of any
+  /// pointer and a null pointer has no elements whatever its count; and what
+  /// each store says is compared with the block when it runs.
+  static bool startsPair(const clang::CompoundStmt &block,
+                         const clang::MemberExpr &count,
+                         const clang::Expr &assignment,
+                         llvm::ArrayRef<const clang::FieldDecl *> pointers) {
+    if (startedIn(block, count.getBase()) == nullptr)
+      return false;
+    bool pointer = false;
+    bool again = false;
+    const auto look = [&](const auto &self, const clang::Stmt *in) -> void {
+      if (in == nullptr)
+        return;
+      pointer = pointer || assignsPointer(in, pointers, count.getBase());
+      if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(in);
+          op != nullptr && op->isAssignmentOp() && op != &assignment)
+        if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+                op->getLHS()->IgnoreParenImpCasts());
+            member != nullptr &&
+            member->getMemberDecl() == count.getMemberDecl()) {
+          const auto *zero = llvm::dyn_cast<clang::IntegerLiteral>(
+              op->getRHS()->IgnoreParenCasts());
+          again = again || op->getOpcode() != clang::BO_Assign ||
+                  zero == nullptr || zero->getValue() != 0;
+        }
+      for (const clang::Stmt *child : in->children())
+        self(self, child);
+    };
+    look(look, &block);
+    return pointer && !again;
+  }
+
   /// `counted-pair`: a count is assigned in the statement next to its
   /// pointer's, the second of the two calling nothing, or stepped by `++`,
   /// `--`, `+=`, `-=` or set to 0 alone (checked at run time).
@@ -2321,6 +2402,8 @@ private:
       if (block == nullptr)
         statement = label;
     }
+    if (block != nullptr && startsPair(*block, *member, assignment, pointers))
+      return;
     if (block != nullptr) {
       const clang::Stmt *previous = nullptr;
       for (const auto *it = block->body_begin(); it != block->body_end();

@@ -1437,6 +1437,27 @@ int grow(struct vec *v) {
 
 Allocate into a local first and test it. Then assign the pointer and its count, in either order, with nothing in between.
 
+A new struct is all zeros, so its count can be set once at any point in the block that makes it. The test can stay where it belongs:
+
+```c accepted
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
+struct vec *WEAVEC_OWNED vec_new(size_t cap) {
+  struct vec *v = malloc(sizeof *v);
+  if (v == NULL)
+    return NULL;
+  v->data = calloc(cap, sizeof *v->data);
+  if (v->data == NULL) {
+    free(v);
+    return NULL;
+  }
+  v->cap = cap;
+  return v;
+}
+```
+
 A count can change alone by a step, as in `n++`, `n -= k` or `n = 0`. That is checked when it runs.
 
 ### In C++
