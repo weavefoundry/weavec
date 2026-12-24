@@ -114,7 +114,7 @@ void inserters(std::vector<int> &v, const std::vector<int> &from) {
   auto out = std::back_inserter(v);
   int &a = v[0];
   *out = 3;
-  a = 1; // expected-error {{'a' points into 'v', which the call to 'operator=' may reach through '* out' [weavec-safe:stale-borrow]}}
+  a = 1; // expected-error {{'a' points into 'v', which the call to 'operator=' may reach through '*out' [weavec-safe:stale-borrow]}}
   int &b = v[0];
   std::copy(from.begin(), from.end(), out);
   b = 1; // expected-error {{'b' points into 'v', which the call to 'copy' may reach through 'out' [weavec-safe:stale-borrow]}}

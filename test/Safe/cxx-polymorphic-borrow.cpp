@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <weavec.h>
 
 struct Shape {
   virtual ~Shape() = default;
@@ -128,3 +129,25 @@ const Shape &local() {
   return *s; // expected-error {{what is returned points into 's', which does not outlive the function [weavec-safe:escape]}}
 }
 } // namespace functions
+
+// What a function changes through the object it is lent leaves the object's
+// own borrow as good as a call on the object does.
+struct Engine {
+  virtual ~Engine() = default;
+  virtual int run(int) = 0;
+};
+std::unique_ptr<Engine> makeEngine(std::string &log WEAVEC_LIFETIMEBOUND);
+int valueOf(Engine &engine, int x) { return engine.run(x); }
+int lentAgain() {
+  std::string log;
+  auto engine = makeEngine(log);
+  const int first = valueOf(*engine, 1);
+  return first + valueOf(*engine, 2) + engine->run(3);
+}
+std::size_t lentOver() {
+  std::string log;
+  auto engine = makeEngine(log);
+  const std::string_view text = log;
+  valueOf(*engine, 1);
+  return text.size(); // expected-error {{'text' points into 'log', which the call to 'valueOf' may reach through '*engine' [weavec-safe:stale-borrow]}}
+}

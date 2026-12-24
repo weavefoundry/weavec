@@ -2542,6 +2542,9 @@ private:
     llvm::raw_string_ostream out(text);
     expression->IgnoreParenImpCasts()->printPretty(out, nullptr,
                                                    ast.getPrintingPolicy());
+    // (`operator*` of a class is printed with a space.)
+    if (llvm::StringRef(text).starts_with("* "))
+      text.erase(1, 1);
     if (text.size() > 40)
       text = text.substr(0, 37) + "...";
     return "'" + text + "'";
@@ -2859,10 +2862,14 @@ private:
         if (const auto found = flow.borrows.find(variable);
             found != flow.borrows.end() &&
             !variable->getType()->isReferenceType() &&
-            !variable->getType()->isPointerType())
+            !variable->getType()->isPointerType()) {
+          // (What is changed through it leaves it as good, as a call on it
+          // does.)
+          value.through.push_back(variable);
           for (const Loan &inner : found->second.loans)
             if (!inner.root.beyond)
               value.add(inner);
+        }
     return value;
   }
 
