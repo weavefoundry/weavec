@@ -816,6 +816,16 @@ building it and from what S0 and the gates found. They override the body.
     switch of alternative: RFC 0044 ends borrows only at changes of objects
     that hold owners. Found while writing the tests; future work with the
     other storage that changes type in place.
+13. **A copy of a view is a view of the same (§6, §4.1).** A value a member
+    function of the program returns whose class cannot name what the object
+    owns, but can name what the object's own views do, holds those views'
+    loans and none of the object (`Token next() const` of a lexer over a
+    `std::string_view`; `Line line() const { return line_; }`). A call that
+    may write through a view it reaches ends only the borrows of what such a
+    view could name and an object of a type that is not `const` could own.
+    A view given by reference to a member function of the program, its
+    implicit assignment included, is stored: `token = Token{text, 1}` gave
+    `token` nothing, and a use after `text` died was accepted.
 
 ## Measured gates
 

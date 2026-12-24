@@ -1197,7 +1197,18 @@ private:
       // returns by value borrows its object only if its type could. (A
       // reference or a pointer to a base points into the object, as one to
       // any class does: `*p`, `p.get()`, `shapes[0]`.)
-      value.add(through(flow, call.object, namesView));
+      Value given = through(flow, call.object, namesView);
+      // RFC 0052 §3: a view a member function returns by value, whose type
+      // could name nothing the object owns (a token's text, of a parser that
+      // owns none), points where the object's own views do.
+      const clang::CXXRecordDecl *made =
+          expression->getType()->getAsCXXRecordDecl();
+      if (!names && !constructs && made != nullptr &&
+          !kinds.erased(expression->getType()) && call.method != nullptr &&
+          !isLibrary(*call.method) && kinds.tracked(objectType(call)) &&
+          !kinds.mayBorrow(made, objectType(call)))
+        given = seenThrough(viewOf(flow, objectOf(flow, call)), *made);
+      value.add(given);
     }
     // §7: but what it copies out of a local that was given a callable with a
     // borrow, it takes from its caller.
@@ -1352,6 +1363,22 @@ private:
     return llvm::any_of(targets, [&](clang::QualType target) {
       return kinds.reachesShared(given, target);
     });
+  }
+
+  /// What a view of class `made`, copied out of a view that points at
+  /// `value`'s loans, points at: an object it could name, or into it.
+  [[nodiscard]] Value seenThrough(Value value,
+                                  const clang::CXXRecordDecl &made) {
+    for (Loan &loan : value.loans) {
+      if (loan.depth != 0 || loan.root.beyond)
+        continue;
+      const clang::QualType root = rootType(loan.root);
+      if (root.isNull() || !kinds.pointsAt(&made, root))
+        loan.depth = 1;
+    }
+    Value unique;
+    unique.add(value);
+    return unique;
   }
 
   /// RFC 0052 §3: a reference or pointer to `type` is at a root only if the
@@ -1569,13 +1596,15 @@ private:
 
   enum class Ends : std::uint8_t { Into, All };
 
-  static void invalidate(Flow &flow, const Value &objects, Ends ends,
-                         End::Why why, clang::SourceLocation at,
-                         const clang::NamedDecl *by,
-                         const clang::Expr *with = nullptr) {
+  static void
+  invalidate(Flow &flow, const Value &objects, Ends ends, End::Why why,
+             clang::SourceLocation at, const clang::NamedDecl *by,
+             const clang::Expr *with = nullptr,
+             llvm::function_ref<bool(const clang::VarDecl &)> only = nullptr) {
     for (auto &[variable, borrow] : flow.borrows) {
       if (borrow.end.why != End::Why::None ||
-          llvm::is_contained(objects.through, variable))
+          llvm::is_contained(objects.through, variable) ||
+          (only && !only(*variable)))
         continue;
       for (const Loan &loan : borrow.loans) {
         // A change of an object ends what points into it, not what points
@@ -2083,6 +2112,26 @@ private:
                               argument.expression->getType(), index, count);
   }
 
+  /// What an object a member function of the program is called on takes from
+  /// a view the function is lent (`token = Token{text, 1}`, whose implicit
+  /// assignment takes a reference): not its address, but a copy, which points
+  /// where the view does.
+  [[nodiscard]] Value copiedView(const Flow &flow,
+                                 const clang::Expr *expression,
+                                 const Call &into) {
+    const bool pointer = expression->getType()->isPointerType();
+    const clang::QualType view = pointer
+                                     ? expression->getType()->getPointeeType()
+                                     : expression->getType();
+    if (into.object == nullptr || view->isPointerType() ||
+        !kinds.tracked(view) || onlyPolymorphic(view) ||
+        !kinds.tracked(objectType(into)) ||
+        !kinds.mayBorrowThrough(objectType(into)->getAsCXXRecordDecl(), view))
+      return {};
+    return pointer ? viewOf(flow, pointee(flow, expression))
+                   : points(flow, expression);
+  }
+
   [[nodiscard]] Value storedBy(const Flow &flow, const Call::Argument &argument,
                                const Call *into) {
     const clang::Expr *expression = argument.expression;
@@ -2099,7 +2148,7 @@ private:
         !sends(argument.parameter) &&
         (into->method == nullptr ||
          !CxxKinds::aliased(into->method->getParent())))
-      return {};
+      return copiedView(flow, expression, *into);
     if (given->isPointerType())
       return given->isFunctionPointerType() ? Value{}
                                             : pointee(flow, expression);
@@ -5623,6 +5672,12 @@ private:
     if (constructs ||
         (call.callee != nullptr && isLibrary(*call.callee) && !givenCallable))
       return;
+    // (Only what an object the view leads to may own.)
+    const auto through = [&](clang::QualType view) {
+      return [this, view](const clang::VarDecl &borrow) {
+        return kinds.endsThrough(view, borrow.getType());
+      };
+    };
     for (const Call::Argument &argument : call.arguments)
       if (writable(argument.expression->getType()))
         invalidate(flow,
@@ -5630,7 +5685,8 @@ private:
                                     ? known(flow, argument.expression)
                                     : points(flow, argument.expression)),
                    Ends::Into, End::Why::Reached, call.at, call.callee,
-                   argument.expression);
+                   argument.expression,
+                   through(argument.expression->getType()));
     if (writesThroughObject(call)) {
       Value reached;
       if (llvm::isa<clang::CXXThisExpr>(call.object->IgnoreParenImpCasts())) {
@@ -5647,7 +5703,8 @@ private:
       }
       // (A virtual call names the object it reaches through.)
       invalidate(flow, reached, Ends::Into, End::Why::Reached, call.at,
-                 call.method, call.method->isVirtual() ? call.object : nullptr);
+                 call.method, call.method->isVirtual() ? call.object : nullptr,
+                 through(objectType(call)));
     }
   }
 

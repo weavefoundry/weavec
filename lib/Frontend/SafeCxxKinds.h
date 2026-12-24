@@ -96,13 +96,16 @@ struct HeldGuard {
   bool operator==(const HeldGuard &) const = default;
 };
 
-/// How `CxxKinds::search` takes an object: a private part of an owner
+/// How a question about types takes an object: a private part of an owner
 /// (`owned`), of just its type (`exact`), and what a shared pointer points to
 /// as no part of what holds the pointer (`alone`).
 struct Taken {
   bool owned = false;
   bool exact = false;
   bool alone = false;
+  /// For `pointees`: everything an object may lead to (what a shared pointer
+  /// points to, which has other owners; a derived class's members).
+  bool all = false;
 };
 
 class CxxKinds {
@@ -232,7 +235,7 @@ public:
   [[nodiscard]] bool pointsTo(clang::QualType type,
                               llvm::SmallVectorImpl<clang::QualType> &named) {
     Seen seen;
-    return pointees(type, named, seen, 0, false);
+    return pointees(type, named, seen, 0);
   }
   /// §2: two threads may use one object of `type` at once.
   [[nodiscard]] bool shareable(clang::QualType type) {
@@ -501,7 +504,7 @@ public:
                                       clang::QualType given) {
     llvm::SmallVector<clang::QualType, 4> named;
     Seen seen;
-    if (!pointees(given, named, seen, 0, false))
+    if (!pointees(given, named, seen, 0))
       return true;
     // RFC 0053 §5: or keep copies of the view's elements, which point
     // where they do (a vector made from a list of pointers or of
@@ -1004,7 +1007,10 @@ public:
   /// `const_iterator`). A type that erases what it holds is not read here:
   /// what a callable may change is read from its body, and one the
   /// function cannot see is believed (RFC 0052 §5.2).
-  [[nodiscard]] bool writesThrough(clang::QualType type, unsigned depth = 0) {
+  /// An owner's pointers to its own blocks (a `std::vector`'s) are no views:
+  /// only what is in the blocks may write.
+  [[nodiscard]] bool writesThrough(clang::QualType type, unsigned depth = 0,
+                                   Taken how = {}) {
     type = type.getNonReferenceType();
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
@@ -1023,23 +1029,96 @@ public:
       return false;
     // RFC 0053 §6 (D5): a class derived from a polymorphic one may write
     // through what it holds.
-    if (derivable(*record))
+    if (!how.exact && derivable(*record))
       return true;
-    if (const auto found = writers.find(record); found != writers.end())
-      return found->second;
-    writers[record] = false;
-    bool writes = false;
-    for (const clang::CXXBaseSpecifier &base : record->bases())
-      writes = writes || writesThrough(base.getType(), depth + 1);
-    for (const clang::FieldDecl *field : record->fields()) {
-      const clang::QualType member = field->getType();
-      writes = writes || (member->isReferenceType()
-                              ? !member->getPointeeType().isConstQualified() &&
-                                    !member->getPointeeType()->isFunctionType()
-                              : writesThrough(member, depth + 1));
+    return held(how.owned ? privateWriters : writers, record,
+                [&] { return computeWrites(*record, depth, how.owned); });
+  }
+
+  [[nodiscard]] bool computeWrites(const clang::CXXRecordDecl &record,
+                                   unsigned depth, bool owned) {
+    // (A shared pointer's object has other owners, who may hold borrows of
+    // it.)
+    const bool sharing = shared(&record);
+    if (anyElement(record, [&](clang::QualType element) {
+          return (sharing && !element.isConstQualified()) ||
+                 writesThrough(element, depth + 1);
+        }))
+      return true;
+    const bool owner = ownsPointers(record, owned);
+    const auto member = [&](clang::QualType type, bool borrowed) {
+      while (const clang::ArrayType *array = ast.getAsArrayType(type))
+        type = array->getElementType();
+      if (type->isReferenceType())
+        return !type->getPointeeType().isConstQualified() &&
+               !type->getPointeeType()->isFunctionType();
+      if (type->isPointerType())
+        return !type->isFunctionPointerType() &&
+               (owner && !borrowed
+                    ? writesThrough(type->getPointeeType(), depth + 1)
+                    : !type->getPointeeType().isConstQualified());
+      return writesThrough(
+          type, depth + 1,
+          {.owned = owner && privatePart(record, type->getAsCXXRecordDecl()),
+           .exact = true});
+    };
+    return llvm::any_of(record.bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return member(base.getType(), false);
+                        }) ||
+           llvm::any_of(record.fields(), [&](const clang::FieldDecl *field) {
+             return member(field->getType(),
+                           hasAnnotation(annotationsOf(field->getType(), ast),
+                                         BorrowedAnnotation));
+           });
+  }
+
+  /// RFC 0052 §4 (D4): a change made through a view of type `view` can end a
+  /// borrow held in an object of type `borrow` (a reference, a pointer, a
+  /// view): one of the objects the view leads to that are not `const` owns
+  /// what one of the borrow's pointers names. A lexer that is a
+  /// `std::string_view` and a position owns no text, so a parser's change of
+  /// its lexer leaves the tokens' views of the text alone.
+  [[nodiscard]] bool endsThrough(clang::QualType view, clang::QualType borrow) {
+    llvm::SmallVector<clang::QualType, 4> named;
+    if (borrow->isReferenceType()) {
+      named.push_back(borrow->getPointeeType());
+      // (A reference to a view, or a pointer, may be read as one.)
+      if (borrow->getPointeeType()->isPointerType() ||
+          !borrow->getPointeeType()->isScalarType())
+        borrow = borrow->getPointeeType();
     }
-    writers[record] = writes;
-    return writes;
+    {
+      Seen seen;
+      if (!borrow->isReferenceType() &&
+          !pointees(borrow, named, seen, 0, {.all = true}))
+        return true;
+    }
+    llvm::SmallVector<clang::QualType, 8> objects;
+    {
+      Seen seen;
+      if (!pointees(view, objects, seen, 0, {.all = true}))
+        return true;
+    }
+    llvm::SmallPtrSet<const clang::Type *, 8> visited;
+    for (std::size_t at = 0; at < objects.size(); ++at) {
+      const clang::QualType object = objects[at];
+      if (object->isFunctionType())
+        continue;
+      if (object->isVoidType() || object->isIncompleteType())
+        return true;
+      if (!object.isConstQualified() || mutableOwners(object))
+        for (const clang::QualType target : named)
+          if (related(object, target) ? ownsItsOwn(object)
+                                      : reaches(object, target))
+            return true;
+      if (!visited.insert(object.getCanonicalType().getTypePtr()).second)
+        continue;
+      Seen seen;
+      if (!pointees(object, objects, seen, 0, {.all = true}))
+        return true;
+    }
+    return false;
   }
 
   /// RFC 0052 §6: a view of class `record` made from an object of type
@@ -1064,7 +1143,7 @@ public:
       return false;
     llvm::SmallVector<clang::QualType, 4> named;
     Seen seen;
-    if (!pointees(ast.getCanonicalTagType(record), named, seen, 0, false))
+    if (!pointees(ast.getCanonicalTagType(record), named, seen, 0))
       return false;
     bool names = false;
     for (const clang::QualType pointee : named) {
@@ -1241,7 +1320,7 @@ public:
   [[nodiscard]] bool readsOnly(clang::QualType type) {
     llvm::SmallVector<clang::QualType, 4> named;
     Seen seen;
-    if (!pointees(type, named, seen, 0, false) || named.empty())
+    if (!pointees(type, named, seen, 0) || named.empty())
       return false;
     return llvm::all_of(named, [&](clang::QualType pointee) {
       const clang::CXXRecordDecl *record = pointee->getAsCXXRecordDecl();
@@ -1653,6 +1732,11 @@ private:
     bool leaned = false;
   };
 
+  /// `writesThrough`, of a class and of one that is a private part of an
+  /// owner.
+  Held writers;
+  Held privateWriters;
+
   template <typename Compute>
   [[nodiscard]] static bool
   held(Held &question, const clang::CXXRecordDecl *record, Compute compute) {
@@ -1793,7 +1877,6 @@ private:
   }
 
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> views;
-  llvm::DenseMap<const clang::CXXRecordDecl *, bool> writers;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> borrowers;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfOwners;
   Held mutables;
@@ -1845,10 +1928,12 @@ private:
 
   /// The types the borrowing members of an object of `type` name (as
   /// `keepsBorrow` finds them); false when it erases what it holds, or is
-  /// incomplete, and so may point to anything.
+  /// incomplete, and so may point to anything. With `all`, what a shared
+  /// pointer points to is named as well, and a class that may be a base says
+  /// too little.
   [[nodiscard]] bool pointees(clang::QualType type,
                               llvm::SmallVectorImpl<clang::QualType> &named,
-                              Seen &seen, unsigned depth, bool owned) {
+                              Seen &seen, unsigned depth, Taken how = {}) {
     type = type.getNonReferenceType();
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
@@ -1860,15 +1945,22 @@ private:
     if (record == nullptr)
       return true;
     record = record->getDefinition();
-    if (record == nullptr || depth > Deepest || erased(type))
+    if (record == nullptr || depth > Deepest || erased(type) ||
+        (how.all && !how.exact && derivable(*record)))
       return false;
-    if (synchronizer(*record) || !seen.insert({record, owned ? 1U : 0U}).second)
+    if (synchronizer(*record) ||
+        !seen.insert({record, how.owned ? 1U : 0U}).second)
       return true;
+    if (how.all && shared(record))
+      (void)anyElement(*record, [&](clang::QualType element) {
+        named.push_back(element);
+        return false;
+      });
     if (anyElement(*record, [&](clang::QualType element) {
-          return !pointees(element, named, seen, depth + 1, false);
+          return !pointees(element, named, seen, depth + 1, {.all = how.all});
         }))
       return false;
-    const bool owner = ownsPointers(*record, owned);
+    const bool owner = ownsPointers(*record, how.owned);
     const auto member = [&](clang::QualType of, bool borrowed) {
       while (const clang::ArrayType *array = ast.getAsArrayType(of))
         of = array->getElementType();
@@ -1880,12 +1972,16 @@ private:
         if (of->isFunctionPointerType())
           return true;
         if (owner && !borrowed)
-          return pointees(of->getPointeeType(), named, seen, depth + 1, false);
+          return pointees(of->getPointeeType(), named, seen, depth + 1,
+                          {.all = how.all});
         named.push_back(of->getPointeeType());
         return true;
       }
-      return pointees(of, named, seen, depth + 1,
-                      owner && privatePart(*record, of->getAsCXXRecordDecl()));
+      return pointees(
+          of, named, seen, depth + 1,
+          {.owned = owner && privatePart(*record, of->getAsCXXRecordDecl()),
+           .exact = true,
+           .all = how.all});
     };
     return llvm::all_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {
