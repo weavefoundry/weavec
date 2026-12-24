@@ -172,6 +172,9 @@ public:
       : ast(ast), sources(ast.getSourceManager()), names(ast),
         policy(ast.getPrintingPolicy()) {
     policy.SuppressTagKeyword = false;
+    // (A unit may name a header by another path.)
+    policy.AnonymousTagNameStyle =
+        llvm::to_underlying(clang::PrintingPolicy::AnonymousTagMode::Plain);
   }
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
@@ -238,30 +241,9 @@ public:
     const std::string symbol = symbolOf(*chosen);
     if (symbol.empty() || !seen.insert("F" + symbol).second)
       return true;
-    // The result and the parameters, not the whole type: a defaulted or
-    // implicit member's exception specification is computed when a unit
-    // needs it, so units differ in it for one declaration.
-    std::string text =
-        chosen->getReturnType().getCanonicalType().getAsString(policy) + "(";
-    // Each parameter's type as the function's type has it: a top-level
-    // `const` on a definition's parameter is the definition's own.
-    for (const clang::ParmVarDecl *parameter : chosen->parameters())
-      text += parameter->getType()
-                  .getCanonicalType()
-                  .getUnqualifiedType()
-                  .getAsString(policy) +
-              ',';
-    text += chosen->isVariadic() ? "...)" : ")";
-    if (chosen->isNoReturn())
-      text += " noreturn";
-    text += annotationText(chosen->getReturnType(), ast);
-    text += attributeText(*chosen);
-    for (const clang::ParmVarDecl *parameter : chosen->parameters())
-      text += "|" + annotationText(parameter->getType(), ast) +
-              attributeText(*parameter);
     Entry entry{.kind = 'F',
                 .name = symbol,
-                .hash = llvm::xxh3_64bits(text),
+                .hash = llvm::xxh3_64bits(signature(*chosen)),
                 .place = placeOf(chosen->getLocation()),
                 .description = describe(*chosen),
                 .users = {}};
@@ -462,54 +444,105 @@ private:
     }
   }
 
-  /// A type's entry: its ODR hash, layout and annotations.
+  /// What the units that call a function agree on.
+  std::string signature(const clang::FunctionDecl &function) const {
+    // The result and the parameters, not the whole type: a defaulted or
+    // implicit member's exception specification is computed when a unit
+    // needs it, so units differ in it for one declaration.
+    std::string text =
+        function.getReturnType().getCanonicalType().getAsString(policy) + "(";
+    // Each parameter's type as the function's type has it: a top-level
+    // `const` on a definition's parameter is the definition's own.
+    for (const clang::ParmVarDecl *parameter : function.parameters())
+      text += parameter->getType()
+                  .getCanonicalType()
+                  .getUnqualifiedType()
+                  .getAsString(policy) +
+              ',';
+    text += function.isVariadic() ? "...)" : ")";
+    if (function.isNoReturn())
+      text += " noreturn";
+    text += annotationText(function.getReturnType(), ast);
+    text += attributeText(function);
+    for (const clang::ParmVarDecl *parameter : function.parameters())
+      text += "|" + annotationText(parameter->getType(), ast) +
+              attributeText(*parameter);
+    return text;
+  }
+
+  /// A record's members, bases and member functions, as text. (Not Clang's
+  /// ODR hash: it covers the bodies, which §5.1 does not compare, and that
+  /// of a member function that uses `->` on a smart pointer depends on what
+  /// the unit used `->` on before.)
+  std::string shape(const clang::RecordDecl &record) const {
+    std::string text = record.getKindName().str() + attributeText(record);
+    const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(&record);
+    const clang::ASTRecordLayout &layout = ast.getASTRecordLayout(&record);
+    text +=
+        ";" + number(layout.getSize()) + "/" + number(layout.getAlignment());
+    if (cxx != nullptr) {
+      for (const clang::CXXBaseSpecifier &base : cxx->bases()) {
+        text +=
+            ";base " + base.getType().getCanonicalType().getAsString(policy);
+        if (base.isVirtual())
+          text += " virtual";
+        else if (const clang::CXXRecordDecl *of =
+                     base.getType()->getAsCXXRecordDecl())
+          text += "@" + number(layout.getBaseClassOffset(of));
+      }
+      // (What is implicit is declared when a unit needs it.)
+      for (const clang::CXXMethodDecl *method : cxx->methods())
+        if (!method->isImplicit()) {
+          text += ";" + method->getDeclName().getAsString() + " " +
+                  method->getMethodQualifiers().getAsString() + " " +
+                  signature(*method);
+          text += method->isVirtual() ? " virtual" : "";
+          text += method->isPureVirtual() ? " pure" : "";
+          text += method->isDeleted() ? " deleted" : "";
+          text += method->isStatic() ? " static" : "";
+        }
+    }
+    for (const clang::FieldDecl *member : record.fields()) {
+      const clang::QualType type = member->getType();
+      text += ";" + member->getName().str() + "@" +
+              llvm::utostr(layout.getFieldOffset(member->getFieldIndex())) +
+              annotationText(type, ast) + attributeText(*member);
+      text += member->isMutable() ? " mutable " : " ";
+      if (member->isBitField())
+        text += llvm::utostr(member->getBitWidthValue()) + " bits ";
+      // A type with no name is described in place.
+      const auto *tag = type->getAsRecordDecl();
+      const bool unnamed = tag != nullptr && tag->getIdentifier() == nullptr &&
+                           tag->getTypedefNameForAnonDecl() == nullptr &&
+                           !type->isPointerType();
+      text += unnamed ? "{" + shape(*tag) + "}"
+                      : type.getCanonicalType().getAsString(policy);
+    }
+    return text;
+  }
+  static std::string number(clang::CharUnits units) {
+    return llvm::itostr(units.getQuantity());
+  }
+
+  /// A type's entry: its shape, layout and annotations.
   Entry entryOf(const clang::TagDecl &tag, char kind) {
     std::string text;
     std::string description;
     if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(&tag)) {
-      const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(record);
-      // (The hashes are computed once and cached in the declaration, which
-      // is why the getter is not const.)
-      // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
-      text = llvm::utohexstr(
-          cxx != nullptr
-              ? const_cast<clang::CXXRecordDecl *>(cxx)->getODRHash()
-              : const_cast<clang::RecordDecl *>(record)->getODRHash());
-      // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
-      text += attributeText(*record);
-      const clang::ASTRecordLayout &layout = ast.getASTRecordLayout(record);
-      text += ";" +
-              llvm::utostr(
-                  static_cast<std::uint64_t>(layout.getSize().getQuantity())) +
-              "/" +
-              llvm::utostr(static_cast<std::uint64_t>(
-                  layout.getAlignment().getQuantity()));
-      description = llvm::utostr(static_cast<std::uint64_t>(
-                        layout.getSize().getQuantity())) +
-                    " bytes:";
-      if (cxx != nullptr)
-        for (const clang::CXXBaseSpecifier &base : cxx->bases())
-          if (const clang::CXXRecordDecl *of =
-                  base.getType()->getAsCXXRecordDecl();
-              of != nullptr && !base.isVirtual())
-            text +=
-                ";base@" + llvm::utostr(static_cast<std::uint64_t>(
-                               layout.getBaseClassOffset(of).getQuantity()));
+      text = shape(*record);
+      description =
+          number(ast.getASTRecordLayout(record).getSize()) + " bytes:";
       bool first = true;
       for (const clang::FieldDecl *member : record->fields()) {
-        const clang::QualType type = member->getType();
-        text += ";" + member->getName().str() + "@" +
-                llvm::utostr(layout.getFieldOffset(member->getFieldIndex())) +
-                annotationText(type, ast) + attributeText(*member);
-        description += (first ? " '" : ", '") + type.getAsString(policy) + " " +
+        description += (first ? " '" : ", '") +
+                       member->getType().getAsString(policy) + " " +
                        member->getName().str() + "'";
         first = false;
       }
     } else if (const auto *enumeration =
                    llvm::dyn_cast<clang::EnumDecl>(&tag)) {
-      text = llvm::utohexstr(
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): as above
-          const_cast<clang::EnumDecl *>(enumeration)->getODRHash());
+      text = enumeration->getIntegerType().getCanonicalType().getAsString();
+      text += enumeration->isScoped() ? " scoped" : "";
       description = "enumeration of '" +
                     enumeration->getIntegerType().getAsString(policy) + "'";
       for (const clang::EnumConstantDecl *value : enumeration->enumerators()) {
