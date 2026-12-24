@@ -268,6 +268,35 @@ static bool holdsPointers(clang::QualType type) {
   return holdsPointers(type, seen);
 }
 
+/// Adds to `out` where the pointers of `type`, at byte `offset`, are, up to
+/// MaxResultPointers of them.
+static void pointersAt(clang::QualType type, std::uint64_t offset,
+                       const clang::ASTContext &ast,
+                       std::vector<std::uint64_t> &out, unsigned depth = 0) {
+  constexpr std::size_t MaxResultPointers = 32;
+  type = type.getCanonicalType();
+  if (depth > 16 || out.size() >= MaxResultPointers || !holdsPointers(type))
+    return;
+  if (type->isAnyPointerType()) {
+    if (!llvm::is_contained(out, offset))
+      out.push_back(offset);
+  } else if (const auto *array = ast.getAsConstantArrayType(type)) {
+    const std::uint64_t stride = static_cast<std::uint64_t>(
+        ast.getTypeSizeInChars(array->getElementType()).getQuantity());
+    for (std::uint64_t i = 0;
+         i < array->getZExtSize() && out.size() < MaxResultPointers; ++i)
+      pointersAt(array->getElementType(), offset + i * stride, ast, out,
+                 depth + 1);
+  } else if (const auto *record = type->getAsRecordDecl()) {
+    const clang::ASTRecordLayout &layout =
+        ast.getASTRecordLayout(record->getDefinition());
+    for (const clang::FieldDecl *field : record->getDefinition()->fields())
+      pointersAt(field->getType(),
+                 offset + layout.getFieldOffset(field->getFieldIndex()) / 8,
+                 ast, out, depth + 1);
+  }
+}
+
 /// Whether a field of `type` (or of a struct or array in it) is
 /// `WEAVEC_BORROWED`.
 static bool holdsBorrowed(clang::QualType type, const clang::ASTContext &ast,
@@ -4076,6 +4105,9 @@ public:
     for (const clang::FunctionDecl *function : safe) {
       out->functions[function->getName()].safe = true;
       out->definedSafe.insert(function->getName());
+      if (function->getReturnType()->isRecordType())
+        pointersAt(function->getReturnType(), 0, ast,
+                   out->resultPointers[function->getName()]);
     }
     if (!safe.empty())
       checkGlobalInits(ast.getTranslationUnitDecl(), ast);
