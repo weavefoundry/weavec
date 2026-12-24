@@ -1223,6 +1223,13 @@ building it and from what the gates found. They override the body.
     `ir-strings.c`; `rt_test`'s `placed-slots` and `pool-pairs` are
     `pool-keeps-many` and `string-entry` (the pair benchmark is not a
     test); `cxx-bounds.cpp` gained no case.
+18. **The process's arguments are not a frame (§7, issue 95).** The escape
+    check took every address between the main thread's stack's ends, and
+    glibc gives a top rounded up to a page: the strings of `argv` and of the
+    environment, which the kernel puts above the first frame, were below it
+    or not by their length and by where the stack began, so `o->input =
+    argv[2]` stopped in some runs. The runtime's constructor notes where the
+    arrays begin, and the check ends there.
 
 ## Measured gates
 

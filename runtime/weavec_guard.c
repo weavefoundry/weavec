@@ -888,6 +888,12 @@ int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
   return 0;
 }
 
+/* The lowest address of the process's arguments, which the kernel puts at
+ * the top of the main thread's stack: the arrays of argv and of the
+ * environment, and above them their strings. No frame is above it, and it
+ * lives as long as the process. */
+static uintptr_t argumentsLow;
+
 /* The program's arguments and environment, as the process got them: the
  * two arrays and each string. */
 static void recordStrings(char **strings, size_t limit) {
@@ -905,14 +911,17 @@ static void recordStrings(char **strings, size_t limit) {
 /* (Both pass a constructor what `main` gets.) */
 __attribute__((constructor)) static void recordArguments(int argc, char **argv,
                                                          char **envp) {
-  if (argc > 0 && argc < (1 << 20) && argv != NULL)
+  if (argc > 0 && argc < (1 << 20) && argv != NULL) {
     recordStrings(argv, (size_t)argc);
+    argumentsLow = (uintptr_t)argv;
+  }
   recordStrings(envp, (size_t)1 << 16);
 }
 #else
 extern char **environ;
 __attribute__((constructor)) static void recordArguments(void) {
   recordStrings(environ, (size_t)1 << 16);
+  argumentsLow = (uintptr_t)environ;
 }
 #endif
 
@@ -1147,10 +1156,17 @@ void __weavec_rt_convert_string(uintptr_t address, uintptr_t hi,
                  hi > address ? hi - address : 0, site);
 }
 
-/* (RFC 0048 section 7: the thread's stack read once, not at each call.) */
+/* (RFC 0048 section 7: the thread's stack read once, not at each call.) The
+ * arguments and the environment lie on the main thread's stack and outlive
+ * every frame: glibc gives a top rounded up to a page, so that they are
+ * below it or not by where the kernel put them. */
 void __weavec_rt_escape_check(uintptr_t address,
                               const struct __weavec_rt_site *site) {
-  if (address >= weavecRtStackBottom() && address < weavecRtStackTop())
+  const uintptr_t bottom = weavecRtStackBottom();
+  uintptr_t top = weavecRtStackTop();
+  if (argumentsLow > bottom && argumentsLow < top)
+    top = argumentsLow;
+  if (address >= bottom && address < top)
     weavecRtFail("stack-escape", address, 0, site);
 }
 
