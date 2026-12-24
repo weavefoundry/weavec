@@ -64,6 +64,12 @@
   overflow-wrap: normal;
 }
 
+@media (min-width: 50rem) {
+  .sl-markdown-content td:first-child > code:only-child:not(:where(.not-content *)) {
+    white-space: nowrap;
+  }
+}
+
 .sl-markdown-content .starlight-aside {
   border: 0;
   border-radius: 6px;
@@ -151,8 +157,15 @@
   content: '✕';
 }
 
-.expressive-code .frame.is-terminal .header::before {
+.expressive-code .frame.is-terminal .header::before,
+.expressive-code .frame.is-terminal:not(.has-title) .header {
   display: none !important;
+}
+
+.expressive-code .frame.is-terminal:not(.has-title) pre {
+  border-top: var(--ec-brdWd) solid var(--ec-brdCol);
+  border-start-start-radius: var(--ec-brdRad);
+  border-start-end-radius: var(--ec-brdRad);
 }
 
 .expressive-code .frame.is-terminal .header .title {

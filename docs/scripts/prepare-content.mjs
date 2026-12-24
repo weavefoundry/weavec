@@ -112,6 +112,7 @@ for (const name of ruleNames)
 await whole('resources/safe/undefined.md', 'reference/undefined');
 
 await whole('docs/development.md', 'contributing/development');
+await whole('docs/releasing.md', 'contributing/releasing');
 await whole('docs/rfcs/README.md', 'rfcs/process');
 pages.at(-1).title = 'The RFC process';
 pages.at(-1).body = pages.at(-1).body.split('## Index')[0];

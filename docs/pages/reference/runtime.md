@@ -1,5 +1,5 @@
 ---
-title: Runtime and environment
+title: Runtime settings
 description: The library that guarded programs load, the environment variables that tune it, when it sweeps freed memory, and what its counters mean.
 lead: The library every guarded program loads, and the environment variables that change what it does.
 ---

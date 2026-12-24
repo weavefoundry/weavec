@@ -1,6 +1,10 @@
-# Nothing undefined
+# Undefined behavior
 
-A safe function has no behavior the language leaves undefined, but the one [the guarantees](/reference/specification/) state of a stale pointer: in the fast build, a pointer the rules did not follow may reach another object of its own type ((X6), (Y1) to (Y6)). This page is the list behind that sentence ([RFC 0051](/rfcs/0051-nothing-undefined/), (N1) to (N6)): every item of C's list of undefined behavior (C23, Annex J.2 of the working draft N3220, by its item numbers) and of C++'s (the working draft's annex of core undefined behavior, by its labels), each with how a safe function is kept from it and the test that shows it. `weavec-cc --weavec-explain undefined` prints it; `scripts/check-undefined.py` checks that every row has a disposition below and a test that exists.
+C and C++ leave the result of many mistakes undefined, and compilers optimize as if they never happen. A safe function has no such behavior. This page goes through the standards' own lists, item by item, and says what happens instead, with the test that shows it.
+
+One exception remains, and only in the fast build: a stale pointer that the rules did not follow may reach another object of its own type ((X6), (Y1) to (Y6) in [the guarantees](/reference/specification/)).
+
+The lists are C23's (Annex J.2 of the draft N3220, by its item numbers) and C++'s (the draft's annex of core undefined behavior, by its labels). The design is [RFC 0051](/rfcs/0051-nothing-undefined/). `weavec-cc --weavec-explain undefined` prints this page, and `scripts/check-undefined.py` checks that every row has a disposition and a test that exists.
 
 | Disposition | Meaning |
 | --- | --- |

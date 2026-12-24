@@ -9,7 +9,11 @@ export default defineEcConfig({
   minSyntaxHighlightingColorContrast: 0,
   plugins: [verdict()],
   shiki: { langs: [session], langAlias: { console: 'session' } },
-  defaultProps: { wrap: false },
+  // Sessions wrap: a diagnostic's end, which names its rule, has to show.
+  defaultProps: {
+    wrap: false,
+    overridesByLang: { 'console,session': { wrap: true, hangingIndent: 4 } },
+  },
   frames: { extractFileNameFromCode: false },
   styleOverrides: {
     borderRadius: '6px',

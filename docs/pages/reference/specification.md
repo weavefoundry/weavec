@@ -1,5 +1,5 @@
 ---
-title: The guarantees, precisely
+title: The precise statement
 description: The normative statement of what programs compiled by WeaveC are guaranteed, with the labels the RFCs use and every assumption each guarantee rests on.
 lead: The exact statement behind the safety guarantees. Read it when you need to know precisely what holds, and what it depends on.
 ---
