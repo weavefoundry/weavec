@@ -344,14 +344,16 @@ public:
   /// has other owners), `thread`, `lock`, `guard` (exclusive or shared),
   /// `guard(shared)`, `shareable`, `checked` (a view whose element access
   /// and slicing the library's hardening checks: RFC 0050 §2), `inserts`
-  /// (what is assigned through it is added to a container).
+  /// (what is assigned through it is added to a container), `caches` (a
+  /// part of a view that keeps a position in the range).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
   /// lists `member` under `clause`: `resets` (it leaves the object in a
   /// known state, as an assignment does), `joins`, `detaches`, `locks`,
   /// `makes` (it constructs an element from its arguments), `strings` (it
-  /// returns a string: RFC 0047).
+  /// returns a string: RFC 0047), `adds` and `rehashes` (it adds elements and
+  /// ends no borrow of the others, or only iterators).
   [[nodiscard]] bool classMember(std::string_view qualified,
                                  std::string_view clause,
                                  std::string_view member) const;

@@ -1071,7 +1071,8 @@ bool LibrarySpecParser::parseClass(bool function) {
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "shareable" ||
                clause == "unsynchronized" || clause == "spawns" ||
-               clause == "checked" || clause == "inserts") {
+               clause == "checked" || clause == "inserts" ||
+               clause == "caches") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1113,13 +1114,20 @@ bool LibrarySpecParser::parseClass(bool function) {
                                         .ended = clause == "ended"});
     } else if (clause == "resets" || clause == "joins" ||
                clause == "detaches" || clause == "locks" || clause == "makes" ||
-               clause == "strings") {
+               clause == "strings" || clause == "adds" ||
+               clause == "rehashes") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {
         auto member = name("a member function's name");
         if (!member)
           return false;
+        if (*member == "operator") {
+          if (!expect('[', "after 'operator'") ||
+              !expect(']', "after 'operator['"))
+            return false;
+          *member += "[]";
+        }
         spec.members.emplace(qualified, clause, std::move(*member));
       } while (accept(','));
       if (!expect(')', "after the member functions"))
@@ -1127,10 +1135,10 @@ bool LibrarySpecParser::parseClass(bool function) {
     } else {
       return fail(
           "expected 'erased', 'shared', 'thread', 'lock', 'guard', "
-          "'shareable', 'checked', 'inserts', 'resets(...)', 'joins(...)', "
-          "'detaches(...)', "
+          "'shareable', 'checked', 'inserts', 'caches', 'resets(...)', "
+          "'joins(...)', 'detaches(...)', "
           "'locks(...)', 'makes(...)', 'counts(...)', 'counted(...)', "
-          "'ended(...)' or 'strings(...)'");
+          "'ended(...)', 'strings(...)', 'adds(...)' or 'rehashes(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

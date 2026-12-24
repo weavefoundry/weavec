@@ -206,7 +206,8 @@ std::string shownType(clang::QualType type, const clang::ASTContext &ast) {
   };
   llvm::SmallVector<llvm::StringRef, 8> words;
   llvm::SplitString(text, words, " <>,:*&()[]");
-  if (llvm::any_of(words, reserved))
+  if (llvm::any_of(words, reserved) ||
+      llvm::StringRef(text).starts_with("typename "))
     text = type.getCanonicalType().getUnqualifiedType().getAsString(
         ast.getPrintingPolicy());
   useAlias(text, "std::basic_string", "std::string");

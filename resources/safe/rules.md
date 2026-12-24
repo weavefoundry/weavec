@@ -2156,7 +2156,7 @@ Any call that is given a pointer to memory with owners in it, and not to `const`
 
 The same goes for references, iterators, `std::string_view`, `std::span`, and objects that hold one. A borrow ends when what it points into is destroyed, moved, assigned, or changed.
 
-A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change.
+A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change. An insertion into a `std::map`, a `std::set` or a `std::list` leaves the other elements where they are and ends no borrow of them; an insertion into a `std::unordered_map` or at the end of a `std::deque` ends iterators, and not references.
 
 ```cpp rejected
 int first_after_growing(std::vector<int> &v) {
@@ -2895,9 +2895,11 @@ public:
 };
 ```
 
+The same goes for a lambda with a name, if the lock is held at each place where it is called or passed.
+
 ### Helpers that expect the lock
 
-Take the guard by reference. Callers then have to hold it.
+Take the guard by reference. Callers then have to hold it. A lock of its own in the helper would wait forever for the one that its caller holds, and the compiler rejects the call where it can see both.
 
 ```cpp accepted
 class Queue {

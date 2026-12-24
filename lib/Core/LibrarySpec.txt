@@ -200,6 +200,9 @@
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
 #              | 'lock' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
+#              | 'caches' | 'adds' '(' MEMBER { ',' MEMBER } ')'
+#              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
+#   MEMBER   ::= NAME | 'operator' '[' ']'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
 #   Safe C++ treats one made from a view as a view. shared (section 8): a
@@ -223,10 +226,14 @@
 #   that construct an element from their arguments (emplace_back), which
 #   start a thread in a container of thread objects. inserts: an iterator
 #   that adds what it is assigned to the container its type names, which
-#   changes then and not when the iterator is made. function NAME :
-#   spawns: a library function that runs a callable on another thread
-#   (std::async); fresh: one whose result shares its object with no other
-#   handle (std::make_shared).
+#   changes then and not when the iterator is made. caches: a part of a
+#   view of a range (std::views::filter) that keeps the position the view's
+#   begin() found, in the range. adds(...): the member functions of a
+#   container that add elements and neither move nor change one that is
+#   there, so that references and iterators to those stay valid;
+#   rehashes(...): the same, but iterators do not. function NAME : spawns: a library function
+#   that runs a callable on another thread (std::async); fresh: one whose
+#   result shares its object with no other handle (std::make_shared).
 #   function NAME : makes: the function makes the parts of its result from
 #   its arguments, one for one, or by the constructor they are given to
 #   (std::make_pair, std::make_unique); reads: a function template that
@@ -1795,17 +1802,17 @@ class std::jthread : erased, thread, joins(join), detaches(detach);
 
 class std::basic_string : resets(clear, assign);
 class std::vector : resets(clear, assign), makes(emplace_back);
-class std::deque : resets(clear, assign), makes(emplace_back, emplace_front);
-class std::list : resets(clear, assign), makes(emplace_back, emplace_front);
-class std::forward_list : resets(clear, assign), makes(emplace_front);
-class std::map : resets(clear), makes(emplace, try_emplace);
-class std::multimap : resets(clear);
-class std::set : resets(clear);
-class std::multiset : resets(clear);
-class std::unordered_map : resets(clear), makes(emplace, try_emplace);
-class std::unordered_multimap : resets(clear);
-class std::unordered_set : resets(clear);
-class std::unordered_multiset : resets(clear);
+class std::deque : resets(clear, assign), makes(emplace_back, emplace_front), rehashes(push_back, push_front, emplace_back, emplace_front);
+class std::list : resets(clear, assign), makes(emplace_back, emplace_front), adds(push_back, push_front, emplace_back, emplace_front, insert, emplace);
+class std::forward_list : resets(clear, assign), makes(emplace_front), adds(push_front, emplace_front, insert_after, emplace_after);
+class std::map : resets(clear), makes(emplace, try_emplace), adds(insert, emplace, emplace_hint, try_emplace, operator[]);
+class std::multimap : resets(clear), adds(insert, emplace, emplace_hint);
+class std::set : resets(clear), adds(insert, emplace, emplace_hint);
+class std::multiset : resets(clear), adds(insert, emplace, emplace_hint);
+class std::unordered_map : resets(clear), makes(emplace, try_emplace), rehashes(insert, emplace, emplace_hint, try_emplace, operator[], reserve, rehash);
+class std::unordered_multimap : resets(clear), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_set : resets(clear), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_multiset : resets(clear), rehashes(insert, emplace, emplace_hint, reserve, rehash);
 class std::unique_ptr : resets(reset);
 class std::shared_ptr : shared, resets(reset);
 class std::weak_ptr : resets(reset);
@@ -1866,6 +1873,8 @@ function std::inserter : reads;
 class std::back_insert_iterator : inserts;
 class std::front_insert_iterator : inserts;
 class std::insert_iterator : inserts;
+class std::ranges::__detail::_CachedPosition : caches;
+class std::ranges::__non_propagating_cache : caches;
 function std::forward_as_tuple : reads;
 function std::ranges::adjacent_find : reads;
 function std::ranges::all_of : reads;

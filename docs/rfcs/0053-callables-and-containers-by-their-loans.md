@@ -826,6 +826,38 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     for a `Scan` with a `std::string` is returned as a
     `std::unique_ptr<Base>`. The notes of `stale-borrow` and `escape` on an
     object of the program's class name the member that holds the borrow.
+34. **Views of ranges.** An iterator of a view of a range
+    (`std::views::filter(v)`'s) is into what the range owns, and pointed
+    only at it, so that the change of a vector in a loop over a view of it
+    was accepted. The view itself refers to the range, which it reads again,
+    and stays valid; one that keeps the position its `begin()` found (the
+    table's `caches`) holds a borrow of what the range owns after that
+    call. A local reference that keeps a temporary view alive
+    (`auto &&view = v | …`, the hidden variable of a loop) is that view.
+    A reference to an object that could hold no view (the stream
+    `out << text` returns) borrows nothing from a view beside it.
+35. **Temporaries of default arguments.** Clang's CFG does not say when one
+    ends: a local that keeps a borrow of one (`const std::string &r =
+    pick(m)`, whose second parameter defaults to a temporary) is stale after
+    the statement.
+36. **A polymorphic object kept (§6, D5).** One made from a borrow of a
+    local, or of a parameter lent for the call, and stored in a library
+    object that outlives the function (a container or a smart pointer of a
+    base, a member or behind a parameter) is `escape`, as a view is.
+    A reference or a pointer a member function returns to such an object
+    (`Base &b = *p;`, an element) borrows what it was taken from, as any
+    other does: §6's exception is for a result by value, and was read for
+    both, so that `p.reset()` left `b` usable.
+    One passed by value to a function of the program that keeps it is still
+    not seen: such a parameter is as often used and dropped; nor is one in
+    a member of a class made for the call (`{std::make_unique<D>(n), 1}`).
+37. **Destructors use what their object borrows (§5).** One the program
+    wrote runs at the end of the scope: an object whose borrow has ended by
+    then (its vector grew, its lock was released) is `stale-borrow` there.
+38. **What the library makes of a lambda (§1)** (`std::views::filter(f)`)
+    reaches what the lambda's body changes, not each object it captured,
+    as the lambda does by itself: `items_ | std::views::filter([this] …)`
+    was `call-alias`.
 
 ## Measured gates
 

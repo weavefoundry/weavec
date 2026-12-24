@@ -1368,6 +1368,16 @@ They override the body.
     parameter taken by value (`return &p;`, which Clang's own
     `-Wreturn-stack-address` reports), and a C array whose elements are
     views (`std::array` is followed).
+21. **Additions that move nothing (§6; _Unresolved question_ 1).** The
+    library table says which member functions of a container add elements
+    and neither move nor change one that is there, as the standard does:
+    `adds(...)` (`std::map`, `std::set`, `std::list` and their kin), after
+    which no borrow into the container ends, and `rehashes(...)` (the
+    unordered containers, a `std::deque` at its ends), after which only
+    iterators do. A local is an iterator, for this, unless it is a
+    reference or a pointer to an object that holds no borrow, or a view the
+    table calls `checked`: a struct of iterators ends with them. What
+    replaces an element (`insert_or_assign`) stays a change.
 
 ## Measured gates
 

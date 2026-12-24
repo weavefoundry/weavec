@@ -9,7 +9,7 @@ keywords: [data race, mutex, 'std::thread', atomic, WEAVEC_SENDS]
 
 Every rule about threads comes down to two questions about a type.
 
-**Can it be handed to another thread?** Yes, if it owns what it holds: a `std::string`, a `std::vector` of them, a `std::unique_ptr<Job>`. No, if it holds a pointer or a view into something that stays behind. A type that can be handed over is _sendable_.
+**Can it be handed to another thread?** Yes, if it owns what it holds: a `std::string`, a `std::vector` of them, a `std::unique_ptr<Job>`. No, if it holds a pointer or a view into something that stays behind. A `std::unique_ptr<Job>` can hold any class derived from `Job`, so each one that the file defines has to be sendable too. A type that can be handed over is _sendable_.
 
 **Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. A type that two threads can use is _shareable_. What the mutex guards has to own its data: an index of `std::string_view` makes the whole class unfit to share, and the error does not say which member is to blame. A `const` object that really never changes will do as well.
 
@@ -322,4 +322,4 @@ The rules know these patterns and no others. They turn down some correct code:
 
 Each error's note has the rewrite.
 
-Deadlocks and lock order are outside the rules, and so is code that checks something under a lock and acts on it under a second one. What threads do in guarded code is not checked either.
+A member function that locks a mutex its caller already holds is rejected, if both are in the same file. Other deadlocks and lock order are outside the rules, and so is code that checks something under a lock and acts on it under a second one. What threads do in guarded code is not checked either.

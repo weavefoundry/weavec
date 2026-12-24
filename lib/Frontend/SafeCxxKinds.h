@@ -31,6 +31,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/SourceManager.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -42,6 +43,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace weavec::frontend {
 
@@ -117,6 +119,13 @@ public:
   /// flow of the function that writes it records them.
   llvm::DenseMap<const clang::LambdaExpr *, llvm::SmallVector<HeldGuard, 2>>
       lambdaGuards;
+  /// The same for a lambda a local names: the uses of the local, of which
+  /// each must be such an argument or a call of it, and those that are.
+  struct NamedLambda {
+    unsigned uses = 0;
+    llvm::SmallPtrSet<const clang::DeclRefExpr *, 4> run;
+  };
+  llvm::DenseMap<const clang::LambdaExpr *, NamedLambda> namedLambdas;
   /// `-mllvm -weavec-thread-rules=0`: RFC 0046's rules are off.
   bool threadRules = true;
   /// §8: the lambdas called with, or passed beside, what a lock guards that
@@ -240,6 +249,15 @@ public:
   [[nodiscard]] bool shareable(clang::QualType type) {
     return fact(Fact::Shareable, type);
   }
+  /// The same, for an object whose class is `type` itself and not one
+  /// derived from it.
+  [[nodiscard]] bool shareableItself(clang::QualType type) {
+    itself = true;
+    const bool allowed =
+        compute(Fact::Shareable, type.getCanonicalType().getUnqualifiedType());
+    itself = false;
+    return allowed;
+  }
   /// §2: an object of `type` reached only through `const` access is never
   /// written.
   [[nodiscard]] bool frozen(clang::QualType type) {
@@ -283,6 +301,25 @@ public:
       if (const clang::FieldDecl *found = thaws(base.getType(), depth + 1))
         return found;
     return nullptr;
+  }
+
+  /// The object of `type`, a view of a range, keeps the position its
+  /// `begin()` found (the table's `caches`), in the range.
+  [[nodiscard]] bool cachesPosition(clang::QualType type, unsigned depth = 0) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || depth > 16 || !isStandard(*record))
+      return false;
+    return tableIs(type, "caches") ||
+           llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return cachesPosition(base.getType(), depth + 1);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return cachesPosition(field->getType(), depth + 1);
+           });
   }
 
   /// An object of `type` has a `mutable` member, which a `const` path can
@@ -354,9 +391,22 @@ public:
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record != nullptr)
       record = record->getDefinition();
-    if (record == nullptr || isLibrary(*record))
+    if (record == nullptr)
       return nullptr;
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      if (toShare || specialization == nullptr || shared(record))
+        return nullptr;
+      for (const clang::QualType argument : typeArguments(*specialization))
+        if (!sendable(argument))
+          return blocker(argument, false);
+      return nullptr;
+    }
     const LockedClass &info = lockedClass(*record);
+    if (const clang::CXXRecordDecl *kind =
+            blockingKind(toShare ? Fact::Shareable : Fact::Sendable, *record))
+      return blocker(ast.getCanonicalTagType(kind), toShare);
     for (const clang::FieldDecl *field : record->fields()) {
       if (toShare ? !(info.threads.contains(field) || sharedMember(*field) ||
                       (info.locked.contains(field) &&
@@ -1913,6 +1963,7 @@ private:
   }
 
   [[nodiscard]] bool compute(Fact which, clang::QualType type) {
+    const bool only = std::exchange(itself, false);
     const bool sends = which == Fact::Sendable || which == Fact::SendableMember;
     const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
     if (const clang::ArrayType *array = ast.getAsArrayType(type))
@@ -1934,6 +1985,8 @@ private:
     record = record->getDefinition();
     if (isLibrary(*record))
       return computeLibrary(which, type, *record);
+    if (!only && blockingKind(which, *record) != nullptr)
+      return false;
     if (sends) {
       return llvm::all_of(record->bases(),
                           [&](const clang::CXXBaseSpecifier &base) {
@@ -1966,6 +2019,60 @@ private:
                      sendableMember(field->getType()));
            });
   }
+
+  /// RFC 0046 §2: an object a base class names may be of any class derived
+  /// from it, and each that this file defines must allow what is asked
+  /// (`std::unique_ptr<Job>` holds a `Counter`, whose member shares a
+  /// count). The first that does not; null when each does.
+  [[nodiscard]] const clang::CXXRecordDecl *
+  blockingKind(Fact which, const clang::CXXRecordDecl &base) {
+    if (!base.isPolymorphic() || base.hasAttr<clang::FinalAttr>())
+      return nullptr;
+    if (!derived.has_value()) {
+      derived.emplace();
+      DerivedClasses(*derived).TraverseDecl(ast.getTranslationUnitDecl());
+    }
+    // (A copy: a question may ask another.)
+    const llvm::SmallVector<const clang::CXXRecordDecl *, 4> kinds =
+        derived->lookup(base.getCanonicalDecl());
+    for (const clang::CXXRecordDecl *kind : kinds)
+      if (!fact(which, ast.getCanonicalTagType(kind)))
+        return kind;
+    return nullptr;
+  }
+
+  using Derived =
+      llvm::DenseMap<const clang::CXXRecordDecl *,
+                     llvm::SmallVector<const clang::CXXRecordDecl *, 4>>;
+  /// The program's classes derived from each of its polymorphic classes.
+  class DerivedClasses : public clang::RecursiveASTVisitor<DerivedClasses> {
+  public:
+    explicit DerivedClasses(Derived &found) : found(found) {}
+    static bool shouldVisitTemplateInstantiations() { return true; }
+    bool TraverseDecl(clang::Decl *declaration) {
+      // (A library's classes derive from none of the program's, but as the
+      // type argument of a template, whose object is then a library's.)
+      if (declaration != nullptr &&
+          !llvm::isa<clang::TranslationUnitDecl>(declaration) &&
+          isLibrary(*declaration))
+        return true;
+      return RecursiveASTVisitor::TraverseDecl(declaration);
+    }
+    bool VisitCXXRecordDecl(clang::CXXRecordDecl *record) {
+      if (record->isThisDeclarationADefinition() &&
+          !record->isDependentContext())
+        for (const clang::CXXBaseSpecifier &base : record->bases())
+          if (const clang::CXXRecordDecl *of =
+                  base.getType()->getAsCXXRecordDecl())
+            found[of->getCanonicalDecl()].push_back(record);
+      return true;
+    }
+
+  private:
+    Derived &found;
+  };
+  std::optional<Derived> derived;
+  bool itself = false;
 
   [[nodiscard]] bool computeLibrary(Fact which, clang::QualType type,
                                     const clang::CXXRecordDecl &record) {
@@ -2004,6 +2111,13 @@ private:
     if (viewClass(&record) && which != Fact::FrozenViews)
       return false;
     if (erased(type)) {
+      // A `const` path to a future waits for its result or reads it, and
+      // two threads may.
+      if (which == Fact::Frozen && !arguments.empty() &&
+          llvm::none_of(arguments, [](clang::QualType argument) {
+            return argument->isFunctionType();
+          }))
+        return all(Fact::Frozen);
       // §8: what an erased object holds is not in its type. A future names
       // its result; a callable's signature names nothing it captured.
       if (which == Fact::SendableMember)

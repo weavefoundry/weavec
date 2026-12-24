@@ -32,9 +32,11 @@ void add_total(std::vector<int> &prices) {
 }
 ```
 
-Two things keep this from being as strict as it sounds.
+Three things keep this from being as strict as it sounds.
 
-**Looking is not changing.** `operator[]`, `at`, `front`, `begin`, `find` and `data` end nothing, although they are not `const` when the container is not. The compiler sees that each has a `const` version that does the same. `operator[]` of a `std::map` does not have one, because it can insert. It ends borrows, and `at` and `find` do not.
+**Looking is not changing.** `operator[]`, `at`, `front`, `begin`, `find` and `data` end nothing, although they are not `const` when the container is not. The compiler sees that each has a `const` version that does the same. `operator[]` of a `std::map` does not have one, because it can insert, and it counts as a change.
+
+**Adding to a map or a list moves nothing.** A reference or an iterator into a `std::map`, a `std::set` or a `std::list` stays valid when an element is added, so an insertion ends no borrow of the others. The same goes for references into a `std::unordered_map` or a `std::deque`, but not for their iterators, so you cannot insert into an `unordered_map` that you are looping over. `erase`, `clear` and `insert_or_assign` still end borrows.
 
 **Changing an element is not changing the container.** You can edit each item in a loop. You cannot push to the vector that you are looping over.
 
