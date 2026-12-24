@@ -83,18 +83,17 @@ struct LibraryCall {
   [[nodiscard]] llvm::Value *writtenField() const {
     if (match.entry->wide)
       return nullptr;
-    if (match.entry->wrapper ? !wrapperTakesLimit()
+    if (match.entry->wrapper ? !match.entry->wrapperTakesLimit()
                              : !isSafe(module(), function))
       return nullptr;
-    const std::optional<unsigned> index = firstWritten();
+    const std::optional<unsigned> index = match.entry->firstWritten();
     if (!index)
       return nullptr;
     const llvm::Value *pointer = argument(*index);
     if (pointer == nullptr || !pointer->getType()->isPointerTy())
       return nullptr;
-    if (isSafe(module(), function))
-      if (llvm::Value *rest = restOfMember(argument(*index)))
-        return rest;
+    if (llvm::Value *rest = restOfMember(argument(*index)))
+      return rest;
     const std::optional<std::uint64_t> limit =
         fieldLimit(pointer, function.getParent()->getDataLayout());
     return limit ? llvm::ConstantInt::get(context.i64, *limit) : nullptr;
@@ -118,18 +117,6 @@ struct LibraryCall {
         llvm::Intrinsic::usub_sat, bytes,
         builder.CreateSub(builder.CreatePtrToInt(pointer, context.i64),
                           builder.CreatePtrToInt(base, context.i64)));
-  }
-
-  /// The row argument the call writes first: the one a field's limit and a
-  /// fortified form's object size are of (and no other).
-  [[nodiscard]] std::optional<unsigned> firstWritten() const {
-    const std::vector<core::LibraryParam> &params = match.entry->params;
-    for (unsigned index = 0; index < params.size(); ++index)
-      if (params[index].type == core::LibraryParam::Type::Pointer &&
-          (params[index].access == core::LibraryParam::Access::Write ||
-           params[index].access == core::LibraryParam::Access::ReadWrite))
-        return index;
-    return std::nullopt;
   }
 
   /// A call of a C library's fortified inline definition (glibc's
@@ -186,16 +173,6 @@ struct LibraryCall {
       bytes = builder.CreateMul(
           bytes, llvm::ConstantInt::get(context.i64, wcharSize()));
     return bytes;
-  }
-
-  /// Whether the row's wrapper takes a limit: some fortified form of the
-  /// row passes an object size, or the row says so (`wrapper(N, limit)`,
-  /// a buffer its caller gives without a size).
-  [[nodiscard]] bool wrapperTakesLimit() const {
-    return (match.entry->wrapper && match.entry->wrapper->limit) ||
-           llvm::any_of(match.entry->chk, [](const core::LibraryChk &chk) {
-             return chk.sizeArgument >= 0;
-           });
   }
 
   /// RFC 0036 §6: `bytes` written at `pointer` within the object size.
@@ -565,7 +542,7 @@ void LibraryCall::guardScan(unsigned index) const {
 void LibraryCall::guardArguments() const {
   const core::LibraryEntry &entry = *match.entry;
   llvm::Value *const limit = objectSize();
-  const std::optional<unsigned> limited = firstWritten();
+  const std::optional<unsigned> limited = match.entry->firstWritten();
   // RFC 0057 §8: the table's rows are held to the platform's headers; a
   // contract the program declares is checked by nothing, so the monitor
   // watches what it says is only read too (a `const` that is wrong).
@@ -861,7 +838,7 @@ static bool redirect(LibraryCall &call, bool late) {
           : call.site(false);
   // RFC 0036 §6: the object size of a fortified form, or no limit.
   llvm::Value *limit = nullptr;
-  if (call.wrapperTakesLimit()) {
+  if (entry.wrapperTakesLimit()) {
     limit = call.objectSize();
     if (limit == nullptr)
       limit = llvm::ConstantInt::getAllOnesValue(module.i64);

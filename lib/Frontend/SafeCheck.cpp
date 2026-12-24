@@ -3931,8 +3931,11 @@ private:
   /// RFC 0054 §2.3: a safe function's checked forms are marked before its
   /// code is made.
   void markTypes(clang::FunctionDecl &function) {
-    if (!out->annotates || !safeToMark(function))
+    const clang::ASTContext &ast = function.getASTContext();
+    if (!out->annotates ||
+        ast.getSourceManager().isInSystemHeader(function.getLocation()))
       return;
+    const bool safe = safeToMark(function);
     if (!typeMarks) {
       typeMarks = std::make_unique<TypeMarks>(function.getASTContext(), *out);
       if (compiler.hasSema())
@@ -3945,7 +3948,9 @@ private:
               /*DefinitionRequired=*/true);
         };
     }
-    typeMarks->mark(function);
+    if (safe)
+      typeMarks->mark(function);
+    typeMarks->limitCalls(function);
   }
 
   /// After the rules: the marks again, those of the functions whose code is

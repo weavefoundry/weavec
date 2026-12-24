@@ -35,6 +35,7 @@
 #include "SafeTypes.h"
 
 #include "SafeCheckImpl.h"
+#include "weavec/Core/LibrarySpec.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
@@ -1826,6 +1827,98 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
     for (const clang::CXXCtorInitializer *initializer : constructor->inits())
       if (initializer->getInit() != nullptr)
         arrivals.TraverseStmt(initializer->getInit());
+}
+
+namespace {
+
+/// RFC 0037 amendment 17: marks the array field a string or formatting call
+/// writes first (`strcpy(g.name, s)`), in code of any kind. The passes read
+/// a field off LLVM's address of it, but a global's is a constant with no
+/// type, and one moved in the field (`s->name + n`) names no field.
+class WrittenFields final : public clang::RecursiveASTVisitor<WrittenFields> {
+public:
+  explicit WrittenFields(TypeMarks &marks) : marks(marks) {}
+
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
+  bool VisitCallExpr(clang::CallExpr *call) {
+    const clang::FunctionDecl *callee = call->getDirectCallee();
+    if (callee == nullptr || callee->getIdentifier() == nullptr ||
+        (callee->getBuiltinID() == 0 && !callee->isExternC()))
+      return true;
+    const auto match = core::LibrarySpec::shipped().lookup(
+        callee->getName().str(), call->getNumArgs());
+    if (!match || match->entry == nullptr || match->entry->wide ||
+        !match->entry->wrapperTakesLimit())
+      return true;
+    const std::optional<unsigned> row = match->entry->firstWritten();
+    const int at = row ? match->callArgument(*row) : -1;
+    if (at < 0 || static_cast<unsigned>(at) >= call->getNumArgs())
+      return true;
+    // (The callee is the call's first child.)
+    mark(*std::next(call->child_begin(), at + 1));
+    return true;
+  }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
+
+private:
+  /// Follows a pointer's expression to the array it is computed from.
+  void mark(clang::Stmt *&slot) {
+    auto *expression = llvm::dyn_cast_or_null<clang::Expr>(slot);
+    if (expression == nullptr || marks.seen(expression))
+      return;
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(expression);
+        cast != nullptr &&
+        cast->getCastKind() == clang::CK_ArrayToPointerDecay) {
+      const auto *member =
+          llvm::dyn_cast<clang::MemberExpr>(cast->getSubExpr()->IgnoreParens());
+      const auto *field =
+          member != nullptr
+              ? llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl())
+              : nullptr;
+      const auto *array =
+          marks.ast.getAsConstantArrayType(cast->getSubExpr()->getType());
+      // A last array may run on (as RFC 0037 §10 has it).
+      if (field != nullptr && array != nullptr && array->getSize() != 0 &&
+          !field->getParent()->isUnion() &&
+          field->getFieldIndex() + 1 != field->getParent()->getNumFields())
+        marks.extent(&slot,
+                     static_cast<std::uint64_t>(
+                         marks.ast.getTypeSizeInChars(array).getQuantity()));
+      return;
+    }
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(expression);
+        binary != nullptr && !binary->isAdditiveOp())
+      return;
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(expression)) {
+      if (unary->getOpcode() != clang::UO_AddrOf)
+        return;
+      // `&a[i]`: the array the subscript is of.
+      auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+          unary->getSubExpr()->IgnoreParens());
+      if (subscript != nullptr)
+        for (clang::Stmt *&child : subscript->children())
+          mark(child);
+      return;
+    }
+    if (!llvm::isa<clang::ParenExpr, clang::CastExpr, clang::BinaryOperator>(
+            expression) ||
+        !expression->getType()->isPointerType())
+      return;
+    for (clang::Stmt *&child : expression->children())
+      mark(child);
+  }
+
+  TypeMarks &marks;
+};
+
+} // namespace
+
+void TypeMarks::limitCalls(clang::FunctionDecl &function) {
+  if (!function.doesThisDeclarationHaveABody() ||
+      function.isDependentContext() || function.getBody() == nullptr ||
+      !limited.insert(&function).second)
+    return;
+  WrittenFields(*this).TraverseStmt(function.getBody());
 }
 
 void TypeMarks::collect() {

@@ -157,6 +157,9 @@ public:
 
   /// Marks one safe function's checked forms (once).
   void mark(clang::FunctionDecl &function);
+  /// RFC 0037 amendment 17: marks the array fields the string and formatting
+  /// calls of any function write (once).
+  void limitCalls(clang::FunctionDecl &function);
   void undo();
   void redo();
   /// The layouts of the unit's allocated types and globals.
@@ -213,6 +216,7 @@ private:
   std::vector<Rewrite> rewrites;
   llvm::DenseSet<const clang::Expr *> rewritten;
   llvm::DenseSet<const clang::FunctionDecl *> marked;
+  llvm::DenseSet<const clang::FunctionDecl *> limited;
   llvm::DenseSet<const clang::CXXRecordDecl *> knownBases;
   /// The last of the unit's top-level declarations `bases` has read.
   const clang::Decl *basesRead = nullptr;

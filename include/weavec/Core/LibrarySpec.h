@@ -284,6 +284,13 @@ struct LibraryEntry {
 
   /// The parameter for argument `index`, or null for a variadic argument.
   [[nodiscard]] const LibraryParam *param(unsigned index) const noexcept;
+  /// The argument the call writes first: the one a field's limit and a
+  /// fortified form's object size are of (and no other).
+  [[nodiscard]] std::optional<unsigned> firstWritten() const noexcept;
+  /// Whether the row's wrapper takes a limit: some fortified form of the
+  /// row passes an object size, or the row says so (`wrapper(N, limit)`, a
+  /// buffer its caller gives without a size).
+  [[nodiscard]] bool wrapperTakesLimit() const noexcept;
 
   friend bool operator==(const LibraryEntry &, const LibraryEntry &) = default;
 };

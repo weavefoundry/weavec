@@ -205,6 +205,22 @@ const LibraryParam *LibraryEntry::param(unsigned index) const noexcept {
   return index < params.size() ? &params[index] : nullptr;
 }
 
+std::optional<unsigned> LibraryEntry::firstWritten() const noexcept {
+  for (unsigned index = 0; index < params.size(); ++index)
+    if (params[index].type == LibraryParam::Type::Pointer &&
+        (params[index].access == LibraryParam::Access::Write ||
+         params[index].access == LibraryParam::Access::ReadWrite))
+      return index;
+  return std::nullopt;
+}
+
+bool LibraryEntry::wrapperTakesLimit() const noexcept {
+  return (wrapper && wrapper->limit) ||
+         std::ranges::any_of(chk, [](const LibraryChk &each) {
+           return each.sizeArgument >= 0;
+         });
+}
+
 int LibraryMatch::rowArgument(unsigned callArgument) const noexcept {
   if (alias == nullptr)
     return static_cast<int>(callArgument);
