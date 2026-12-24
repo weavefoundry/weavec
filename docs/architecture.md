@@ -270,7 +270,7 @@ Design: [RFC 0035](rfcs/0035-guard-by-default.md) §2.5 and amendment 7, [RFC 00
 ### Arguments
 
 - **Buffers.** Each pointer that the row reads or writes is guarded over the bytes its term gives: `bytes(t)`, or `count(t)` elements, computed from the call's arguments.
-- **Strings.** `__weavec_rt_strlen` scans a `str` argument, and fails with `unterminated-string` if no terminator is in reach. A `printf` or `scanf` call with a constant format guards each `%s` argument as a string, and each `%n` as an `int`.
+- **Strings.** `__weavec_rt_strlen` scans a `str` argument, and fails with `unterminated-string` if no terminator is in reach. A `printf` or `scanf` call with a constant format guards each `%s` argument as a string, and each `%n` as an `int`. With any other format, a wrapper walks it when the program runs.
 - **Null** passes where the row accepts it (`null-ok`).
 - **Overlap.** The operands of `memcpy`, and of any row with a `disjoint` clause, must not overlap. If they do, the report is `overlapping-copy`.
 - **Wide strings.** A `wide` row counts in `wchar_t`s. `__weavec_rt_wcslen` scans its strings.
@@ -287,6 +287,7 @@ Some calls cannot be checked from their arguments alone. A row's `wrapper(NAME)`
 | Functions | What the wrapper checks |
 | --- | --- |
 | `strcpy`, `strcat`, `sprintf`, `snprintf`, `gets` and their relatives | What the call will write, before it writes |
+| The `printf` family, when the format is not a constant | Each `%s` and `%n` argument, before the call |
 | The `scanf` family | What each conversion wrote |
 | `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp` | Only the bytes the call read, up to where it stopped |
 | `strtol` to `strtold`, `atoi` and the other number parsers | The bytes the library read, after the call |
