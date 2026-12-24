@@ -172,3 +172,78 @@ struct node *WEAVEC_OWNED fresh_null(void) {
   free(n);
   return NULL;
 }
+
+// A borrow follows its block to a new owner that the function names.
+struct queue { struct node *WEAVEC_OWNED head; struct node *tail; };
+void follows(struct queue *q, struct node *WEAVEC_OWNED n) {
+  if (q->head)
+    abort();
+  struct node *last = n;
+  q->head = n;
+  last->v = 1;
+  q->tail = last;
+}
+int follows_then_freed(struct box *b) {
+  struct item *it = calloc(1, sizeof *it);
+  if (!it)
+    return 0;
+  struct item *seen = it;
+  if (b->it)
+    free(b->it->name);
+  free(b->it);
+  b->it = it;
+  int v = seen->v;
+  free(b->it->name);
+  free(b->it);
+  b->it = NULL;
+  return v + seen->v; // expected-error {{'seen' points into what 'b->it' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
+}
+int follows_in(struct list *l, struct node *WEAVEC_OWNED n) {
+  struct node *second = n->next;
+  struct node *WEAVEC_OWNED old = l->head;
+  l->head = n;
+  int v = second ? second->v : 0;
+  free(l->head->key);
+  l->head->key = NULL;
+  struct node *WEAVEC_OWNED rest = l->head->next;
+  l->head->next = old;
+  v += second ? second->v : 0;
+  while (rest) {
+    struct node *WEAVEC_OWNED next = rest->next;
+    free(rest->key);
+    free(rest);
+    rest = next;
+  }
+  return v + (second ? second->v : 0); // expected-error {{'second' points into what 'rest' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
+}
+int follows_a_loop(int count) {
+  struct node *WEAVEC_OWNED list = NULL;
+  struct node *first = NULL;
+  for (int i = 0; i < count; i++) {
+    struct node *n = calloc(1, sizeof *n);
+    if (!n)
+      break;
+    if (!first)
+      first = n;
+    n->next = list;
+    list = n;
+  }
+  int v = first ? first->v : 0;
+  while (list) {
+    struct node *WEAVEC_OWNED next = list->next;
+    free(list->key);
+    free(list);
+    list = next;
+  }
+  return v + first->v; // expected-error {{'first' points into what 'list' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
+}
+// Not one it does not name, nor one it gives away.
+void lost(struct node *WEAVEC_COUNTED_BY(k) into, size_t k, struct node *WEAVEC_OWNED n) {
+  struct node *seen = n;
+  free(into[k - 1].key);
+  into[k - 1].key = NULL;
+  if (into[k - 1].next)
+    abort();
+  into[k - 1].next = n;
+  seen->v = 1; // expected-error {{'seen' points into what 'n' owned before it was moved into 'into[k - 1].next' [weavec-safe:stale-borrow]}}
+}

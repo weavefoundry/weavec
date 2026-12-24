@@ -312,6 +312,45 @@ In version %VERSION%, loading the stale reference stops the program in both buil
 
 If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec-cc --weavec-audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
 
+A reference can be read, but not used to change what an object owns. So adding to the end of a list through its `tail` is [owner-path](/reference/rules/owner-path/). Keep that one step in a `WEAVEC_GUARDED` function that takes the whole queue:
+
+```c accepted
+struct job { struct job *WEAVEC_OWNED next; int id; };
+struct queue {
+  struct job *WEAVEC_OWNED head;
+  struct job *tail;   // the last job in the list, or null
+};
+
+WEAVEC_GUARDED void queue_link(struct queue *q, struct job *WEAVEC_OWNED job) {
+  struct job *last = job;
+  if (q->tail)
+    q->tail->next = job;
+  else
+    q->head = job;
+  q->tail = last;
+}
+
+int queue_push(struct queue *q, int id) {
+  struct job *job = calloc(1, sizeof *job);
+  if (!job)
+    return -1;
+  job->id = id;
+  queue_link(q, job);
+  return 0;
+}
+
+struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
+  struct job *WEAVEC_OWNED job = q->head;
+  if (!job)
+    return NULL;
+  q->head = job->next;
+  job->next = NULL;
+  if (!q->head)
+    q->tail = NULL;
+  return job;
+}
+```
+
 ## Structs that hold owners
 
 - **Start it empty,** with `= {0}` or `calloc`, or return it by value from a function. An `init` function that stores null through a pointer is rejected: the field might already own something.

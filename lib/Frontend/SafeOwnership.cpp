@@ -1372,6 +1372,35 @@ private:
         }
   }
 
+  /// Something a borrow points to, by its path below a place.
+  struct Anchored {
+    const clang::VarDecl *variable = nullptr;
+    Anchor anchor;
+  };
+
+  /// Takes from the borrows that have not ended what they point to at or
+  /// below `place`.
+  static llvm::SmallVector<Anchored, 2> detach(Flow &flow, const Place &place) {
+    llvm::SmallVector<Anchored, 2> detached;
+    for (auto &[variable, borrow] : flow.borrows) {
+      if (borrow.ended)
+        continue;
+      llvm::erase_if(borrow.anchors, [&](const Anchor &anchor) {
+        if (!place.covers(anchor.place))
+          return false;
+        Anchored follower{.variable = variable, .anchor = anchor};
+        follower.anchor.place.root = nullptr;
+        follower.anchor.place.path.erase(
+            follower.anchor.place.path.begin(),
+            follower.anchor.place.path.begin() +
+                static_cast<std::ptrdiff_t>(place.path.size()));
+        detached.push_back(std::move(follower));
+        return true;
+      });
+    }
+    return detached;
+  }
+
   /// §5 rule 2: an owner the function does not name exactly: every borrow
   /// below the same root ends but those it was reached through.
   static void endUnnamed(Flow &flow, const Located &located, How how,
@@ -2515,11 +2544,16 @@ private:
                   const clang::Stmt *by, bool drop) {
     if (!checkPath(destination, target, How::Replaced))
       return;
-    if (const Value value = classify(source);
-        value.kind == Value::Kind::Load && value.place.owner &&
-        destination.named && value.place.named &&
-        value.place.place == destination.place)
+    const Value value = classify(source);
+    const bool between = value.kind == Value::Kind::Load && value.place.owner &&
+                         destination.named && value.place.named;
+    if (between && value.place.place == destination.place)
       return; // `p = p` (the pair of a count that shrank)
+    // The block stays where it is: borrows of it follow it to its new owner
+    // (`T *q = p; list->head = p; list->tail = q;`).
+    llvm::SmallVector<Anchored, 2> followers;
+    if (between && value.place.barrier == Barrier::None)
+      followers = detach(flow, value.place.place);
     const OwnerState next =
         takeOwner(flow, source, "'" + text(target) + "'", How::Stored, by);
     if (destination.named) {
@@ -2528,6 +2562,20 @@ private:
       flow.owners[destination.place] = next;
       eraseBelow(flow, destination.place);
       endBelow(flow, destination.place, How::Replaced, by);
+      for (const Anchored &follower : followers) {
+        BorrowState &borrow = flow.borrows[follower.variable];
+        Anchor anchor = follower.anchor;
+        Place below = destination.place;
+        below.path.append(anchor.place.path.begin(), anchor.place.path.end());
+        // (A list that a loop builds goes on for ever: past the places the
+        // function names, somewhere below the new owner.)
+        if (fieldCount(below) > MaxFields)
+          anchor = {.place = destination.place, .below = true};
+        else
+          anchor.place = std::move(below);
+        addUnique(borrow.anchors, anchor);
+        addUnique(borrow.roots, destination.place.root);
+      }
     } else {
       endUnnamed(flow, destination, How::Replaced, by);
       forget(flow, &destination, regionOf(flow, destination),

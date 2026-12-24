@@ -1254,6 +1254,11 @@ conversion agents reported (S7). They override the body.
       the flow knew of the owners it may set, so that a branch is not taken
       to be impossible, nor a block's owners to be null, by what was stored
       before.
+    - **A borrow follows its block (§5, rule 1).** An owner moved from one
+      place the function names to another ends no borrow of its block or of
+      what is below it: `T *last = n; q->head = n; q->tail = last;`. Its
+      anchors are the new owner's. Moved anywhere else (a call, a result, a
+      place with no name), it ends them as before.
     - **What a `lifetimebound` call returns (amendment 9)** may be kept in a
       local: `struct entry *e = map_find(m, key); free(e->value); e->value =
       copy;`, if the parameter is not a pointer to `const`.
