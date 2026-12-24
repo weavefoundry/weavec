@@ -1182,6 +1182,19 @@ void __weavec_rt_frame_escape(uintptr_t address, const char *function,
   weavecRtFailMessage("stack-escape", message, site);
 }
 
+/* RFC 0041 section 6: a safe C function's result, or a pointer in it,
+ * points to a local of the function that was placed on the heap. */
+void __weavec_rt_local_escape(const char *function, const char *local,
+                              const struct __weavec_rt_site *site) {
+  char message[320];
+  const int named = local != NULL && *local != 0;
+  (void)snprintf(message, sizeof message, "result of '%s' points to %s%s%s",
+                 function != NULL ? function : "?",
+                 named ? "its local '" : "a temporary of its own",
+                 named ? local : "", named ? "'" : "");
+  weavecRtFailMessage("stack-escape", message, site);
+}
+
 /*===-- Array bounds (section 5.4) -----------------------------------------===*/
 
 /* Clang's `array-bounds` instrumentation calls these with its own site

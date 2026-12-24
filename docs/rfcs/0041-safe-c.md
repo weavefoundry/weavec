@@ -1072,6 +1072,39 @@ They override the body.
     each call of such a function; a pointer into another stack that safe
     code keeps is still checked as guarded code checks it when it is used
     (a returned frame's shadow). It is assumption S-A5.
+20. **A result does not point to a local (§6; issue 111).** A local placed
+    on the heap was released where its scope ends, before the function's
+    result was read back from its slot, so `return &v;` gave null (which an
+    optimized fast build then read through, RFC 0051 amendment 19), and a
+    result that held the address in another way gave a released block, which
+    a fast build reads as zeroes without a word. Now:
+    - *When it compiles*, the rule `escape` rejects a `return` of an address
+      in the function's own storage: a local, a parameter or a compound
+      literal, through casts, members, elements, arithmetic, either branch
+      of a `?:`, a call's `lifetimebound` argument (or a table row's
+      `ptr:of`), an initializer of a returned compound literal, and a local
+      pointer variable each of whose values is one and whose own address is
+      not taken. A variable that may hold something else as well is accepted:
+      the function may clear it before it returns, and the rule follows no
+      paths.
+    - *When it runs*, the function compares its result with each of its
+      locals placed on the heap before it releases them: a pointer, the
+      pointers of a struct or array returned by value (the first 32), and
+      those of the struct a caller's hidden pointer names. One that points
+      into the block, or that was made from the local's address on the path
+      that ran (its scope may have ended), stops with `stack-escape`, which
+      names the function and the local (`__weavec_rt_local_escape`). The
+      release at the end of a scope that leads to a `return` with nothing
+      between moves to the return for that. The address of a member or an
+      element, and the result of a library function that points into its
+      argument (`strchr`, `strcpy`), count as the local's address in deciding
+      which locals go on the heap (§6). A block already released is not
+      compared: its bytes may be another object by then.
+    - A local that stays in its frame is compared at the return as in C++
+      (RFC 0045 (Y4)), in both builds of Safe C (`checkResults`), where the
+      result is not known to be something else: a guarded function may have
+      given back what it was passed.
+    Tests: `test/Safe/escape.c`, `test/Guards/stack-escape-local.c`.
 
 ## Measured gates
 

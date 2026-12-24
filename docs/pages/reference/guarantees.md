@@ -66,7 +66,7 @@ In [a safe function](/guides/safe-c/), the compiler settles more before the prog
 
 **Types are what they say.** A union is read as what was stored in it. A cast to a more specific type is checked.
 
-**Nothing is undefined.** Every operation has one result, or stops the program. There is [one hole today](https://github.com/weavefoundry/weavec/issues/111): a function that returns the address of its own local. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
+**Nothing is undefined.** Every operation has one result, or stops the program. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
 
 **Safe C++ has no data races,** but for [one hole in today's compiler](/guides/safe-cxx/threads/#a-pool), in classes that keep callables. Safe C functions cannot start threads, so threads that guarded code starts remain that code's business.
 

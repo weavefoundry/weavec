@@ -599,6 +599,28 @@ Say what the function does with it:
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
 | Puts it in a local struct, to pass on | A `WEAVEC_BORROWED` field in that struct |
 
+### The address of a local
+
+A local is gone when its function returns, so its address is not returned. Return the value, let the caller pass the place to write it, or allocate it.
+
+```c rejected
+struct point { int x, y; };
+struct point *make(int x, int y) {
+  struct point p = {x, y};
+  return &p;
+}
+```
+
+```c accepted
+struct point { int x, y; };
+struct point make(int x, int y) {
+  struct point p = {x, y};
+  return p;
+}
+```
+
+The compiler sees this in the `return` itself, and in a pointer variable that only ever holds such an address. The rest is compared when the program runs: it stops at the `return` with `stack-escape`.
+
 ### Locals that a library keeps
 
 The address of a local is not given to a library that keeps it, since the local is gone when the library uses it. Use a global, a static local or a heap block.

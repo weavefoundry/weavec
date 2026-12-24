@@ -30,6 +30,8 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
@@ -487,9 +489,38 @@ void dropUntrackedLifetimes(const ModuleContext &module,
     marker->eraseFromParent();
 }
 
+/// Safe C: whether `value`, a safe function's result, may point into its
+/// frame: a local's own address, or what a call or a local gave it. (What
+/// memory holds is no local's: one whose address is stored is on the heap,
+/// RFC 0041 §6.)
+static bool mayBeOwn(const llvm::Function &function, const llvm::Value *value) {
+  llvm::SmallVector<const llvm::Value *, 4> objects;
+  llvm::getUnderlyingObjects(value, objects);
+  return llvm::any_of(objects, [&](const llvm::Value *object) {
+    if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(object))
+      return llvm::isa<llvm::AllocaInst>(
+          llvm::getUnderlyingObject(load->getPointerOperand()));
+    const auto *call = llvm::dyn_cast<llvm::CallBase>(object);
+    // (An entry's body has looked at its result.)
+    if (const llvm::Function *callee =
+            call != nullptr ? call->getCalledFunction() : nullptr;
+        callee != nullptr &&
+        callee->getName() == (function.getName() + ".weavec.safe").str())
+      return false;
+    return call != nullptr ? !llvm::isNoAliasCall(call)
+                           : !llvm::isa<llvm::Argument, llvm::Constant>(object);
+  });
+}
+
 void checkResults(ModuleContext &module, llvm::Function &function) {
-  if (!fastCxxUnit(module) || !function.getReturnType()->isPointerTy() ||
-      fastCodeOf(module, function) != FastCode::Safe)
+  const SafeUnit *safe = module.options.safe.get();
+  if (safe == nullptr || !function.getReturnType()->isPointerTy())
+    return;
+  // (A checked C++ unit is compiled as a guarded one.)
+  if (safe->cxx ? !fastCxxUnit(module) ||
+                      fastCodeOf(module, function) != FastCode::Safe
+                : !isSafe(module, function) &&
+                      !function.hasFnAttribute("weavec-safe-entry"))
     return;
   std::vector<llvm::ReturnInst *> returns;
   // (Nothing goes between a `musttail` call and its `ret`.)
@@ -497,6 +528,7 @@ void checkResults(ModuleContext &module, llvm::Function &function) {
     if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator());
         ret != nullptr && ret->getReturnValue() != nullptr &&
         !llvm::isa<llvm::Constant>(ret->getReturnValue()) &&
+        (safe->cxx || mayBeOwn(function, ret->getReturnValue())) &&
         block.getTerminatingMustTailCall() == nullptr)
       returns.push_back(ret);
   if (returns.empty())
@@ -509,6 +541,8 @@ void checkResults(ModuleContext &module, llvm::Function &function) {
       "frame_escape",
       llvm::FunctionType::get(llvm::Type::getVoidTy(module.context),
                               {module.i64, module.ptr, module.ptr}, false));
+  llvm::StringRef name = function.getName();
+  name.consume_back(".weavec.safe");
   for (llvm::ReturnInst *ret : returns) {
     llvm::IRBuilder<> builder(ret);
     // [sp - 64 KiB, the frame record's end): the function's own frame and
@@ -529,9 +563,8 @@ void checkResults(ModuleContext &module, llvm::Function &function) {
         inside, ret->getIterator(), /*Unreachable=*/false,
         llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
     llvm::IRBuilder<> slow(then);
-    slow.CreateCall(fail,
-                    {address, module.text(llvm::demangle(function.getName())),
-                     module.site(ret->getDebugLoc(), 0)});
+    slow.CreateCall(fail, {address, module.text(llvm::demangle(name)),
+                           module.site(ret->getDebugLoc(), 0)});
   }
 }
 
