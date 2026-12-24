@@ -342,18 +342,47 @@ public:
     return record == nullptr || !record->hasTrivialDestructor();
   }
 
+  /// The member that makes an object of `type` hold a borrow: in it, in a
+  /// base, or in what a library template of it holds.
+  [[nodiscard]] const clang::FieldDecl *borrowingMember(clang::QualType type,
+                                                        unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || depth > 8 || !tracked(type))
+      return nullptr;
+    if (isLibrary(*record)) {
+      if (const auto *specialization =
+              llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record))
+        for (const clang::QualType argument : typeArguments(*specialization))
+          if (const clang::FieldDecl *found =
+                  borrowingMember(argument, depth + 1))
+            return found;
+      return nullptr;
+    }
+    for (const clang::FieldDecl *field : record->fields())
+      if (pointerLike(field->getType()) || tracked(field->getType())) {
+        const clang::FieldDecl *inner =
+            borrowingMember(field->getType(), depth + 1);
+        return inner != nullptr ? inner : field;
+      }
+    for (const clang::CXXBaseSpecifier &base : record->bases())
+      if (const clang::FieldDecl *found =
+              borrowingMember(base.getType(), depth + 1))
+        return found;
+    return nullptr;
+  }
+
   /// A class whose objects hold a borrow.
   [[nodiscard]] bool viewClass(const clang::CXXRecordDecl *record) {
     if (record != nullptr)
       record = record->getDefinition();
     if (record == nullptr)
       return false;
-    const auto [found, inserted] = views.try_emplace(record, false);
-    if (!inserted)
-      return found->second;
-    const bool view = computeView(*record);
-    views[record] = view;
-    return view;
+    return held(views, record, [&] { return computeView(*record); });
   }
 
   /// RFC 0053 §1: a callable type: a lambda, an erased callable, any class
@@ -1040,6 +1069,11 @@ public:
     // (A shared pointer's object has other owners, who may hold borrows of
     // it.)
     const bool sharing = shared(&record);
+    if (says(record) == Says::Arguments)
+      return anyArgument(record, [&](clang::QualType argument) {
+        return (sharing && !argument.isConstQualified()) ||
+               writesThrough(argument, depth + 1);
+      });
     if (anyElement(record, [&](clang::QualType element) {
           return (sharing && !element.isConstQualified()) ||
                  writesThrough(element, depth + 1);
@@ -1064,10 +1098,12 @@ public:
     };
     return llvm::any_of(record.bases(),
                         [&](const clang::CXXBaseSpecifier &base) {
-                          return member(base.getType(), false);
+                          return shows(record, base.getAccessSpecifier()) &&
+                                 member(base.getType(), false);
                         }) ||
            llvm::any_of(record.fields(), [&](const clang::FieldDecl *field) {
-             return member(field->getType(),
+             return shows(record, field->getAccess()) &&
+                    member(field->getType(),
                            hasAnnotation(annotationsOf(field->getType(), ast),
                                          BorrowedAnnotation));
            });
@@ -1203,9 +1239,12 @@ public:
       return false;
     if (isLibrary(*record) && libraryOfViews(*record))
       return true;
-    if (const auto found = borrowers.find(record); found != borrowers.end())
-      return found->second;
-    borrowers[record] = false;
+    return held(borrowers, record,
+                [&] { return computeBorrows(*record, depth); });
+  }
+
+  [[nodiscard]] bool computeBorrows(const clang::CXXRecordDecl &record,
+                                    unsigned depth) {
     const auto holds = [&](clang::QualType member) {
       while (const clang::ArrayType *array = ast.getAsArrayType(member))
         member = array->getElementType();
@@ -1215,16 +1254,15 @@ public:
         return !member->getPointeeType()->isFunctionType();
       return borrowing(member->getAsCXXRecordDecl(), depth + 1);
     };
-    const bool any =
-        llvm::any_of(record->bases(),
-                     [&](const clang::CXXBaseSpecifier &base) {
-                       return holds(base.getType());
-                     }) ||
-        llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
-          return holds(field->getType());
-        });
-    borrowers[record] = any;
-    return any;
+    return llvm::any_of(record.bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return shows(record, base.getAccessSpecifier()) &&
+                                 holds(base.getType());
+                        }) ||
+           llvm::any_of(record.fields(), [&](const clang::FieldDecl *field) {
+             return shows(record, field->getAccess()) &&
+                    holds(field->getType());
+           });
   }
 
   /// RFC 0052 §5.3 (D6): the first capture a callable that is kept may not
@@ -1269,6 +1307,53 @@ public:
     const std::string name = qualifiedName(record);
     const core::LibrarySpec &table = core::LibrarySpec::shipped();
     return table.classIs(name, "lock") || table.classIs(name, "shareable");
+  }
+
+  /// What says what an object of a class holds. A class of the standard
+  /// library is not read from its implementation: a `std::mutex` keeps the
+  /// platform's pointers, a `std::map` pointers between its nodes, a
+  /// `std::error_code` one to an object that lives forever, and none is a
+  /// borrow. Its type arguments say it (`Arguments`), and a class that is no
+  /// template holds what its public members show (`Public`:
+  /// `std::from_chars_result`). Only a class that is a view (Clang's
+  /// `gsl::Pointer`, a template with a destructor that does nothing:
+  /// `std::initializer_list`, `std::ranges::ref_view`, an iterator) says it by
+  /// all its members (`Members`), as do the program's classes and those of
+  /// other libraries.
+  enum class Says : std::uint8_t { Members, Arguments, Public };
+  [[nodiscard]] static Says says(const clang::CXXRecordDecl &record) {
+    if (!isStandard(record) || record.isLambda() ||
+        record.hasAttr<clang::PointerAttr>())
+      return Says::Members;
+    for (const clang::DeclContext *context = &record; context != nullptr;
+         context = context->getParent())
+      if (llvm::isa<clang::ClassTemplateSpecializationDecl>(context))
+        return record.hasTrivialDestructor() ? Says::Members : Says::Arguments;
+    return Says::Public;
+  }
+  /// Whether a member or a base with this access says what the class holds.
+  [[nodiscard]] static bool shows(const clang::CXXRecordDecl &record,
+                                  clang::AccessSpecifier access) {
+    return access == clang::AS_public || says(record) != Says::Public;
+  }
+  /// For a class its type arguments speak for (`Says::Arguments`): whether
+  /// `holds` of one, with a reference argument given as the pointer it is.
+  [[nodiscard]] bool
+  anyArgument(const clang::CXXRecordDecl &record,
+              llvm::function_ref<bool(clang::QualType argument)> holds) const {
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+    return specialization != nullptr &&
+           llvm::any_of(
+               typeArguments(*specialization), [&](clang::QualType argument) {
+                 while (const clang::ArrayType *array =
+                            ast.getAsArrayType(argument))
+                   argument = array->getElementType();
+                 if (argument->isReferenceType())
+                   argument = ast.getPointerType(argument->getPointeeType());
+                 return !argument->isFunctionType() &&
+                        !argument->isFunctionPointerType() && holds(argument);
+               });
   }
 
   /// Whether the pointers of an object of `record` are to its own blocks: a
@@ -1732,6 +1817,8 @@ private:
     bool leaned = false;
   };
 
+  Held views;
+  Held borrowers;
   /// `writesThrough`, of a class and of one that is a private part of an
   /// owner.
   Held writers;
@@ -1876,8 +1963,6 @@ private:
     return all(which);
   }
 
-  llvm::DenseMap<const clang::CXXRecordDecl *, bool> views;
-  llvm::DenseMap<const clang::CXXRecordDecl *, bool> borrowers;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfOwners;
   Held mutables;
   Held programs;
@@ -1956,6 +2041,10 @@ private:
         named.push_back(element);
         return false;
       });
+    if (says(*record) == Says::Arguments)
+      return !anyArgument(*record, [&](clang::QualType argument) {
+        return !pointees(argument, named, seen, depth + 1, {.all = how.all});
+      });
     if (anyElement(*record, [&](clang::QualType element) {
           return !pointees(element, named, seen, depth + 1, {.all = how.all});
         }))
@@ -1985,10 +2074,12 @@ private:
     };
     return llvm::all_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {
-                          return member(base.getType(), false);
+                          return !shows(*record, base.getAccessSpecifier()) ||
+                                 member(base.getType(), false);
                         }) &&
            llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
-             return member(field->getType(),
+             return !shows(*record, field->getAccess()) ||
+                    member(field->getType(),
                            hasAnnotation(annotationsOf(field->getType(), ast),
                                          BorrowedAnnotation));
            });
@@ -2005,6 +2096,13 @@ private:
       return false;
     if (erased(ast.getCanonicalTagType(record)))
       return true;
+    if (says(*record) == Says::Arguments)
+      return anyArgument(*record, [&](clang::QualType argument) {
+        if (argument->isPointerType())
+          return reaches(given, argument->getPointeeType());
+        const clang::CXXRecordDecl *of = argument->getAsCXXRecordDecl();
+        return of != nullptr && keepsBorrow(of, given, seen, depth + 1, false);
+      });
     if (anyElement(*record, [&](clang::QualType element) {
           if (element->isPointerType())
             return !element->isFunctionPointerType() &&
@@ -2044,10 +2142,12 @@ private:
     };
     return llvm::any_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {
-                          return member(base.getType(), false);
+                          return shows(*record, base.getAccessSpecifier()) &&
+                                 member(base.getType(), false);
                         }) ||
            llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
-             return member(field->getType(),
+             return shows(*record, field->getAccess()) &&
+                    member(field->getType(),
                            hasAnnotation(annotationsOf(field->getType(), ast),
                                          BorrowedAnnotation));
            });
@@ -2081,6 +2181,14 @@ private:
     if (isLibrary(*record) &&
         core::LibrarySpec::shipped().classIs(qualifiedName(*record), "erased"))
       return searchErased(*record, target, seen, depth, {.alone = how.alone});
+    // An object of the program's is in one of the standard library's only
+    // where a type argument says so.
+    if (const clang::CXXRecordDecl *of = target->getAsCXXRecordDecl();
+        of != nullptr && !isLibrary(*of) && says(*record) != Says::Members)
+      return anyArgument(*record, [&](clang::QualType argument) {
+        return !argument->isPointerType() &&
+               search(argument, target, seen, depth + 1, {.alone = how.alone});
+      });
     if (anyElement(*record, [&](clang::QualType element) {
           return !element->isPointerType() &&
                  search(element, target, seen, depth + 1, {.alone = how.alone});

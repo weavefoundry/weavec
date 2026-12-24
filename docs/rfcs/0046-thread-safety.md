@@ -1324,6 +1324,12 @@ building it and from what the gates found. They override the body.
 21. **`WEAVEC_SENDS` on a value that holds a callable (§8).** The parameter
     may be of any type that hides what it holds and is sendable otherwise
     (`Entry WEAVEC_SENDS entry`), not only of an erased class.
+22. **A thread member that is given no `this` (§7).** The conditions on the
+    class of a thread or future member (declared last, not copied, shareable)
+    hold where what the thread runs reaches `*this`: a capture of `this` or
+    of a member by reference, `this` or a reference to a member as an
+    argument. `done_ = std::async(std::launch::async, [port] { … })` asks
+    nothing of the class.
 
 ## Measured gates
 

@@ -585,7 +585,21 @@ private:
     case End::Why::None:
       return;
     }
-    report(at, rule::StaleBorrow, message, end.at, note);
+    report(at, rule::StaleBorrow, message, end.at,
+           note + heldBy(variable.getType()));
+  }
+
+  /// Which member of a class of the program makes an object of it hold a
+  /// borrow, for a note.
+  [[nodiscard]] std::string heldBy(clang::QualType type) {
+    type = type.getNonReferenceType();
+    const clang::FieldDecl *member = kinds.borrowingMember(type);
+    if (member == nullptr)
+      return "";
+    return "; what " + typeName(type) + " borrows is in the member '" +
+           member->getNameAsString() + "' of '" +
+           member->getParent()->getNameAsString() + "', a " +
+           typeName(member->getType());
   }
 
   //===--------------------------------------------------------------------===//
@@ -1541,8 +1555,6 @@ private:
     if (!expression->isGLValue())
       return kinds.tracked(given) ? points(flow, expression) : Value{};
     Value value;
-    if (kinds.tracked(given))
-      value.add(points(flow, expression));
     const bool same = CxxKinds::related(given, type);
     // A copy or a move of a view; and what erases its contents copies them
     // in (`std::function`, `std::async`): it keeps their borrows, not
@@ -1564,6 +1576,20 @@ private:
                           CxxKinds::typeArguments(*to)[0]);
     const bool copies = constructs && (same || converts);
     const bool erases = kinds.erased(type) && !kinds.view(type);
+    // RFC 0052 §6: an object no member of which could name the view, or what
+    // it points to, copies it (a `std::string` made from a
+    // `std::string_view`). (What a smart pointer to a base points to, its
+    // type does not say.)
+    if (kinds.tracked(given)) {
+      const clang::CXXRecordDecl *made =
+          names ? nullptr : type->getAsCXXRecordDecl();
+      if (made == nullptr || copies || erases ||
+          kinds.polymorphicHolder(given) ||
+          (argument.parameter != nullptr &&
+           argument.parameter->hasAttr<clang::LifetimeBoundAttr>()) ||
+          kinds.mayBorrow(made, given) || kinds.mayBorrowThrough(made, given))
+        value.add(points(flow, expression));
+    }
     if ((names || type->isPointerType()) && !constructs) {
       // A reference or pointer result can be the argument itself only if
       // it has its type.
@@ -3857,7 +3883,7 @@ private:
       llvm::erase_if(flow.lends, [&](const auto &entry) {
         return entry.first == holder.local;
       });
-    if (holder.kind == Holder::Member)
+    if (holder.kind == Holder::Member && reachThis(flow, crossing))
       threadMember(start, *holder.member);
     flow.started = true;
     for (const clang::Expr *given : crossing) {
@@ -3908,6 +3934,25 @@ private:
         crossCopy(flow, expression, variable->getType(), at, what, holder);
       }
     }
+  }
+
+  /// §7: whether what a thread is given leads to `*this`: a capture of
+  /// `this` or of a member by reference, `this` as an argument, `std::ref`
+  /// of a member.
+  [[nodiscard]] bool reachThis(const Flow &flow,
+                               llvm::ArrayRef<const clang::Expr *> crossing) {
+    return llvm::any_of(crossing, [&](const clang::Expr *given) {
+      const clang::LambdaExpr *closure = lambdaOf(given);
+      Value value;
+      if (closure != nullptr)
+        value = captured(flow, *closure);
+      else if (given->getType()->isPointerType() ||
+               kinds.tracked(given->getType()))
+        value = points(flow, given);
+      return llvm::any_of(value.loans, [](const Loan &loan) {
+        return loan.root.kind == RootKind::This;
+      });
+    });
   }
 
   /// §7: a thread member started with `this`.
@@ -6427,7 +6472,8 @@ private:
             list ? "return a container that owns its elements "
                    "('std::vector', 'std::array')"
                  : "return what owns its data, or take " + nameOf(loan.root) +
-                       " as a parameter so that the caller keeps it");
+                       " as a parameter so that the caller keeps it" +
+                       heldBy(type));
         return;
       }
       const bool whole = CxxKinds::pointerLike(type) && loan.depth == 0;
@@ -6442,7 +6488,8 @@ private:
             statement.getReturnLoc(),
             "return by value something that owns its data, or take " +
                 nameOf(loan.root) +
-                " as a parameter so that the caller keeps it");
+                " as a parameter so that the caller keeps it" +
+                (CxxKinds::pointerLike(type) ? "" : heldBy(type)));
       return;
     }
   }

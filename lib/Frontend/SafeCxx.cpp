@@ -2094,22 +2094,36 @@ private:
                          EscapesAnnotation);
   }
 
-  /// What a library container of pointers keeps of a pointer argument.
-  static bool storesPointers(const clang::FunctionDecl &callee) {
+  /// What a library container of pointers keeps of a pointer argument: not a
+  /// pointer to the elements (an iterator), nor what a view points to (a
+  /// `std::span`), whose borrow the flow follows.
+  static bool storesPointers(const clang::FunctionDecl &callee,
+                             clang::QualType given) {
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
     const auto *specialization =
         method == nullptr
             ? nullptr
             : llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
                   method->getParent());
-    if (specialization == nullptr || !isLibrary(*specialization))
+    if (specialization == nullptr || !isLibrary(*specialization) ||
+        CxxKinds::pointerClass(
+            callee.getASTContext().getCanonicalTagType(specialization)))
       return false;
-    return llvm::any_of(specialization->getTemplateArgs().asArray(),
-                        [](const clang::TemplateArgument &argument) {
-                          return argument.getKind() ==
-                                     clang::TemplateArgument::Type &&
-                                 argument.getAsType()->isPointerType();
-                        });
+    const auto elements = [&](clang::QualType kept) {
+      return !kept->isVoidPointerType() &&
+             clang::ASTContext::hasSameUnqualifiedType(kept,
+                                                       given->getPointeeType());
+    };
+    bool stores = false;
+    for (const clang::TemplateArgument &argument :
+         specialization->getTemplateArgs().asArray())
+      if (argument.getKind() == clang::TemplateArgument::Type &&
+          argument.getAsType()->isPointerType()) {
+        if (elements(argument.getAsType()))
+          return false;
+        stores = !argument.getAsType()->isFunctionPointerType() || stores;
+      }
+    return stores;
   }
 
   void argument(const clang::FunctionDecl &callee,
@@ -2117,9 +2131,9 @@ private:
                 const clang::Expr &argument, clang::SourceLocation at) {
     const clang::QualType type = parameter.getType();
     const std::string what = "'" + callee.getNameAsString() + "'";
-    const bool held =
-        isLibrary(callee) && storesPointers(callee) &&
-        argument.IgnoreParenImpCasts()->getType()->isPointerType();
+    const clang::QualType given = argument.IgnoreParenImpCasts()->getType();
+    const bool held = isLibrary(callee) && given->isPointerType() &&
+                      storesPointers(callee, given);
     if (type->isReferenceType() && keeps(type))
       keep(objectOrigins(&argument), at, what);
     else if ((type->isPointerType() && (keeps(type) || generic(parameter))) ||
@@ -2132,7 +2146,9 @@ private:
   std::set<Origin> valueOrigins(const clang::Expr *expression,
                                 unsigned depth = 0) const {
     std::set<Origin> found;
-    if (expression == nullptr || depth > 12)
+    // (A function lives as long as the program.)
+    if (expression == nullptr || depth > 12 ||
+        expression->getType()->isFunctionPointerType())
       return found;
     const clang::Expr *e = expression->IgnoreParenCasts();
     if (const auto *made = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(e))
@@ -2272,7 +2288,9 @@ private:
     std::string note;
     switch (origin.kind) {
     case Kind::Parameter:
-      if (keeps(parameter->getType()) || generic(*parameter))
+      // (What `main` is given lives as long as the program.)
+      if (keeps(parameter->getType()) || generic(*parameter) ||
+          function.isMain())
         return;
       message = "the address of '" + parameter->getNameAsString() +
                 "' is kept by " + where + ", and '" +

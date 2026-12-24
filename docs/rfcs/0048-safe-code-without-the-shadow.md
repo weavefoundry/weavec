@@ -1223,6 +1223,11 @@ building it and from what the gates found. They override the body.
     `ir-strings.c`; `rt_test`'s `placed-slots` and `pool-pairs` are
     `pool-keeps-many` and `string-entry` (the pair benchmark is not a
     test); `cxx-bounds.cpp` gained no case.
+18. **What is not kept (§4).** A view made from a pointer
+    (`std::span(argv, argc)`) keeps nothing: the flow follows what it points
+    to. A container keeps a pointer it stores, not a pointer to the elements
+    it copies (`std::vector<char *>(argv, argv + argc)`). A function's
+    address outlives everything, and what `main` is given too.
 
 ## Measured gates
 
