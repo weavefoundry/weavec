@@ -1667,7 +1667,47 @@ int check(int c) {
 
 Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count.
 
-You do not need to declare a local as an owner. `char *p = malloc(n)` makes it one. A function that returns a block declares its result `WEAVEC_OWNED`.
+A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
+
+### Taking a block out of a field
+
+A local that is loaded from a field only borrows. So here `head` still counts as the owner when it is overwritten:
+
+```c rejected
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+struct node *WEAVEC_OWNED take(struct list *l) {
+  struct node *n = l->head;
+  l->head = NULL;
+  return n;
+}
+```
+
+Declare the local as the owner, and clear the field in the next statement:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+struct node *WEAVEC_OWNED take(struct list *l) {
+  struct node *WEAVEC_OWNED n = l->head;
+  l->head = NULL;
+  return n;
+}
+```
+
+### Starting a struct
+
+A function that sets the fields of someone else's struct to null is rejected, since they might own something already. Define the struct with `= {0}`, or return it by value:
+
+```c accepted
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
+struct vec vec_new(void) { return (struct vec){0}; }
+```
+
+In a tagged union, set the tag before the member, in the same function, even if a function that you called has set it already. That clears the union.
 
 ### Freeing a struct
 
@@ -1753,7 +1793,7 @@ void drop_next(struct node *n) {
 }
 ```
 
-Start from the pointer that owns the structure, such as the list's head or the tree's root. If that is not possible, make the function `WEAVEC_GUARDED`.
+Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned is not such a pointer, so search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
 A pointer to `const` does not change owners either.
 
