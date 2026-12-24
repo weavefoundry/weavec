@@ -33,7 +33,7 @@
 // REQUIRE: weavec-cc: error: unknown WeaveC flag '-fweavec-require=checked'
 // RUNTIME: weavec-cc: error: unknown WeaveC flag '-fno-weavec-runtime'
 // WARNING: warning: unknown warning option '-Wno-weavec-leak'
-// HELP: WeaveC flags of weavec-cc
+// HELP: WeaveC's flags of weavec-cc and weavec-c++
 // HELP: -fweavec-checks=trap|report|verify|none
 // HELP: -fweavec-ledger=<path>
 // HELP: -fweavec-asan-compat

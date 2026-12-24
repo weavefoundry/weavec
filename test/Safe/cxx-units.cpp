@@ -8,7 +8,7 @@
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -ferror-limit=0 -Xclang -verify=marked,both -Xclang -verify-ignore-unexpected=note %s
 // The first error of a compile says how to read its rule.
 // RUN: not %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe %s 2>&1 | FileCheck %s --check-prefix=NOTE
-// NOTE: note: 'weavec-c++ --weavec-explain raw-owner' explains this rule
+// NOTE: note: 'weavec explain raw-owner' explains this rule
 // NOTE-NOT: explains this rule
 #include <string>
 #include <vector>

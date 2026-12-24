@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "checked",
+      "displayName": "Checked: every check, for tests",
+      "binaryDir": "${sourceDir}/build/checked",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_@LANG@_COMPILER": "@COMPILER@"
+      }
+    },
+    {
+      "name": "fast",
+      "displayName": "Fast: optimized, for use",
+      "binaryDir": "${sourceDir}/build/fast",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_@LANG@_COMPILER": "@COMPILER@"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "checked", "configurePreset": "checked" },
+    { "name": "fast", "configurePreset": "fast" }
+  ],
+  "testPresets": [
+    {
+      "name": "checked",
+      "configurePreset": "checked",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "fast",
+      "configurePreset": "fast",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

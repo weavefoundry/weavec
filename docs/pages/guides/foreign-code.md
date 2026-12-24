@@ -62,7 +62,7 @@ $ weavec-cc pack.o -lz -o pack
 pack.o: error: 'compress' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
 pack.c:11:7: note: called here, in 'main'
 pack.c:11:7: note: say what it does with what it is given: 'WEAVEC_FOREIGN int compress(Bytef *WEAVEC_COUNTED_BY(*destLen) dest, uLongf *destLen, const Bytef *WEAVEC_COUNTED_BY(sourceLen) source, uLong sourceLen);'; or compile its library with weavec-cc; or call it from a function that is not safe
-note: 'weavec-cc --weavec-explain foreign-call' explains this rule
+note: 'weavec explain foreign-call' explains this rule
 ```
 
 The error proposes a contract, guessed from the names and types. Check it against the library's documentation. This one is right, so put it in a header of your own, after zlib's:

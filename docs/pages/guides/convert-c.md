@@ -2,7 +2,7 @@
 title: Convert existing C
 description: Take a C file from its first Safe C error to a clean audit, one step at a time, with a real leak found on the way.
 lead: Convert one file at a time. The program builds, runs and stays guarded the whole way, and you can stop whenever you like.
-keywords: [migrate, port, '--weavec-fix']
+keywords: [migrate, port, 'weavec fix']
 ---
 
 <!-- since 0.26.0 -->
@@ -111,7 +111,6 @@ The first five errors are gone, and the compiler can now follow the blocks:
 ```console run
 $ weavec-cc -fsyntax-only -fweavec-safe names.c 2>&1 | grep error:
 names.c:40:1: error: 'names->data' is left moved when 'names_free' returns [weavec-safe:owner-moved]
-names.c:38:10: error: 'names->data[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]
 names.c:50:3: error: returning while 'names.data' may still own its block [weavec-safe:owner-leak]
 names.c:46:7: error: returning while 'names.data' may still own its block [weavec-safe:owner-leak]
 ```
@@ -138,16 +137,13 @@ So `main` has to clean up on that path too:
  }
 ```
 
-The other three are about `names_free`. It frees the blocks but leaves their addresses behind, and nothing tells its caller that it frees them. Set the pointers to null, and mark the parameter `WEAVEC_DROPS`, which says that the function releases what is inside:
+The other two are about `names_free`. It frees the array but leaves its address behind, and nothing tells its caller that it frees what is inside. Set the pointer to null, and mark the parameter `WEAVEC_DROPS`, which says that the function releases what is inside:
 
 ```diff lang="c" title="names.c"
 -static void names_free(struct names *names) {
--  for (size_t i = 0; i < names->length; i++)
 +static void names_free(struct names *WEAVEC_DROPS names) {
-+  for (size_t i = 0; i < names->length; i++) {
+   for (size_t i = 0; i < names->length; i++)
      free(names->data[i]);
-+    names->data[i] = NULL;
-+  }
    free(names->data);
 +  names->data = NULL;
 +  names->length = names->capacity = 0;
@@ -189,7 +185,7 @@ Barbara
 Donald
 ```
 
-[`--weavec-fix-bounds`](/reference/cli/#--weavec-fix-bounds) writes the suggestions into your files. On its own it writes those that are certain. With `=likely` it writes guesses like this one too, so run the tests after it. A bound that is too small stops the program, and never makes it unsafe.
+[`weavec fix --bounds`](/reference/weavec/#weavec-fix) writes the suggestions into your files. On its own it writes those that are certain. With `=likely` it writes guesses like this one too, so run the tests after it. A bound that is too small stops the program, and never makes it unsafe.
 
 ## 5. Make it stay
 
@@ -197,17 +193,17 @@ Put `WEAVEC_SAFE_FILE` below the includes, so that the file is always checked as
 
 ## A whole project
 
-Survey it first. A survey builds the program as usual, and writes down what the rules would have said:
+Survey it first. If the build writes a `compile_commands.json`, as CMake and Meson can, `weavec audit` finds the files there and does it all. With another build, let the survey build the program as usual, and write down what the rules would have said:
 
 ```sh
 make CC=weavec-cc CFLAGS="-O2 -g -fweavec-safe-survey -fweavec-ledger=$PWD/ledger/"
-weavec-cc --weavec-audit ledger/
+weavec audit ledger/
 ```
 
 The audit lists the files closest to being safe, and the declarations behind the most errors. Then let the compiler write what it can. It edits your files, so commit first:
 
 ```sh
-weavec-cc --weavec-fix ledger/
+weavec fix ledger/
 ```
 
 It writes `WEAVEC_ESCAPES` on parameters a function keeps, `WEAVEC_LIFETIMEBOUND` on those it returns, and the tags of unions that are always read under a test. It marks each file with no errors left `WEAVEC_SAFE_FILE`. `--dry-run` shows the changes and writes none. Who owns what is up to you: it does not write `WEAVEC_OWNED`.
@@ -224,7 +220,7 @@ Start with the files that the rest of the program is built on and that call litt
 
 **Functions that edit a string in place.** Give them a counted buffer. A `WEAVEC_NULL_TERMINATED` string is read only.
 
-**An error that makes no sense.** A few correct patterns [are rejected today](/guides/safe-c/#correct-code-that-is-rejected-today). The list has a way around each.
+**An error that makes no sense.** Print its rule's page with `weavec explain <rule>`: it says what the rule protects, and how to write the code it accepts. If the code is right and there is no reasonable way to write it, [report it](/reference/troubleshooting/#report-a-problem).
 
 **An `init` function that sets each field to null.** It is `owner-leak`, because the struct might already own something. Write `= {0}` where the struct is defined, or have the function return the struct.
 

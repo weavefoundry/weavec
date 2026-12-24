@@ -89,7 +89,7 @@ weavec: heap-buffer-overflow at vec.c:9:43: read of 4 bytes at 0x76c780000010
 Copy the log to a machine with the toolchain and the same binaries at the same paths, and name them there:
 
 ```console
-$ weavec-cc --weavec-symbolize weavec.log
+$ weavec symbolize weavec.log
 weavec: heap-buffer-overflow at vec.c:9:43: read of 4 bytes at 0x76c780000010
     #0 0x55cc35694494 in get vec.c:9:43
 ```

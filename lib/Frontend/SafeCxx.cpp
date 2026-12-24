@@ -320,14 +320,12 @@ public:
       if (target.isNull() || !target->isRecordType() ||
           target.isTriviallyCopyableType(ast))
         continue;
-      error(
-          call->getArg(i)->getExprLoc(), rule::PointerBytes,
-          "'" + callee->getNameAsString() +
-              "' reads or writes the bytes "
-              "of a '" +
-              target.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
-              "', which is not trivially copyable",
-          "copy, assign or compare the object itself");
+      error(call->getArg(i)->getExprLoc(), rule::PointerBytes,
+            "'" + callee->getNameAsString() +
+                "' reads or writes the bytes "
+                "of a '" +
+                shownType(target, ast) + "', which is not trivially copyable",
+            "copy, assign or compare the object itself");
       break;
     }
     return true;
@@ -532,8 +530,7 @@ private:
         source.isConstQualified() || kinds.shareable(source) || fresh(from))
       return;
     error(at, rule::ThreadShare,
-          "a 'std::shared_ptr<const " +
-              source.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
+          "a 'std::shared_ptr<const " + shownType(source, ast) +
               ">' is made from one that can still change the object",
           "make it with 'std::make_shared<const T>(...)', so that no "
           "holder can write what other threads read");
@@ -635,14 +632,12 @@ public:
                     .subjects = {}});
     report(at, rule::ThreadShare,
            "every thread can reach the global '" + variable.getNameAsString() +
-               "', and '" +
-               type.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
-               "' is not safe to share",
+               "', and '" + shownType(type, ast) + "' is not safe to share",
            at,
            "make it 'thread_local' if each thread should have its own, "
            "'const' if it never changes, or a class that locks its members "
-           "(or WEAVEC_GUARDED, which the audit lists); 'weavec-c++ "
-           "--weavec-explain thread-share' shows each");
+           "(or WEAVEC_GUARDED, which the audit lists); 'weavec "
+           "explain thread-share' shows each");
   }
 
 private:
@@ -790,7 +785,7 @@ private:
     // RFC 0046 §8: WEAVEC_SENDS is for a callable whose type hides what it
     // captured.
     if (hasAnnotation(annotationsOf(type, ast), SendsAnnotation) &&
-        !kinds.erased(type)) {
+        !kinds.erased(type) && !kinds.hides(type)) {
       error(at, rule::BadAnnotation,
             "WEAVEC_SENDS is on a parameter whose type is not a callable "
             "that hides what it captured",
@@ -1156,6 +1151,7 @@ public:
                            .function = function};
     if (!safe && unit.survey && definition.tier == "guarded") {
       bounds.owner(&owner);
+      agree(*function);
       survey(*function);
       bounds.owner(nullptr);
     }
@@ -1345,7 +1341,7 @@ private:
       if (!CxxKinds::aliased(base.getType()->getAsCXXRecordDecl()) &&
           kinds.switchesAny(base.getType())) {
         refuse(base.getBeginLoc(),
-               "its base '" + base.getType().getAsString() + "'");
+               "its base '" + shownType(base.getType(), ast) + "'");
         return;
       }
   }
@@ -2299,9 +2295,13 @@ private:
                          .expression = nullptr,
                          .keeper = nullptr,
                          .subjects = {}});
-      note = "write WEAVEC_ESCAPES after the parameter list of '" +
-             function.getNameAsString() + "', or declare '" +
-             method->getParent()->getNameAsString() + "' WEAVEC_ALIASED";
+      note = llvm::isa<clang::CXXDestructorDecl>(method)
+                 ? "the object ends here: what keeps its address must let go "
+                   "of it first, or only borrow it"
+                 : "write WEAVEC_ESCAPES after the parameter list of '" +
+                       function.getNameAsString() + "', or declare '" +
+                       method->getParent()->getNameAsString() +
+                       "' WEAVEC_ALIASED";
       break;
     case Kind::Temporary:
       message = "a temporary is kept by " + where;

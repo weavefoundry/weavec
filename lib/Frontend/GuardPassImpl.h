@@ -440,6 +440,12 @@ void typedFieldsOf(const ModuleContext &module, const llvm::Value *address,
 /// debug information says it relative to `unit`'s directory, else with the
 /// directory it is relative to (Clang splits the path of a file outside the
 /// compile's directory at the deepest directory the two share).
+/// Whether `pointer` names a stack or global object, at a constant offset,
+/// with `width` bytes inside it; the object, or null.
+[[nodiscard]] const llvm::Value *namedObject(const llvm::Value *pointer,
+                                             std::uint64_t width,
+                                             const llvm::DataLayout &layout);
+
 std::string fileName(const llvm::DIFile *file, const llvm::DICompileUnit *unit);
 
 /// RFC 0037 §10: the size of the array field of a struct `pointer` names

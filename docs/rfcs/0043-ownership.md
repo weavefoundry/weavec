@@ -1206,6 +1206,65 @@ conversion agents reported (S7). They override the body.
     - The audit lists a field once, however many units' ledgers name it,
       and two different errors of ownership's rules at one place are both
       reported (other rules still report one error per place).
+18. **From programs written for it (issues 94, 97 and 112 to 115, and ten
+    containers written as a C programmer writes them).**
+    - **Arrays of structs (§4).** The fields of the block of an array (a
+      pointer with a declared bound, or one the function indexes) are not
+      those of its first element. Releasing such a block is `owner-leak` only
+      when its elements may own blocks and the function gives up the owners
+      of none of them: no loop releases or moves one, and no call that could
+      have was made. A loop that releases some elements and not all is still
+      a leak the rules do not see.
+    - **Null owners (§3).** Where paths join, the fields below an owner that
+      is null, moved or released on one path take their state from the other
+      path: `if (it) free(it->name); free(it);`. So do those below a
+      parameter a test found null.
+    - **Pointers to owners (§6).** `f(&p)`, for a parameter `T *WEAVEC_OWNED
+      *`, lends the owner: `p` may hold a block before the call and after it,
+      and is not moved or released before it. The callee is checked not to
+      store over what it finds. Only a table row may say that a call drops
+      what was there (`asprintf`).
+    - **Structs that hold owners (§2)** were moved by an assignment from a
+      named place, and by nothing else that copies them. Now every copy moves
+      them: an initializer, a compound literal, an argument and a result by
+      value, each field with the state it had; a tagged union's owners, all
+      of its members' (storing the tag, or the struct, assigns them); and a
+      fixed array of owners, as one place that a store of the struct assigns.
+      From a place with no name, the owners of a struct are moved out as one
+      owner is (`owner-slot`): `struct item it = v->at[i];` is followed by an
+      assignment of `v->at[i]` or of each of its owners. A function that
+      copies a struct and nothing else is checked (it was not), an owner is
+      not stored where the function cannot say what owns the place
+      (`get(l)->name = p`), and a struct a call returns is kept.
+    - **owner-slot (§4).** "At once" is a run of statements that only release
+      blocks and assign values, reading no place that could be the slot:
+      `free(a[i].k); free(a[i].v); a[i].k = NULL; a[i].v = NULL;`.
+    - **A loop that releases an array (§4).** `for (i = 0; i < n; i++)
+      free(a[i].name); free(a);` leaves each element dangling only until the
+      array goes, and nothing reads it in between: the loop's body only
+      releases blocks, each at most once and at the loop's own index, the
+      index is stepped once an iteration, and the next statement (after more
+      loops of the kind, over other fields) releases the array.
+    - **Two ways to one place (§4).** With `it` taken from `b->it`,
+      `it->name` is `b->it->name`, and `a[i].name` may be `a->name`. An owner
+      the function names and has given up is `owner-moved` when it reads,
+      copies or passes on a place without a name that may be it: one in the
+      same block or, below a borrow that walked, anywhere below, with the
+      same members. A store or a call through such a place takes back what
+      the flow knew of the owners it may set, so that a branch is not taken
+      to be impossible, nor a block's owners to be null, by what was stored
+      before.
+    - **A borrow follows its block (§5, rule 1).** An owner moved from one
+      place the function names to another ends no borrow of its block or of
+      what is below it: `T *last = n; q->head = n; q->tail = last;`. Its
+      anchors are the new owner's. Moved anywhere else (a call, a result, a
+      place with no name), it ends them as before.
+    - **What a `lifetimebound` call returns (amendment 9)** may be kept in a
+      local: `struct entry *e = map_find(m, key); free(e->value); e->value =
+      copy;`, if the parameter is not a pointer to `const`.
+    - **Values.** `(f(), p)`, `({ …; p; })` and `a = b = p` have the origin of
+      the value they give; a borrow made from the first was not followed, and
+      the last left two owners.
 
 ## Measured gates
 

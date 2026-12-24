@@ -3,7 +3,7 @@
 // field-address, and pointer-cast and pointer-bytes tightened.
 // The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
 // where a pointer with no declared bound is one object.
-// RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cc -fsyntax-only -ferror-limit=0 -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +47,56 @@ void steps(struct vec *v) {
   v->cap--;  // a decrease alone
   v->cap += 1; // checked at run time
   v->cap = 0;
+}
+
+// A struct that starts as zero: its count is set once, after its pointer was
+// tested or before it is allocated (each is checked at run time).
+struct vec *WEAVEC_OWNED vecNew(size_t cap) {
+  struct vec *v = malloc(sizeof *v);
+  if (v == NULL)
+    return NULL;
+  v->len = 0;
+  v->data = calloc(cap, sizeof *v->data);
+  if (v->data == NULL) {
+    free(v);
+    return NULL;
+  }
+  v->cap = cap;
+  return v;
+}
+struct vec vecMake(size_t cap) {
+  struct vec v = {0};
+  v.cap = cap;
+  v.data = calloc(v.cap, sizeof *v.data);
+  if (v.data == NULL)
+    v.cap = 0;
+  return v;
+}
+int vecAgain(struct vec *v, size_t cap) {
+  free(v->data);
+  v->data = calloc(cap, sizeof *v->data);
+  if (v->data == NULL)
+    return -1;
+  v->cap = cap; // expected-error {{'cap' bounds 'data' and is assigned without it [weavec-safe:counted-pair]}}
+  return 0;
+}
+struct vec vecTwice(size_t cap) {
+  struct vec v = {0};
+  v.data = calloc(cap, sizeof *v.data);
+  if (v.data == NULL)
+    return v;
+  v.cap = cap;     // expected-error {{counted-pair}}
+  v.len = 1;
+  v.cap = 2 * cap; // expected-error {{counted-pair}}
+  return v;
+}
+struct vec vecCopy(struct vec from, size_t cap) {
+  struct vec v = from;
+  if (v.data == NULL)
+    v.data = calloc(cap, sizeof *v.data);
+  v.len = 0;
+  v.cap = cap; // expected-error {{counted-pair}}
+  return v;
 }
 
 static int four[4];

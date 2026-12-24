@@ -33,14 +33,14 @@ Most pages are Markdown files in `docs/pages/`, at the path of their URL. The si
 
 Some pages have their source elsewhere, because the compiler or the repository uses it too:
 
-| Pages                      | Source                                                               |
-| -------------------------- | -------------------------------------------------------------------- |
-| Safe C and C++ rules       | `resources/safe/rules.md`, which `weavec-cc --weavec-explain` prints |
-| Undefined behavior         | `resources/safe/undefined.md`                                        |
-| Inside WeaveC              | `docs/architecture.md`, one page for each section                    |
-| RFCs                       | `docs/rfcs/`                                                         |
-| Developer guide, Releasing | `docs/development.md`, `docs/releasing.md`                           |
-| Release notes              | `CHANGELOG.md`, which is generated, under `docs/unreleased.md`       |
+| Pages                      | Source                                                         |
+| -------------------------- | -------------------------------------------------------------- |
+| Safe C and C++ rules       | `resources/safe/rules.md`, which `weavec explain` prints       |
+| Undefined behavior         | `resources/safe/undefined.md`                                  |
+| Inside WeaveC              | `docs/architecture.md`, one page for each section              |
+| RFCs                       | `docs/rfcs/`                                                   |
+| Developer guide, Releasing | `docs/development.md`, `docs/releasing.md`                     |
+| Release notes              | `CHANGELOG.md`, which is generated, under `docs/unreleased.md` |
 
 `npm run prepare:content` collects all of them in `docs/.generated/`. Do not edit or commit that directory.
 

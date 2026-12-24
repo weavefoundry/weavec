@@ -3,10 +3,10 @@
 // pool (RFC 0055 §3). A function's entry and its body are one function, and
 // a file has the name the command gave it.
 // RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %s %t.dir/a.c && cd %t.dir
-// RUN: %weavec_cc -O2 -fweavec-safe -fweavec-ledger=typed -c a.c
-// RUN: %weavec_cc --weavec-audit typed | FileCheck %s --check-prefix=TYPED
-// RUN: %weavec_cc -O2 -fweavec-safe -DUNTYPED -fweavec-ledger=untyped -c a.c
-// RUN: %weavec_cc --weavec-audit untyped | FileCheck %s --check-prefix=UNTYPED
+// RUN: %weavec_cc -O2 -fweavec-safe -fweavec-ledger=typed/ -c a.c
+// RUN: %weavec audit typed/ | FileCheck %s --check-prefix=TYPED
+// RUN: %weavec_cc -O2 -fweavec-safe -DUNTYPED -fweavec-ledger=untyped/ -c a.c
+// RUN: %weavec audit untyped/ | FileCheck %s --check-prefix=UNTYPED
 // TYPED: allocations fast units could not type (they wait for a sweep):
 // TYPED-NOT: job_
 // UNTYPED: allocations fast units could not type (they wait for a sweep):

@@ -2,9 +2,9 @@
 
 A safe function is checked against these rules when it compiles. A function is safe when it is marked `WEAVEC_SAFE`, and so is every function in a file compiled with `-fweavec-safe`.
 
-Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec-cc --weavec-explain owner-leak` prints that rule's section of this page, and `--weavec-explain all` prints everything.
+Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec explain owner-leak` prints that rule's section of this page, and `weavec explain all` prints everything.
 
-The rules look at one function at a time, with the declarations it can see. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec-cc --weavec-audit` lists.
+The rules look at one function at a time, with the declarations it can see. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
 
 Where C and C++ share a rule, the C part comes first and _In C++_ follows. Before you write Safe C++, read [`safe-cxx`](#safe-cxx).
 
@@ -95,17 +95,15 @@ A fix is only text in your source. The rules check an annotation that the compil
 
 ### Apply them all
 
-Survey the build first, with `-fweavec-safe-survey -fweavec-ledger=ledger/`. Then:
-
 ```text
-$ weavec-c++ --weavec-fix -j8 ledger/
+$ weavec fix
 weavec: fix: round 1: 212 edits in 9 files (171 certain, 41 likely), 2 withdrawn; 388 errors after
 weavec: fix: round 2: nothing to apply
 weavec: fix: marked 14 files WEAVEC_SAFE_FILE
-weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 have a choice or a fix withdrawn, 266 have no fix
+weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 with a choice or a withdrawn fix, 266 with no fix
 ```
 
-For a single file, give it the compile command: `weavec-c++ --weavec-fix -- weavec-c++ -std=c++20 -c parser.cpp`.
+It finds the files and their flags in `compile_commands.json`. For a file without one, give the flags: `weavec fix parser.cpp -- -std=c++20`. It also reads the ledgers of a build with `-fweavec-safe-survey -fweavec-ledger=ledger/`: `weavec fix ledger/`.
 
 Each round writes the certain fixes, and the likely ones that every file agrees on. It then checks the files again, and takes back a likely fix that led to an error without a fix. When nothing is left to apply, it marks the files that have no errors with `WEAVEC_SAFE_FILE`.
 
@@ -116,7 +114,7 @@ Each round writes the certain fixes, and the likely ones that every file agrees 
 | `--only=<dir>,…` | Edits only files in these directories |
 | `--no-mark` | Marks no file |
 
-`weavec-fix/weavec-fix.json` logs every fix with its evidence. `weavec-cc --weavec-audit weavec-fix/ledger` prints what is left. Review the changes as you would a colleague's: a likely bound is what the uses agree on, and nobody proved it.
+`weavec-fix/weavec-fix.json` logs every fix with its evidence. `weavec audit weavec-fix/ledger` prints what is left. Review the changes as you would a colleague's: a likely bound is what the uses agree on, and nobody proved it.
 
 Design: [RFC 0049](/rfcs/0049-errors-that-carry-their-fix/).
 
@@ -140,7 +138,7 @@ You can index them. The function finds the bound when it runs, from the runtime'
 int third(const int *p) { return p[2]; }
 ```
 
-A declared bound is still better. It costs less to check, and it stops at the end of what you meant and not at the end of the block. The audit lists the declarations without one, and `weavec-cc --weavec-fix-bounds` writes the bounds that their uses suggest.
+A declared bound is still better. It costs less to check, and it stops at the end of what you meant and not at the end of the block. The audit lists the declarations without one, and `weavec fix --bounds` writes the bounds that their uses suggest.
 
 ### With declared bounds only
 
@@ -649,7 +647,7 @@ void listen(void) {
 
 You can give the address to a function of your own that keeps it. The local is then placed in memory that only ever holds its type, and later uses of the pointer are checked.
 
-**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class that only holds plain values (likely).
+**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
 
 ### In C++
 
@@ -1459,6 +1457,27 @@ int grow(struct vec *v) {
 
 Allocate into a local first and test it. Then assign the pointer and its count, in either order, with nothing in between.
 
+A new struct is all zeros, so its count can be set once at any point in the block that makes it. The test can stay where it belongs:
+
+```c accepted
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
+struct vec *WEAVEC_OWNED vec_new(size_t cap) {
+  struct vec *v = malloc(sizeof *v);
+  if (v == NULL)
+    return NULL;
+  v->data = calloc(cap, sizeof *v->data);
+  if (v->data == NULL) {
+    free(v);
+    return NULL;
+  }
+  v->cap = cap;
+  return v;
+}
+```
+
 A count can change alone by a step, as in `n++`, `n -= k` or `n = 0`. That is checked when it runs.
 
 ### In C++
@@ -1745,6 +1764,8 @@ void item_free(struct item *WEAVEC_OWNED it) {
 }
 ```
 
+In an array of structs, free what each element owns in a loop, and then the array. A loop that stops too early is a leak that the compiler does not see.
+
 For a struct that the caller keeps, such as a local, mark the parameter `WEAVEC_DROPS`. The function then has to release every owner inside and leave them null:
 
 ```c accepted
@@ -1815,7 +1836,7 @@ void drop_next(struct node *n) {
 }
 ```
 
-Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned is not such a pointer, so search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
+Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
 A pointer to `const` does not change owners either.
 
@@ -1841,7 +1862,27 @@ struct Doc { std::variant<std::vector<long>, std::string> data; };
 void replace(std::shared_ptr<Doc> &doc) { doc = std::make_shared<Doc>(); }
 ```
 
-There are four ways out: own the object, take it as a parameter, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`.
+There are five ways out: own the object, take it as a parameter, put what changes in a `weavec::cell`, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`.
+
+#### Shared by one thread
+
+`weavec::cell<T>`, from `<weavec/cell.h>`, is a value that any of its owners may change. It is Rust's `RefCell`:
+
+```cpp accepted
+#include <weavec/cell.h>
+struct Doc { std::variant<std::vector<long>, std::string> data; };
+using Shared = std::shared_ptr<weavec::cell<Doc>>;
+void clobber(const Shared &doc) { doc->write()->data = std::string("A"); }
+std::size_t size(const Shared &doc) {
+  const auto now = doc->read();
+  const auto *text = std::get_if<std::string>(&now->data);
+  return text != nullptr ? text->size() : 0;
+}
+```
+
+`read()` and `write()` return a view of the value. Many may read at once, or one may write. The cell counts them when the program runs, and a `write()` while another function still reads stops it: `library-assertion … a weavec::cell is written while it is read`. So keep the view in a local for as long as you use what you take from it, and no longer. `get()` copies the value and `set(v)` replaces it.
+
+A cell is for one thread. Between threads, use a class that locks its members ([`lock-held`](#lock-held)).
 
 #### Classes that are shared on purpose
 
@@ -1970,6 +2011,56 @@ void drop(struct bag *b, size_t i) {
 ```
 
 The same goes for `*pp`, and for a field that you reach through a borrow. Taking the last element, `x = a[--n]; a[n] = NULL;`, and swapping through a local are fine.
+
+You can free several fields of an element first and then set them to null, as long as nothing else happens in between:
+
+```c accepted
+struct entry { char *WEAVEC_OWNED key, *WEAVEC_OWNED value; };
+void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
+  free(e[i].key);
+  free(e[i].value);
+  e[i].key = NULL;
+  e[i].value = NULL;
+}
+```
+
+A loop that frees every element needs no assignment if the next statement frees the array:
+
+```c accepted
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len;
+};
+void bag_free(struct bag *WEAVEC_DROPS b) {
+  for (size_t i = 0; i < b->len; i++)
+    free(b->items[i]);
+  free(b->items);
+  b->items = NULL;
+  b->len = 0;
+}
+```
+
+### Elements that are structs
+
+Copying a struct moves what it owns, so the element it came from is assigned next, too:
+
+```c rejected
+struct item { char *WEAVEC_OWNED name; int count; };
+struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
+  return items[n - 1];
+}
+```
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
+  struct item it = items[n - 1];
+  items[n - 1] = (struct item){0};
+  return it;
+}
+```
+
+To remove an element from the middle, put the last one in its place and clear the last. To keep the order, swap each element with the next one.
 
 ## stale-borrow
 
@@ -2497,7 +2588,20 @@ void run(std::function<void()> WEAVEC_SENDS task) {
 }
 ```
 
-A function that queues work for another thread, such as a pool's `submit`, takes it the same way.
+A function that queues work for another thread, such as a pool's `submit`, takes it the same way. So does one that keeps a callable in a class with a mutex, which any thread may run, whether it is kept as it is or inside a struct or a map:
+
+```cpp rejected
+struct Entry { int id; std::function<void()> run; };
+class Bus {
+  std::mutex mu_;
+  std::vector<Entry> entries_;
+public:
+  void add(int id, std::function<void()> f) {
+    const std::lock_guard lock(mu_);
+    entries_.push_back(Entry{id, std::move(f)});
+  }
+};
+```
 
 Design: [RFC 0046](/rfcs/0046-thread-safety/).
 
@@ -2755,6 +2859,30 @@ public:
 };
 ```
 
+In a class with many helpers, put what the lock guards into a struct of its own, and let the helpers take that struct. No helper can forget the lock, and none can take it twice, which would stop the program for good.
+
+```cpp accepted
+class Queue {
+  struct State {
+    std::vector<std::string> items;
+    std::size_t pushed = 0;
+  };
+  std::mutex mu_;
+  State state_;
+  static void trim(State &state) {
+    if (state.items.size() > 100)
+      state.items.clear();
+  }
+public:
+  void push(std::string item) {
+    const std::lock_guard lock(mu_);
+    state_.items.push_back(std::move(item));
+    ++state_.pushed;
+    trim(state_);
+  }
+};
+```
+
 ### More than one mutex
 
 The compiler cannot tell which mutex guards what. Give each one a class of its own, with the members that it guards. This small template does that for any value:
@@ -2812,7 +2940,7 @@ They keep Clang's own name:
 sign.c:5:1: error: non-void function does not return a value in all control paths [-Werror,-Wreturn-type]
 ```
 
-`weavec-cc --weavec-explain undefined` goes through every item in the standards' lists of undefined behavior.
+`weavec explain undefined` goes through every item in the standards' lists of undefined behavior.
 
 Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
@@ -2848,7 +2976,7 @@ The error comes from the link, since only then is it known who defines the funct
 main.o: error: 'lib_fill' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
 main.c:10:24: note: called here, in 'main'
 main.c:10:24: note: say what it does with what it is given: 'WEAVEC_FOREIGN int lib_fill(char *WEAVEC_COUNTED_BY(n) out, int n);'; or compile its library with weavec-cc; or call it from a function that is not safe
-note: 'weavec-cc --weavec-explain foreign-call' explains this rule
+note: 'weavec explain foreign-call' explains this rule
 ```
 
 A function that neither takes nor returns a pointer needs no contract.
@@ -2993,7 +3121,7 @@ WEAVEC_GUARDED int name(struct device *device,
 
 Before each call, the bytes that the contract mentions are compared with what the caller really has. A call that asks for too much stops with `pointer-out-of-bounds`, and the report names the contract.
 
-A contract is trusted: nothing proves that the library keeps to it. The checked build watches the bytes after each buffer, and stops with `foreign-overflow` if the library wrote past the end. `weavec-cc --weavec-audit` lists every contract and who relies on it.
+A contract is trusted: nothing proves that the library keeps to it. The checked build watches the bytes after each buffer, and stops with `foreign-overflow` if the library wrote past the end. `weavec audit` lists every contract and who relies on it.
 
 ### In C++
 

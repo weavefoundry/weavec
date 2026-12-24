@@ -350,6 +350,9 @@ struct SafeUnit {
   bool annotates = false;
   /// RFC 0047 §7: `-fweavec-safe-survey`.
   bool survey = false;
+  /// RFC 0059 §4: `weavec check` runs the compile: what the errors say is
+  /// recorded, not printed, and so are the unit's files and its record.
+  bool check = false;
   /// RFC 0047 §6: the files that say WEAVEC_SAFE_FILE (by the hash of
   /// their FileID), and the offset where they say it.
   std::map<unsigned, unsigned> safeFiles;
@@ -547,10 +550,6 @@ createSafeChecker(clang::CompilerInstance &compiler,
 /// WEAVEC_SAFE_FILE expands to, on the compiler's preprocessor.
 void addSafeFilePragma(const clang::CompilerInstance &compiler,
                        std::shared_ptr<SafeUnit> unit);
-
-/// RFC 0043 §12: `weavec-cc --weavec-explain [<rule>... | all]`: the
-/// rules' explanations (resources/safe/rules.md); alone, their list.
-int runExplain(llvm::ArrayRef<const char *> operands);
 
 } // namespace weavec::frontend
 

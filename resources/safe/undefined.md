@@ -4,7 +4,7 @@ C and C++ leave the result of many mistakes undefined, and compilers optimize as
 
 One exception remains, and only in the fast build: a stale pointer that the rules did not follow may reach another object of its own type ((X6), (Y1) to (Y6) in [the guarantees](/reference/specification/)).
 
-The lists are C23's (Annex J.2 of the draft N3220, by its item numbers) and C++'s (the draft's annex of core undefined behavior, by its labels). The design is [RFC 0051](/rfcs/0051-nothing-undefined/). `weavec-cc --weavec-explain undefined` prints this page, and `scripts/check-undefined.py` checks that every row has a disposition and a test that exists.
+The lists are C23's (Annex J.2 of the draft N3220, by its item numbers) and C++'s (the draft's annex of core undefined behavior, by its labels). The design is [RFC 0051](/rfcs/0051-nothing-undefined/). `weavec explain undefined` prints this page, and `scripts/check-undefined.py` checks that every row has a disposition and a test that exists.
 
 | Disposition | Meaning |
 | --- | --- |

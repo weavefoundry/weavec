@@ -1,6 +1,6 @@
 // How the rules reference is grouped: one entry per `##` section of
 // resources/safe/rules.md, which stays the text of record (the compiler embeds
-// it for --weavec-explain). The build fails when a section has no entry here.
+// it for weavec explain). The build fails when a section has no entry here.
 const rule = (name, languages, summary) => ({ name, languages, summary });
 
 export const ruleGroups = [

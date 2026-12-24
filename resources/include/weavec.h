@@ -63,7 +63,7 @@
  *
  * A safe function is checked against Safe C's rules when it is compiled and
  * rejected with an error naming the rule and the fix when it breaks one
- * (`weavec-cc --weavec-explain <rule>` explains each); once accepted, its
+ * (`weavec explain <rule>` explains each); once accepted, its
  * accesses are checked against the bounds its pointers carry. The bounds of
  * struct fields are believed where pointers are loaded and checked where
  * they are stored (RFC 0042), and the owners a function holds are followed
@@ -177,7 +177,8 @@
 #define WEAVEC_DROPS WEAVEC_TYPE_ANNOTATE_("weavec.drops")
 /**
  * C++ only (RFC 0046 §8). After the type of a parameter that is a
- * type-erased callable (`std::function<void()> WEAVEC_SENDS task`): the
+ * type-erased callable (`std::function<void()> WEAVEC_SENDS task`), or a
+ * struct or a container that holds one: the
  * function may keep the callable and run it on another thread, so a safe
  * caller passes one that captures by value only what may be sent.
  */

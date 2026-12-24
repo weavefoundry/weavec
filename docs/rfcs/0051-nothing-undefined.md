@@ -1454,6 +1454,15 @@ building it and from what the gates found. They override the body.
     (`-fno-delete-null-pointer-checks`) is not used, as it takes
     `dereferenceable` from `this`. Test: `test/Guards/null-safe.c`.
 
+20. **A type's hash (§5.1) is WeaveC's own**: the kind, the size and
+    alignment, each base, each member (name, offset, width, type and
+    annotations) and each member function that is written (name, signature,
+    qualifiers, `virtual`, `static`, deleted). Clang's ODR hash also covers
+    the bodies of inline member functions, which this section says are not
+    compared, and it is not stable: a body that uses `->` on a smart pointer
+    is hashed with an index of the types the unit used `->` on before, so
+    two units that read one header disagreed.
+
 ## Measured gates
 
 Measured on darwin-arm64 (Homebrew LLVM 23.1, the `dev` preset) on

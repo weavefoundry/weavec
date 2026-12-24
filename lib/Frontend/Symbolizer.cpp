@@ -1,4 +1,4 @@
-//===- Symbolizer.cpp - weavec-cc --weavec-symbolize ----------------------===//
+//===- Symbolizer.cpp - weavec symbolize ----------------------------------===//
 //
 // Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
 // See LICENSE for license information.
@@ -145,7 +145,7 @@ public:
       // (Said once: a log from another machine names its system's libraries
       // too.)
       if (!llvm::sys::fs::exists(module))
-        llvm::errs() << "weavec-cc: warning: no '" << module
+        llvm::errs() << "weavec: warning: no '" << module
                      << "' here to name its frames from\n";
       base->second = textBase(module);
     }

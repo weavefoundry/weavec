@@ -20,6 +20,7 @@
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
+#include "weavec/Frontend/Command.h"
 #include "weavec/Frontend/Definitions.h"
 #include "weavec/Frontend/UnsafeRegions.h"
 
@@ -45,6 +46,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringExtras.h"
 
 #include <optional>
 #include <set>
@@ -183,6 +185,34 @@ std::vector<TypeAnnotation> annotationsOf(clang::QualType type,
     current = next;
   }
   return found;
+}
+
+/// Replaces `<name><char>` by the alias every reader knows.
+static void useAlias(std::string &text, llvm::StringRef name,
+                     llvm::StringRef alias) {
+  const std::string from = (name + "<char>").str();
+  for (std::size_t at = 0; (at = text.find(from, at)) != std::string::npos;
+       at += alias.size())
+    text.replace(at, from.size(), alias);
+}
+
+std::string shownType(clang::QualType type, const clang::ASTContext &ast) {
+  type = type.getUnqualifiedType();
+  std::string text = type.getAsString(ast.getPrintingPolicy());
+  // `__remove_reference_t<...>`, `_NonArray<...>`: a name reserved for the
+  // library says nothing to the reader.
+  const auto reserved = [](llvm::StringRef each) {
+    return each.size() > 1 && each[0] == '_' &&
+           (each[1] == '_' || llvm::isUpper(each[1]));
+  };
+  llvm::SmallVector<llvm::StringRef, 8> words;
+  llvm::SplitString(text, words, " <>,:*&()[]");
+  if (llvm::any_of(words, reserved))
+    text = type.getCanonicalType().getUnqualifiedType().getAsString(
+        ast.getPrintingPolicy());
+  useAlias(text, "std::basic_string", "std::string");
+  useAlias(text, "std::basic_string_view", "std::string_view");
+  return text;
 }
 
 bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
@@ -2414,6 +2444,87 @@ private:
            sameBase(member->getBase(), base);
   }
 
+  /// The local struct that `base` is in, or that it points to, if `block`
+  /// declares it and all of it is zero there: a local that is not copied
+  /// from another, or a pointer to an allocation (the runtime zeroes it).
+  static const clang::VarDecl *startedIn(const clang::CompoundStmt &block,
+                                         const clang::Expr *base) {
+    base = base->IgnoreParenImpCasts();
+    bool arrow = base->getType()->isPointerType();
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(base)) {
+      // (Below another pointer is another object.)
+      if (arrow)
+        return nullptr;
+      arrow = member->isArrow();
+      base = member->getBase()->IgnoreParenImpCasts();
+    }
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(base);
+    const auto *variable =
+        reference == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+    if (variable == nullptr || !variable->hasLocalStorage() ||
+        llvm::none_of(block.body(), [&](const clang::Stmt *each) {
+          const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(each);
+          return declaration != nullptr &&
+                 llvm::is_contained(declaration->decls(), variable);
+        }))
+      return nullptr;
+    const clang::Expr *init = variable->getInit();
+    if (!arrow)
+      return variable->getType()->isRecordType() &&
+                     (init == nullptr || llvm::isa<clang::InitListExpr>(
+                                             init->IgnoreParenImpCasts()))
+                 ? variable
+                 : nullptr;
+    const auto *call =
+        init == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::CallExpr>(init->IgnoreParenCasts());
+    const clang::FunctionDecl *callee =
+        call == nullptr ? nullptr : call->getDirectCallee();
+    return callee != nullptr && callee->hasAttr<clang::AllocSizeAttr>() &&
+                   callee->getBuiltinID() != clang::Builtin::BIrealloc
+               ? variable
+               : nullptr;
+  }
+
+  /// Whether `block` sets up a struct that starts as zero, and `assignment`
+  /// gives it the only count it has there, before or after one of `pointers`
+  /// is assigned: `s->p = calloc(n, …); if (!s->p) return …; s->n = n;`. The
+  /// pair is never wrong meanwhile, since a count of 0 is true of any
+  /// pointer and a null pointer has no elements whatever its count; and what
+  /// each store says is compared with the block when it runs.
+  static bool startsPair(const clang::CompoundStmt &block,
+                         const clang::MemberExpr &count,
+                         const clang::Expr &assignment,
+                         llvm::ArrayRef<const clang::FieldDecl *> pointers) {
+    if (startedIn(block, count.getBase()) == nullptr)
+      return false;
+    bool pointer = false;
+    bool again = false;
+    const auto look = [&](const auto &self, const clang::Stmt *in) -> void {
+      if (in == nullptr)
+        return;
+      pointer = pointer || assignsPointer(in, pointers, count.getBase());
+      if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(in);
+          op != nullptr && op->isAssignmentOp() && op != &assignment)
+        if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+                op->getLHS()->IgnoreParenImpCasts());
+            member != nullptr &&
+            member->getMemberDecl() == count.getMemberDecl()) {
+          const auto *zero = llvm::dyn_cast<clang::IntegerLiteral>(
+              op->getRHS()->IgnoreParenCasts());
+          again = again || op->getOpcode() != clang::BO_Assign ||
+                  zero == nullptr || zero->getValue() != 0;
+        }
+      for (const clang::Stmt *child : in->children())
+        self(self, child);
+    };
+    look(look, &block);
+    return pointer && !again;
+  }
+
   /// `counted-pair`: a count is assigned in the statement next to its
   /// pointer's, the second of the two calling nothing, or stepped by `++`,
   /// `--`, `+=`, `-=` or set to 0 alone (checked at run time).
@@ -2447,6 +2558,8 @@ private:
       if (block == nullptr)
         statement = label;
     }
+    if (block != nullptr && startsPair(*block, *member, assignment, pointers))
+      return;
     if (block != nullptr) {
       const clang::Stmt *previous = nullptr;
       for (const auto *it = block->body_begin(); it != block->body_end();
@@ -4179,13 +4292,11 @@ private:
     if (!error.fixes.empty())
       ++printedFixes;
     out->errors.push_back(std::move(error));
-    if (!explained) {
+    if (!explained && !out->check) {
       explained = true;
       diagnostics.Report(at, diagnostics.getCustomDiagID(
                                  clang::DiagnosticsEngine::Note,
-                                 "'%0 --weavec-explain %1' explains this "
-                                 "rule"))
-          << (compiler.getLangOpts().CPlusPlus ? "weavec-c++" : "weavec-cc")
+                                 "'weavec explain %0' explains this rule"))
           << rule;
     }
   }
@@ -4298,14 +4409,12 @@ private:
   /// RFC 0049 §2, §5, §6: the closing note, what the unit says of the
   /// declarations other units want, and the files it read.
   void finish() {
-    if (printedFixes != 0) {
+    if (printedFixes != 0 && !out->check) {
       clang::DiagnosticsEngine &diagnostics = compiler.getDiagnostics();
       diagnostics.Report(diagnostics.getCustomDiagID(
           clang::DiagnosticsEngine::Note,
-          "%0 of %1 errors carry a fix; '%2 --weavec-fix -- <this command>' "
-          "applies them"))
-          << printedFixes << printed
-          << (compiler.getLangOpts().CPlusPlus ? "weavec-c++" : "weavec-cc");
+          "%0 of %1 errors carry a fix; 'weavec fix' applies them"))
+          << printedFixes << printed;
     }
     // RFC 0057: the unit's contracts, as rows for the passes, and what its
     // code calls that it does not define.
@@ -4329,11 +4438,11 @@ private:
       owner.reset();
     }
     fixes().evidence(out->wants, out->evidence);
-    if (out->survey)
+    if (out->survey || out->check)
       fixes().files(out->files);
     // RFC 0051 §5: what the unit's safe code believes of the names it
     // shares, for the link to compare.
-    if (out->annotates && compiler.hasASTContext())
+    if ((out->annotates || out->check) && compiler.hasASTContext())
       out->definitionRecord = recordDefinitions(compiler.getASTContext(), *out);
   }
   /// The definitions that are guarded, for the survey: with their index in
@@ -4570,58 +4679,6 @@ private:
 };
 
 } // namespace
-
-int runExplain(llvm::ArrayRef<const char *> operands) {
-#include "SafeRulesText.inc"
-#include "SafeUndefinedText.inc"
-  const llvm::StringRef text(SafeRulesTextData, SafeRulesTextSize);
-  // RFC 0051 §10: the list of undefined behavior and what keeps a safe
-  // function from each.
-  if (operands.size() == 1 && llvm::StringRef(operands[0]) == "undefined") {
-    llvm::outs() << llvm::StringRef(SafeUndefinedTextData,
-                                    SafeUndefinedTextSize);
-    return 0;
-  }
-  llvm::SmallVector<llvm::StringRef, 32> parts;
-  text.split(parts, "\n## ");
-  llvm::StringMap<llvm::StringRef> rules;
-  llvm::SmallVector<llvm::StringRef, 32> order;
-  for (const llvm::StringRef part : llvm::ArrayRef(parts).drop_front()) {
-    const llvm::StringRef id =
-        part.take_until([](char c) { return c == '\n'; });
-    rules[id] = part;
-    order.push_back(id);
-  }
-  llvm::raw_ostream &out = llvm::outs();
-  if (operands.empty()) {
-    out << "The rules of Safe C and Safe C++ ('safe-cxx' introduces the C++ "
-           "ones, 'fix' the fixes errors carry); '--weavec-explain <rule>' "
-           "explains one, '--weavec-explain all' every one, and "
-           "'--weavec-explain undefined' the list of undefined behavior and "
-           "what keeps a safe function from each:\n";
-    for (const llvm::StringRef id : order)
-      out << "  " << id << '\n';
-    return 0;
-  }
-  if (operands.size() == 1 && llvm::StringRef(operands[0]) == "all") {
-    out << text;
-    return 0;
-  }
-  bool ok = true;
-  for (const char *operand : operands) {
-    llvm::StringRef id(operand);
-    id.consume_front("weavec-safe:");
-    const auto found = rules.find(id);
-    if (found == rules.end()) {
-      llvm::errs() << "weavec-cc: error: no rule '" << id
-                   << "'; 'weavec-cc --weavec-explain' lists them\n";
-      ok = false;
-      continue;
-    }
-    out << "## " << found->second.rtrim() << "\n\n";
-  }
-  return ok ? 0 : 1;
-}
 
 std::unique_ptr<clang::ASTConsumer>
 createSafeChecker(clang::CompilerInstance &compiler,

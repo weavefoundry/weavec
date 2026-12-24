@@ -9,7 +9,7 @@
 // RUN: %weavec_cxx -std=c++20 -O0 -fweavec-safe -fweavec-safe-checks=bounds -S -emit-llvm %s -o - | FileCheck %s
 // RUN: %weavec_cxx -std=c++20 -O0 -fweavec-safe -fweavec-safe-checks=full -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FULL
 // RUN: %weavec_cxx -std=c++20 -O1 -fweavec-safe -fweavec-summary -fweavec-ledger=%t/ -c %s -o %t/trusted.o 2>&1 | FileCheck %s --check-prefix=SUMMARY
-// RUN: %weavec_cc --weavec-audit %t | FileCheck %s --check-prefix=AUDIT
+// RUN: %weavec audit %t | FileCheck %s --check-prefix=AUDIT
 #include <vector>
 
 // CHECK-LABEL: define {{.*}} @_Z4fill{{[^(]*}}(

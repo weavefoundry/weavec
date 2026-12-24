@@ -98,4 +98,4 @@ public:
 // CHECK: error: 'd' points to one object, and field 'data_' has a bound [weavec-safe:call-args]
 // CHECK: note: fix (likely): declare it 'const char *WEAVEC_COUNTED_BY(n) WEAVEC_ESCAPES d'; 'size_' is set from 'n' beside it
 
-// CHECK: note: 10 of 10 errors carry a fix; 'weavec-c++ --weavec-fix -- <this command>' applies them
+// CHECK: note: 10 of 10 errors carry a fix; 'weavec fix' applies them

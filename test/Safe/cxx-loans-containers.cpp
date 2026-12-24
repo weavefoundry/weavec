@@ -40,7 +40,7 @@ int hole() {
   V v = std::string("hello");
   std::vector<std::reference_wrapper<V>> rs{v};
   std::string &s = std::get<std::string>(v);
-  rs[0].get() = K; // expected-error {{'rs' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  rs[0].get() = K;
   s[0] = 'Z'; // expected-error {{'s' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
@@ -51,7 +51,7 @@ namespace r14_refwrap_vec {
 void dummy() {}
 int hole() {
   V v = std::string("hello");
-  std::vector<std::reference_wrapper<V>> rs{v}; std::string &s = std::get<std::string>(rs[0].get()); // expected-error {{'rs' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  std::vector<std::reference_wrapper<V>> rs{v}; std::string &s = std::get<std::string>(rs[0].get());
   v = K;
   s[0] = 'Z'; // expected-error {{'s' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
@@ -64,7 +64,7 @@ int hole() {
   V v = std::string("hello");
   std::vector<std::reference_wrapper<V>> rs{v};
   std::string &s = std::get<std::string>(v);
-  for (auto r : rs) r.get() = K; // expected-error {{'rs' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}} expected-error {{'__range1' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}} expected-error {{'__begin1' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}} expected-error {{'__end1' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  for (auto r : rs) r.get() = K;
   s[0] = 'Z'; // expected-error {{'s' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
@@ -76,7 +76,7 @@ int hole() {
   V v = std::string("hello");
   std::vector<std::reference_wrapper<V>> rs{v};
   std::string &s = std::get<std::string>(v);
-  rs.begin()->get() = K; // expected-error {{'rs' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  rs.begin()->get() = K;
   s[0] = 'Z'; // expected-error {{'s' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
@@ -112,7 +112,7 @@ int hole() {
   V v = std::string("hello");
   std::vector<std::span<V>> ss{std::span<V>(&v, 1)};
   std::string &s = std::get<std::string>(v);
-  ss[0][0] = K; // expected-error {{'ss' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  ss[0][0] = K;
   s[0] = 'Z'; // expected-error {{'s' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }

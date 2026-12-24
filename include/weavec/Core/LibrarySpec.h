@@ -345,7 +345,8 @@ public:
   /// a type its own type does not name), `shared` (a pointer whose object
   /// has other owners), `thread`, `lock`, `guard` (exclusive or shared),
   /// `guard(shared)`, `shareable`, `checked` (a view whose element access
-  /// and slicing the library's hardening checks: RFC 0050 §2).
+  /// and slicing the library's hardening checks: RFC 0050 §2), `inserts`
+  /// (what is assigned through it is added to a container).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
@@ -365,7 +366,9 @@ public:
   [[nodiscard]] std::vector<ArgumentBound>
   argumentBounds(std::string_view qualified, std::string_view member) const;
   /// RFC 0046 §1: whether the table has `function <qualified> : <trait>;`:
-  /// `spawns` (it starts a thread), `fresh` (its result shares no state).
+  /// `spawns` (it starts a thread), `fresh` (its result shares no state),
+  /// `makes` (its result's parts are made from its arguments, one for one),
+  /// `reads` (it changes nothing it is given).
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
 

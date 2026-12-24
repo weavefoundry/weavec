@@ -65,6 +65,20 @@ list.c:9:12: error: 'head' is used after it was released by 'free' [weavec-safe:
 
 Every error names its rule and says what to write instead. Safe code also runs faster than guarded code, because less is left to check. See [Safe C](https://weavec.com/guides/safe-c/) and [Safe C++](https://weavec.com/guides/safe-cxx/).
 
+## For new code, and for coding agents
+
+`weavec check` does for a C or C++ project what `cargo check` does for Rust. It checks every file against the rules in seconds, without a build, and prints each error once, with what to write instead:
+
+```console
+$ weavec new app && cd app && cmake --preset checked
+$ weavec check
+src/cache.cpp:41:11: error: 'entry' points into 'entries_', which 'push_back' may have changed [weavec-safe:stale-borrow]
+...
+weavec: 1 error from 1 cause in 1 file (14 compiles checked, 13 unchanged; 0.6 s)
+```
+
+`weavec fix` writes the fixes that errors carry, `weavec agents` prints instructions for your agent, and `weavec check --deny-exempt` makes sure that nothing was taken out of the rules. An existing codebase converts file by file, with the same headers, build and tests. [Work with coding agents](https://weavec.com/guides/agents/) has the whole loop.
+
 ## Install
 
 For macOS on Apple silicon and Linux on x86-64 and AArch64:
@@ -116,7 +130,7 @@ The [developer guide](docs/development.md) covers testing, debugging and the oth
 | `lib/Frontend/`, `include/weavec/Frontend/` | The guard passes, the Safe C and Safe C++ rules, the ledger and the driver                           |
 | `runtime/`                                  | The C runtime: shadow memory, the allocator and its sweep, checked library calls and reports         |
 | `tools/weavec-cc/`                          | The compiler's entry point                                                                           |
-| `resources/`                                | `weavec.h`, and the rules that `--weavec-explain` prints                                             |
+| `resources/`                                | `weavec.h`, the rules that `weavec explain` prints, and what `weavec new` writes                    |
 | `unittests/`, `test/`                       | Unit tests, FileCheck tests, whole programs (`test/cases/`) and real projects (`test/corpus/`)       |
 | `docs/`                                     | The site, the [architecture](docs/architecture.md) and the [design documents](docs/rfcs/README.md)   |
 

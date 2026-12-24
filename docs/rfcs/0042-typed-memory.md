@@ -1019,7 +1019,16 @@ bytes at <address>` (the destination is not named); its object line is
     with a large count reach an absolute address. A count that bounds two
     pointers and grows alone is checked against the shadow for each of
     them, not only the first.
-24. **The last array of a struct inside another ends where it says
+24. **A struct's first count (§3).** `v->data = calloc(cap, …); if (!v->data)
+    { free(v); return NULL; } v->cap = cap;` was rejected: the test is
+    between the two. A struct that starts as zero, in the block that
+    declares it (a local, or a pointer to an allocation), is given its count
+    once in any statement of that block, before or after its pointer. The
+    pair is never wrong in between, since 0 is true of any pointer and a
+    null pointer has no elements whatever its count, and nothing is believed:
+    a count stored after its pointer grows alone (amendment 2), and a
+    pointer stored after its count is compared with it (§6).
+25. **The last array of a struct inside another ends where it says
     (issue 99).** Clang's default (`-fstrict-flex-arrays=0`) takes every
     last array of a struct as one that may run on, so that `o->in.name[i]`
     with a constant size of eight had no index check, and its guard let it

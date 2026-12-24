@@ -560,6 +560,17 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_FALSE(table.functionIs("std::invoke", "spawns"));
   EXPECT_TRUE(table.functionIs("std::make_shared", "fresh"));
   EXPECT_FALSE(table.functionIs("std::get", "fresh"));
+  // What a standard library template makes and does not change (RFC 0053,
+  // amendments 24 to 26).
+  EXPECT_TRUE(table.functionIs("std::make_pair", "makes"));
+  EXPECT_TRUE(table.functionIs("std::make_shared", "makes"));
+  EXPECT_FALSE(table.functionIs("std::visit", "makes"));
+  EXPECT_TRUE(table.functionIs("std::ranges::find", "reads"));
+  EXPECT_TRUE(table.functionIs("std::format", "reads"));
+  EXPECT_FALSE(table.functionIs("std::ranges::sort", "reads"));
+  EXPECT_FALSE(table.functionIs("std::swap", "reads"));
+  EXPECT_TRUE(table.classIs("std::back_insert_iterator", "inserts"));
+  EXPECT_FALSE(table.classIs("std::vector", "inserts"));
   EXPECT_TRUE(table.classMember("std::vector", "makes", "emplace_back"));
   EXPECT_FALSE(table.classMember("std::vector", "makes", "insert"));
   for (const char *name : {"std::mutex", "std::timed_mutex",
@@ -585,12 +596,15 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
         "std::counting_semaphore"})
     EXPECT_TRUE(table.classIs(name, "shareable")) << name;
   EXPECT_FALSE(table.classIs("std::vector", "shareable"));
+  EXPECT_TRUE(table.classIs("weavec::cell", "unsynchronized"));
   std::string error;
   const auto parsed =
       LibrarySpec::parse("class a : thread, joins(j, k), detaches(d);\n"
                          "class b : guard(shared), lock, shareable;\n"
                          "function c::d : spawns;\n"
                          "function c::e : fresh;\n"
+                         "function c::f : makes, reads;\n"
+                         "class c::g : inserts;\n"
                          "f () -> int spawns unshared;\n",
                          error);
   ASSERT_TRUE(parsed.has_value()) << error;
@@ -600,11 +614,15 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(parsed->functionIs("c::d", "spawns"));
   EXPECT_TRUE(parsed->functionIs("c::e", "fresh"));
   EXPECT_FALSE(parsed->functionIs("c::e", "spawns"));
+  EXPECT_TRUE(parsed->functionIs("c::f", "makes"));
+  EXPECT_TRUE(parsed->functionIs("c::f", "reads"));
+  EXPECT_TRUE(parsed->classIs("c::g", "inserts"));
   ASSERT_EQ(parsed->entries().size(), 1U);
   EXPECT_TRUE(parsed->entries()[0].spawns);
   EXPECT_TRUE(parsed->entries()[0].unshared);
   EXPECT_FALSE(LibrarySpec::parse("function f : erased;\n", error));
-  EXPECT_NE(error.find("expected 'spawns' or 'fresh'"), std::string::npos)
+  EXPECT_NE(error.find("expected 'spawns', 'fresh', 'makes' or 'reads'"),
+            std::string::npos)
       << error;
   EXPECT_FALSE(LibrarySpec::parse("class a : guard(exclusive);\n", error));
   EXPECT_FALSE(LibrarySpec::parse("f () -> int spawns spawns;\n", error));

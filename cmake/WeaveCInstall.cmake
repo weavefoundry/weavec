@@ -3,12 +3,15 @@
 #
 #   bin/weavec-cc
 #   bin/weavec-c++                  a link to weavec-cc (RFC 0039 §1)
+#   bin/weavec                      a link to weavec-cc (RFC 0059 §1)
 #   lib/weavec/                     the runtime (runtime/CMakeLists.txt) and
 #                                   include/weavec.h; on Darwin, llvm/ with
 #                                   the LLVM libraries weavec-cc loads
 #   lib/clang/<llvm-major>/include  Clang's resource headers
-#   lib/clang/<llvm-major>/lib/...  the compiler-rt builtins Clang's driver
-#                                   links (Darwin)
+#   lib/clang/<llvm-major>/lib/...  the compiler-rt libraries Clang's driver
+#                                   links: the builtins, and those of
+#                                   --coverage and -fprofile-generate,
+#                                   -fsanitize=undefined and -fsanitize=fuzzer
 #   lib/libLTO.dylib                LLVM's, for -flto links (Darwin)
 #   share/doc/weavec/               LICENSE
 #
@@ -17,9 +20,11 @@
 include(GNUInstallDirs)
 
 install(TARGETS weavec-cc RUNTIME DESTINATION bin COMPONENT WeaveC_Runtime)
-install(
-  CODE "file(CREATE_LINK weavec-cc \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bin/weavec-c++\" SYMBOLIC)"
-  COMPONENT WeaveC_Runtime)
+foreach(_weavec_name IN ITEMS weavec-c++ weavec)
+  install(
+    CODE "file(CREATE_LINK weavec-cc \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bin/${_weavec_name}\" SYMBOLIC)"
+    COMPONENT WeaveC_Runtime)
+endforeach()
 # Darwin: the LLVM libraries weavec-cc loads, beside it.
 if(APPLE AND WEAVEC_SELF_CONTAINED)
   install(
@@ -44,15 +49,35 @@ if(WEAVEC_CLANG_RESOURCES)
     DIRECTORY "${WEAVEC_CLANG_RESOURCES}/include"
     DESTINATION "${_weavec_clang_dest}"
     COMPONENT WeaveC_Runtime)
-  file(GLOB _weavec_builtins
-       "${WEAVEC_CLANG_RESOURCES}/lib/darwin/libclang_rt.osx.a"
-       "${WEAVEC_CLANG_RESOURCES}/lib/*/libclang_rt.builtins*.a")
-  foreach(_weavec_builtin IN LISTS _weavec_builtins)
+  # (The sanitizers whose runtimes replace malloc cannot be used with
+  # WeaveC's, and are left out.) Darwin's directory has a library for each of
+  # Apple's systems: macOS's are taken.
+  if(APPLE)
+    file(
+      GLOB
+      _weavec_libraries
+      "${WEAVEC_CLANG_RESOURCES}/lib/darwin/libclang_rt.osx.a"
+      "${WEAVEC_CLANG_RESOURCES}/lib/darwin/libclang_rt.profile_osx.a"
+      "${WEAVEC_CLANG_RESOURCES}/lib/darwin/libclang_rt.ubsan_osx_dynamic.dylib"
+      "${WEAVEC_CLANG_RESOURCES}/lib/darwin/libclang_rt.ubsan_minimal_osx*"
+      "${WEAVEC_CLANG_RESOURCES}/lib/darwin/libclang_rt.fuzzer*_osx.a")
+  else()
+    file(
+      GLOB
+      _weavec_libraries
+      "${WEAVEC_CLANG_RESOURCES}/lib/*/libclang_rt.builtins*.a"
+      "${WEAVEC_CLANG_RESOURCES}/lib/*/libclang_rt.profile.a"
+      "${WEAVEC_CLANG_RESOURCES}/lib/*/libclang_rt.profile-*.a"
+      "${WEAVEC_CLANG_RESOURCES}/lib/*/libclang_rt.ubsan_standalone*"
+      "${WEAVEC_CLANG_RESOURCES}/lib/*/libclang_rt.ubsan_minimal*"
+      "${WEAVEC_CLANG_RESOURCES}/lib/*/libclang_rt.fuzzer*.a")
+  endif()
+  foreach(_weavec_library IN LISTS _weavec_libraries)
     file(RELATIVE_PATH _weavec_relative "${WEAVEC_CLANG_RESOURCES}"
-         "${_weavec_builtin}")
+         "${_weavec_library}")
     get_filename_component(_weavec_relative_dir "${_weavec_relative}" DIRECTORY)
     install(
-      FILES "${_weavec_builtin}"
+      FILES "${_weavec_library}"
       DESTINATION "${_weavec_clang_dest}/${_weavec_relative_dir}"
       COMPONENT WeaveC_Runtime)
   endforeach()

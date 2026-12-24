@@ -1,4 +1,4 @@
-// The input of fix-assumed.cpp: what --weavec-fix edits.
+// The input of fix-assumed.cpp: what weavec fix edits.
 #include <array>
 #include <cstddef>
 #include <vector>

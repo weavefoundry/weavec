@@ -288,7 +288,7 @@ int hole() {
   V v = std::string("hello");
   auto g = [&v] { v = K; }; std::vector<decltype(g)> gs{g};
   std::string &s = std::get<std::string>(v);
-  gs[0](); // expected-error {{'gs' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  gs[0]();
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call of 'gs[0]', which may change what 'gs[0]' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }

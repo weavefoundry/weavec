@@ -6,6 +6,7 @@ substitutions:
 
   %weavec_cc      the weavec-cc compiler driver
   %weavec_cxx     weavec-c++, its C++ driver (RFC 0039)
+  %weavec         weavec, the command (RFC 0059)
   %resource_dir   directory containing weavec.h
   %cxx_threads    the flags under which the C++ library has std::jthread
   FileCheck, not, count   LLVM test utilities
@@ -35,6 +36,7 @@ if not os.path.exists(weavec_cc):
 
 config.substitutions.append(("%weavec_cxx", os.path.join(config.weavec_tools_dir, "weavec-c++")))
 config.substitutions.append(("%weavec_cc", weavec_cc))
+config.substitutions.append((r"%weavec\b(?!_)", os.path.join(config.weavec_tools_dir, "weavec")))
 # RFC 0038: the runtime's library, the extension of shared libraries, and
 # the reference compiler's flags for one.
 shared = ".dylib" if platform.system() == "Darwin" else ".so"
