@@ -302,6 +302,8 @@ public:
     unsigned column = 0;
   };
   [[nodiscard]] Position positionOf(const llvm::DebugLoc &location) const;
+  /// `location` as a report names it (`fileName`).
+  [[nodiscard]] Position namedPosition(const llvm::DebugLoc &location) const;
 
   /// Whether `location` lies in a `WEAVEC_UNSAFE` region.
   [[nodiscard]] bool isUnsafe(const llvm::DebugLoc &location) const;
@@ -377,11 +379,11 @@ inline void appendRun(ShadowRuns &runs, std::uint64_t count,
 /// RFC 0051 §2, §3: what `function`, a safe function, leaves undefined
 /// given one result or made a stop; run first, before GuardInsert.
 void defineSafe(ModuleContext &module, llvm::Function &function);
-/// RFC 0051 §2.3: in a unit with a safe function, no allocation call says
-/// that its block's bytes are undefined (nor zeroes: a program's own
 /// RFC 0051: an access through a null pointer faults, in every function of
 /// a unit compiled with -fweavec-safe and in any other's safe functions.
 void defineNull(const ModuleContext &module, llvm::Module &ir);
+/// RFC 0051 §2.3: in a unit with a safe function, no allocation call says
+/// that its block's bytes are undefined (nor zeroes: a program's own
 /// allocator may serve it), so that the optimizer loads them.
 void defineAllocations(ModuleContext &module, llvm::Module &ir);
 /// RFC 0051 §5: the unit's record of what its safe code believes of the
@@ -433,6 +435,12 @@ const TypedField *typedFieldOf(const ModuleContext &module,
 void typedFieldsOf(const ModuleContext &module, const llvm::Value *address,
                    llvm::SmallVectorImpl<const TypedField *> &found,
                    bool &other);
+
+/// The name a report gives `file`: as the command line gave it when the
+/// debug information says it relative to `unit`'s directory, else with the
+/// directory it is relative to (Clang splits the path of a file outside the
+/// compile's directory at the deepest directory the two share).
+std::string fileName(const llvm::DIFile *file, const llvm::DICompileUnit *unit);
 
 /// RFC 0037 §10: the size of the array field of a struct `pointer` names
 /// by its getelementptr, unless the field is the struct's last (a flexible

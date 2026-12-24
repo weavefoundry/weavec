@@ -17,6 +17,7 @@
 
 #include "clang/Basic/CodeGenOptions.h"
 
+#include "llvm/ADT/SmallString.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -24,6 +25,7 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/Path.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
@@ -540,6 +542,32 @@ ModuleContext::reportedAt(const llvm::DILocation *at) const {
   return at;
 }
 
+std::string fileName(const llvm::DIFile *file,
+                     const llvm::DICompileUnit *unit) {
+  if (file == nullptr)
+    return {};
+  const llvm::StringRef name = file->getFilename();
+  const llvm::StringRef directory = file->getDirectory();
+  if (directory.empty() || llvm::sys::path::is_absolute(name) ||
+      (unit != nullptr && directory == unit->getDirectory()))
+    return name.str();
+  llvm::SmallString<256> path(directory);
+  llvm::sys::path::append(path, name);
+  return std::string(path);
+}
+
+ModuleContext::Position
+ModuleContext::namedPosition(const llvm::DebugLoc &location) const {
+  if (!location)
+    return {};
+  const llvm::DILocation *at = reportedAt(location.get());
+  const llvm::DISubprogram *function = at->getScope()->getSubprogram();
+  return {.file = fileName(at->getFile(),
+                           function != nullptr ? function->getUnit() : nullptr),
+          .line = at->getLine(),
+          .column = at->getColumn()};
+}
+
 ModuleContext::Position
 ModuleContext::positionOf(const llvm::DebugLoc &location) const {
   Position position;
@@ -569,10 +597,10 @@ llvm::Constant *ModuleContext::site(const llvm::DebugLoc &location,
   unsigned line = 0;
   unsigned column = 0;
   if (location) {
-    const llvm::DILocation *at = reportedAt(location.get());
-    line = at->getLine();
-    column = at->getColumn();
-    file = text(at->getFilename());
+    const Position at = namedPosition(location);
+    line = at.line;
+    column = at.column;
+    file = text(at.file);
   }
   // RFC 0057 §5.1: a site at a call of a function with a declared contract
   // is followed by the place of the contract.
@@ -630,9 +658,8 @@ void ModuleContext::contractAt(const llvm::DebugLoc &location,
                                const SafeUnit::Contract &contract) {
   if (!location)
     return;
-  const llvm::DILocation *at = reportedAt(location.get());
-  contractSites[{text(at->getFilename()), at->getLine(), at->getColumn()}] =
-      &contract;
+  const Position at = namedPosition(location);
+  contractSites[{text(at.file), at.line, at.column}] = &contract;
 }
 
 llvm::FunctionCallee ModuleContext::foreignBeforeFunction() {
@@ -1238,6 +1265,7 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
   for (llvm::Function &function : module)
     if (!guard::skips(function) && guard::definesSafe(context, function))
       guard::defineSafe(context, function);
+  guard::defineNull(context, module);
   guard::defineAllocations(context, module);
   guard::emitDefinitions(context);
   guard::thunkLibraryAddresses(context, module);
@@ -1265,7 +1293,6 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
     if (!guard::skips(function) && guard::isSafe(context, function))
       safe.push_back(&function);
   // RFC 0048 §5.1: the locals whose address is kept, in every function.
-  guard::defineNull(context, module);
   if (options.safe != nullptr && options.safe->cxx)
     for (llvm::Function &function : module)
       if (!guard::skips(function))

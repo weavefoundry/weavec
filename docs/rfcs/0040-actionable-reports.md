@@ -944,6 +944,13 @@ override the body.
     organization secret the projects share, and the release workflow's
     push rebases onto another project's and retries. The tap was seeded
     with v0.20.0's `weavec.rb`.
+15. **A report's file is one a reader can open (§1, issue 117).** Clang's
+    debug information splits the path of a file outside the compile's
+    directory at the deepest directory the two share, and a report's first
+    line, its summary and JSON's `site.file` kept the part below it. They
+    name the file as the command line did when it was relative, and with
+    its directory otherwise (`fileName` in `GuardPass.cpp`); so do a
+    global's definition, a contract's place and the audit's lists.
 
 ## Measured gates
 
