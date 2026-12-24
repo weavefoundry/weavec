@@ -826,6 +826,23 @@ building it and from what S0 and the gates found. They override the body.
     A view given by reference to a member function of the program, its
     implicit assignment included, is stored: `token = Token{text, 1}` gave
     `token` nothing, and a use after `text` died was accepted.
+14. **A lambda the function wrote, capture by capture (§5.1).** A call of one
+    ends the borrows into what it changes through a capture, but not the
+    borrow the capture itself holds, nor the lambda's: `run` that calls
+    `engine->print()`, on an engine that borrows `out`, can be called twice,
+    as `engine->print()` can. A borrow another capture holds of the same
+    object ends (`[&] { v.push_back(1); return view[0]; }`). A lambda one
+    captures is read the same way. A write of a number (`frame.next += 2`)
+    changes no owner and ends no borrow, and what a view of `const` points
+    to is not changed through it.
+15. **A lambda that stores a view (§5.1).** `[&] { last = names[0]; }` gave
+    `last` nothing, and a use after `names` was cleared was accepted. A view
+    the body assigns, or passes where a callee may store one (a member
+    function that is not `const`, an out parameter), holds after each call
+    what the storing expression names: the other captures, through the
+    body's locals, `*this`, and, for a parameter of the lambda, what the
+    call gives it or the callee it is passed to is given. (What a callee
+    makes itself and passes to the lambda is not followed.)
 
 ## Measured gates
 
