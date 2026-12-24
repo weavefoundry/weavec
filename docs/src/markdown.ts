@@ -3,6 +3,19 @@ import type { CollectionEntry } from 'astro:content';
 
 type Page = CollectionEntry<'docs'>;
 
+/** A chart's rows as a table: the numbers are what a reader of text needs. */
+function chart(rows: string, caption: string): string {
+  const cells = [...rows.matchAll(/name: '([^']+)'|label: '([^']+)', value: ([\d.]+)/g)];
+  let name = '';
+  const lines = cells.flatMap(([, row, label, value]) => {
+    if (row) name = row;
+    return row ? [] : [`| ${name} | ${label} | ${value}× |`];
+  });
+  return ['| Program | Build | Run time |', '| --- | --- | --- |', ...lines, '', caption].join(
+    '\n',
+  );
+}
+
 /** Drops MDX's imports and components, keeping the text they hold. */
 function plain(body: string): string {
   return body
@@ -12,6 +25,10 @@ function plain(body: string): string {
         ? part
         : part
             .replace(/^import .*$/gm, '')
+            .replace(
+              /^<CostChart\s+caption="([^"]*)"\s+rows=\{\[([\s\S]*?)\]\}\s*\/>$/gm,
+              (_, caption, rows) => chart(rows, caption),
+            )
             .replace(/^\s*<TabItem label="([^"]+)".*>$/gm, '**$1**')
             .replace(/^\s*<\/?(?:Tabs|TabItem|Steps|CardGrid)\b.*>$/gm, '')
             .replace(/^\s*<[A-Z]\w*[^>]*\/>$/gm, ''),

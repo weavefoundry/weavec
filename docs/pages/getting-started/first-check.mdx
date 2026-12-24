@@ -53,7 +53,7 @@ The program stopped before the read happened. From the top, the report says:
 3. **What it missed**: the read starts right after a 16-byte block of `int`, which `main` allocated on line 12.
 4. **A summary**, on one line, for logs.
 
-Your output will have different addresses, and a few more frames at the bottom of each stack for the C library's start-up code. This site leaves those out.
+Your output will have different addresses, and a few more frames at the bottom of each stack for the C library's start-up code. This site leaves those out, and the last line that your shell prints: `Illegal instruction`, or `Trace/breakpoint trap` on Arm. That is how WeaveC stops a program. Nothing is wrong with the build.
 
 ## Use a block after `free`
 

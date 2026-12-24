@@ -100,7 +100,7 @@ weavec: runtime: 1 MiB of writable memory the runtime does not track (mappings t
 | Counter                       | Tells you                                                                                                                               |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | recycled slots                | Freed blocks that a sweep cleared for reuse                                                                                             |
-| slow guards                   | Guards the inline check could not decide. A high share of all accesses is a cost                                                        |
+| slow guards                   | Guards the inline check could not decide, each of which took a call. Compare it between runs                                            |
 | range guards, string guards   | Checks of a run of memory or of a string                                                                                                |
 | sweeps took …                 | The total and longest pause                                                                                                             |
 | the last retained …           | Freed blocks something still points to. A number that grows is memory held by stale pointers                                            |

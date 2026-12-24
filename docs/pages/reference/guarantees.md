@@ -66,7 +66,7 @@ In [a safe function](/guides/safe-c/), the compiler settles more before the prog
 
 **Nothing is undefined.** Every operation has one result, or stops the program. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
 
-**Safe C++ has no data races.** Safe C functions cannot start threads, so threads that guarded code starts remain that code's business.
+**Safe C++ has no data races,** but for [one hole in today's compiler](/guides/safe-cxx/threads/#a-pool), in classes that keep callables. Safe C functions cannot start threads, so threads that guarded code starts remain that code's business.
 
 Compared with guarded code, that closes the first two gaps in the list above, and the ones about returned locals and hidden pointers. Three things remain:
 
@@ -79,7 +79,7 @@ Compared with guarded code, that closes the first two gaps in the list above, an
 [The fast build](/guides/builds/) of safe code gives up the second line of defense. It relies on the rules where a guard would otherwise check as well. If a pointer to a freed block gets past the rules:
 
 - one that is kept in memory reads its own old block, cleared. The block is not reused while the pointer is there;
-- one in a local variable may read another object, always of the same type.
+- one in a local variable, or in a member of an object that is itself a local, may read another object, always of the same type.
 
 One mistake rests on the rules alone: a reference into storage that changes type, such as what a `std::variant` holds, used after the change. The rules reject it wherever they can see it.
 

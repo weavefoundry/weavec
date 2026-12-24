@@ -25,6 +25,8 @@ A file with safe functions adds more, as it applies:
 …; 7 of 9 functions safe; 4 owner and 2 reference fields; 12 bounds found; 2 calls the link must find
 ```
 
+Fast safe files also count `typed allocation sites` and `typed releases`, whose blocks can be [reused at once](/guides/builds/), `trusted library functions`, which run without guards, and `reference marks`, the stores that make a freed block wait for a sweep.
+
 At a link, the same flag prints what the safe files agreed on, and ends with `closed` when every call out of the code WeaveC compiled has a contract.
 
 ## The ledger

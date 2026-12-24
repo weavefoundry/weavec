@@ -108,7 +108,9 @@ const rules = await split(
     const entry = ruleEntries.find(({ name }) => name === part.title);
     if (!entry) throw new Error(`scripts/rules.mjs does not list the rule ${part.title}`);
     // What an error prints, so that a search for it finds the rule.
-    const inCxx = part.body.includes('\n### In C++\n') ? ' For C++, go to [In C++](#in-c).' : '';
+    const inCxx = part.body.includes('\n### In C++\n')
+      ? ` For C++, go to [In C++](/reference/rules/${part.title}/#in-c).`
+      : '';
     if (!['safe-cxx', 'fix', 'defined'].includes(part.title))
       part.body = part.body.replace(
         /^(## .+\n+)/,

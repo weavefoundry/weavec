@@ -78,6 +78,8 @@ names.c:38:8: error: 'names->data' is released by 'free' and is not an owner [we
 names.c:37:10: error: 'names->data[i]' is released by 'free' and is not an owner [weavec-safe:owner-source]
 ```
 
+Clang stops after 20 errors. `-ferror-limit=0` shows them all.
+
 In existing C, nearly all of the first errors are about ownership, because that is what C has no way to say. Each error comes with a note that says what to write.
 
 ## 2. Say who owns what
@@ -209,6 +211,8 @@ weavec-cc --weavec-fix ledger/
 ```
 
 It writes `WEAVEC_ESCAPES` on parameters a function keeps, `WEAVEC_LIFETIMEBOUND` on those it returns, and the tags of unions that are always read under a test. It marks each file with no errors left `WEAVEC_SAFE_FILE`. `--dry-run` shows the changes and writes none. Who owns what is up to you: it does not write `WEAVEC_OWNED`.
+
+**Run the tests again after this.** `WEAVEC_ESCAPES` is a promise that callers have to keep, and guarded callers are only checked when they run. One that passes the address of a local now stops with [`stack-escape`](/reference/reports/#stack-escape), even if the local lives long enough.
 
 Start with the files at the bottom, the ones that call little else: strings, buffers, lists. Their declarations are what the rest of the program is checked against.
 

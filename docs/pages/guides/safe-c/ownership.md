@@ -45,6 +45,13 @@ struct item *WEAVEC_OWNED item_new(const char *WEAVEC_NULL_TERMINATED name) {
 }
 ```
 
+`WEAVEC_OWNED` says who frees the name. To pass it to functions that take a string, say that it is one, too: `char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED_OR_NULL name`.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not take the result of `strdup` for such a field. There, use `malloc(strlen(name) + 1)` and `memcpy`.
+<!-- /since -->
+
 Forget `free(item->name)` and `item_free` does not compile. Neither does an early return in `item_new` that drops `item`:
 
 ```c rejected owner-leak

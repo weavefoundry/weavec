@@ -1,7 +1,7 @@
 ---
 title: Threads
 description: How Safe C++ rules out data races when it compiles, what may be passed to a std::jthread, and examples of queues, locks, pools and snapshots.
-lead: Safe C++ has no data races. The compiler settles that from the types of what threads share, so there is nothing to check when the program runs.
+lead: Safe C++ rules out data races when it compiles. It decides from the types of what threads share, so there is nothing left to check when the program runs.
 keywords: [data race, mutex, 'std::thread', atomic, WEAVEC_SENDS]
 ---
 
@@ -11,7 +11,7 @@ Every rule about threads comes down to two questions about a type.
 
 **Can it be handed to another thread?** Yes, if it owns what it holds: a `std::string`, a `std::vector` of them, a `std::unique_ptr<Job>`. No, if it holds a pointer or a view into something that stays behind. Such a type is _sendable_.
 
-**Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. Such a type is _shareable_. A `const` object that really never changes will do as well.
+**Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. Such a type is _shareable_. What the mutex guards has to own its data: an index of `std::string_view` makes the whole class unfit to share, and the error does not say which member is to blame. A `const` object that really never changes will do as well.
 
 From those follow the rules:
 
@@ -239,6 +239,10 @@ void log_all(Pool &pool, std::vector<std::string> lines) {
     pool.submit([total, line = std::move(line)] { *total += line.size(); });
 }
 ```
+
+:::caution[Mark these parameters yourself]
+The compiler asks for `WEAVEC_SENDS` when a class with a mutex puts a callable straight into a vector, and misses it when the callable goes into a struct first, or into a map ([issue 103](https://github.com/weavefoundry/weavec/issues/103)). Without the mark, a caller can capture a local by reference and have two threads change it. Put `WEAVEC_SENDS` on every callable that such a class keeps.
+:::
 
 ## Snapshots, and `Locked<T>`
 

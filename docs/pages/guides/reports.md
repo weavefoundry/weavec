@@ -84,7 +84,7 @@ The program stops at the bad access before it happens, so a debugger shows the v
 gdb -ex run --args ./cache
 ```
 
-Build with `-g -O0` if you want to look around. The guards are the same.
+The innermost frames are the runtime's. Type `bt`, and select the first frame that is yours with `frame`. Build with `-g -O0` if you want to look around. The guards are the same.
 
 ## Collect reports from tests
 
@@ -102,6 +102,7 @@ The second command lists each failure once, the most frequent first. For a tool 
 Almost always. A report on code you know to be correct is one of these:
 
 - **It reads past an object on purpose**, such as a word at a time. See [Unsafe boundaries](/guides/unsafe/).
+- **It looks at freed memory on purpose**, such as a test that a destructor cleared a field. Mark the test [`WEAVEC_UNSAFE`](/guides/unsafe/).
 - **A container was resized by code WeaveC did not compile**, and the kind is `container-overflow`.
 - **Its kind starts with `weavec.proven:`** and the function it names is not safe. WeaveC removed a guard that it should have kept. [In safe code](/reference/reports/#a-guard-that-should-not-have-been-removed) it can also be a bug of yours.
 

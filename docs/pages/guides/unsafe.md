@@ -12,7 +12,8 @@ Rarely. The usual cases are:
 - a string or hash function that reads a whole word at a time, past the end of the data;
 - an allocator that uses the memory around its own blocks;
 - a garbage collector that scans the stack;
-- a hardware register at a fixed address.
+- a hardware register at a fixed address;
+- a test that looks into a block after it was freed.
 
 If a report surprises you, assume it is right until you know otherwise. An unsafe region hides the bug and leaves it in place.
 

@@ -96,7 +96,20 @@ std::string_view greeting(const std::string &name) {
 }
 ```
 
-The caller sees that the result points into the argument. When there is more than one argument it could point into, the compiler assumes any of them. `WEAVEC_LIFETIMEBOUND` narrows that to one:
+The caller sees from the type that the result points into the argument. A reference, a view, or a struct, `std::optional` or `std::vector` of them shows it. A `std::variant` or a `std::pair` that can also hold something which owns its data does not, so the parameter has to say it:
+
+```cpp accepted
+struct Get { std::string_view key; };
+struct ParseError { std::string message; };
+
+std::variant<Get, ParseError> parse(std::string_view line WEAVEC_LIFETIMEBOUND) {
+  if (!line.starts_with("get "))
+    return ParseError{"unknown command: " + std::string(line)};
+  return Get{line.substr(4)};
+}
+```
+
+When there is more than one argument the result could point into, the compiler assumes any of them. `WEAVEC_LIFETIMEBOUND` narrows that to one:
 
 ```cpp accepted
 const std::string &pick(const std::vector<std::string> &names WEAVEC_LIFETIMEBOUND,
@@ -123,7 +136,7 @@ struct Registry {
 
 From there on it is a [kept pointer](/guides/safe-cxx/#four-words), which the rules do not follow. To keep `this`, put the annotation after the parameter list: `void attach(Panel &panel) WEAVEC_ESCAPES;`.
 
-A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere. If its lexer is gone, the checked build stops at the use, and the fast build reads zeros.
+A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere. If its lexer is gone, the checked build stops at the use, and the fast build reads zeros. The fast build may read another live lexer instead when the object with the pointer is itself a local ([issue 104](https://github.com/weavefoundry/weavec/issues/104)).
 
 ## Two arguments that overlap
 
@@ -153,12 +166,47 @@ The compiler looks at one function at a time, so it reads what a call could do f
 - A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see, and one that only reads ends nothing.
 - A **global** that is not `const` may be changed by any function of yours. A borrow from one does not survive a call.
 
-Two mistakes in today's compiler make it stricter than this:
+An **object with a reference or a view in it** may keep any other view that you pass to a member function which is not `const`. In a loop that shows up as an error at the second call. If the function keeps nothing, make it `const`, or take a `const std::string &`:
 
-- A `std::vector` passed where a `std::span<const T>` is expected counts as changed ([issue 100](https://github.com/weavefoundry/weavec/issues/100)). Pass `std::as_const(v)`.
-- In a map whose keys and values have the same type, such as `std::map<std::string, std::string>`, the result of `m["key"]` counts as pointing into the key ([issue 101](https://github.com/weavefoundry/weavec/issues/101)). Put the key in a local first.
+```cpp accepted
+class Store {
+public:
+  void put(std::string_view line) { lines_.emplace_back(line); }
+private:
+  std::vector<std::string> lines_;
+};
+
+class Session {
+public:
+  explicit Session(Store &store) : store_(store) {}
+  void handle(std::string_view line) const { store_.put(line); }
+private:
+  Store &store_;
+};
+
+void serve(Store &store, int requests) {
+  const Session session(store);
+  for (int i = 0; i < requests; ++i) {
+    const std::string line = "put " + std::to_string(i);
+    session.handle(line);   // rejected if 'handle' is not const
+  }
+}
+```
 
 [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) give the full rules.
+
+## Correct code that is rejected today
+
+These are mistakes in the compiler. If an error makes no sense to you, look here first:
+
+| What is rejected                                                                                                                                      | Until it is fixed                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| A borrow from a `std::vector`, after the vector was passed as a `std::span<const T>` ([issue 100](https://github.com/weavefoundry/weavec/issues/100)) | Pass `std::as_const(v)`                                       |
+| The result of `m["key"]`, in a map whose keys and values have one type ([issue 101](https://github.com/weavefoundry/weavec/issues/101))               | Put the key in a local first                                  |
+| A vector of views or pointers, after `erase` or `insert` with an iterator ([issue 105](https://github.com/weavefoundry/weavec/issues/105))            | Use `std::erase_if`, or build a new vector                    |
+| A borrow from one member, after another changed under the same lock ([issue 106](https://github.com/weavefoundry/weavec/issues/106))                  | Put both in a struct, and change them in its member functions |
+| `return Error{…}` from a `std::variant` whose other type has a `std::span` of views ([issue 107](https://github.com/weavefoundry/weavec/issues/107))  | `result.emplace<Error>()`, then fill it in                    |
+| A second call on an object that refers to a class with a mutex or a callable ([issue 108](https://github.com/weavefoundry/weavec/issues/108))         | Pass the class as an argument, and not as a member            |
 
 ## Pointers with a length
 

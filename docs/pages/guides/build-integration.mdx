@@ -37,7 +37,7 @@ Use a new build directory. CMake remembers the compiler it first found.
 make
 ```
 
-Feature probes give the answers they would with Clang.
+Feature probes give the answers they would with Clang. A `configure` that somebody wrote by hand, such as zlib's, may take the compiler only from the environment: `CC=weavec-cc ./configure`.
 
 </TabItem>
 <TabItem label="Meson">
@@ -61,6 +61,8 @@ $ printf 'int first(int *p) { return p[0]; }\n' > first.c
 $ weavec-cc -O2 -fweavec-summary -c first.c
 weavec: first.c: 1 accesses: 0 proven, 1 guarded, 0 unguarded
 ```
+
+Add the flag after `configure` has run, as in `make CFLAGS="-O2 -fweavec-summary"`. Some scripts take any output of the compiler for a failed probe, and quietly turn a feature off.
 
 `proven` accesses need no guard, `guarded` ones have it, and `unguarded` ones are in code you marked unsafe.
 

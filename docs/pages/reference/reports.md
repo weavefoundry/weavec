@@ -158,7 +158,9 @@ The program marked these bytes off limits with AddressSanitizer's interface, usu
 weavec: stack-escape at stack.cpp:7:3: result of 'worst()' points into its own frame at 0x7ffd587630a0
 ```
 
-A safe function was about to return a pointer to its own local, or was given a pointer to a local where it keeps what it is given.
+A safe function was about to return a pointer to its own local, or was given the address of a local for a parameter it keeps, one marked `WEAVEC_ESCAPES`.
+
+In the second case the caller is guarded code, and it is stopped even when the local would have lived long enough. Make the caller safe, and the compiler puts the local on the heap by itself. Or allocate the object, or leave the function that keeps it `WEAVEC_GUARDED`.
 
 ## Bad releases
 

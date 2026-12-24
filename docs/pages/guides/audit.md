@@ -91,6 +91,12 @@ Start at the top, and work down in this order:
 
 **What can other code change?** Objects shared through `std::shared_ptr`, classes marked `WEAVEC_ALIASED`, globals, and callables that hide what they hold. The rules follow each of these only so far.
 
+### In C++
+
+The audit of a C++ program is long, because of the standard library. Read it down to _shared members_ and _erased members_, and stop at _library functions fast units run without guards_. That list and the next, _allocations fast units could not type_, are about speed. They grow with the parts of the library you use, and need no review.
+
+_Erased members_ are callables and the like, whose types do not say what they hold. If threads are involved, check that [the parameters they come from](/guides/safe-cxx/threads/#a-pool) are marked `WEAVEC_SENDS`.
+
 ## In review
 
 Trust grows one helper at a time. The JSON form makes that visible in a pull request:

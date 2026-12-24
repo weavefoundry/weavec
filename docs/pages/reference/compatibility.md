@@ -107,6 +107,7 @@ Some code reads outside an object on purpose, and works on every machine it was 
 - string functions and hashes that read a whole word at a time, past the end;
 - code that uses the spare bytes after a heap block;
 - an index past an inner array's bound: `m[0][k]` in `int m[4][4]` with `k` of 4 or more;
+- a read of a block that was just freed, to see what is left in it;
 - memory from `new[]` released with `delete`, or from `new` with `free`;
 - `new + (p - old)`, to move a pointer into a block `realloc` has moved, while the old block is still held. `-fno-weavec-colors` allows it.
 
