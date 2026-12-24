@@ -8,7 +8,7 @@ tree and the platform's C toolchain:
   - checks the layout (bin/weavec-cc and bin/weavec-c++, lib/weavec/ with the runtime and
     weavec.h, lib/clang/<major>/include) and that weavec-cc loads no LLVM
     library from outside the tree;
-  - compiles and runs the README's two examples (a heap overflow, a use after
+  - compiles and runs two examples like the README's (a heap overflow, a use after
     free) and checks their reports;
   - links a shared library and a program that uses it, and checks that an
     overflow inside the library stops;
