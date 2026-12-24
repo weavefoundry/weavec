@@ -736,7 +736,7 @@ private:
 };
 
 std::size_t record(Locked<std::vector<std::string>> &log, std::string line) {
-  return log.with([&line](std::vector<std::string> &lines) {
+  return log.with([line = std::move(line)](std::vector<std::string> &lines) mutable {
     lines.push_back(std::move(line));
     return lines.size();
   });

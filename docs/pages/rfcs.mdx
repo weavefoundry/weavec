@@ -1,17 +1,16 @@
 ---
-title: The RFC library
-description: Browse WeaveC's design records, from the ownership analysis it began with to the guards and runtime that make C memory safe at run time.
+title: RFCs
+description: Every design decision behind WeaveC, newest first, with the problem, the alternatives and what was measured. Search and filter the design records.
+lead: Every design decision behind WeaveC, with the problem it solves, the alternatives that lost, and what was measured.
 editUrl: https://github.com/weavefoundry/weavec/edit/main/docs/rfcs/README.md
 ---
 
 import RfcLibrary from '../src/components/RfcLibrary.astro';
 
-Every major design decision has a written record: the problem, the proposed semantics, the tradeoffs, and the evidence required. These RFCs are the authoritative design references for WeaveC.
+You do not need these to use WeaveC. They are for people who change it, and for anyone who wants to know why it works as it does.
 
-**Accepted** records specify the design. **Implemented** records have completed their defined implementation and test criteria. **Superseded** records are kept as history; the record that replaced them says what changed. [RFC 0035](/rfcs/0035-guard-by-default/) defines the guards and [RFC 0036](/rfcs/0036-deterministic-heap-reuse/) the current guarantee. Earlier records that specify the ownership analysis RFC 0036 deleted are kept as history. A status is not a guarantee about arbitrary C programs; consult each RFC's scope and validation.
+The current design rests on a few: [guards by default](/rfcs/0035-guard-by-default/), [the heap that never reuses a referenced block](/rfcs/0036-deterministic-heap-reuse/), [Safe C](/rfcs/0041-safe-c/) and [its ownership rules](/rfcs/0043-ownership/), and [Safe C++](/rfcs/0044-safe-cxx/).
+
+An **accepted** record specifies the design, an **implemented** one has also met its tests, and a **superseded** one is kept as history. To propose a change, read [the RFC process](/rfcs/process/).
 
 <RfcLibrary />
-
-## Propose a change
-
-Read the [RFC process](/rfcs/process/) for when a proposal is required, how to draft one, and how statuses change.

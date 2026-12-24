@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sections, rewriteUrl, rewriteMarkdown, rfcStatus } from './content.mjs';
+import {
+  describe,
+  highlightSessions,
+  rewriteMarkdown,
+  rewriteUrl,
+  rfcStatus,
+  sections,
+} from './content.mjs';
 
 const routes = {
   'docs/architecture.md': '/internals/architecture/',
@@ -10,11 +17,11 @@ const routes = {
 test('cross-file anchors follow split sections', () => {
   assert.equal(
     rewriteUrl('../architecture.md#the-runtime', 'docs/rfcs/README.md', routes),
-    '/internals/the-runtime/#the-runtime',
+    '/internals/the-runtime/',
   );
   assert.equal(
     rewriteUrl('#the-runtime', 'docs/architecture.md', routes),
-    '/internals/the-runtime/#the-runtime',
+    '/internals/the-runtime/',
   );
   assert.equal(
     rewriteUrl('0030-prove-or-trap.md#soundness', 'docs/rfcs/0018-checked.md', routes),
@@ -25,7 +32,7 @@ test('code examples and external URLs are unchanged; reference links are rewritt
   const markdown =
     '[guide][g]\n\n[g]: architecture.md#the-runtime\n\n`[code](architecture.md)`\n\n```md\n[code](architecture.md)\n```\n\n[external](https://example.com/)';
   const result = rewriteMarkdown(markdown, 'docs/roadmap.md', routes);
-  assert.ok(result.includes('[g]: /internals/the-runtime/#the-runtime'));
+  assert.ok(result.includes('[g]: /internals/the-runtime/\n'));
   assert.ok(result.includes('`[code](architecture.md)`'));
   assert.ok(result.includes('```md\n[code](architecture.md)\n```'));
   assert.ok(result.includes('[external](https://example.com/)'));
@@ -51,4 +58,22 @@ test('an RFC status comes from its header block', () => {
   assert.equal(rfcStatus(superseded), 'Superseded');
   assert.equal(rfcStatus('# RFC 0030: Title\n\n- **Status**: Accepted  \n'), 'Accepted');
   assert.equal(rfcStatus('# RFC 0099: No header\n'), 'Draft');
+});
+test('terminal output fenced as text is highlighted as a session', () => {
+  const report = '```text\nweavec: double-free at f.c:3:40: free of 0x10\n```';
+  assert.equal(highlightSessions(report), report.replace('```text', '```session'));
+  const layout = '```text\nshadow = address >> 4\n```\n\n```sh\n$ make\n```';
+  assert.equal(highlightSessions(layout), layout);
+});
+test('a description is the first paragraph as plain text, cut at a sentence', () => {
+  assert.equal(
+    describe('## Title\n\nA `call` that [frees](x) a block.'),
+    'A call that frees a block.',
+  );
+  const long = `${'A sentence that is long enough to stand alone as one. '.repeat(2)}${'more '.repeat(40)}`;
+  assert.equal(
+    describe(long),
+    'A sentence that is long enough to stand alone as one. '.repeat(2).trim(),
+  );
+  assert.ok(describe('word '.repeat(60)).endsWith('…'));
 });

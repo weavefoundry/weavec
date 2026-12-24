@@ -1,0 +1,82 @@
+---
+title: Choose a level
+description: Compare guarded code, Safe C and Safe C++. What each asks of you, when each reports a bug, what each costs, and how to mix them in one program.
+lead: Rebuild everything as guarded code first. Then raise the level where it pays.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+WeaveC has one compiler and three levels. The level is chosen for each file or each function, and all of them link into one program.
+
+|                                 | Guarded                       | Safe C                                                                     | Safe C++                             |
+| ------------------------------- | ----------------------------- | -------------------------------------------------------------------------- | ------------------------------------ |
+| **You write**                   | Nothing new                   | `WEAVEC_SAFE` or `-fweavec-safe`, and annotations for bounds and ownership | `-fweavec-safe`, and few annotations |
+| **Bounds**                      | Checked when the program runs | Checked when the program runs, against what each pointer declares          | Checked when the program runs        |
+| **Use after free, double free** | Stops the program             | Compile error, or stops the program                                        | Compile error, or stops the program  |
+| **Leaks**                       | Not reported                  | Compile error                                                              | Owned by objects, so rare            |
+| **Data races**                  | Not reported                  | Starting a thread is not allowed in safe code                              | Compile error                        |
+| **Undefined behavior**          | Memory errors only            | Defined, rejected or stopped                                               | Defined, rejected or stopped         |
+| **Run time**                    | About 1.7 to 1.9 times Clang  | About 1.0 to 1.3 times, for new code                                       | About 1.0 to 1.3 times, for new code |
+
+The costs are what the project [has measured](/guides/performance/) on its own benchmarks. Yours will differ.
+
+## Guarded: for all of it
+
+Every file `weavec-cc` compiles is at least guarded. It needs no source changes, so it is the way to protect code you did not write, cannot rewrite, or have not got to yet. Your tests, your fuzzers and your users all run it.
+
+Start with [Add it to your build](/guides/build-integration/).
+
+## Safe C and Safe C++: for what matters most
+
+A _safe_ function is also checked when it compiles, against rules about bounds, ownership and types. If it compiles, whole classes of bug are gone rather than waiting to be hit:
+
+<Tabs>
+<TabItem label="Safe C">
+
+```c rejected owner-moved
+struct job { int id; };
+void submit(struct job *WEAVEC_OWNED job);
+
+int send(struct job *WEAVEC_OWNED job) {
+  submit(job);
+  return job->id;   // the job belongs to submit now
+}
+```
+
+</TabItem>
+<TabItem label="Safe C++">
+
+```cpp rejected stale-borrow
+int first_after_growth(std::vector<int> scores) {
+  int &first = scores.front();
+  scores.push_back(90);
+  return first;     // push_back may have moved the elements
+}
+```
+
+</TabItem>
+</Tabs>
+
+In exchange you follow the rules. Safe C asks you to say which pointer owns a block, and lets you say how many elements a pointer reaches. Safe C++ reads most of that from the types you already use, such as `std::vector`, `std::unique_ptr` and `std::span`.
+
+Safe code is a good fit for:
+
+- parsers, decoders and anything else that reads input you do not control;
+- code whose bugs have cost you before;
+- new files, where there is nothing to convert;
+- hot paths, since safe code runs faster than guarded code.
+
+Start with [Safe C](/guides/safe-c/) or [Safe C++](/guides/safe-cxx/). To move existing code, see [Convert existing C](/guides/convert-c/) and [Convert existing C++](/guides/convert-cxx/).
+
+## Mixing them
+
+Safe code trusts what it is given: that a caller passes the bounds and the owners its signature declares. A safe caller has been checked for that. A guarded one has not, so safe functions check their arguments when guarded code calls them.
+
+You can see where a program still depends on trust. [The audit](/guides/audit/) lists each function that is not safe, each unsafe region and each call to code WeaveC did not compile.
+
+## Leaving something out
+
+Two switches lower the level instead:
+
+- `WEAVEC_UNSAFE` leaves one function or block unguarded, for correct code that has to read past an object. See [Unsafe boundaries](/guides/unsafe/).
+- `-fweavec-checks=none` compiles a file exactly as Clang would, for a component that cannot pay for its checks.

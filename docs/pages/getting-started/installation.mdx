@@ -1,22 +1,26 @@
 ---
-title: Installation
-description: Install WeaveC from a release toolchain, Homebrew or the container image on macOS or Linux, or build it from source.
+title: Install
+description: Install WeaveC on macOS or Linux from Homebrew, a release archive or the container image, check that it works, or build it from source.
+lead: One self-contained toolchain. It brings its own Clang, so you do not need LLVM installed.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Each release publishes a self-contained toolchain for **macOS on Apple silicon** (macOS 15 or later) and for **Linux on x86-64 and AArch64** (glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and later). A toolchain is one directory: `weavec-cc` and its C++ driver `weavec-c++`, WeaveC's runtime, and Clang's headers and builtins. It needs no LLVM installation, only the platform's linker, C library headers and start-up files, and it may be moved anywhere. The runtime that `weavec-cc` links into the programs it builds supports 64-bit macOS and Linux targets; for any other target `weavec-cc` builds without it.
+| Platform                   | Needs                                                             |
+| -------------------------- | ----------------------------------------------------------------- |
+| macOS on Apple silicon     | macOS 15 or later                                                 |
+| Linux on x86-64 or AArch64 | glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and newer |
 
 ## 1. Install the platform's C toolchain
 
-<Tabs>
+WeaveC uses the system's linker and C library headers. You may have them already.
+
+<Tabs syncKey="os">
 <TabItem label="macOS">
 
 ```sh
 xcode-select --install
 ```
-
-The Command Line Tools provide the linker, the SDK's headers (libc++'s for C++) and the system assembler.
 
 </TabItem>
 <TabItem label="Ubuntu / Debian">
@@ -25,7 +29,12 @@ The Command Line Tools provide the linker, the SDK's headers (libc++'s for C++) 
 sudo apt-get install -y build-essential
 ```
 
-`build-essential` provides the linker (`ld`), the assembler, the C library's headers and start-up files, and, through `g++`, libstdc++ and its headers for C++ programs.
+</TabItem>
+<TabItem label="Fedora">
+
+```sh
+sudo dnf install -y gcc gcc-c++ glibc-devel
+```
 
 </TabItem>
 </Tabs>
@@ -33,65 +42,130 @@ sudo apt-get install -y build-essential
 ## 2. Install WeaveC
 
 <Tabs>
-<TabItem label="Release archive">
-
-Download `weavec-X.Y.Z-<os>-<arch>.tar.xz` for your platform (`darwin-arm64`, `linux-x86_64` or `linux-aarch64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/weavefoundry/weavec/releases) into one directory, check the archive, unpack it and put its `bin` on `PATH`:
-
-```sh
-shasum -a 256 --ignore-missing -c SHA256SUMS   # sha256sum --ignore-missing -c on Linux
-tar -xJf weavec-X.Y.Z-linux-x86_64.tar.xz -C "$HOME/.local/opt"
-export PATH="$HOME/.local/opt/weavec-X.Y.Z-linux-x86_64/bin:$PATH"
-```
-
-On macOS, remove the quarantine attribute a browser sets on the download before the first run; the toolchain is not yet notarized:
-
-```sh
-xattr -dr com.apple.quarantine weavec-X.Y.Z-darwin-arm64
-```
-
-Add the `PATH` export to your shell configuration to keep it in new terminals.
-
-</TabItem>
 <TabItem label="Homebrew">
+
+On macOS or Linux:
 
 ```sh
 brew install weavefoundry/tap/weavec
 ```
 
 </TabItem>
+<TabItem label="Linux x86-64">
+
+```sh
+version=%VERSION%
+curl -LO "https://github.com/weavefoundry/weavec/releases/download/v$version/weavec-$version-linux-x86_64.tar.xz"
+curl -LO "https://github.com/weavefoundry/weavec/releases/download/v$version/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+mkdir -p ~/.local/opt
+tar -xJf "weavec-$version-linux-x86_64.tar.xz" -C ~/.local/opt
+export PATH="$HOME/.local/opt/weavec-$version-linux-x86_64/bin:$PATH"
+```
+
+</TabItem>
+<TabItem label="Linux AArch64">
+
+```sh
+version=%VERSION%
+curl -LO "https://github.com/weavefoundry/weavec/releases/download/v$version/weavec-$version-linux-aarch64.tar.xz"
+curl -LO "https://github.com/weavefoundry/weavec/releases/download/v$version/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+mkdir -p ~/.local/opt
+tar -xJf "weavec-$version-linux-aarch64.tar.xz" -C ~/.local/opt
+export PATH="$HOME/.local/opt/weavec-$version-linux-aarch64/bin:$PATH"
+```
+
+</TabItem>
+<TabItem label="macOS archive">
+
+```sh
+version=%VERSION%
+curl -LO "https://github.com/weavefoundry/weavec/releases/download/v$version/weavec-$version-darwin-arm64.tar.xz"
+curl -LO "https://github.com/weavefoundry/weavec/releases/download/v$version/SHA256SUMS"
+shasum -a 256 --ignore-missing -c SHA256SUMS
+mkdir -p ~/.local/opt
+tar -xJf "weavec-$version-darwin-arm64.tar.xz" -C ~/.local/opt
+export PATH="$HOME/.local/opt/weavec-$version-darwin-arm64/bin:$PATH"
+```
+
+The toolchain is not notarized yet. If you download it with a browser instead of `curl`, macOS marks it as quarantined; clear the mark before the first run with `xattr -dr com.apple.quarantine <directory>`.
+
+</TabItem>
 <TabItem label="Container">
 
 ```sh
-docker run --rm -v "$PWD:/src" ghcr.io/weavefoundry/weavec:X.Y.Z weavec-cc -O2 main.c -o main
+docker run --rm -v "$PWD:/src" ghcr.io/weavefoundry/weavec:%VERSION% weavec-cc -O2 main.c -o main
 ```
 
-The image is Ubuntu 24.04 with the toolchain on `PATH`, `CC=weavec-cc` and `build-essential`, for linux/amd64 and linux/arm64.
+The image is Ubuntu 24.04 with WeaveC on the `PATH`, `CC=weavec-cc`, and `build-essential`. It runs on `linux/amd64` and `linux/arm64`.
 
 </TabItem>
 </Tabs>
 
-The tree holds `bin/weavec-cc` and `bin/weavec-c++` (a link to it), WeaveC's files in `lib/weavec/` (`weavec.h` under `include/`, the runtime's library `libweavec_rt.<abi>.dylib` or `libweavec_rt.so.<abi>`, and on Linux `libweavec_rt.a` for static programs), and Clang's headers and builtins in `lib/clang/<major>/`; on macOS `lib/weavec/llvm/` holds the LLVM libraries `weavec-cc` loads. `weavec-cc` finds all of them from its own location, so move the tree as a whole.
+With an archive, add the `export` line to your shell's startup file to keep it. You can move the directory anywhere, but move it as a whole: `weavec-cc` finds its headers and its runtime from where it is itself. Every version is on [GitHub Releases](https://github.com/weavefoundry/weavec/releases).
 
-A program `weavec-cc` builds loads `libweavec_rt` from the toolchain at run time. To run it elsewhere, ship the library with it (see [build integration](/guides/build-integration/)).
-
-## 3. Verify the installation
+## 3. Check that it works
 
 ```sh
 weavec-cc --version
 ```
 
-It prints Clang's version, then `weavec-cc version X.Y.Z`, the LLVM version it was built with, and the runtime's interface version and platform. To check that the runtime links, compile and run an empty program:
+Clang's version comes first, then WeaveC's:
+
+```console
+weavec-cc version 0.25.0 (13d6774d23fc)
+  built with LLVM 23.1.6
+  runtime ABI 49, for x86_64-pc-linux-gnu
+```
+
+Now build and run a program, to see that the runtime links:
 
 ```sh
 printf 'int main(void) { return 0; }\n' > empty.c
 weavec-cc empty.c -o empty && ./empty && echo ok
 ```
 
-It should print `ok` with no note about building without the WeaveC runtime. If something cannot be found, check [troubleshooting](/reference/troubleshooting/).
+This prints `ok` and nothing else. If it prints a note about building without the runtime, see [Troubleshooting](/reference/troubleshooting/).
 
-## Building from source
+**Next:** [run your first check](/getting-started/first-check/).
 
-Building needs **CMake 3.25 or newer**, Ninja, a C++20 compiler, and an LLVM/Clang development installation (LLVM **23.x** recommended, **20 and newer** supported); the tests also need `lit` and LLVM's `FileCheck`. On macOS, `brew install cmake llvm ninja lit` and `export WEAVEC_LLVM_PREFIX="$(brew --prefix llvm)"`; on Ubuntu, the [official LLVM packages](https://apt.llvm.org/) (`sudo bash llvm.sh 23 all`, then `WEAVEC_LLVM_PREFIX=/usr/lib/llvm-23 CC=clang-23 CXX=clang++-23`). Then, from a source archive or a clone:
+## What is in the directory
+
+| Path                              | Holds                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------- |
+| `bin/weavec-cc`, `bin/weavec-c++` | The C and C++ compiler drivers                                                |
+| `lib/weavec/include/weavec.h`     | [The header](/reference/annotations/) for Safe C and unsafe regions           |
+| `lib/weavec/libweavec_rt.*`       | The runtime that programs load. Static programs on Linux use `libweavec_rt.a` |
+| `lib/clang/<version>/`            | Clang's own headers and builtins                                              |
+
+A program you build looks for the runtime library in this directory. To run it on another machine, [ship the library with it](/guides/deploy/).
+
+## Build from source
+
+You need CMake 3.25 or later, Ninja, a C++20 compiler, and LLVM and Clang's development files, version 20 or later. Version 23 is recommended. The tests also need `lit` and `FileCheck`.
+
+<Tabs syncKey="os">
+<TabItem label="macOS">
+
+```sh
+brew install cmake llvm ninja lit
+export WEAVEC_LLVM_PREFIX="$(brew --prefix llvm)"
+```
+
+</TabItem>
+<TabItem label="Ubuntu / Debian">
+
+Install LLVM from [apt.llvm.org](https://apt.llvm.org/), then:
+
+```sh
+export WEAVEC_LLVM_PREFIX=/usr/lib/llvm-23 CC=clang-23 CXX=clang++-23
+```
+
+</TabItem>
+</Tabs>
+
+From a clone or a source archive:
 
 ```sh
 cmake --preset release -DWEAVEC_VERSION_SUFFIX=""
@@ -100,6 +174,4 @@ ctest --preset release
 cmake --install build/release --prefix "$HOME/.local/opt/weavec"
 ```
 
-The `release` preset builds a self-contained toolchain (`WEAVEC_SELF_CONTAINED`: LLVM linked statically on Linux, its libraries copied into the tree on macOS); `cpack` in `build/release` packs it as a release archive. The [developer guide](/contributing/development/) covers debug builds, other LLVM installations and the build options.
-
-**Next:** [Run your first check](/getting-started/first-check/).
+The result is self-contained, like a release. For debug builds and the other options, see the [developer guide](/contributing/development/).

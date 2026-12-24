@@ -1,0 +1,92 @@
+// Two code themes in the site's palette. Red is kept for traps and errors.
+function theme(name, type, c) {
+  const rule = (scope, foreground, fontStyle) => ({ scope, settings: { foreground, fontStyle } });
+  return {
+    name,
+    type,
+    colors: {
+      'editor.background': c.background,
+      'editor.foreground': c.text,
+      'editorGroupHeader.tabsBackground': c.header,
+      'editorGroupHeader.tabsBorder': c.border,
+      'tab.activeBackground': c.background,
+      'tab.activeForeground': c.text,
+      'tab.activeBorder': c.background,
+      'tab.activeBorderTop': c.accent,
+      'titleBar.activeBackground': c.header,
+      'titleBar.activeForeground': c.muted,
+      'titleBar.border': c.border,
+      'terminal.background': c.background,
+      focusBorder: c.accent,
+      'scrollbarSlider.background': c.scroll,
+    },
+    tokenColors: [
+      { settings: { foreground: c.text, background: c.background } },
+      rule(['comment', 'punctuation.definition.comment'], c.muted),
+      rule(['punctuation.prompt'], c.accent, 'bold'),
+      rule(['string', 'punctuation.definition.string'], c.string),
+      rule(['string.message.session'], c.text),
+      rule(['constant.numeric', 'constant.language', 'constant.character'], c.number),
+      rule(['constant.location'], c.accent),
+      rule(['keyword', 'storage.modifier', 'keyword.control'], c.keyword),
+      rule(['keyword.operator', 'punctuation'], c.text),
+      rule(['keyword.operator.new', 'keyword.operator.sizeof'], c.keyword),
+      rule(['keyword.option'], c.keyword),
+      rule(['keyword.warning'], c.number, 'bold'),
+      rule(
+        ['meta.preprocessor', 'keyword.control.directive', 'punctuation.definition.directive'],
+        c.directive,
+      ),
+      rule(
+        ['storage.type', 'support.type', 'entity.name.type', 'entity.name.scope-resolution'],
+        c.type,
+      ),
+      rule(
+        ['entity.name.function', 'support.function', 'meta.function-call entity.name'],
+        c.function,
+      ),
+      rule(['entity.name.function.preprocessor', 'variable.other.constant'], c.directive),
+      rule(['entity.name.tag', 'support.type.property-name'], c.type),
+      rule(['variable', 'support.variable'], c.text),
+      rule(['support.note'], c.accent, 'bold'),
+      rule(['invalid.kind', 'invalid.error'], c.trap, 'bold'),
+      rule(['entity.name.rule'], c.accent),
+      rule(['markup.inserted'], c.string),
+      rule(['markup.deleted'], c.trap),
+    ],
+  };
+}
+
+export const light = theme('weavec-light', 'light', {
+  background: '#f7f8fc',
+  header: '#eef1f8',
+  border: '#d5dbe9',
+  text: '#1d2338',
+  muted: '#5d6780',
+  accent: '#3249b3',
+  keyword: '#7a2f8f',
+  type: '#0b6377',
+  function: '#2f46a8',
+  string: '#2b6a3c',
+  number: '#8a4b08',
+  directive: '#5b4bb0',
+  trap: '#c22a21',
+  scroll: '#9aa5bf66',
+});
+
+export const dark = theme('weavec-dark', 'dark', {
+  background: '#151a2c',
+  header: '#1a2036',
+  border: '#2c3552',
+  text: '#dbe1f2',
+  muted: '#929cb9',
+  accent: '#a9b9ff',
+  keyword: '#dba6ee',
+  type: '#7fd1de',
+  function: '#a9b9ff',
+  string: '#9ad8a6',
+  number: '#f0bd80',
+  directive: '#beb2ff',
+  trap: '#ff8072',
+  scroll: '#5c668266',
+});

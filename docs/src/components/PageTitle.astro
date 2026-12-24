@@ -1,26 +1,95 @@
 ---
 import Default from '@astrojs/starlight/components/PageTitle.astro';
-const { entry } = Astro.locals.starlightRoute;
-const status = entry.data.rfcStatus;
-const section = entry.id.split('/')[0];
-const labels: Record<string, string> = {
-  'getting-started': 'START HERE',
-  guides: 'GUIDES',
-  reference: 'REFERENCE',
-  internals: 'UNDER THE HOOD',
-  contributing: 'CONTRIBUTE',
-  project: 'PROJECT',
-  rfcs: 'DESIGN RECORDS',
-};
+import PageActions from './PageActions.astro';
+const { entry, id } = Astro.locals.starlightRoute;
+const { rfcStatus, languages, lead, moved } = entry.data;
+const isRule = /^reference\/rules\/./.test(id);
 ---
 
-<div class="page-eyebrow">
-  {labels[section] || 'DOCUMENTATION'}{
-    status && (
-      <span class="status-badge" data-status={status.toLowerCase()}>
-        {status}
-      </span>
-    )
-  }
+{
+  /^rfcs\/\d/.test(id) && (
+    <a class="up" href="/rfcs/">
+      All RFCs
+    </a>
+  )
+}
+{
+  isRule && (
+    <a class="up" href="/reference/rules/">
+      All rules
+    </a>
+  )
+}
+<div class:list={['title-row', { code: isRule }]}>
+  <Default />
+  {rfcStatus && <span class:list={['status', rfcStatus.toLowerCase()]}>{rfcStatus}</span>}
+  {languages && <span class="status">{languages}</span>}
 </div>
-<Default />
+{lead && <p class="lead">{lead}</p>}
+{id !== '404' && <PageActions />}
+{
+  // Anchors that used to be on this page, sent on to where they are now.
+  moved && (
+    <script is:inline type="application/json" id="moved-anchors" set:html={JSON.stringify(moved)} />
+  )
+}
+{
+  moved && (
+    <script is:inline>
+      {`(() => {
+        const moved = JSON.parse(document.getElementById('moved-anchors').textContent);
+        const go = () => {
+          const target = moved[decodeURIComponent(location.hash.slice(1))];
+          if (target) location.replace(target);
+        };
+        go();
+        addEventListener('hashchange', go);
+      })()`}
+    </script>
+  )
+}
+
+<style>
+  .up {
+    display: inline-block;
+    font-size: 0.875rem;
+    color: var(--sl-color-text-accent);
+    text-underline-offset: 0.2em;
+  }
+  .title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 1rem;
+  }
+  .title-row :global(h1) {
+    letter-spacing: -0.022em;
+    text-wrap: balance;
+    font-weight: 700;
+    margin-top: 0.5rem;
+  }
+  .title-row.code :global(h1) {
+    font-family: var(--__sl-font-mono);
+    letter-spacing: -0.03em;
+  }
+  .status {
+    font-size: 0.875rem;
+    font-weight: 500;
+    padding: 0.1rem 0.6rem;
+    border-radius: 1rem;
+    background: var(--sl-color-bg-inline-code);
+    color: var(--sl-color-gray-2);
+  }
+  .status.implemented,
+  .status.accepted {
+    background: var(--ok-soft);
+    color: var(--ok);
+  }
+  .lead {
+    margin-top: 0.875rem !important;
+    font-size: 1.1875rem;
+    line-height: 1.5;
+    color: var(--sl-color-gray-2);
+    text-wrap: pretty;
+  }
+</style>

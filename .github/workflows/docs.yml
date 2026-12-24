@@ -3,9 +3,9 @@ name: Documentation
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'README.md', 'CHANGELOG.md', 'CMakeLists.txt', '.github/workflows/docs.yml']
+    paths: &sources ['docs/**', 'resources/include/weavec.h', 'resources/safe/**', 'runtime/weavec_rt.h', 'README.md', 'CHANGELOG.md', 'CMakeLists.txt', '.github/workflows/docs.yml']
   pull_request:
-    paths: ['docs/**', 'README.md', 'CHANGELOG.md', 'CMakeLists.txt', '.github/workflows/docs.yml']
+    paths: *sources
   workflow_dispatch:
 
 permissions:

@@ -38,10 +38,45 @@ export function rewriteUrl(url, source, routes) {
   const resolved = local
     ? path.posix.normalize(path.posix.join(path.posix.dirname(source), decodeURI(local)))
     : source;
-  const target = routes[resolved + fragment] || routes[resolved];
-  if (target) return target + (target.includes('#') ? '' : fragment);
+  // A heading that became a page of its own links to that page's top.
+  const promoted = fragment && routes[resolved + fragment];
+  if (promoted) return promoted;
+  if (routes[resolved]) return routes[resolved] + fragment;
   if (resolved.startsWith('../')) throw new Error(`Link leaves repository: ${source}: ${url}`);
   return `${repository}/blob/main/${resolved}${fragment}`;
+}
+
+// Terminal output that the sources fence as plain text, highlighted as a session.
+export function highlightSessions(markdown) {
+  const tree = unified().use(remarkParse).parse(markdown);
+  const starts = [];
+  visit(tree, 'code', (node) => {
+    if (node.lang && node.lang !== 'text') return;
+    if (/^\$ |^weavec:|\[weavec-safe:|: (?:error|warning|note): /m.test(node.value))
+      starts.push(node.position.start.offset);
+  });
+  for (const start of starts.reverse())
+    markdown =
+      markdown.slice(0, start) +
+      markdown.slice(start).replace(/^(`{3,}|~{3,})(?:text)?/, '$1session');
+  return markdown;
+}
+
+// A page's description: its first paragraph as plain text, cut at a sentence
+// or a word.
+export function describe(markdown, limit = 160) {
+  const tree = unified().use(remarkParse).parse(markdown);
+  const paragraph = tree.children.find((node) => node.type === 'paragraph');
+  if (!paragraph) return '';
+  let text = '';
+  visit(paragraph, (node) => {
+    if (node.type === 'text' || node.type === 'inlineCode') text += node.value;
+  });
+  text = text.replace(/\s+/g, ' ').trim();
+  if (text.length <= limit) return text;
+  const sentence = text.slice(0, limit).match(/^.{60,}[.:;](?= )/)?.[0];
+  if (sentence) return sentence.replace(/[:;]$/, '.');
+  return text.slice(0, limit - 1).replace(/[\s,;:(]+\S*$/, '') + '…';
 }
 
 export function rewriteMarkdown(markdown, source, routes) {

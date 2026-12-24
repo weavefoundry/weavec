@@ -1,0 +1,32 @@
+import { defineEcConfig } from '@astrojs/starlight/expressive-code';
+import { dark, light } from './src/code/themes.mjs';
+import { session } from './src/code/session.mjs';
+import { verdict } from './src/code/verdict.mjs';
+
+export default defineEcConfig({
+  themes: [dark, light],
+  // The themes' contrast is chosen, and tested by the site's axe checks.
+  minSyntaxHighlightingColorContrast: 0,
+  plugins: [verdict()],
+  shiki: { langs: [session], langAlias: { console: 'session' } },
+  defaultProps: { wrap: false },
+  frames: { extractFileNameFromCode: false },
+  styleOverrides: {
+    borderRadius: '6px',
+    borderColor: 'var(--rule)',
+    codeFontFamily: 'var(--__sl-font-mono)',
+    codeFontSize: '0.875rem',
+    codeLineHeight: '1.6',
+    codePaddingBlock: '0.875rem',
+    codePaddingInline: '1.125rem',
+    uiFontFamily: 'var(--__sl-font)',
+    uiFontSize: '0.8125rem',
+    frames: {
+      shadowColor: 'transparent',
+      editorActiveTabIndicatorTopColor: 'transparent',
+      editorActiveTabIndicatorBottomColor: 'transparent',
+      editorTabBarBorderBottomColor: 'var(--rule)',
+      terminalTitlebarDotsOpacity: '0',
+    },
+  },
+});

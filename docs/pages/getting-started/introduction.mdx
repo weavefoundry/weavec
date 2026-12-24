@@ -1,0 +1,68 @@
+---
+title: What WeaveC is
+description: WeaveC is a drop-in C and C++ compiler that checks every memory access when the program runs. How a guard decides, why freed memory stays caught, and what is out of reach.
+lead: A C and C++ compiler that stops your program at its first bad memory access, and tells you which one it was.
+---
+
+import ShadowMap from '../../src/components/ShadowMap.astro';
+import BlockLife from '../../src/components/BlockLife.astro';
+
+WeaveC is two commands, `weavec-cc` for C and `weavec-c++` for C++, and a small runtime library. The commands are Clang's driver with WeaveC inside, so they take the place of the compiler in the build you have:
+
+```sh
+make CC=weavec-cc CXX=weavec-c++
+```
+
+Your source does not change. Pointers keep their size, calling conventions stay the same, and objects from other compilers link in. What changes is that the program now checks itself. Every load, every store and every C library call that takes a pointer is _guarded_: before it runs, a few instructions make sure the bytes it touches belong to a live object.
+
+## How a guard decides
+
+The runtime keeps one _shadow_ byte for every 16 bytes of memory. It says whether those bytes belong to an object, and how many of them do.
+
+<ShadowMap />
+
+A guard loads the shadow byte for the address and tests it. If the byte says the memory is fine, which is almost always, the access goes ahead: three or four instructions in all. If not, the runtime takes a closer look and stops the program with [a report](/guides/reports/).
+
+For this to catch anything, objects must not touch. Every heap block has at least one byte after it that belongs to nobody, and the compiler puts gaps called _redzones_ around globals and around the locals a pointer can reach.
+
+An index can also jump clean over a gap into the next object. So each object has a _color_, stored in the same shadow byte, and an access computed from a pointer must land on the color its pointer started from.
+
+The compiler leaves a guard out only when something in the same function already proves the access: a constant index into a local array, or an earlier guard on the same bytes.
+
+## Why freed memory stays caught
+
+Most tools catch a use after free for a while, until the allocator hands the block out again. WeaveC does not hand it out while a pointer to it remains.
+
+<BlockLife />
+
+So a use after free is caught however long ago the `free` was, as long as the program reached the block through a pointer it was holding. Sweeps are paced to take a small share of the run time.
+
+## Three levels
+
+| Level                             | What you do                                                                   | When a bug shows         |
+| --------------------------------- | ----------------------------------------------------------------------------- | ------------------------ |
+| **Guarded**                       | Rebuild                                                                       | When the bad access runs |
+| **[Safe C](/guides/safe-c/)**     | Mark functions `WEAVEC_SAFE` and say what pointers own and how far they reach | Mostly when you compile  |
+| **[Safe C++](/guides/safe-cxx/)** | Compile with `-fweavec-safe`                                                  | Mostly when you compile  |
+
+Everything starts guarded. Move a function or a file up when the stronger promise is worth the work: [Choose a level](/getting-started/levels/) compares them.
+
+## What it does not catch
+
+- **Code WeaveC did not compile.** A library built by another compiler is not guarded, though a guarded call into the C library checks what you pass it.
+- **Some wild jumps.** Colors repeat, so an index that lands in a distant live object has about a 1 in 111 chance of going unseen.
+- **One struct field running into the next** by pointer arithmetic. Array indexes inside a struct are checked against the array's own bound.
+- **Memory the runtime does not manage**, such as an `mmap` or a private allocator, unless the program marks it.
+- **A stale pointer in disguise.** A sweep recognizes addresses. A pointer stored encrypted or compressed does not look like one.
+
+[Safety guarantees](/reference/guarantees/) states exactly what holds, and under which assumptions.
+
+## If you use AddressSanitizer
+
+The idea will be familiar, and much of the behavior is compatible: code sees `__SANITIZE_ADDRESS__`, honors `no_sanitize("address")` and can poison its own memory through ASan's interface. Three things differ. WeaveC never reuses a freed block that a pointer still reaches, it checks an access against the object its pointer came from rather than whatever is at the address, and it is built to ship: it runs faster and uses less memory than ASan on [the programs measured so far](/guides/performance/).
+
+## Where it stands
+
+WeaveC is early, 0.x software. Flags, report formats and the ledger can change between minor versions. It supports macOS on Apple silicon and Linux on x86-64 and AArch64; see [Compatibility](/reference/compatibility/). The reasoning behind each part of the design is in the [RFC library](/rfcs/).
+
+**Next:** [install WeaveC](/getting-started/installation/), then [watch it catch something](/getting-started/first-check/).

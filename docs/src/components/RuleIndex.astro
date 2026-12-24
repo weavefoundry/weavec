@@ -1,0 +1,100 @@
+---
+import { ruleGroups } from '../../scripts/rules.mjs';
+---
+
+{
+  ruleGroups.map(({ label, rules }) => (
+    <section class="not-content">
+      <h2 id={label.toLowerCase().replaceAll(/[^a-z]+/g, '-')}>{label}</h2>
+      <table>
+        <thead class="sr-only">
+          <tr>
+            <th scope="col">Rule</th>
+            <th scope="col">What it asks</th>
+            <th scope="col">Languages</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rules.map(({ name, summary, languages }) => (
+            <tr id={name}>
+              <th scope="row">
+                <a href={`/reference/rules/${name}/`}>{name}</a>
+              </th>
+              <td>{summary}</td>
+              <td class="languages">{languages}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  ))
+}
+
+<style>
+  section {
+    margin-top: 2.25rem !important;
+  }
+  h2 {
+    font-size: var(--sl-text-h3);
+    font-weight: 600;
+    color: var(--sl-color-white);
+    margin: 0 0 0.5rem;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  tr {
+    border-top: 1px solid var(--rule);
+  }
+  th,
+  td {
+    text-align: start;
+    vertical-align: baseline;
+    padding: 0.55rem 1rem 0.55rem 0;
+    font-weight: 400;
+    color: var(--sl-color-gray-2);
+  }
+  th[scope='row'] {
+    width: 13rem;
+    font-family: var(--__sl-font-mono);
+    font-size: 0.9375rem;
+  }
+  a {
+    color: var(--sl-color-text-accent);
+    text-underline-offset: 0.2em;
+    text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  }
+  .languages {
+    width: 5rem;
+    padding-inline-end: 0;
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-3);
+    white-space: nowrap;
+    text-align: end;
+  }
+  tr:target {
+    background: var(--sl-color-accent-low);
+  }
+  @media (max-width: 40rem) {
+    tr {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      padding-block: 0.6rem;
+    }
+    th,
+    td {
+      padding: 0;
+    }
+    th[scope='row'] {
+      width: auto;
+    }
+    td:not(.languages) {
+      grid-row: 2;
+      grid-column: 1 / -1;
+    }
+    .languages {
+      width: auto;
+    }
+  }
+</style>

@@ -1,0 +1,72 @@
+---
+// What happens to a heap block between malloc and its reuse.
+const steps = [
+  ['live', 'Live', 'malloc returned it. Its bytes are open; the bytes around it are not.'],
+  ['held', 'Released', 'free closed its bytes. Any access or second free stops the program.'],
+  [
+    'swept',
+    'Swept',
+    'The runtime looks for a pointer to it in stacks, registers, globals and the heap.',
+  ],
+  [
+    'free',
+    'Reusable',
+    'Only a block no pointer reaches is handed out again. The rest wait for the next sweep.',
+  ],
+];
+---
+
+<ol class="life not-content">
+  {
+    steps.map(([kind, name, text]) => (
+      <li class={kind}>
+        <strong>{name}</strong>
+        <p>{text}</p>
+      </li>
+    ))
+  }
+</ol>
+
+<style>
+  .life {
+    list-style: none;
+    padding: 0;
+    margin: 1.5rem 0 0;
+    display: grid;
+    gap: 1rem;
+  }
+  li {
+    border-top: 6px solid var(--live);
+    padding-top: 0.625rem;
+  }
+  .held {
+    border-image: repeating-linear-gradient(-45deg, var(--thread) 0 2px, transparent 2px 6px) 6;
+  }
+  .swept {
+    border-image: repeating-linear-gradient(
+        -45deg,
+        var(--sl-color-gray-3) 0 2px,
+        transparent 2px 6px
+      )
+      6;
+  }
+  .free {
+    border-color: var(--sl-color-gray-5);
+  }
+  strong {
+    color: var(--sl-color-white);
+    font-weight: 600;
+  }
+  p {
+    margin: 0.125rem 0 0;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+    color: var(--sl-color-gray-2);
+  }
+  @media (min-width: 40rem) {
+    .life {
+      grid-template-columns: repeat(4, 1fr);
+      gap: 1.25rem;
+    }
+  }
+</style>
