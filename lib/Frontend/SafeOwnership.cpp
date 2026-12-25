@@ -1094,6 +1094,9 @@ private:
   mutable const Flow *here = nullptr;
   /// Variables whose address the body takes: something else may assign them.
   llvm::DenseSet<const clang::VarDecl *> addressed;
+  /// Those of them whose address something may still have after the call that
+  /// it was given to.
+  llvm::DenseSet<const clang::VarDecl *> exposed;
   /// Pointer variables and fields the body indexes or steps: each points to
   /// an array.
   llvm::DenseSet<const clang::ValueDecl *> indexed;
@@ -3512,6 +3515,10 @@ private:
         if (!stepped)
           assigned[parameter].push_back(lvalue);
       };
+      if (const auto *address = llvm::dyn_cast<clang::Expr>(statement))
+        if (const clang::VarDecl *variable = pointedInto(*address);
+            variable != nullptr && !lentForCall(*address))
+          exposed.insert(variable);
       if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(statement);
           unary != nullptr && unary->isIncrementDecrementOp())
         givenAnother(unary->getSubExpr(), /*stepped=*/true);
@@ -5640,10 +5647,11 @@ private:
     }
     clang::QualType type = declaredType(place);
     for (; inner != 0 && !type.isNull(); --inner)
-      type = type->isPointerType() ? type->getPointeeType()
-             : type->isArrayType()
-                 ? type->getAsArrayTypeUnsafe()->getElementType()
-                 : clang::QualType();
+      if (const clang::ArrayType *array = type->getAsArrayTypeUnsafe())
+        type = array->getElementType();
+      else
+        type =
+            type->isPointerType() ? type->getPointeeType() : clang::QualType();
     return type;
   }
 
@@ -11341,6 +11349,72 @@ private:
            (place.root->hasGlobalStorage() || addressed.contains(place.root));
   }
 
+  /// The local that `address` points into: `&s`, `&s.text`, `items` for an
+  /// array that is not indexed there.
+  [[nodiscard]] const clang::VarDecl *
+  pointedInto(const clang::Expr &address) const {
+    const clang::Expr *at = nullptr;
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(&address);
+        unary != nullptr && unary->getOpcode() == clang::UO_AddrOf)
+      at = unary->getSubExpr();
+    else if (const auto *decayed =
+                 llvm::dyn_cast<clang::ImplicitCastExpr>(&address);
+             decayed != nullptr &&
+             decayed->getCastKind() == clang::CK_ArrayToPointerDecay &&
+             !llvm::isa_and_nonnull<clang::ArraySubscriptExpr>(
+                 parents.getParentIgnoreParens(&address)))
+      at = decayed->getSubExpr();
+    while (at != nullptr) {
+      at = at->IgnoreParenImpCasts();
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at))
+        at = member->isArrow() ? nullptr : member->getBase();
+      else if (const auto *element =
+                   llvm::dyn_cast<clang::ArraySubscriptExpr>(at))
+        at = element->getBase()->IgnoreParenImpCasts()->getType()->isArrayType()
+                 ? element->getBase()
+                 : nullptr;
+      else
+        break;
+    }
+    const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(at);
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    return variable != nullptr && variable->hasLocalStorage() ? variable
+                                                              : nullptr;
+  }
+
+  /// Whether an address (`&s`) is only an argument of a call that neither
+  /// keeps it nor returns a pointer, which may lead into it.
+  [[nodiscard]] bool lentForCall(const clang::Expr &address) const {
+    const clang::Stmt *given = &address;
+    const clang::Stmt *parent = parents.getParent(given);
+    while (llvm::isa_and_nonnull<clang::CastExpr, clang::ParenExpr>(parent)) {
+      given = parent;
+      parent = parents.getParent(given);
+    }
+    const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(parent);
+    if (call == nullptr || call->getType()->isPointerType() ||
+        call->getType()->isRecordType())
+      return false;
+    for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+      if (call->getArg(i) != given)
+        continue;
+      const clang::QualType type = parameterType(*call, i);
+      if (type.isNull() || !type->isPointerType() || isOwnerType(type) ||
+          hasAnnotation(annotationsOf(type, ast), EscapesAnnotation))
+        return false;
+      const core::LibraryMatch row = rowOf(*call);
+      if (row.entry == nullptr)
+        return true;
+      const int at = row.rowArgument(i);
+      const core::LibraryParam *param =
+          at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+      return param != nullptr && !param->kept;
+    }
+    return false;
+  }
+
   /// Whether an assignment to `target` is one of what `slot` says.
   [[nodiscard]] bool sameAs(const Slot &slot, const clang::Expr *target) const {
     return slot.place == writtenPlace(target) &&
@@ -12479,15 +12553,22 @@ private:
       if ((state.bits & (StateMoved | StatePending)) == 0 ||
           state.cause == nullptr)
         continue;
+      // (A struct lent to calls that are over, `set_text(&s, "a"); push(l, s);
+      // print(l);`: no one else can read it.)
+      const bool local = place.root->hasLocalStorage() && !place.path.empty() &&
+                         !place.root->getType()->isPointerType();
+      if (local && !exposed.contains(place.root))
+        continue;
       // (A parameter's block: its caller's place may hold it still.)
       if (place.path.empty()
               ? !outside(place) && !llvm::isa<clang::ParmVarDecl>(place.root)
-              : !outside(place) && !place.root->getType()->isPointerType())
+              : !local && !outside(place) &&
+                    !place.root->getType()->isPointerType())
         continue;
       const clang::QualType type = typeAt(place);
       if (type.isNull() || !type->isPointerType() ||
-          (!pointee.isNull() &&
-           !ast.hasSameUnqualifiedType(type->getPointeeType(), pointee)))
+          (!pointee.isNull() && !clang::ASTContext::hasSameUnqualifiedType(
+                                    type->getPointeeType(), pointee)))
         continue;
       if (call != nullptr && !givesPointer(*state.cause)) {
         // (`*a = *b;`: no pointer to keep the block of.)
