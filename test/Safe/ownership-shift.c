@@ -157,10 +157,21 @@ void releases(struct set *s, size_t i, char *WEAVEC_OWNED k) {
   }
   s->keys[i] = k;
 }
+// (A function that is only given two of the elements to read is no harm,
+// amendment 52; one that can reach the array may release what is there twice.)
 int before(const char *a, const char *b);
 void asks_the_program(struct set *s, char *WEAVEC_OWNED k) {
   size_t j = s->n;
   while (j > 0 && before(k, s->keys[j - 1])) {
+    s->keys[j] = s->keys[j - 1];
+    j--;
+  }
+  s->keys[j] = k;
+}
+int before_in(struct set *s, const char *a, size_t b);
+void gives_the_set(struct set *s, char *WEAVEC_OWNED k) {
+  size_t j = s->n;
+  while (j > 0 && before_in(s, k, j - 1)) {
     s->keys[j] = s->keys[j - 1]; // expected-error {{'s->keys[j - 1]' is moved out}}
     j--;
   }

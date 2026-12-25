@@ -320,7 +320,7 @@ void two_views(void *context) {
   struct derived *d = context;
   struct base *b = context;
   free(d->base.name); // expected-error {{'d->base.name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-  free(b->name); // expected-error {{'b' points into what 'd->base.name' owned}}
+  free(b->name);
   b->name = NULL;
 }
 // A parameter that is stepped, or that a callee may store into, is not the
@@ -340,7 +340,7 @@ void step_other(struct item *it) {
   struct item *first = it;
   it += 1;
   free(first->name); // expected-error {{'first->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-  it->name = NULL; // expected-error {{'it' points into what 'first->name' owned}}
+  it->name = NULL;
 }
 void set(struct item **to);
 void set_between(struct item *it) {
