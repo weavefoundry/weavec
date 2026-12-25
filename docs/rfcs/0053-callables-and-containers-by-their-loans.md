@@ -1156,7 +1156,8 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     nothing (`Parser(Lexer &)`) borrows it: such an argument was read as a
     view, of which only a copy is kept, so the parser could be used after its
     lexer ended. A token copied out of a parser that refers to a lexer
-    points where the lexer's views do. An element a container makes with
+    points where the lexer's views do, and so does one that a lambda cuts from
+    a view it captured by reference and steps. An element a container makes with
     `emplace_back` from an object it refers to borrows the object, not what it
     owns, so that a second one can be made. Test
     `test/Safe/cxx-refers-to-view.cpp`.

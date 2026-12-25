@@ -151,3 +151,32 @@ std::size_t tableEnds() {
   }
   return cursors[0].size(); // expected-error {{'cursors' points into 'table', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
+// (A token cut by a lambda that steps the view it captured.)
+class Tokens {
+public:
+  void split(std::string_view text) {
+    auto rest = text;
+    auto next = [&]() -> std::optional<Token> {
+      if (rest.empty())
+        return std::nullopt;
+      Token token{rest.substr(0, 1), 1};
+      rest.remove_prefix(1);
+      return token;
+    };
+    while (auto token = next())
+      all_.push_back(*token);
+  }
+  void splitLocal() {
+    std::string text = "a b";
+    std::string_view rest = text;
+    auto next = [&] { return Token{rest.substr(0, 1), 1}; };
+    all_.push_back(next()); // expected-error {{a borrow of 'text' is stored in 'this->all_', which outlives it [weavec-safe:escape]}}
+  }
+  void inOptional() {
+    std::string text = "a b";
+    [&] { last_->text = text; }(); // expected-error {{a borrow of 'text' is stored in 'this->last_', which outlives it [weavec-safe:escape]}}
+  }
+private:
+  std::vector<Token> all_;
+  std::optional<Token> last_;
+};

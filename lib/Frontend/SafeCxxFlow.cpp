@@ -1825,8 +1825,17 @@ private:
     // callable's loans reach.
     if (call.method != nullptr && call.object != nullptr &&
         call.method->getOverloadedOperator() == clang::OO_Call &&
-        CxxKinds::anyCallable(objectType(call)))
-      value.add(reachOf(flow, call.object));
+        CxxKinds::anyCallable(objectType(call))) {
+      Value reached = reachOf(flow, call.object);
+      // (A token that a lambda cuts from a view it captured by reference, and
+      // steps, points where the view does: it could not name the view.)
+      const clang::CXXRecordDecl *made =
+          expression->getType()->getAsCXXRecordDecl();
+      if (!names && made != nullptr && !kinds.erased(expression->getType()) &&
+          !lambdasOf(call.object).empty())
+        reached = seenThrough(flow, reached, *made);
+      value.add(reached);
+    }
     // RFC 0047 §5.2 (W): what is reached only through a shared pointer.
     if (!owning) {
       const llvm::SmallVector<clang::QualType, 4> targets =
@@ -9067,7 +9076,8 @@ private:
              op == clang::OO_Arrow);
         const clang::QualType gives = call.method->getReturnType();
         const bool owned =
-            call.method->isConst() && CxxKinds::pointerLike(gives) &&
+            (call.method->isConst() || kinds.accessor(*call.method)) &&
+            CxxKinds::pointerLike(gives) &&
             !gives->getPointeeType().isConstQualified() &&
             CxxKinds::libraryOwner(call.method->getParent()) &&
             !CxxKinds::shared(objectType(call)->getAsCXXRecordDecl());
