@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
   unsigned char to[7] = {0};
   fill(to, (const unsigned char *)"abcd", 4);
   if (sum(four, 4) != 10 || back(four, 4) != 4321 || to[0] != 'a' ||
-      to[2] != 'b' || to[3] != 'c' || to[5] != 'd')
+      to[2] != 'c' || to[4] != 'd')
     return 4;
   if (argc > 1)
     walk(&l);

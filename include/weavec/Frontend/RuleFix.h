@@ -52,7 +52,8 @@ struct RuleFix {
   std::string name;
   /// What the fix states of the declaration, for merging: `bound`,
   /// `escapes`, `borrowed`, `const`, `lifetimebound`, `aliased`, `copy`;
-  /// and the fact itself (`counted_by(size_)`, `escapes`).
+  /// and the fact itself (`counted_by(size_)`, `escapes`). `place`: no fix,
+  /// but where one goes in a unit's own declaration (RFC 0061 §2).
   std::string aspect;
   std::string fact;
   /// What to write, for the note.

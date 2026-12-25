@@ -43,9 +43,10 @@ WEAVEC_SAFE void forward(struct list *l, struct node *n) {
   push(l, n);                     // expected-error {{'n' is borrowed for this call and cannot be passed to the escaping parameter 'n'}}
 }
 
-WEAVEC_SAFE void aggregate(struct node *n) {
-  struct node *pair[2] = {n, n};  // expected-error 2 {{[weavec-safe:escape]}}
-  (void)pair;
+// (A local array keeps it for the call: amendment 28.)
+WEAVEC_SAFE void aggregate(struct list *l, struct node *n) {
+  struct node *pair[2] = {n, n};
+  l->head = pair[1];              // expected-error {{'n' is borrowed}}
 }
 
 WEAVEC_SAFE int local(struct list *l) {

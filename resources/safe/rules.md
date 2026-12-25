@@ -612,6 +612,8 @@ Say what the function does with it:
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
 | Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
+| Copies a `WEAVEC_BORROWED` field into another field of the same struct | `WEAVEC_BORROWED` on both fields |
+| Puts it in a local array of pointers | Nothing: `cols[n++] = p` stays in the function |
 
 What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
 
@@ -620,6 +622,14 @@ static const char *last;
 void remember(const char *WEAVEC_NULL_TERMINATED path) {
   last = strrchr(path, '.');
 }
+```
+
+A struct may move a borrowed pointer among its own fields, as a lexer does with its place and its token:
+
+```c accepted
+struct token { const char *WEAVEC_BORROWED start; size_t length; };
+struct lexer { const char *WEAVEC_BORROWED at; struct token token; };
+void begin(struct lexer *l) { l->token.start = l->at; }
 ```
 
 A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into:

@@ -147,6 +147,11 @@ struct Want {
   bool into = false;
   /// `Owned`: of `declaration`'s pointer behind this many others.
   unsigned depth = 0;
+  /// `Owned`: of what the functions that `declaration` points to take as this
+  /// parameter, or (-1) return.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::optional<int> signature = {};
   /// Remove: the characters to take out, and what goes in their place.
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
@@ -276,7 +281,7 @@ struct OwnerSummaries {
 /// RFC 0043 amendment 23: the functions a global's initializer gives to
 /// function pointers take and return owners as the pointers' types say.
 void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
-                       const RuleReport &report);
+                       const RuleReport &report, FixPlanner *fixes);
 
 /// RFC 0043: ownership's rules (§3) for one safe function's body.
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
@@ -431,6 +436,9 @@ public:
   /// §5: what this unit's evidence says of the wanted declarations.
   void evidence(const std::vector<std::string> &wants,
                 std::vector<RuleFix> &out);
+  /// RFC 0061 §2: where an annotation goes in the unit's declarations of what
+  /// other units may declare too.
+  void places(std::vector<RuleFix> &out);
   /// §6: the project's files the unit read.
   void files(std::vector<ReadFile> &out) const;
 

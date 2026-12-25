@@ -14,6 +14,7 @@ struct node { struct node *WEAVEC_OWNED next; char *WEAVEC_OWNED key; int v; };
 struct list { struct node *WEAVEC_OWNED head; };
 void item_print(const struct item *it);
 void item_set(struct item *it);
+void node_free(struct node *WEAVEC_OWNED n);
 
 void twice(struct box *b) {
   struct item *it = b->it;
