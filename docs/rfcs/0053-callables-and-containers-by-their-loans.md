@@ -845,6 +845,31 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     `std::as_const`; a rule that reads the uses needs no change to correct
     code, so the fix is only in the error's note, for a use that writes or
     is not followed. Test `test/Safe/cxx-const-owner-reads.cpp`.
+51. **A member function is read for what it changes (§5, RFC 0052 §4).**
+    `auto &a = pool<A>(); auto &b = pool<B>();` was `stale-borrow`: any
+    member function that is not `const` could change all of the object. A
+    call of a member function whose body the unit has, that is checked
+    itself, not virtual (or `final`), not a coroutine and not the library's,
+    now ends what its body ends: the flow runs over the body once, with
+    `*this` as its root, and records each change (a member, how deep, and
+    what kind: an insertion that moves pointers ends less than a `clear`)
+    and the part of the object each `return` names. The caller applies the
+    changes at its object, in place of a change of all of it, and gives the
+    result those loans in place of the whole object's. Nothing else a call
+    may do is read from the body: its arguments, its callables, globals and
+    the views in the object are judged by types as before. Functions that
+    call each other are read again until nothing more is found (at most 16
+    rounds, 24 calls deep); past that the call is judged by types. A first
+    assignment under `if (!slot)`, to a class the table marks `nullable`,
+    ends no borrow, since there was nothing to borrow from: that is how a
+    pool is made on first use. This is the second fact, after RFC 0043's
+    owners in a result, that a function's check takes from another's body; a
+    body in another unit gives none, so moving a body out of a header can
+    make a caller an error, never the reverse. The declarations stay enough
+    for soundness. The survey (RFC 0047 §7) reads the bodies of functions
+    that are not safe yet in the same way. Tests
+    `test/Safe/cxx-member-effects.cpp`, `cxx-member-effects-through.cpp`,
+    `test/Driver/safe-fix-mark.cpp`.
 
 ## Measured gates
 

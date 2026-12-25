@@ -4,7 +4,7 @@ A safe function is checked against these rules when it compiles. A function is s
 
 Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec explain owner-leak` prints that rule's section of this page, and `weavec explain all` prints everything.
 
-The rules look at one function at a time, with the declarations it can see and what the safe functions of the same file leave in the owners they return. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
+The rules look at one function at a time, with the declarations it can see. From the bodies of the safe functions of the same file they read two things: what a function leaves in the owners it returns and, in C++, which members a member function changes. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
 
 Where C and C++ share a rule, the C part comes first and _In C++_ follows. Before you write Safe C++, read [`safe-cxx`](#safe-cxx).
 
@@ -2283,6 +2283,25 @@ int first_after_growing(std::vector<int> &v) {
   v.push_back(1);
   int &first = v[0];  // taken after the change
   return first;
+}
+```
+
+A member function of your own class changes what its body changes, if the compiler sees the body. Without it, or if the function is virtual, it may change every member:
+
+```cpp accepted
+class Shapes {
+public:
+  std::string &add(std::string name) {
+    names_.push_back(std::make_unique<std::string>(std::move(name)));
+    return *names_.back();
+  }
+private:
+  std::vector<std::unique_ptr<std::string>> names_;
+};
+std::string both(Shapes &shapes) {
+  std::string &first = shapes.add("a");
+  std::string &second = shapes.add("b");  // moves pointers, not strings
+  return first + second;
 }
 ```
 

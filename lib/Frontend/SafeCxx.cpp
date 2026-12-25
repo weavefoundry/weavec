@@ -36,6 +36,7 @@
 #include "clang/Lex/Lexer.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Path.h"
 
@@ -1336,6 +1337,9 @@ public:
         bounds(bounds), kinds(ast), rules(ast, kinds, report), names(ast),
         trusted(ast, kinds, unit, names) {
     kinds.threadRules = threadRules;
+    kinds.checked = [this](const clang::FunctionDecl &function) {
+      return isSafe(function) || (surveying && surveyed(function));
+    };
     kinds.fixes = bounds.fixes;
   }
 
@@ -1899,12 +1903,37 @@ private:
     return settled;
   }
 
+  bool surveying = false;
+  std::shared_ptr<CalleeFacts> surveyedCallees;
+
+  /// Whether a survey looks at the function: nothing says that it is not to
+  /// be safe.
+  [[nodiscard]] static bool surveyed(const clang::FunctionDecl &function) {
+    if (hasAnnotate(function, UnsafeAnnotation) ||
+        function.hasAttr<clang::NoSanitizeAttr>() ||
+        function.hasAttr<clang::DisableSanitizerInstrumentationAttr>())
+      return false;
+    for (const clang::DeclContext *context = &function; context != nullptr;
+         context = context->getParent())
+      if (llvm::isa<clang::FunctionDecl, clang::CXXRecordDecl>(context) &&
+          hasAnnotate(*llvm::cast<clang::Decl>(context), GuardedAnnotation))
+        return false;
+    return true;
+  }
+
   /// RFC 0047 §7: the rules over a function that is not safe, whose errors
   /// the checker counts; nothing else of the unit changes.
   void survey(const clang::FunctionDecl &function) {
     const clang::Stmt *body = function.getBody();
     if (body == nullptr || llvm::isa<clang::CoroutineBodyStmt>(body))
       return;
+    // (What its callees do is read as it will be once they are safe too.)
+    surveying = true;
+    std::swap(kinds.callees, surveyedCallees);
+    const llvm::scope_exit restore([&] {
+      surveying = false;
+      std::swap(kinds.callees, surveyedCallees);
+    });
     CxxRules fresh(ast, kinds, report);
     fresh.run(function);
     keptAddresses(ast, function, true, &report, kinds.fixes);

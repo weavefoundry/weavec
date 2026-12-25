@@ -41,6 +41,8 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -109,6 +111,10 @@ struct Taken {
   bool all = false;
 };
 
+/// What calls of the unit's member functions do, read from their bodies
+/// (`SafeCxxFlow.cpp`).
+struct CalleeFacts;
+
 class CxxKinds {
 public:
   explicit CxxKinds(const clang::ASTContext &ast) : ast(ast) {}
@@ -120,6 +126,10 @@ public:
       lambdaGuards;
   /// `-mllvm -weavec-thread-rules=0`: RFC 0046's rules are off.
   bool threadRules = true;
+  /// RFC 0053, amendment 51: whether the rules check a function of the
+  /// program, and what they read from the bodies of member functions.
+  std::function<bool(const clang::FunctionDecl &)> checked;
+  std::shared_ptr<CalleeFacts> callees;
   /// §8: the lambdas called with, or passed beside, what a lock guards that
   /// hides what it holds, whose reference parameters may name it.
   llvm::DenseSet<const clang::CXXRecordDecl *> givenHidden;
@@ -611,11 +621,15 @@ public:
   }
 
   /// The table's row for the class of `object`, or for the one that declares
-  /// `method`, lists it under `clause`.
+  /// `method`, lists it under `clause` (`operator[]` as `subscript`).
   [[nodiscard]] static bool memberIs(const clang::CXXMethodDecl &method,
                                      clang::QualType object,
                                      llvm::StringRef clause) {
-    if (method.getIdentifier() == nullptr)
+    const llvm::StringRef name =
+        method.getOverloadedOperator() == clang::OO_Subscript ? "subscript"
+        : method.getIdentifier() != nullptr ? method.getName()
+                                            : llvm::StringRef();
+    if (name.empty())
       return false;
     if (!object.isNull() && object->isPointerType())
       object = object->getPointeeType();
@@ -624,8 +638,8 @@ public:
                         : object.getNonReferenceType()->getAsCXXRecordDecl();
     const auto listed = [&](const clang::CXXRecordDecl *record) {
       return record != nullptr && isLibrary(*record) &&
-             core::LibrarySpec::shipped().classMember(
-                 qualifiedName(*record), clause.str(), method.getName());
+             core::LibrarySpec::shipped().classMember(qualifiedName(*record),
+                                                      clause.str(), name.str());
     };
     return listed(of) || listed(method.getParent());
   }

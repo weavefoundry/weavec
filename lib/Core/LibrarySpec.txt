@@ -201,6 +201,7 @@
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
 #              | 'lock' | 'reenters' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
+#              | 'nullable' | 'deferred' | 'consumes'
 #              | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
@@ -238,11 +239,19 @@
 #   algorithm of std::ranges that does not modify its range).
 #   RFC 0052, amendment 17. apart: a pointer that owns an object which
 #   stays where it is when the pointer is moved (std::unique_ptr).
+#   nullable (RFC 0053, amendment 51): an object that converts to false, or
+#   equals nullptr, holds nothing (std::unique_ptr, std::optional).
+#   consumes (RFC 0052, amendment 21): an iterator that gives its elements
+#   to be moved from (std::move_iterator).
+#   deferred (RFC 0046, amendment 28): a tag with which a guard is made
+#   without taking its lock, which it takes later by locks(...), or by a
+#   function NAME : locks (std::lock).
 #   moves(...): the member functions of a container that add elements or
 #   move them to other storage and destroy none, so that what a pointer in
-#   the container owns stays where it is. takes(...): those that make what
-#   they are given an element, always (push_back; not a map's insert, which
-#   destroys what it is given when the key is there). function NAME :
+#   the container owns stays where it is (subscript: operator[]).
+#   takes(...): those that make what they are given an element, always
+#   (push_back; not a map's insert, which destroys what it is given when the
+#   key is there). function NAME :
 #   moves: the function moves the elements of a range within it
 #   (std::sort); writes: it assigns or destroys what the elements of every
 #   range it is given own (std::remove, std::fill); fills: of the last range
@@ -1813,21 +1822,21 @@ class std::vector : resets(clear, assign), makes(emplace_back), moves(push_back,
 class std::deque : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace);
 class std::list : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace);
 class std::forward_list : resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after);
-class std::map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace);
+class std::map : resets(clear), makes(emplace, try_emplace), moves(subscript, insert, emplace, emplace_hint, try_emplace);
 class std::multimap : resets(clear), moves(insert, emplace, emplace_hint);
 class std::set : resets(clear), moves(insert, emplace, emplace_hint);
 class std::multiset : resets(clear), moves(insert, emplace, emplace_hint);
-class std::unordered_map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash);
+class std::unordered_map : resets(clear), makes(emplace, try_emplace), moves(subscript, insert, emplace, emplace_hint, try_emplace, reserve, rehash);
 class std::unordered_multimap : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
 class std::unordered_set : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
 class std::unordered_multiset : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
 class std::stack : moves(push, emplace), takes(push, emplace);
 class std::queue : moves(push, emplace), takes(push, emplace);
 class std::priority_queue : moves(push, emplace), takes(push, emplace);
-class std::unique_ptr : apart, resets(reset);
-class std::shared_ptr : apart, shared, resets(reset);
+class std::unique_ptr : apart, nullable, resets(reset);
+class std::shared_ptr : apart, nullable, shared, resets(reset);
 class std::weak_ptr : resets(reset);
-class std::optional : resets(reset), makes(emplace);
+class std::optional : nullable, resets(reset), makes(emplace);
 
 #============================================================================
 # C++ classes whose members take or return a pointer with a count (RFC 0047

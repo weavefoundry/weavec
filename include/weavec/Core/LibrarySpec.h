@@ -359,7 +359,11 @@ public:
   /// and slicing the library's hardening checks: RFC 0050 §2), `inserts`
   /// (what is assigned through it is added to a container), `apart` (a
   /// pointer whose object stays where it is when the pointer is moved:
-  /// RFC 0052, amendment 17).
+  /// RFC 0052, amendment 17), `nullable` (an object that converts to
+  /// `false`, or equals `nullptr`, holds nothing: RFC 0053, amendment 51),
+  /// `deferred` (a tag that makes a guard without taking its lock: RFC 0046,
+  /// amendment 28), `consumes` (an iterator whose elements are moved from
+  /// where it is read: RFC 0052, amendment 21).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
