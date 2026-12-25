@@ -1528,6 +1528,22 @@ conversion agents reported (S7). They override the body.
     nothing. A parameter that the function copies is not known to be
     untouched. A local that only counts up from a constant is not negative
     where it is returned. Test `test/Safe/ownership-out.c`.
+39. **Loops that shift an array (§3, `owner-slot`).** `for (j = n; j > i; j--)
+    a[j] = a[j - 1]; a[i] = x;` was an error, as the next statement does not
+    assign `a[j - 1]`: the next turn does. A loop is a shift if it assigns one
+    element of an array from the one beside it, and steps the index, once a
+    turn, so that the next turn assigns the element that this one read. The
+    last one is then the only one that is there twice, and the statement
+    after the loop has to assign it, before anything else but steps of
+    counters: by the loop's index as it was left (`a[j] = x;`), or, where the
+    condition is one comparison and nothing breaks out, by what the condition
+    says the index is (`a[i] = x;`, `a[--n] = NULL;`). In between, the loop
+    may shift other arrays beside this one, break out before the move, and
+    give the elements to the library's functions that read; a function of the
+    program might release one that is there twice, and so might anything else,
+    and the slot is then an error as before. Its fix clears the element in
+    the loop, and is likely where the loop reads no other element. Tests
+    `test/Safe/ownership-shift.c`, `test/Driver/safe-fix-shift.c`.
 
 ## Measured gates
 

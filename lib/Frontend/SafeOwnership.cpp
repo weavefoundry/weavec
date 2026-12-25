@@ -4133,9 +4133,14 @@ private:
       }
       if (slot->getType()->isRecordType())
         wanted->description += ", or another of its elements to swap them";
-      if (!intoLocal(by) && !endsBlock(how, by, [&](const clang::Expr *given) {
-            return given == slot;
-          }))
+      // (What a shifting loop leaves twice is what the next turn assigns, or
+      // is past the new end.)
+      if (shiftOf(slot, by))
+        wanted->level = "likely";
+      else if (!intoLocal(by) &&
+               !endsBlock(how, by, [&](const clang::Expr *given) {
+                 return given == slot;
+               }))
         leaveToReader(wanted);
       fixes->want(slot->getExprLoc(), *std::move(wanted));
     }
@@ -4538,8 +4543,409 @@ private:
     wanted->description += ", if nothing reads it as a reference after this";
   }
 
+  //===--------------------------------------------------------------------===//
+  // Loops that shift the elements of an array by one (amendment 39)
+  //===--------------------------------------------------------------------===//
+
+  /// An index: constants and variables (or members) added up.
+  struct Linear {
+    llvm::SmallVector<std::pair<const clang::Expr *, std::int64_t>, 4> terms;
+    std::int64_t constant = 0;
+  };
+
+  void addTerm(Linear &sum, const clang::Expr *term, std::int64_t times) const {
+    for (auto &[known, count] : sum.terms)
+      if (sameSlot(known, term)) {
+        count += times;
+        llvm::erase_if(sum.terms, [](const auto &e) { return e.second == 0; });
+        return;
+      }
+    sum.terms.emplace_back(term, times);
+  }
+
+  /// Adds `times` times `e` to `sum`; whether it is such an index.
+  [[nodiscard]] bool addLinear(Linear &sum, const clang::Expr *e,
+                               std::int64_t times) const {
+    e = e->IgnoreParenCasts();
+    clang::Expr::EvalResult value;
+    if (e->EvaluateAsInt(value, ast)) {
+      if (value.Val.getInt().getSignificantBits() > 32)
+        return false;
+      sum.constant += times * value.Val.getInt().getExtValue();
+      return true;
+    }
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e))
+      return (binary->getOpcode() == clang::BO_Add ||
+              binary->getOpcode() == clang::BO_Sub) &&
+             addLinear(sum, binary->getLHS(), times) &&
+             addLinear(sum, binary->getRHS(),
+                       binary->getOpcode() == clang::BO_Add ? times : -times);
+    // (`a[--n]` is the element at what `n` was, less one.)
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e)) {
+      if (!unary->isIncrementDecrementOp() ||
+          unary->getSubExpr()->HasSideEffects(ast))
+        return false;
+      if (unary->isPrefix())
+        sum.constant += unary->isIncrementOp() ? times : -times;
+      e = unary->getSubExpr()->IgnoreParenCasts();
+    }
+    if (!llvm::isa<clang::DeclRefExpr, clang::MemberExpr>(e) ||
+        e->HasSideEffects(ast))
+      return false;
+    addTerm(sum, e, times);
+    return true;
+  }
+
+  [[nodiscard]] static std::int64_t timesOf(const Linear &sum,
+                                            const clang::VarDecl *variable) {
+    for (const auto &[term, count] : sum.terms)
+      if (variableOf(term) == variable)
+        return count;
+    return 0;
+  }
+
+  /// `a - b`.
+  [[nodiscard]] Linear less(Linear a, const Linear &b) const {
+    a.constant -= b.constant;
+    for (const auto &[term, count] : b.terms)
+      addTerm(a, term, -count);
+    return a;
+  }
+  [[nodiscard]] bool equal(const Linear &a, const Linear &b) const {
+    const Linear apart = less(a, b);
+    return apart.terms.empty() && apart.constant == 0;
+  }
+
+  /// The member or the variable that says which array `base` is.
+  [[nodiscard]] static const clang::ValueDecl *
+  lastName(const clang::Expr *base) {
+    base = base->IgnoreParenImpCasts();
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(base))
+      return member->getMemberDecl();
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(base);
+    return reference == nullptr ? nullptr : reference->getDecl();
+  }
+
+  /// `for (j = n; j > i; j--) a[j] = a[j - 1];`: the element an iteration
+  /// moves from is the one that the next assigns.
+  struct Shift {
+    const clang::Stmt *loop = nullptr;
+    const clang::ArraySubscriptExpr *to = nullptr;
+    /// The element moved from last, by what the index holds after the loop,
+    /// if the loop lets nothing else see or give up an element.
+    std::optional<Linear> left;
+    /// The same without the index, where the condition says what it holds.
+    std::optional<Linear> leftAtEnd;
+  };
+
+  [[nodiscard]] std::optional<Shift> shiftOf(const clang::Expr *slot,
+                                             const clang::Stmt *by) const {
+    const auto *from =
+        llvm::dyn_cast<clang::ArraySubscriptExpr>(slot->IgnoreParenImpCasts());
+    const auto *move = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
+    if (from == nullptr || move == nullptr ||
+        move->getOpcode() != clang::BO_Assign ||
+        move->getRHS()->IgnoreParenImpCasts() != from)
+      return std::nullopt;
+    const auto *to = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+        move->getLHS()->IgnoreParenImpCasts());
+    Linear source;
+    Linear target;
+    if (to == nullptr || !sameSlot(to->getBase(), from->getBase()) ||
+        from->HasSideEffects(ast) || to->HasSideEffects(ast) ||
+        !addLinear(source, from->getIdx(), 1) ||
+        !addLinear(target, to->getIdx(), 1))
+      return std::nullopt;
+    const Linear apart = less(target, source);
+    if (!apart.terms.empty() || std::abs(apart.constant) != 1)
+      return std::nullopt;
+
+    const clang::Stmt *loop = parents.getParent(move);
+    const auto *body = llvm::dyn_cast_or_null<clang::CompoundStmt>(loop);
+    if (body != nullptr)
+      loop = parents.getParent(body);
+    const auto *counted = llvm::dyn_cast_or_null<clang::ForStmt>(loop);
+    const auto *whileLoop = llvm::dyn_cast_or_null<clang::WhileStmt>(loop);
+    if (counted == nullptr && whileLoop == nullptr)
+      return std::nullopt;
+    const clang::Stmt *whole =
+        body != nullptr ? static_cast<const clang::Stmt *>(body) : move;
+    const clang::Expr *condition =
+        counted != nullptr ? counted->getCond() : whileLoop->getCond();
+    const clang::Expr *increment =
+        counted != nullptr ? counted->getInc() : nullptr;
+    if (whole !=
+        (counted != nullptr ? counted->getBody() : whileLoop->getBody()))
+      return std::nullopt;
+    const auto inLoop = [&](llvm::function_ref<void(const clang::Stmt *)> f) {
+      forEachStatement(whole, f);
+      if (condition != nullptr)
+        forEachStatement(condition, f);
+      if (increment != nullptr)
+        forEachStatement(increment, f);
+    };
+
+    // The one variable of the index that the loop changes, once a turn, by
+    // what brings the next target to this source; and nothing else that it
+    // changes, but the elements of another array beside this one.
+    const clang::VarDecl *index = nullptr;
+    const clang::Stmt *step = nullptr;
+    bool once = true;
+    bool closed = true;
+    const clang::ValueDecl *array = lastName(from->getBase());
+    const auto another = [&](const clang::Expr *element) {
+      const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+          element->IgnoreParenImpCasts());
+      const clang::ValueDecl *of =
+          subscript == nullptr ? nullptr : lastName(subscript->getBase());
+      return of != nullptr && array != nullptr && of != array;
+    };
+    inLoop([&](const clang::Stmt *each) {
+      const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+      if (each == move ||
+          !((unary != nullptr && unary->isIncrementDecrementOp()) ||
+            (assign != nullptr && assign->isAssignmentOp())))
+        return;
+      const clang::VarDecl *variable =
+          variableOf(unary != nullptr ? unary->getSubExpr() : assign->getLHS());
+      if (variable == nullptr || timesOf(target, variable) == 0) {
+        closed = closed && assign != nullptr &&
+                 assign->getOpcode() == clang::BO_Assign &&
+                 another(assign->getLHS()) && another(assign->getRHS());
+        return;
+      }
+      std::int64_t added = 0;
+      clang::Expr::EvalResult value;
+      if (unary != nullptr)
+        added = unary->isIncrementOp() ? 1 : -1;
+      else if ((assign->getOpcode() == clang::BO_AddAssign ||
+                assign->getOpcode() == clang::BO_SubAssign) &&
+               assign->getRHS()->EvaluateAsInt(value, ast) &&
+               value.Val.getInt() == 1)
+        added = assign->getOpcode() == clang::BO_AddAssign ? 1 : -1;
+      once = once && step == nullptr && timesOf(target, variable) == 1 &&
+             added == -apart.constant && variable->hasLocalStorage() &&
+             !addressed.contains(variable);
+      index = variable;
+      step = each;
+    });
+    // The loop reads no element but the ones it moves: what it moved from
+    // may be null.
+    inLoop([&](const clang::Stmt *each) {
+      const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(each);
+      Linear at;
+      if (element != nullptr && element != to && element != from &&
+          sameSlot(element->getBase(), from->getBase()))
+        once = once && addLinear(at, element->getIdx(), 1) && equal(at, source);
+    });
+    if (index == nullptr || !once)
+      return std::nullopt;
+    Shift shift;
+    shift.loop = loop;
+    shift.to = to;
+
+    // Where the step stands, and what else the loop does.
+    enum class Where : std::uint8_t { Condition, Before, After };
+    std::optional<Where> stepped;
+    if (increment != nullptr && increment->IgnoreParens() == step)
+      stepped = Where::After;
+    if (condition != nullptr)
+      forEachStatement(condition, [&](const clang::Stmt *each) {
+        if (each == step)
+          stepped = Where::Condition;
+      });
+    bool breaks = false;
+    bool moved = false;
+    if (body != nullptr)
+      for (const clang::Stmt *each : body->body()) {
+        if (each == move) {
+          moved = true;
+          continue;
+        }
+        if (each == step) {
+          stepped = moved ? Where::After : Where::Before;
+          continue;
+        }
+        const auto *branch = llvm::dyn_cast<clang::IfStmt>(each);
+        if (branch == nullptr) {
+          // (An element of another array, which was seen above.)
+          closed = closed && llvm::isa<clang::BinaryOperator>(each);
+          continue;
+        }
+        const clang::Stmt *then = branch->getThen();
+        if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(then);
+            block != nullptr && block->size() == 1)
+          then = block->body_front();
+        // (Before the body steps: the index then says which element is left.)
+        closed = closed && !moved && stepped != Where::Before &&
+                 branch->getElse() == nullptr && branch->getInit() == nullptr &&
+                 branch->getConditionVariable() == nullptr &&
+                 llvm::isa<clang::BreakStmt>(then);
+        breaks = true;
+      }
+    // (A call may see the element that is there twice; the library's reads.)
+    inLoop([&](const clang::Stmt *each) {
+      if (llvm::isa<clang::StmtExpr>(each))
+        closed = false;
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+      if (call == nullptr)
+        return;
+      closed = closed && rowOf(*call).entry != nullptr;
+      for (unsigned i = 0; closed && i < call->getNumArgs(); ++i) {
+        const clang::QualType type = parameterType(*call, i);
+        closed =
+            !type.isNull() && (!type->isPointerType() ||
+                               (type->getPointeeType().isConstQualified() &&
+                                effectOf(*call, i) == Effect::Borrow));
+      }
+    });
+    if (!stepped || !closed || (breaks && *stepped == Where::Before))
+      return shift;
+    shift.left = *stepped == Where::Before ? source : target;
+
+    // `j > i`: the loop ends where the two are equal, if it began at all.
+    const auto *compared =
+        condition == nullptr || breaks || *stepped == Where::Condition
+            ? nullptr
+            : llvm::dyn_cast<clang::BinaryOperator>(condition->IgnoreParens());
+    Linear gap;
+    if (compared == nullptr || !compared->isComparisonOp() ||
+        !compared->getLHS()->getType()->isIntegerType() ||
+        !compared->getRHS()->getType()->isIntegerType() ||
+        !addLinear(gap, compared->getLHS(), 1) ||
+        !addLinear(gap, compared->getRHS(), -1))
+      return shift;
+    const std::int64_t times = timesOf(gap, index);
+    const std::int64_t grows = times * -apart.constant;
+    std::int64_t last = 0;
+    if (std::abs(times) != 1)
+      return shift;
+    switch (compared->getOpcode()) {
+    case clang::BO_NE:
+      break;
+    case clang::BO_LT:
+    case clang::BO_LE:
+      if (grows != 1)
+        return shift;
+      last = compared->getOpcode() == clang::BO_LE ? 1 : 0;
+      break;
+    case clang::BO_GT:
+    case clang::BO_GE:
+      if (grows != -1)
+        return shift;
+      last = compared->getOpcode() == clang::BO_GE ? -1 : 0;
+      break;
+    default:
+      return shift;
+    }
+    // times * index + rest = last: the index is taken out of `left`.
+    Linear end = *shift.left;
+    end.constant -= times * (gap.constant - last);
+    for (const auto &[term, count] : gap.terms)
+      addTerm(end, term, -times * count);
+    shift.leftAtEnd = std::move(end);
+    return shift;
+  }
+
+  /// Whether what follows `shift`'s loop assigns the element that is left
+  /// there twice before anything can see it.
+  [[nodiscard]] bool filledAfter(const Shift &shift) const {
+    const auto *block = llvm::dyn_cast_or_null<clang::CompoundStmt>(
+        parents.getParent(shift.loop));
+    if (block == nullptr || !shift.left)
+      return false;
+    llvm::SmallVector<Place, 8> left;
+    if (shift.to->getType()->isRecordType())
+      ownerFields(shift.to->getType(), Place{}, left, Members::Any);
+    // What the statements passed so far added to a variable.
+    Linear since;
+    const auto isLeft = [&](const clang::Expr *lvalue) {
+      const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+          lvalue->IgnoreParenImpCasts());
+      Linear at;
+      if (element == nullptr ||
+          !sameSlot(element->getBase(), shift.to->getBase()) ||
+          !addLinear(at, element->getIdx(), 1))
+        return false;
+      for (const auto &[changed, added] : since.terms)
+        for (const auto &[term, count] : at.terms)
+          if (sameSlot(term, changed))
+            at.constant += count * added;
+      return equal(at, *shift.left) ||
+             (shift.leftAtEnd && equal(at, *shift.leftAtEnd));
+    };
+    const auto names = [&](const clang::Expr *changed) {
+      const auto in = [&](const std::optional<Linear> &index) {
+        return index && llvm::any_of(index->terms, [&](const auto &term) {
+                 return sameSlot(term.first, changed);
+               });
+      };
+      return in(shift.left) || in(shift.leftAtEnd);
+    };
+    for (const clang::Stmt *next :
+         llvm::make_range(std::next(llvm::find(block->body(), shift.loop)),
+                          block->body_end())) {
+      if (const auto *expression = llvm::dyn_cast<clang::Expr>(next))
+        next = expression->IgnoreParenImpCasts();
+      if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(next);
+          unary != nullptr && unary->isIncrementDecrementOp() &&
+          !unary->getSubExpr()->HasSideEffects(ast)) {
+        addTerm(since, unary->getSubExpr()->IgnoreParens(),
+                unary->isIncrementOp() ? 1 : -1);
+        continue;
+      }
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(next);
+          call != nullptr && isFill(*call) && call->getNumArgs() > 0) {
+        const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+            call->getArg(0)->IgnoreParenCasts());
+        return address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
+               isLeft(address->getSubExpr());
+      }
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+        const clang::Expr *at = assign->getLHS()->IgnoreParenImpCasts();
+        Place part;
+        while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at)) {
+          const auto *field =
+              llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+          if (member->isArrow() || field == nullptr)
+            break;
+          part.path.insert(part.path.begin(), stepOf(field));
+          at = member->getBase()->IgnoreParenImpCasts();
+        }
+        if (isLeft(at)) {
+          if (readsSlot(assign->getRHS(), at))
+            return false;
+          llvm::erase_if(
+              left, [&](const Place &owner) { return part.covers(owner); });
+          if (part.path.empty() || left.empty())
+            return true;
+          continue;
+        }
+      }
+      if (!keepsAway(next, shift.to))
+        return false;
+      bool renames = false;
+      forEachStatement(next, [&](const clang::Stmt *each) {
+        if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(each);
+            binary != nullptr && binary->isAssignmentOp())
+          renames = renames || names(binary->getLHS());
+        if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
+            unary != nullptr && unary->isIncrementDecrementOp())
+          renames = renames || names(unary->getSubExpr());
+      });
+      if (renames)
+        return false;
+    }
+    return false;
+  }
+
   void checkSlot(const clang::Expr *slot, const clang::Stmt *by, How how) {
     if (!emit || assignedNext(slot, by) || releasedWithArray(slot, by))
+      return;
+    if (const std::optional<Shift> shift = shiftOf(slot, by);
+        shift && filledAfter(*shift))
       return;
     const std::string name = text(slot);
     if (slot->getType()->isRecordType()) {
