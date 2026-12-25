@@ -3764,9 +3764,10 @@ private:
 
   /// RFC 0042 amendment 27: whether argument `index` of `call` is `&s->field`
   /// for a parameter of the program that says of the pointer exactly what the
-  /// field does, where neither names an owner or a count. What the callee
-  /// stores there is what the field may hold, by the callee's own rules
-  /// (`escape`), as it is for `&local`.
+  /// field does, where neither names a count. What the callee stores there is
+  /// what the field may hold, by the callee's own rules (`escape`), as it is
+  /// for `&local`; and an owner (amendment 31) is taken over and left as a
+  /// local's is.
   bool outParameter(const clang::CallExpr &call, unsigned index) const {
     const clang::FunctionDecl *callee = call.getDirectCallee();
     if (cxx || callee == nullptr || index >= callee->getNumParams() ||
@@ -3795,9 +3796,12 @@ private:
          field = field->getPointeeType(), place = place->getPointeeType()) {
       const auto facts = annotationsOf(field, ast);
       const auto stated = annotationsOf(place, ast);
-      if (facts.size() != stated.size() || facts.size() > 1 ||
-          (facts.size() == 1 && (facts[0].name != NullTerminatedAnnotation ||
-                                 stated[0].name != NullTerminatedAnnotation)))
+      if (facts.size() != stated.size() ||
+          !llvm::all_of(facts, [&](const TypeAnnotation &fact) {
+            return (fact.name == NullTerminatedAnnotation ||
+                    fact.name == OwnedAnnotation) &&
+                   hasAnnotation(stated, fact.name);
+          }))
         return false;
     }
     return clang::ASTContext::hasSameType(field, place);

@@ -8991,10 +8991,13 @@ private:
       argument.owners =
           !actualPointee.isNull() &&
           (holdsOwners(actualPointee) || isOwnerType(actualPointee));
-      argument.changing = argument.effect == Effect::Borrow &&
-                          !pointee.isNull() && !pointee.isConstQualified() &&
-                          (holdsOwners(pointee) || isOwnerType(pointee)) &&
-                          mayChange(call, i);
+      // (The address of an owner, for a function that puts another there.)
+      argument.changing = argument.effect == Effect::Update ||
+                          argument.effect == Effect::Replace ||
+                          (argument.effect == Effect::Borrow &&
+                           !pointee.isNull() && !pointee.isConstQualified() &&
+                           (holdsOwners(pointee) || isOwnerType(pointee)) &&
+                           mayChange(call, i));
       arguments.push_back(std::move(argument));
     }
     // `call-alias`: one error per call.
@@ -9003,7 +9006,14 @@ private:
       if (!arguments[i].changing || arguments[i].reach.empty())
         continue;
       for (std::size_t j = 0; j < arguments.size(); ++j) {
-        if (i == j || arguments[j].effect != Effect::Borrow ||
+        // (`swap(&a[i], &a[j])`: two elements, as far as their names say.)
+        const bool apart = arguments[j].effect != Effect::Borrow &&
+                           (arguments[i].effect == Effect::Borrow ||
+                            !arguments[i].value.place.named ||
+                            !arguments[j].value.place.named);
+        if (i == j || arguments[j].effect == Effect::Consume ||
+            arguments[j].effect == Effect::Release ||
+            arguments[j].effect == Effect::Realloc || apart ||
             !arguments[j].owners || arguments[j].reach.empty() ||
             !overlaps(arguments[i].reach, arguments[j].reach) ||
             !readsApart(call, static_cast<unsigned>(j)))
@@ -10271,11 +10281,11 @@ private:
   /// At an edge into the exit: the parameters (§3, `owner-leak` and
   /// `owner-moved`).
   void exitChecks(const Flow &flow, clang::SourceLocation at,
-                  const clang::ReturnStmt *ret) {
+                  const clang::ReturnStmt *ret, bool summarized) {
     const clang::Expr *value = ret == nullptr ? nullptr : ret->getRetValue();
     // (An owner that is returned is gone at the edge, and says nothing of
     // which result it was.)
-    if (summary != nullptr) {
+    if (summary != nullptr && !summarized) {
       const auto before = beforeReturn.find(ret);
       summarizeOutcome(before == beforeReturn.end() ? flow : before->second,
                        value);
@@ -10613,8 +10623,46 @@ private:
         if (const auto *compound =
                 llvm::dyn_cast<clang::CompoundStmt>(function.getBody()))
           at = compound->getRBracLoc();
-      exitChecks(flow, at, last);
+      const bool apart = summary != nullptr && last != nullptr &&
+                         outcomesApart(*block, last, in);
+      exitChecks(flow, at, last, apart);
     }
+    return true;
+  }
+
+  /// Amendment 51: the outcomes of `ret`, which ends `block`, for each way
+  /// into the block by itself: `if (n) l->head = n->next; return n;` leaves the
+  /// list empty where it returns null. False if there is only one way.
+  bool outcomesApart(const clang::CFGBlock &block, const clang::ReturnStmt *ret,
+                     const std::vector<Flow> &in) {
+    if (block.pred_size() < 2 || ret->getRetValue() == nullptr)
+      return false;
+    const auto whole = beforeReturn.find(ret);
+    const std::optional<Flow> joined = whole == beforeReturn.end()
+                                           ? std::nullopt
+                                           : std::optional(whole->second);
+    for (const clang::CFGBlock::AdjacentBlock &adjacent : block.preds()) {
+      const clang::CFGBlock *from = adjacent.getReachableBlock();
+      if (from == nullptr || !in[from->getBlockID()].reached)
+        continue;
+      Flow before = in[from->getBlockID()];
+      transferBlock(*from, before);
+      unsigned index = 0;
+      for (const clang::CFGBlock::AdjacentBlock &next : from->succs()) {
+        const unsigned successor = index++;
+        if (next.getReachableBlock() != &block)
+          continue;
+        Flow edge = along(*from, before, successor);
+        if (!edge.reached)
+          continue;
+        transferBlock(block, edge);
+        const auto own = beforeReturn.find(ret);
+        summarizeOutcome(own == beforeReturn.end() ? edge : own->second,
+                         ret->getRetValue());
+      }
+    }
+    if (joined)
+      beforeReturn.insert_or_assign(ret, *joined);
     return true;
   }
 };

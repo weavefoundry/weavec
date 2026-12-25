@@ -1683,6 +1683,19 @@ conversion agents reported (S7). They override the body.
     after a loop that gives its blocks to a function of the program, not only
     to `free`, unless the slot is in a global, which that function may see.
     Test `test/Safe/ownership-stolen.c`.
+51. **The address of an owner in a struct (RFC 0042 amendment 31).** A call
+    given `&l->head` for a `T *WEAVEC_OWNED *` parameter takes the owner over
+    and leaves another block or none there, as with `&local`: borrows into
+    what it held end, a path through a reference or a pointer to `const` is
+    `owner-path`, and `call-alias` counts it as an argument through which
+    owners change, beside any other that reaches the same owner. (Two
+    elements, `swap(&a[i], &a[j])`, are apart as far as their names say. Where
+    they are one, a callee that releases what both hold before it assigns
+    either is stopped when it runs.) And what a callee's result says of the owners below its argument
+    (amendment 26) is taken for each way into its `return` by itself: `struct
+    node *n = *head; if (n) { *head = n->next; n->next = NULL; } return n;`
+    leaves the list empty where it returns null, as the form with two returns
+    does. Test `test/Safe/ownership-slots.c`.
 
 ## Measured gates
 

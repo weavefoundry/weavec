@@ -1099,6 +1099,13 @@ bytes at <address>` (the destination is not named); its object line is
     where the parameter takes its block over (`void *WEAVEC_OWNED`, as a map's
     value), as to `free`. The new owner may write each byte of it. A string that
     still points into the block ends at the zero byte after it (W3).
+31. **`&s->owner` for a parameter that takes the place of an owner
+    (amendment 27).** `push(&l->head, n)`, with `T *WEAVEC_OWNED *head`, is
+    how C changes a list wherever its head is, and `&local` was accepted
+    there. Where the parameter and the field say the same, and neither names
+    a count, the address may be given for the call; what the call does to the
+    owner is RFC 0043's (its amendment 51). Test
+    `test/Safe/ownership-slots.c`.
 
 ## Measured gates
 
