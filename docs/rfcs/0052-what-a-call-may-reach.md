@@ -845,6 +845,13 @@ building it and from what S0 and the gates found. They override the body.
     function of the program it is passed to may give it a view of its own
     local, so a lambda that stores its parameter is `escape` there, as one
     is in Rust: keep a copy, or return what was found.
+16. **A reference to a temporary is an object (§3).** The range of `for (auto
+    &s : std::span(v))`, and `r` of `const auto &r = std::span(v)`, are
+    references to a view that lives as long as they do, and the flow kept no
+    loans for the view: `v.push_back(...)` in such a loop was accepted. Such a
+    local is now followed as if it were declared by value. A structured
+    binding to a member or an element that is a reference (`auto [s, n] =
+    std::tie(v[0], count)`) names what the reference does.
 
 ## Measured gates
 
