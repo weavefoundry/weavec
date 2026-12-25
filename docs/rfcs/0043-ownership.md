@@ -2217,6 +2217,16 @@ conversion agents reported (S7). They override the body.
       operands. An answer lasts until something the test reads may have
       changed: a local is assigned, a member of that name is, whatever object
       it is in, or a call may have.
+
+    A branch that contradicts them is not on the path. The second reading is
+    taken if it leaves fewer errors, and if the checks that the compiler adds
+    (amendments 49 and 70) are the same on each path. A function with more than
+    24 combinations at one place keeps the first. What callers are told of a
+    function is what its joined paths say. A node may then be taken out of a
+    list in the order that suits the program: `if (n != p->child) n->prev->next =
+    n->next; if (n->next) n->next->prev = n->prev; if (n == p->child) p->child =
+    n->next;`. Tests `test/Safe/ownership-flags.c`,
+    `ownership-flags-errors.c`, `test/Guards/flags.c`.
 124. **Below a local, by what was read and what is declared (amendment 102).**
     `inner = outer->child; change(inner); change(outer);` was refused: the
     call through `inner` ended `outer`. A local given what is read below
@@ -2234,16 +2244,22 @@ conversion agents reported (S7). They override the body.
     fix released a block of the caller's once the first was fixed another
     way. A place given what is no block is not known to leak. Test
     `test/Driver/safe-fix-lent.c`.
-
-    A branch that contradicts them is not on the path. The second reading is
-    taken if it leaves fewer errors, and if the checks that the compiler adds
-    (amendments 49 and 70) are the same on each path. A function with more than
-    24 combinations at one place keeps the first. What callers are told of a
-    function is what its joined paths say. A node may then be taken out of a
-    list in the order that suits the program: `if (n != p->child) n->prev->next =
-    n->next; if (n->next) n->next->prev = n->prev; if (n == p->child) p->child =
-    n->next;`. Tests `test/Safe/ownership-flags.c`,
-    `ownership-flags-errors.c`, `test/Guards/flags.c`.
+126. **The node given at the end of each turn (amendment 109).** `for (p =
+    node = head; p; node = p) { p = p->next; free(node); }` is that walk
+    turned round: the node is given to the second local before the loop, and
+    again at the end of each turn, and the walker steps first in the next one.
+    Both are owners as there: the walker steps right after each time that the
+    node is given, with at most a loop's condition between. `p = node = head`
+    and `p = node` before the first step say what `node = p` does. Where the
+    walker is null, so is the node that was just given its value. Test
+    `test/Safe/ownership-trailing.c`.
+127. **Through what a call returns (§5).** `record(e)->text = strdup(s);` was
+    `owner-path`, where `struct edit *n = record(e); n->text = strdup(s);` is
+    accepted: the first is now that. The call's result is taken to be given to
+    a local that nothing else names, which borrows from what such a local
+    would, up to the assignment. A place that no rule follows (`(c ? a : b)->x
+    = p`) is still the error, and `p` has no second one about where its block
+    goes. Test `test/Safe/ownership-through-result.c`.
 
 ## Measured gates
 

@@ -500,6 +500,31 @@ written by hand.
     freed the array. A release the fixer writes names, beside the variable,
     its member and each owner given to it; it is taken out with any of them.
     Test `test/Driver/safe-fix-lent.c`.
+34. **And with every owner that a result was (§6).** Until `push(&e->undo,
+    made)` is known to take `made`, a function that then returns it seems to
+    return an owner, and its caller, which only fills the node in, to have to
+    release it: `free(made)` stayed when the annotation of the result was
+    withdrawn, and freed the list's node. The function that returns the owner
+    is now one of what a release rests on, for the release of a member before
+    another assignment or before its struct's too. What the fixer writes
+    inside of what it wrote before no longer keeps that from being taken out.
+    And `free(e->data); return -1;` is followed by null with certainty:
+    nothing after the `return` reads the place. Test
+    `test/Driver/safe-fix-withdrawn.c`.
+35. **What a fix that is written must not change (§2).** tree, fixed and run,
+    listed other files than before. Two fixes that the rules had taken for
+    certain or likely were neither, and are held to more: a slot is null after
+    its block went to a local only as a choice where the pointer that the slot
+    is written with is then copied (`xp = *dir; for (p = dir; *p; p++) *p =
+    *(p + 1);`), and another variable says that an owner is null (amendment 2)
+    only if the function changes it, as it does a count; a flag that it is
+    given says nothing. In the other direction, null after a *release* is
+    likely where a function that is called later may read the slot: it can do
+    no more with that pointer than compare it. A header that is given an
+    annotation includes `weavec.h` itself, also where the source that the rules
+    read included it before, or where the header includes a file that does
+    under a condition (`xxhash.h`). Tests `test/Driver/safe-fix-behavior.c`,
+    `safe-fix-header.c`.
 
 ## Measured gates
 

@@ -56,6 +56,8 @@ struct Inserted {
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::string removed = {};
+  /// It is what follows a later insertion in the middle of an earlier one.
+  bool rest = false;
 };
 
 /// The fixer's state and options.
@@ -525,6 +527,23 @@ struct Fixer {
         continue;
       text.erase(offset, edit.removed.size());
       text.insert(offset, edit.text);
+      // (Inside what was inserted before: each part of that is taken out for
+      // itself.)
+      for (std::size_t i = 0, count = record.size(); i < count; ++i) {
+        Inserted &around = record[i];
+        const std::size_t before =
+            offset > around.offset ? offset - around.offset : 0;
+        const std::size_t after = before + edit.removed.size();
+        if (before == 0 || after >= around.text.size())
+          continue;
+        Inserted rest{.offset = around.offset + static_cast<unsigned>(after),
+                      .text = around.text.substr(after),
+                      .key = around.key,
+                      .removed = {},
+                      .rest = true};
+        around.text.resize(before);
+        record.push_back(std::move(rest));
+      }
       for (Inserted &each : record)
         if (each.offset >= offset + edit.removed.size())
           each.offset = each.offset + static_cast<unsigned>(edit.text.size()) -
@@ -594,14 +613,29 @@ struct Fixer {
   }
 
   /// Whether a directive of the file includes `wanted`, itself or, to
-  /// `depth`, by a header beside the file.
+  /// `depth`, by a header beside the file. (One that it includes only in some
+  /// cases, as xxhash.h does its own source, says nothing of the others.)
   static bool includes(const std::string &file, llvm::StringRef text,
                        llvm::StringRef wanted, unsigned depth = 4) {
+    unsigned conditions = 0;
+    unsigned guard = 0;
+    llvm::StringRef guardedBy;
     for (llvm::StringRef line : llvm::split(text, '\n')) {
       line = line.trim();
       if (!line.consume_front("#"))
         continue;
       line = line.ltrim();
+      const llvm::StringRef tested = std::exchange(guardedBy, "");
+      if (line.starts_with("if")) {
+        if (++conditions == 1 && line.consume_front("ifndef"))
+          guardedBy = line.trim();
+      } else if (line.starts_with("endif") && conditions > 0) {
+        --conditions;
+        guard = std::min(guard, conditions);
+      } else if (!tested.empty() && line.consume_front("define") &&
+                 line.trim().take_until(llvm::isSpace) == tested) {
+        guard = 1;
+      }
       if (!line.consume_front("include"))
         continue;
       line = line.ltrim();
@@ -610,7 +644,7 @@ struct Fixer {
           line.substr(1).starts_with(wanted) &&
           (line[wanted.size() + 1] == '>' || line[wanted.size() + 1] == '"'))
         return true;
-      if (depth == 0 || !line.consume_front("\""))
+      if (depth == 0 || conditions > guard || !line.consume_front("\""))
         continue;
       llvm::SmallString<256> header(llvm::sys::path::parent_path(file));
       llvm::sys::path::append(header,
@@ -1394,7 +1428,8 @@ int runFix(llvm::ArrayRef<const char *> operands,
   std::size_t edits = 0;
   std::set<std::string> files;
   for (const auto &[file, record] : fixer.inserted) {
-    edits += record.size();
+    edits += static_cast<std::size_t>(llvm::count_if(
+        record, [](const Inserted &each) { return !each.rest; }));
     if (!record.empty())
       files.insert(file);
   }

@@ -1758,7 +1758,9 @@ struct FixPlanner::Impl {
     return collapsed;
   }
 
-  /// Whether WeaveC's macros are defined where `at` is in this unit.
+  /// Whether WeaveC's macros are defined where `at` is in this unit, and are to
+  /// be in the others that include its file: a header does not count on what
+  /// the source that includes it included before.
   bool defined(clang::SourceLocation at) const {
     if (preprocessor == nullptr)
       return true;
@@ -1771,6 +1773,11 @@ struct FixPlanner::Impl {
       return false;
     while (directive->getPrevious() != nullptr)
       directive = directive->getPrevious();
+    const clang::FileID file = sources.getFileID(sources.getExpansionLoc(at));
+    const clang::FileID includer = sources.getFileID(
+        sources.getIncludeLoc(sources.getFileID(directive->getLocation())));
+    if (includer == sources.getMainFileID() && file != includer)
+      return false;
     return sources.isBeforeInTranslationUnit(directive->getLocation(), at);
   }
 

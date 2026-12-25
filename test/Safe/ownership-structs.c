@@ -229,12 +229,17 @@ void fixed_move(struct fixed *to, struct fixed *from) {
   *from = (struct fixed){0};
 }
 
-// A place the function cannot follow does not take an owner.
+// A place the function cannot follow does not take an owner. (What a call
+// returns is followed as a local that is given it: amendment 127.)
 struct item *item_at(struct items *l, size_t i);
 struct item *item_of(struct items *l WEAVEC_LIFETIMEBOUND, size_t i);
 void unknown(struct items *l, char *WEAVEC_OWNED s) {
-  item_at(l, 0)->name = s; // expected-error {{'item_at(l, 0)->name' takes an owner, and this function does not know what owns it [weavec-safe:owner-path]}}
-  free(s);
+  (l->len ? item_at(l, 0) : item_at(l, 1))->name = s; // expected-error {{takes an owner, and this function does not know what owns it [weavec-safe:owner-path]}}
+  free(s); // (Whether 's' was given up is that error's.)
+}
+void through(struct items *l, char *WEAVEC_OWNED s) {
+  item_at(l, 0)->name = s;
+  free(s); // expected-error {{'s' is given up again after it was moved into 'item_at(l, 0)->name' [weavec-safe:owner-moved]}}
 }
 void known(struct items *l, char *WEAVEC_OWNED s) {
   struct item *it = item_of(l, 0);
