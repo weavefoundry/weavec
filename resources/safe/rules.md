@@ -2466,7 +2466,7 @@ void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
 }
 ```
 
-**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead.
+**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead. For `return s->items[--s->n];`, the fix takes the element into a local first, clears the element, and returns the local.
 
 A loop that shifts the elements by one assigns each element that it moved from in its next turn. Assign the last one in the statement after the loop:
 
@@ -2636,6 +2636,22 @@ There are three ways to fix it:
 - declare the called function's parameter `const`, if it changes nothing.
 
 Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change. That includes a `void *`, such as the context of a callback.
+
+Two elements of one array are told apart when their indexes differ by a constant and are made of locals and constants. Taking out `x->kids[i + 1]` leaves what you hold of `x->kids[i]` alone:
+
+```c accepted
+struct node { int n; struct node *WEAVEC_OWNED kids[8]; };
+void node_free(struct node *WEAVEC_OWNED x);
+void merge(struct node *x, int i) {
+  struct node *left = x->kids[i];
+  struct node *right = x->kids[i + 1];
+  x->kids[i + 1] = NULL;
+  left->n += right->n;
+  node_free(right);
+}
+```
+
+With an index that may be the same one, such as `x->kids[j]`, `left` ends.
 
 A local struct is followed in the same way, by its `WEAVEC_BORROWED` fields:
 
