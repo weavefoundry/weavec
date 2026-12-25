@@ -870,6 +870,16 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     that are not safe yet in the same way. Tests
     `test/Safe/cxx-member-effects.cpp`, `cxx-member-effects-through.cpp`,
     `test/Driver/safe-fix-mark.cpp`.
+53. **What an algorithm stores, and what a comparison runs (§1, §5).**
+    `std::ranges::find_if(rooms_, [&](const auto &room) { return room->name
+    == name; })` was `escape` when the elements could hold a borrow: `rooms_`
+    is given to a reference parameter that is not `const`, beside a lambda
+    that borrows `name`. An algorithm of the standard library assigns no
+    element itself but where the table says so (`fills`, `writes`); what a
+    lambda it runs stores is read from the lambda (RFC 0052, amendment 23).
+    And `found == handlers.end()`, for a container of `std::function`s, was
+    taken to run the handlers: a comparison of library objects that hold
+    callables runs none. Test `test/Safe/cxx-loans-algorithms.cpp`.
 
 ## Measured gates
 

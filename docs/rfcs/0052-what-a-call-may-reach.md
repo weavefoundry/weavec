@@ -933,6 +933,16 @@ building it and from what S0 and the gates found. They override the body.
     placed (RFC 0048 §5.1). And a lambda that only adds to a captured
     container, or counts its elements, changes the container, not what its
     elements point to. Test `test/Safe/cxx-lambda-parameters.cpp`.
+23. **Lambdas that store in what they are given (§5.1).** `names[0] = s` and
+    `for (auto &each : names) each = s` in a lambda that captured `names`,
+    and `[&](std::string_view &each) { each = s; }` given to an algorithm or
+    called with `names[0]`, stored a borrow of `s` in `names` unseen: only a
+    store in a captured variable by its name was followed. The place a store
+    names is now followed through library accessors, iterators and reference
+    locals to the captured variable or the lambda's parameter; a store in a
+    parameter's referent is one in the argument a direct call gives for it,
+    or in everything that could hold it that a function which runs the
+    lambda is given. Test `test/Safe/cxx-lambda-stores.cpp`.
 
 ## Measured gates
 
