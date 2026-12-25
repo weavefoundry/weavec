@@ -1007,6 +1007,19 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     lambda that captured something: only its own body stores in its
     captures. One none of whose captures can hold a borrow holds none. Test
     `test/Safe/cxx-loans-plain-lambda.cpp`.
+61. **What is moved from is empty (§6, D5), and `std::swap` runs only moves
+    (§7, D6).** The temporary of `scene.push_back(std::make_unique<Ref>(x))`
+    is destroyed at the end of the statement, and that ended the borrows of
+    `x`, though the container had taken the object. An owning pointer (the
+    table's `apart`) made for a call is empty afterwards when it is moved into
+    another, added to a container of them (`takes`), or given by value to a
+    function whose body, checked in this unit, first hands it on so on every
+    way through. Inside a `try` it is not known. `std::swap(p, q)` (the
+    table's `swaps`) and an addition of a `P` to a container of them run only
+    the moves, copies and destructor of `P`: where the program wrote none of
+    those, a constructor of its own (`explicit P(std::string)`) no longer
+    ends the borrows of globals. `emplace` may run any. Test
+    `test/Safe/cxx-temporaries-taken.cpp`.
 
 ## Measured gates
 

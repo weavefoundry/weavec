@@ -2844,6 +2844,185 @@ private:
            !kinds.copyRunsProgram(ast.getCanonicalTagType(method->getParent()));
   }
 
+  /// Amendment 61: a call of the library that runs only the copies, the moves
+  /// and the destructor of its arguments' class, none of which the program
+  /// wrote: `std::swap(p, q)`, `people.push_back(p)`. (Not one of a container
+  /// with a comparator or a hash.)
+  [[nodiscard]] bool onlyMovesObjects(const Call &call) {
+    if (call.arguments.empty())
+      return false;
+    clang::QualType moved;
+    if (standardFunction(call, "swaps")) {
+      moved = call.arguments.front().expression->getType();
+    } else {
+      // (Not `emplace`, a template: any constructor.)
+      if (call.object == nullptr || call.method == nullptr ||
+          call.method->getPrimaryTemplate() != nullptr ||
+          !CxxKinds::memberIs(*call.method, objectType(call), "takes"))
+        return false;
+      const auto *container =
+          llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+              objectType(call)->getAsCXXRecordDecl());
+      if (container == nullptr ||
+          llvm::any_of(CxxKinds::typeArguments(*container),
+                       [](clang::QualType argument) {
+                         return CxxKinds::anyCallable(argument);
+                       }))
+        return false;
+      moved = CxxKinds::typeArguments(*container).front();
+    }
+    moved = moved.getNonReferenceType();
+    return !moved->isArrayType() && !kinds.copyRunsProgram(moved) &&
+           llvm::all_of(call.arguments, [&](const Call::Argument &argument) {
+             const clang::QualType given = argument.expression->getType();
+             return clang::ASTContext::hasSameUnqualifiedType(
+                        given.getNonReferenceType(), moved) ||
+                    kinds.onlySteps(given);
+           });
+  }
+
+  /// Amendment 61: `parent`, a call or a construction, takes what the owning
+  /// pointer (the table's `apart`) that is its argument `given` owns: the
+  /// pointer is empty afterwards. By a move of the pointer, as an element, or
+  /// as a parameter that the callee hands on first of all.
+  [[nodiscard]] bool takes(const clang::Expr &parent, const clang::Expr &given,
+                           unsigned depth = 0) {
+    if (depth > 8 ||
+        !llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(parent))
+      return false;
+    const Call call = describe(parent);
+    const auto *found =
+        llvm::find_if(call.arguments, [&](const Call::Argument &argument) {
+          return takenFrom(argument.expression) == &given;
+        });
+    if (found == call.arguments.end() || found->parameter == nullptr ||
+        call.callee == nullptr)
+      return false;
+    const auto owner = [](clang::QualType type) {
+      return CxxKinds::tableIs(type.getNonReferenceType(), "apart");
+    };
+    if (!isLibrary(*call.callee))
+      return owner(found->parameter->getType()) &&
+             !found->parameter->getType()->isReferenceType() &&
+             handsOn(*call.callee, found->parameter->getFunctionScopeIndex(),
+                     depth + 1);
+    if (llvm::isa<clang::CXXConstructExpr>(parent))
+      return owner(parent.getType()) && call.arguments.size() == 1;
+    if (call.object == nullptr || call.method == nullptr)
+      return false;
+    if (call.method->getOverloadedOperator() == clang::OO_Equal)
+      return owner(objectType(call));
+    const auto *container =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            objectType(call)->getAsCXXRecordDecl());
+    return container != nullptr && call.arguments.size() == 1 &&
+           CxxKinds::memberIs(*call.method, objectType(call), "takes") &&
+           owner(CxxKinds::typeArguments(*container).front());
+  }
+
+  /// The pointer that the object `expression` makes takes from: through the
+  /// conversions of one owning pointer to another.
+  [[nodiscard]] static const clang::Expr *
+  takenFrom(const clang::Expr *expression) {
+    while (true) {
+      expression = strip(expression);
+      if (const auto *temporary =
+              llvm::dyn_cast_or_null<clang::MaterializeTemporaryExpr>(
+                  expression))
+        expression = temporary->getSubExpr();
+      else if (const auto *cast =
+                   llvm::dyn_cast_or_null<clang::ImplicitCastExpr>(expression))
+        expression = cast->getSubExpr();
+      else
+        return expression;
+    }
+  }
+
+  /// Every call of `callee`, whose body the unit has and checks, gives what
+  /// its parameter `index` owns away, before it can return.
+  [[nodiscard]] bool handsOn(const clang::FunctionDecl &callee, unsigned index,
+                             unsigned depth) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
+    const clang::FunctionDecl *definition = nullptr;
+    const auto *written =
+        llvm::dyn_cast_or_null<clang::CompoundStmt>(callee.getBody(definition));
+    if (written == nullptr || !kinds.checked || !kinds.checked(*definition) ||
+        definition->isDependentContext() ||
+        (method != nullptr && method->isVirtual() &&
+         !method->hasAttr<clang::FinalAttr>() &&
+         !method->getParent()->hasAttr<clang::FinalAttr>()))
+      return false;
+    const clang::ParmVarDecl *parameter = definition->getParamDecl(index);
+    // (`std::move(parameter)`, or an owning pointer made from it.)
+    const auto moves = [&](const clang::Expr *given) {
+      given = takenFrom(given);
+      if (const auto *made =
+              llvm::dyn_cast_or_null<clang::CXXConstructExpr>(given);
+          made != nullptr && made->getNumArgs() == 1 &&
+          CxxKinds::tableIs(made->getType(), "apart"))
+        given = takenFrom(made->getArg(0));
+      const auto *move = llvm::dyn_cast_or_null<clang::CallExpr>(given);
+      if (move == nullptr || !move->isCallToStdMove())
+        return false;
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+          move->getArg(0)->IgnoreParenImpCasts());
+      return named != nullptr && named->getDecl() == parameter;
+    };
+    if (const auto *constructor =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(definition))
+      for (const clang::CXXCtorInitializer *initializer : constructor->inits())
+        if (const auto *made = llvm::dyn_cast_or_null<clang::CXXConstructExpr>(
+                takenFrom(initializer->getInit()));
+            made != nullptr && made->getNumArgs() == 1 &&
+            CxxKinds::tableIs(made->getType(), "apart") &&
+            moves(made->getArg(0)))
+          return true;
+    for (const clang::Stmt *statement : written->body()) {
+      const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+      expression = expression == nullptr ? nullptr : strip(expression);
+      if (llvm::isa_and_nonnull<clang::CallExpr>(expression)) {
+        const Call call = describe(*expression);
+        for (const Call::Argument &argument : call.arguments)
+          if (moves(argument.expression))
+            return takes(*expression, *takenFrom(argument.expression), depth);
+      }
+      if (leavesEarly(*statement))
+        return false;
+    }
+    return false;
+  }
+
+  /// `statement` may end the function it is in, or handle an exception.
+  [[nodiscard]] static bool leavesEarly(const clang::Stmt &statement) {
+    if (llvm::isa<clang::LambdaExpr>(statement))
+      return false;
+    return llvm::isa<clang::ReturnStmt, clang::GotoStmt, clang::LabelStmt,
+                     clang::CXXTryStmt, clang::CoroutineSuspendExpr,
+                     clang::CoreturnStmt>(statement) ||
+           llvm::any_of(statement.children(), [](const clang::Stmt *child) {
+             return child != nullptr && leavesEarly(*child);
+           });
+  }
+
+  /// Amendment 61: the temporary owning pointer `bound` is empty when it is
+  /// destroyed: what it is an argument of took what it owned (and no `try`
+  /// around it lets the function go on if that was left undone).
+  [[nodiscard]] bool emptied(const clang::CXXBindTemporaryExpr &bound) {
+    if (!CxxKinds::tableIs(bound.getType(), "apart"))
+      return false;
+    const clang::Stmt *up = parents.getParent(&bound);
+    while (llvm::isa_and_nonnull<clang::ParenExpr, clang::ImplicitCastExpr,
+                                 clang::MaterializeTemporaryExpr>(up))
+      up = parents.getParent(up);
+    const auto *parent = llvm::dyn_cast_or_null<clang::Expr>(up);
+    if (parent == nullptr || !takes(*parent, *takenFrom(&bound)))
+      return false;
+    for (; up != nullptr; up = parents.getParent(up))
+      if (llvm::isa<clang::CXXTryStmt>(up))
+        return false;
+    return true;
+  }
+
   /// `std::begin(range)` of a class of the program calls its `begin()`.
   [[nodiscard]] bool rangeOfProgram(const Call &call) {
     return standardFunction(call, "reaches") &&
@@ -8724,7 +8903,7 @@ private:
             : !onlyCopies(*call.callee) &&
                   (!isLibrary(*call.callee) || givenCallable ||
                    rangeOfProgram(call) ||
-                   (!onlyReaches(call) &&
+                   (!onlyReaches(call) && !onlyMovesObjects(call) &&
                     ((call.object != nullptr &&
                       kinds.runsProgram(objectType(call))) ||
                      llvm::any_of(call.arguments, [&](const Call::Argument &a) {
@@ -9802,7 +9981,7 @@ private:
           if (automatic && flow.borrows.contains(
                                automatic->getVarDecl()->getCanonicalDecl()))
             held = borrowOf(flow, *automatic->getVarDecl());
-          else if (temporary)
+          else if (temporary && !emptied(*temporary->getBindTemporaryExpr()))
             held = points(flow, temporary->getBindTemporaryExpr());
           invalidate(flow, deepen(flow, held), Ends::Into, End::Why::Reached,
                      at, run);
