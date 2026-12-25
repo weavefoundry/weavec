@@ -47,8 +47,10 @@ std::size_t downcast(std::unique_ptr<Base> s) {
 }
 std::size_t moved(std::unique_ptr<Shape> s) {
   const Shape &b = *s;
-  const std::unique_ptr<Shape> t = std::move(s);
-  return b.name.size() + t->name.size(); // expected-error {{'b' points into 's', which was moved [weavec-safe:stale-borrow]}}
+  std::unique_ptr<Shape> t = std::move(s);
+  const std::size_t size = b.name.size();
+  t.reset();
+  return size + b.name.size(); // expected-error {{'b' points into 't', which 'reset' may have changed [weavec-safe:stale-borrow]}}
 }
 // The object is replaced after its last use.
 std::size_t used(std::unique_ptr<Shape> s) {

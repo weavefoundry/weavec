@@ -1092,7 +1092,8 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
 
 /// RFC 0044 §2, §5, RFC 0046 §1: `class NAME : erased;`, `class NAME :
 /// resets(f, g);` and the other class clauses, NAME qualified with `::`;
-/// `function NAME : spawns;`, `: fresh`, `: makes` and `: reads`.
+/// `function NAME : spawns;`, `: fresh`, `: makes`, `: reads`, `: moves`,
+/// `: writes` and `: fills`.
 bool LibrarySpecParser::parseClass(bool function) {
   std::string qualified;
   do {
@@ -1108,13 +1109,17 @@ bool LibrarySpecParser::parseClass(bool function) {
     std::string clause = word();
     if (function) {
       if (clause != "spawns" && clause != "fresh" && clause != "makes" &&
-          clause != "reads")
-        return fail("expected 'spawns', 'fresh', 'makes' or 'reads'");
+          clause != "reads" && clause != "moves" && clause != "writes" &&
+          clause != "fills")
+        return fail("expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
+                    "'writes' or 'fills'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
-               clause == "lock" || clause == "shareable" ||
-               clause == "unsynchronized" || clause == "spawns" ||
-               clause == "checked" || clause == "inserts") {
+               clause == "lock" || clause == "reenters" ||
+               clause == "shareable" || clause == "unsynchronized" ||
+               clause == "spawns" || clause == "checked" ||
+               clause == "inserts" || clause == "apart" ||
+               clause == "cut") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1156,7 +1161,7 @@ bool LibrarySpecParser::parseClass(bool function) {
                                         .ended = clause == "ended"});
     } else if (clause == "resets" || clause == "joins" ||
                clause == "detaches" || clause == "locks" || clause == "makes" ||
-               clause == "strings") {
+               clause == "moves" || clause == "takes" || clause == "strings") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {
@@ -1169,10 +1174,10 @@ bool LibrarySpecParser::parseClass(bool function) {
         return false;
     } else {
       return fail(
-          "expected 'erased', 'shared', 'thread', 'lock', 'guard', "
-          "'shareable', 'checked', 'inserts', 'resets(...)', 'joins(...)', "
-          "'detaches(...)', "
-          "'locks(...)', 'makes(...)', 'counts(...)', 'counted(...)', "
+          "expected 'erased', 'shared', 'thread', 'lock', 'reenters', 'guard', "
+          "'shareable', 'checked', 'inserts', 'apart', 'resets(...)', "
+          "'joins(...)', 'detaches(...)', 'locks(...)', 'makes(...)', "
+          "'moves(...)', 'takes(...)', 'counts(...)', 'counted(...)', "
           "'ended(...)' or 'strings(...)'");
     }
   } while (accept(','));

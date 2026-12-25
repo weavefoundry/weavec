@@ -186,6 +186,17 @@ void checkUndefined(
                              llvm::StringRef, llvm::StringRef)> &report,
     FixPlanner *fixes);
 
+/// RFC 0041 amendment 26 (SafeVariadic.cpp): `variadic` in the body of a
+/// safe function, C or C++: variadic arguments are only passed on, with the
+/// function's own format.
+void checkVariadic(
+    clang::ASTContext &ast, const clang::FunctionDecl &function,
+    const std::function<void(clang::SourceLocation, llvm::StringRef,
+                             llvm::StringRef, llvm::StringRef)> &report);
+/// Whether a format attribute says how `function` reads its `...`, so that
+/// Clang checks the arguments of each call.
+[[nodiscard]] bool readsByFormat(const clang::FunctionDecl &function);
+
 /// RFC 0051 §4.2: whether `type` holds a `bool` at any depth of its own
 /// bytes (not behind a pointer).
 [[nodiscard]] bool holdsBool(clang::QualType type, unsigned depth = 0);
@@ -202,6 +213,14 @@ void checkUndefined(
 
 /// The library table's row for a direct call.
 core::LibraryMatch rowOf(const clang::CallExpr &call);
+/// Whether `function` is the program's own, whatever its name: a function a
+/// file of the program defines, or declares with types of its own
+/// (`int stat(struct sample *s, int x)`). The table's rows are not for it.
+[[nodiscard]] bool isProgramsOwn(const clang::FunctionDecl &function);
+/// The table's row for a call of `callee` with `arguments` arguments, if it
+/// has one and `callee` is the library's.
+[[nodiscard]] std::optional<core::LibraryMatch>
+libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments);
 
 /// Whether what a call returns may point into what argument `index` points
 /// to: a `lifetimebound` parameter, or a row's `ptr:of(aN)`.

@@ -19,6 +19,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
 #include "weavec/Frontend/UnsafeRegions.h"
@@ -320,6 +321,10 @@ public:
 
   /// A member's default initializer, which every constructor that does not
   /// name the member runs.
+  void run(clang::Expr &initializer) {
+    body = nullptr;
+    TraverseStmt(&initializer);
+  }
   void run(const clang::FieldDecl &field) {
     body = nullptr;
     if (field.hasInClassInitializer())
@@ -427,14 +432,6 @@ public:
             "not see created",
             "use the object through the name or the owner that made it");
       return true;
-    case clang::Builtin::BI__builtin_va_start:
-    case clang::Builtin::BI__builtin_c23_va_start:
-      error(call->getExprLoc(), rule::Variadic,
-            "a safe function cannot read its variadic arguments",
-            "take a parameter pack, a 'std::initializer_list' or a "
-            "'std::span'",
-            /*expanded=*/true);
-      return true;
     default:
       break;
     }
@@ -454,8 +451,7 @@ public:
     if (!callee->isExternC() && !callee->isInStdNamespace() &&
         !isLibrary(*callee))
       return true;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee->getName().str(), call->getNumArgs());
+    const auto match = libraryRowOf(*callee, call->getNumArgs());
     if (!match.has_value())
       return true;
     const core::LibraryEntry &row = *match->entry;
@@ -714,7 +710,8 @@ private:
     const clang::QualType target = pointee(to);
     const clang::QualType source = pointee(from->getType());
     if (target.isNull() || source.isNull() || !target.isConstQualified() ||
-        source.isConstQualified() || kinds.shareable(source) || fresh(from))
+        source.isConstQualified() || kinds.shareableBehind(source) ||
+        fresh(from))
       return;
     error(at, rule::ThreadShare,
           "a 'std::shared_ptr<const " + shownType(source, ast) +
@@ -1446,6 +1443,7 @@ public:
     if (!owner.surveyed) {
       bounds.owner(&owner);
       rules.global(*variable, variable->getLocation());
+      initializer(*variable);
       bounds.owner(nullptr);
       return true;
     }
@@ -1470,6 +1468,7 @@ public:
         aliasedOwns(*record);
         for (const clang::FieldDecl *field : record->fields()) {
           rules.run(*field);
+          memberInitializer(*field);
           keptDefault(*record, *field);
         }
       }
@@ -1790,8 +1789,7 @@ private:
         if (const clang::FunctionDecl *callee = call->getDirectCallee();
             callee != nullptr && callee->isExternC() &&
             callee->getIdentifier() != nullptr)
-          if (const auto row = core::LibrarySpec::shipped().lookup(
-                  callee->getName().str(), call->getNumArgs());
+          if (const auto row = libraryRowOf(*callee, call->getNumArgs());
               row.has_value() && row->entry->spawns)
             ++definition.starts;
       for (const clang::Stmt *child : statement->children())
@@ -1803,6 +1801,47 @@ private:
       for (const clang::CXXCtorInitializer *initializer : constructor->inits())
         if (initializer->isWritten())
           visit(initializer->getInit(), visit);
+  }
+
+  /// RFC 0046 amendment 26: what makes a global (a static local's is its
+  /// function's) is code of its own: a function that declares it, checked as
+  /// any other.
+  void initializer(clang::VarDecl &variable) {
+    if (!variable.hasInit() || variable.isStaticLocal() ||
+        variable.getInit()->isValueDependent())
+      return;
+    rules.run(*variable.getInit());
+    initialized(variable);
+  }
+
+  /// A member's default initializer, which any constructor may run: what the
+  /// member is made to point into outlives the constructor.
+  void memberInitializer(const clang::FieldDecl &field) {
+    clang::Expr *init = field.getInClassInitializer();
+    if (init == nullptr || init->isValueDependent() ||
+        !kinds.tracked(field.getType()) || kinds.holdsErased(field.getType()))
+      return;
+    clang::VarDecl *made = clang::VarDecl::Create(
+        ast, ast.getTranslationUnitDecl(), field.getLocation(),
+        field.getLocation(), field.getIdentifier(), field.getType(),
+        field.getTypeSourceInfo(), clang::SC_Static);
+    made->setTSCSpec(clang::TSCS_thread_local);
+    made->setInit(init);
+    initialized(*made);
+  }
+
+  void initialized(clang::VarDecl &variable) {
+    clang::DeclContext *context = ast.getTranslationUnitDecl();
+    const clang::SourceLocation at = variable.getLocation();
+    clang::FunctionDecl *made = clang::FunctionDecl::Create(
+        ast, context, at, at, variable.getDeclName(),
+        ast.getFunctionType(ast.VoidTy, {}, {}), nullptr, clang::SC_Static);
+    clang::Stmt *declares = new (ast) clang::DeclStmt(
+        clang::DeclGroupRef(&variable), at, variable.getEndLoc());
+    made->setBody(clang::CompoundStmt::Create(
+        ast, declares, clang::FPOptionsOverride(), at, variable.getEndLoc()));
+    keptAddresses(ast, *made, true, &report, kinds.fixes);
+    (void)flows(*made);
   }
 
   /// The rules for one function and the lambdas written in it. Whether
@@ -1827,6 +1866,12 @@ private:
       // The visitor takes what it walks as changeable; it changes nothing.
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
       trusted.walk(const_cast<clang::FunctionDecl &>(function));
+    return flows(function);
+  }
+
+  /// The dataflow of a function and of the lambdas written in it.
+  bool flows(const clang::FunctionDecl &function) {
+    const clang::Stmt *body = function.getBody();
     bool settled = checkCxxFlow(ast, kinds, function, *body, nullptr, report);
     std::vector<const clang::LambdaExpr *> lambdas;
     collectLambdas(body, lambdas);

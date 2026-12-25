@@ -486,6 +486,10 @@ struct SafeUnit {
   /// its row's name (the function's symbol as the IR names it, without
   /// Darwin's variant suffix) with where it is declared.
   std::shared_ptr<const core::LibrarySpec> contractRows;
+  /// The functions of the program, which another unit defines, whose names
+  /// the library table has too (`int stat(struct sample *s, int x)`): their
+  /// calls are no library calls.
+  llvm::StringSet<> ownFunctions;
   struct Contract {
     std::string file;
     unsigned line = 0;

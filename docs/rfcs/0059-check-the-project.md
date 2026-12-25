@@ -331,6 +331,15 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
     error is there. When an error is about owners, `check` names the
     functions Clang finds never to return and that do not say so
     (`-Wmissing-noreturn`; in JSON the summary's `neverReturn`).
+15. **An annotation at the wrong side of its name.** Most annotations are a
+    part of the pointer's type and go before the name;
+    `WEAVEC_LIFETIMEBOUND` is the parameter's and goes after it. Clang's
+    errors for the wrong one name the attribute behind the macro
+    ("'clang::annotate_type' attribute cannot be applied to a declaration").
+    `weavec check` says where the annotation goes and how the declaration is
+    written then, with the edit in JSON. An error on a line that uses an
+    annotation in a file that reads no `weavec.h` says to include it. Test
+    `test/Driver/check-misplaced.c`.
 
 ## Measured gates
 

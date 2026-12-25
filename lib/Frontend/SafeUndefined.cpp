@@ -45,6 +45,7 @@
 
 #include "llvm/ADT/StringRef.h"
 
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -142,6 +143,221 @@ static std::string pointerMember(clang::QualType type) {
     if (holdsPointer(field->getType()))
       return field->getName().str();
   return "";
+}
+
+/// `volatile sig_atomic_t`, or an atomic of an integer or a `bool` no wider
+/// than a pointer: what a signal handler may set (RFC 0051 amendment 24).
+static bool signalFlag(clang::QualType type, const clang::ASTContext &ast) {
+  if (type.isVolatileQualified())
+    for (clang::QualType at = type;;) {
+      if (const auto *name = at->getAs<clang::TypedefType>()) {
+        if (name->getDecl()->getName() == "sig_atomic_t" ||
+            name->getDecl()->getName() == "__sig_atomic_t")
+          return true;
+        at = name->desugar();
+        continue;
+      }
+      break;
+    }
+  clang::QualType held;
+  if (const auto *atomic = type->getAs<clang::AtomicType>())
+    held = atomic->getValueType();
+  else if (const auto *record =
+               llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                   type->getAsCXXRecordDecl());
+           record != nullptr && record->isInStdNamespace() &&
+           llvm::any_of(record->decls(),
+                        [](const clang::Decl *member) {
+                          const auto *named =
+                              llvm::dyn_cast<clang::VarDecl>(member);
+                          return named != nullptr &&
+                                 named->getName() == "is_always_lock_free";
+                        }) &&
+           record->getTemplateArgs().size() == 1 &&
+           record->getTemplateArgs()[0].getKind() ==
+               clang::TemplateArgument::Type)
+    held = record->getTemplateArgs()[0].getAsType();
+  return !held.isNull() && held->isIntegralOrEnumerationType() &&
+         ast.getTypeSize(held) <= ast.getTypeSize(ast.VoidPtrTy);
+}
+
+/// Whether `expression`, in a handler, only computes from constants and the
+/// handler's own parameters (`1`, `signal`).
+static bool plainValue(const clang::Expr *expression) {
+  expression = expression->IgnoreParenCasts();
+  if (llvm::isa<clang::IntegerLiteral, clang::CXXBoolLiteralExpr,
+                clang::CharacterLiteral>(expression))
+    return true;
+  const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(expression);
+  return named != nullptr &&
+         (llvm::isa<clang::EnumConstantDecl>(named->getDecl()) ||
+          (llvm::isa<clang::ParmVarDecl>(named->getDecl()) &&
+           named->getType()->isIntegerType()));
+}
+
+/// Whether a statement of a handler's body only sets a flag.
+static bool setsFlag(const clang::Stmt *statement,
+                     const clang::ASTContext &ast) {
+  if (statement == nullptr || llvm::isa<clang::NullStmt>(statement))
+    return true;
+  if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(statement))
+    return llvm::all_of(block->body(), [&](const clang::Stmt *each) {
+      return setsFlag(each, ast);
+    });
+  if (const auto *made = llvm::dyn_cast<clang::ReturnStmt>(statement))
+    return made->getRetValue() == nullptr;
+  const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+  if (expression == nullptr)
+    return false;
+  expression = expression->IgnoreImplicit()->IgnoreParens();
+  if (const auto *cast = llvm::dyn_cast<clang::ExplicitCastExpr>(expression);
+      cast != nullptr && cast->getType()->isVoidType())
+    return plainValue(cast->getSubExpr());
+  const auto flag = [&](const clang::Expr *place) {
+    const auto *named =
+        llvm::dyn_cast<clang::DeclRefExpr>(place->IgnoreParenImpCasts());
+    const auto *variable =
+        named != nullptr ? llvm::dyn_cast<clang::VarDecl>(named->getDecl())
+                         : nullptr;
+    return variable != nullptr && variable->hasGlobalStorage() &&
+           variable->getTLSKind() == clang::VarDecl::TLS_None &&
+           signalFlag(variable->getType(), ast);
+  };
+  if (const auto *assigned = llvm::dyn_cast<clang::BinaryOperator>(expression))
+    return assigned->getOpcode() == clang::BO_Assign &&
+           flag(assigned->getLHS()) && plainValue(assigned->getRHS());
+  if (const auto *operation =
+          llvm::dyn_cast<clang::CXXOperatorCallExpr>(expression))
+    return operation->getOperator() == clang::OO_Equal &&
+           operation->getNumArgs() == 2 && flag(operation->getArg(0)) &&
+           plainValue(operation->getArg(1));
+  if (const auto *member =
+          llvm::dyn_cast<clang::CXXMemberCallExpr>(expression)) {
+    // (Every member of an atomic is one operation on it: `store`,
+    // `fetch_add`; the waits and notifications block or take a lock.)
+    const clang::CXXMethodDecl *method = member->getMethodDecl();
+    return method != nullptr && method->getIdentifier() != nullptr &&
+           !method->getName().contains("wait") &&
+           !method->getName().contains("notify") &&
+           flag(member->getImplicitObjectArgument()) &&
+           llvm::all_of(member->arguments(), [](const clang::Expr *argument) {
+             return llvm::isa<clang::CXXDefaultArgExpr>(argument) ||
+                    plainValue(argument);
+           });
+  }
+  // C11's `atomic_store(&flag, 1)`.
+  if (const auto *atomic = llvm::dyn_cast<clang::AtomicExpr>(expression)) {
+    const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+        atomic->getPtr()->IgnoreParenImpCasts());
+    return address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
+           flag(address->getSubExpr()) &&
+           llvm::all_of(llvm::drop_begin(atomic->children()),
+                        [](const clang::Stmt *operand) {
+                          const auto *value =
+                              llvm::dyn_cast_or_null<clang::Expr>(operand);
+                          return value != nullptr && plainValue(value);
+                        });
+  }
+  return false;
+}
+
+/// RFC 0051 amendment 24: a handler the unit defines whose body only sets a
+/// flag the rest of the program reads, which is safe between any two
+/// instructions; or SIG_IGN or SIG_DFL, which registers no code.
+static bool plainHandler(const clang::Expr *handler,
+                         const clang::ASTContext &ast) {
+  handler = handler->IgnoreParenCasts();
+  if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(handler);
+      address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+    handler = address->getSubExpr()->IgnoreParenCasts();
+  if (llvm::isa<clang::IntegerLiteral, clang::CXXNullPtrLiteralExpr>(handler))
+    return true;
+  const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(handler);
+  const auto *function =
+      named != nullptr ? llvm::dyn_cast<clang::FunctionDecl>(named->getDecl())
+                       : nullptr;
+  const clang::FunctionDecl *definition = nullptr;
+  return function != nullptr && function->isDefined(definition) &&
+         !definition->isInvalidDecl() && setsFlag(definition->getBody(), ast);
+}
+
+/// Whether every handler the local `action` (a `struct sigaction`) is given
+/// is a plain one, and nothing else may give it one.
+static bool plainAction(const clang::VarDecl &action,
+                        const clang::ASTContext &ast) {
+  const auto *function =
+      llvm::dyn_cast<clang::FunctionDecl>(action.getDeclContext());
+  if (function == nullptr || !action.hasLocalStorage() ||
+      !function->hasBody() || action.getType()->isPointerType() ||
+      action.getType()->isReferenceType())
+    return false;
+  const auto isAction = [&](const clang::Expr *e) {
+    e = e->IgnoreParenImpCasts();
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
+      if (member->isArrow())
+        return false;
+      e = member->getBase()->IgnoreParenImpCasts();
+    }
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e);
+    return named != nullptr && named->getDecl() == &action;
+  };
+  // What a list initializes a function pointer with.
+  const auto listed = [&](const clang::Expr *value, const auto &self) -> bool {
+    if (value == nullptr || llvm::isa<clang::ImplicitValueInitExpr>(value))
+      return true;
+    value = value->IgnoreImplicit()->IgnoreParens();
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(value))
+      return llvm::all_of(list->inits(), [&](const clang::Expr *each) {
+        return self(each, self);
+      });
+    if (value->getType()->isFunctionType() ||
+        value->getType()->isFunctionPointerType())
+      return plainHandler(value, ast);
+    if (const auto *made = llvm::dyn_cast<clang::CXXConstructExpr>(value))
+      return made->getNumArgs() == 0;
+    return !value->getType()->isRecordType();
+  };
+  if (action.hasInit() && !listed(action.getInit(), listed))
+    return false;
+  // Each use of it: a member assigned or read, or its address (or a
+  // member's) given to a library function.
+  const auto walk = [&](const clang::Stmt *statement,
+                        const auto &self) -> bool {
+    if (statement == nullptr ||
+        llvm::isa<clang::UnaryExprOrTypeTraitExpr>(statement))
+      return true;
+    if (const auto *assigned = llvm::dyn_cast<clang::BinaryOperator>(statement);
+        assigned != nullptr && assigned->isAssignmentOp() &&
+        isAction(assigned->getLHS())) {
+      const clang::QualType type = assigned->getLHS()->getType();
+      if (type->isRecordType() || (type->isFunctionPointerType() &&
+                                   !plainHandler(assigned->getRHS(), ast)))
+        return false;
+      return self(assigned->getRHS(), self);
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement);
+        call != nullptr && call->getDirectCallee() != nullptr &&
+        libraryRowOf(*call->getDirectCallee(), call->getNumArgs()))
+      return llvm::all_of(call->arguments(), [&](const clang::Expr *argument) {
+        const auto *address =
+            llvm::dyn_cast<clang::UnaryOperator>(argument->IgnoreParenCasts());
+        return (address != nullptr &&
+                address->getOpcode() == clang::UO_AddrOf &&
+                isAction(address->getSubExpr())) ||
+               self(argument, self);
+      });
+    if (const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(statement);
+        cast != nullptr && cast->getCastKind() == clang::CK_LValueToRValue &&
+        isAction(cast->getSubExpr()))
+      return true;
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement);
+        named != nullptr && named->getDecl() == &action)
+      return false;
+    return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
+      return self(child, self);
+    });
+  };
+  return walk(function->getBody(), walk);
 }
 
 /// The type of what a library call's pointer argument points to, before
@@ -568,8 +784,7 @@ private:
   void library(const clang::CallExpr &call, const clang::FunctionDecl &callee) {
     if (callee.getIdentifier() == nullptr)
       return;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee.getName().str(), call.getNumArgs());
+    const auto match = libraryRowOf(callee, call.getNumArgs());
     if (!match.has_value())
       return;
     if (match->entry->handler && registers(call)) {
@@ -578,13 +793,15 @@ private:
                  "' registers a handler that runs between any two "
                  "instructions of the program",
              ast.getLangOpts().CPlusPlus
-                 ? "register it in a WEAVEC_GUARDED function and let it only "
-                   "set a 'std::atomic' or write to a pipe; or block the "
-                   "signal and wait for it with 'sigwait' on a thread"
-                 : "register it in a WEAVEC_GUARDED function and let it only "
-                   "set a 'volatile sig_atomic_t' or write to a pipe; or "
+                 ? "let it only set a global 'std::atomic' ('stops = 1;') "
+                   "that the program reads, and define it in this file; or "
                    "block the signal and wait for it with 'sigwait' on a "
-                   "thread");
+                   "thread; or register it in a WEAVEC_GUARDED function"
+                 : "let it only set a global 'volatile sig_atomic_t' ('stops "
+                   "= 1;') that the program reads, and define it in this "
+                   "file; or block the signal and wait for it with 'sigwait' "
+                   "on a thread; or register it in a WEAVEC_GUARDED "
+                   "function");
       return;
     }
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
@@ -676,7 +893,26 @@ private:
 
   /// Whether a `handler` call registers code: a function pointer that is
   /// not a constant (SIG_IGN, SIG_DFL), or a description that is not null.
+  /// (The target's signals are the host's: a unit is compiled for the system
+  /// the compiler runs on.)
   bool registers(const clang::CallExpr &call) const {
+    // Amendment 24: a handler that only sets a flag, for a signal that no
+    // fault of the program sends (whose handler may not return).
+    bool returns = false;
+    if (clang::Expr::EvalResult signal;
+        call.getNumArgs() > 0 && !call.getArg(0)->isValueDependent() &&
+        call.getArg(0)->EvaluateAsInt(signal, ast))
+      switch (signal.Val.getInt().getExtValue()) {
+      case SIGFPE:
+      case SIGILL:
+      case SIGSEGV:
+      case SIGBUS:
+      case SIGABRT:
+      case SIGTRAP:
+        break;
+      default:
+        returns = true;
+      }
     return llvm::any_of(call.arguments(), [&](const clang::Expr *argument) {
       const clang::QualType type = argument->getType();
       const bool null = argument->isNullPointerConstant(
@@ -685,11 +921,21 @@ private:
       if (type->isFunctionPointerType())
         return !llvm::isa<clang::IntegerLiteral>(
                    argument->IgnoreParenCasts()) &&
-               !null;
+               !null && !(returns && plainHandler(argument, ast));
       // The old action, written, registers nothing.
       if (type->isPointerType() && !type->getPointeeType().isConstQualified() &&
           type->getPointeeType()->isRecordType())
         return false;
+      if (returns)
+        if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+                argument->IgnoreParenImpCasts());
+            address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+          if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+                  address->getSubExpr()->IgnoreParens()))
+            if (const auto *action =
+                    llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+                action != nullptr && plainAction(*action, ast))
+              return false;
       return type->isPointerType() && !null;
     });
   }
@@ -773,8 +1019,7 @@ unsigned countHandlers(const clang::FunctionDecl &function) {
     bool VisitCallExpr(clang::CallExpr *call) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
       if (callee != nullptr && callee->getIdentifier() != nullptr)
-        if (const auto match = core::LibrarySpec::shipped().lookup(
-                callee->getName().str(), call->getNumArgs());
+        if (const auto match = libraryRowOf(*callee, call->getNumArgs());
             match.has_value() && match->entry->handler)
           ++count;
       return true;

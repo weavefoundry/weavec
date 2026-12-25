@@ -793,6 +793,21 @@ thread_local std::vector<long> history;
 long latest() { return history.back(); }
 ```
 
+#### A borrow of a `thread_local`
+
+A `thread_local` ends with its thread. Another thread may still read what this one stored or returned, so return a copy. A function that takes no reference may return the object itself, as a reference that is not `const`: callers can tell from the type that it is the thread's own.
+
+```cpp rejected
+thread_local std::string buffer;
+std::string_view text() { return buffer; }
+```
+
+```cpp accepted
+thread_local std::string buffer;
+std::string text() { return buffer; }
+std::string &own() { return buffer; }
+```
+
 #### Lambdas that are kept or returned
 
 A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`.
@@ -1075,6 +1090,18 @@ An argument reaches at least as far as the parameter says it does.
 
 A pointer with no declared bound has its bound found when the call runs, and compared with what the parameter asks for. So `memcpy(out, in, n)` compiles, and stops if `n` is more than either block holds.
 
+That includes a `void *` whose bytes a library call reads, clears, or writes where a function has just returned it, as in `strcpy(xmalloc(n), s)`. A `void *` parameter or member that the call writes through needs its size declared, because the bytes could land on a pointer:
+
+```c rejected
+void put(void *to, const char *from, size_t n) { memcpy(to, from, n); }
+```
+
+```c accepted
+void put(void *WEAVEC_SIZED_BY(n) to, const char *from, size_t n) {
+  memcpy(to, from, n);
+}
+```
+
 With declared bounds only, under `-fweavec-safe-bounds=declared`, both sides need an annotation:
 
 ```c rejected declared
@@ -1189,7 +1216,7 @@ Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/), [RFC 0048](/rfcs/00
 
 ## variadic
 
-A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C does not call a variadic function that the file defines either.
+A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C calls a variadic function that the file defines only if a `format` attribute describes its arguments.
 
 ```c rejected
 int total(int count, ...) { return count; }
@@ -1206,6 +1233,36 @@ int total(const int *WEAVEC_COUNTED_BY(count) values, int count) {
 int call(void) {
   const int values[] = {1, 2};
   return total(values, 2);
+}
+```
+
+### Passing them on
+
+A function that formats a message may pass its arguments on, if a `format` attribute says that they are read by its own format. Then the compiler checks the arguments of each call, and the program checks the strings among them.
+
+```c accepted
+#include <stdarg.h>
+__attribute__((format(printf, 1, 2)))
+void message(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  va_end(args);
+}
+void done(int files) { message("%d files\n", files); }
+```
+
+Pass the list to a `v` function of `<stdio.h>`, or to your own function with `format(printf, 1, 0)`. Such a call uses the list up. To format twice, copy it with `va_copy` before the first use. End each list with `va_end` on every path.
+
+```c rejected
+#include <stdarg.h>
+__attribute__((format(printf, 1, 2)))
+void twice(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  vfprintf(stdout, format, args);
+  va_end(args);
 }
 ```
 
@@ -1236,7 +1293,7 @@ If a system header or a contract declares the function, the error is [`foreign-c
 
 ### In C++
 
-A safe function may call a variadic function, but it does not read the arguments of one. Use a parameter pack, a `std::initializer_list` or a `std::span`.
+A safe function may call a variadic function, and pass its own arguments on as above, but it does not read them. Use a parameter pack, a `std::initializer_list` or a `std::span`.
 
 ```cpp rejected
 int sum(int count, ...) {
@@ -1333,21 +1390,35 @@ Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
 ## signal-handler
 
-A safe function does not register a signal handler. A handler can run between any two instructions, when anything may be half changed.
+A safe function registers a signal handler only if the handler does nothing but set a flag. A handler can run between any two instructions, when anything may be half changed.
 
 ```c rejected
+int stops;
+void on_stop(int signal) { (void)signal; stops++; }
+void watch(void) { signal(SIGINT, on_stop); }
+```
+
+Let the handler set a global `volatile sig_atomic_t`, or an atomic integer, to a constant or to the signal's number. Let the program's loop read it. The handler is defined in the same file.
+
+```c accepted
 volatile sig_atomic_t stops;
 void on_stop(int signal) { (void)signal; stops = 1; }
 void watch(void) { signal(SIGINT, on_stop); }
 ```
 
+With `sigaction`, fill in a local `struct sigaction` and pass its address.
+
 ```c accepted
 volatile sig_atomic_t stops;
-void on_stop(int signal) { (void)signal; stops = 1; }
-WEAVEC_GUARDED void watch(void) { signal(SIGINT, on_stop); }
+void on_stop(int signal) { stops = signal; }
+void watch(void) {
+  struct sigaction action = {.sa_handler = on_stop};
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGTERM, &action, NULL);
+}
 ```
 
-Let the handler only set a `volatile sig_atomic_t`, or write a byte to a pipe. Or block the signal, and wait for it with `sigwait` on a thread.
+A handler that does more, such as one that writes a byte to a pipe, is registered in a `WEAVEC_GUARDED` function. So is one for a signal that a fault sends, such as `SIGSEGV`. Or block the signal, and wait for it with `sigwait` on a thread.
 
 Ignoring a signal, or restoring its default, registers no code and is allowed:
 
@@ -1359,9 +1430,14 @@ void quiet(void) { signal(SIGPIPE, SIG_IGN); }
 
 The same. The handler may set a `std::atomic`.
 
-```cpp rejected
+```cpp accepted
 std::atomic<int> stops{0};
 void onStop(int) { stops.fetch_add(1); }
+void watch() { std::signal(SIGINT, onStop); }
+```
+
+```cpp rejected
+void onStop(int) { std::puts("stopped"); }
 void watch() { std::signal(SIGINT, onStop); }
 ```
 

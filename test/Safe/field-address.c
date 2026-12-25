@@ -57,8 +57,8 @@ void refused(struct entry *e, const char *WEAVEC_NULL_TERMINATED text) {
   owned(&e->block);
   // CHECK: field-address.c:[[@LINE+1]]:{{[0-9]+}}: error: the address of a pointer field cannot leave a safe function [weavec-safe:field-address]
   parse(1, &e->name);
-  // The library, and a variable that keeps the address.
-  // CHECK: field-address.c:[[@LINE+1]]:{{[0-9]+}}: error: the address of a pointer field cannot leave a safe function [weavec-safe:field-address]
+  // What the library stores is a borrow of the string it is given.
+  // CHECK: field-address.c:[[@LINE+1]]:{{[0-9]+}}: error: 'text' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]
   strtol(text, &e->end, 10);
 }
 #endif

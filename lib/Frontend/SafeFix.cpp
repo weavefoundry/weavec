@@ -647,8 +647,8 @@ struct FixPlanner::Impl {
       return;
     }
     if (isLibrary(callee) || callee.isExternC()) {
-      const auto match = core::LibrarySpec::shipped().lookup(
-          callee.getName().str(), static_cast<unsigned>(arguments.size()));
+      const auto match =
+          libraryRowOf(callee, static_cast<unsigned>(arguments.size()));
       if (!match || match->entry == nullptr ||
           index >= match->entry->params.size())
         return;
@@ -1525,6 +1525,14 @@ struct FixPlanner::Impl {
   /// a name (`leading`), `text ` otherwise.
   bool after(clang::SourceLocation at, const std::string &text, Insertions &out,
              bool leading = false) const {
+    // (A declaration a macro of the program writes is annotated in the
+    // macro: `#define VEC(T) struct { T *data; ... }`. A token `##` made is
+    // written nowhere.)
+    if (at.isMacroID()) {
+      if (sources.isWrittenInScratchSpace(sources.getSpellingLoc(at)))
+        return false;
+      at = sources.getSpellingLoc(at);
+    }
     if (at.isInvalid() || !at.isFileID() || sources.isInSystemHeader(at))
       return false;
     const clang::SourceLocation end =
@@ -1574,7 +1582,11 @@ struct FixPlanner::Impl {
         }
       }
       const auto at = sigil(type, fact.depth);
-      return at && after(*at, macroOf(fact, argument), out);
+      // (A name need not mean in a macro what it does where it is used.)
+      return at &&
+             !(at->isMacroID() && !argument.empty() &&
+               !llvm::isDigit(argument.front())) &&
+             after(*at, macroOf(fact, argument), out);
     };
     if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(target)) {
       const auto *function =
@@ -2264,15 +2276,6 @@ struct FixPlanner::Impl {
     return true;
   }
 
-  static core::LibraryMatch rowOf(const clang::CallExpr &call) {
-    const clang::FunctionDecl *callee = call.getDirectCallee();
-    if (callee == nullptr || callee->getIdentifier() == nullptr)
-      return {};
-    return core::LibrarySpec::shipped()
-        .lookup(callee->getName().str(), call.getNumArgs())
-        .value_or(core::LibraryMatch{});
-  }
-
   /// The type of a declaration's pointer behind `depth` others, as written.
   static clang::QualType behind(const clang::Decl *declaration,
                                 unsigned depth) {
@@ -2903,8 +2906,8 @@ struct FixPlanner::Impl {
         call != nullptr && call->getDirectCallee() != nullptr &&
         call->getDirectCallee()->getDeclName().isIdentifier() &&
         isLibrary(*call->getDirectCallee())) {
-      const auto match = core::LibrarySpec::shipped().lookup(
-          call->getDirectCallee()->getName().str(), call->getNumArgs());
+      const auto match =
+          libraryRowOf(*call->getDirectCallee(), call->getNumArgs());
       if (match && match->entry != nullptr && match->entry->resultOf &&
           *match->entry->resultOf < call->getNumArgs())
         return gives(call->getArg(*match->entry->resultOf), own, function,

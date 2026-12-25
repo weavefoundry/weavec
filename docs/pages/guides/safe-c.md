@@ -99,7 +99,7 @@ Each rule has [its own page](/reference/rules/), with an example that is rejecte
 weavec explain owner-leak
 ```
 
-The rules look at one function at a time and never try to prove your algorithm right. If one rejects code you believe is correct, the error says how to write it so that it passes. The exceptions are mistakes in the compiler, [listed below](#correct-code-that-is-rejected-today).
+The rules look at one function at a time and never try to prove your algorithm right. If one rejects code you believe is correct, the error says how to write it so that it passes. If it does not, that is a mistake in the compiler: please [report it](https://github.com/weavefoundry/weavec/issues).
 
 ## When code cannot be safe
 

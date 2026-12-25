@@ -101,6 +101,10 @@ struct Conversion {
   /// (c): the subtraction of the field's offset.
   const clang::BinaryOperator *arithmetic = nullptr;
 };
+/// Whether the program defines `function`: a C library function with a body
+/// (glibc's fortified inlines) is the library's all the same.
+[[nodiscard]] bool programDefines(const clang::FunctionDecl &function,
+                                  const clang::ASTContext &ast);
 /// Whether `size` counts whole objects of `type`: a multiple of its size, or
 /// `n * sizeof(T)` for a T of that size.
 [[nodiscard]] bool wholeObjects(const clang::Expr &size, clang::QualType type,
@@ -112,6 +116,20 @@ struct Conversion {
                                  const core::LibraryMatch &match,
                                  clang::QualType type,
                                  const clang::ASTContext &ast);
+/// RFC 0056 amendment 46: how a call of a C library function accesses the
+/// bytes behind `argument`, a `void *` written in the call.
+enum class VoidAccess : std::uint8_t {
+  /// It does not, or the row does not say which.
+  None,
+  /// It reads them, or sets them all to zero: no pointer among them is
+  /// forged.
+  Read,
+  /// It writes them.
+  Write
+};
+[[nodiscard]] VoidAccess voidAccess(const clang::CallExpr &call,
+                                    unsigned argument,
+                                    const clang::ASTContext &ast);
 [[nodiscard]] std::optional<Conversion>
 checkedConversion(const clang::CastExpr &cast, const clang::ASTContext &ast);
 /// §2.1: `D *` to the type of `D`'s first member (C), which needs no check.
@@ -129,6 +147,9 @@ public:
   /// The layout of `type` (an array's: its element's), made once; its key,
   /// or empty when the type has none (void, incomplete, a function).
   std::string layoutOf(clang::QualType type);
+  /// RFC 0056 amendment 46: bytes of no type, which a library call reads or
+  /// writes through a `void *`.
+  std::string layoutOfBytes(bool written);
   /// The layouts of the unit's allocated types and its globals.
   void collect(clang::TranslationUnitDecl &unitDecl);
   /// One site of `collect`'s walk, for a walk that is made anyway.
@@ -191,7 +212,7 @@ public:
                     std::uint64_t index);
   /// RFC 0056 §2: marks `*slot`, a pointer its parent reads, as an arrival
   /// of the pointee's type (once; nothing for a pointee with no layout).
-  void arrive(clang::Stmt **slot);
+  void arrive(clang::Stmt **slot, VoidAccess bytes);
   /// RFC 0056 amendment 45: `*slot` is `s->p++`, `*p -= n` or the like, a
   /// step of a pointer in memory: the value it reads is marked as an arrival
   /// and the step made from that.
@@ -230,7 +251,8 @@ private:
   clang::FunctionDecl *constantEvaluated = nullptr;
   /// The arrival's mark on `value`, a pointer `origin` holds; null for a
   /// pointee with no layout.
-  clang::Expr *arrivalMark(clang::Expr *value, const clang::Expr &origin);
+  clang::Expr *arrivalMark(clang::Expr *value, const clang::Expr &origin,
+                           VoidAccess bytes = VoidAccess::None);
   clang::Expr *call(llvm::StringRef name, clang::Expr *pointer,
                     std::uint64_t index, clang::SourceLocation at);
   llvm::StringMap<clang::FunctionDecl *> markers;
