@@ -2095,6 +2095,33 @@ conversion agents reported (S7). They override the body.
     with null when the program runs (amendment 49). What the rule could miss, a
     counter of 32 bits that comes round again, is a leak and nothing else.
     Test `test/Safe/ownership-built-list.c`.
+109. **A walker, and the node it left (amendments 34 and 38).** `while (p) {
+    n = p; p = p->next; free(n); }` is as common as `next = p->next;`, and
+    neither local was found to be an owner: `n` is read from a local, and `p`
+    is given up only to `n`. Both are, for their whole scope, if `n` is given
+    nothing but `p` (and null), the statement after each such assignment
+    moves `p` on to `p->next` or `n->next`, `n` is given up, and `p` is given
+    nothing but owners' places, what calls return as owners, null and those
+    links. Test `test/Safe/ownership-sorted.c`.
+110. **The first node, told by its place (amendment 35).** `if (cur ==
+    l->head)` says what `if (!prev)` does: the comparison with the place the
+    walk started at chooses between the two facts, in a test and in the
+    `if` that follows `n->next = cur;`. `prev = cur = l->head` starts a walk
+    in which `prev` is never null, so that where `cur` is the first node
+    `prev` is it too: only that comparison, no test of `prev`, tells the two
+    apart then. An assignment that gives the block on to `n->next` compares
+    a link of which nothing is known with null (amendment 49). Test
+    `test/Safe/ownership-sorted.c`.
+111. **Calls that change no global (§5 rule 3).** Any call of the program
+    ended what the function knew of a global list's place (`p` is read from
+    `head`), `n = make_node(v)` among them. One that the unit defines does
+    not, if neither it nor what it calls (a) changes an owner that it reached
+    but through its parameters (amendment 39), (b) calls what the unit does
+    not define and the library table does not have, or gives a library
+    function a function, or (c) gives a global pointer another value or takes
+    its address; and each argument through which it changes an owner is a
+    local that owns. Where a call did end it, the note names the call. Test
+    `test/Safe/ownership-sorted.c`.
 
 ## Measured gates
 

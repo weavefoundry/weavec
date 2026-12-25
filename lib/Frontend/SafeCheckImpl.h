@@ -406,6 +406,10 @@ struct OwnerChanges {
   };
   std::vector<Given> given;
   std::set<const clang::FunctionDecl *> callees;
+  /// Amendment 111: it calls what the unit does not define and the library
+  /// table does not have, or may give a pointer variable of the program
+  /// another value.
+  bool leaves = false;
 };
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
