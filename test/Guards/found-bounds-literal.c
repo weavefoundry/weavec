@@ -1,4 +1,4 @@
-// RFC 0056 amendment 50: a pointer one past a string literal is in no other
+// RFC 0056 amendment 51: a pointer one past a string literal is in no other
 // one, so that the bound found for it is the literal's.
 //
 // RUN: %weavec_cc -O0 %s -o %t && %t | FileCheck %s --check-prefix=GOOD

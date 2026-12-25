@@ -1198,14 +1198,6 @@ building it and from what S0 and the gates found. They override the body.
     a function compares `cur < end`, in a loop or not, as certain: a cursor
     over structs that declares nothing stops, and the annotation on a member
     is no bound that a use could break (`test/Driver/found-cursor.c`).
-50. **A byte after each literal (§3.1).** `c = *r->p++; if (c == '\0')
-    r->p--;` stopped with `bounds-conversion` in a correct program: the
-    linker lays string literals out one after another, so that a pointer one
-    past `"[abc"` is the first byte of the next literal, whose record answered
-    for it (amendment 49 rests on a pointer one past an object being in no
-    other). A mergeable constant that a unit records keeps one byte after it
-    now, which its record does not count. The linker no longer merges equal
-    literals of different units. Test `test/Guards/found-bounds-literal.c`.
 
     In C++ a reference is never an end: `f(*p)` through a position is checked
     where the reference is made.
@@ -1237,6 +1229,15 @@ building it and from what S0 and the gates found. They override the body.
     written do: no pointer of a typed object is among them. A parameter keeps
     the rule, as its count is another parameter. Test
     `test/Guards/found-bounds-generic.c`.
+51. **A byte after each literal (§3.1).** `c = *r->p++; if (c == '\0')
+    r->p--;` stopped with `bounds-conversion` in a correct program: the
+    linker lays string literals out one after another, so that a pointer one
+    past `"[abc"` is the first byte of the next literal, whose record answered
+    for it (amendment 49 rests on a pointer one past an object being in no
+    other). A mergeable constant that a unit records keeps one byte after it
+    now, which its record does not count. The linker no longer merges equal
+    literals of different units. Tests
+    `test/Guards/found-bounds-literal.c`, `found-bounds-table.c`.
 
 ## Measured gates
 
