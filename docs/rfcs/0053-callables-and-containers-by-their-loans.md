@@ -858,6 +858,31 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     reaches what the lambda's body changes, not each object it captured,
     as the lambda does by itself: `items_ | std::views::filter([this] …)`
     was `call-alias`.
+39. **What a lambda's body leaves behind (§1; RFC 0052 §5.1).** A call of a
+    lambda gives the views it captured by reference what the function can
+    see it store there. What the function cannot see is an error in the
+    body: a borrow of a local of the body, or one taken under a lock of it,
+    left in a captured view (`[&] { std::string s = …; last = s; }`), and a
+    borrow of a parameter stored in a member of the object the lambda
+    captured. A store in an element counts (`views[0] = …`,
+    `std::get<0>(pair) = …`). An assignment no condition guards replaces
+    what the view held, when the function calls the lambda itself. A
+    library function given the lambda may hand it an object it made for the
+    call, as a function of the program may: an element of a view that makes
+    its elements (`std::views::transform(name)`), what a projection or the
+    lambda's last call returned, or what an element was converted to
+    (`const std::string &` from a `const char *`).
+    `std::ranges::equal(a, b)` assigns neither range: what an algorithm of
+    `std::ranges` that has a result takes by a forwarding reference is no
+    out parameter.
+40. **A view in a class with a destructor (§5).** A member of a library class
+    (a `std::string_view`) in a class of the program whose destructor does
+    something was taken for the owner's own block, so that an object made
+    from a borrow held none: `Timer t(name); name.clear();` was accepted.
+    Only a library class keeps its blocks behind a class of its own.
+    Destroying an object runs a destructor of the program only if it, a
+    member, a base or what a library object holds has one, or is of a
+    polymorphic class; a constructor the program wrote is no reason.
 
 ## Measured gates
 

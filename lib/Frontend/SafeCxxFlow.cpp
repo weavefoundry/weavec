@@ -39,6 +39,7 @@
 #include "clang/Basic/Builtins.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
@@ -2130,10 +2131,25 @@ private:
 
   /// A parameter through which the callee may assign what it is given:
   /// a reference or pointer to what is not `const`.
+  /// (What an algorithm of `std::ranges` that has a result takes by a
+  /// forwarding reference is a range, of which it takes the ends; `swap`,
+  /// which has none, assigns.)
   [[nodiscard]] static bool outParameter(const clang::ParmVarDecl *parameter) {
     if (parameter == nullptr)
       return false;
     const clang::QualType type = parameter->getType();
+    if (const auto *callee =
+            llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
+        callee != nullptr && isStandard(*callee) && inRanges(*callee) &&
+        !callee->getReturnType()->isVoidType())
+      if (const clang::FunctionDecl *pattern =
+              callee->getTemplateInstantiationPattern();
+          pattern != nullptr &&
+          parameter->getFunctionScopeIndex() < pattern->getNumParams() &&
+          pattern->getParamDecl(parameter->getFunctionScopeIndex())
+              ->getType()
+              ->isRValueReferenceType())
+        return false;
     return (type->isLValueReferenceType() || type->isPointerType()) &&
            !type->getPointeeType().isConstQualified();
   }
@@ -2785,6 +2801,18 @@ private:
               "callable that captures by value");
         return;
       }
+      // What a function gives a lambda, no caller sees kept in a member of
+      // the object the lambda captured.
+      if (viewTarget && toThis && writtenAs != nullptr &&
+          parameter != nullptr && ownLocal(*parameter)) {
+        error(at, rule::Escape,
+              where + " would keep a borrow of the parameter " +
+                  nameOf(loan.root) + ", which is lent for the call only",
+              at,
+              "store a copy that owns its data, or an index; or let the "
+              "lambda return it and store it outside");
+        return;
+      }
       // In the function's own view member, any parameter it borrowed; in
       // what another object keeps, one that could be a temporary.
       const bool lent = parameter != nullptr &&
@@ -3364,8 +3392,17 @@ private:
     if (member == nullptr || !kinds.accessor(method))
       return false;
     const clang::QualType result = method.getReturnType();
-    if (!result->isLValueReferenceType() && !result->isPointerType())
-      return false;
+    if (!result->isLValueReferenceType() && !result->isPointerType()) {
+      // (`it != v.end()`: an iterator that is only compared.)
+      const clang::Stmt *up = parents.getParentIgnoreParens(member);
+      while (up != nullptr &&
+             llvm::isa<clang::ImplicitCastExpr, clang::MaterializeTemporaryExpr,
+                       clang::CXXBindTemporaryExpr>(up))
+        up = parents.getParentIgnoreParens(up);
+      const auto *compares =
+          llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(up);
+      return compares != nullptr && compares->isComparisonOp();
+    }
     (void)object;
     return constUse(member, result->isPointerType() && !pointer, false, depth,
                     numbers);
@@ -5651,7 +5688,8 @@ private:
       const bool view = kinds.tracked(held) && writes;
       if (!view && !CxxKinds::anyCallable(variable->getType()) &&
           !kinds.mutableOwners(held) &&
-          lambdaReads(lambda, *variable, 0, /*numbers=*/true))
+          ((held.isConstQualified() && kinds.frozenViews(held)) ||
+           lambdaReads(lambda, *variable, 0, /*numbers=*/true)))
         continue;
       if (byReference)
         objects.add(object(flow, given));
@@ -5678,7 +5716,32 @@ private:
     llvm::SmallSetVector<const clang::FieldDecl *, 2> members;
     /// It names a parameter of the lambda that refers to something.
     bool given = false;
+    /// Each call of the lambda assigns all of `into`, from other things.
+    bool whole = false;
   };
+
+  /// The assignments among the statements of a lambda's body that no
+  /// condition guards, and no `return` precedes.
+  static void
+  assignsAlways(const clang::Stmt *body,
+                llvm::SmallPtrSetImpl<const clang::Stmt *> &always) {
+    const auto *block = llvm::dyn_cast_or_null<clang::CompoundStmt>(body);
+    if (block == nullptr)
+      return;
+    for (const clang::Stmt *statement : block->body()) {
+      if (llvm::isa<clang::DeclStmt>(statement))
+        continue;
+      const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+      if (expression == nullptr)
+        return;
+      expression = strip(expression);
+      const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(expression);
+      const auto *call = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expression);
+      if ((binary != nullptr && binary->getOpcode() == clang::BO_Assign) ||
+          (call != nullptr && call->getOperator() == clang::OO_Equal))
+        always.insert(expression);
+    }
+  }
 
   /// What an expression of a lambda's body names, through the locals of the
   /// body it is computed from.
@@ -5713,12 +5776,14 @@ private:
 
   void viewsStored(const clang::Stmt *statement,
                    llvm::SmallVectorImpl<ViewStored> &found,
+                   const llvm::SmallPtrSetImpl<const clang::Stmt *> &always,
                    unsigned depth = 0) {
     if (statement == nullptr || depth > 4)
       return;
     const auto note = [&](const clang::Expr *into,
                           llvm::ArrayRef<const clang::Expr *> from) {
       into = strip(into)->IgnoreParenImpCasts();
+      const bool part = llvm::isa<clang::MemberExpr>(into);
       while (const auto *access = llvm::dyn_cast<clang::MemberExpr>(into)) {
         if (access->isArrow())
           return;
@@ -5729,16 +5794,27 @@ private:
           named != nullptr && named->refersToEnclosingVariableOrCapture()
               ? variableOf(*named)
               : nullptr;
-      if (variable == nullptr || !kinds.tracked(variable->getType()))
-        return;
-      ViewStored stored;
-      stored.into = variable->getCanonicalDecl();
-      llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
-      for (const clang::Expr *each : from)
-        storedFrom(each, stored, seen);
-      stored.from.remove(stored.into);
-      if (stored.given || !stored.from.empty() || !stored.members.empty())
-        found.push_back(std::move(stored));
+      // (Or an element of one: `views[0] = name`, `std::get<0>(pair)`.)
+      Changes changed;
+      if (named == nullptr)
+        noteChanged(into, changed);
+      else if (variable != nullptr)
+        changed.variables.insert(variable->getCanonicalDecl());
+      for (const clang::VarDecl *each : changed.variables) {
+        if (!kinds.tracked(each->getType()))
+          continue;
+        ViewStored stored;
+        stored.into = each;
+        llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
+        for (const clang::Expr *source : from)
+          storedFrom(source, stored, seen);
+        stored.whole = named != nullptr && !part &&
+                       !stored.from.contains(each) &&
+                       always.contains(statement);
+        stored.from.remove(each);
+        if (stored.given || !stored.from.empty() || !stored.members.empty())
+          found.push_back(std::move(stored));
+      }
     };
     if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(statement);
         binary != nullptr && binary->getOpcode() == clang::BO_Assign)
@@ -5769,8 +5845,9 @@ private:
         if (inner == nullptr)
           continue;
         llvm::SmallVector<ViewStored, 2> nested;
+        const llvm::SmallPtrSet<const clang::Stmt *, 1> none;
         for (const clang::Stmt *instance : bodiesOf(*inner))
-          viewsStored(instance, nested, depth + 1);
+          viewsStored(instance, nested, none, depth + 1);
         for (ViewStored &each : nested) {
           llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
           if (std::exchange(each.given, false))
@@ -5784,7 +5861,98 @@ private:
     if (llvm::isa<clang::LambdaExpr>(statement))
       return;
     for (const clang::Stmt *child : statement->children())
-      viewsStored(child, found, depth);
+      viewsStored(child, found, always, depth);
+  }
+
+  /// RFC 0053, amendment 39: the variables a lambda captured that hold
+  /// borrows and that its body assigns or adds to, and where first.
+  using Assignments =
+      llvm::MapVector<const clang::VarDecl *, clang::SourceLocation>;
+  void lambdaAssigns(const clang::Stmt *statement, Assignments &found,
+                     unsigned depth = 0) {
+    if (statement == nullptr || depth > 4)
+      return;
+    const auto note = [&](const clang::Expr *place, clang::SourceLocation at) {
+      Changes changed;
+      noteChanged(place, changed);
+      for (const clang::VarDecl *variable : changed.variables)
+        if (kinds.tracked(variable->getType()))
+          found.insert({variable, at});
+    };
+    const auto runs = [&](const clang::Expr *callable) {
+      if (const clang::LambdaExpr *inner = lambdaOf(callable))
+        for (const clang::Stmt *instance : bodiesOf(*inner))
+          lambdaAssigns(instance, found, depth + 1);
+    };
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(statement);
+        binary != nullptr && binary->getOpcode() == clang::BO_Assign) {
+      note(binary->getLHS(), binary->getOperatorLoc());
+    } else if (const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+               expression != nullptr &&
+               llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(
+                   expression)) {
+      const Call call = describe(*expression);
+      if (call.object != nullptr && changing(call))
+        note(call.object, call.at);
+      for (const Call::Argument &argument : call.arguments) {
+        if (outParameter(argument.parameter))
+          note(addressed(argument.expression), call.at);
+        runs(argument.expression);
+      }
+      if (call.object != nullptr)
+        runs(call.object);
+    }
+    for (const clang::Stmt *child : statement->children())
+      lambdaAssigns(child, found, depth);
+  }
+
+  /// Amendment 39: what a lambda's body leaves in the variables it captured
+  /// outlives the call (its own copies too, which its next call reads): no
+  /// borrow of a local of the body, nor one taken under a lock of it.
+  void leaves(const Flow &flow) {
+    if (writtenAs == nullptr || !emit)
+      return;
+    Assignments assignments;
+    lambdaAssigns(&body, assignments);
+    for (const auto &[variable, at] : assignments) {
+      const auto found = flow.borrows.find(variable);
+      if (found == flow.borrows.end() || ownLocal(*variable))
+        continue;
+      const std::string name = "'" + variable->getNameAsString() + "'";
+      const auto outlives = [&](const Root &root) {
+        error(at, rule::Escape,
+              "a borrow of " + nameOf(root) + " is stored in " + name +
+                  ", which outlives it",
+              at,
+              "store a copy that owns its data, or an index; what the lambda "
+              "makes ends with its call");
+      };
+      const End &end = found->second.end;
+      if (end.why == End::Why::Destroyed) {
+        outlives(end.root);
+        continue;
+      }
+      if (end.why != End::Why::None) {
+        reportStale(*variable, at, end);
+        continue;
+      }
+      for (const Loan &loan : found->second.loans) {
+        if (loan.root.kind == RootKind::Guard) {
+          const clang::VarDecl *guard = loan.root.guard();
+          if (guard == nullptr || !ownLocal(*guard))
+            continue;
+          error(at, rule::Escape,
+                "a borrow of a locked member is stored in " + name +
+                    ", which outlives the lock " + nameOf(loan.root),
+                at, "store a copy: values leave a lock by copy or by move");
+          break;
+        }
+        if (localRoot(loan.root)) {
+          outlives(loan.root);
+          break;
+        }
+      }
+    }
   }
 
   /// Whether a view of type `view` could name what an object of type `given`
@@ -5797,13 +5965,123 @@ private:
     return record == nullptr || kinds.mayBorrow(record, given);
   }
 
+  /// The type of what an iterator, or the iterator of a range, names, as
+  /// its `*` returns it; null if it has none or it is not known.
+  [[nodiscard]] clang::QualType elementOf(clang::QualType type) const {
+    type = type.getNonReferenceType();
+    if (const clang::ArrayType *array = ast.getAsArrayType(type))
+      return ast.getLValueReferenceType(array->getElementType());
+    const auto returns = [&](clang::QualType of, clang::DeclarationName name) {
+      const clang::CXXRecordDecl *record = of->getAsCXXRecordDecl();
+      const clang::CXXMethodDecl *found = nullptr;
+      const auto find = [&](const clang::CXXRecordDecl *each) {
+        for (const clang::NamedDecl *member : each->lookup(name))
+          if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(member);
+              method != nullptr && method->getNumParams() == 0 &&
+              !method->getReturnType()->isUndeducedType())
+            found = method;
+        return found == nullptr;
+      };
+      if (record != nullptr && record->hasDefinition() && find(record))
+        record->forallBases(find);
+      return found != nullptr ? found->getReturnType() : clang::QualType();
+    };
+    // (A range is what a range-based `for` takes.)
+    if (const clang::QualType begin = returns(type, &ast.Idents.get("begin"));
+        !begin.isNull())
+      type = begin.getNonReferenceType();
+    if (type->isPointerType())
+      return ast.getLValueReferenceType(type->getPointeeType());
+    return returns(type,
+                   ast.DeclarationNames.getCXXOperatorName(clang::OO_Star));
+  }
+
+  /// Whether the library function a lambda is passed to may give one of the
+  /// lambda's parameters an object it made for the call: an element of a
+  /// view that makes them (`std::views::transform(f)`), what a projection
+  /// returns or what the last call of the lambda did, or what an element is
+  /// converted to.
+  [[nodiscard]] bool handsTemporaries(const Call &call,
+                                      const clang::Expr *callable,
+                                      const clang::LambdaExpr &lambda) {
+    const clang::FunctionDecl *called = lambda.getCallOperator();
+    if (const clang::FunctionTemplateDecl *pattern =
+            called->getDescribedFunctionTemplate()) {
+      const auto instances = pattern->specializations();
+      called = instances.empty() ? nullptr : *instances.begin();
+    }
+    if (called == nullptr)
+      return true;
+    // One of the lambda's parameters names, or could name a part of, what
+    // is made.
+    const auto takes = [&](clang::QualType made) {
+      return !made->isVoidType() &&
+             llvm::any_of(called->parameters(), [&](const auto *parameter) {
+               const clang::QualType type =
+                   parameter->getType().getNonReferenceType();
+               return (parameter->getType()->isReferenceType() &&
+                       CxxKinds::related(made, type)) ||
+                      (kinds.tracked(type) && !kinds.tracked(made) &&
+                       couldName(type, made));
+             });
+    };
+    const auto byValue = [&](clang::QualType result) {
+      return !result->isReferenceType() && takes(result);
+    };
+    const clang::QualType result = called->getReturnType();
+    if (call.callee != nullptr &&
+        CxxKinds::related(call.callee->getReturnType(), result) &&
+        byValue(result))
+      return true;
+    llvm::SmallVector<clang::QualType, 2> elements;
+    for (const Call::Argument &argument : call.arguments) {
+      const clang::Expr *given = argument.expression;
+      if (given == callable || llvm::isa<clang::CXXDefaultArgExpr>(given))
+        continue;
+      const clang::QualType type = given->getType().getNonReferenceType();
+      if (const clang::LambdaExpr *other = lambdaOf(given)) {
+        if (const clang::QualType made =
+                other->getCallOperator()->getReturnType();
+            made->isUndeducedType() || made->isDependentType() || byValue(made))
+          return true;
+        continue;
+      }
+      const clang::QualType pointed =
+          type->isFunctionPointerType() ? type->getPointeeType() : type;
+      if (const auto *signature = pointed->getAs<clang::FunctionType>()) {
+        if (byValue(signature->getReturnType()))
+          return true;
+        continue;
+      }
+      const clang::QualType element = elementOf(type);
+      if (element.isNull() ? rangeView(type) : byValue(element))
+        return true;
+      if (!element.isNull())
+        elements.push_back(element.getNonReferenceType());
+    }
+    return !elements.empty() &&
+           llvm::any_of(called->parameters(), [&](const auto *parameter) {
+             const clang::QualType type = parameter->getType();
+             return type->isReferenceType() &&
+                    llvm::none_of(elements, [&](clang::QualType element) {
+                      return CxxKinds::related(element,
+                                               type.getNonReferenceType());
+                    });
+           });
+  }
+
   /// RFC 0052 §5.1: a call of `lambda` with `given` stores views in the
   /// views it captured by reference, as an out parameter's callee does.
   void storesViews(Flow &flow, const clang::LambdaExpr &lambda,
                    const Call &call, const clang::Expr *callable) {
     llvm::SmallVector<ViewStored, 2> all;
-    for (const clang::Stmt *instance : bodiesOf(lambda))
-      viewsStored(instance, all);
+    // (Only a call of the lambda itself is known to run it.)
+    llvm::SmallPtrSet<const clang::Stmt *, 4> always;
+    const auto bodies = bodiesOf(lambda);
+    if (bodies.size() == 1 && callable != nullptr && callable == call.object)
+      assignsAlways(bodies.front(), always);
+    for (const clang::Stmt *instance : bodies)
+      viewsStored(instance, all, always);
     if (all.empty())
       return;
     llvm::SmallVector<const clang::Expr *, 4> given;
@@ -5815,18 +6093,27 @@ private:
     // A function of the program the lambda is passed to may give it a view of
     // a local of its own; one of the library gives it what it was given.
     const bool passed = callable != nullptr && callable != call.object &&
-                        (call.callee == nullptr || !isLibrary(*call.callee));
+                        (call.callee == nullptr || !isLibrary(*call.callee) ||
+                         handsTemporaries(call, callable, lambda));
     for (const ViewStored &each : all) {
       const clang::QualType into = each.into->getType();
+      // (A function object of the library, `std::ranges::for_each`, by its
+      // name.)
+      const std::string by =
+          call.object != nullptr && call.object != callable &&
+                  call.method != nullptr &&
+                  call.method->getOverloadedOperator() == clang::OO_Call
+              ? spell(call.object, ast)
+              : called(call.callee);
       if (passed && each.given)
         error(call.at, rule::Escape,
-              "the lambda keeps what " + called(call.callee) +
-                  " gives it in '" + each.into->getNameAsString() + "', and " +
-                  called(call.callee) + " may end it before it returns",
+              "the lambda keeps what " + by + " gives it in '" +
+                  each.into->getNameAsString() + "', and " + by +
+                  " may end it before it returns",
               lambda.getBeginLoc(),
               "keep a copy that owns its data ('std::string') or an index, or "
               "let " +
-                  called(call.callee) + " return what it finds");
+                  by + " return what it finds");
       Value value;
       const auto add = [&](const Value &objects, clang::QualType type) {
         type = type.getNonReferenceType();
@@ -5861,9 +6148,15 @@ private:
                    couldName(into, argument->getType()))
             value.add(object(flow, argument).inside());
         }
-      // (Into a local, or what a reference local names.)
+      // (Into a local, or what a reference local names; `[q = &p]` and
+      // `[&q = p]` name `p`.)
       Value targets =
           into->isReferenceType() ? borrowOf(flow, *each.into) : at(*each.into);
+      if (each.into->isInitCapture() && each.into->hasInit()) {
+        const clang::Expr *init = each.into->getInit();
+        targets =
+            into->isReferenceType() ? object(flow, init) : points(flow, init);
+      }
       for (const Loan &target : targets.loans) {
         const clang::VarDecl *local = target.root.variable();
         if (local == nullptr || !kinds.tracked(local->getType()) ||
@@ -5871,6 +6164,8 @@ private:
                 into.getNonReferenceType()->isPointerType())
           continue;
         Borrow &borrow = flow.borrows[local];
+        if (each.whole && local == each.into)
+          borrow = {.loans = {}, .reference = false, .end = {}};
         for (const Loan &loan : value.loans)
           if (loan.root.variable() != local &&
               !llvm::is_contained(borrow.loans, loan))
@@ -6069,10 +6364,11 @@ private:
             type->getAsCXXRecordDecl());
     return depth < 4 && specialization != nullptr &&
            isLibrary(*specialization) && !kinds.holdsThread(type) &&
-           llvm::any_of(CxxKinds::typeArguments(*specialization),
-                        [&](clang::QualType argument) {
-                          return keepsCallables(argument, depth + 1);
-                        });
+           llvm::any_of(
+               CxxKinds::typeArguments(*specialization),
+               [&](clang::QualType argument) {
+                 return keepsCallables(argument, depth + 1);
+               });
   }
 
   /// A lambda, or a class with a call operator that erases
@@ -7452,7 +7748,7 @@ private:
         if (const clang::CXXDestructorDecl *run =
                 destructor->getDestructorDecl(ast);
             run != nullptr &&
-            kinds.runsProgram(ast.getCanonicalTagType(run->getParent()))) {
+            kinds.endsInProgram(ast.getCanonicalTagType(run->getParent()))) {
           const clang::SourceLocation at =
               automatic ? automatic->getTriggerStmt()->getEndLoc()
                         : run->getLocation();
@@ -7517,6 +7813,7 @@ private:
   /// §5: a member moved out of `*this`, or out of a parameter taken by
   /// lvalue reference, is assigned again before the function returns.
   void exitChecks(const Flow &flow, clang::SourceLocation at) {
+    leaves(flow);
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
     const bool mayLeave =
         llvm::isa<clang::CXXDestructorDecl>(&function) ||

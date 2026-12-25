@@ -21,8 +21,8 @@ void loops(std::vector<int> &v) { for (int &x : v | std::views::filter(big)) x +
 void iterator(std::vector<int> &v) { auto view = v | std::views::take(3); auto it = view.begin(); v.push_back(1); use(*it); } // expected-error {{'it' points into 'v', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
 void found(std::vector<int> &v) { auto view = std::views::take(v, 2); auto it = std::ranges::find(view, 2); v.push_back(1); use(*it); } // expected-error {{'it' points into 'v', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
 void front(std::vector<int> &v) { int &x = (v | std::views::take(1)).front(); v.push_back(1); use(x); } // expected-error {{'x' points into 'v', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
-void grows(std::vector<int> &v) { for (int x : v | std::views::filter(big)) v.push_back(x); } // expected-error {{the loop over 'the range' continues after 'push_back' may have changed 'v' [weavec-safe:stale-borrow]}}
-void chained(std::vector<int> &v) { for (int x : v | std::views::filter(big) | std::views::take(4)) v.push_back(x); } // expected-error {{the loop over 'the range' continues after 'push_back' may have changed 'v' [weavec-safe:stale-borrow]}}
+void grows(std::vector<int> &v) { for (int x : v | std::views::filter(big)) v.push_back(x); } // expected-error {{the loop over 'v | std::views::filter(big)' continues after 'push_back' may have changed 'v' [weavec-safe:stale-borrow]}}
+void chained(std::vector<int> &v) { for (int x : v | std::views::filter(big) | std::views::take(4)) v.push_back(x); } // expected-error {{the loop over 'v | std::views::filter(big) | std::vi...' continues after 'push_back' may have changed 'v' [weavec-safe:stale-borrow]}}
 auto returned() { std::vector<int> v; return v | std::views::take(1); } // expected-error {{'v | std::views::take(1)' holds a borrow of 'v' and is returned [weavec-safe:escape]}}
 
 // One that keeps the position it found.

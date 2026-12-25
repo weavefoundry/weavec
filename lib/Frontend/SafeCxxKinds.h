@@ -171,10 +171,11 @@ public:
             type->getAsCXXRecordDecl());
     return depth < 8 && specialization != nullptr &&
            isLibrary(*specialization) &&
-           llvm::any_of(typeArguments(*specialization),
-                        [&](clang::QualType argument) {
-                          return holdsThread(argument, depth + 1);
-                        });
+           llvm::any_of(
+               typeArguments(*specialization),
+               [&](clang::QualType argument) {
+                 return holdsThread(argument, depth + 1);
+               });
   }
 
   /// §3: the thread start `expression` is, with what it gives the thread:
@@ -1467,8 +1468,12 @@ public:
   /// of it. An object of one of `record`'s type arguments is not: a
   /// `std::string_view` in a `std::variant` points where it was told to,
   /// although the variant has a destructor for another alternative's sake.
+  /// Nor is a member of a class of the program, whatever its destructor
+  /// does: only the library keeps its own blocks behind a class of its own.
   [[nodiscard]] static bool privatePart(const clang::CXXRecordDecl &record,
                                         const clang::CXXRecordDecl *part) {
+    if (!isLibrary(record))
+      return false;
     // (Its own arguments, or those of the class it is nested in: the
     // anonymous union of a `std::expected`.)
     for (const clang::DeclContext *context = &record;
@@ -1593,6 +1598,48 @@ public:
            llvm::any_of(record.fields(), [&](const clang::FieldDecl *field) {
              return runsProgram(field->getType());
            });
+  }
+
+  /// The same, of destroying an object of `type` alone: it runs a destructor
+  /// the program wrote, or may (that of a class derived from a polymorphic
+  /// one a smart pointer owns).
+  [[nodiscard]] bool endsInProgram(clang::QualType type) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (type->isPointerType())
+      return false;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || record->isLambda())
+      return false;
+    return held(endings, record, [&] {
+      if (isLibrary(*record)) {
+        const auto *specialization =
+            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+        return specialization != nullptr &&
+               llvm::any_of(
+                   typeArguments(*specialization),
+                   [&](clang::QualType argument) {
+                     const clang::CXXRecordDecl *owned =
+                         argument->getAsCXXRecordDecl();
+                     return endsInProgram(argument) ||
+                            (owned != nullptr && owned->hasDefinition() &&
+                             !isLibrary(*owned) && owned->isPolymorphic() &&
+                             !owned->hasAttr<clang::FinalAttr>());
+                   });
+      }
+      const clang::CXXDestructorDecl *destructor = record->getDestructor();
+      return (destructor != nullptr && destructor->isUserProvided()) ||
+             llvm::any_of(record->bases(),
+                          [&](const clang::CXXBaseSpecifier &base) {
+                            return endsInProgram(base.getType());
+                          }) ||
+             llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+               return endsInProgram(field->getType());
+             });
+    });
   }
 
   /// The note of a kept callable's `escape` (RFC 0052 §9).
@@ -2140,6 +2187,7 @@ private:
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfOwners;
   Held mutables;
   Held programs;
+  Held endings;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> erasures;
   llvm::DenseMap<const clang::CXXMethodDecl *, bool> accessors;
   llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
