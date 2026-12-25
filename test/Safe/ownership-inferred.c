@@ -172,6 +172,23 @@ struct node *WEAVEC_OWNED heap_pop(struct heap *h) {
 }
 
 #ifndef RUN
+// A local is lent the block on one path only: on the other the place is full.
+void lent_on_one(struct list *l, struct node *WEAVEC_OWNED x, int c) {
+  struct node *n = l->head;
+  if (c)
+    n = NULL;
+  l->head = x; // expected-error {{'l->head' is assigned over while it may still own its block}}
+  free(n); // expected-error 0+ {{weavec-safe:}}
+}
+void null_on_one(struct list *l, struct node *WEAVEC_OWNED x) {
+  struct node *n = l->head;
+  if (n)
+    n = NULL;
+  if (!n)
+    l->head = x; // expected-error {{'l->head' is assigned over while it may still own its block}}
+  else
+    free(x);
+}
 struct node *WEAVEC_OWNED heap_pop_kept(struct heap *h) {
   struct node *top = h->a[0];
   h->a[0] = h->a[--h->n]; // expected-error {{'h->a[--h->n]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
@@ -285,7 +302,7 @@ int main(void) {
   for (int i = 0; i < 5; i++)
     t = tree_remove(t, i);
   if (t)
-    return 5;
+    abort();
   struct heap h = {0};
   for (int i = 0; i < 3; i++) {
     struct list l = {0};

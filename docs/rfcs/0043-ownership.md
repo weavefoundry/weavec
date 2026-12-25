@@ -1610,6 +1610,15 @@ conversion agents reported (S7). They override the body.
     elements of an array inside a struct was not checked, so that it could
     store a borrow there. Tests `test/Safe/ownership-walk.c`,
     `ownership-elements-only.c`.
+42. **Results that are the callee's locals (amendment 26).** What a call leaves
+    below its argument, by its result, was read at the callee's end, where the
+    local that `return n;` names is gone and counts as null. A `pop` that
+    returns a node was taken never to, so that under `if ((n = pop(q)))` the
+    rest of the queue was believed empty: a leak was not seen, nor anything
+    under a test of `q->head`. It is now read before the `return`, which also
+    says that the queue is empty where `pop` returns null: `while ((n =
+    pop(q))) node_free(n);` leaves an empty queue. Test
+    `test/Safe/ownership-outcomes.c`.
 
 ## Measured gates
 

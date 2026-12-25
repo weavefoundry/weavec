@@ -299,9 +299,21 @@ written by hand.
    `test/Driver/safe-fix-release.c`.
 4. **A member that was moved out before (§1).** `node_free` releases a node
    whose `next` may still own the rest of the list. Where every call in the file
-   stands right after `x->next = NULL;` for the node it gives, the fix is `if
-   (n->next) abort();` before the release, which the rules read as proof, and
-   which stops the program if a later caller forgets.
+   gives it a node whose `next` is null, by the flow of the function that calls,
+   the fix is `if (n->next) abort();` before the release, which the rules read
+   as proof, and which stops the program if a later caller forgets.
+5. **An owner that a call emptied (§1).** `while (q.count) msg_free(pop(&q));`
+   leaves `q.head` null, which no rule sees. Where an owner may still hold its
+   block at a return, a scope's end, a release or an assignment, and since a
+   block was last put there a function of the file was given what it is in that
+   empties it, the fix is `if (q.head) abort();` before that. A function empties
+   a member if it, or one it calls, assigns null to it, or goes along it (`q->head
+   = n->next`) in a loop, its own or the caller's. Nothing is written inside that
+   loop, where the rest may still be there, nor where the last call may have put
+   a block there. The function that empties it is `WEAVEC_DROPS` instead where
+   its own flow shows it. A real leak gets the release of amendment 3, and never
+   with a function that frees one node of a list that may have more. Test
+   `test/Driver/safe-fix-stop.c`.
 
 ## Measured gates
 

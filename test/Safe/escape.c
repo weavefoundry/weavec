@@ -207,7 +207,7 @@ WEAVEC_SAFE void by_value(struct view v) {
   kept = v.text;                  // expected-error {{'v' is borrowed for this call and cannot be stored}}
 }
 // A struct that points into what it was made from, by a function of the file.
-static struct view view_of(const char *text) {
+WEAVEC_SAFE static struct view view_of(const char *text) {
   struct view v = {text};
   return v;
 }

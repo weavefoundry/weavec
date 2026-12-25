@@ -55,7 +55,7 @@ static int add_named(struct list *l, const char *path, long size) {
 int main(void) {
   struct list l = {0};
   if (add(&l, "a", 2) || add_named(&l, "bb", 3))
-    return 1;
+    abort();
   long total = 0;
   for (size_t i = 0; i < l.n; i++) {
     printf("%s ", l.v[i].path);
