@@ -581,7 +581,7 @@ public:
     if (const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
             call->getDirectCallee());
         method != nullptr && method->isCopyAssignmentOperator() &&
-        !(method->isUserProvided() && !isLibrary(*method)))
+        (!method->isUserProvided() || isLibrary(*method)))
       copied(call->getArg(0)->getType(), call->getOperatorLoc());
     return true;
   }
@@ -614,8 +614,8 @@ public:
           llvm::any_of(
               made->asArray(), [&](const clang::TemplateArgument &argument) {
                 return argument.getKind() == clang::TemplateArgument::Type &&
-                       ast.hasSameUnqualifiedType(argument.getAsType(),
-                                                  given->getType());
+                       clang::ASTContext::hasSameUnqualifiedType(
+                           argument.getAsType(), given->getType());
               }))
         copied(given->getType(), given->getExprLoc());
   }

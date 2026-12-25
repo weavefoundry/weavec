@@ -1482,6 +1482,16 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     was a hole, by reference (`[&] { return *it; }`): it is an error if it
     points into what the body of the callee changes.
     (`test/Safe/cxx-callback-reads.cpp`, `cxx-accepted-forms.cpp`)
+96. **A lambda that captured a copy of a callable (§3).** `[f = other] { f(); }`
+    holds what `other` captured, but was taken to own it where it was stored in
+    another object (`bus.on = [f] { f(); }`), so that a local captured by
+    reference was used after its scope. The callables a lambda captured by copy,
+    alone or in a struct, are now judged as if they were stored themselves. With
+    libc++, whose `std::function` takes its callable by value, the same was
+    missed where one is returned, and a callable in a struct where an iterator
+    of a `std::vector` leads to it. An algorithm that fills an output
+    (`std::copy`) stores nothing in the range it reads.
+    (`test/Safe/cxx-copies-of-callables.cpp`)
 
 ## Measured gates
 

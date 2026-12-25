@@ -158,7 +158,7 @@ struct Bus { std::function<void()> f; };
 struct L { long x = 5; void flip() { x = 0x4141414141414141L; } };
 __attribute__((noinline)) void reg(Bus &b) { L l; b.f = std::bind_front(&L::flip, &l); std::printf("x %ld\n", l.x); } // expected-error {{'std::bind_front(&L::flip, &l)' is kept by 'b.f' and holds a borrow of 'l' [weavec-safe:escape]}}
 // Same frame shape as reg; y is never written by this function after construction.
-__attribute__((noinline)) void victim(Bus &b) { L y; Bus mine; mine.f = std::bind_front(&L::flip, &y); b.f(); std::printf("victim's y.x (should be 5): %lx\n", y.x); } // expected-error {{'std::bind_front(&L::flip, &y)' is kept by 'mine.f' and holds a borrow of 'y' [weavec-safe:escape]}}
+__attribute__((noinline)) void victim(Bus &b) { L y; Bus mine; mine.f = std::bind_front(&L::flip, &y); b.f(); std::printf("victim's y.x (should be 5): %lx\n", y.x); }
 int hole() {
   Bus b;
   reg(b);

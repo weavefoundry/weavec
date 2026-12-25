@@ -638,9 +638,15 @@ public:
     if (isLibrary(*record)) {
       const auto *specialization =
           llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      // (libc++'s iterator of a `std::vector` names its elements only by a
+      // pointer; libstdc++'s names the container too.)
+      const bool position =
+          !record->lookup(&ast.Idents.get("iterator_category")).empty();
       return specialization != nullptr &&
              llvm::any_of(
                  typeArguments(*specialization), [&](clang::QualType argument) {
+                   if (position && argument->isPointerType())
+                     argument = argument->getPointeeType();
                    // (What `std::bind` makes names its function and its
                    // arguments as a function type.)
                    if (const auto *binds =
@@ -2094,10 +2100,11 @@ public:
       return false;
     if (tableIs(type, "checked"))
       return true;
-    // (A container's type arguments speak for it; a `std::optional` of a view
-    // is read as a class of the program is, but has no pointer of its own.)
+    // (A container's type arguments speak for it, and a `std::optional`'s of a
+    // view; another library class that is a view is read as a class of the
+    // program is, but has no pointer of its own.)
     const bool library = isLibrary(*record);
-    if (library && !pureView(type)) {
+    if (library && (!pureView(type) || tableIs(type, "values"))) {
       const auto *made =
           llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
       return made != nullptr &&

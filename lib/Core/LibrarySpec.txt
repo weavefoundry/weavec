@@ -266,9 +266,8 @@
 #   nullable (RFC 0053, amendment 51): an object that converts to false, or
 #   equals nullptr, holds nothing (std::unique_ptr, std::optional).
 #   values (RFC 0053, amendment 94): an object that holds objects of its type
-#   arguments, and nothing of another object that these do not (std::tuple),
-#   or refers to one of its argument (std::reference_wrapper); an iterator
-#   holds a place in its container.
+#   arguments, and nothing of another object that these do not (std::tuple);
+#   an iterator holds a place in its container.
 #   consumes (RFC 0052, amendment 21): an iterator that gives its elements
 #   to be moved from (std::move_iterator).
 #   deferred (RFC 0046, amendment 33): a tag with which a guard is made
@@ -1896,7 +1895,6 @@ class std::pair : values;
 class std::array : values;
 class std::variant : values;
 class std::expected : values;
-class std::reference_wrapper : values;
 class std::optional : values, nullable, resets(reset), makes(emplace);
 
 #============================================================================

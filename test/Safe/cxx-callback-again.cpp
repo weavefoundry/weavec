@@ -9,6 +9,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 struct Nm {
@@ -178,7 +179,7 @@ void no23(V &v) {
   });
 }
 void no24(V &v) {
-  v.r.vecs([&v](Nm &) { std::exchange(v.r.w, {}); }); // expected-error {{no member named 'exchange' in namespace 'std'; did you mean 'std::__atomic_impl::exchange'?}} expected-error {{no matching function for call to 'exchange'}} expected-error {{the lambda may change 'v.r', which is passed with it [weavec-safe:call-alias]}}
+  v.r.vecs([&v](Nm &) { std::exchange(v.r.w, {}); }); // expected-error {{the lambda may change 'v.r', which is passed with it [weavec-safe:call-alias]}}
 }
 void no25(V &v) {
   v.r.vecs([p = &v](Nm &) { p->r.w.clear(); }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
