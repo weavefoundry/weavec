@@ -110,6 +110,12 @@ class Checker:
         self.env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.environ.get("HOME", "/tmp"),
                     "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
 
+    def check_runs(self, program: Path, *args: str, what: str) -> None:
+        """That a program ends with status 0; what it said if not."""
+        ran = self.run(program, *args)
+        self.check(ran.returncode == 0, what + (
+            "" if ran.returncode == 0 else f" (status {ran.returncode}): {ran.stderr.strip()[:1200]}"))
+
     def check(self, condition: bool, what: str) -> None:
         print(("ok    " if condition else "FAIL  ") + what)
         if not condition:
@@ -226,12 +232,12 @@ class Checker:
                            ("undefined", "-fsanitize=undefined")):
             program = self.compile(name, VEC, flag)
             if program:
-                self.check(self.run(program, "3").returncode == 0, f"a program built with {flag} runs")
+                self.check_runs(program, "3", what=f"a program built with {flag} runs")
         fuzz = "#include <stddef.h>\nint LLVMFuzzerTestOneInput(const unsigned char *d, size_t n) " \
                "{ return n > 0 && d[0] == 1 ? 0 : 0; }\n"
         program = self.compile("fuzz", fuzz, "-fsanitize=fuzzer")
         if program:
-            self.check(self.run(program, "-runs=100").returncode == 0, "a program built with -fsanitize=fuzzer runs")
+            self.check_runs(program, "-runs=100", what="a program built with -fsanitize=fuzzer runs")
 
     def static_program(self) -> None:
         if not sys.platform.startswith("linux"):
