@@ -1219,6 +1219,14 @@ They override the body.
     did not hold before, which is what its owner's borrows follow. A pointer
     into the struct itself (`lexer->at = lexer->text;`) is no such value.
     Test `test/Safe/borrowed-within.c`.
+31. **A returned struct that points here (amendments 24 and 25).** A struct a
+    call returns points into what its `lifetimebound` parameters were given,
+    which was asked of a local that keeps it and not of a `return`: with
+    `struct view view_of(const char *);`, `return view_of(buffer);` of a local
+    array was accepted, and the caller read a frame that was gone. It is
+    `escape` now. And the survey (RFC 0049 §7) infers lifetimes as the rules
+    do for a safe function, where `weavec fix` counted an error that `weavec
+    check` does not have. Test `test/Safe/escape.c`.
 
 ## Measured gates
 

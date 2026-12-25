@@ -118,6 +118,39 @@ char *WEAVEC_OWNED steal(struct node *n) {
   return s;
 }
 
+// The removal of a tree's node: its only child takes its place. (The store to
+// `t->right` above is of another path.)
+struct tree {
+  int key;
+  struct tree *WEAVEC_OWNED left, *WEAVEC_OWNED right;
+};
+struct tree *WEAVEC_OWNED tree_remove(struct tree *WEAVEC_OWNED t, int key) {
+  if (!t)
+    return NULL;
+  if (key < t->key)
+    t->left = tree_remove(t->left, key);
+  else if (key > t->key)
+    t->right = tree_remove(t->right, key);
+  else {
+    if (!t->left) {
+      struct tree *r = t->right;
+      free(t);
+      return r;
+    }
+    if (!t->right) {
+      struct tree *l = t->left;
+      free(t);
+      return l;
+    }
+    struct tree *m = t->right;
+    while (m->left)
+      m = m->left;
+    t->key = m->key;
+    t->right = tree_remove(t->right, m->key);
+  }
+  return t;
+}
+
 // The first element of a heap, whose place the last one takes. (With one
 // element, both are `a[0]`, which is null then.)
 struct heap {
@@ -138,7 +171,70 @@ struct node *WEAVEC_OWNED heap_pop(struct heap *h) {
   return top;
 }
 
+// The root goes out and the last element, which may be the root, takes its
+// place.
+struct node *WEAVEC_OWNED heap_replace(struct heap *h) {
+  if (h->n == 0)
+    return NULL;
+  struct node *root = h->a[0];
+  struct node *last = h->a[h->n - 1];
+  h->a[0] = last;
+  h->a[h->n - 1] = NULL;
+  if (root->next || last->next)
+    abort();
+  h->n--;
+  return root;
+}
+
 #ifndef RUN
+void node_free(struct node *WEAVEC_OWNED n);
+// Released, the root may have been the last.
+int heap_drop(struct heap *h) {
+  struct node *root = h->a[0];
+  struct node *last = h->a[h->n - 1];
+  h->a[0] = last;
+  h->a[h->n - 1] = NULL;
+  node_free(root);
+  return last->next != NULL; // expected-error {{weavec-safe:stale-borrow}}
+}
+// Both taken: one element would be released twice.
+void heap_both(struct heap *h, struct node *WEAVEC_OWNED x) {
+  struct node *root = h->a[0];
+  struct node *last = h->a[h->n - 1];
+  h->a[0] = x;
+  h->a[h->n - 1] = NULL;
+  node_free(root);
+  node_free(last); // expected-error 1+ {{weavec-safe:}}
+}
+// A local is lent the block on one path only: on the other the place is full.
+void lent_on_one(struct list *l, struct node *WEAVEC_OWNED x, int c) {
+  struct node *n = l->head;
+  if (c)
+    n = NULL;
+  l->head = x; // expected-error {{'l->head' is assigned over while it may still own its block}}
+  free(n); // expected-error 0+ {{weavec-safe:}}
+}
+void null_on_one(struct list *l, struct node *WEAVEC_OWNED x) {
+  struct node *n = l->head;
+  if (n)
+    n = NULL;
+  if (!n)
+    l->head = x; // expected-error {{'l->head' is assigned over while it may still own its block}}
+  else
+    node_free(x);
+}
+// A borrow of an element lives on while the elements beside it move.
+int beside(struct heap *h, int i) {
+  struct node *kept = h->a[i];
+  for (int j = h->n; j > i + 1; j--)
+    h->a[j] = h->a[j - 1];
+  h->a[i + 1] = NULL;
+  int used = kept->next != NULL;
+  struct node *gone = h->a[i];
+  h->a[i] = NULL;
+  node_free(gone);
+  return used + (kept->next != NULL); // expected-error {{'kept' points into what}}
+}
 struct node *WEAVEC_OWNED heap_pop_kept(struct heap *h) {
   struct node *top = h->a[0];
   h->a[0] = h->a[--h->n]; // expected-error {{'h->a[--h->n]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
@@ -240,6 +336,19 @@ int main(void) {
     if (!ok || l.head)
       abort();
   }
+  struct tree *t = NULL;
+  for (int i = 0; i < 5; i++) {
+    struct tree *n = calloc(1, sizeof *n);
+    if (!n)
+      abort();
+    n->key = i;
+    n->left = t;
+    t = n;
+  }
+  for (int i = 0; i < 5; i++)
+    t = tree_remove(t, i);
+  if (t)
+    abort();
   struct heap h = {0};
   for (int i = 0; i < 3; i++) {
     struct list l = {0};

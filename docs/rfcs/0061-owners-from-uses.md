@@ -327,6 +327,18 @@ written by hand.
    functions return as a safe unit does (RFC 0041, amendment 24), so that
    `return entry ? entry->value : otherwise;` is no error in it alone. Test
    `test/Driver/safe-fix-found.c`.
+7. **Where null is stored.** For `last = a[n - 1]; a[0] = last;` null goes into
+   `a[n - 1]` after the second statement, not after the read: with one element
+   both are the same one, and `root = a[0]`, read before, would lose it. An
+   element of a local array that a call through a pointer takes is cleared
+   with certainty where the function reads the array no more. Tests
+   `test/Safe/fix-heap-swap.c`, `fix-embedded.c`.
+8. **Annotations at the wrong side of a name.** `struct json *j WEAVEC_DROPS` is
+   an error of Clang's that `weavec check` explains (RFC 0059, amendment 15).
+   `weavec fix` moves such an annotation first, and goes on. And a statement that
+   it wrote about a local (`free(copy);`) is taken out again where an error with
+   no fix is about that local, as a likely annotation is. Test
+   `test/Driver/safe-fix-place.c`.
 
 ## Measured gates
 

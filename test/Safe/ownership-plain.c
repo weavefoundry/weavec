@@ -3,6 +3,7 @@
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify %s
 // RUN: %weavec_cc -O2 -fweavec-safe -DRUN %s -o %t && %t
 // expected-note@* 0+ {{}}
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <weavec.h>
@@ -236,10 +237,42 @@ void size(struct table *t, int h) {
 }
 void widen(struct table *t);
 void resized(struct table *t, int h) {
-  struct node *n = t->slots[h & t->mask];
+  struct node *n = t->slots[h & t->mask]; // expected-error {{weavec-safe:owner-slot}}
   widen(t);
   t->slots[h & t->mask] = NULL;
-  node_free(n); // expected-error 1+ {{weavec-safe:}}
+  node_free(n);
+}
+// Once it is given up, the index may change.
+void unlinked(struct table *t, int h, FILE *log) {
+  struct node *n = t->slots[h & t->mask];
+  fprintf(log, "%d\n", n->v);
+  t->slots[h & t->mask] = n->next;
+  t->mask = 1;
+  free(n);
+}
+// The element that `i` says then is another.
+void later(struct table *t, struct node *WEAVEC_OWNED y) {
+  int i = 5;
+  struct node *n = t->slots[i]; // expected-error {{'t->slots[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  i = 0;
+  t->slots[i] = y;
+  node_free(n);
+}
+// (Where one path had assigned it, and the index changed since.)
+void looped(struct table *t, struct node *WEAVEC_OWNED y, int k) {
+  int i = 0;
+  struct node *n = NULL;
+  while (i < k) {
+    n = t->slots[i];
+    if (n && n->v)
+      break;
+    t->slots[i] = NULL;
+    node_free(n);
+    i++;
+  }
+  i = 0;
+  t->slots[i] = y;
+  node_free(n); // expected-error {{weavec-safe:owner-moved}}
 }
 
 // `prev` is not the node before `cur`.

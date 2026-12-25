@@ -1619,7 +1619,34 @@ conversion agents reported (S7). They override the body.
     says that the queue is empty where `pop` returns null: `while ((n =
     pop(q))) node_free(n);` leaves an empty queue. Test
     `test/Safe/ownership-outcomes.c`.
-43. **What a call returns, given to another (§5 rule 3, `owner-path`).**
+43. **What a local without an annotation says (amendments 34 and 38).** Of `m =
+    q->head; if (!m) return NULL;` only the local was known to be null. While
+    `q->head` still holds what `m` was read from, it is null too, and a caller
+    learns that `pop` found the queue empty. An assignment above the read
+    (`t->right = remove(t->right, k);`, in another branch) no longer counts as
+    the one that takes the block out of the place, so that `r = t->right;
+    free(t); return r;` is accepted in the same function. The elements of an
+    array of pointers may move beside a borrow of one, as those of an array
+    of structs may. Two holes were closed. A local that was lent the block on
+    one path only (`n = l->head; if (c) n = NULL; l->head = x;`) took it on
+    both, and the block of the other path was leaked. And a function that
+    names no owner but returns one was not checked, so that `return q->head;`
+    was accepted where the function returns an owner. Tests
+    `test/Safe/ownership-inferred.c`, `ownership-returned.c`.
+44. **The first member, and the last element.** `return &c->base;`, where
+    `base` is the first member of what the owner `c` points to, returns the
+    block, as `return (struct shape *)c;` did: a constructor in C's style of
+    inheritance. It is read so where an owner may be taken (a result, a local,
+    a store into an owner, an argument that is taken). And `root = a[0]; last =
+    a[n - 1]; a[0] = last; a[n - 1] = NULL;`, the pop of a priority queue, is
+    accepted: with one element left both locals are one block, so `last` points
+    below what `root` owns from then on, and ends with it. The index of an
+    element that a local borrows (amendment 34) has to stay as it is only until
+    the statement that gives the block up. A change after it is no error, and
+    one on a path that did not reach that statement makes the function forget
+    which element it was. Tests `test/Safe/ownership-embedded.c`,
+    `ownership-inferred.c`, `ownership-plain.c`.
+45. **What a call returns, given to another (§5 rule 3, `owner-path`).**
     `set(find(t, 1), "x")` was not followed: `find`'s result, below what `t`
     owns, was given to a function that may change it, and a borrow of the old
     name lived on, whether `find` marks its parameter `WEAVEC_LIFETIMEBOUND` or
@@ -1629,6 +1656,17 @@ conversion agents reported (S7). They override the body.
     arm of a `?:` is read so. (A function that returns no such pointer, as one
     that gives the address of a global, is read as before.) Test
     `test/Safe/owner-path-found.c`.
+46. **Pointers that a callee only names (`call-alias`).** A callee's body is
+    checked as if its parameters were apart, so a call may not be given a
+    pointer into what it changes. Two callees need no such promise. One of this
+    file that only compares the pointer, or stores it in a member, reads nothing
+    through it: `take(l, l->tail)`, which looks for the link that holds the node
+    from the head on, is accepted. And a `WEAVEC_GUARDED` one is not checked by
+    the rules at all, but when it runs, so that a list which takes its nodes out
+    in constant time needs one guarded function and no change at its calls. What
+    the caller took from there before the call still ends with it. The note no
+    longer says that `const` on the other parameter helps. Test
+    `test/Safe/ownership-alias-names.c`.
 
 ## Measured gates
 

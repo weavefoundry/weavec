@@ -2096,7 +2096,7 @@ What an object owns is changed only from the pointer that owns the object. Other
 struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
 void node_free(struct node *WEAVEC_OWNED n);
 void drop_next(struct node *n) {
-  struct node *WEAVEC_OWNED next = n->prev->next;
+  struct node *next = n->prev->next;
   n->prev->next = NULL;
   node_free(next);
 }
@@ -2106,7 +2106,7 @@ void drop_next(struct node *n) {
 struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
 void node_free(struct node *WEAVEC_OWNED n);
 void drop_next(struct node *n) {
-  struct node *WEAVEC_OWNED next = n->next;
+  struct node *next = n->next;
   n->next = NULL;
   node_free(next);
 }
@@ -2135,11 +2135,11 @@ If that owner still holds a block, the block is leaked, and the compiler does no
 
 To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. `weavec fix` writes that where the function's body shows it. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
-A pointer to `const` does not change owners either.
+A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`.
 
 ### Globals
 
-Take a global owner into a local, change it there, and put it back: `T *WEAVEC_OWNED s = g; g = NULL;`.
+Take a global owner into a local, change it there, and put it back: `T *s = g; g = NULL;`.
 
 ### In C++
 
@@ -2815,7 +2815,32 @@ void again(struct bag *b) {
 }
 ```
 
-Pass only the object and an index into it. Or make the other parameter `const`, if the function does not change it.
+Pass only the object and an index into it. Or make the parameter for the object `const`, if the function does not change it.
+
+A function in the same file that only compares the other pointer, or stores it in a member, does not read through it, and is given both:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; };
+struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
+// Goes from the head to the link that owns `n`, and takes the node out.
+struct node *WEAVEC_OWNED take(struct list *l, const struct node *n) {
+  struct node **link = &l->head;
+  while (*link && *link != n)
+    link = &(*link)->next;
+  struct node *taken = *link;
+  if (!taken)
+    return NULL;
+  *link = taken->next;
+  taken->next = NULL;
+  return taken;
+}
+void drop(struct list *l) {
+  free(take(l, l->tail));
+  l->tail = NULL;
+}
+```
+
+So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
 ### In C++
 
