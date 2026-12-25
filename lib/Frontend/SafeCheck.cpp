@@ -225,7 +225,16 @@ std::string shownType(clang::QualType type, const clang::ASTContext &ast) {
   };
   llvm::SmallVector<llvm::StringRef, 8> words;
   llvm::SplitString(text, words, " <>,:*&()[]");
-  if (llvm::any_of(words, reserved) ||
+  // (And one the library wrote in its own namespace, `unique_ptr<T>`, is
+  // written out.)
+  const auto *alias = type->getAs<clang::TypedefType>();
+  const clang::NamedDecl *named =
+      alias != nullptr ? static_cast<const clang::NamedDecl *>(alias->getDecl())
+                       : type->getAsTagDecl();
+  const bool unqualified =
+      named != nullptr && isStandard(*named) &&
+      !llvm::StringRef(text).split('<').first.contains("::");
+  if (llvm::any_of(words, reserved) || unqualified ||
       llvm::StringRef(text).starts_with("typename "))
     text = type.getCanonicalType().getUnqualifiedType().getAsString(
         ast.getPrintingPolicy());
@@ -4499,8 +4508,9 @@ private:
   }
 
   /// A pointer type spelled as a member typedef of a library class (a
-  /// container's `iterator` that happens to be a pointer): arithmetic on it
-  /// is the iterator's, and its accesses keep their guards.
+  /// container's `iterator` that happens to be a pointer), or as an argument of
+  /// one (what an element is, `const T &`): arithmetic on it is the
+  /// iterator's, and its accesses keep their guards.
   bool libraryIterator(clang::QualType type) const {
     for (unsigned depth = 0; depth < 16 && !type.isNull(); ++depth) {
       if (const auto *alias =
@@ -4510,6 +4520,13 @@ private:
             llvm::isa<clang::CXXRecordDecl>(declaration->getDeclContext()))
           return true;
       }
+      if (const auto *argument =
+              llvm::dyn_cast<clang::SubstTemplateTypeParmType>(
+                  type.getTypePtr()))
+        if (const clang::Decl *of = argument->getAssociatedDecl();
+            of != nullptr && isLibrary(*of) &&
+            llvm::isa<clang::CXXRecordDecl, clang::ClassTemplateDecl>(of))
+          return true;
       const clang::QualType next = type.getSingleStepDesugaredType(ast);
       if (next == type)
         break;

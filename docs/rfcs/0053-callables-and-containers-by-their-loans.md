@@ -909,6 +909,14 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     (RFC 0058). The end of such a container is in the object itself, so a
     local of a class that keeps such iterators lives in typed memory
     (RFC 0048 §5). Test `test/Safe/cxx-own-parts.cpp`.
+43. **What an adaptor makes (amendment 34).** The members of a view were read
+    for what its result may borrow, and those of a cache are a library's own:
+    libc++'s `v | std::views::filter(f)` pointed into the elements before its
+    first `begin()`, and into the adaptor's own object when that held a
+    number. A view that a function of `std::views` (or `|`) makes refers to
+    the range it is given by name. It copies another view, a callable, a
+    number and the adaptor, with what they borrow, and moves a temporary.
+    Test `test/Safe/cxx-ranges.cpp`.
 
 ## Measured gates
 

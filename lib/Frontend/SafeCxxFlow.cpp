@@ -1954,6 +1954,14 @@ private:
         value.add(object(flow, expression));
       else if (kinds.reaches(given, type))
         value.add(object(flow, expression).inside());
+    } else if (!constructs && call.callee != nullptr && inViews(*call.callee) &&
+               rangeView(type)) {
+      // A view an adaptor makes refers to the range it is given, whatever it
+      // may find in it later; it copies another view, a predicate or a number
+      // (and an adaptor's own, `std::views::take(3)`), and moves a temporary.
+      if (expression->isLValue() && isRange(given) && !rangeView(given) &&
+          !kinds.pureView(given))
+        value.add(object(flow, expression));
     } else if (!kinds.pureView(given) && !copies && !erases &&
                !onlyCompared(call, argument, type, constructs) &&
                (!type->isRecordType() ||
