@@ -107,6 +107,22 @@ A result is not proposed when the function also stores what it returns in a
 place that is not a local (a `search` that adds a missing node and returns
 it): the block's owner is that place.
 
+One block is often in several places: a list's `head` and `tail`, a node's
+`next` and `prev`, `first = last = made`. One of them owns it, and the others
+are references. Two members, globals or locals are such rivals if a function
+stores one value in both, on one path, or links two objects both ways
+(`a->next = b; b->prev = a;`). Of rivals, the owner is one that is annotated
+already, else the one whose block is released, given to an owner or (a local's)
+returned, else the one that a loop goes along (`p = p->next`) or starts from.
+The others get no fix. Where that does not tell, the fix is a choice that names
+them. Two members of one type that are given a block each (`left`, `right`) are
+no rivals, and both own.
+
+A local that takes a new block from another local (`first = made`) and is
+returned or released is the owner that keeps it. A parameter that is taken over
+is not `WEAVEC_LIFETIMEBOUND` either: a result is not borrowed from what the
+function owns.
+
 A function given to a pointer whose type says nothing of its owners
 (`list_new(free)`, with `void (*destroy)(void *data)`) is the evidence for that
 type: `WEAVEC_OWNED` goes on its parameter or its result, in the member, the

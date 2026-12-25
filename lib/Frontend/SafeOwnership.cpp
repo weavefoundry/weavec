@@ -1420,6 +1420,12 @@ private:
         return value;
       }
       value.place = placeOf(assign->getLHS());
+      // (`head = tail = n`: a borrow between passes on the owner it was given.)
+      if (const Value given = classify(assign->getRHS());
+          given.kind == Value::Kind::Load && given.place.owner &&
+          given.place.named && value.place.known && value.place.named &&
+          !value.place.owner && value.place.place != given.place.place)
+        return given;
       value.kind = value.place.known ? Value::Kind::Load : Value::Kind::Other;
       return value;
     }

@@ -1401,6 +1401,10 @@ conversion agents reported (S7). They override the body.
     such an owner ends them as before, except one to another element of the
     same array (`a[i + 1] = a[i];`), whose block stays the array's. Test
     `test/Safe/ownership-append.c`.
+30. **An assignment's value is the owner it was given (§3).** `head = tail =
+    n;`, where `tail` is a borrow, was `owner-source`, as if `head` took the
+    borrow. It takes `n`, and `tail` follows the block to `head`. Test
+    `test/Safe/ownership-chained.c`.
 
 ## Measured gates
 

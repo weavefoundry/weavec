@@ -1795,6 +1795,34 @@ struct FixPlanner::Impl {
         }
       planned.fix.edits.push_back(std::move(edit));
     }
+    // Nor is what is returned borrowed from an owner that was taken over.
+    if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(target);
+        parameter != nullptr && fact.str() == "owned")
+      for (const clang::FunctionDecl *each :
+           llvm::cast<clang::FunctionDecl>(parameter->getDeclContext())
+               ->redecls()) {
+        const clang::SourceLocation name =
+            each->getParamDecl(parameter->getFunctionScopeIndex())
+                ->getLocation();
+        const clang::SourceLocation end =
+            name.isFileID() ? clang::Lexer::getLocForEndOfToken(
+                                  name, 0, sources, ast.getLangOpts())
+                            : clang::SourceLocation();
+        const std::string borrowed = " WEAVEC_LIFETIMEBOUND";
+        bool invalid = end.isInvalid();
+        if (invalid ||
+            !llvm::StringRef(sources.getCharacterData(end, &invalid))
+                 .starts_with(borrowed) ||
+            invalid)
+          continue;
+        planned.removals.push_back(clang::CharSourceRange::getCharRange(
+            end, end.getLocWithOffset(static_cast<int>(borrowed.size()))));
+        planned.fix.edits.push_back({.file = path(end),
+                                     .offset = sources.getFileOffset(end),
+                                     .text = "",
+                                     .removed = borrowed,
+                                     .needsInclude = false});
+      }
     if (!planned.removals.empty()) {
       const std::string both = "WEAVEC_OWNED WEAVEC_ESCAPES";
       if (const auto found = planned.what.find(both);
@@ -2035,6 +2063,284 @@ struct FixPlanner::Impl {
     std::set<std::pair<const clang::VarDecl *, unsigned>> seen;
   };
 
+  //===--------------------------------------------------------------------===//
+  // Rivals: several places that hold one block (RFC 0061 §2)
+  //===--------------------------------------------------------------------===//
+
+  using Slot = std::pair<const clang::Decl *, unsigned>;
+  /// What the unit shows of a place that holds a block.
+  struct Holder {
+    /// Its block is released, given to an owner or returned.
+    bool taken = false;
+    /// A loop goes along it (`p = p->next`), or starts from it.
+    bool walked = false;
+    /// The places that are given the same block, both at once.
+    std::set<Slot> rivals;
+  };
+  std::optional<std::map<Slot, Holder>> holders;
+
+  /// The member, the global or the local (or the elements of one) that
+  /// `lvalue` is.
+  std::optional<Slot> slotOf(const clang::Expr *lvalue) const {
+    for (unsigned depth = 0;;) {
+      const clang::Expr *e = lvalue->IgnoreParenCasts();
+      if (const auto *subscript =
+              llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+        lvalue = subscript->getBase();
+        ++depth;
+      } else if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e);
+                 unary != nullptr && unary->getOpcode() == clang::UO_Deref) {
+        lvalue = unary->getSubExpr();
+        ++depth;
+      } else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
+        return Slot{pattern(member->getMemberDecl()), depth};
+      } else {
+        const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e);
+        const auto *variable =
+            named == nullptr ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+        if (variable == nullptr || llvm::isa<clang::ParmVarDecl>(variable))
+          return std::nullopt;
+        return Slot{pattern(variable), depth};
+      }
+    }
+  }
+
+  /// The local or the parameter that `value` is, through `a = b`.
+  static const clang::VarDecl *variableOf(const clang::Expr *value) {
+    const clang::Expr *e = value->IgnoreParenCasts();
+    while (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (assign->getOpcode() != clang::BO_Assign)
+        return nullptr;
+      e = assign->getRHS()->IgnoreParenCasts();
+    }
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e);
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    return variable != nullptr && variable->hasLocalStorage() ? variable
+                                                              : nullptr;
+  }
+
+  /// Whether no run does both statements: they are in different branches, or
+  /// the first one's branch leaves before the second.
+  static bool exclusive(const clang::Stmt *first, const clang::Stmt *second,
+                        const clang::ParentMap &map) {
+    llvm::SmallVector<const clang::Stmt *, 16> above;
+    for (const clang::Stmt *at = second; at != nullptr; at = map.getParent(at))
+      above.push_back(at);
+    const clang::Stmt *under = first;
+    bool leaves = false;
+    for (const clang::Stmt *at = map.getParent(first); at != nullptr;
+         under = at, at = map.getParent(at)) {
+      const auto found = llvm::find(above, at);
+      if (found == above.end()) {
+        if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(at))
+          leaves = leaves || (!block->body_empty() &&
+                              llvm::isa<clang::ReturnStmt, clang::BreakStmt,
+                                        clang::ContinueStmt, clang::GotoStmt>(
+                                  block->body_back()));
+        continue;
+      }
+      if (leaves)
+        return true;
+      const clang::Stmt *other = found == above.begin() ? at : *(found - 1);
+      const auto *branch = llvm::dyn_cast<clang::IfStmt>(at);
+      return branch != nullptr && under != other &&
+             under != branch->getCond() && other != branch->getCond();
+    }
+    return false;
+  }
+
+  const std::map<Slot, Holder> &holding() {
+    if (holders)
+      return *holders;
+    index();
+    auto &all = holders.emplace();
+    struct Store {
+      Slot to;
+      const clang::BinaryOperator *assign;
+    };
+    // The unit's functions that release a parameter, and which.
+    std::set<std::pair<const clang::FunctionDecl *, unsigned>> releasing;
+    const auto takes = [&](const clang::CallExpr &call, unsigned i) {
+      const core::LibraryMatch row = rowOf(call);
+      const int at = row.entry == nullptr ? -1 : row.rowArgument(i);
+      const core::LibraryParam *param =
+          at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+      if (param != nullptr)
+        return param->effect == core::LibraryParam::Effect::Release ||
+               param->effect == core::LibraryParam::Effect::Realloc;
+      const clang::FunctionDecl *callee = call.getDirectCallee();
+      return callee != nullptr && i < callee->getNumParams() &&
+             (releasing.contains({callee->getCanonicalDecl(), i}) ||
+              hasAnnotation(
+                  annotationsOf(callee->getParamDecl(i)->getType(), ast),
+                  OwnedAnnotation));
+    };
+    const auto each = [](const clang::Stmt *body, const auto &visit) {
+      const std::function<void(const clang::Stmt *)> walk =
+          [&](const clang::Stmt *at) {
+            if (at == nullptr)
+              return;
+            visit(at);
+            for (const clang::Stmt *child : at->children())
+              walk(child);
+          };
+      walk(body);
+    };
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const clang::FunctionDecl *function : definitions)
+        each(function->getBody(), [&](const clang::Stmt *at) {
+          const auto *call = llvm::dyn_cast<clang::CallExpr>(at);
+          for (unsigned i = 0; call != nullptr && i < call->getNumArgs(); ++i)
+            if (const auto *parameter =
+                    llvm::dyn_cast_or_null<clang::ParmVarDecl>(
+                        variableOf(call->getArg(i)));
+                parameter != nullptr && takes(*call, i))
+              changed = releasing
+                            .insert({function->getCanonicalDecl(),
+                                     parameter->getFunctionScopeIndex()})
+                            .second ||
+                        changed;
+        });
+    }
+    for (const clang::FunctionDecl *function : definitions) {
+      LocalValues values;
+      localValues(function->getBody(), values);
+      // Every place that a value comes from.
+      const auto from = [&](const clang::Expr *value, const auto &then) {
+        std::set<const clang::VarDecl *> seen;
+        const std::function<void(const clang::Expr *)> follow =
+            [&](const clang::Expr *at) {
+              if (const auto slot = slotOf(at))
+                then(*slot);
+              const clang::VarDecl *variable = variableOf(at);
+              if (variable != nullptr && seen.insert(variable).second)
+                for (const clang::Expr *given : values[variable])
+                  follow(given);
+            };
+        follow(value);
+      };
+      std::vector<Store> stores;
+      each(function->getBody(), [&](const clang::Stmt *at) {
+        if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at)) {
+          for (unsigned i = 0; i < call->getNumArgs(); ++i)
+            if (takes(*call, i))
+              from(call->getArg(i),
+                   [&](const Slot &slot) { all[slot].taken = true; });
+        } else if (const auto *leaving =
+                       llvm::dyn_cast<clang::ReturnStmt>(at)) {
+          // (A member that is returned is often only looked at.)
+          if (leaving->getRetValue() != nullptr)
+            if (const clang::VarDecl *variable =
+                    variableOf(leaving->getRetValue()))
+              all[Slot{variable, 0}].taken = true;
+        } else if (const auto *assign =
+                       llvm::dyn_cast<clang::BinaryOperator>(at);
+                   assign != nullptr &&
+                   assign->getOpcode() == clang::BO_Assign &&
+                   assign->getType()->isPointerType()) {
+          if (const auto slot = slotOf(assign->getLHS()))
+            stores.push_back({.to = *slot, .assign = assign});
+        }
+      });
+      // A local that goes along a member goes along what it starts from too.
+      for (const auto &[variable, given] : values)
+        for (const clang::Expr *value : given) {
+          const auto *member =
+              llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenCasts());
+          if (member == nullptr || variableOf(member->getBase()) != variable)
+            continue;
+          for (const clang::Expr *start : given)
+            if (const auto slot = slotOf(start))
+              all[*slot].walked = true;
+        }
+      const clang::ParentMap &map = parents(function);
+      const auto text = [&](const clang::Expr *e) {
+        return clang::Lexer::getSourceText(
+                   clang::CharSourceRange::getTokenRange(
+                       e->IgnoreParenCasts()->getSourceRange()),
+                   sources, ast.getLangOpts())
+            .str();
+      };
+      const auto baseOf = [&](const clang::BinaryOperator *assign) {
+        const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+            assign->getLHS()->IgnoreParenCasts());
+        return member == nullptr ? std::string() : text(member->getBase());
+      };
+      for (auto first = stores.begin(); first != stores.end(); ++first)
+        for (auto second = std::next(first); second != stores.end(); ++second) {
+          if (first->to == second->to ||
+              llvm::isa<clang::FieldDecl>(first->to.first) !=
+                  llvm::isa<clang::FieldDecl>(second->to.first) ||
+              exclusive(first->assign, second->assign, map) ||
+              exclusive(second->assign, first->assign, map))
+            continue;
+          const clang::VarDecl *variable = variableOf(first->assign->getRHS());
+          // One block, stored in both.
+          const bool same =
+              variable != nullptr &&
+              variable == variableOf(second->assign->getRHS()) &&
+              llvm::none_of(values[variable], [&](const clang::Expr *given) {
+                const clang::SourceLocation at = given->getBeginLoc();
+                return sources.isBeforeInTranslationUnit(
+                           first->assign->getEndLoc(), at) &&
+                       sources.isBeforeInTranslationUnit(
+                           at, second->assign->getBeginLoc());
+              });
+          // `a->next = b; b->prev = a;`: two ways through one list.
+          const auto paired = [&](const Store &one, const Store &two) {
+            const std::string base = baseOf(one.assign);
+            return !base.empty() && base == text(two.assign->getRHS()) &&
+                   baseOf(two.assign) == text(one.assign->getRHS());
+          };
+          if (same || paired(*first, *second)) {
+            all[first->to].rivals.insert(second->to);
+            all[second->to].rivals.insert(first->to);
+          }
+        }
+    }
+    return all;
+  }
+
+  /// What `owner` is among the places that hold the same block, of which one
+  /// owns it: the one its block is taken from, or, of several, the one that a
+  /// loop goes along. The others are references.
+  enum class Standing : std::uint8_t { Owner, Reference, Unknown };
+  Standing standing(const Owner &owner, std::string &others) {
+    const std::map<Slot, Holder> &all = holding();
+    const auto found = all.find({pattern(owner.declaration), owner.depth});
+    if (found == all.end())
+      return Standing::Owner;
+    const auto rank = [&](const Slot &slot, const Holder &holder) {
+      const Owner each{.declaration = slot.first, .depth = slot.second};
+      return std::tuple(says(each, OwnedAnnotation), holder.taken,
+                        holder.walked);
+    };
+    const auto own = rank(found->first, found->second);
+    Standing result = Standing::Owner;
+    std::set<std::string> names;
+    for (const Slot &slot : found->second.rivals) {
+      const clang::QualType type = behind(slot.first, slot.second);
+      // (What borrows or only reads is none.)
+      if (type.isNull() || !type->isPointerType() ||
+          type->getPointeeType().isConstQualified() ||
+          hasAnnotation(annotationsOf(type, ast), BorrowedAnnotation))
+        continue;
+      const auto other = rank(slot, all.at(slot));
+      if (other > own)
+        return Standing::Reference;
+      if (other == own) {
+        result = Standing::Unknown;
+        names.insert("'" + nameOf(slot.first) + "'");
+      }
+    }
+    others = llvm::join(names, ", ");
+    return result;
+  }
+
   /// The declarations `expression`'s value comes from; through a local, from
   /// each value it is given.
   void owners(const clang::Expr *expression,
@@ -2063,8 +2369,11 @@ struct FixPlanner::Impl {
       else if (unary->isIncrementDecrementOp() && depth != 0)
         owners(unary->getSubExpr(), function, depth, found);
     } else if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      // (`head = tail = n`: the value goes on, whatever local it is in too.)
       if (binary->getOpcode() == clang::BO_Assign)
-        owners(binary->getLHS(), function, depth, found);
+        owners(variableOf(binary->getLHS()) != nullptr ? binary->getRHS()
+                                                       : binary->getLHS(),
+               function, depth, found);
       else if (binary->isAdditiveOp() && depth != 0)
         owners(binary->getLHS()->getType()->isPointerType() ? binary->getLHS()
                                                             : binary->getRHS(),
@@ -2101,8 +2410,14 @@ struct FixPlanner::Impl {
       }
       if (depth == 0)
         found.locals.push_back(variable);
+      const bool fresh = found.fresh;
       for (const clang::Expr *value : values[variable])
         owners(value, function, depth, found);
+      // `head = n`, where `n` has a new block: `head` takes it from there.
+      if (depth == 0 && found.fresh && !fresh) {
+        found.fresh = false;
+        add(variable);
+      }
     }
   }
 
@@ -2374,6 +2689,23 @@ struct FixPlanner::Impl {
           hasAnnotation(annotationsOf(type, ast), OwnedAnnotation) ||
           givenLiteral(*owner.declaration))
         continue;
+      if (std::string others;
+          !llvm::isa<clang::ParmVarDecl, clang::FunctionDecl>(
+              owner.declaration)) {
+        const Standing stands = standing(owner, others);
+        if (stands == Standing::Reference)
+          continue;
+        if (stands == Standing::Unknown) {
+          planned.push_back(
+              choice(owner.declaration, "owned" + std::string(owner.depth, '*'),
+                     "owned",
+                     "declare 'WEAVEC_OWNED' the one of '" +
+                         nameOf(owner.declaration) + "' and " + others +
+                         " that the block is released from; the others are "
+                         "references"));
+          continue;
+        }
+      }
       const auto *parameter =
           llvm::dyn_cast<clang::ParmVarDecl>(owner.declaration);
       const bool stored = want.into;
@@ -2938,7 +3270,10 @@ struct FixPlanner::Impl {
         llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
     const clang::FunctionDecl *definition = nullptr;
     if (function == nullptr || !function->isDefined(definition) ||
-        parameter->hasAttr<clang::LifetimeBoundAttr>() || isLibrary(*function))
+        parameter->hasAttr<clang::LifetimeBoundAttr>() ||
+        hasAnnotation(annotationsOf(parameter->getType(), ast),
+                      OwnedAnnotation) ||
+        isLibrary(*function))
       return {};
     const clang::ParmVarDecl *own =
         definition->getParamDecl(parameter->getFunctionScopeIndex());
