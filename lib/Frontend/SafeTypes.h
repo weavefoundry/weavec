@@ -224,8 +224,10 @@ public:
   /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
   /// object of `bytes`.
   void extent(clang::Stmt **slot, std::uint64_t bytes);
-  /// RFC 0043 amendment 29: marks the destination of a `memmove` of owners.
-  void moved(clang::Stmt **slot);
+  /// RFC 0043 amendment 29: marks the destination of `copy`, a `memmove` of
+  /// owners; `closes`, that its first element was released before it.
+  void moved(const clang::CallExpr &copy, clang::Stmt **slot);
+  void closes(const clang::CallExpr &copy);
   /// RFC 0043 amendment 49: marks the pointer in `n->next`, a link the
   /// statement assigns; `compare`, that it must be null then.
   void starts(clang::MemberExpr &member);
@@ -261,6 +263,8 @@ private:
   llvm::DenseMap<const clang::MemberExpr *, std::size_t> links;
   /// The same of `SafeUnit::unlinked`.
   llvm::DenseMap<const clang::BinaryOperator *, std::size_t> unlinked;
+  /// The same of `SafeUnit::movedElements`.
+  llvm::DenseMap<const clang::CallExpr *, std::size_t> copies;
   clang::FunctionDecl *marker(llvm::StringRef name);
   /// RFC 0056 §2: an arrival's mark where the compiler may evaluate the
   /// code that holds it, and the builtin that tells the two apart.

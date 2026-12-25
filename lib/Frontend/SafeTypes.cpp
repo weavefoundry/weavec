@@ -1195,13 +1195,22 @@ void TypeMarks::extent(clang::Stmt **slot, std::uint64_t bytes) {
   rewrites.back().apply();
 }
 
-void TypeMarks::moved(clang::Stmt **slot) {
+void TypeMarks::moved(const clang::CallExpr &copy, clang::Stmt **slot) {
   auto *expression = llvm::cast<clang::Expr>(*slot);
+  const std::uint64_t index = unit.movedElements.size();
   if (!arrived.insert(expression).second)
     return;
+  copies.try_emplace(&copy, index);
+  const clang::QualType to = expression->IgnoreParenImpCasts()->getType();
+  const clang::QualType element =
+      to->isPointerType() ? to->getPointeeType()
+                          : ast.getAsArrayType(to)->getElementType();
+  unit.movedElements.push_back(
+      {.size = static_cast<std::uint64_t>(
+           ast.getTypeSizeInChars(element).getQuantity())});
   rewrites.push_back({.node = nullptr,
                       .original = expression,
-                      .replacement = call(MovedMarker, expression, 0,
+                      .replacement = call(MovedMarker, expression, index,
                                           expression->getExprLoc()),
                       .slot = slot});
   rewrites.back().apply();
@@ -1286,6 +1295,11 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
                                           link.getExprLoc(), assign.getLHS()),
                       .slot = slot});
   rewrites.back().apply();
+}
+
+void TypeMarks::closes(const clang::CallExpr &copy) {
+  if (const auto copied = copies.find(&copy); copied != copies.end())
+    unit.movedElements[copied->second].released = true;
 }
 
 void TypeMarks::compare(const clang::BinaryOperator &assign) {
@@ -1455,7 +1469,7 @@ public:
   /// bound to a reference or given as a pointer, may be converted down.
   bool VisitCallExpr(clang::CallExpr *call) {
     if (movesElements(*call, ast))
-      marks.moved(&*std::next(call->child_begin()));
+      marks.moved(*call, &*std::next(call->child_begin()));
     lends(*call);
     recordsPassed(*call);
     // (In C every address taken is recorded where it is taken.)

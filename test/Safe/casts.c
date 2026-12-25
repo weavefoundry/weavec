@@ -29,6 +29,17 @@ WEAVEC_SAFE struct node *typed(void *v, char *WEAVEC_SIZED_BY(n) b, size_t n) {
   return (struct node *)v;        // RFC 0054: checked where it is made. expected-error {{'v' is borrowed for this call and cannot be returned}}
 }
 
+// An allocation sized for 'char *' holds 'const char *'.
+WEAVEC_SAFE size_t constNames(size_t n) {
+  const char **all = calloc(n, sizeof(char *));
+  if (!all)
+    return 0;
+  all[0] = "first";
+  size_t length = strlen(all[0]);
+  free(all);
+  return length;
+}
+
 WEAVEC_SAFE void bytes(struct node *n, struct node *m, struct pair *q) {
   memcpy(n, m, sizeof *n);        // a copy between two struct node
   memset(n, 0, sizeof *n);        // a fill with zero

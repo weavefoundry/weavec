@@ -155,9 +155,9 @@ char back(const char *WEAVEC_NULL_TERMINATED s) {
   return s[1];
 }
 
-// field-address
-struct node **link(struct node *n WEAVEC_LIFETIMEBOUND) {
-  return &n->next; // expected-error {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
+// field-address (test/Safe/returned-link.c has what may be returned)
+const struct node **link(struct node *n WEAVEC_LIFETIMEBOUND) {
+  return (const struct node **)&n->next; // expected-error {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
 }
 
 void unlink(struct node **head);

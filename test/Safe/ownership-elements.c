@@ -17,7 +17,6 @@ struct names { char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) at; size_
 
 static void table_remove(struct table *t, size_t i) {
   free(t->at[i].name);
-  t->at[i].name = NULL;
   memmove(&t->at[i], &t->at[i + 1], (t->n - i - 1) * sizeof t->at[i]);
   t->n--;
 }
@@ -30,7 +29,6 @@ static void table_insert(struct table *t, size_t i, struct entry e) {
 }
 static void names_shift(struct names *v) {
   free(v->at[0]);
-  v->at[0] = NULL;
   memmove(v->at, v->at + 1, --v->n * sizeof(v->at[0]));
 }
 static void names_swap_remove(struct names *v, size_t i) {
@@ -89,15 +87,39 @@ int main(void) {
   return 0;
 }
 
+// The array is a member, of owners or of pointers that own nothing.
+struct shell {
+  char *WEAVEC_OWNED history[4];
+  const char *names[4];
+  int n;
+};
+void remember(struct shell *s, const char *line, const char *name) {
+  char *made = strdup(line);
+  if (!made)
+    return;
+  if (s->n == 4) {
+    free(s->history[0]);
+    memmove(&s->history[0], &s->history[1], 3 * sizeof s->history[0]);
+    memmove(s->names, s->names + 1, 3 * sizeof(s->names[0]));
+    s->n--;
+  }
+  s->names[s->n] = "x";
+  s->history[s->n++] = made;
+}
+
 #ifndef RUN
 char *WEAVEC_OWNED make(struct table *t);
 char *WEAVEC_OWNED copy(const char *s);
-// Another array, a part of an element, a slot the move may leave as it was.
+// Another array, a part of an element, a slot the move leaves as it was.
 void between(struct table *t, struct table *u) {
   memmove(t->at, u->at, u->n * sizeof *u->at); // expected-error {{copying 'struct entry' as bytes would leave two owners of its blocks [weavec-safe:owner-source]}}
 }
 void copied(struct table *t) {
   memcpy(&t->at[0], &t->at[1], sizeof *t->at); // expected-error {{copying 'struct entry' as bytes would leave two owners of its blocks [weavec-safe:owner-source]}}
+}
+void swapped(struct shell *s) {
+  // expected-error@+1 2 {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
+  memmove(&s->history[0], &s->names[1], sizeof s->names[0]); // expected-error {{}}
 }
 void part(struct table *t, size_t bytes) {
   // expected-error@+1 {{writing 'struct entry' as bytes could forge the pointers it holds [weavec-safe:pointer-bytes]}}
@@ -105,7 +127,19 @@ void part(struct table *t, size_t bytes) {
 }
 void stale(struct table *t, size_t i) {
   free(t->at[i].name); // expected-error {{'t->at[i].name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  memmove(&t->at[i + 1], &t->at[i + 2], (t->n - i - 2) * sizeof t->at[i]);
+  t->n--;
+}
+void read(struct table *t, size_t i) {
+  free(t->at[i].name); // expected-error {{'t->at[i].name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  puts(t->at[i].name);
   memmove(&t->at[i], &t->at[i + 1], (t->n - i - 1) * sizeof t->at[i]);
+  t->n--;
+}
+void cursor(struct table *t, size_t i) {
+  struct entry *e = &t->at[i];
+  free(e->name);
+  memmove(e, e + 1, (t->n - i - 1) * sizeof *e);
   t->n--;
 }
 // The value read the block that was released.

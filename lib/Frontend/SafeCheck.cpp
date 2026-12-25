@@ -1902,7 +1902,8 @@ public:
     const clang::Expr *value = statement->getRetValue();
     if (value == nullptr)
       return true;
-    leavesWithFieldAddress(*value);
+    if (!returnsSlot(*value))
+      leavesWithFieldAddress(*value);
     singleIntoBound(*value, function.getReturnType(), "the result", &function);
     if (cxx) {
       positionIntoSingle(*value, function.getReturnType(), "returned",
@@ -3868,8 +3869,13 @@ private:
     if (member == nullptr || !parameter->isPointerType() ||
         taggedMember(*member))
       return false;
-    clang::QualType field = member->getMemberDecl()->getType();
-    clang::QualType place = parameter->getPointeeType();
+    return saysTheSame(member->getMemberDecl()->getType(),
+                       parameter->getPointeeType());
+  }
+
+  /// Whether `place`, what a pointer to a field may point to, says of the
+  /// pointer in it exactly what `field` does, where neither names a count.
+  bool saysTheSame(clang::QualType field, clang::QualType place) const {
     for (; field->isPointerType() && place->isPointerType();
          field = field->getPointeeType(), place = place->getPointeeType()) {
       const auto facts = annotationsOf(field, ast);
@@ -3883,6 +3889,163 @@ private:
         return false;
     }
     return clang::ASTContext::hasSameType(field, place);
+  }
+
+  /// The pointers in memory whose address `value` may be, by the types they are
+  /// declared with, and the parameters through which it reaches them.
+  struct Addressed {
+    llvm::SmallVector<clang::QualType, 4> types;
+    llvm::SmallSetVector<const clang::ParmVarDecl *, 2> below;
+    llvm::DenseSet<const clang::VarDecl *> seen;
+  };
+  /// Fills `at`; false if `value` may be the address of another.
+  bool slotsAt(const clang::Expr &value, Addressed &at) const {
+    const clang::Expr *e = value.IgnoreParenImpCasts();
+    if (e->isNullPointerConstant(ast, clang::Expr::NPC_ValueDependentIsNotNull))
+      return true;
+    if (const auto *either =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e))
+      return slotsAt(*either->getTrueExpr(), at) &&
+             slotsAt(*either->getFalseExpr(), at);
+    if (const auto *sum = llvm::dyn_cast<clang::BinaryOperator>(e))
+      return sum->isAdditiveOp() &&
+             slotsAt(sum->getLHS()->getType()->isPointerType() ? *sum->getLHS()
+                                                               : *sum->getRHS(),
+                     at);
+    // The pointer that `e` is, or whose elements `e` is the address of.
+    const clang::Expr *pointer = e;
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+      const clang::Expr *lvalue = address->getSubExpr()->IgnoreParens();
+      if (const auto *element =
+              llvm::dyn_cast<clang::ArraySubscriptExpr>(lvalue)) {
+        pointer = element->getBase()->IgnoreParenImpCasts();
+      } else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(lvalue);
+                 member != nullptr && !taggedMember(*member)) {
+        at.types.push_back(member->getMemberDecl()->getType());
+        return reachedFrom(*member, at);
+      } else {
+        return false;
+      }
+    }
+    const clang::ValueDecl *declared = nullptr;
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(pointer)) {
+      declared = taggedMember(*member) ? nullptr : member->getMemberDecl();
+    } else if (const auto *named =
+                   llvm::dyn_cast<clang::DeclRefExpr>(pointer)) {
+      declared = named->getDecl();
+      const auto *local = llvm::dyn_cast<clang::VarDecl>(declared);
+      if (local == nullptr)
+        return false;
+      if (local->hasLocalStorage() && !llvm::isa<clang::ParmVarDecl>(local) &&
+          local->getType()->isPointerType()) {
+        if (!at.seen.insert(local).second)
+          return true;
+        const auto values = pointerValues.find(local);
+        return values != pointerValues.end() && !values->second.empty() &&
+               llvm::all_of(values->second, [&](const clang::Expr *each) {
+                 return slotsAt(*each, at);
+               });
+      }
+    }
+    if (declared == nullptr)
+      return false;
+    const clang::QualType type = declared->getType();
+    if (const clang::ArrayType *array = ast.getAsArrayType(type))
+      at.types.push_back(array->getElementType());
+    else if (type->isPointerType())
+      at.types.push_back(type->getPointeeType());
+    else
+      return false;
+    return reachedFrom(*pointer, at);
+  }
+
+  /// The parameter that `place` is reached through. (What a local that walks
+  /// along links started from is among its values.)
+  bool reachedFrom(const clang::Expr &place, Addressed &at) const {
+    const clang::Expr *e = place.IgnoreParenImpCasts();
+    while (true) {
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+        e = member->getBase()->IgnoreParenImpCasts();
+      else if (const auto *element =
+                   llvm::dyn_cast<clang::ArraySubscriptExpr>(e))
+        e = element->getBase()->IgnoreParenImpCasts();
+      else if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e);
+               unary != nullptr && (unary->getOpcode() == clang::UO_Deref ||
+                                    unary->getOpcode() == clang::UO_AddrOf))
+        e = unary->getSubExpr()->IgnoreParenImpCasts();
+      else
+        break;
+    }
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e);
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    if (variable == nullptr)
+      return false;
+    if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(variable)) {
+      at.below.insert(parameter);
+      return true;
+    }
+    if (!variable->hasLocalStorage())
+      return true;
+    if (!at.seen.insert(variable).second)
+      return true;
+    const auto values = pointerValues.find(variable);
+    return values != pointerValues.end() && !values->second.empty() &&
+           llvm::all_of(values->second, [&](const clang::Expr *each) {
+             return reachedFrom(*each, at);
+           });
+  }
+
+  /// RFC 0043 amendment 90: whether `value`, which the function returns, is
+  /// the address of a pointer in memory (`struct entry *WEAVEC_OWNED
+  /// *find(struct table *t WEAVEC_LIFETIMEBOUND, …)`, a link that the caller
+  /// reads and assigns), and the function's declaration says what is there and
+  /// where it is.
+  bool returnsSlot(const clang::Expr &value) {
+    const clang::QualType result = function.getReturnType();
+    Addressed at;
+    if (cxx || !carriesFieldAddress(value) || !result->isPointerType() ||
+        !result->getPointeeType()->isPointerType() || !slotsAt(value, at) ||
+        at.types.empty() || at.below.empty())
+      return false;
+    const clang::QualType place = result->getPointeeType();
+    const bool same = llvm::all_of(at.types, [&](clang::QualType type) {
+      return saysTheSame(type, place);
+    });
+    // (`owner-source` says that it does not say that the pointer is an owner,
+    // and `escape`, where it can, that it does not say what it is below.)
+    const bool owner =
+        !same && annotationsOf(place, ast).empty() &&
+        llvm::all_of(at.types, [&](clang::QualType type) {
+          const auto facts = annotationsOf(type, ast);
+          return facts.size() == 1 && facts.front().name == OwnedAnnotation &&
+                 clang::ASTContext::hasSameUnqualifiedType(
+                     type->getPointeeType(), place->getPointeeType());
+        });
+    if (!same && !owner)
+      return false;
+    const auto *silent =
+        llvm::find_if(at.below, [](const clang::ParmVarDecl *each) {
+          return !each->hasAttr<clang::LifetimeBoundAttr>();
+        });
+    if (silent == at.below.end() || !originsOf(&value).empty())
+      return true;
+    want(value.getExprLoc(), {.kind = Want::Kind::Lifetime,
+                              .declaration = *silent,
+                              .expression = nullptr,
+                              .keeper = nullptr,
+                              .subjects = {},
+                              .into = true});
+    const std::string through = "'" + (*silent)->getName().str() + "'";
+    report(value.getExprLoc(), rule::FieldAddress,
+           "the address of a pointer field is returned, and the declaration of "
+           "'" +
+               function.getNameAsString() + "' does not say that it is below " +
+               through,
+           "mark " + through + " WEAVEC_LIFETIMEBOUND (after its name)");
+    return true;
   }
 
   /// RFC 0042 amendment 29: the field whose address is argument `index` of a
@@ -4040,6 +4203,8 @@ private:
         break;
     if (sized.isNull() || sized->isVoidType() ||
         clang::ASTContext::hasSameUnqualifiedType(sized, to) ||
+        // (`const char **p = calloc(n, sizeof(char *))`.)
+        ast.hasSimilarType(sized, to) ||
         (isByteType(to) && !holdsPointers(sized)))
       return;
     report(cast.getExprLoc(), rule::PointerCast,
@@ -5709,6 +5874,9 @@ private:
     for (const clang::BinaryOperator *assign : out->unlinks)
       typeMarks->compare(*assign);
     out->unlinks.clear();
+    for (const clang::CallExpr *copy : out->closes)
+      typeMarks->closes(*copy);
+    out->closes.clear();
     // (C++: the walk before the rules found the functions and the sites.)
     if (typeMarks->walked) {
       for (clang::FunctionDecl *function : typeMarks->found)

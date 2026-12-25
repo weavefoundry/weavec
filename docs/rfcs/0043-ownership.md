@@ -1420,8 +1420,10 @@ conversion agents reported (S7). They override the body.
     what the call leaves of its source (`__weavec.moved`, expanded in
     `GuardTypes.cpp`), so that no block has two owners. As for a tagged
     union's tag (RFC 0054 §3.3), only code that reads what a move left can
-    tell. A `memmove` of no elements clears nothing: a slot whose block was
-    released before it is still assigned null. Between two arrays, and for
+    tell. The first element that is written may have given its owners up in the
+    statements before (`free(a[i].name); memmove(&a[i], &a[i + 1], …); n--;`).
+    When `i` was the last one there is nothing to move, and the compiler clears
+    that element too. Between two arrays, and for
     `memcpy`, the source would lose what the program may go on reading, and
     the error stays.
 
@@ -1900,6 +1902,51 @@ conversion agents reported (S7). They override the body.
     changes an owner, and has no other way out. The array is released right
     after the loop, so that nothing sees the pointers it still holds. Test
     `test/Safe/ownership-rehash.c`.
+90. **A function that returns a link (§5, `field-address`).** `struct entry
+    **find(struct table *t, const char *key)`, which returns the address of the
+    pointer to an entry, or of the null at the end of its chain, is how C looks
+    up, inserts and removes with one function. A field's address could not leave
+    its function. It may be returned now where the declaration says what is
+    there, `struct entry *WEAVEC_OWNED *find(struct table *t
+    WEAVEC_LIFETIMEBOUND, …)`: of the pointer exactly what each field or element
+    it may be the address of says, none of which names a count, and which
+    parameters it is reached through. A caller already follows such a result: it
+    is below what `t` owns, so that `*link = e->next` takes `e` out, `*link = e`
+    puts it in, and a call that may change `t` ends the borrow. `weavec fix`
+    writes both. Tests `test/Safe/returned-link.c`,
+    `test/Driver/safe-fix-link.c`.
+91. **A call changes the members its callee changes (§5, amendment 39).**
+    `record(s, key)`, which adds to `s->log`, ended every borrow of what `s`
+    owns, the entry taken from `s->table` too. The body of a function of the
+    file says through which members of what a parameter points to it moves,
+    releases or replaces owners, itself or by its calls, and which the result it
+    returns is below: only borrows below those members end. A way that goes
+    through a reference, a union or a pointer the function steps leads anywhere,
+    and a function whose body the file does not have changes everything, as
+    before. Rust has this for the fields a function names itself, not across a
+    call. Test `test/Safe/ownership-members.c`.
+92. **A small array, or a block (§2).** `char small[64], *p = small; if (n >
+    sizeof small) p = malloc(n); … if (p != small) free(p);` was an error, since
+    a local that starts as a borrow does not own what it is given later. A local
+    with no annotation that is only given the address of one array of the
+    function's own, null, and blocks, is an owner that holds a block or points
+    to that array. Comparing it with the array says which; giving it up where it
+    may be the array is `owner-source`. Test
+    `test/Safe/ownership-small-buffer.c`.
+93. **A function that only returns null.** `static void *fail(struct parser *p,
+    …) { …; return NULL; }`, whose callers write `return fail(p, …);`, returns
+    an owner as its callers do, and a call for what else it does left that
+    result nowhere, an `owner-leak`. If the body of a function of the file
+    returns nothing but null, there is nothing to leak. Test
+    `test/Safe/only-null.c`.
+94. **A pointer that steps along an array of owners (amendment 38).** `for
+    (char **p = v; *p; p++) free(*p); free(v);` was an error where the same loop
+    with an index was not: in its second round `*p` could be the first element,
+    released in the first. A local that starts at one place and only steps
+    forward is past the element it pointed to, and the loop releases each
+    element once, before the array. `free(*p++)` reads the place it steps from,
+    and the loop's last statement may be the step. Test
+    `test/Safe/ownership-stepped.c`.
 
 ## Measured gates
 

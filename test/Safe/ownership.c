@@ -303,8 +303,8 @@ int startsBorrowed(int big) {
   char stack[16] = {0};
   char *buf = stack;
   if (big)
-    buf = malloc(64); // expected-error {{'malloc' returns an owner and 'buf' is a borrow (it started as one): the block would have no owner [weavec-safe:owner-leak]}}
-  return buf[0];
+    buf = malloc(64);
+  return buf[0]; // expected-error {{returning while 'buf' may still own its block [weavec-safe:owner-leak]}}
 }
 
 // Found by the conversions, accepted: a program's allocator's owned `void *`

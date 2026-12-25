@@ -2165,6 +2165,23 @@ struct FixPlanner::Impl {
     return false;
   }
 
+  /// Whether `value`, which `variable` is given, is a member of what it
+  /// points to: `p = p->next`, or `next = p->next; … p = next`.
+  static bool goesAlong(const clang::Expr *value,
+                        const clang::VarDecl *variable,
+                        const LocalValues &values) {
+    const auto link = [&](const clang::Expr *each) {
+      const auto *member =
+          llvm::dyn_cast<clang::MemberExpr>(each->IgnoreParenCasts());
+      return member != nullptr && variableOf(member->getBase()) == variable;
+    };
+    if (link(value))
+      return true;
+    const clang::VarDecl *next = variableOf(value);
+    const auto given = next == variable ? values.end() : values.find(next);
+    return given != values.end() && llvm::any_of(given->second, link);
+  }
+
   const std::map<Slot, Holder> &holding() {
     if (holders)
       return *holders;
@@ -2312,9 +2329,7 @@ struct FixPlanner::Impl {
       // A local that goes along a member goes along what it starts from too.
       for (const auto &[variable, given] : values)
         for (const clang::Expr *value : given) {
-          const auto *member =
-              llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenCasts());
-          if (member == nullptr || variableOf(member->getBase()) != variable)
+          if (!goesAlong(value, variable, values))
             continue;
           for (const clang::Expr *start : given)
             if (const auto slot = slotOf(start))
@@ -2352,7 +2367,8 @@ struct FixPlanner::Impl {
       };
       for (auto first = stores.begin(); first != stores.end(); ++first)
         for (auto second = std::next(first); second != stores.end(); ++second) {
-          if (first->to == second->to ||
+          // (Where one call stores it in two, the callee's body says how.)
+          if (first->to == second->to || first->at == second->at ||
               llvm::isa<clang::FieldDecl>(first->to.first) !=
                   llvm::isa<clang::FieldDecl>(second->to.first) ||
               exclusive(first->at, second->at, map) ||
@@ -2364,8 +2380,9 @@ struct FixPlanner::Impl {
               variable != nullptr && variable == variableOf(second->value) &&
               llvm::none_of(values[variable], [&](const clang::Expr *given) {
                 const clang::SourceLocation at = given->getBeginLoc();
-                return sources.isBeforeInTranslationUnit(first->at->getEndLoc(),
-                                                         at) &&
+                // (`right = take_min(right, &min); min->right = right;` too.)
+                return !sources.isBeforeInTranslationUnit(
+                           at, first->at->getBeginLoc()) &&
                        sources.isBeforeInTranslationUnit(
                            at, second->at->getBeginLoc());
               });
@@ -2507,13 +2524,7 @@ struct FixPlanner::Impl {
     if (function != nullptr)
       localValues(function->getBody(), values);
     return llvm::any_of(values[&local], [&](const clang::Expr *value) {
-      const auto *member =
-          llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenCasts());
-      const auto *base = member == nullptr
-                             ? nullptr
-                             : llvm::dyn_cast<clang::DeclRefExpr>(
-                                   member->getBase()->IgnoreParenImpCasts());
-      return base != nullptr && base->getDecl() == &local;
+      return goesAlong(value, &local, values);
     });
   }
 
@@ -2943,7 +2954,8 @@ struct FixPlanner::Impl {
         why = owner.depth == 0 ? "it is given a block that nothing else owns"
                                : "it is given the address of an owner here";
       else if (want.declaration != nullptr)
-        why = "it returns a block that nothing else owns";
+        why = owner.depth == 0 ? "it returns a block that nothing else owns"
+                               : "it returns the address of an owner";
       else if (stored)
         why = "it is given to an owner here";
       else if (parameter == nullptr && variable != nullptr &&

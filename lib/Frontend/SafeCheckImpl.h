@@ -363,10 +363,21 @@ struct OwnerSummary {
     return settled && !unlent ? lends : None;
   }
 };
+/// RFC 0043 amendment 91: members of what a parameter points to: null,
+/// anything below it.
+using OwnerMembers = std::set<const clang::FieldDecl *>;
+/// A parameter that leads somewhere, and the member of what it points to that
+/// the way goes through first; `exact`, the way ends at the parameter's value.
+struct OwnerRoot {
+  unsigned parameter = 0;
+  const clang::FieldDecl *member = nullptr;
+  bool exact = true;
+  auto operator<=>(const OwnerRoot &) const = default;
+};
 /// RFC 0043 amendment 39: the parameters below which a function of the unit
 /// may move, release or replace an owner, itself or through what it calls.
 struct OwnerChanges {
-  std::set<unsigned> parameters;
+  std::map<unsigned, OwnerMembers> parameters;
   /// Below any of them: it changes an owner that is reached some other way.
   bool all = false;
   /// What it gives to other functions of the unit: the parameters that lead
@@ -374,7 +385,7 @@ struct OwnerChanges {
   struct Given {
     const clang::FunctionDecl *callee = nullptr;
     unsigned parameter = 0;
-    std::set<unsigned> roots;
+    std::set<OwnerRoot> roots;
     bool all = false;
   };
   std::vector<Given> given;
@@ -385,6 +396,10 @@ struct OwnerSummaries {
   static constexpr unsigned MaxDepth = 8;
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   std::map<const clang::FunctionDecl *, OwnerChanges> changes;
+  /// What each returns, by the parameters it is below (amendment 91).
+  std::map<const clang::FunctionDecl *,
+           std::optional<std::map<unsigned, OwnerMembers>>>
+      returned;
   unsigned depth = 0;
   /// How the functions of the file are used, found when first asked for.
   struct Uses {

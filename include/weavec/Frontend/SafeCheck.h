@@ -49,6 +49,7 @@ class CompilerInstance;
 class DiagnosticsEngine;
 class FunctionDecl;
 class BinaryOperator;
+class CallExpr;
 class MemberExpr;
 } // namespace clang
 
@@ -519,6 +520,15 @@ struct SafeUnit {
     bool compared = false;
   };
   std::vector<Unlinked> unlinked;
+  /// Amendment 29: the same for `__weavec.moved`: the size of an element, and
+  /// whether the first one written was released, which a `memmove` of no
+  /// elements leaves; `closes`, the calls that the rules found to be such.
+  struct MovedElements {
+    std::uint64_t size = 0;
+    bool released = false;
+  };
+  std::vector<MovedElements> movedElements;
+  std::vector<const clang::CallExpr *> closes;
   std::vector<const clang::BinaryOperator *> unlinks;
   /// RFC 0056 §9: `-fweavec-safe-bounds=found` (the default): a pointer
   /// with no declared bound is bounded by what the runtime's records show

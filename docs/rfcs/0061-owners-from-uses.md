@@ -372,6 +372,20 @@ written by hand.
     function of its own, that unit no longer compiles, and the fix is
     withdrawn, as every likely one.) Tests `test/Safe/ownership-table.c`,
     `test/Driver/safe-fix-const.c`.
+16. **Rivals behind calls (§2).** `c->buckets[b] = e; put_first(c, e);`, where
+    `put_first` is a function of the file that stores its parameter, makes
+    `buckets` and the member it stores in rivals, as two stores in one function
+    do. And the member along which the program releases a chain is the one that
+    the loop steps by, `next = e->next; free(e); e = next;`. An entry that is
+    then returned from a lookup is not an owner because the list took it back:
+    the parameter of `put_first` is. Test `test/Safe/fix-rivals-calls.c`.
+17. **A function that returns a link** gets `WEAVEC_OWNED` on what is there and
+    `WEAVEC_LIFETIMEBOUND` on what it is below (RFC 0043 amendment 90). Test
+    `test/Driver/safe-fix-link.c`.
+18. **`WEAVEC_DROPS` through another function.** A parameter that has it, and
+    whose owners the function leaves to a function of another file to release,
+    asks for `WEAVEC_DROPS` on that function's parameter too; the first was
+    withdrawn before. Test `test/Driver/safe-fix-drops.c`.
 
 ## Measured gates
 
