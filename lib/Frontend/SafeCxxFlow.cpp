@@ -1674,7 +1674,12 @@ private:
   /// Whether the table says that a function of the standard library only
   /// reads, moves or assigns the elements of the ranges it is given.
   [[nodiscard]] static bool algorithm(const Call &call) {
-    return standardFunction(call, "reads") || standardFunction(call, "moves") ||
+    return standardFunction(call, "reads") || changesElements(call);
+  }
+
+  /// Whether it changes the elements of a range it is given.
+  [[nodiscard]] static bool changesElements(const Call &call) {
+    return standardFunction(call, "moves") ||
            standardFunction(call, "writes") || standardFunction(call, "fills");
   }
 
@@ -7672,7 +7677,10 @@ private:
                    ((call.object != nullptr &&
                      kinds.runsProgram(objectType(call))) ||
                     llvm::any_of(call.arguments, [&](const Call::Argument &a) {
-                      return kinds.runsProgram(a.expression->getType());
+                      const clang::QualType given = a.expression->getType();
+                      return kinds.runsProgram(given) ||
+                             (changesElements(call) &&
+                              kinds.leadsToProgram(given));
                     })));
     if (program)
       changesGlobals(flow, call.at, call.callee);

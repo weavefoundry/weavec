@@ -134,6 +134,12 @@ std::size_t copies(std::vector<Person> &a, std::vector<Person> &b) {
   return first.size(); // expected-error {{'first' points into the global 'mine', which the call to 'copy' may change}}
 }
 
+std::size_t copiesByPointer(Person (&a)[2], Person (&b)[2]) {
+  const std::string &first = mine[0].name;
+  std::copy(&a[0], &a[1], &b[0]);
+  return first.size(); // expected-error {{'first' points into the global 'mine', which the call to 'copy' may change}}
+}
+
 struct Writes {
   std::string &s;
   explicit Writes(std::string &t) : s(t) {}

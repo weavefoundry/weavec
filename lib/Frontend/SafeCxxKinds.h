@@ -1566,6 +1566,24 @@ public:
            !tableIs(type, "inserts") && !callsProgram(*record);
   }
 
+  /// Copying, moving or destroying what a pointer of `type`, or an iterator
+  /// whose class names one (libc++'s `__wrap_iter<T *>`), points to runs code
+  /// of the program.
+  [[nodiscard]] bool leadsToProgram(clang::QualType type) {
+    type = type.getNonReferenceType();
+    if (type->isPointerType())
+      return runsProgram(type->getPointeeType());
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(record);
+    return specialization != nullptr && isLibrary(*record) &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return argument->isPointerType() &&
+                                 runsProgram(argument->getPointeeType());
+                        });
+  }
+
   /// A type argument of the library class `record`, or of one of them, is a
   /// callable that is not the library's (a map's comparator).
   [[nodiscard]] bool callsProgram(const clang::CXXRecordDecl &record,

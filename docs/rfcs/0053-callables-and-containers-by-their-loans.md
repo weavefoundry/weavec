@@ -898,8 +898,10 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     operator of two of them, nor a member function of a container that
     changes nothing, is given a number at most and returns a place or a
     number (`begin`, `size`, `at`). A callable of the program among the type
-    arguments (a map's comparator) may still run. Test
-    `test/Safe/cxx-steps.cpp`.
+    arguments (a map's comparator) may still run. An algorithm that writes,
+    fills or moves elements runs their class's code also when it is given
+    pointers to them, or iterators whose class names a pointer (libc++'s).
+    Test `test/Safe/cxx-steps.cpp`.
 
 ## Measured gates
 
