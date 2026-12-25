@@ -299,8 +299,13 @@ private:
   }
 
   static const clang::DeclRefExpr *reference(const clang::Expr *expression) {
-    return llvm::dyn_cast<clang::DeclRefExpr>(
-        expression->IgnoreParenImpCasts());
+    expression = expression->IgnoreParenImpCasts();
+    // (Arm's `va_list` is a class: C++ passes a copy.)
+    if (const auto *copy = llvm::dyn_cast<clang::CXXConstructExpr>(expression);
+        copy != nullptr && copy->getNumArgs() == 1 &&
+        copy->getConstructor()->isCopyOrMoveConstructor())
+      expression = copy->getArg(0)->IgnoreParenImpCasts();
+    return llvm::dyn_cast<clang::DeclRefExpr>(expression);
   }
 
   const clang::VarDecl *listIn(const clang::Expr *expression) const {

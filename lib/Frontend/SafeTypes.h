@@ -220,6 +220,8 @@ public:
   /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
   /// object of `bytes`.
   void extent(clang::Stmt **slot, std::uint64_t bytes);
+  /// RFC 0043 amendment 29: marks the destination of a `memmove` of owners.
+  void moved(clang::Stmt **slot);
 
   clang::ASTContext &ast;
   SafeUnit &unit;

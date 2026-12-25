@@ -1410,6 +1410,26 @@ conversion agents reported (S7). They override the body.
     address of a struct with more than one `WEAVEC_BORROWED` field may copy
     one to another (RFC 0041 amendment 30), so each then holds what all did.
     Tests `test/Safe/borrowed-through.c`, `borrowed-within.c`.
+29. **Elements move with `memmove` (`owner-source`, `owner-slot`).** C closes
+    or opens a gap in an array with `memmove(&a[i], &a[i + 1], (n - i - 1) *
+    sizeof *a)`, which was rejected as a byte copy of owners, with a note that
+    did not say how to write it. In a safe function a `memmove` whose
+    destination and source are in one array of owners (one pointer or array,
+    named the same way with no side effects, and offsets in elements) and
+    whose size is a number of whole elements moves them: the compiler clears
+    what the call leaves of its source (`__weavec.moved`, expanded in
+    `GuardTypes.cpp`), so that no block has two owners. As for a tagged
+    union's tag (RFC 0054 §3.3), only code that reads what a move left can
+    tell. A `memmove` of no elements clears nothing: a slot whose block was
+    released before it is still assigned null. Between two arrays, and for
+    `memcpy`, the source would lose what the program may go on reading, and
+    the error stays.
+
+    Two errors in what may follow a move out of a slot are corrected. An
+    assignment of the whole element is one of its owner too (`free(a[i].name);
+    n--; a[i] = a[n];`). And the value assigned does not read the slot, or
+    give a call what the slot is reached from (`free(a[i]); a[i] =
+    strdup(a[i]);` was accepted). Test `test/Safe/ownership-elements.c`.
 30. **An assignment's value is the owner it was given (§3).** `head = tail =
     n;`, where `tail` is a borrow, was `owner-source`, as if `head` took the
     borrow. It takes `n`, and `tail` follows the block to `head`. Test
