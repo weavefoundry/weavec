@@ -631,18 +631,18 @@ clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
       break;
   }
   // (`struct node *next = n->next; … l->head = next;`)
-  if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
-    if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+  if (auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
+    if (auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
         local != nullptr && local->hasLocalStorage() &&
         !llvm::isa<clang::ParmVarDecl>(local) && local->hasInit())
-      value =
-          const_cast<clang::Expr *>(local->getInit())->IgnoreParenImpCasts();
+      value = local->getInit()->IgnoreParenImpCasts();
   auto *link = llvm::dyn_cast<clang::MemberExpr>(value);
   if (assign.getOpcode() != clang::BO_Assign || link == nullptr ||
       !link->isArrow() || !ownerLink(*link->getMemberDecl(), ast) ||
       !assign.getLHS()->getType()->isPointerType() ||
-      !ast.hasSameUnqualifiedType(assign.getLHS()->getType()->getPointeeType(),
-                                  link->getBase()->getType()->getPointeeType()))
+      !clang::ASTContext::hasSameUnqualifiedType(
+          assign.getLHS()->getType()->getPointeeType(),
+          link->getBase()->getType()->getPointeeType()))
     return nullptr;
   const auto *node = llvm::dyn_cast<clang::DeclRefExpr>(
       link->getBase()->IgnoreParenImpCasts());
@@ -4624,7 +4624,9 @@ private:
   /// are written and a function has just returned them (`strcpy(xmalloc(n),
   /// s)`). Bytes written through a parameter or a member may be a pointer of
   /// the object it points to: its declaration says how many there are, and
-  /// the callers are then held to objects without pointers.
+  /// the callers are then held to objects without pointers. (Of a member that
+  /// is `void *`, the count is often a product, which none can declare: what is
+  /// there is asked when the call runs. RFC 0056 amendment 50.)
   bool bytesFound(const clang::CallExpr &call, int argument) const {
     if (argument < 0)
       return false;
@@ -4635,7 +4637,7 @@ private:
     case VoidAccess::Read:
       return true;
     case VoidAccess::Write:
-      return llvm::isa<clang::CallExpr>(
+      return llvm::isa<clang::CallExpr, clang::MemberExpr>(
           call.getArg(index)->IgnoreParenImpCasts());
     }
     return false;

@@ -86,5 +86,5 @@ WEAVEC_SAFE void unknown(void *p, const char *s) {
   strcpy(p, s); // expected-error {{'strcpy' accesses bytes through 'p', and nothing says how many it has [weavec-safe:call-args]}}
 }
 WEAVEC_SAFE void through(struct opaque *b, int c, size_t n) {
-  memset(b->bytes, c, n); // expected-error {{'memset' accesses bytes through 'b->bytes', and nothing says how many it has [weavec-safe:call-args]}}
+  memset(b->bytes, c, n); // (amendment 50: asked when it runs)
 }
