@@ -302,6 +302,10 @@ struct PointerBounds {
   /// left to the pointer's guards. RFC 0056: not a pointer whose bound is
   /// found (amendment 37).
   bool guarded = false;
+  /// A parameter: how many arguments of the compiled function it is, when it
+  /// is not passed as a pointer to a copy. A struct of up to 16 bytes is one
+  /// or two on x86-64. 0 when the checker cannot tell.
+  unsigned slots = 1;
 
   [[nodiscard]] bool bounded() const {
     return kind == Kind::Counted || kind == Kind::Ended ||

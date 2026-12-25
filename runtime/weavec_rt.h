@@ -337,6 +337,10 @@ struct __weavec_rt_type {
 struct __weavec_rt_held_t {
   uint64_t types;
   uint64_t globals;
+  /* RFC 0056 amendment 51: grows whenever the thread ends or resizes a block,
+   * and after what may show it that another thread did. A bound found before
+   * is not one now. */
+  uint64_t ended;
 };
 WEAVEC_RT_API extern __thread struct __weavec_rt_held_t __weavec_rt_held;
 /* What each struct leads to, by the number of its type's bit, for the units

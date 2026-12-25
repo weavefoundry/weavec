@@ -758,6 +758,58 @@ const clang::Expr *resultArgument(const clang::CallExpr &call) {
   return nullptr;
 }
 
+/// Whether every member of `record`, at any depth, is a plain number or
+/// pointer where its type's alignment puts it.
+static bool plainMembers(const clang::ASTContext &ast,
+                         const clang::RecordDecl &record) {
+  if (record.hasAttr<clang::PackedAttr>() || record.hasFlexibleArrayMember())
+    return false;
+  if (const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(&record);
+      cxx != nullptr && cxx->getNumBases() != 0)
+    return false;
+  return llvm::all_of(record.fields(), [&](const clang::FieldDecl *field) {
+    if (field->isUnnamedBitField() || field->hasAttr<clang::PackedAttr>() ||
+        field->hasAttr<clang::NoUniqueAddressAttr>())
+      return false;
+    const clang::QualType type = ast.getBaseElementType(field->getType());
+    if (const clang::RecordDecl *inner = type->getAsRecordDecl())
+      return !inner->field_empty() && plainMembers(ast, *inner);
+    return type->isIntegralOrEnumerationType() || type->isPointerType() ||
+           type->isReferenceType() ||
+           type->isSpecificBuiltinType(clang::BuiltinType::Float) ||
+           type->isSpecificBuiltinType(clang::BuiltinType::Double);
+  });
+}
+
+/// PointerBounds::slots of a parameter of type `type`: what the C ABIs of
+/// x86-64 and AArch64 say of a struct passed by value.
+static unsigned argumentSlots(const clang::ASTContext &ast,
+                              clang::QualType type) {
+  if (type->isAnyComplexType())
+    return 0;
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  if (record == nullptr)
+    return 1;
+  const clang::RecordDecl *definition = record->getDefinition();
+  if (definition == nullptr)
+    return 0;
+  if (const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(definition);
+      cxx != nullptr && !cxx->canPassInRegisters())
+    return 1;
+  const auto bytes =
+      static_cast<std::uint64_t>(ast.getTypeSizeInChars(type).getQuantity());
+  if (bytes > 16)
+    return 1;
+  const llvm::Triple &triple = ast.getTargetInfo().getTriple();
+  const bool x86 =
+      triple.getArch() == llvm::Triple::x86_64 && !triple.isOSWindows();
+  if (definition->field_empty() || !(x86 || triple.isAArch64()) ||
+      !plainMembers(ast, *definition) ||
+      ast.getTypeAlignInChars(type).getQuantity() > 8)
+    return 0;
+  return x86 && bytes > 8 ? 2 : 1;
+}
+
 namespace {
 
 /// The parameters' and result's bounds a declaration gives (§2).
@@ -1046,6 +1098,7 @@ public:
       PointerBounds bounds =
           boundsOf(function, parameter->getType(), parameter->getLocation());
       bounds.lifetimeBound = parameter->hasAttr<clang::LifetimeBoundAttr>();
+      bounds.slots = argumentSlots(ast, parameter->getType());
       table.parameters.push_back(bounds);
     }
     table.result =
@@ -4946,7 +4999,9 @@ private:
     if (!isLibrary(callee))
       return cxxTable(callee);
     FunctionBounds table;
-    table.parameters.resize(callee.getNumParams());
+    for (const clang::ParmVarDecl *parameter : callee.parameters())
+      table.parameters.push_back(
+          {.slots = argumentSlots(ast, parameter->getType())});
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
     if (method == nullptr)
       return table;

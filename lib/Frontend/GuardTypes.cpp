@@ -46,6 +46,7 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
 #include <utility>
 
@@ -108,6 +109,19 @@ llvm::Constant *layoutGlobal(ModuleContext &module, llvm::StringRef key) {
                                     static_cast<std::uint64_t>(parts.size())),
              llvm::ConstantArray::get(partsType, parts)}));
   return global;
+}
+
+/// The bytes of one element of the layout `global`; 0 when it has none.
+static std::uint64_t elementSize(const llvm::Value &layout) {
+  const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(&layout);
+  const auto *fields =
+      global != nullptr && global->hasInitializer()
+          ? llvm::dyn_cast<llvm::ConstantStruct>(global->getInitializer())
+          : nullptr;
+  return fields != nullptr
+             ? llvm::cast<llvm::ConstantInt>(fields->getOperand(1))
+                   ->getZExtValue()
+             : 0;
 }
 
 /// The record of an allocation site's type (RFC 0045 §2, as amended): its
@@ -871,7 +885,257 @@ static void hoistQuestions(llvm::Function &function,
     }
 }
 
-void expandBounds(ModuleContext &module, const llvm::Module &ir) {
+/// The last answer that the questions about one declaration got: its start,
+/// its bytes, and how many blocks had ended.
+struct LastAnswer {
+  llvm::AllocaInst *low;
+  llvm::AllocaInst *size;
+  llvm::AllocaInst *ended;
+};
+
+/// What a question asks about: its element's layout, and the text of the
+/// declaration its pointer was read from.
+using QuestionSubject = std::pair<const llvm::Value *, const llvm::Value *>;
+
+/// The subject of `call`, when its answer is one for every element of the run
+/// it gives. (A string's end moves with its zero byte.)
+static std::optional<QuestionSubject> subjectOf(const llvm::CallInst &call) {
+  const auto *held = llvm::dyn_cast<llvm::ConstantInt>(call.getArgOperand(3));
+  const auto *record =
+      llvm::dyn_cast<llvm::GlobalVariable>(call.getArgOperand(2));
+  const auto *fields =
+      record != nullptr && record->hasInitializer()
+          ? llvm::dyn_cast<llvm::ConstantStruct>(record->getInitializer())
+          : nullptr;
+  if (held == nullptr || !held->isZero() || fields == nullptr ||
+      !fields->getOperand(2)->isNullValue() ||
+      elementSize(*call.getArgOperand(1)) == 0)
+    return std::nullopt;
+  llvm::SmallVector<const llvm::Value *, 4> work{fields->getOperand(4)};
+  while (!work.empty()) {
+    const llvm::Value *next = work.pop_back_val();
+    if (llvm::isa<llvm::GlobalVariable>(next) && next != record)
+      return QuestionSubject{call.getArgOperand(1), next};
+    if (const auto *expression = llvm::dyn_cast<llvm::ConstantExpr>(next))
+      work.append(expression->op_begin(), expression->op_end());
+  }
+  return std::nullopt;
+}
+
+static bool holdsArray(const llvm::Type *type) {
+  return type->isArrayTy() ||
+         (type->isStructTy() &&
+          llvm::any_of(type->subtypes(), [](const llvm::Type *part) {
+            return holdsArray(part);
+          }));
+}
+
+/// What an instruction may do to the answers a function has.
+enum class Ending : std::uint8_t {
+  None,
+  /// The runtime counts it, if it does: a release, or a function of the
+  /// program, whose releases are the runtime's and which counts what else
+  /// may end an answer.
+  Counted,
+  /// It ends them.
+  Certain,
+};
+
+/// Whether `instruction` may show the thread what another one did, or give
+/// another one a block of its own.
+static bool synchronizes(const llvm::Instruction &instruction) {
+  llvm::AtomicOrdering ordering = llvm::AtomicOrdering::NotAtomic;
+  if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction))
+    ordering = load->getOrdering();
+  else if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(&instruction))
+    ordering = store->getOrdering();
+  else if (const auto *fence = llvm::dyn_cast<llvm::FenceInst>(&instruction))
+    ordering = fence->getOrdering();
+  else if (const auto *rmw = llvm::dyn_cast<llvm::AtomicRMWInst>(&instruction))
+    ordering = rmw->getOrdering();
+  else if (const auto *swap =
+               llvm::dyn_cast<llvm::AtomicCmpXchgInst>(&instruction))
+    ordering = swap->getMergedOrdering();
+  return llvm::isStrongerThanMonotonic(ordering);
+}
+
+/// Whether the runtime's function `name` allocates or releases, and so counts
+/// the blocks it ends itself.
+static bool keepsHeap(llvm::StringRef name) {
+  static constexpr std::array<llvm::StringLiteral, 7> Prefixes = {
+      "take", "give", "alloc", "calloc", "realloc", "free", "new"};
+  return name.consume_front("__weavec_rt_") &&
+         (name.starts_with("delete") ||
+          llvm::any_of(Prefixes, [name](llvm::StringRef prefix) {
+            return name.starts_with(prefix);
+          }));
+}
+
+/// What `instruction` may do to an answer: release its block, or let its
+/// space be another local's.
+static Ending endingOf(const ModuleContext &module,
+                       const llvm::Instruction &instruction) {
+  if (synchronizes(instruction))
+    return Ending::Certain;
+  const auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+  if (call == nullptr)
+    return Ending::None;
+  if (const auto *intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call))
+    return intrinsic->getIntrinsicID() == llvm::Intrinsic::lifetime_start ||
+                   intrinsic->getIntrinsicID() == llvm::Intrinsic::stackrestore
+               ? Ending::Certain
+               : Ending::None;
+  if (ModuleContext::markerOf(*call) || call->onlyReadsMemory() ||
+      call->hasFnAttr(llvm::Attribute::NoFree))
+    return Ending::None;
+  const llvm::Function *callee = call->getCalledFunction();
+  if (callee == nullptr)
+    return Ending::Certain;
+  const llvm::StringRef name = callee->getName();
+  if (keepsHeap(name))
+    return Ending::Counted;
+  if (ModuleContext::isRuntimeName(name) || namesStandardLibrary(name))
+    return Ending::Certain;
+  const std::optional<core::LibraryMatch> row =
+      libraryRow(module, libraryName(name), call->arg_size());
+  // (A row with a typed form allocates or releases: the runtime does.)
+  return row && (row->entry == nullptr || !row->entry->typed) ? Ending::Certain
+                                                              : Ending::Counted;
+}
+
+/// Amendment 51: a library's function may have waited for another thread, which
+/// released a block, or given it one. The callers of the function that called
+/// it do not see that, so it is counted.
+static void countEnds(ModuleContext &module, llvm::Function &function) {
+  llvm::SmallVector<llvm::Instruction *, 8> ends;
+  for (llvm::Instruction &instruction : llvm::instructions(function)) {
+    const auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+    const llvm::Function *callee =
+        call != nullptr ? call->getCalledFunction() : nullptr;
+    if (synchronizes(instruction) ||
+        (callee != nullptr && !llvm::isa<llvm::IntrinsicInst>(call) &&
+         callee->isDeclaration() && !call->isMustTailCall() &&
+         !call->doesNotReturn() &&
+         endingOf(module, instruction) == Ending::Certain))
+      ends.push_back(&instruction);
+  }
+  for (llvm::Instruction *end : ends) {
+    llvm::Instruction *after = end->getNextNode();
+    if (const auto *invoke = llvm::dyn_cast<llvm::InvokeInst>(end))
+      after = &*invoke->getNormalDest()->getFirstInsertionPt();
+    if (after == nullptr)
+      continue;
+    llvm::IRBuilder<> builder(after);
+    builder.SetCurrentDebugLocation(end->getDebugLoc());
+    llvm::Value *word = heldWord(module, builder, EndedField);
+    builder.CreateStore(builder.CreateAdd(builder.CreateLoad(module.i64, word),
+                                          builder.getInt64(1)),
+                        word);
+  }
+}
+
+/// Amendment 51: the function keeps the last answer about a declaration while
+/// no block ended, and asks again only about a pointer that is not to an
+/// element of that run. An interpreter's
+/// instruction pointer and stack, or a parser's cursor, are read from their
+/// struct at each step, and each read was a question.
+static void keepAnswers(ModuleContext &module, llvm::Function &function,
+                        llvm::ArrayRef<llvm::CallInst *> calls) {
+  if (function.hasOptNone() || calls.empty())
+    return;
+  llvm::DominatorTree tree(function);
+  const llvm::LoopInfo loops(tree);
+  llvm::MapVector<QuestionSubject, llvm::SmallVector<llvm::CallInst *, 4>>
+      subjects;
+  for (llvm::CallInst *call : calls)
+    if (const auto subject = subjectOf(*call))
+      subjects[*subject].push_back(call);
+  // (One question, asked once.)
+  subjects.remove_if([&](const auto &subject) {
+    return subject.second.size() == 1 &&
+           loops.getLoopFor(subject.second.front()->getParent()) == nullptr;
+  });
+  if (subjects.empty())
+    return;
+  llvm::SmallVector<llvm::Instruction *, 8> ends;
+  bool counted = false;
+  // (A local that takes the space of another ends its run: a run of more than
+  // one element is an array.)
+  const bool arrays = llvm::any_of(
+      llvm::instructions(function), [](const llvm::Instruction &instruction) {
+        const auto *local = llvm::dyn_cast<llvm::AllocaInst>(&instruction);
+        return local != nullptr && (!local->isStaticAlloca() ||
+                                    holdsArray(local->getAllocatedType()));
+      });
+  for (llvm::Instruction &instruction : llvm::instructions(function)) {
+    const Ending ending = endingOf(module, instruction);
+    if (ending == Ending::Certain &&
+        (arrays || !llvm::isa<llvm::IntrinsicInst>(instruction)))
+      ends.push_back(&instruction);
+    counted = counted || ending == Ending::Counted;
+  }
+  llvm::IRBuilder<> entry(&*function.getEntryBlock().getFirstInsertionPt());
+  llvm::Type *word = module.i64;
+  llvm::SmallVector<llvm::AllocaInst *, 8> locals;
+  for (auto &[subject, questions] : subjects) {
+    const LastAnswer last = {.low = entry.CreateAlloca(word),
+                             .size = entry.CreateAlloca(word),
+                             .ended = entry.CreateAlloca(word)};
+    for (llvm::AllocaInst *local : {last.low, last.size, last.ended}) {
+      entry.CreateStore(entry.getInt64(0), local);
+      locals.push_back(local);
+    }
+    for (llvm::Instruction *end : ends)
+      llvm::IRBuilder<>(end).CreateStore(entry.getInt64(0), last.size);
+    const std::uint64_t each = elementSize(*subject.first);
+    for (llvm::CallInst *call : questions) {
+      llvm::IRBuilder<> builder(call);
+      builder.SetCurrentDebugLocation(call->getDebugLoc());
+      llvm::Value *offset = builder.CreateSub(
+          builder.CreatePtrToInt(call->getArgOperand(0), word),
+          builder.CreateLoad(word, last.low));
+      llvm::Value *other =
+          builder.CreateICmpUGE(offset, builder.CreateLoad(word, last.size));
+      if (each != 1)
+        other =
+            builder.CreateOr(other, builder.CreateIsNotNull(builder.CreateURem(
+                                        offset, builder.getInt64(each))));
+      llvm::Value *ended = nullptr;
+      if (counted) {
+        ended = builder.CreateLoad(word, heldWord(module, builder, EndedField));
+        other = builder.CreateOr(
+            other,
+            builder.CreateICmpNE(ended, builder.CreateLoad(word, last.ended)));
+      }
+      llvm::Instruction *then = llvm::SplitBlockAndInsertIfThen(
+          other, call->getIterator(), /*Unreachable=*/false,
+          llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
+      llvm::Value *answer = llvm::PoisonValue::get(call->getType());
+      builder.SetInsertPoint(call);
+      llvm::Value *low = builder.CreateLoad(word, last.low);
+      answer = builder.CreateInsertValue(answer, low, 0);
+      answer = builder.CreateInsertValue(
+          answer, builder.CreateAdd(low, builder.CreateLoad(word, last.size)),
+          1);
+      call->replaceAllUsesWith(answer);
+      call->moveBefore(then->getIterator());
+      llvm::IRBuilder<> asked(then);
+      llvm::Value *found = asked.CreateExtractValue(call, 0);
+      asked.CreateStore(found, last.low);
+      asked.CreateStore(
+          asked.CreateSub(asked.CreateExtractValue(call, 1), found), last.size);
+      if (ended != nullptr)
+        asked.CreateStore(ended, last.ended);
+    }
+  }
+  tree.recalculate(function);
+  llvm::PromoteMemToReg(locals, tree);
+}
+
+void expandBounds(ModuleContext &module, llvm::Module &ir) {
+  for (llvm::Function &function : ir)
+    if (!skips(function))
+      countEnds(module, function);
   llvm::Function *marker = ir.getFunction(BoundMarker);
   if (marker == nullptr)
     return;
@@ -889,6 +1153,7 @@ void expandBounds(ModuleContext &module, const llvm::Module &ir) {
     for (auto &[function, each] : byFunction) {
       joinQuestions(*function, each);
       hoistQuestions(*function, each);
+      keepAnswers(module, *function, each);
       calls.insert(calls.end(), each.begin(), each.end());
     }
   }
