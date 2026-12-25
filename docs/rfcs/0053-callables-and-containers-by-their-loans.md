@@ -993,8 +993,12 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     polymorphic object is now followed as a smart pointer to one is, with no
     loans by default. A base counts for its members, not for its class. A
     reference to such an object is a plain reference: an insertion that
-    leaves the elements of a `std::map` in place leaves it. Test
-    `test/Safe/cxx-polymorphic-members.cpp`.
+    leaves the elements of a `std::map` in place leaves it. A call of its
+    member functions reaches what the objects were made from, unless the
+    body, read as amendment 51 has it, calls and destroys none of them
+    (`void add(NodePtr n) { nodes_.push_back(std::move(n)); }`). Test
+    `test/Safe/cxx-polymorphic-members.cpp`, `cxx-polymorphic-calls.cpp`,
+    `cxx-polymorphic-parts.cpp`.
 58. **A lambda that holds no borrow (RFC 0052, amendment 20).** A function
     may assign what it is given by a reference that is not `const`, and a
     lambda given so to a member function of a view (`cache.get(key, load)`,

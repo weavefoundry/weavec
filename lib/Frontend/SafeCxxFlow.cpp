@@ -48,6 +48,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FormatVariadic.h"
 
+#include <array>
 #include <map>
 #include <set>
 
@@ -235,6 +236,9 @@ struct MemberFacts {
   llvm::SmallVector<Change, 2> changes;
   /// Only parts of `*this` (or null); nothing when it is not known.
   std::optional<Value> returns;
+  /// It may call, or destroy, a polymorphic object it holds or is given,
+  /// which reaches what that was made from (amendment 57).
+  bool runs = false;
 };
 
 using Place = std::pair<const clang::VarDecl *, const clang::FieldDecl *>;
@@ -2208,8 +2212,9 @@ private:
           CxxFlow(ast, kinds, *definition, *written, nullptr, report).facts();
       const std::size_t used = callees.reading.back().used;
       callees.reading.pop_back();
-      const bool grew =
-          !now.known || now.changes.size() != found.changes.size();
+      const bool grew = !now.known ||
+                        now.changes.size() != found.changes.size() ||
+                        now.runs != found.runs;
       found = std::move(now);
       if (used < mine) {
         // (Only as good as what is known of the function still being read.)
@@ -4089,6 +4094,41 @@ private:
                call.method) &&
            call.method->getOverloadedOperator() != clang::OO_Call &&
            writable(objectType(call));
+  }
+
+  /// Amendment 57: a member function, whose body the unit has, of a class
+  /// with polymorphic objects in it, that calls and destroys none of them
+  /// (`void add(NodePtr n) { nodes_.push_back(std::move(n)); }`).
+  [[nodiscard]] bool leavesHeld(const Call &call) {
+    if (call.object == nullptr || !onlyPolymorphic(objectType(call)) ||
+        !CxxKinds::polymorphicParent(objectType(call)->getAsCXXRecordDecl()))
+      return false;
+    const std::optional<MemberFacts> facts = factsOf(call);
+    return facts.has_value() && !facts->runs;
+  }
+
+  /// `call` may call a function of a polymorphic object, or destroy one.
+  [[nodiscard]] bool runsHeld(const Call &call) {
+    const auto held = [&](clang::QualType type) {
+      return onlyPolymorphic(type) && writable(type);
+    };
+    if (leavesHeld(call))
+      return false;
+    const bool library = call.callee != nullptr && isLibrary(*call.callee);
+    if (call.object != nullptr && held(objectType(call)) &&
+        (!library || (changing(call) &&
+                      llvm::none_of(std::array{"adds", "rehashes", "moves"},
+                                    [&](llvm::StringRef clause) {
+                                      return CxxKinds::memberIs(
+                                          *call.method, pointerType(call),
+                                          clause);
+                                    }))))
+      return true;
+    return (!library || call.object == nullptr) &&
+           llvm::any_of(call.arguments, [&](const Call::Argument &argument) {
+             return held(argument.expression->getType()) &&
+                    (!library || changedBy(call, argument) != Change::Nothing);
+           });
   }
 
   [[nodiscard]] static const clang::LambdaExpr *
@@ -7114,6 +7154,13 @@ private:
     return record != nullptr && isStandard(*record);
   }
 
+  [[nodiscard]] static clang::QualType
+  objectOfCall(const clang::CXXMemberCallExpr &invoked) {
+    return invoked.getImplicitObjectArgument()
+        ->IgnoreParenImpCasts()
+        ->getType();
+  }
+
   /// RFC 0052, amendment 22: the lambda's body uses the container it captured
   /// by reference only by calls of the library that change the container (or
   /// count its elements), not what its elements point to:
@@ -7123,14 +7170,32 @@ private:
     const auto *local = llvm::dyn_cast<clang::VarDecl>(&variable);
     const clang::CXXRecordDecl *record =
         variable.getType().getNonReferenceType()->getAsCXXRecordDecl();
-    if (local == nullptr || record == nullptr || !isStandard(*record))
+    // (Or such a container that is a member of a class followed for its
+    // polymorphic objects, or a call that leaves those alone: RFC 0053,
+    // amendment 57.)
+    const bool parts = CxxKinds::polymorphicParent(record) &&
+                       onlyPolymorphic(variable.getType());
+    if (local == nullptr || record == nullptr ||
+        (!isStandard(*record) && !parts))
       return false;
     return llvm::all_of(bodiesOf(lambda), [&](const clang::Stmt *run) {
       return everyUse(run, *local, [&](const clang::DeclRefExpr &use) {
         const auto *of = llvm::dyn_cast_or_null<clang::MemberExpr>(
             parents.getParentIgnoreParens(&use));
+        while (parts && of != nullptr && !of->isArrow() &&
+               llvm::isa<clang::FieldDecl>(of->getMemberDecl()) &&
+               !of->getType()->isArithmeticType())
+          of = llvm::dyn_cast_or_null<clang::MemberExpr>(
+              parents.getParentIgnoreParens(of));
+        // (A number in it.)
+        if (parts && of != nullptr && of->getType()->isArithmeticType())
+          return true;
         const auto *invoked = llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(
             of == nullptr ? nullptr : parents.getParentIgnoreParens(of));
+        if (parts && invoked != nullptr &&
+            !standardClass(objectOfCall(*invoked)) &&
+            !leavesHeld(describe(*invoked)))
+          return false;
         return invoked != nullptr &&
                (invoked->getType()->isVoidType() ||
                 invoked->getType()->isArithmeticType()) &&
@@ -8672,6 +8737,8 @@ private:
       changesGlobals(flow, call.at, call.callee);
     if (constructs)
       return;
+    if (observed != nullptr && !observed->runs && runsHeld(call))
+      observed->runs = true;
     fillsViews(flow, call);
     elements(flow, call);
     if (call.callee != nullptr && isLibrary(*call.callee) &&
@@ -8692,7 +8759,7 @@ private:
                    Ends::Into, End::Why::Reached, call.at, call.callee,
                    argument.expression,
                    through(argument.expression->getType()));
-    if (writesThroughObject(call)) {
+    if (writesThroughObject(call) && !leavesHeld(call)) {
       Value reached;
       if (llvm::isa<clang::CXXThisExpr>(call.object->IgnoreParenImpCasts())) {
         // RFC 0044 amendment 3 stands for a `const` member function of the
