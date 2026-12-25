@@ -224,6 +224,8 @@ struct OwnerState {
   const clang::Stmt *cause = nullptr;
   /// Where it got its block.
   const clang::Stmt *since = nullptr;
+  /// Amendment 54: on other paths, from where another function releases it.
+  bool mixed = false;
   /// It took its block from `from` at `took`: a test that finds it null
   /// finds that the place held null.
   const clang::Stmt *took = nullptr;
@@ -242,7 +244,7 @@ struct OwnerState {
   const clang::CallExpr *emptied = nullptr;
 
   bool operator==(const OwnerState &other) const {
-    return bits == other.bits && fresh == other.fresh &&
+    return bits == other.bits && fresh == other.fresh && mixed == other.mixed &&
            pending == other.pending && took == other.took &&
            from == other.from && left == other.left &&
            nullWith == other.nullWith && keptWith == other.keptWith &&
@@ -526,6 +528,19 @@ static void addUnique(llvm::SmallVectorImpl<T> &to, const T &value) {
     to.push_back(value);
 }
 
+/// Amendment 54: which of the library's functions releases the block that
+/// `made` returned: the one its row names (`munmap`), or, empty, `free`; null
+/// for a block of the program's, or one whose origin is not known.
+static std::optional<llvm::StringRef> familyOf(const clang::Stmt *made) {
+  const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(made);
+  if (call == nullptr || call->getDirectCallee() == nullptr)
+    return std::nullopt;
+  const core::LibraryMatch row = rowOf(*call);
+  if (row.entry == nullptr || !row.entry->owned)
+    return std::nullopt;
+  return llvm::StringRef(row.entry->releasedBy);
+}
+
 /// Joins `from` into `into`; whether `into` changed. `absentInto` and
 /// `absentFrom` give the state of a place a side has not recorded.
 static bool join(Flow &into, const Flow &from,
@@ -540,6 +555,14 @@ static bool join(Flow &into, const Flow &from,
   bool changed = false;
   const auto merge = [&](OwnerState &mine, const OwnerState &theirs) {
     const OwnerState was = mine;
+    if ((mine.bits & StateHolds) == 0 && (theirs.bits & StateHolds) != 0) {
+      mine.mixed = theirs.mixed;
+      if (familyOf(mine.since) != familyOf(theirs.since))
+        mine.since = theirs.since;
+    } else if ((theirs.bits & StateHolds) != 0) {
+      mine.mixed = mine.mixed || theirs.mixed ||
+                   familyOf(mine.since) != familyOf(theirs.since);
+    }
     // What is below a null owner is nothing: the other side's says it.
     if (mine.bits == StateNull && theirs.bits != StateNull)
       mine.fresh = theirs.fresh;
@@ -961,7 +984,8 @@ private:
         prototype->getReturnType()->getPointeeType()->isVoidType())
       return true;
     const core::LibraryMatch row = rowOf(call);
-    if (row.entry == nullptr || !row.entry->owned)
+    if (row.entry == nullptr || !row.entry->owned ||
+        !row.entry->releasedBy.empty())
       return false;
     return llvm::none_of(row.entry->params, [](const core::LibraryParam &p) {
       return p.effect == core::LibraryParam::Effect::Realloc;
@@ -1364,8 +1388,11 @@ private:
   /// What releases the block of `place`, which is written `name`: the one
   /// function of the program that takes its type over (and what it links to),
   /// or `free`.
-  [[nodiscard]] std::string freeing(const Place &place,
-                                    const std::string &name) {
+  [[nodiscard]] std::string freeing(const Place &place, const std::string &name,
+                                    const OwnerState &state) {
+    if (const std::optional<llvm::StringRef> own = familyOf(state.since);
+        own && !own->empty() && !state.mixed)
+      return cat(own->str(), "(", name, ", ...);");
     const clang::QualType type = declaredType(place);
     bool others = false;
     const clang::FunctionDecl *releases =
@@ -1386,8 +1413,39 @@ private:
 
   /// Whether what a library call returns is a block for `free`.
   [[nodiscard]] static bool freed(const clang::CallExpr &call) {
+    const std::optional<llvm::StringRef> own = familyOf(&call);
+    return own && own->empty();
+  }
+
+  /// Amendment 54: a block goes back to what it is from: a mapping to
+  /// `munmap`, and a block of `malloc` to `free`, `realloc` and the like.
+  void checkFamily(const Flow &flow, const Value &value,
+                   const clang::CallExpr &call, const clang::Expr *given) {
+    const clang::Stmt *made = value.call;
+    if (value.kind == Value::Kind::Load && value.place.named) {
+      const OwnerState state = stateOf(flow, value.place.place);
+      if (state.mixed)
+        return;
+      made = state.since;
+    }
+    const std::optional<llvm::StringRef> own = familyOf(made);
     const core::LibraryMatch row = rowOf(call);
-    return row.entry != nullptr && row.entry->owned;
+    if (!own || row.entry == nullptr)
+      return;
+    const bool alone = llvm::any_of(core::LibrarySpec::shipped().entries(),
+                                    [&](const core::LibraryEntry &each) {
+                                      return each.releasedBy == row.entry->name;
+                                    });
+    if (own->empty() ? !alone : *own == row.entry->name)
+      return;
+    error(given->getExprLoc(), rule::OwnerSource,
+          cat("'", text(given), "' is from '",
+              calleeName(*llvm::cast<clang::CallExpr>(made)), "', and '",
+              calleeName(call), "' does not release it"),
+          locationOf(made),
+          own->empty() ? std::string("release it with 'free'")
+                       : cat("release it with '", own->str(),
+                             "', with the size it was made with"));
   }
 
   /// The local whose text is nowhere in the function: `result`.
@@ -4689,8 +4747,9 @@ private:
                 cat("the elements of '", name, "' may still own blocks when '",
                     name, "' is released: '", inner, "'"),
                 {},
-                cat("release each element's first: '", freeing(field, inner),
-                    " ", inner, " = NULL;' for every 'i'"));
+                cat("release each element's first: '",
+                    freeing(field, inner, state), " ", inner,
+                    " = NULL;' for every 'i'"));
           continue;
         }
         const std::string inner = text(field);
@@ -4698,7 +4757,8 @@ private:
               cat("'", inner, "' may still own its block when '", name,
                   "' is released"),
               {},
-              cat("release '", inner, "' first: '", freeing(field, inner),
+              cat("release '", inner, "' first: '",
+                  freeing(field, inner, state),
                   "'; or, if it is always null here, say so: 'if (", inner,
                   ") abort();'"),
               stoppedWant(state, field, by));
@@ -7619,7 +7679,7 @@ private:
                     "test it, then assign '" +
                     name + "'"
               : "'" + name + "' owns a block since here; release it first ('" +
-                    freeing(place, name) +
+                    freeing(place, name, state) +
                     "'), move it into another owner, or, if it is always null "
                     "here, say so: 'if (" +
                     name + ") abort();'",
@@ -7700,7 +7760,7 @@ private:
     case Value::Kind::Null:
       next.bits = StateNull;
       break;
-    case Value::Kind::OwnedCall:
+    case Value::Kind::OwnedCall: {
       next.fresh = freshResult(source);
       next.since = value.call;
       break;
@@ -7737,11 +7797,18 @@ private:
     }
   }
 
+      llvm::SmallVector<const clang::CallExpr *, 2> calls;
+      ownedCalls(source, calls);
+      next.mixed = llvm::any_of(calls, [&](const clang::CallExpr *each) {
+        return familyOf(each) != familyOf(value.call);
+      });
   /// Whether all owners in the block an owned value gives are null.
+    }
   [[nodiscard]] bool freshResult(const clang::Expr *source) {
     llvm::SmallVector<const clang::CallExpr *, 2> calls;
     ownedCalls(source, calls);
     return !calls.empty() &&
+          next.mixed = stateOf(flow, value.place.place).mixed;
            llvm::all_of(calls, [&](const clang::CallExpr *call) {
              return freshAllocation(*call) || summaryOf(*call).fresh;
            });
@@ -9856,6 +9923,8 @@ private:
       case Effect::Replace:
       case Effect::Update: {
         const Located target = pointeeOf(expression);
+        if (argument.effect != Effect::Consume)
+          checkFamily(flow, value, call, stripCasts(expression));
         if (!target.known || !target.owner || !checkConst(*expression, call))
           break;
         if (target.named) {
@@ -11193,7 +11262,8 @@ private:
                   parameter->getName().str(), "' is WEAVEC_DROPS"),
               {},
               cat("release '", name, "' and assign it null ('",
-                  freeing(place, name), " ", name, " = NULL;') before this"),
+                  freeing(place, name, state), " ", name,
+                  " = NULL;') before this"),
               Want{.kind = Want::Kind::Drops, .subjects = {parameter}});
       }
     }
@@ -11303,6 +11373,22 @@ private:
           borrow != flow.borrows.end())
         borrow->second.partly = false;
     // A parameter the body never assigns stays as the test found it.
+      // Amendment 54: `p == MAP_FAILED`, a number made a pointer: no block is
+      // there. (It is not null, and one that is another may be.)
+      const auto isNumber = [&](const clang::Expr *side) {
+        const auto *cast =
+            llvm::dyn_cast<clang::CastExpr>(side->IgnoreParenImpCasts());
+        return cast != nullptr &&
+               cast->getCastKind() == clang::CK_IntegralToPointer &&
+               cast->getSubExpr()->isIntegerConstantExpr(ast);
+      };
+      if (const bool right = isNumber(binary->getRHS());
+          (right || isNumber(binary->getLHS())) && !isNull(binary->getRHS()) &&
+          !isNull(binary->getLHS())) {
+        if ((binary->getOpcode() == clang::BO_EQ) == truth)
+          holdsNone(flow, right ? binary->getLHS() : binary->getRHS());
+        return;
+      }
     if (!located.owner && located.place.path.empty() &&
         llvm::isa<clang::ParmVarDecl>(located.place.root) &&
         !reassigned.contains(located.place.root) &&
@@ -11320,6 +11406,20 @@ private:
         // A test the state already decides the other way: the edge is
         // never taken.
         if ((nonNull && state.bits == StateNull) ||
+  /// The owner that `value` loads holds what is no block's address.
+  void holdsNone(Flow &flow, const clang::Expr *value) const {
+    const Value loaded = classify(value);
+    if (loaded.kind != Value::Kind::Load || !loaded.place.named ||
+        !loaded.place.owner)
+      return;
+    OwnerState state = stateOf(flow, loaded.place.place);
+    if ((state.bits & (StateMoved | StatePending)) != 0)
+      return;
+    state.bits = 0;
+    flow.owners[loaded.place.place] = state;
+    eraseBelow(flow, loaded.place.place);
+  }
+
             (!nonNull && state.bits == StateHolds))
           infeasible = true;
         state.bits = nonNull ? StateHolds : StateNull;

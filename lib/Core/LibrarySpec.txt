@@ -29,7 +29,7 @@
 #              | 'scan' | 'scan(' term ')' | 'owner' | 'kept'
 #              | 'into(a' N ')'
 #   result   ::= 'void' | 'int' [ ':value(' term ')' ]
-#              | 'ptr' [ ':owned' | ':str' | ':bytes(' term ')' | ':of(a' N ')'
+#              | 'ptr' [ ':owned' [ '(' NAME ')' ] | ':str' | ':bytes(' term ')' | ':of(a' N ')'
 #                      | ':table(' INT ',' INT ')' ]
 #   gkind    ::= 'handle' | 'str' | 'strings' | 'object'
 #   clause   ::= 'disjoint(' INT ',' INT ',' term ')' | 'wide'
@@ -84,6 +84,9 @@
 #   void, int, ptr   no result, any non-pointer result, a pointer.
 #   ptr:owned        the caller owns the block the result points to (RFC
 #                    0043 section 2); the allocations' blocks are zero.
+#   ptr:owned(N)     N, a row that releases its first argument, releases that
+#                    block, and `free` does not (mmap: munmap; RFC 0043
+#                    amendment 54). It may hold anything.
 #   ptr:str, ptr:bytes(t), ptr:of(aN)
 #                    (RFC 0057 section 4.2) the result points to a string,
 #                    to t bytes, or into what argument N points to or owns.
@@ -823,7 +826,8 @@ timer_settime (none:null-ok, int, r, w:null-ok) -> int;
 timer_gettime (none:null-ok, w) -> int;
 
 # mmap fails with MAP_FAILED, not null.
-mmap (none:null-ok, int, int, int, int, int) -> ptr wrapper(mmap);
+mmap (none:null-ok, int, int, int, int, int) -> ptr:owned(munmap) \
+    wrapper(mmap);
 # munmap may unmap part of a mapping (a guard page): RFC 0034 section 6.3.
 munmap (none:null-ok:release, int) -> int wrapper(munmap);
 mincore (none:null-ok, int, w:null-if-zero(a1)) -> int;

@@ -112,6 +112,8 @@ static std::string renderResult(const LibraryEntry &entry) {
     if (entry.resultTable)
       return "ptr table=" + std::to_string(entry.resultTable->below) + "," +
              std::to_string(entry.resultTable->from);
+    if (!entry.releasedBy.empty())
+      return "ptr owned=" + entry.releasedBy;
     return entry.owned ? "ptr owned" : "ptr";
   }
   return "?";
@@ -437,6 +439,29 @@ TEST(LibrarySpecTest, GlibcFortifiedSpellingsCarryTheObjectSize) {
   EXPECT_EQ(resolvedName("__isoc23_strtol"), "strtol");
   EXPECT_EQ(resolvedName("__xpg_basename"), "basename");
   EXPECT_EQ(remap("__isoc99_fscanf", 4), (std::vector<int>{0, 1, 2, 3}));
+}
+
+// RFC 0043 amendment 54: what an owned result says releases its block is a row
+// that releases its first argument.
+TEST(LibrarySpecTest, OwnedResultsNameTheirRelease) {
+  const LibrarySpec &table = LibrarySpec::shipped();
+  for (const LibraryEntry &entry : table.entries()) {
+    if (entry.releasedBy.empty())
+      continue;
+    const LibraryEntry *releases = nullptr;
+    for (const LibraryEntry &each : table.entries())
+      if (each.name == entry.releasedBy)
+        releases = &each;
+    ASSERT_NE(releases, nullptr) << entry.name;
+    ASSERT_FALSE(releases->params.empty()) << entry.name;
+    EXPECT_EQ(releases->params.front().effect, LibraryParam::Effect::Release)
+        << entry.name;
+  }
+  std::string error;
+  EXPECT_FALSE(
+      LibrarySpec::parse("f (int) -> ptr:owned(1);\n", error).has_value());
+  EXPECT_NE(error.find("the function that releases"), std::string::npos)
+      << error;
 }
 
 // RFC 0044 section 2: the classes that erase the type of what they hold.
@@ -1238,7 +1263,8 @@ static constexpr auto SystemExpectations = std::to_array<Expectation>({
     {"timer_create", "int, R nullable, W", "int", ""},
     {"timer_settime", "none nullable, int, R, W nullable", "int", ""},
     {"timer_gettime", "none nullable, W", "int", ""},
-    {"mmap", "none nullable, int, int, int, int, int", "ptr", "wrapper=mmap"},
+    {"mmap", "none nullable, int, int, int, int, int", "ptr owned=munmap",
+     "wrapper=mmap"},
     {"munmap", "none nullable releases, int", "int", "wrapper=munmap"},
     {"mincore", "none nullable, int, W nullable-if=a1", "int", ""},
     {"shm_open", "R str, int, int", "int", ""},

@@ -205,7 +205,8 @@ static llvm::StringRef untypedReason(const llvm::CallBase &call) {
   // allocates nothing.
   if (entry.typed)
     return entry.typed->name == "give" ? "" : "no type";
-  return entry.owned ? "no typed form" : llvm::StringRef();
+  return entry.owned && entry.releasedBy.empty() ? "no typed form"
+                                                 : llvm::StringRef();
 }
 
 /// RFC 0045 §10: what the ledger says of a fast unit beyond its accesses.

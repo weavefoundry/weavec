@@ -237,6 +237,10 @@ struct LibraryEntry {
   /// `ptr:owned` (RFC 0043 §2): the caller owns the block the result
   /// points to.
   bool owned = false;
+  /// `ptr:owned(NAME)` (RFC 0043 amendment 54): `NAME` releases the block, and
+  /// no other function of the library does (`mmap`'s is `munmap`).
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string releasedBy = {};
   /// `value(t)` (Int): the result equals `t` (`strlen` is `strlen(a0)`).
   std::optional<LibTerm> value;
   /// RFC 0057 §4.2: `ptr:str`, the result points to a terminated string;

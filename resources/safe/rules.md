@@ -2111,6 +2111,23 @@ void index_clear(struct index *x) {
 
 Here `found` holds references to entries that something else releases. If it owned them, its declaration would say `struct entry *WEAVEC_OWNED *`. A function that only reads the elements takes `struct entry *const *`, which accepts both. A local that does not say, `struct entry **p = list;`, is what it is given.
 
+A block goes back to what made it: what `malloc`, `strdup` and the like return to `free`, and a mapping to `munmap`. A mapping is an owner like any other, and holds nothing where it is equal to `MAP_FAILED`:
+
+```c accepted
+#include <sys/mman.h>
+struct file { unsigned char *WEAVEC_OWNED WEAVEC_COUNTED_BY(size) bytes; size_t size; };
+int file_map(struct file *f, int fd, size_t size) {
+  unsigned char *p = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  if (p == MAP_FAILED)
+    return -1;
+  if (f->bytes)
+    munmap(f->bytes, f->size);
+  f->bytes = p;
+  f->size = size;
+  return 0;
+}
+```
+
 A function pointer's type says what its functions take over:
 
 ```c rejected

@@ -534,7 +534,7 @@ public:
         llvm::any_of(row.params, [](const core::LibraryParam &parameter) {
           return parameter.effect != core::LibraryParam::Effect::Borrow;
         });
-    if (row.owned || releases) {
+    if ((row.owned && row.releasedBy.empty()) || releases) {
       error(call->getExprLoc(), rule::RawOwner,
             "'" + callee->getNameAsString() +
                 (releases ? "' releases a block by hand"

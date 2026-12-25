@@ -1775,6 +1775,21 @@ conversion agents reported (S7). They override the body.
     is a call that may change them, except of the library's functions that
     read or write bytes. (A callback's context that the library passes on is
     such a parameter.) Test `test/Safe/ownership-const.c`.
+54. **A mapping is an owner (§2, §4).** `mmap`'s result was a plain pointer
+    while `munmap` released its argument, so that no safe function could
+    release what it mapped, and a mapping that was not released was no error.
+    A row of the library table now says what releases an owned result:
+    `ptr:owned(munmap)`. Such a block goes back to that function alone, and a
+    block of the other rows to `free` and what reallocates: the other way
+    round is `owner-source`, where the function shows where the block is from
+    (one that holds a block of either, on different paths, is the program's
+    to tell apart). What the block holds is not known, so it is no fresh
+    allocation. An owner compared equal to a constant number made a pointer
+    (`MAP_FAILED`, which is `(void *)-1`) holds no block on that path; one
+    that is not equal to it may still be null. At run time `munmap` of the
+    heap's memory is `invalid-free`: the pages would be mapped again under
+    the allocator. Tests `test/Safe/ownership-mapping.c`,
+    `test/Guards/munmap-heap.c`.
 
 ## Measured gates
 
