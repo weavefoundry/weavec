@@ -265,6 +265,11 @@ const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 
 /// RFC 0043 amendment 49: whether `member` is a link: it owns a struct of the
 /// kind it is in (`next`, `left`).
+/// Amendment 70: `n->next` of `P = n->next`, for a local or a parameter `n`
+/// and a link `next` of its struct, where P is a pointer to that struct too:
+/// null for any other assignment.
+[[nodiscard]] clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
+                                            const clang::ASTContext &ast);
 [[nodiscard]] bool ownerLink(const clang::Decl &member,
                              const clang::ASTContext &ast);
 
@@ -296,6 +301,21 @@ struct OwnerSummary {
   /// The links in the block of a parameter that is an owner which it assigns
   /// without having looked at them, by their path (amendment 49).
   std::map<unsigned, std::set<std::vector<std::uintptr_t>>> starts;
+  /// The parameters whose block it takes out of the place that owns it
+  /// (amendment 70), and what it does with the block then.
+  struct Unlink {
+    enum class End {
+      Left,     ///< Nothing: its caller owns the block (amendment 72).
+      Returned, ///< It returns it.
+      Gone,     ///< It releases it, or gives it to another place.
+    };
+    End end = End::Left;
+    /// On some path it takes nothing out.
+    bool stays = false;
+    /// The state of the owners in a block it leaves, by their path.
+    std::map<std::vector<std::uintptr_t>, unsigned> owners;
+  };
+  std::map<unsigned, Unlink> unlinks;
   /// For a negative, a zero (false, null) and a positive result: whether the
   /// function returns one, and the owners below each parameter that are null
   /// when it does, by their path (RFC 0043 amendment 26).
@@ -349,6 +369,9 @@ struct OwnerSummaries {
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   std::map<const clang::FunctionDecl *, OwnerChanges> changes;
   unsigned depth = 0;
+  /// The functions of the file that something else than a call names, found
+  /// when first asked for (RFC 0043 amendment 72).
+  std::optional<std::set<const clang::FunctionDecl *>> addressTaken;
 };
 
 /// RFC 0043 amendment 23: the functions a global's initializer gives to

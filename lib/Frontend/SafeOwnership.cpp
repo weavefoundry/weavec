@@ -36,6 +36,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
@@ -772,6 +773,12 @@ private:
   /// Of `ownerLocals`: those that may take back a block they gave to a place
   /// (`l->head = n; … l->head = n->next; free(n);`).
   llvm::DenseSet<const clang::VarDecl *> regained;
+  /// Amendment 70: the locals and parameters that are taken out of the place
+  /// that owns them (`l->head = n->next; ... free(n);`), of which the function
+  /// does not say that it is that place.
+  llvm::DenseSet<const clang::VarDecl *> unlinked;
+  /// The locals that an assignment gives a value.
+  llvm::DenseSet<const clang::VarDecl *> storedLocals;
   /// Amendment 34: `prev`, one node behind the owner local `cur`, by the
   /// link `next`.
   struct Trail {
@@ -827,8 +834,11 @@ private:
   }
 
   [[nodiscard]] bool isOwnerVariable(const clang::VarDecl &variable) const {
+    // (Amendment 70: a parameter that borrows, once it was taken out.)
     if (llvm::isa<clang::ParmVarDecl>(variable))
-      return isOwnerType(variable.getType());
+      return isOwnerType(variable.getType()) ||
+             (unlinked.contains(&variable) && here != nullptr &&
+              here->owners.contains(Place{.root = &variable}));
     return ownerLocals.contains(&variable) ||
            (!variable.hasLocalStorage() && isOwnerType(variable.getType()));
   }
@@ -2992,6 +3002,7 @@ private:
         findTaker(*variable, body, assigned);
       more = ownerLocals.size() != known;
     }
+    findUnlinked(body);
     for (const clang::VarDecl *variable : pointers)
       if (!ownerLocals.contains(variable))
         borrowLocals.insert(variable);
@@ -3113,6 +3124,71 @@ private:
         priors.insert(other);
         break;
       }
+  }
+
+  /// Amendment 70: `n` of `l->head = n->next;` or `n->prev->next = n->next;`,
+  /// for a parameter or a local that borrows: what takes a node out of a list,
+  /// if the place was reached from `n` or the function gives `n` up later.
+  void findUnlinked(const clang::Stmt *body) {
+    const auto borrows = [&](const clang::VarDecl *node) {
+      return node->hasLocalStorage() && node->getType()->isPointerType() &&
+             !isOwnerType(node->getType()) && !addressed.contains(node) &&
+             !reassigned.contains(node) && !viewLocals.contains(node) &&
+             (!ownerLocals.contains(node) || foundLocals.contains(node));
+    };
+    const auto add = [&](const clang::VarDecl *node) {
+      unlinked.insert(node);
+      regained.insert(node);
+      if (!llvm::isa<clang::ParmVarDecl>(node)) {
+        ownerLocals.insert(node);
+        foundLocals.insert(node);
+      }
+    };
+    forEachStatement(body, [&](const clang::Stmt *each) {
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->isAssignmentOp())
+        if (const clang::VarDecl *local = localOf(assign->getLHS()))
+          storedLocals.insert(local);
+    });
+    forEachStatement(body, [&](const clang::Stmt *each) {
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each)) {
+        // Amendment 72: `detach(l, n);`.
+        for (unsigned i = 0; i < call->getNumArgs(); ++i)
+          if (const clang::VarDecl *node =
+                  variableOf(call->getArg(i)->IgnoreParenCasts());
+              node != nullptr && borrows(node) &&
+              leavesToCaller(call->getDirectCallee(), i))
+            add(node);
+        return;
+      }
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+      const clang::MemberExpr *link =
+          assign == nullptr || !isOwnerType(assign->getLHS()->getType())
+              ? nullptr
+              : unlinkedBy(*assign, ast);
+      if (link == nullptr)
+        return;
+      const auto *node = llvm::cast<clang::VarDecl>(
+          llvm::cast<clang::DeclRefExpr>(link->getBase()->IgnoreParenImpCasts())
+              ->getDecl());
+      if (!borrows(node))
+        return;
+      bool through = false;
+      forEachStatement(assign->getLHS(), [&](const clang::Stmt *part) {
+        const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(part);
+        through = through || (named != nullptr && named->getDecl() == node);
+      });
+      // (`a->next = a->next->next` has no `n`; `n->next = n->next` is one.)
+      if (sameSlot(assign->getLHS(), link))
+        return;
+      if (!through &&
+          llvm::none_of(givesUp(*node, body), [&](const clang::Stmt *give) {
+            return sources.isBeforeInTranslationUnit(assign->getEndLoc(),
+                                                     give->getBeginLoc());
+          }))
+        return;
+      add(node);
+    });
   }
 
   /// Whether the found local `variable` has its block when `by` runs: a
@@ -3360,6 +3436,11 @@ private:
       state.bits = StateNull;
       if (llvm::isa<clang::ParmVarDecl>(place.root))
         state.bits = StateHolds | StateNull;
+      if (unlinked.contains(place.root) &&
+          llvm::isa<clang::ParmVarDecl>(place.root)) {
+        state.bits = StateMoved;
+        state.how = How::Lent;
+      }
       return state;
     }
     if (nowhere(flow, place)) {
@@ -4271,6 +4352,11 @@ private:
       note = "take '" + name +
              "' again after the call, or declare the parameter 'const' if '" +
              calleeName(*call) + "' changes no owner";
+    } else if (owner == name) {
+      // Amendment 70: the call released the block itself.
+      message = "'" + name + "' is used after it was " +
+                described(borrow.how, borrow.endedBy);
+      note = "released here; use it before this";
     } else {
       message = "'" + name + "' points into what '" + owner +
                 "' owned before " +
@@ -4528,6 +4614,20 @@ private:
     } else if ((state.bits & StateMoved) != 0) {
       const bool maybe = (state.bits & (StateHolds | StateNull)) != 0;
       const std::string spelled = located.aliased ? text(at) : name;
+      // Amendment 70: on one path only.
+      if (state.cause == nullptr && located.place.path.empty() &&
+          unlinked.contains(located.place.root)) {
+        error(at->getExprLoc(), rule::OwnerMoved,
+              "'" + name +
+                  "' is used after it was taken out of the place "
+                  "that owns it on some paths only",
+              {},
+              "take it out on every path that leads here: 'if (prev) "
+              "prev->next = n->next; else head = n->next;'");
+        state.bits = StateNull;
+        eraseBelow(flow, located.place);
+        return;
+      }
       std::optional<Want> wanted = releasedAgain(state, at)
                                        ? againWant(state, at)
                                        : heldWant(flow, located, state, at);
@@ -8678,6 +8778,45 @@ private:
     return found;
   }
 
+  /// Amendment 70: the node that the assignment `by`, `l->head = n->next;`,
+  /// takes out of `destination`, of which the function does not know what it
+  /// owns: the compiler compares the two.
+  [[nodiscard]] const clang::VarDecl *takenOut(const Flow &flow,
+                                               const Located &destination,
+                                               const clang::Stmt *by) const {
+    const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
+    const clang::MemberExpr *link =
+        assign == nullptr ? nullptr : unlinkedBy(*assign, ast);
+    if (link == nullptr || !destination.owner)
+      return nullptr;
+    // (`next = n->next; … l->head = next;`: given no other value since.)
+    if (const clang::VarDecl *next =
+            variableOf(assign->getRHS()->IgnoreParenCasts());
+        next != nullptr && storedLocals.contains(next))
+      return nullptr;
+    const auto *node = llvm::cast<clang::VarDecl>(
+        llvm::cast<clang::DeclRefExpr>(link->getBase()->IgnoreParenImpCasts())
+            ->getDecl());
+    if (!unlinked.contains(node) || trails.contains(node))
+      return nullptr;
+    // (It has a block already, or it is known where it is.)
+    if (const auto state = flow.owners.find(Place{.root = node});
+        state != flow.owners.end() &&
+        (!lent(node) || state->second.how != How::Lent))
+      return nullptr;
+    if (const auto borrow = flow.borrows.find(node);
+        borrow != flow.borrows.end() &&
+        (borrow->second.ended || borrow->second.given || borrow->second.gone ||
+         borrow->second.slot))
+      return nullptr;
+    if (destination.named) {
+      const unsigned bits = stateOf(flow, destination.place).bits;
+      if ((bits & (StateMoved | StatePending)) != 0 || bits == StateNull)
+        return nullptr;
+    }
+    return node;
+  }
+
   /// Amendments 31 and 34: the local owner that borrows the block of the slot
   /// `destination`, which `source` is assigned to: it owns the block now, and
   /// `source` is read from it (`*p = e->next;`). No `source`: the statement
@@ -8685,11 +8824,19 @@ private:
   void takeBack(Flow &flow, const Located &destination,
                 const clang::Expr *target, const clang::Expr *source,
                 const clang::Stmt *by) {
-    if (!destination.known || destination.barrier != Barrier::None)
+    if (!destination.known)
       return;
-    const clang::VarDecl *taker = borrowerOf(flow, target);
-    if (taker == nullptr)
-      return;
+    const clang::VarDecl *taker = destination.barrier == Barrier::None
+                                      ? borrowerOf(flow, target)
+                                      : nullptr;
+    if (taker == nullptr) {
+      taker = takenOut(flow, destination, by);
+      if (taker == nullptr)
+        return;
+      endNodes(flow, taker->getType(), taker, How::Replaced, by);
+      if (emit && summary == nullptr)
+        unit.unlinks.push_back(llvm::cast<clang::BinaryOperator>(by));
+    }
     Flow before = flow;
     const bool given = flow.borrows[taker].given;
     const Place whole{.root = taker};
@@ -9655,6 +9802,8 @@ private:
             arguments[j].effect == Effect::Realloc || apart ||
             !arguments[j].owners || arguments[j].reach.empty() ||
             !overlaps(arguments[i].reach, arguments[j].reach) ||
+            unlinksIn(call, static_cast<unsigned>(i)) != nullptr ||
+            unlinksIn(call, static_cast<unsigned>(j)) != nullptr ||
             !readsApart(call, static_cast<unsigned>(j)))
           continue;
         const clang::Expr *other = call.getArg(static_cast<unsigned>(j));
@@ -9847,9 +9996,10 @@ private:
             const auto finds = [&](unsigned index) {
               return !resultPointsInto(*direct, index);
             };
-            if (isReference(classify(&arm)) ||
-                (direct != nullptr &&
-                 llvm::any_of(summaryOf(*direct).lent(), finds)))
+            if (unlinksIn(call, i) == nullptr &&
+                (isReference(classify(&arm)) ||
+                 (direct != nullptr &&
+                  llvm::any_of(summaryOf(*direct).lent(), finds))))
               error(arm.getExprLoc(), rule::OwnerPath,
                     "'" + text(&arm) + "' is a reference, and '" +
                         calleeName(call) +
@@ -9879,6 +10029,147 @@ private:
       }
     }
     lendKept(flow, call);
+    endUnlinked(flow, call);
+  }
+
+  /// Amendment 72: whether `callee` leaves the block of its parameter `i`,
+  /// which it takes out of the place that owns it, to whoever calls it: on
+  /// every path, and every call of it is in this file.
+  [[nodiscard]] bool leavesToCaller(const clang::FunctionDecl *callee,
+                                    unsigned i) const {
+    const clang::FunctionDecl *definition = definitionOf(callee);
+    if (definition == nullptr || definition->isExternallyVisible())
+      return false;
+    const OwnerSummary &made = summaryOf(definition);
+    const auto found = made.unlinks.find(i);
+    if (!made.settled || found == made.unlinks.end() || found->second.stays ||
+        found->second.end != OwnerSummary::Unlink::End::Left)
+      return false;
+    if (!summaries.addressTaken) {
+      struct Named : clang::RecursiveASTVisitor<Named> {
+        std::set<const clang::FunctionDecl *> all;
+        std::set<const clang::Expr *> called;
+        bool VisitCallExpr(clang::CallExpr *call) {
+          called.insert(call->getCallee()->IgnoreParenImpCasts());
+          return true;
+        }
+        bool VisitDeclRefExpr(clang::DeclRefExpr *reference) {
+          const auto *named =
+              llvm::dyn_cast<clang::FunctionDecl>(reference->getDecl());
+          if (named != nullptr && !called.contains(reference))
+            all.insert(named->getCanonicalDecl());
+          return true;
+        }
+      };
+      Named named;
+      named.TraverseDecl(ast.getTranslationUnitDecl());
+      summaries.addressTaken = std::move(named.all);
+    }
+    return !summaries.addressTaken->contains(definition->getCanonicalDecl());
+  }
+
+  /// Amendment 70: whether the function that `call` calls takes the block of
+  /// its parameter `i` out of the place that owns it (null: no), and what it
+  /// does with it.
+  [[nodiscard]] const OwnerSummary::Unlink *
+  unlinksIn(const clang::CallExpr &call, unsigned i) const {
+    const OwnerSummary &callee = summaryOf(call);
+    const auto found = callee.unlinks.find(i);
+    return callee.settled && found != callee.unlinks.end() ? &found->second
+                                                           : nullptr;
+  }
+
+  /// Amendment 70: after `list_remove(l, n)`, `n` points to no node, and a
+  /// borrow of what a node owns may have been of that one.
+  void endUnlinked(Flow &flow, const clang::CallExpr &call) {
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const OwnerSummary::Unlink *unlink = unlinksIn(call, i);
+      if (unlink == nullptr)
+        continue;
+      using End = OwnerSummary::Unlink::End;
+      const bool gone = unlink->end == End::Gone;
+      const clang::Expr *argument = call.getArg(i);
+      const auto *named =
+          llvm::dyn_cast<clang::DeclRefExpr>(argument->IgnoreParenCasts());
+      const auto *local =
+          named == nullptr ? nullptr
+                           : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+      endNodes(flow, argument->IgnoreParenCasts()->getType(), local,
+               gone ? How::Released : How::Call, &call);
+      if (leavesToCaller(call.getDirectCallee(), i)) {
+        ownUnlinked(flow, call, i, local, *unlink);
+        continue;
+      }
+      const auto *parameter = llvm::dyn_cast_or_null<clang::ParmVarDecl>(local);
+      if (summary != nullptr && parameter != nullptr) {
+        const unsigned index = parameter->getFunctionScopeIndex();
+        End &mine =
+            summary->unlinks.try_emplace(index, *unlink).first->second.end;
+        mine = std::max(mine, unlink->end);
+      }
+      if (gone && local != nullptr && local->hasLocalStorage() &&
+          !addressed.contains(local))
+        endBorrow(flow.borrows[local], How::Released, &call,
+                  Place{.root = local});
+    }
+  }
+
+  /// Amendment 72: `detach(l, n);`: `local`, the argument `i` of `call`, owns
+  /// the block that the function took out and left.
+  void ownUnlinked(Flow &flow, const clang::CallExpr &call, unsigned i,
+                   const clang::VarDecl *local,
+                   const OwnerSummary::Unlink &unlink) {
+    const clang::Expr *argument = call.getArg(i);
+    if (local == nullptr ||
+        !(unlinked.contains(local) || isOwnerVariable(*local))) {
+      error(argument->getExprLoc(), rule::OwnerLeak,
+            "'" + calleeName(call) + "' takes the block of '" + text(argument) +
+                "' out of the place that owns it, and nothing here owns it "
+                "then",
+            {},
+            "pass a local variable that points to it, and release the block "
+            "through that, or store it in an owner, after the call");
+      return;
+    }
+    const Place whole{.root = local};
+    flow.borrows.erase(local);
+    eraseBelow(flow, whole);
+    flow.owners[whole] = OwnerState{.bits = StateHolds, .since = &call};
+    for (const auto &[path, bits] : unlink.owners) {
+      Place place = whole;
+      place.path.insert(place.path.end(), path.begin(), path.end());
+      flow.owners[place] =
+          OwnerState{.bits = bits, .how = How::Call, .cause = &call};
+    }
+  }
+
+  /// Ends the borrows but `kept`'s that may be of what a struct that `node`
+  /// points to owns: a function does not know which it took out.
+  void endNodes(Flow &flow, clang::QualType node, const clang::VarDecl *kept,
+                How how, const clang::Stmt *by) const {
+    const clang::RecordDecl *record =
+        node->isPointerType() ? node->getPointeeType()->getAsRecordDecl()
+                              : nullptr;
+    if (record == nullptr)
+      return;
+    eachBorrow(flow, [&](const clang::VarDecl *variable, const Place *,
+                         BorrowState &borrow) {
+      if (variable == kept)
+        return;
+      for (const Anchor &anchor : borrow.anchors)
+        if (anchor.place.root != kept &&
+            llvm::any_of(anchor.place.path, [&](std::uintptr_t step) {
+              const clang::FieldDecl *field =
+                  step == StepDeref || step == StepIndex ? nullptr
+                                                         : fieldOf(step);
+              return field != nullptr &&
+                     field->getParent()->getCanonicalDecl() ==
+                         record->getCanonicalDecl();
+            })) {
+          endBorrow(borrow, how, by, anchor.place);
+          return;
+        }
+    });
   }
 
   /// Amendment 25: a callee that initializes the struct it is given forgets
@@ -10835,12 +11126,15 @@ private:
           "'" + calleeName(call) + "' returns an owner and '" + name +
               "' is not one: the block would have no owner",
           {},
-          member != nullptr
-              ? "declare the field '" +
-                    member->getMemberDecl()->getName().str() +
-                    "' WEAVEC_OWNED, or keep the result in a local owner and "
-                    "store a reference to it"
-              : "keep the result in an owner, and store a reference to it",
+          (member != nullptr
+               ? "declare the field '" +
+                     member->getMemberDecl()->getName().str() +
+                     "' WEAVEC_OWNED, or keep the result in a local owner and "
+                     "store a reference to it"
+               : std::string("keep the result in an owner, and store a "
+                             "reference to it")) +
+              "; if the block lives until the program ends, store "
+              "'weavec_leak()' of it",
           ownedWant(target));
   }
 
@@ -11046,6 +11340,37 @@ private:
         borrow.target.reset();
   }
 
+  /// Amendment 70: what the function did with the block of `parameter`, which
+  /// it took out of the place that owned it, where it returns.
+  void summarizeUnlink(const Flow &flow, const clang::ParmVarDecl &parameter,
+                       const OwnerState &state) {
+    using Unlink = OwnerSummary::Unlink;
+    // (`if (!n) return;`)
+    if (state.bits == StateNull || flow.nulls.contains(&parameter))
+      return;
+    Unlink::End end = Unlink::End::Left;
+    if ((state.bits & (StateMoved | StatePending)) != 0) {
+      const bool lentOn = state.how == How::Lent;
+      end = state.how == How::Returned || lentOn ? Unlink::End::Returned
+                                                 : Unlink::End::Gone;
+      if (lentOn && (state.bits & StateHolds) != 0)
+        summary->unlinks[parameter.getFunctionScopeIndex()].stays = true;
+    }
+    const auto [found, added] = summary->unlinks.try_emplace(
+        parameter.getFunctionScopeIndex(), Unlink{.end = end, .owners = {}});
+    Unlink &mine = found->second;
+    mine.end = std::max(mine.end, end);
+    if (end != Unlink::End::Left)
+      return;
+    const Place whole{.root = &parameter};
+    llvm::SmallVector<Place, 8> fields;
+    ownerFields(parameter.getType()->getPointeeType(), whole.with(StepDeref),
+                fields);
+    for (const Place &field : fields)
+      mine.owners[{field.path.begin(), field.path.end()}] |=
+          stateOf(flow, field).bits;
+  }
+
   /// At an edge into the exit: the parameters (§3, `owner-leak` and
   /// `owner-moved`).
   void exitChecks(const Flow &flow, clang::SourceLocation at,
@@ -11073,8 +11398,21 @@ private:
       }
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       const Place root{.root = parameter};
+      if (const auto found = flow.owners.find(root);
+          summary != nullptr && unlinked.contains(parameter) &&
+          found != flow.owners.end()) {
+        summarizeUnlink(flow, *parameter, found->second);
+      } else if (summary != nullptr && unlinked.contains(parameter) &&
+                 !flow.nulls.contains(parameter)) {
+        summary->unlinks[parameter->getFunctionScopeIndex()].stays = true;
+      }
+      const bool leaves =
+          summary == nullptr && unlinked.contains(parameter) &&
+          leavesToCaller(&function, parameter->getFunctionScopeIndex());
       llvm::SmallVector<Place, 8> places;
-      if (isOwnerType(parameter->getType()))
+      if (isOwnerType(parameter->getType()) ||
+          (unlinked.contains(parameter) && flow.owners.contains(root) &&
+           !leaves))
         places.push_back(root);
       else if (parameter->getType()->isRecordType())
         ownerFields(parameter->getType(), root, places);
@@ -11083,14 +11421,19 @@ private:
         if ((state.bits & (StateHolds | StatePending)) == 0)
           continue;
         const std::string name = text(place);
-        error(at, rule::OwnerLeak,
-              "returning while '" + name + "' may still own its block", {},
-              "release '" + name +
-                  "', return it as a 'WEAVEC_OWNED' result, or store it in an "
-                  "owner before this",
-              lostWant(state, place,
-                       ret != nullptr ? static_cast<const clang::Stmt *>(ret)
-                                      : function.getBody()));
+        error(
+            at, rule::OwnerLeak,
+            "returning while '" + name + "' may still own its block", {},
+            "release '" + name +
+                "', return it as a 'WEAVEC_OWNED' result, or store it in an "
+                "owner before this" +
+                (unlinked.contains(parameter)
+                     ? "; if every path takes it out, a 'static' function may "
+                       "leave it to its callers"
+                     : ""),
+            lostWant(state, place,
+                     ret != nullptr ? static_cast<const clang::Stmt *>(ret)
+                                    : function.getBody()));
       }
       // A WEAVEC_DROPS parameter's owners are all null when it returns.
       if (!isDrops(parameter->getType()))
@@ -11122,7 +11465,9 @@ private:
           !llvm::isa<clang::ParmVarDecl>(place.root))
         continue;
       if (const auto found = flow.owners.find(Place{.root = place.root});
-          found != flow.owners.end() && (found->second.bits & StateMoved) != 0)
+          found != flow.owners.end() &&
+          ((found->second.bits & StateMoved) != 0 ||
+           unlinked.contains(place.root)))
         continue;
       if (releasedAbove(flow, place, Place{.root = place.root}))
         continue;

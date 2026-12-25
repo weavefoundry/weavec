@@ -1759,6 +1759,59 @@ conversion agents reported (S7). They override the body.
     another place may be compared, tested, and followed to a member that is no
     owner. Its value may not be kept, and no owner is reached through it: use
     its new place for that. Test `test/Safe/ownership-relinked.c`.
+70. **A node taken out through the link back (§5 rule 1, `owner-leak`,
+    `owner-path`).** `if (n->prev) n->prev->next = n->next; else l->head =
+    n->next;` takes `n` out of a list in constant time. No rule could accept it:
+    that `n->prev->next` is `n` is what the program keeps true, not what a type
+    says. So the program tests it. Where a function assigns `n->next`, a link of
+    `n`, to a place `P` that owns a node of the same kind, `n` is a parameter or
+    a local that borrows, and
+
+    - `P` is reached through `n`, or the function frees, returns or stores `n`
+      later, and
+    - the function does not know what `P` owns, or where `n` is,
+
+    the compiler compares `P` with `n` first, and the program stops with
+    `owner-leak` if they differ. From there on `n` owns its block, as a local
+    does under amendment 34: it is released, returned or stored once, and a path
+    that does none is an error. Where the function knows that `P` owns another
+    node (it read `n` from another place), the assignment is the error it was.
+
+    A caller in the same file knows what the function did with the node. It may
+    pass a node that it reached through the list itself (`list_remove(l,
+    l->tail)`), which `call-alias` and `owner-path` reject otherwise. If the
+    function released the node or stored it, the caller's local that pointed to
+    it ends there, and so does every borrow that may be of what such a node
+    owns: which node went is not known. A caller in another file, and a pointer
+    kept in memory, have a reference, and read the dead block after the call,
+    cleared.
+    Tests `test/Safe/ownership-both-ways.c`, `test/Guards/unlink-owner.c`.
+71. **`weavec_leak` (§3 `owner-leak`).** C programs have blocks that nobody
+    frees: settings, tables, and places that hold a literal at one time and a
+    copy at another (most of what `weavec fix` leaves in tree 2.3.2's `color.c`).
+    A leak harms no memory, but one that is not said is what `owner-leak` is
+    for. `weavec.h` 3.7 has `weavec_leak(p)`, a function that takes `p` as
+    `WEAVEC_OWNED` and returns it as a plain pointer of the same type. The rules
+    need nothing for it. The error for a block given to a place that is no owner
+    names it. In C++, use an object with static storage. Test
+    `test/Safe/leak.c`.
+72. **A node left to the caller, and links read first (§5 rule 1,
+    `owner-leak`).** Two more forms of amendment 70.
+
+    - `detach(l, n); attach(l, n);`: a function takes a node out and leaves it.
+      If it is `static`, nothing but calls names it, and it takes the node out on
+      every path (but one where the node is null), then the node's block is its
+      caller's: the argument, a local or a parameter that borrows, owns the block
+      after the call, with the states that the function leaves the node's owners
+      in (null, moved or unknown). An argument that is no such variable is an
+      error, since nothing would own the block. In any other function, a node
+      taken out and left stays a leak, and the note says so.
+    - `struct node *prev = n->prev, *next = n->next; … l->head = next;`: a local
+      that was initialized with the link and is assigned nowhere else is the
+      link. The comparison is the same.
+
+    Tests `test/Safe/ownership-both-ways.c`, `test/Guards/unlink-owner.c`,
+    `test/Safe/ownership-relinked.c`.
 
 ## Measured gates
 

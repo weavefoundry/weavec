@@ -36,11 +36,19 @@ struct node *WEAVEC_OWNED take_after(struct list *l,
   return n;
 }
 // Through a pointer that is no owner's.
-void unlink_node(struct node *n) {
+static void unlink_node(struct node *n) {
   n->prev->next = n->next;
   if (n->next)
     n->next->prev = n->prev;
   n->next = NULL;
+}
+void drop(struct list *l) {
+  struct node *n = l->tail;
+  if (!n || !n->prev)
+    return;
+  l->tail = n->prev;
+  unlink_node(n);
+  free(n);
 }
 // Put before the head.
 void push_front(struct list *l, struct node *WEAVEC_OWNED n) {

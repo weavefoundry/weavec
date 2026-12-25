@@ -28,7 +28,7 @@
 #define WEAVEC_H
 
 #define WEAVEC_H_VERSION_MAJOR 3
-#define WEAVEC_H_VERSION_MINOR 6
+#define WEAVEC_H_VERSION_MINOR 7
 
 #if defined(__has_attribute)
 #if __has_attribute(annotate)
@@ -268,6 +268,20 @@
 #ifndef WEAVEC_FOREIGN_FIELD
 #define WEAVEC_FOREIGN_FIELD(type, field, ...)                                 \
   typedef int weavec_foreign_field_unused_
+#endif
+
+/**
+ * RFC 0043 amendment 71: `scheme = weavec_leak(copy);`: the block that `copy`
+ * owns lives until the program ends. The result is a plain pointer to it, of
+ * the same type, that any place may hold, and nothing releases.
+ */
+#if !defined(__cplusplus) && defined(__GNUC__)
+WEAVEC_GUARDED static __inline__ void *weavec_leak(void *WEAVEC_OWNED block) {
+  return block;
+}
+#define weavec_leak(block) ((__typeof__(block))weavec_leak(block))
+#elif !defined(__cplusplus)
+#define weavec_leak(block) (block)
 #endif
 
 #endif /* WEAVEC_H */

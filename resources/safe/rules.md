@@ -1964,6 +1964,21 @@ From another file, release the struct on both paths. What it does not own is nul
 
 A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
 
+A block may also live until the program ends. Say so with `weavec_leak`, which gives a plain pointer that any place may hold:
+
+```c accepted
+static const char *scheme = "file://";
+int set_scheme(const char *WEAVEC_NULL_TERMINATED text) {
+  char *copy = strdup(text);
+  if (copy == NULL)
+    return -1;
+  scheme = weavec_leak(copy);
+  return 0;
+}
+```
+
+A global that always owns its block needs none of this: declare it `WEAVEC_OWNED`. Nothing asks you to free it before the program ends.
+
 ### Taking a block out of a field
 
 A local that is loaded from a field only borrows. If the field is then overwritten and nothing takes the block, the block leaks:
@@ -2184,25 +2199,22 @@ A pointer to `const` does not change owners either, and a function can be given 
 
 ### Lists linked both ways
 
-One link owns the next node, and the link back only refers to a node. The node in the middle is owned by the one before it, so it leaves the list through that link:
+One link owns the next node, and the link back only refers to a node. A node leaves the list through its link back. The compiler tests that the place that is assigned owned this node, and the program stops with `owner-leak` if it did not. From then on `n` owns the block:
 
 ```c accepted
 struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
 struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
-struct node *WEAVEC_OWNED take(struct list *l, const struct node *n) {
-  struct node **link = &l->head;
-  while (*link && *link != n)
-    link = &(*link)->next;
-  struct node *taken = *link;
-  if (!taken)
-    return NULL;
-  *link = taken->next;
-  taken->next = NULL;
-  if (*link)
-    (*link)->prev = taken->prev;
+struct node *WEAVEC_OWNED take(struct list *l, struct node *n) {
+  if (n->prev)
+    n->prev->next = n->next;
   else
-    l->tail = taken->prev;
-  return taken;
+    l->head = n->next;
+  if (n->next)
+    n->next->prev = n->prev;
+  else
+    l->tail = n->prev;
+  n->next = n->prev = NULL;
+  return n;
 }
 void drop_last(struct list *l) {
   if (l->tail)
@@ -2210,7 +2222,7 @@ void drop_last(struct list *l) {
 }
 ```
 
-This walks the list. To take a node out in constant time, keep all nodes in one array that the list owns. Every link is then a plain pointer into it:
+With a fixed capacity, one array may own all nodes. Every link is then a plain pointer into it:
 
 ```c accepted
 struct slot { struct slot *prev, *next; int v; };
@@ -2225,8 +2237,6 @@ void unlink_slot(struct cache *c, struct slot *s) {
   s->prev = s->next = NULL;
 }
 ```
-
-Or make `take` alone `WEAVEC_GUARDED`: it may then go to `n->prev->next`, and is checked when it runs. Nothing changes for its callers.
 
 ### Globals
 

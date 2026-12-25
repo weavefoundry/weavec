@@ -230,6 +230,9 @@ public:
   /// statement assigns; `compare`, that it must be null then.
   void starts(clang::MemberExpr &member);
   void compare(const clang::MemberExpr &member);
+  /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
+  void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
+  void compare(const clang::BinaryOperator &assign);
 
   clang::ASTContext &ast;
   SafeUnit &unit;
@@ -256,6 +259,8 @@ private:
   llvm::DenseSet<const clang::Expr *> arrived;
   /// The indexes of the links marked (SafeUnit::startedLinks).
   llvm::DenseMap<const clang::MemberExpr *, std::size_t> links;
+  /// The same of `SafeUnit::unlinked`.
+  llvm::DenseMap<const clang::BinaryOperator *, std::size_t> unlinked;
   clang::FunctionDecl *marker(llvm::StringRef name);
   /// RFC 0056 §2: an arrival's mark where the compiler may evaluate the
   /// code that holds it, and the builtin that tells the two apart.
@@ -267,7 +272,8 @@ private:
                            const clang::Expr &origin,
                            VoidAccess bytes = VoidAccess::None);
   clang::Expr *call(llvm::StringRef name, clang::Expr *pointer,
-                    std::uint64_t index, clang::SourceLocation at);
+                    std::uint64_t index, clang::SourceLocation at,
+                    clang::Expr *place = nullptr);
   llvm::StringMap<clang::FunctionDecl *> markers;
   std::vector<Rewrite> rewrites;
   llvm::DenseSet<const clang::Expr *> rewritten;
