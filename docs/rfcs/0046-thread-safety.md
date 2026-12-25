@@ -1439,6 +1439,35 @@ building it and from what the gates found. They override the body.
     `task->get_future()` holds what the task captured, as `task.get_future()`
     does, and no place in the pointer: a function may return the future of a
     task it made with `std::make_unique`. Test `test/Safe/cxx-futures.cpp`.
+37. **Guards that may hold their lock (§5, amendment 33).** A guard made with
+    `std::try_to_lock` or with a time to wait, and `try_lock()`,
+    `try_lock_for()` and `try_lock_until()`, were `not-modeled`. Such a guard
+    holds nothing until a branch says that it does: on the way a condition is
+    true, or its negation false, for `if (lock)`, `lock.owns_lock()` and the
+    three functions themselves, also as an operand of `&&`, `||` and `?:` and
+    in a loop's condition. A use elsewhere is `lock-held`, whose note names the
+    guard and the test. The table marks the tags and the times `deferred`, and
+    the functions `holds(…)`. Only the condition itself counts: a `bool` that
+    keeps the answer does not, since the guard may be released before it is
+    looked at. `std::adopt_lock` and a guard made from another stay
+    `not-modeled`. (`test/Safe/cxx-try-lock.cpp`)
+38. **What a shareable class is asked (§6).** Whether a class that locks its
+    members is shareable depended on what else the unit did with them: the
+    pairs of a `std::map` member, which nothing had made yet, were an unknown
+    type, and `e->run()` through a `std::shared_ptr` was `owner-path`. A
+    library template that has not been made, and whose members each have the
+    type of an argument, or that is an owner, is judged by its arguments. A
+    class that derives from `std::enable_shared_from_this` was asked to be
+    sendable as that base's argument, which a class with a callable in a locked
+    member is not; it is asked for itself alone.
+    (`test/Safe/cxx-shared-members.cpp`)
+39. **Copies of references are sent (§8).** `[s]` of a `const std::string &s`
+    copies the string, and the closure handed to a `WEAVEC_SENDS` parameter was
+    said to hold a borrow. What is asked is the type of the copy. The notes help
+    with what is left: a member that only constructors set needs no lock when it
+    is `const` (`ThreadPool *const pool_`), and a shared object with a reference
+    member, which is a borrow, may keep a pointer instead.
+    (`test/Safe/cxx-sent-copies.cpp`)
 
 ## Measured gates
 

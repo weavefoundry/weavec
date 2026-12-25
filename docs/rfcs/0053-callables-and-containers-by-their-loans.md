@@ -1222,6 +1222,276 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     class none of its members names, and was read as holding nothing: what a
     view's elements hold is looked at too. Test
     `test/Safe/cxx-maps-of-views.cpp`.
+81. **Callables inside structs, made in place and copied (§1, §5.1).** A
+    struct of the program with a `std::function` in it does not say in its
+    type what the callable holds. A borrow a lambda captured is now followed
+    through every way such a struct is made or copied: in place
+    (`commands.emplace_back("quit", [&n] { … })`, `try_emplace`, an
+    optional's `emplace`), by a constructor, by `new`, `std::make_unique` and
+    `std::make_shared`, and out of a local, an element of a local container or
+    a pair of its iterators. Stored where it outlives the borrow, it is
+    `escape`; a local container that took one holds what it holds, and ends
+    with it. A function of the program given such a struct by reference may
+    copy it: the unit's body says whether it does, and when there is none the
+    call is `escape`, as passing the callable to a parameter that keeps it
+    is. In a function that stores a copy of what a `const Made &` parameter
+    names there is no error: each caller is asked.
+    (`test/Safe/cxx-callables-in-structs.cpp`)
+82. **A member that refers to its own object (§5).** A class whose member
+    holds a reference to the object the member is a part of
+    (`rules_.push_back(Rule{*this})`, for a `Rule` with a `Game &`) could
+    change that object where no borrow is seen to end: the rule reads what a
+    member of `*this` points to as another object. It is `escape` where it is
+    stored, also in a constructor and also in a function that says
+    `WEAVEC_ESCAPES`; the object is given to the call that uses it. A pointer
+    in such a struct is kept as a plain one is (`links_.emplace_back(this)`).
+    A thread's `this` stays RFC 0046's, and an aliased class owns nothing such
+    a borrow points into (RFC 0047 §5.2). (`test/Safe/cxx-own-reference.cpp`)
+83. **A callable that captured the object it is kept in (§3, RFC 0052
+    §5.3).** A table of commands made of lambdas that capture `this`, in a
+    member of the same object, is what most programs write first, and the
+    table does end with the object it uses. It is accepted where nothing can
+    part the two: the class deletes its copy operations or its moves, is not
+    aliased, and holds no lock and no thread. Its _own_ members are those that
+    hold, by value, a `std::function`, a container of them, or structs with
+    one, with no destructor of the program in them. Three rules keep it sound.
+    - A lambda that captures `this` and is kept in an own member changes no
+      own member, by itself or by a function it calls; one whose body the
+      unit does not have is refused. So a callable does not end while it
+      runs, and a loop over the table may call its elements.
+    - What a call of a callable in an own member reaches is the object, all
+      of it but its own members, and what the object's views point to. The
+      flow has a root for it (`Root::except`), and finds it wherever such a
+      callable is called: from an element, an iterator, a structured binding
+      or a pointer, from a copy, in an algorithm, through a function of the
+      program given the table or an element whose body calls one (or is not
+      in the unit), and in a `const` member function of the object that does.
+      The borrows into the object's other members end there.
+    - A copy of such a callable is a borrow of the object. It may go to
+      another own member of the same object and to a local that ends before
+      it; stored elsewhere, returned, or exchanged with a table of another
+      object, it is `escape`. One in an object that is reached through a
+      pointer kept in memory is `owner-path` where it is called.
+
+    A class with no copy or move of its own that nothing in the unit copies
+    gets the deleted operations as the fix of all its errors (likely,
+    `weavec fix`). A local of such a class lives in typed memory (RFC 0048
+    §4). A survey reads the default initializers of classes too.
+    (`test/Safe/cxx-own-callables.cpp`, `cxx-own-callables-calls.cpp`,
+    `cxx-own-callables-changes.cpp`, `test/Driver/safe-fix-copies.cpp`,
+    `test/Guards/own-callables.cpp`)
+84. **Views into the object's own parts (amendment 59).** A table of interned
+    names (`std::unordered_map<std::string_view, int>` beside the
+    `std::deque<std::string>` its keys point into) and a lexer that owns the
+    text its views point into are common, and amendment 59 refused both, as a
+    copy of the object points into the original. A view kept in a member T of
+    `*this`, into another member S of it, is accepted if what the unit knows
+    of the class shows that it stays good as long as the object does:
+    - the class is not copied or moved: amendment 83's test;
+    - S and T are private members of the class, it has no friends and is
+      neither aliased nor locked, and no function names S or T of another
+      object, by a pointer to member or by a structured binding; no nested
+      class and no uninstantiated template names them;
+    - T holds views, pointers and references to `const` objects only, no
+      iterators, nothing that hides what it holds, and ends with no code of
+      the program; no other member could change what S owns;
+    - the unit has the body of each function of the class, and each is
+      checked. By amendment 51's facts none makes a change of S that ends the
+      view (a deque, a list, a map or a set grows; so does a vector, for what
+      its `std::unique_ptr`s own), except where T is empty on every path: at
+      the start of a constructor, and after T was cleared or assigned `{}`,
+      until something may store in it again. What a function of the class
+      does through another one on `*this` is that one's to answer for;
+    - none returns a way to change S, or a reference to or an iterator into T,
+      or stores a view of either outside `*this`. A view that is returned is a
+      borrow of the object for the caller, who reads that from its type.
+
+    If only the class's copies are left, `weavec fix` writes the deleted
+    operations (likely); otherwise the note says the first thing that is
+    missing ("empty 'ids_' before 'clear' changes 'names_'"). A default
+    member initializer is checked too, which it was not: `std::string_view
+    view = text;` in a class that is copied was a hole, and so was a member
+    declared before the one it takes a view of.
+    (`test/Safe/cxx-own-views.cpp`, `cxx-own-views-changes.cpp`,
+    `cxx-own-views-callers.cpp`, `test/Driver/safe-fix-copies.cpp`,
+    `test/Guards/own-views.cpp`)
+85. **A callable kept by a local (amendments 1 and 23, RFC 0052 §5.3).** A
+    lambda that captured by reference could be stored in no variable after it
+    was made, so the recursive lambda (`std::function<void(const Node &)> walk
+    = [&](const Node &n) { … walk(*k); };`), a local table of commands and a
+    list of jobs were all rejected, and what was accepted was read wrongly: a
+    `std::function` was taken for the lambda it was initialized with also after
+    another one was assigned to it or swapped into it, and a call of one was
+    trusted, as calls of the library's functions are, not to change what one
+    argument reaches while another points into it (`walk(root, root.name)`).
+    A local, or an object, element or member of one, now keeps any callable,
+    and its loans say what the callable holds:
+    - storing a lambda in a local gives the local's borrow the lambda's loans,
+      and so does whatever the library does with a callable or an object that
+      holds some: `push_back`, `emplace`, braces, `std::swap`, `std::copy` into
+      an inserter. The local is checked as any view is: it does not outlive
+      what it points into, it is not returned, and it is stored nowhere that
+      outlives the function. A lambda's body sees what its function put in the
+      locals it captured;
+    - a local `std::function` whose every use calls it, reads it, captures it
+      or assigns a lambda to it outside any lambda holds one of those lambdas.
+      A call of it runs their bodies, itself included. Of any other local, a
+      call may change all that it holds (amendment 1);
+    - a callable that a call runs, or that is handed to a function that may run
+      it, does not change what holds it: `todo` whose lambda calls
+      `todo.push_back(…)`, or `f` whose lambda assigns `f`, destroys the
+      closure that runs (`call-alias`). Two callables given to one function, or
+      held by one container it is given, do not change what the other points
+      into;
+    - a call of an erased callable passes its arguments as a call of a function
+      of the program does;
+    - calling a callable of a parameter ends no borrow of the callables beside
+      it: the caller answers for that (RFC 0052 §5.2), so
+      `for (const auto &run : callbacks) run();` over a parameter is accepted.
+
+    Inside a lambda, the locals of the function around it still keep nothing:
+    when the lambda runs is not known.
+    (`test/Safe/cxx-local-callables.cpp`, `cxx-local-callables-errors.cpp`,
+    `test/Guards/local-callables.cpp`)
+86. **An object with iterators into its own lists moves, and is not copied
+    (amendment 59).** A function that built an object with an iterator of its
+    own `std::list` in one of its members could not return it: the borrow named
+    the local. Where the object is moved part by part (it is returned by name,
+    or initializes a local of its type, and no class in it has a move
+    constructor that the program wrote), an iterator that amendment 59 lets it
+    keep goes along: it is not returned as a borrow, and in a local it is one of
+    the new object.
+    A copy was not looked at, and an LRU cache copied by its implicit copy
+    constructor kept iterators into the list of the original, which `splice`
+    then linked into its own. Copying, member by member, an object of a class
+    with a list or a tree in one member and iterators of it in another is
+    `escape`: by a copy constructor or assignment that the program did not write,
+    of the object itself or of one that holds it, and by a function of the
+    library that makes an element or an object from it. A class that copies
+    itself says how. (`test/Safe/cxx-own-iterators.cpp`)
+87. **A position in another container (§5).** `a.erase(b.begin())` was accepted:
+    it takes an element of `b` out of `a`. Where a member function of a
+    container of the library takes an `iterator` or a `const_iterator`, what it
+    is given does not point into another variable or member of the same class:
+    `call-args`. After a parameter that is a container (`a.splice(at, b,
+    first)`), positions are in that one. The elements of two ranges of one
+    container (`v[0].erase(v[1].begin())`) are not told apart, and an iterator
+    loaded from memory is not asked. (`test/Safe/cxx-other-position.cpp`)
+88. **A constructor changes what it took a view of (§6).** `View(std::string &s)
+    : text(s) { s += "…"; }` returned an object whose view was stale at once:
+    the caller's borrow starts after the call. A member that keeps a borrow of
+    what a parameter owns is followed to the end of the constructor, and a
+    change of that by the library, by an assignment, or by a member function
+    whose body the unit has read, is `stale-borrow`, unless the member is
+    assigned again afterwards. A call of a function the unit does not have the
+    body of ends nothing here: a parser that keeps two tokens of a lexer it was
+    given (`now(lexer.next()), then(lexer.next())`) is what most such
+    constructors are. (`test/Safe/cxx-kept-then-changed.cpp`)
+89. **What a view finds, and who has a place for one (§6, amendment 64).** A
+    pointer that a member function returned pointed where every view it was
+    given does, so `const Item *item = bag.find(command.object());` was
+    `stale-borrow`: `item` "points into a temporary `std::string`". A pointer
+    or reference to a type that what a view names could not hold is not there
+    (the characters of a `std::string_view` hold no `Item`); a
+    `[[clang::lifetimebound]]` parameter still says that it is. A view passed
+    to a member function that is declared and not seen was kept by its object,
+    whatever that is (`quote(s)` in a printer with a `std::ostream &`). It is
+    only lent when neither the object, nor what it leads to by a reference or
+    pointer that may change it, nor another argument taken so, has a place for
+    a copy of the view. And a call through a pointer to a member function
+    keeps, as a call of the function by its name, no argument that it takes by
+    reference. (`test/Safe/cxx-view-arguments.cpp`)
+90. **Chains of calls keep in the one local (§5.3, amendment 85).** In
+    `graph.add("a", f).add("b", g)` the second call's object is what the first
+    returned, and its callable was kept by "what `add` keeps". It is kept by
+    the local the chain starts from when nothing leads from that to another
+    such object: no pointer or reference member, no shared pointer, no callable
+    that returns one. A struct with a callable that a local's member function
+    takes by value (`queue.add({"a", [&] { … }})`) is kept by the local too,
+    which then holds its borrows; before, one given in braces was an error, and
+    one in a variable was not followed after the call, a hole.
+    (`test/Safe/cxx-fluent.cpp`, `cxx-registrars.cpp`)
+91. **What an object refers to takes what the object is given (§5).** A view
+    given to a local that has a reference to where views are kept
+    (`struct Names { std::vector<std::string_view> &all; void add(…); }`) was
+    only the local's borrow, and outlived what it points into in `all`. The
+    call stores it where the object's own borrows point: a local container
+    holds the borrow, and one that outlives the function is `escape`. So does a
+    call that is given such an object as an argument, and a callable given to an
+    object that has no place for one (a registrar on a bus). Where the unit has
+    the function's body, only what it stores outside `*this` counts; otherwise
+    the types say what could be. (`test/Safe/cxx-registrars.cpp`)
+92. **What the library's templates give to a constructor (RFC 0048 §4).** The
+    parameter of a constructor that keeps an address says so
+    (`WEAVEC_ESCAPES`), and a local given to the constructor lives in typed
+    memory. One given to it by `std::make_shared<Task>(pool)` or
+    `tasks.emplace_back(pool)` did not, and the program stopped with
+    `stack-escape`. The library templates that are called are read for the
+    constructors of the program that they run: an argument of the type of a
+    parameter that keeps is kept. Where the function's code is made before
+    those templates have their bodies, the constructors of the classes in the
+    callee's type stand for them, which can only place a local more.
+    (`test/Safe/cxx-kept-forwarded.cpp`, `test/Guards/kept-forwarded.cpp`)
+93. **What a result points into (§5).** A reference or pointer that a member
+    function returned was a borrow of every argument whose type could hold one,
+    so `cache.get("a")` of a cache with string keys was a borrow of the
+    temporary `"a"`. Where the unit has the function's body, the result points
+    into an argument only if the body shows that it may. Three more facts are
+    read. An rvalue reference to an object with no views is given up by the
+    caller: a result that is no rvalue reference does not point into it, which
+    the callee is held to ("what is returned points into 's', which its caller
+    gives up"). A defaulted assignment returns its object. A `std::function`
+    made from a function pointer, a variable or not, holds nothing. The other
+    way around, a `const` member function that returns a reference or pointer
+    that is not to `const` (`std::unique_ptr`'s `operator->` and `get`) read its
+    object, so that a lambda with `w.v->clear()` ended no borrow, and a thread
+    with it only read `w`: what is done with the result now counts as done to
+    the object. (`test/Safe/cxx-results-apart.cpp`, `cxx-shallow-const.cpp`)
+94. **Callbacks that change something else (§1).** The loop of an entity
+    registry, `registry.each<Position>([&](auto id, auto &at) { … })`, whose
+    body asks the registry for another component or posts to a queue beside it,
+    was `call-alias`.
+    1. A lambda that uses a captured struct only by its members changes only
+       the members that it does not just read, so `world.events.push(e)`
+       leaves `world.registry` alone, and what a view among its members points
+       to only if it names that member.
+    2. A lambda that only adds to maps with stable elements (the table's `adds`
+       and `rehashes`, and member functions whose bodies end nothing but
+       iterators) moves no element. Passed beside the object, it is accepted if
+       the body of the callee is in the unit and is as good with each call of
+       that parameter ending the iterators into the object: the body is read
+       again with those ends, and must only call the parameter, or hand it to a
+       function for which the same holds. A range-based `for` over a
+       `std::unordered_map` holds an iterator across the call, and is still an
+       error; one over a copy of the keys is not.
+    3. An object that is followed only for the polymorphic objects it owns is
+       changed as an owner is, and what a member function's body does not store
+       of a lambda it is given by reference the object does not keep.
+    4. Which locals only refer to objects, and survive what moves none, is read
+       through a struct of the program and the library's classes that hold
+       objects of their type arguments (the table's new class clause `values`:
+       `std::tuple<Position *, Weapon *>`), but not through iterators.
+
+    (`test/Safe/cxx-callback-adds.cpp`, `cxx-callback-members.cpp`,
+    `cxx-callback-parts.cpp`, `cxx-callback-again.cpp`)
+95. **A callback that looks into the object (§1).** Any lambda with a capture
+    into an object that the callee changes was `call-alias`, also where it named
+    the object itself: `table.each([&](Row &row) { n += table.size(); })`. Such
+    a lambda looks into the object anew when it is called, and is accepted. What
+    can be stale is a borrow it holds from before the call, by copy or, which
+    was a hole, by reference (`[&] { return *it; }`): it is an error if it
+    points into what the body of the callee changes.
+    (`test/Safe/cxx-callback-reads.cpp`, `cxx-accepted-forms.cpp`)
+96. **A lambda that captured a copy of a callable (§3).** `[f = other] { f(); }`
+    holds what `other` captured, but was taken to own it where it was stored in
+    another object (`bus.on = [f] { f(); }`), so that a local captured by
+    reference was used after its scope. The callables a lambda captured by copy,
+    alone or in a struct, are now judged as if they were stored themselves. With
+    libc++, whose `std::function` takes its callable by value, the same was
+    missed where one is returned, and a callable in a struct where an iterator
+    of a `std::vector` leads to it. An algorithm that fills an output
+    (`std::copy`) stores nothing in the range it reads.
+    (`test/Safe/cxx-copies-of-callables.cpp`)
 
 ## Measured gates
 

@@ -209,7 +209,7 @@
 #              | 'lock' | 'reenters' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #              | 'cut' | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
-#              | 'caches' | 'flattens' | 'nullable' | 'deferred' | 'consumes'
+#              | 'caches' | 'flattens' | 'nullable' | 'deferred' | 'consumes' | 'values'
 #              | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
@@ -265,11 +265,17 @@
 #   stays where it is when the pointer is moved (std::unique_ptr).
 #   nullable (RFC 0053, amendment 51): an object that converts to false, or
 #   equals nullptr, holds nothing (std::unique_ptr, std::optional).
+#   values (RFC 0053, amendment 94): an object that holds objects of its type
+#   arguments, and nothing of another object that these do not (std::tuple);
+#   an iterator holds a place in its container.
 #   consumes (RFC 0052, amendment 21): an iterator that gives its elements
 #   to be moved from (std::move_iterator).
 #   deferred (RFC 0046, amendment 33): a tag with which a guard is made
 #   without taking its lock, which it takes later by locks(...), or by a
-#   function NAME : locks (std::lock).
+#   function NAME : locks (std::lock); and one, or a time, with which it may
+#   take it or not. holds(...) (RFC 0046, amendment 37): the member functions
+#   of a guard that return whether it holds its lock, which some try to take
+#   first; its conversion to bool does too.
 #   moves(...): the member functions of a container that add elements or
 #   move them to other storage and destroy none, so that what a pointer in
 #   the container owns stays where it is (operator[] too).
@@ -1866,25 +1872,30 @@ class std::jthread : erased, thread, joins(join), detaches(detach);
 #============================================================================
 
 class std::basic_string : resets(clear, assign);
-class std::vector : resets(clear, assign), makes(emplace_back), moves(push_back, emplace_back, insert, emplace, reserve, shrink_to_fit), takes(push_back, emplace_back, insert, emplace);
-class std::deque : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), rehashes(push_back, push_front, emplace_back, emplace_front);
-class std::list : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), adds(push_back, push_front, emplace_back, emplace_front, insert, emplace);
-class std::forward_list : resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after), adds(push_front, emplace_front, insert_after, emplace_after);
-class std::map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace), adds(insert, emplace, emplace_hint, try_emplace, operator[]);
-class std::multimap : resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
-class std::set : resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
-class std::multiset : resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
-class std::unordered_map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash), rehashes(insert, emplace, emplace_hint, try_emplace, operator[], reserve, rehash);
-class std::unordered_multimap : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
-class std::unordered_set : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
-class std::unordered_multiset : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
-class std::stack : moves(push, emplace), takes(push, emplace);
-class std::queue : moves(push, emplace), takes(push, emplace);
-class std::priority_queue : moves(push, emplace), takes(push, emplace);
-class std::unique_ptr : apart, nullable, resets(reset);
+class std::vector : values, resets(clear, assign), makes(emplace_back), moves(push_back, emplace_back, insert, emplace, reserve, shrink_to_fit), takes(push_back, emplace_back, insert, emplace);
+class std::deque : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), rehashes(push_back, push_front, emplace_back, emplace_front);
+class std::list : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), adds(push_back, push_front, emplace_back, emplace_front, insert, emplace);
+class std::forward_list : values, resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after), adds(push_front, emplace_front, insert_after, emplace_after);
+class std::map : values, resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace), adds(insert, emplace, emplace_hint, try_emplace, operator[]);
+class std::multimap : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::set : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::multiset : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::unordered_map : values, resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash), rehashes(insert, emplace, emplace_hint, try_emplace, operator[], reserve, rehash);
+class std::unordered_multimap : values, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_set : values, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_multiset : values, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::stack : values, moves(push, emplace), takes(push, emplace);
+class std::queue : values, moves(push, emplace), takes(push, emplace);
+class std::priority_queue : values, moves(push, emplace), takes(push, emplace);
+class std::unique_ptr : values, apart, nullable, resets(reset);
 class std::shared_ptr : apart, nullable, shared, resets(reset);
 class std::weak_ptr : resets(reset);
-class std::optional : nullable, resets(reset), makes(emplace);
+class std::tuple : values;
+class std::pair : values;
+class std::array : values;
+class std::variant : values;
+class std::expected : values;
+class std::optional : values, nullable, resets(reset), makes(emplace);
 
 #============================================================================
 # C++ classes whose members take or return a pointer with a count (RFC 0047
@@ -2177,9 +2188,14 @@ class std::shared_timed_mutex : lock;
 class std::lock_guard : guard;
 class std::scoped_lock : guard;
 class std::defer_lock_t : deferred;
+class std::try_to_lock_t : deferred;
+class std::chrono::duration : deferred;
+class std::chrono::time_point : deferred;
 function std::lock : locks;
-class std::unique_lock : guard, resets(unlock, release), locks(lock);
-class std::shared_lock : guard(shared), resets(unlock, release), locks(lock);
+class std::unique_lock : guard, resets(unlock, release), locks(lock), \
+    holds(owns_lock, try_lock, try_lock_for, try_lock_until);
+class std::shared_lock : guard(shared), resets(unlock, release), locks(lock), \
+    holds(owns_lock, try_lock, try_lock_for, try_lock_until);
 class std::atomic : shareable;
 class std::atomic_ref : shareable;
 class std::atomic_flag : shareable;

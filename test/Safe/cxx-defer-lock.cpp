@@ -41,7 +41,7 @@ public:
     b.lock(); // expected-error {{a second lock on 'm', which 'a' already holds here, waits forever [weavec-safe:lock-held]}}
   }
   void bad3() {
-    std::unique_lock a(m, std::try_to_lock); // expected-error {{a guard constructed with a tag or from another guard is not followed by the rules [weavec-safe:not-modeled]}}
+    std::unique_lock a(m, std::adopt_lock); // expected-error {{a guard constructed with a tag or from another guard is not followed by the rules [weavec-safe:not-modeled]}}
     v.push_back(1);
   }
 };

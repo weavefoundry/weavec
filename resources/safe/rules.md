@@ -802,6 +802,91 @@ Parsed parse(std::string text) {
 }
 ```
 
+If the object is never copied or moved, it may keep views of its own parts: in a class that deletes its copy operations, whose functions change no part while a view points into it. `weavec fix` writes the two deleted operations, if that is all that is missing.
+
+```cpp accepted
+class Names {
+public:
+  Names() = default;
+  Names(const Names &) = delete;
+  Names &operator=(const Names &) = delete;
+  int id(std::string_view name) {
+    if (const auto it = ids_.find(name); it != ids_.end())
+      return it->second;
+    names_.emplace_back(name);  // no element of a 'std::deque' moves
+    const int id = static_cast<int>(ids_.size());
+    ids_.emplace(names_.back(), id);
+    return id;
+  }
+  void clear() {
+    ids_.clear();  // first the views, then what they point into
+    names_.clear();
+  }
+private:
+  std::deque<std::string> names_;
+  std::unordered_map<std::string_view, int> ids_;
+};
+```
+
+An iterator into a list, a map or a set of the same object needs none of this, since an element stays where it is when the object moves. Only a copy, member by member, is rejected: it would keep iterators into the original.
+
+```cpp rejected
+#include <list>
+
+class Recent {
+  std::list<std::string> items_;
+  std::unordered_map<std::string, std::list<std::string>::iterator> where_;
+public:
+  void add(const std::string &item) {
+    items_.push_front(item);
+    where_[item] = items_.begin();
+  }
+};
+Recent copy(const Recent &from) { return from; }
+```
+
+```cpp accepted
+#include <list>
+
+class Recent {
+  std::list<std::string> items_;
+  std::unordered_map<std::string, std::list<std::string>::iterator> where_;
+public:
+  void add(const std::string &item) {
+    items_.push_front(item);
+    where_[item] = items_.begin();
+  }
+};
+Recent one(const std::string &item) {
+  Recent made;
+  made.add(item);
+  return made;  // moved
+}
+```
+
+What the compiler looks for in a class that keeps views:
+
+- The two members are private, the class has no friends, and the file has the body of each of its functions.
+- The views are of `const` objects: a `std::string_view`, a `std::span<const T>`, a `const T *`, or a container or a struct of them. An iterator is not one, but that of a list, a map or a set may be kept.
+- No function ends what a view points into. A `std::deque`, a list, a map and a set may grow, and so may a `std::vector` of `std::unique_ptr`, for a view of what the pointers own. A function that clears or replaces a part empties the views first (`ids_.clear()`, `rest_ = {}`).
+- No function lets others change the part, or stores a view of it outside the object. It may return one.
+
+```cpp rejected
+class Names {
+public:
+  Names() = default;
+  Names(const Names &) = delete;
+  Names &operator=(const Names &) = delete;
+  void add(std::string_view name) {
+    names_.emplace_back(name);  // moves the names that are there
+    order_.push_back(names_.back());
+  }
+private:
+  std::vector<std::string> names_;
+  std::vector<std::string_view> order_;
+};
+```
+
 #### Returning a borrow that the type does not show
 
 Callers read what a result may borrow from its type. A `std::unique_ptr<Task>` does not say that the task inside refers to `count`, so mark the parameter.
@@ -870,7 +955,7 @@ std::string &own() { return buffer; }
 
 #### Lambdas that are kept or returned
 
-A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`.
+A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`. (One in a local variable, or in a local container, may: they end with the function.)
 
 ```cpp rejected
 std::function<std::size_t()> length_of(const std::string &text) {
@@ -900,7 +985,9 @@ struct Button {
 };
 ```
 
-In place of `this`, let the callable take the object as an argument. If the class derives from `std::enable_shared_from_this`, capture `[weak = weak_from_this()]` and lock it in the body.
+#### Callables that capture `this`
+
+A callable that captures `this` may be kept in a member of the same object: they end together. A copy of the object would hold a callable that uses the original, so the class must have no copies. `weavec fix` writes the two lines:
 
 ```cpp rejected
 struct Panel {
@@ -911,12 +998,63 @@ struct Panel {
 
 ```cpp accepted
 struct Panel {
+  Panel() = default;
+  Panel(const Panel &) = delete;
+  Panel &operator=(const Panel &) = delete;
   int clicks = 0;
-  std::function<void(Panel &)> on_click = [](Panel &self) {
-    ++self.clicks;
-  };
+  std::function<void()> on_click = [this] { ++clicks; };
 };
 ```
+
+It works for a `std::function`, a container of them, and a container of structs with one, as in a table of commands. Three things follow:
+
+- Such a callable changes no member that keeps callables, since it would replace or destroy itself while it runs. Have it set a member that the object looks at after the call.
+- A call of one changes the object, so a borrow into another member ends at the call.
+- A copy of one stays in the object, or in a local that ends before it.
+
+```cpp rejected
+class Menu {
+public:
+  Menu() {
+    items_.push_back([this] { items_.clear(); });  // destroys itself
+  }
+  Menu(const Menu &) = delete;
+  Menu &operator=(const Menu &) = delete;
+private:
+  std::vector<std::function<void()>> items_;
+};
+```
+
+```cpp accepted
+class Menu {
+public:
+  Menu() {
+    items_.push_back([this] { closed_ = true; });
+  }
+  Menu(const Menu &) = delete;
+  Menu &operator=(const Menu &) = delete;
+  void run() {
+    for (const auto &item : items_)
+      item();
+    if (closed_)
+      items_.clear();
+  }
+private:
+  bool closed_ = false;
+  std::vector<std::function<void()>> items_;
+};
+```
+
+If objects of the class are copied or moved, let the callable take the object as an argument:
+
+```cpp accepted
+struct Dial {
+  int turns = 0;
+  std::function<void(Dial &)> on_turn = [](Dial &self) { ++self.turns; };
+};
+```
+
+If the class derives from `std::enable_shared_from_this`, capture `[weak = weak_from_this()]` and lock it in the body.
 
 #### Functions that keep a callable
 
@@ -1247,6 +1385,20 @@ std::string_view view(const char *p, std::size_t n) {
 std::string_view view(const char *WEAVEC_COUNTED_BY(n) p, std::size_t n) {
   return std::string_view(p, n);
 }
+```
+
+#### A position in the same container
+
+A member function that takes an iterator takes one into its own container:
+
+```cpp rejected
+void drop_first(std::vector<int> &done, std::vector<int> &queue) {
+  done.erase(queue.begin());
+}
+```
+
+```cpp accepted
+void drop_first(std::vector<int> &queue) { queue.erase(queue.begin()); }
 ```
 
 #### Returning a position
@@ -2860,6 +3012,27 @@ void reset(Value &v) {
 }
 ```
 
+#### Constructors that change what they took a view of
+
+A constructor may keep a view of a parameter, and the caller then sees that the object borrows it. The parameter does not change after the view was taken, since the object would be stale from the start:
+
+```cpp rejected
+struct Line {
+  std::string_view text;
+  explicit Line(std::string &from) : text(from) { from += '\n'; }
+};
+```
+
+```cpp accepted
+struct Line {
+  std::string_view text;
+  explicit Line(std::string &from) {
+    from += '\n';
+    text = from;
+  }
+};
+```
+
 #### Objects that hold a reference
 
 Changing something through an object that refers to it is a change, whichever way it goes. That includes a `const` function of the object, since its `const` does not cover what it refers to:
@@ -3096,6 +3269,24 @@ void count(Value &v) {
 }
 ```
 
+A lambda may look into the object, or change another member of the struct the object is in. Where the callee's body is in the file, it may also add to a map of the object, if what the callee does after the call still stands: a reference to an element of a `std::map` or `std::unordered_map` does, and an iterator of a `std::unordered_map`, which a range-based `for` holds, does not.
+
+```cpp accepted
+struct Pool { std::vector<int> items; int total = 0; };
+class Registry {
+  std::unordered_map<std::string, Pool> pools_;
+public:
+  Pool &pool(const std::string &name) { return pools_[name]; }  // may add one
+  template <class Fn> void each(const std::string &name, Fn &&fn) {
+    Pool &pool = pools_[name];
+    for (std::size_t i = 0; i < pool.items.size(); ++i) fn(pool.items[i]);
+  }
+};
+void sum_all(Registry &registry) {
+  registry.each("in", [&](int item) { registry.pool("sum").total += item; });
+}
+```
+
 A callable is not given the object it lies in, since it could replace itself while it runs. Call a copy, or keep it where nothing changes: in a `const` member, or in a `static const` table.
 
 ```cpp rejected
@@ -3120,6 +3311,29 @@ public:
       it->second(*this);
   }
 };
+```
+
+The same goes for a callable in a local variable: what it runs does not assign to the variable, or add to the container, that holds it. Let the lambda put new work in a second container.
+
+```cpp rejected
+void run_all() {
+  std::vector<std::function<void()>> todo;
+  todo.push_back([&] { todo.push_back([] {}); });
+  for (std::size_t i = 0; i < todo.size(); ++i)
+    todo[i]();  // may move the callable that runs
+}
+```
+
+```cpp accepted
+void run_all() {
+  std::vector<std::function<void()>> todo;
+  std::vector<std::function<void()>> more;
+  todo.push_back([&] { more.push_back([] {}); });
+  for (const auto &run : todo)
+    run();
+  for (const auto &run : more)
+    run();
+}
 ```
 
 In return, a function that takes a callable can rely on it not to touch its other parameters. So a visitor can loop over its own container and call the function it was given.
@@ -3238,7 +3452,7 @@ In C, that is a call that starts a thread, such as `pthread_create`. Safe C does
 - Coroutines, `goto`, GNU statement expressions and `setjmp`.
 - The C functions that start threads. Use `std::jthread`.
 - Algorithms with a parallel execution policy, and OpenMP.
-- A guard made with `std::try_to_lock` or `std::adopt_lock`, or from another guard, and `try_lock`.
+- A guard made with `std::adopt_lock` or from another guard.
 
 ```cpp rejected
 int count_down(int n) {
@@ -3588,6 +3802,25 @@ public:
 ```
 
 The same goes for a lambda with a name, if the lock is held at each place where it is called or passed.
+
+### Trying to lock
+
+After `std::try_to_lock`, `try_lock()` or a wait with a timeout, the guard may not hold the lock. Test it. The members can be used where the test says that it does.
+
+```cpp accepted
+class Queue {
+  std::mutex mu_;
+  std::vector<std::string> items_;
+public:
+  bool try_push(std::string item) {
+    const std::unique_lock lock(mu_, std::try_to_lock);
+    if (!lock)
+      return false;
+    items_.push_back(std::move(item));
+    return true;
+  }
+};
+```
 
 ### Helpers that expect the lock
 

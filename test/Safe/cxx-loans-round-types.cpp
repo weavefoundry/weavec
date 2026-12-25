@@ -297,6 +297,6 @@ int hole() {
   std::span<decltype(l)> sp(ls);
   const std::string &s = std::get<std::string>(v);
   sp[0]();
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call to 'operator[]', which may call 'sp', which may change what 'sp' holds, 'v' [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call of 'sp[0]', which may change what 'sp[0]' holds, 'v' [weavec-safe:stale-borrow]}}
 }
 } // namespace p63_span_of_lambdas

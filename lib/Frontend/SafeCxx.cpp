@@ -83,6 +83,7 @@ static void symbolsOf(const clang::FunctionDecl &function,
 namespace {
 
 namespace rule {
+constexpr llvm::StringLiteral Escape = "escape";
 constexpr llvm::StringLiteral RawOwner = "raw-owner";
 constexpr llvm::StringLiteral IntToPointer = "int-to-pointer";
 constexpr llvm::StringLiteral PointerCast = "pointer-cast";
@@ -444,6 +445,8 @@ public:
     if (construct->getNumArgs() != 0)
       constView(construct->getType(), construct->getArg(0),
                 construct->getExprLoc());
+    if (constructor->isCopyConstructor())
+      copied(construct->getType(), construct->getExprLoc());
     if (construct->getNumArgs() == 0 || constructor->getNumParams() == 0 ||
         !isLibrary(*record))
       return true;
@@ -479,6 +482,7 @@ public:
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr || callee->getIdentifier() == nullptr)
       return true;
+    copiesGiven(*call, *callee);
     if (callee->hasAttr<clang::ReturnsTwiceAttr>()) {
       error(call->getExprLoc(), rule::NotModeled,
             "'" + callee->getNameAsString() +
@@ -574,7 +578,61 @@ public:
     if (call->getOperator() == clang::OO_Equal && call->getNumArgs() == 2)
       constView(call->getArg(0)->getType(), call->getArg(1),
                 call->getOperatorLoc());
+    if (const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
+            call->getDirectCallee());
+        method != nullptr && method->isCopyAssignmentOperator() &&
+        (!method->isUserProvided() || isLibrary(*method)))
+      copied(call->getArg(0)->getType(), call->getOperatorLoc());
     return true;
+  }
+
+  /// A function of the library that makes an object, or an element, from the
+  /// one of its type it is given by name copies that.
+  void copiesGiven(const clang::CallExpr &call,
+                   const clang::FunctionDecl &callee) {
+    if (!isLibrary(callee))
+      return;
+    const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call);
+    const clang::TemplateArgumentList *made = nullptr;
+    if (member != nullptr && member->getMethodDecl() != nullptr) {
+      const clang::QualType object = member->getObjectType();
+      if (const auto *container =
+              llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                  object->getAsCXXRecordDecl());
+          container != nullptr &&
+          (CxxKinds::memberIs(*member->getMethodDecl(), object, "takes") ||
+           CxxKinds::memberIs(*member->getMethodDecl(), object, "makes")))
+        made = &container->getTemplateArgs();
+    } else if (core::LibrarySpec::shipped().functionIs(
+                   CxxKinds::qualifiedName(callee), "makes")) {
+      made = callee.getTemplateSpecializationArgs();
+    }
+    if (made == nullptr)
+      return;
+    for (const clang::Expr *given : call.arguments())
+      if (given->isLValue() &&
+          llvm::any_of(
+              made->asArray(), [&](const clang::TemplateArgument &argument) {
+                return argument.getKind() == clang::TemplateArgument::Type &&
+                       clang::ASTContext::hasSameUnqualifiedType(
+                           argument.getAsType(), given->getType());
+              }))
+        copied(given->getType(), given->getExprLoc());
+  }
+
+  /// RFC 0053, amendment 86: a copy at `at` of an object of `type` that may
+  /// keep iterators into its own lists.
+  void copied(clang::QualType type, clang::SourceLocation at) {
+    const clang::CXXRecordDecl *record =
+        kinds.copiesLinks(type.getNonReferenceType());
+    if (record == nullptr)
+      return;
+    const std::string name = record->getNameAsString();
+    error(at, rule::Escape,
+          "the copy of a '" + name +
+              "' keeps iterators into the one it is copied from",
+          "move it, or pass it by reference; or write a copy constructor and "
+          "an assignment that find the iterators again in the copy");
   }
 
   /// §4: a global of the unit that safe code names, defined elsewhere.
@@ -1594,15 +1652,10 @@ public:
       listFields(*record);
       // A class's bounds matter to safe code only: a guarded unit keeps
       // compiling whatever its classes say, as a C unit does.
-      if (isSafe(*record)) {
-        bounds.checkRecord(*record);
-        aliasedOwns(*record);
-        for (const clang::FieldDecl *field : record->fields()) {
-          rules.run(*field);
-          memberInitializer(*field);
-          keptDefault(*record, *field);
-        }
-      }
+      if (isSafe(*record))
+        checkClass(*record, rules);
+      else if (unit.survey && surveyed(*record))
+        surveyClass(*record);
       implicitMembers(*record);
     }
     return true;
@@ -1635,6 +1688,35 @@ private:
     symbolsOf(function, names, safe ? unit.cxxSafe : unit.cxxOther);
   }
 
+  /// The rules over what a class says of its members.
+  void checkClass(const clang::CXXRecordDecl &record, CxxRules &by) {
+    bounds.checkRecord(record);
+    aliasedOwns(record);
+    for (const clang::FieldDecl *field : record.fields()) {
+      by.run(*field);
+      memberInitializer(*field);
+      keptDefault(record, *field);
+      checkDefaultView(ast, kinds, record, *field, report);
+    }
+  }
+
+  /// RFC 0047 §7: the same over a class of code that is not safe yet, whose
+  /// errors the checker counts.
+  void surveyClass(const clang::CXXRecordDecl &record) {
+    const clang::PresumedLoc at =
+        ast.getSourceManager().getPresumedLoc(record.getLocation());
+    const ErrorOwner owner{.name = record.getQualifiedNameAsString(),
+                           .file = at.isValid() ? at.getFilename() : "",
+                           .line = at.isValid() ? at.getLine() : 0,
+                           .global = false,
+                           .surveyed = true,
+                           .function = nullptr};
+    bounds.owner(&owner);
+    CxxRules fresh(ast, kinds, report);
+    checkClass(record, fresh);
+    bounds.owner(nullptr);
+  }
+
   /// The members the compiler writes for a class of the unit, which run as
   /// its own code: safe for a safe class.
   void implicitMembers(const clang::CXXRecordDecl &record) {
@@ -1655,23 +1737,49 @@ private:
   /// is kept by the member, and captures no reference, `this` or pointer.
   void keptDefault(const clang::CXXRecordDecl &record,
                    const clang::FieldDecl &field) {
-    if (!field.hasInClassInitializer() || !kinds.erased(field.getType()) ||
+    if (!field.hasInClassInitializer() || !kinds.holdsErased(field.getType()) ||
         kinds.holdsThread(field.getType()))
       return;
-    const clang::LambdaExpr *lambda =
-        CxxKinds::lambdaIn(field.getInClassInitializer());
-    if (lambda == nullptr)
+    llvm::SmallVector<const clang::LambdaExpr *, 2> lambdas;
+    lambdasUnder(field.getInClassInitializer(), lambdas);
+    for (const clang::LambdaExpr *lambda : lambdas)
+      keptDefault(record, field, *lambda);
+  }
+
+  /// The lambdas written in `statement`, not in the body of one.
+  static void
+  lambdasUnder(const clang::Stmt *statement,
+               llvm::SmallVectorImpl<const clang::LambdaExpr *> &lambdas) {
+    if (statement == nullptr)
+      return;
+    if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement)) {
+      lambdas.push_back(lambda);
+      return;
+    }
+    for (const clang::Stmt *child : statement->children())
+      lambdasUnder(child, lambdas);
+  }
+
+  void keptDefault(const clang::CXXRecordDecl &record,
+                   const clang::FieldDecl &field,
+                   const clang::LambdaExpr &made) {
+    const clang::LambdaExpr *lambda = &made;
+    if (keptInOwnMember(ast, kinds, made, field, report))
       return;
     const std::string what = kinds.keptCapture(*lambda);
     if (what.empty())
       return;
+    const bool pins = kinds.keptCapture(*lambda, /*own=*/true).empty() &&
+                      kinds.wouldOwn(record).contains(&field);
     report(field.getLocation(), "escape",
            "the callable that initializes '" + field.getNameAsString() +
                "' is kept by it and captures " + what,
            lambda->getBeginLoc(),
-           CxxKinds::keptFix(
-               what == "'this'" && CxxKinds::sharesFromThis(&record),
-               what == "'this'" ? record.getNameAsString() : std::string()));
+           pins ? kinds.pin(record, field.getLocation())
+                : CxxKinds::keptFix(what == "'this'" &&
+                                        CxxKinds::sharesFromThis(&record),
+                                    what == "'this'" ? record.getNameAsString()
+                                                     : std::string()));
   }
 
   /// RFC 0047 §5.2 (K): an aliased class owns no storage that changes type
@@ -2039,11 +2147,14 @@ private:
   /// Whether a survey looks at the function: nothing says that it is not to
   /// be safe.
   [[nodiscard]] static bool surveyed(const clang::FunctionDecl &function) {
-    if (hasAnnotate(function, UnsafeAnnotation) ||
-        function.hasAttr<clang::NoSanitizeAttr>() ||
-        function.hasAttr<clang::DisableSanitizerInstrumentationAttr>())
-      return false;
-    for (const clang::DeclContext *context = &function; context != nullptr;
+    return !hasAnnotate(function, UnsafeAnnotation) &&
+           !function.hasAttr<clang::NoSanitizeAttr>() &&
+           !function.hasAttr<clang::DisableSanitizerInstrumentationAttr>() &&
+           surveyed(static_cast<const clang::DeclContext &>(function));
+  }
+  /// Nor of what is written in `inner`, a function or a class.
+  [[nodiscard]] static bool surveyed(const clang::DeclContext &inner) {
+    for (const clang::DeclContext *context = &inner; context != nullptr;
          context = context->getParent())
       if (llvm::isa<clang::FunctionDecl, clang::CXXRecordDecl>(context) &&
           hasAnnotate(*llvm::cast<clang::Decl>(context), GuardedAnnotation))
@@ -2264,8 +2375,8 @@ class Kept final : public clang::RecursiveASTVisitor<Kept> {
 public:
   Kept(clang::ASTContext &ast, const clang::FunctionDecl &function, bool safe,
        const RuleReport *report, FixPlanner *fixes)
-      : ast(ast), function(function), safe(safe), report(report), fixes(fixes) {
-  }
+      : ast(ast), function(function), safe(safe), report(report), fixes(fixes),
+        early(report == nullptr) {}
 
   /// The parameters whose addresses the function keeps, nothing else.
   std::set<const clang::ParmVarDecl *> keptParameters() {
@@ -2412,6 +2523,10 @@ private:
   /// RFC 0049: the fix planner, and the member of the object the value
   /// being kept is stored in (D5).
   FixPlanner *fixes;
+  /// The function's locals are being marked before its code is made, when the
+  /// templates it calls may not have their bodies yet: what they may keep
+  /// counts as kept.
+  bool early;
   const clang::FieldDecl *keeper = nullptr;
   LocalValues assigned;
   std::set<std::pair<Origin, unsigned>> reported;
@@ -2426,6 +2541,10 @@ private:
     std::set<const clang::FunctionDecl *> read;
     /// What `returnedBy` found.
     std::map<const clang::FunctionDecl *, std::set<Origin>> returned;
+    /// What `makes` found.
+    std::map<const clang::FunctionDecl *,
+             std::vector<const clang::CXXConstructorDecl *>>
+        made;
     bool running = false;
     bool grew = false;
   };
@@ -2584,6 +2703,7 @@ private:
       }
       Kept within(ast, definition, safe, nullptr, nullptr);
       within.bodies = bodies;
+      within.early = early;
       const std::size_t before = found.size();
       found.merge(within.keptParameters());
       bodies->grew |= found.size() != before;
@@ -2616,6 +2736,103 @@ private:
            keptBy(*definition).contains(definition->getParamDecl(index));
   }
 
+  /// RFC 0053, amendment 92: the constructors of the program's classes that a
+  /// template of the library runs, itself or by what it calls of the library's:
+  /// `std::make_shared<Task>(pool)`, `tasks.emplace_back(pool)`.
+  const std::vector<const clang::CXXConstructorDecl *> &
+  makes(const clang::FunctionDecl &callee) {
+    const auto [found, inserted] = bodies->made.try_emplace(&callee);
+    if (!inserted)
+      return found->second;
+    std::vector<const clang::CXXConstructorDecl *> made;
+    if (early) {
+      const auto add = [&](clang::QualType type, unsigned depth,
+                           const auto &self) -> void {
+        const clang::CXXRecordDecl *record =
+            type.getNonReferenceType()->getAsCXXRecordDecl();
+        if (record == nullptr || !record->hasDefinition() || depth > 6)
+          return;
+        if (!isLibrary(*record))
+          llvm::append_range(made, record->getDefinition()->ctors());
+        else if (const auto *of =
+                     llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+                         record))
+          for (const clang::QualType argument : CxxKinds::typeArguments(*of))
+            self(argument, depth + 1, self);
+      };
+      add(callee.getReturnType(), 0, add);
+      if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee))
+        add(ast.getCanonicalTagType(method->getParent()), 0, add);
+      if (const auto *arguments = callee.getTemplateSpecializationArgs())
+        for (const clang::TemplateArgument &argument : arguments->asArray())
+          if (argument.getKind() == clang::TemplateArgument::Type)
+            add(argument.getAsType(), 0, add);
+      return bodies->made[&callee] = std::move(made);
+    }
+    llvm::SmallPtrSet<const clang::FunctionDecl *, 32> seen;
+    llvm::SmallVector<const clang::FunctionDecl *, 32> all{&callee};
+    const auto runs = [&](const clang::FunctionDecl *each) {
+      if (each != nullptr && isLibrary(*each))
+        all.push_back(each);
+    };
+    const auto visit = [&](const clang::Stmt *statement,
+                           const auto &self) -> void {
+      if (statement == nullptr)
+        return;
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
+        runs(call->getDirectCallee());
+      } else if (const auto *construct =
+                     llvm::dyn_cast<clang::CXXConstructExpr>(statement)) {
+        const clang::CXXConstructorDecl *constructor =
+            construct->getConstructor();
+        runs(constructor);
+        if (!isLibrary(*constructor) && !constructor->getParent()->isLambda() &&
+            constructor->getNumParams() != 0 &&
+            !constructor->isCopyOrMoveConstructor() &&
+            !llvm::is_contained(made, constructor))
+          made.push_back(constructor);
+      }
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    while (!all.empty() && seen.size() < 512) {
+      const clang::FunctionDecl *definition = nullptr;
+      if (!all.pop_back_val()->hasBody(definition) ||
+          definition->isDependentContext() || !seen.insert(definition).second)
+        continue;
+      if (const auto *constructor =
+              llvm::dyn_cast<clang::CXXConstructorDecl>(definition))
+        for (const clang::CXXCtorInitializer *each : constructor->inits())
+          visit(initial(*each), visit);
+      visit(definition->getBody(), visit);
+    }
+    return bodies->made[&callee] = std::move(made);
+  }
+
+  /// `callee`, a template of the library, gives an argument of type `given` to
+  /// a constructor of the program that keeps its address.
+  bool madeKeeps(const clang::FunctionDecl &callee,
+                 const clang::ParmVarDecl &parameter, clang::QualType given) {
+    if (!isLibrary(callee) || !parameter.getType()->isReferenceType() ||
+        callee.getPrimaryTemplate() == nullptr)
+      return false;
+    const bool pointer = given->isPointerType();
+    const auto takes = [&](const clang::ParmVarDecl *each) {
+      const clang::QualType type = each->getType();
+      return (pointer ? type->isPointerType() : type->isReferenceType()) &&
+             CxxKinds::related(pointer ? given->getPointeeType() : given,
+                               type->getPointeeType());
+    };
+    // (Copied: a body that is read finds more.)
+    const std::vector<const clang::CXXConstructorDecl *> made = makes(callee);
+    return llvm::any_of(made, [&](const clang::CXXConstructorDecl *each) {
+      return llvm::any_of(
+          each->parameters(), [&](const clang::ParmVarDecl *to) {
+            return takes(to) && (keeps(to->getType()) || bodyKeeps(*each, *to));
+          });
+    });
+  }
+
   /// §4: a view's member (a `WEAVEC_BORROWED` pointer) holds a borrow the
   /// rules follow (X3, X4); storing in it keeps nothing.
   bool borrowed(const clang::ValueDecl *member) const {
@@ -2633,7 +2850,8 @@ private:
   }
 
   /// RFC 0047 §5, RFC 0048 §4: a class whose objects other objects keep
-  /// pointers to: aliased, or of a constructor that keeps its object.
+  /// pointers to: aliased, or of a constructor that keeps its object; or that
+  /// callables in its own members may (RFC 0053, amendment 83).
   bool keptType(clang::QualType type, unsigned depth) const {
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
@@ -2641,7 +2859,9 @@ private:
     if (record == nullptr || depth > 8 || !record->hasDefinition())
       return false;
     record = record->getDefinition();
-    if (CxxKinds::aliased(record) || CxxKinds(ast).linksItself(*record) ||
+    CxxKinds of(ast);
+    if (CxxKinds::aliased(record) || of.linksItself(*record) ||
+        (!isLibrary(*record) && !of.ownCallables(*record).empty()) ||
         (!isLibrary(*record) &&
          llvm::any_of(record->ctors(),
                       [&](const auto *each) { return keepsMade(each); })))
@@ -2801,6 +3021,10 @@ private:
     } else if (bodyKeeps(callee, parameter)) {
       keep(type->isPointerType() ? valueOrigins(&argument)
                                  : objectOrigins(&argument),
+           at, what);
+    } else if (madeKeeps(callee, parameter, given)) {
+      keep(given->isPointerType() ? valueOrigins(&argument)
+                                  : objectOrigins(&argument),
            at, what);
     }
   }

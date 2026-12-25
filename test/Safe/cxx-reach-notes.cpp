@@ -39,6 +39,8 @@ struct Button {
   std::function<void()> onClick;
 };
 struct Panel {
+  Panel() = default;
+  Panel(Panel &&) = default;
   Button button;
   int clicks = 0;
   void wire() {
@@ -68,7 +70,7 @@ class Commands {
 public:
   Commands() {
     // CHECK: cxx-reach-notes.cpp:[[@LINE+2]]:{{[0-9]+}}: error: the lambda is kept by 'this->table_["x"]' and captures 'this' [weavec-safe:escape]
-    // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+1]]:{{[0-9]+}}: note: let the callable take the object as an argument ('[](Commands &self, ...) { ... }') and keep it in a 'static const' table, or call a copy of it
+    // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+5]]:{{[0-9]+}}: note: fix (likely): write 'Commands(const Commands &) = delete; Commands &operator=(const Commands &) = delete;', so that no copy of a 'Commands' keeps a callable that uses another one
     table_["x"] = [this] { ++count_; };
     // CHECK: cxx-reach-notes.cpp:[[@LINE+2]]:{{[0-9]+}}: error: 'this->given_["x"]' points into 'this object', which 'operator()' may change through '*this' [weavec-safe:call-alias]
     // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+1]]:{{[0-9]+}}: note: call a copy of the callable, or keep it in a 'const' member or a 'static const' table, which nothing changes while it runs
@@ -80,3 +82,16 @@ private:
   std::map<std::string, std::function<void()>> table_;
   std::map<std::string, std::function<void(Commands &)>> given_;
 };
+class Copied {
+public:
+  Copied() {
+    // CHECK: cxx-reach-notes.cpp:[[@LINE+2]]:{{[0-9]+}}: error: the lambda is kept by 'this->table_["x"]' and captures 'this' [weavec-safe:escape]
+    // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+1]]:{{[0-9]+}}: note: let the callable take the object as an argument ('[](Copied &self, ...) { ... }') and keep it in a 'static const' table; or, if no 'Copied' is copied or moved, delete its copy operations ('Copied(const Copied &) = delete;')
+    table_["x"] = [this] { ++count_; };
+  }
+
+private:
+  int count_ = 0;
+  std::map<std::string, std::function<void()>> table_;
+};
+Copied again(const Copied &from) { return from; }

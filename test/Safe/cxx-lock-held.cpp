@@ -74,7 +74,7 @@ public:
     return first.size(); // expected-error {{'first' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}}
   }
   void deferred() {
-    std::unique_lock lock(mu_, std::try_to_lock); // expected-error {{a guard constructed with a tag or from another guard is not followed by the rules [weavec-safe:not-modeled]}}
+    std::unique_lock lock(mu_, std::adopt_lock); // expected-error {{a guard constructed with a tag or from another guard is not followed by the rules [weavec-safe:not-modeled]}}
   }
   void otherQueue(Queue &other) {
     const std::lock_guard lock(other.mu_);

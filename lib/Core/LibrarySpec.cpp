@@ -1130,7 +1130,7 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "inserts" || clause == "caches" ||
                clause == "flattens" || clause == "apart" ||
                clause == "nullable" || clause == "deferred" ||
-               clause == "consumes" || clause == "cut") {
+               clause == "consumes" || clause == "cut" || clause == "values") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1173,7 +1173,7 @@ bool LibrarySpecParser::parseClass(bool function) {
     } else if (clause == "resets" || clause == "joins" ||
                clause == "detaches" || clause == "locks" || clause == "makes" ||
                clause == "moves" || clause == "takes" || clause == "strings" ||
-               clause == "adds" || clause == "rehashes") {
+               clause == "adds" || clause == "rehashes" || clause == "holds") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {
@@ -1194,11 +1194,11 @@ bool LibrarySpecParser::parseClass(bool function) {
       return fail(
           "expected 'erased', 'shared', 'thread', 'lock', 'reenters', 'guard', "
           "'shareable', 'checked', 'inserts', 'caches', 'flattens', 'apart', "
-          "'nullable', 'deferred', 'consumes', 'cut', "
+          "'nullable', 'deferred', 'consumes', 'cut', 'values', "
           "'resets(...)', 'joins(...)', 'detaches(...)', 'locks(...)', "
           "'makes(...)', 'moves(...)', 'takes(...)', 'counts(...)', "
-          "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)' or "
-          "'rehashes(...)'");
+          "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)', "
+          "'rehashes(...)' or 'holds(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

@@ -228,7 +228,7 @@ private:
 };
 ```
 
-A `std::vector` moves its elements when it grows, and a `std::string` can hold its characters in itself, so an iterator or a view of one is not kept beside it. Keep an index, or an offset and a length:
+A `std::vector` moves its elements when it grows, and a `std::string` can hold its characters in itself, so an iterator or a view of one is not kept beside it in an object that may be copied or moved. Keep an index, or an offset and a length:
 
 ```cpp rejected escape
 struct Line {
@@ -238,12 +238,43 @@ struct Line {
 };
 ```
 
+### A lexer that owns its text
+
+A class that is never copied or moved can keep views of its own parts, if none of its functions changes a part that a view points into ([the exact rules](/reference/rules/escape/#a-view-beside-what-it-points-into)). To load another text, empty the view first:
+
+```cpp accepted
+class Words {
+public:
+  explicit Words(std::string text) : text_(std::move(text)), rest_(text_) {}
+  Words(const Words &) = delete;
+  Words &operator=(const Words &) = delete;
+
+  std::string_view next() {
+    const std::string_view word = rest_.substr(0, rest_.find(' '));
+    rest_.remove_prefix(std::min(word.size() + 1, rest_.size()));
+    return word;
+  }
+  void load(std::string text) {
+    rest_ = {};
+    text_ = std::move(text);
+    rest_ = text_;
+  }
+
+private:
+  std::string text_;
+  std::string_view rest_;
+};
+```
+
+A table of interned names works in the same way: a `std::deque<std::string>` that only grows, and a map with `std::string_view` keys into it.
+
 ## Callbacks
 
 Whether a callable is _used_ or _kept_ decides how it captures.
 
 - **Used during the call:** take it as a template parameter, or as a `const std::function<…> &`. It can capture by reference.
-- **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference, `this` or a pointer.
+- **Held by a local:** a `std::function` variable, or a local container of them, can also capture by reference, since both end with the function. That covers a recursive lambda and a local table of commands.
+- **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference or a pointer, and it can capture `this` only if it is kept in a member of the same object, whose class has no copies.
 
 ```cpp accepted
 template <typename F>
@@ -287,7 +318,27 @@ void wire(Button &button, std::shared_ptr<int> clicks) {
 }
 ```
 
-If a kept callback needs the object it belongs to, pass that object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
+A recursive lambda is a `std::function` that captures itself:
+
+```cpp accepted
+struct Item {
+  int weight = 0;
+  std::vector<Item> parts;
+};
+
+int total_weight(const Item &root) {
+  int total = 0;
+  std::function<void(const Item &)> visit = [&](const Item &item) {
+    total += item.weight;
+    for (const Item &part : item.parts)
+      visit(part);
+  };
+  visit(root);
+  return total;
+}
+```
+
+If a kept callback needs the object it belongs to, capture `this` and delete the copy operations of the class (see [A table of commands](#a-table-of-commands)), or pass the object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
 
 ### An event loop
 
@@ -332,7 +383,37 @@ int main() {
 
 ## A table of commands
 
-Commands that change an object take it as an argument. The table is `static const`, so no command can replace the one that runs, and a copy of the object does not call back into the original, as a lambda that captured `this` would:
+The commands of an object can capture `this` when the table is a member of the object. A copy of the object would call back into the original, so the class deletes its copy operations; if they are missing, `weavec fix` writes them:
+
+```cpp accepted
+class Shell {
+public:
+  Shell() {
+    commands_["add"] = [this] { ++count_; };
+    commands_["reset"] = [this] { count_ = 0; };
+    commands_["quit"] = [this] { running_ = false; };
+  }
+  Shell(const Shell &) = delete;
+  Shell &operator=(const Shell &) = delete;
+
+  bool run(const std::string &command) {
+    const auto it = commands_.find(command);
+    if (it == commands_.end())
+      return false;
+    it->second();
+    return running_;
+  }
+
+private:
+  int count_ = 0;
+  bool running_ = true;
+  std::map<std::string, std::function<void()>> commands_;
+};
+```
+
+No command changes the table itself: the callable that runs would be destroyed. And a command may change every other member, so a reference into one is taken again after the call.
+
+If objects of the class are copied or moved, the commands take the object as an argument. The table is then `static const`, one for all objects:
 
 ```cpp accepted
 class Editor {

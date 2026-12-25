@@ -29,6 +29,7 @@ public:
     left = 0;
   }
   void stop() { left = 0; }
+  void drop() { ready.clear(); }
 
 private:
   std::vector<std::function<void()>> ready;
@@ -46,6 +47,7 @@ void callbacks() {
   loop.on("data", [&loop](const std::string &) { loop.stop(); });
   // CHECK: error: the lambda may change 'loop', which is passed with it [weavec-safe:call-alias]
   // CHECK-NEXT: note: collect the changes in a local and apply them after the call; or give the callback a parameter 'EventLoop &' in place of the capture, and let 'each' call it with '*this'
+  loop.each([&](int) { loop.drop(); });
   loop.each([&](int) { loop.stop(); });
 }
 class App {
@@ -154,9 +156,11 @@ class Doc {
   std::vector<std::string_view> words;
 
 public:
+  Doc() = default;
+  Doc(Doc &&) = default;
   void parse() {
     // CHECK: error: 'this->words' would point into 'text', a part of the same object [weavec-safe:escape]
-    // CHECK-NEXT: note: an object that points into itself breaks when it is moved: keep in 'words' where the text is ('std::size_t at, size;') and make the view when it is asked for ('std::string_view(text).substr(at, size)'), or keep a 'std::string', a copy
+    // CHECK-NEXT: note: an object that points into itself breaks when it is moved: keep in 'words' where the text is ('std::size_t at, size;') and make the view when it is asked for ('std::string_view(text).substr(at, size)'), or keep a 'std::string', a copy; or, to keep the view, let nothing copy or move a 'Doc' ('Doc(const Doc &) = delete; Doc &operator=(const Doc &) = delete;')
     words.push_back(std::string_view(text).substr(0, 3));
   }
 };
