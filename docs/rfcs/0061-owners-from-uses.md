@@ -78,7 +78,9 @@ a local is what the local is given, each of them if there are several.
 When each of those is an owner already, the local takes the block out of
 them, and the fix makes the local an owner: `struct node *WEAVEC_OWNED n =
 l->head;`. A local that is also given a new block somewhere (`e = find(m,
-key); … e = malloc(sizeof *e);`) is two things, and gets no fix.
+key); … e = malloc(sizeof *e);`) is two things, and gets no fix. An element of an array that the local was given
+by an allocation (`all = calloc(n, sizeof *all); all[0] = make();`) is what
+the local's own declaration says: `struct entry *WEAVEC_OWNED *all`.
 
 Each is **likely**, and its evidence is said: "its block is released here",
 "it returns a block that nothing else owns", "a block with no other owner is
@@ -150,7 +152,20 @@ yet are checked as if they were, and so are read as safe by their callers:
 what a function leaves in the owners it returns (RFC 0043 amendment 19) is
 known of each function of the unit.
 
-### 6. Gates
+### 6. When an owner is taken back
+
+RFC 0049 §6 takes a likely fix back as soon as it brings an error that has no
+fix. An owner is one link of a chain: what a parameter releases its callers
+hold, and what they hold came from somewhere, so the first link brings an
+error in every caller that the next round fixes. The likely fixes that make
+owners are therefore judged when nothing is left to write. Each one that an
+error with no fix names is taken out and the rules are run again. It stays
+out if there are no more errors than with it, and goes back in if there are.
+A function that releases its parameter on one path only (a reference count)
+loses its owner this way; one that releases it on every path keeps it, and
+the errors that are left are where the program has no owner to give.
+
+### 7. Gates
 
 - **G1** The vector above, the guide's `names.c`, a linked list, a hash map
   with chains, and a tree, each written with no annotation: `weavec fix`
@@ -209,14 +224,15 @@ written by hand.
   | --- | --- | --- | --- | --- |
   | cJSON 1.7.17 | 22 | 2 | 0 | 0 |
   | zlib 1.3 | 76 | 50 | 4 | 0 |
-  | LZ4 1.9.4 | 129 | 73 | 36 | 6 |
-  | tree 2.3.2 | 120 | 226 | 64 | 15 |
+  | LZ4 1.9.4 | 130 | 84 | 43 | 4 |
+  | tree 2.3.2 | 120 | 188 | 83 | 4 |
 
-  42 of LZ4's 73 are one union. `tree` goes up: most of its blocks are never
+  42 of LZ4's 84 are one union. `tree` goes up: most of its blocks are never
   released (the process ends), so an owner that is now named leaks at every
   assignment; and it inserts into sorted lists with `n->next = p; q->next =
   n;`, where `p` was read from `q->next`, which the rules see as two owners
-  of one block. Reading what the first implementation wrote found an owner that
+  of one block. (With each owner judged in the round that wrote it, `tree` had
+  226 left and 15 withdrawn; LZ4 had 73, with fewer owners written.) Reading what the first implementation wrote found an owner that
   is also given a literal (`scheme` in `tree`), an owner that walks a list,
   and results that are stored too; §2 excludes them now.
 - **G3** Two rounds of the first implementation broke a compile, and were

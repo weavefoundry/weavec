@@ -1863,8 +1863,12 @@ struct FixPlanner::Impl {
       if (llvm::any_of(values[variable], [&](const clang::Expr *value) {
             return givesOwner(value);
           })) {
-        found.fresh = true;
-        return;
+        // The elements of an array it allocates are what it says they are.
+        if (depth != 0)
+          add(variable);
+        found.fresh = depth == 0;
+        if (found.fresh)
+          return;
       }
       if (depth == 0)
         found.locals.push_back(variable);

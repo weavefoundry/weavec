@@ -560,8 +560,9 @@ struct Fixer {
 
   /// §6 step 5: the likely fixes a new error with no fix names, by its
   /// subjects or by a name its message quotes.
+  /// `owners`: those that make owners, or the others.
   std::set<std::string> blamed(const std::multiset<std::string> &before,
-                               llvm::json::Array &reasons) const {
+                               bool owners, llvm::json::Array &reasons) const {
     std::multiset<std::string> seen;
     std::set<std::string> blame;
     for (const auto &[key, error] : errors()) {
@@ -572,7 +573,7 @@ struct Fixer {
       if (seen.count(id) <= before.count(id))
         continue;
       for (const auto &[fixKey, fix] : applied) {
-        if (fix.level != "likely")
+        if (fix.level != "likely" || makesOwner(fix) != owners)
           continue;
         std::string name = fix.name;
         if (const std::size_t scope = name.rfind("::");
@@ -601,6 +602,56 @@ struct Fixer {
       }
     }
     return blame;
+  }
+
+  static bool makesOwner(const RuleFix &fix) {
+    return llvm::StringRef(fix.aspect).starts_with("owned");
+  }
+
+  /// Takes out the includes the fixer added to `files` where no fix of its is
+  /// left.
+  void dropIncludes(const std::set<std::string> &files, unsigned last) {
+    for (const std::string &file : files)
+      if (llvm::all_of(inserted[file], [](const Inserted &each) {
+            return llvm::StringRef(each.key).starts_with("include@");
+          }))
+        for (unsigned each = 1; each <= last; ++each)
+          std::ignore = takeOut("include@" + std::to_string(each), file);
+  }
+
+  /// RFC 0061 §6: an owner is one link of a chain (what a parameter releases,
+  /// its callers hold), so it is judged when nothing is left to write: one
+  /// that left an error with no fix is taken out, unless there are more
+  /// errors without it. `judged`: those decided before. False if the rules
+  /// could not be run.
+  bool judgeOwners(const std::multiset<std::string> &before, unsigned round,
+                   std::set<std::string> &judged, std::set<std::string> &gone,
+                   llvm::json::Array &reasons) {
+    for (const std::string &key : blamed(before, /*owners=*/true, reasons)) {
+      if (!judged.insert(key).second)
+        continue;
+      const std::size_t with = errors().size();
+      const auto keptUnits = units;
+      const auto keptTexts = texts;
+      const auto keptInserted = inserted;
+      const std::set<std::string> changed = takeOut(key);
+      dropIncludes(changed, round);
+      if (!save(changed) || !rerun(changed))
+        return false;
+      if (broken.empty() && errors().size() <= with) {
+        withdrawn[key] = applied[key].fact;
+        applied.erase(key);
+        gone.insert(key);
+        continue;
+      }
+      units = keptUnits;
+      texts = keptTexts;
+      inserted = keptInserted;
+      broken.clear();
+      if (!save(changed))
+        return false;
+    }
+    return true;
   }
 
   //===--------------------------------------------------------------------===//
@@ -911,6 +962,8 @@ int runFix(llvm::ArrayRef<const char *> operands,
         << '\n';
     return status;
   };
+  const std::multiset<std::string> atFirst = fixer.withoutFix();
+  std::set<std::string> judged;
   for (unsigned round = 1; round <= fixer.rounds; ++round) {
     choices.clear();
     const std::map<std::string, RuleFix> fixes = fixer.merge(choices);
@@ -919,8 +972,24 @@ int runFix(llvm::ArrayRef<const char *> operands,
       return 0;
     }
     if (fixes.empty()) {
-      llvm::outs() << "weavec: fix: round " << round << ": nothing to apply\n";
-      break;
+      std::set<std::string> gone;
+      llvm::json::Array reasons;
+      if (!fixer.bounds &&
+          !fixer.judgeOwners(atFirst, round, judged, gone, reasons))
+        return leave(1);
+      if (gone.empty()) {
+        llvm::outs() << "weavec: fix: round " << round
+                     << ": nothing to apply\n";
+        break;
+      }
+      fixer.log.push_back(
+          llvm::json::Object{{.K = "round", .V = round},
+                             {.K = "applied", .V = llvm::json::Array{}},
+                             {.K = "withdrawn", .V = std::move(reasons)}});
+      llvm::outs() << "weavec: fix: round " << round << ": "
+                   << counted(gone.size(), "owner") << " withdrawn; "
+                   << counted(fixer.errors().size(), "error") << " after\n";
+      continue;
     }
     // §6 step 2: a file changed since its ledger stops the fixer before
     // anything of the round is written.
@@ -942,7 +1011,7 @@ int runFix(llvm::ArrayRef<const char *> operands,
     }
     // §6 step 5: a likely fix that brought an error with no fix.
     llvm::json::Array reasons;
-    std::set<std::string> blame = fixer.blamed(open, reasons);
+    std::set<std::string> blame = fixer.blamed(open, /*owners=*/false, reasons);
     std::set<std::string> back;
     if (!fixer.broken.empty()) {
       llvm::errs() << "weavec: fix: round " << round
@@ -981,13 +1050,7 @@ int runFix(llvm::ArrayRef<const char *> operands,
       fixer.applied.erase(key);
       back.merge(fixer.takeOut(key));
     }
-    // An include the fixer added where no fix of its is left.
-    for (const std::string &file : back)
-      if (llvm::all_of(fixer.inserted[file], [](const Inserted &each) {
-            return llvm::StringRef(each.key).starts_with("include@");
-          }))
-        for (unsigned each = 1; each <= round; ++each)
-          std::ignore = fixer.takeOut("include@" + std::to_string(each), file);
+    fixer.dropIncludes(back, round);
     if (!back.empty() && (!fixer.save(back) || !fixer.rerun(back)))
       return leave(1);
     if (!fixer.broken.empty()) {

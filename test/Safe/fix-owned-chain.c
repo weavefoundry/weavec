@@ -1,0 +1,48 @@
+// RFC 0061 §6: an owner is judged when nothing is left to write: a chain of
+// owners (a parameter, its caller's local, a field) is finished, and an owner
+// that a function releases on one path only is taken out again.
+// RUN: rm -rf %t && mkdir -p %t && cp %s %t/f.c
+// RUN: %weavec fix %t/f.c -- | FileCheck %s --check-prefix=FIX
+// RUN: FileCheck %s --check-prefix=FIXED < %t/f.c
+#include <stdlib.h>
+#include <weavec.h>
+
+// FIX: 1 owner withdrawn
+
+struct entry { char *name; };
+
+// FIXED: {{^}}static void drop(struct entry *WEAVEC_OWNED *WEAVEC_OWNED list, int count) {
+static void drop(struct entry **list, int count) {
+  for (int i = 0; i < count; i++) {
+    free(list[i]->name);
+    free(list[i]);
+  }
+  free(list);
+}
+
+// FIXED: {{^}}struct entry *WEAVEC_OWNED make(void) {
+struct entry *make(void) {
+  struct entry *e = calloc(1, sizeof *e);
+  if (e != NULL)
+    e->name = calloc(4, 1);
+  return e;
+}
+
+int main(void) {
+  // FIXED: {{^}}  struct entry *WEAVEC_OWNED *all = calloc(2, sizeof *all);
+  struct entry **all = calloc(2, sizeof *all);
+  if (all == NULL)
+    return 1;
+  all[0] = make();
+  all[1] = make();
+  drop(all, 2);
+  return 0;
+}
+
+// A reference count: a release on one path is no owner.
+struct shared { int references; };
+// FIXED: {{^}}void put(struct shared *s) {
+void put(struct shared *s) {
+  if (--s->references == 0)
+    free(s);
+}
