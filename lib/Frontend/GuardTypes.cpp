@@ -167,6 +167,7 @@ public:
     std::vector<llvm::CallInst *> members;
     std::vector<llvm::CallInst *> tags;
     std::vector<llvm::CallInst *> moves;
+    std::vector<llvm::CallInst *> starts;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -178,9 +179,13 @@ public:
           tags.push_back(call);
         else if (isMarker(callee, MovedMarker))
           moves.push_back(call);
+        else if (isMarker(callee, StartsMarker))
+          starts.push_back(call);
       }
     for (llvm::CallInst *call : moves)
       move(*call);
+    for (llvm::CallInst *call : starts)
+      start(*call);
     if (!typeChecks) {
       for (const auto &calls : {casts, members, tags})
         for (llvm::CallInst *call : calls)
@@ -256,6 +261,33 @@ private:
                            llvm::ConstantInt::get(module.i8, 0), left,
                            llvm::MaybeAlign(1));
     }
+  }
+
+  /// RFC 0043 amendment 49: the link that the statement assigns, compared
+  /// with null first: what it held would be lost.
+  void start(llvm::CallInst &call) {
+    llvm::Value *node = call.getArgOperand(0);
+    if (const auto index = indexOf(call, unit.startedLinks.size());
+        index && unit.startedLinks[*index].compared) {
+      const SafeUnit::StartedLink &link = unit.startedLinks[*index];
+      const llvm::DebugLoc location = call.getDebugLoc();
+      llvm::IRBuilder<> builder(&call);
+      builder.SetCurrentDebugLocation(location);
+      llvm::Value *held = builder.CreateAlignedLoad(
+          module.ptr,
+          builder.CreateGEP(module.i8, node,
+                            llvm::ConstantInt::get(module.i64, link.offset)),
+          llvm::Align(8));
+      llvm::IRBuilder<> report(coldIf(builder.CreateIsNotNull(held), &call));
+      report.SetCurrentDebugLocation(location);
+      report.CreateCall(
+          module.runtime("link_fail",
+                         llvm::FunctionType::get(
+                             llvm::Type::getVoidTy(module.context),
+                             {module.ptr, module.ptr, module.ptr}, false)),
+          {held, module.text(link.member), module.site(location, 0)});
+    }
+    eraseMarker(call, node);
   }
 
   /// §2.2.
@@ -549,7 +581,7 @@ void expandTypeMarkers(ModuleContext &module, llvm::Function &function) {
 
 void dropTypeMarkerDeclarations(const llvm::Module &ir) {
   for (const llvm::StringRef name :
-       {CastMarker, MemberMarker, TagMarker, MovedMarker})
+       {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())

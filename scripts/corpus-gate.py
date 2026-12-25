@@ -138,7 +138,7 @@ KINDS = (
     # (RFC 0056 G6) stops with one of these.
     "pointer-out-of-bounds", "stack-escape", "bounds-conversion",
     "unreachable", "missing-return", "division-by-zero", "division-overflow",
-    "stack-exhaustion", "bad-cast", "union-member",
+    "stack-exhaustion", "bad-cast", "union-member", "owner-leak",
 )
 # How shells, make and CTest describe a process that died by SIGTRAP or
 # SIGILL (a guard's trap), plus the 128+signal exit statuses. CTest 3.29

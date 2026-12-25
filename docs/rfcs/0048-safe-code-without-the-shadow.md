@@ -1235,6 +1235,29 @@ building it and from what the gates found. They override the body.
     or not by their length and by where the stack began, so `o->input =
     argv[2]` stopped in some runs. The runtime's constructor notes where the
     arrays begin, and the check ends there.
+20. **An address an accessor returns (§4).** `at = &cells[1]` of a
+    `std::array` member, `at = text.data()`, `at = &*maybe` and `at =
+    begin()`, a function of the program that returns one, kept an address in
+    the object's own bytes with no error, and the object was not placed: a
+    copy of it, or a caller's vector, read a dead frame in the default mode
+    (the checked mode stops). A pointer or reference that a call returns is
+    now an address in the object or the argument that holds one of its type
+    in its own bytes: read from the class (its members, bases, arrays and
+    unions; for a library class that says its storage as bytes, or erases
+    it, from its arguments), but for a class with an allocator only from its
+    unions, as a short string's characters are. Of a function of the program
+    with a body, from what it returns; of the C library's, from the table's
+    `ptr:of`. A pointer into a block an object owns stays a reference
+    (RFC 0058). What a local container of pointers, or a local struct,
+    stores is followed (RFC 0052 §7, RFC 0053), and kept nowhere.
+21. **An address in a struct (§4).** `v.push_back(Number{&n})`, `u =
+    Number{&n_}`, `list = {&n_}` and a local struct whose member was assigned
+    keep the address as `v.push_back(&n)` does. The flow (RFC 0052 §7)
+    follows what such a value borrows, and where it is stored outside the
+    function, a borrow of the own bytes of a parameter that does not say
+    `WEAVEC_ESCAPES`, or of `this`, is the same error with the same fix; a
+    caller is then told of its local. Tests `test/Safe/cxx-kept-inside.cpp`,
+    `test/Guards/kept-inside.cpp`.
 
 ## Measured gates
 

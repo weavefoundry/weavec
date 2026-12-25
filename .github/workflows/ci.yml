@@ -249,7 +249,8 @@ jobs:
         run: cmake --preset ci-tidy -DWEAVEC_BUILD_TESTS=OFF
 
       - name: Build with clang-tidy
-        run: cmake --build --preset ci-tidy
+        # Every file's findings, not the first file's alone.
+        run: cmake --build --preset ci-tidy -- -k 0
 
   # Aggregate job for branch protection: require only this check.
   ci-ok:

@@ -768,6 +768,39 @@ Span numbers(const std::vector<long> &values) {
 std::vector<int> defaults() { return {1, 2, 3}; }
 ```
 
+#### A view beside what it points into
+
+An object does not keep a view of its own part: the view still points into the old object after a move or a copy. Keep where the part is, and make the view when it is asked for. In a vector, keep an index. In a map, let the key own its text.
+
+```cpp rejected
+struct Parsed {
+  std::string text;
+  std::string_view first;
+};
+Parsed parse(std::string text) {
+  Parsed p;
+  p.text = std::move(text);
+  p.first = std::string_view(p.text).substr(0, p.text.find(' '));
+  return p;
+}
+```
+
+```cpp accepted
+struct Parsed {
+  std::string text;
+  std::size_t at = 0, size = 0;  // where the first word is
+  std::string_view first() const {
+    return std::string_view(text).substr(at, size);
+  }
+};
+Parsed parse(std::string text) {
+  Parsed p;
+  p.text = std::move(text);
+  p.size = std::min(p.text.find(' '), p.text.size());
+  return p;
+}
+```
+
 #### Returning a borrow that the type does not show
 
 Callers read what a result may borrow from its type. A `std::unique_ptr<Task>` does not say that the task inside refers to `count`, so mark the parameter.
@@ -956,7 +989,7 @@ struct Document {
 
 #### Functions that keep an address
 
-As in C, a function that keeps the address of what a parameter refers to says `WEAVEC_ESCAPES`. For `this`, write it after the parameter list. Handing the address to something else that keeps it, such as `push_back`, counts.
+As in C, a function that keeps the address of what a parameter refers to says `WEAVEC_ESCAPES`. For `this`, write it after the parameter list. Handing the address to something else that keeps it, such as `push_back`, counts. So does an address inside the object, such as an element of a `std::array` or the characters of a `std::string`, and an address in a struct that you store.
 
 ```cpp rejected
 struct Counter { long hits = 0; };
@@ -1744,7 +1777,6 @@ So can an owner, for a function that takes what is there and puts another block 
 struct node { struct node *WEAVEC_OWNED next; };
 struct list { struct node *WEAVEC_OWNED head; };
 static void push(struct node *WEAVEC_OWNED *head, struct node *WEAVEC_OWNED n) {
-  if (n->next) abort();
   n->next = *head;
   *head = n;
 }
@@ -2248,6 +2280,8 @@ std::size_t size(const Shared &doc) {
 ```
 
 `read()` and `write()` return a view of the value. Many may read at once, or one may write. The cell counts them when the program runs, and a `write()` while another function still reads stops it: `library-assertion … a weavec::cell is written while it is read`. So keep the view in a local for as long as you use what you take from it, and no longer. `get()` copies the value and `set(v)` replaces it.
+
+**Fix:** the cell, for a local `auto log = std::make_shared<T>();` that is only used through `->` and `*`: `write()` where it is changed, `read()` where it is read, and the `#include` (likely). For a parameter or a member, you change its type yourself.
 
 A cell is for one thread. Between threads, use a class that locks its members ([`lock-held`](#lock-held)).
 
@@ -2937,6 +2971,8 @@ So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
 This applies to functions of your program. The standard library copes with such arguments, so `v.push_back(v[0])` is fine.
 
+An object and a member of it that owns something are not passed together either, as in `f(log.lines, log)`, unless the function is in the same file and its body leaves that member of the object alone.
+
 ```cpp rejected
 void append(std::vector<std::string> &to, const std::string &s);
 void repeat_first(std::vector<std::string> &v) { append(v, v[0]); }
@@ -2985,7 +3021,99 @@ void count(Value &v) {
 }
 ```
 
+A callable is not given the object it lies in, since it could replace itself while it runs. Call a copy, or keep it where nothing changes: in a `const` member, or in a `static const` table.
+
+```cpp rejected
+class Shell {
+  std::map<std::string, std::function<void(Shell &)>> commands_;
+public:
+  void run(const std::string &name) {
+    if (auto it = commands_.find(name); it != commands_.end())
+      it->second(*this);
+  }
+};
+```
+
+```cpp accepted
+class Shell {
+  std::string text_;
+public:
+  void run(const std::string &name) {
+    static const std::map<std::string, std::function<void(Shell &)>> commands = {
+        {"clear", [](Shell &self) { self.text_.clear(); }}};
+    if (auto it = commands.find(name); it != commands.end())
+      it->second(*this);
+  }
+};
+```
+
 In return, a function that takes a callable can rely on it not to touch its other parameters. So a visitor can loop over its own container and call the function it was given.
+
+An object that keeps callbacks, such as an event loop, gives itself to them. The callback takes a parameter where it would capture:
+
+```cpp rejected
+class Loop {
+public:
+  void post(std::function<void()> f) { ready.push_back(std::move(f)); }
+  void stop() { stopped = true; }
+private:
+  std::vector<std::function<void()>> ready;
+  bool stopped = false;
+};
+void start(Loop &loop) {
+  loop.post([&loop] { loop.stop(); });
+}
+```
+
+```cpp accepted
+class Loop {
+public:
+  void post(std::function<void(Loop &)> f) { ready.push_back(std::move(f)); }
+  void stop() { stopped = true; }
+  void run() {
+    const auto now = std::move(ready);
+    ready.clear();
+    for (const auto &f : now)
+      f(*this);  // each callback is given the loop
+  }
+private:
+  std::vector<std::function<void(Loop &)>> ready;
+  bool stopped = false;
+};
+void start(Loop &loop) {
+  loop.post([](Loop &l) { l.stop(); });
+}
+```
+
+#### An iterator into the object
+
+A member function that may change a container is not given an iterator into it. Give it the key, or the index, and let it look again.
+
+```cpp rejected
+class Sessions {
+  std::unordered_map<std::string, int> all;
+  void remove(std::unordered_map<std::string, int>::iterator it) { all.erase(it); }
+public:
+  void end(const std::string &id) {
+    if (const auto it = all.find(id); it != all.end())
+      remove(it);
+  }
+};
+```
+
+```cpp accepted
+class Sessions {
+  std::unordered_map<std::string, int> all;
+  void remove(const std::string &id) { all.erase(id); }
+public:
+  void end(const std::string &id) {
+    if (all.contains(id))
+      remove(id);
+  }
+};
+```
+
+**Fix:** a copy, `std::string(v[0])`, where the function only reads the argument and a copy owns all that it holds (likely).
 
 Design: [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/).
 
@@ -3161,6 +3289,14 @@ A `const` global may hold views, such as `std::string_view`, if they come from s
 ```cpp accepted
 struct Case { std::string_view source, expected; };
 const std::vector<Case> Cases{{"1 + 1", "2"}, {"2 * 3", "6"}};
+```
+
+It may hold callables, if they are written where it is initialized: functions, and lambdas that are not `mutable` and capture only values that never change.
+
+```cpp accepted
+const std::map<char, std::function<double(double, double)>> Operators{
+    {'+', [](double a, double b) { return a + b; }},
+    {'*', [](double a, double b) { return a * b; }}};
 ```
 
 If code outside the rules looks after a global, mark it `WEAVEC_GUARDED`. The audit lists who uses it.

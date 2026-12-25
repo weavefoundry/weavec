@@ -226,6 +226,10 @@ public:
   void extent(clang::Stmt **slot, std::uint64_t bytes);
   /// RFC 0043 amendment 29: marks the destination of a `memmove` of owners.
   void moved(clang::Stmt **slot);
+  /// RFC 0043 amendment 49: marks the pointer in `n->next`, a link the
+  /// statement assigns; `compare`, that it must be null then.
+  void starts(clang::MemberExpr &member);
+  void compare(const clang::MemberExpr &member);
 
   clang::ASTContext &ast;
   SafeUnit &unit;
@@ -250,6 +254,8 @@ private:
   llvm::StringMap<std::uint64_t> arrivalIndex;
   /// The pointers already marked as arrivals.
   llvm::DenseSet<const clang::Expr *> arrived;
+  /// The indexes of the links marked (SafeUnit::startedLinks).
+  llvm::DenseMap<const clang::MemberExpr *, std::size_t> links;
   clang::FunctionDecl *marker(llvm::StringRef name);
   /// RFC 0056 §2: an arrival's mark where the compiler may evaluate the
   /// code that holds it, and the builtin that tells the two apart.

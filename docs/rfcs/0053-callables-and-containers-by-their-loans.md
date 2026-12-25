@@ -1034,6 +1034,95 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     the range it is given by name. It copies another view, a callable, a
     number and the adaptor, with what they borrow, and moves a temporary.
     Test `test/Safe/cxx-ranges.cpp`.
+61. **What is moved from is empty (§6, D5), and `std::swap` runs only moves
+    (§7, D6).** The temporary of `scene.push_back(std::make_unique<Ref>(x))`
+    is destroyed at the end of the statement, and that ended the borrows of
+    `x`, though the container had taken the object. An owning pointer (the
+    table's `apart`) made for a call is empty afterwards when it is moved into
+    another, added to a container of them (`takes`), or given by value to a
+    function whose body, checked in this unit, hands it on, on every
+    way through it. Inside a `try` it is not known. `std::swap(p, q)` (the
+    table's `swaps`) and an addition of a `P` to a container of them run only
+    the moves, copies and destructor of `P`: where the program wrote none of
+    those, a constructor of its own (`explicit P(std::string)`) no longer
+    ends the borrows of globals. `emplace` may run any. Test
+    `test/Safe/cxx-temporaries-taken.cpp`.
+62. **A constructor runs what it is given (§6, D5; RFC 0052 §4.1, D4).** A
+    call of a constructor was asked nothing of the views and the polymorphic
+    objects among its arguments, so `Runs s(std::move(p))` with
+    `{ p_->f(); }` for a body changed the string that `*p` refers to under a
+    `std::string_view` of it. It is asked now as any call is, also through
+    `std::make_unique` and `emplace_back`, unless its body, read as amendment
+    51 has it, calls and destroys no such object and changes nothing its
+    views point to: most constructors only keep what they are given. The same
+    reading of the body stands for a function that is not a member
+    (`void keep(NodePtr p, std::vector<NodePtr> &v)`), and for a call on
+    `this` in a class of views (`next()` that only counts). Test
+    `test/Safe/cxx-constructor-changes.cpp`.
+
+70. **A table of callables (§1, §3).** A program that runs commands keeps them
+    in a table, and gives each the object they change. A `const` member of an
+    object is where it was, and holds what it held, after any change of the
+    object, which nothing can assign: a borrow of the member, or of what it
+    holds directly, does not end with one, and a call may be given the object
+    beside it. (It ends with its object. What a pointer in the member owns
+    may change.) The lambda that captures `this` and is kept in the object's
+    own table stays `escape`, as a copy of the object would hold a callable
+    into the original; its note names the class and says to give the callable
+    the object, in a `static const` table (RFC 0046, amendment 35), or to call
+    a copy of it. Test `test/Safe/cxx-callable-tables.cpp`.
+71. **An object and a part of it (§2; RFC 0043 §5).** `call-alias` asked for a
+    borrow into what the callee may change. `f(a.s, a)` passes a part of `a`
+    itself, whose characters the callee may be reading when it assigns `a.s`:
+    it was accepted. An object and a member of it that owns something are not
+    passed together to a function of the program that may change either of
+    them, unless the unit has the callee's body and it never names that member
+    of the object (`sort(items_)`, a member function that works on what it is
+    given), nor lets the whole object go elsewhere. The library is trusted
+    with such arguments, but not to keep a callable it runs from what the
+    callable changes: `task_(*this)` may assign `task_`. And a
+    `std::function<void(const T &)>` that a member template of the program
+    takes by value is kept, as one a plain function takes is (§3): only a
+    parameter whose type is a template parameter is the callable itself.
+    Test `test/Safe/cxx-parts.cpp`.
+72. **Visitors (RFC 0052 §5.1).** A lambda's body that calls a member function
+    on the `this` it captured changed the whole object. It changes what that
+    function's body does (amendment 51), also while that is being read: a
+    recursive `evaluate` that visits its operands. And an object that is only
+    the lambdas it derives from (the `overloaded{...}` a `std::visit` is given)
+    changes what those lambdas do, instead of being a view that writes through
+    all it captured. Test `test/Safe/cxx-visitors.cpp`.
+73. **Inside an element (amendment 51; the table's `rehashes`).** A hash table
+    that grows ends its own iterators and leaves its elements where they are.
+    An iterator of what an element holds (`table[1].begin()`) is as good as a
+    reference to it. One of a view of a range may keep an iterator into each,
+    and ends, as does an object of the program that holds more than one
+    pointer. A reference to a polymorphic object is no iterator either
+    (`auto &slot = pools_[type]; if (!slot) slot = ...;`, for one pool while
+    another is in use). Test `test/Safe/cxx-rehash.cpp`.
+74. **Names inside a lambda (RFC 0052 §5.1).** What a body changes was read
+    from the places it names: a change through a local of the body that names
+    a part of `this` (`auto &all = lines; all.clear();`), through a choice of
+    two, or through what a nested lambda returns, was missed, and a borrow
+    into the member outlived it. The read follows a reference, a pointer and a
+    view the body declares to what it was made from, a pointer that is
+    assigned to what it is given, both sides of a choice, and a call to its
+    object, its arguments and, where the unit has the body, to the members
+    the result is in. A copy of a container is another container. Test
+    `test/Safe/cxx-lambda-aliases.cpp`.
+75. **What a parameter's reference names (RFC 0052 §4.1).** For an
+    `Adder &a` that holds a `std::vector<...> &lines`, a call given `a` ended
+    the borrows into the elements of `a.lines`, as one through a `std::span`
+    does, and not a reference to an element. What the class names as a whole
+    may change as a whole: a borrow that an object the class leads to can own
+    ends (`endsThrough`), for a parameter as it did for `this` and for a
+    local. Test `test/Safe/cxx-reach-named.cpp`.
+76. **Which object a kept pointer reaches (RFC 0047 §5.2, W).** What a local
+    reference was made from is looked at (`auto &items = room->items;` changes
+    the room, whose class may be `WEAVEC_ALIASED`), and what a reference member
+    names is no part of the object that holds it: an aliased `Holder` made
+    changes through its `Room &` pass. Test
+    `test/Safe/cxx-reached-members.cpp`.
 
 ## Measured gates
 

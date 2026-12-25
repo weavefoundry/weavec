@@ -574,6 +574,7 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.functionIs("std::begin", "reaches"));
   EXPECT_TRUE(table.functionIs("std::ranges::next", "reaches"));
   EXPECT_FALSE(table.functionIs("std::find", "reaches"));
+  EXPECT_TRUE(table.functionIs("std::swap", "swaps"));
   EXPECT_FALSE(table.functionIs("std::swap", "reads"));
   EXPECT_TRUE(table.classIs("std::back_insert_iterator", "inserts"));
   EXPECT_FALSE(table.classIs("std::vector", "inserts"));

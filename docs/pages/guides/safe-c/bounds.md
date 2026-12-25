@@ -145,11 +145,12 @@ So declare the bounds that are part of an interface, and leave the rest until th
 
 ## A cursor and its end
 
-C often reads a buffer with two pointers. With numbers or characters behind them, they need no annotation:
+C often reads a buffer with two pointers. With numbers or characters behind them, their bounds need no annotation. (`WEAVEC_BORROWED` says something else: the reader lives no longer than the text it points into.)
 
 ```c accepted
 struct reader {
-  const char *cur, *end;
+  const char *WEAVEC_BORROWED cur;
+  const char *WEAVEC_BORROWED end;
 };
 
 int next(struct reader *r) { return r->cur < r->end ? *r->cur++ : -1; }

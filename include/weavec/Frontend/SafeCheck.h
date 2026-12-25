@@ -48,6 +48,7 @@ class ASTConsumer;
 class CompilerInstance;
 class DiagnosticsEngine;
 class FunctionDecl;
+class MemberExpr;
 } // namespace clang
 
 namespace weavec::core {
@@ -143,6 +144,12 @@ inline constexpr llvm::StringLiteral ExtentMarker = "__weavec.extent";
 /// array of owners: the call moves them, and GuardInsert clears what it leaves
 /// of its source.
 inline constexpr llvm::StringLiteral MovedMarker = "__weavec.moved";
+/// RFC 0043 amendment 49: `ptr __weavec.starts(ptr node, i64 index)`, which
+/// the checker puts around `n` in `n->next = l->head`, an assignment of a
+/// link: where the rules then find that nothing is known of what it holds
+/// (SafeUnit::startedLinks), GuardInsert compares it with null first
+/// (`owner-leak`).
+inline constexpr llvm::StringLiteral StartsMarker = "__weavec.starts";
 /// RFC 0056 §2: `{ptr, ptr} __weavec.bound(ptr pointer, ptr element, ptr
 /// question, i64 low, i64 high)`: the question GuardSafe places for an
 /// arrival whose bound is needed. `low` and `high` are the bound a safe
@@ -488,6 +495,16 @@ struct SafeUnit {
     std::string baseInfo;
   };
   std::vector<CheckedCast> casts;
+  /// RFC 0043 amendment 49: each member that a `__weavec.starts` mark names,
+  /// and whether it is compared; `starts`, the member expressions that the
+  /// rules found to need it.
+  struct StartedLink {
+    std::string member;
+    std::uint64_t offset = 0;
+    bool compared = false;
+  };
+  std::vector<StartedLink> startedLinks;
+  std::vector<const clang::MemberExpr *> starts;
   /// RFC 0056 §9: `-fweavec-safe-bounds=found` (the default): a pointer
   /// with no declared bound is bounded by what the runtime's records show
   /// where a safe function indexes or steps it; `declared` (false) keeps

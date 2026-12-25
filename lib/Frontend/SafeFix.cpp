@@ -2508,6 +2508,138 @@ struct FixPlanner::Impl {
     });
   }
 
+  /// Whether `function` only finds what it returns: it follows pointers from
+  /// its parameters or a global and changes nothing in memory, so that the
+  /// block still has the owner it was found through; or returns the pointer to
+  /// `const` it was given.
+  bool onlyFinds(const clang::FunctionDecl &function,
+                 unsigned depth = 0) const {
+    const clang::FunctionDecl *definition = function.getDefinition();
+    if (definition == nullptr || definition->getBody() == nullptr || depth == 4)
+      return false;
+    struct Values : clang::RecursiveASTVisitor<Values> {
+      llvm::DenseMap<const clang::ValueDecl *,
+                     llvm::SmallVector<const clang::Expr *, 4>>
+          given;
+      llvm::SmallVector<const clang::Expr *, 4> returned;
+      llvm::SmallVector<const clang::CallExpr *, 4> calls;
+      bool changes = false;
+      // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+      bool VisitReturnStmt(clang::ReturnStmt *statement) {
+        if (statement->getRetValue() != nullptr)
+          returned.push_back(statement->getRetValue());
+        return true;
+      }
+      bool VisitVarDecl(clang::VarDecl *variable) {
+        if (variable->getInit() != nullptr)
+          given[variable].push_back(variable->getInit());
+        return true;
+      }
+      static const clang::VarDecl *local(const clang::Expr *target) {
+        const auto *named =
+            llvm::dyn_cast<clang::DeclRefExpr>(target->IgnoreParenImpCasts());
+        const auto *variable =
+            named == nullptr ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+        return variable != nullptr && variable->hasLocalStorage() ? variable
+                                                                  : nullptr;
+      }
+      bool VisitUnaryOperator(clang::UnaryOperator *unary) {
+        // (`return s->item[--s->count];` takes it out. What is stored through
+        // `&local` is not seen.)
+        changes = changes ||
+                  (unary->isIncrementDecrementOp() &&
+                   local(unary->getSubExpr()) == nullptr) ||
+                  (unary->getOpcode() == clang::UO_AddrOf &&
+                   unary->getSubExpr()->getType()->isPointerType());
+        return true;
+      }
+      bool VisitBinaryOperator(clang::BinaryOperator *binary) {
+        if (!binary->isAssignmentOp())
+          return true;
+        const clang::VarDecl *variable = local(binary->getLHS());
+        if (variable == nullptr)
+          changes = true;
+        else if (binary->getOpcode() == clang::BO_Assign)
+          given[variable].push_back(binary->getRHS());
+        return true;
+      }
+      bool VisitCallExpr(clang::CallExpr *call) {
+        calls.push_back(call);
+        return true;
+      }
+      // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    } values;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    values.TraverseStmt(const_cast<clang::Stmt *>(definition->getBody()));
+    if (values.changes || values.returned.empty())
+      return false;
+    for (const clang::CallExpr *call : values.calls) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      if (callee == nullptr || callee->isVariadic() ||
+          (llvm::any_of(callee->parameters(),
+                        [](const clang::ParmVarDecl *parameter) {
+                          const clang::QualType type = parameter->getType();
+                          return type->isPointerType() &&
+                                 !type->getPointeeType().isConstQualified();
+                        }) &&
+           !onlyFinds(*callee, depth + 1)))
+        return false;
+    }
+    for (const clang::Expr *value : values.returned)
+      if (const auto *named =
+              llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+          named != nullptr && llvm::isa<clang::ParmVarDecl>(named->getDecl()) &&
+          !values.given.contains(named->getDecl()) &&
+          named->getType()->isPointerType() &&
+          named->getType()->getPointeeType().isConstQualified())
+        return true;
+    llvm::SmallPtrSet<const clang::ValueDecl *, 8> seen;
+    llvm::SmallVector<const clang::Expr *, 8> work(values.returned.begin(),
+                                                   values.returned.end());
+    bool found = false;
+    while (!work.empty()) {
+      const clang::Expr *value = work.pop_back_val()->IgnoreParenCasts();
+      if (value->isNullPointerConstant(
+              ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+          clang::Expr::NPCK_NotNull)
+        continue;
+      if (const auto *either =
+              llvm::dyn_cast<clang::ConditionalOperator>(value)) {
+        work.push_back(either->getTrueExpr());
+        work.push_back(either->getFalseExpr());
+      } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(value)) {
+        const clang::FunctionDecl *callee = call->getDirectCallee();
+        if (callee == nullptr || !onlyFinds(*callee, depth + 1))
+          return false;
+        found = true;
+      } else if (const auto *named =
+                     llvm::dyn_cast<clang::DeclRefExpr>(value)) {
+        const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+        if (variable == nullptr)
+          return false;
+        if (!variable->hasLocalStorage()) {
+          found = true;
+        } else if (llvm::isa<clang::ParmVarDecl>(variable) &&
+                   !values.given.contains(variable)) {
+          // (A parameter that is returned may be given back.)
+          return false;
+        } else if (seen.insert(variable).second) {
+          const auto given = values.given.find(variable);
+          if (given == values.given.end())
+            return false;
+          work.append(given->second.begin(), given->second.end());
+        }
+      } else if (llvm::isa<clang::MemberExpr, clang::ArraySubscriptExpr>(
+                     value)) {
+        found = true;
+      } else {
+        return false;
+      }
+    }
+    return found;
+  }
+
   /// Whether `value` is a call that gives its caller a block.
   bool givesOwner(const clang::Expr *value) const {
     const auto *call =
@@ -2690,7 +2822,7 @@ struct FixPlanner::Impl {
     if (const auto *result =
             llvm::dyn_cast_or_null<clang::FunctionDecl>(want.declaration);
         result != nullptr && want.depth == 0 && result->hasBody() &&
-        storesResult(*result))
+        (storesResult(*result) || onlyFinds(*result)))
       return {};
     if (want.declaration != nullptr)
       reached.declared.push_back(
@@ -2717,6 +2849,10 @@ struct FixPlanner::Impl {
           !type->isPointerType() || type->isFunctionPointerType() ||
           hasAnnotation(annotationsOf(type, ast), OwnedAnnotation) ||
           givenLiteral(*owner.declaration))
+        continue;
+      if (const auto *finder =
+              llvm::dyn_cast<clang::FunctionDecl>(owner.declaration);
+          finder != nullptr && owner.depth == 0 && onlyFinds(*finder))
         continue;
       if (std::string others;
           !llvm::isa<clang::ParmVarDecl, clang::FunctionDecl>(
@@ -3065,13 +3201,15 @@ struct FixPlanner::Impl {
       const FixEdit edit{.file = path(at),
                          .offset = sources.getFileOffset(at),
                          .text = text,
-                         .needsInclude = want.macros && !defined(at)};
+                         .needsInclude = want.macros && !defined(at),
+                         .header = want.header};
       // (What goes where text is taken out replaces it: one edit.)
       if (!removed.empty() && planned.fix.edits.front().text.empty() &&
           planned.fix.edits.front().file == edit.file &&
           planned.fix.edits.front().offset == edit.offset) {
         planned.fix.edits.front().text = text;
         planned.fix.edits.front().needsInclude = edit.needsInclude;
+        planned.fix.edits.front().header = edit.header;
         continue;
       }
       planned.fix.edits.push_back(edit);
@@ -3516,18 +3654,21 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
              llvm::StringRef(planned.front().fix.name).split("::").first.str() +
              "' objects are kept";
     } else {
-      text = "fix (" + each.fix.level + "): " +
-             (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
-                      each.fix.aspect == "tag" || each.fix.aspect == "order" ||
-                      each.fix.aspect == "slot" ||
-                      each.fix.aspect == "format" || each.fix.aspect == "test"
-                  ? each.what
-                  : "declare it '" + each.what + "'");
+      text =
+          "fix (" + each.fix.level + "): " +
+          (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
+                   each.fix.aspect == "tag" || each.fix.aspect == "order" ||
+                   each.fix.aspect == "slot" || each.fix.aspect == "format" ||
+                   each.fix.aspect == "argument" || each.fix.aspect == "cell" ||
+                   each.fix.aspect == "test"
+               ? each.what
+               : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;
       for (const auto &[place, inserted] : each.insertions)
         if (place != each.at && each.fix.aspect != "copy" &&
             each.fix.aspect != "tag" && each.fix.aspect != "order" &&
-            each.fix.aspect != "slot" && each.fix.aspect != "test") {
+            each.fix.aspect != "slot" && each.fix.aspect != "argument" &&
+            each.fix.aspect != "cell" && each.fix.aspect != "test") {
           const clang::PresumedLoc there = impl->sources.getPresumedLoc(place);
           if (there.isValid())
             elsewhere.insert(std::string(there.getFilename()) + ":" +

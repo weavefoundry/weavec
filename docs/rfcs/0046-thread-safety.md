@@ -1426,6 +1426,15 @@ building it and from what the gates found. They override the body.
     own parameter, taken by value, `weavec fix` writes it on every
     declaration: certain, since the parameter is stored whatever callers
     give. Test `test/Safe/fix-sends.cpp`.
+35. **Tables of callables (§2, §4).** A `const` table of commands was
+    `thread-share`, as a `std::function` may hold anything. It is frozen when
+    each callable is written in the global's own initializer as a function, or
+    as a lambda that is not `mutable` and whose captures are frozen: no other
+    code gives it one, and calls of these on several threads change nothing
+    the table holds. A functor of the program, a callable from elsewhere (a
+    parameter, another function's result) and a table that a constructor of
+    the program fills are not read. What a body changes is checked where it is
+    written. Test `test/Safe/cxx-callable-tables.cpp`.
 
 ## Measured gates
 

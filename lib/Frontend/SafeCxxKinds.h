@@ -294,6 +294,41 @@ public:
   [[nodiscard]] bool frozenViews(clang::QualType type) {
     return fact(Fact::FrozenViews, type);
   }
+  /// Whether a library object of `type` made from a lambda of type `given`
+  /// can only copy it: it erases callables (a `std::function`, a pair with
+  /// one), and none of its arguments names the lambda's own type, or is a view
+  /// of a callable.
+  [[nodiscard]] bool copiesLambda(clang::QualType type, clang::QualType given) {
+    const clang::CXXRecordDecl *lambda =
+        given.getNonReferenceType()->getAsCXXRecordDecl();
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+    if (lambda == nullptr || !lambda->isLambda() || specialization == nullptr ||
+        !erased(type))
+      return false;
+    return llvm::none_of(
+        typeArguments(*specialization), [&](clang::QualType argument) {
+          argument = argument.getNonReferenceType();
+          if (argument->isPointerType())
+            argument = argument->getPointeeType();
+          const clang::CXXRecordDecl *record = argument->getAsCXXRecordDecl();
+          const auto *inner =
+              llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                  record);
+          return record != nullptr &&
+                 (record->getCanonicalDecl() == lambda->getCanonicalDecl() ||
+                  (inner != nullptr && viewClass(inner) &&
+                   llvm::any_of(typeArguments(*inner), [](clang::QualType of) {
+                     return of->isFunctionType();
+                   })));
+        });
+  }
+  /// As `frozenViews`, of one that holds callables (`std::function`) made from
+  /// lambdas that keep nothing a call could change.
+  [[nodiscard]] bool frozenCalls(clang::QualType type) {
+    return fact(Fact::FrozenCalls, type);
+  }
 
   /// The member that keeps a `const` object of `type` from being frozen: in
   /// it, in a base, or in what a library template of it holds.
@@ -742,6 +777,21 @@ public:
            });
   }
 
+  /// A library class template of a `pointee` whose object says its storage
+  /// as bytes: libstdc++'s `std::variant` of a class with a destructor,
+  /// before C++20.
+  [[nodiscard]] bool saysBytes(clang::QualType type, clang::QualType pointee) {
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+    return specialization != nullptr && isLibrary(*specialization) &&
+           (contains(type, ast.UnsignedCharTy) || contains(type, ast.CharTy)) &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return contains(argument, pointee);
+                        });
+  }
+
   /// RFC 0045 §7: a `pointee` inside an object of `type` may be in storage
   /// that changes type in place: a union, in the object or in what it
   /// holds (a library template's arguments, a container's elements), with
@@ -771,7 +821,7 @@ public:
             (of != nullptr && of->hasDefinition() && of->isEmpty()))
           continue;
         ++members;
-        holds |= contains(member, pointee);
+        holds |= contains(member, pointee) || saysBytes(member, pointee);
       }
       if (members >= 2 && holds)
         return true;
@@ -929,6 +979,89 @@ public:
             llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
               return contains(field->getType(), pointee, depth + 1);
             }));
+  }
+
+  /// Where RFC 0048 §4 found an address kept: each line, by its start.
+  llvm::DenseSet<clang::SourceLocation> keptAt;
+  [[nodiscard]] clang::SourceLocation lineOf(clang::SourceLocation at) const {
+    const clang::SourceManager &sources = ast.getSourceManager();
+    const auto [file, offset] = sources.getDecomposedExpansionLoc(at);
+    return sources.translateLineCol(file, sources.getLineNumber(file, offset),
+                                    1);
+  }
+
+  /// RFC 0048, amendment 21: whether what a borrow of depth `depth` into an
+  /// object of `type` points at may be in the object's own bytes: a member,
+  /// an element of an array, a short string's characters; not what it owns
+  /// in a block.
+  [[nodiscard]] bool ownBytes(clang::QualType type, unsigned depth) {
+    if (depth == 0)
+      return true;
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type)) {
+      type = array->getElementType();
+      if (--depth == 0)
+        return true;
+    }
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !isLibrary(*record))
+      return false;
+    if (core::LibrarySpec::shipped().classMember(qualifiedName(*record),
+                                                 "strings", "c_str"))
+      return depth == 1;
+    const auto has = [&](llvm::StringRef member) {
+      return !record->lookup(&ast.Idents.get(member)).empty();
+    };
+    if (has("allocator_type") || has("container_type") || apart(type) ||
+        shared(record))
+      return false;
+    if (erased(type))
+      return true;
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+    return specialization != nullptr && !pureView(type) &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return ownBytes(argument, depth - 1);
+                        });
+  }
+
+  /// Whether an object of `type` holds a `pointee` in its own bytes: as
+  /// `contains`, but not what a library class with an allocator keeps in
+  /// blocks, except a string's short characters; and what a library class
+  /// says as bytes (an older `std::variant` of a `pointee`) or erases, which
+  /// may be in it. `counts`: not among the members of such a class outside
+  /// a union (the size of a `std::list<std::size_t>` is no element).
+  [[nodiscard]] bool holdsInside(clang::QualType type, clang::QualType pointee,
+                                 bool counts = true, unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (clang::ASTContext::hasSameUnqualifiedType(type, pointee))
+      return counts;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || depth > Deepest)
+      return false;
+    record = record->getDefinition();
+    if (record == nullptr)
+      return false;
+    if (record->isUnion()) {
+      counts = true;
+    } else if (isLibrary(*record) &&
+               !record->lookup(&ast.Idents.get("allocator_type")).empty()) {
+      counts = false;
+    } else if (counts && isLibrary(*record) &&
+               (erased(type) || saysBytes(type, pointee))) {
+      return true;
+    }
+    return llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return holdsInside(base.getType(), pointee, counts,
+                                             depth + 1);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return holdsInside(field->getType(), pointee, counts, depth + 1);
+           });
   }
 
   /// Whether a `part` (a member, an element) made from one of `count`
@@ -1788,14 +1921,28 @@ public:
     });
   }
 
-  /// The note of a kept callable's `escape` (RFC 0052 §9).
-  [[nodiscard]] static llvm::StringRef keptFix(bool sharedClass) {
-    return sharedClass
-               ? "capture '[weak = weak_from_this()]' and lock it in the body, "
-                 "so that the callable does not outlive the object it uses"
-               : "a kept callable owns what it uses: capture by value what "
-                 "the body needs, a 'std::shared_ptr' or 'std::weak_ptr' to "
-                 "the object, or take the object as the callable's argument";
+  /// The note for a callable that captures `this` and is kept in the object's
+  /// own member: a table of commands.
+  [[nodiscard]] static std::string
+  ownTableFix(const clang::CXXRecordDecl &record) {
+    return "let the callable take the object as an argument ('[](" +
+           record.getNameAsString() +
+           " &self, ...) { ... }') and keep it in a 'static const' table, or "
+           "call a copy of it";
+  }
+
+  /// The note of a kept callable's `escape` (RFC 0052 §9), which uses an
+  /// object of class `object` (as written; empty if it has no one class).
+  [[nodiscard]] static std::string keptFix(bool sharedClass,
+                                           const std::string &object) {
+    if (sharedClass)
+      return "capture '[weak = weak_from_this()]' and lock it in the body, "
+             "so that the callable does not outlive the object it uses";
+    return "a kept callable owns what it uses: capture by value what the body "
+           "needs, a 'std::shared_ptr' or 'std::weak_ptr' to the object, or "
+           "take the object as the callable's argument" +
+           (object.empty() || object.size() > 40 ? std::string()
+                                                 : " ('" + object + " &')");
   }
 
   /// The lambda an initializer makes, through the conversions to the type
@@ -2289,8 +2436,12 @@ private:
     SendableMember,
     Shareable,
     Frozen,
-    FrozenViews
+    FrozenViews,
+    FrozenCalls
   };
+  [[nodiscard]] static bool viewing(Fact which) {
+    return which == Fact::FrozenViews || which == Fact::FrozenCalls;
+  }
   /// Settled facts; one being computed is assumed to hold (a recursive
   /// type), and a result that leaned on such an assumption is kept only if
   /// it is false, which no assumption can make true.
@@ -2425,7 +2576,7 @@ private:
 
   [[nodiscard]] bool compute(Fact which, clang::QualType type) {
     const bool sends = which == Fact::Sendable || which == Fact::SendableMember;
-    const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
+    const bool freezes = which == Fact::Frozen || viewing(which);
     if (const clang::ArrayType *array = ast.getAsArrayType(type))
       return fact(which, array->getElementType());
     if (type->isFunctionType())
@@ -2434,7 +2585,7 @@ private:
       const clang::QualType pointee = type->getPointeeType();
       return which != Fact::Shareable &&
              (behind(Fact::Shareable, pointee) ||
-              (which == Fact::FrozenViews && pointee.isConstQualified() &&
+              (viewing(which) && pointee.isConstQualified() &&
                behind(which, pointee)));
     }
     if (!type->isRecordType())
@@ -2490,7 +2641,7 @@ private:
         return fact(of, argument);
       });
     };
-    const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
+    const bool freezes = which == Fact::Frozen || viewing(which);
     const bool synchronized =
         tableIs(type, "lock") || tableIs(type, "shareable");
     if (which == Fact::Shareable)
@@ -2514,7 +2665,7 @@ private:
       return behind(which, arguments.front()) && all(which);
     if (threadClass(type))
       return true;
-    if (viewClass(&record) && which != Fact::FrozenViews)
+    if (viewClass(&record) && !viewing(which))
       return false;
     if (erased(type)) {
       // A `const` path to a future waits for its result or reads it, and
@@ -2524,6 +2675,9 @@ private:
             return argument->isFunctionType();
           }))
         return all(Fact::Frozen);
+      if (which == Fact::FrozenCalls)
+        return !arguments.empty() &&
+               (arguments.front()->isFunctionType() || all(which));
       // §8: what an erased object holds is not in its type. A future names
       // its result; a callable's signature names nothing it captured.
       if (which == Fact::SendableMember)
@@ -2537,7 +2691,7 @@ private:
              all(Fact::Sendable);
     }
     // (What an owner keeps, its arguments say.)
-    if (which == Fact::FrozenViews && !holdsOwners(type) &&
+    if (viewing(which) && !holdsOwners(type) &&
         writesThrough(type, 0, {.owned = true}))
       return false;
     return all(which);

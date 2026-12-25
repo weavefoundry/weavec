@@ -102,15 +102,67 @@ constexpr llvm::StringLiteral ThreadShare = "thread-share";
 /// functions and constructors of the program it calls are read too.
 class StaticViews {
 public:
-  explicit StaticViews(CxxKinds &typeKinds) : kinds(typeKinds) {}
+  /// `withCalls`: what it makes may hold callables, which `fixedCallables`
+  /// reads.
+  explicit StaticViews(CxxKinds &typeKinds, bool withCalls = false)
+      : kinds(typeKinds), calls(withCalls) {}
 
   [[nodiscard]] bool only(const clang::Stmt *statement) {
     return leaves(statement, false);
   }
 
+  /// Whether each callable the initializer puts in what it makes is a
+  /// function, or a lambda that a call leaves as it was: one that is not
+  /// `mutable`, and whose captures lead to nothing that can change. What the
+  /// initializer reads or calls says nothing of the callables it holds.
+  [[nodiscard]] bool fixedCallables(const clang::Stmt *statement) {
+    if (statement == nullptr)
+      return true;
+    if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement))
+      return !lambda->isMutable() &&
+             llvm::all_of(
+                 lambda->capture_inits(), [&](const clang::Expr *init) {
+                   return !init->isGLValue() && kinds.frozen(init->getType());
+                 });
+    if (const auto *expression = llvm::dyn_cast<clang::Expr>(statement)) {
+      const clang::QualType type = expression->getType();
+      const auto *construct =
+          llvm::dyn_cast<clang::CXXConstructExpr>(expression);
+      const clang::CXXRecordDecl *record =
+          type.getNonReferenceType()->getAsCXXRecordDecl();
+      const bool lambda = record != nullptr && record->isLambda();
+      const bool copies =
+          construct != nullptr &&
+          construct->getConstructor()->isCopyOrMoveConstructor();
+      if (record != nullptr && !lambda && !isLibrary(*record) &&
+          !kinds.frozen(type) && !copies && construct != nullptr)
+        return false;
+      if (!lambda && !kinds.frozenViews(type.getNonReferenceType()) &&
+          llvm::isa<clang::DeclRefExpr, clang::MemberExpr, clang::CallExpr>(
+              expression))
+        return type->isFunctionType();
+      if (record != nullptr && !lambda && !isLibrary(*record) &&
+          record->hasDefinition() && !copies && callable(*record))
+        return false;
+    }
+    return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
+      return fixedCallables(child);
+    });
+  }
+
 private:
   CxxKinds &kinds;
+  bool calls;
   llvm::SmallPtrSet<const clang::FunctionDecl *, 8> seen;
+
+  [[nodiscard]] static bool callable(const clang::CXXRecordDecl &record) {
+    return !record
+                .lookup(
+                    record.getASTContext().DeclarationNames.getCXXOperatorName(
+                        clang::OO_Call))
+                .empty() ||
+           record.getDefinition()->getNumBases() != 0;
+  }
 
   /// `inner`: in the body of a function the initializer calls, whose locals
   /// and parameters are its own (what it returns is checked there).
@@ -217,7 +269,8 @@ private:
       const clang::CXXRecordDecl *record = argument->getAsCXXRecordDecl();
       if (record == nullptr || isLibrary(*record) || !record->hasDefinition())
         continue;
-      if (!kinds.frozenViews(argument) ||
+      if (!(calls ? kinds.frozenCalls(argument)
+                  : kinds.frozenViews(argument)) ||
           !llvm::all_of(record->getDefinition()->ctors(),
                         [&](const clang::CXXConstructorDecl *constructor) {
                           return constructor->isDeleted() ||
@@ -257,6 +310,12 @@ private:
       return false;
     const clang::QualType type = made.getType();
     const clang::QualType from = given->getType();
+    if (kinds.copiesLambda(type, from))
+      return kinds.tracked(from);
+    // (The address of a function is a value.)
+    if (from->isFunctionPointerType() || from->isMemberPointerType() ||
+        from->isNullPtrType())
+      return false;
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || from->isArrayType() ||
         clang::ASTContext::hasSameUnqualifiedType(type, from))
@@ -812,6 +871,12 @@ public:
     if (type.isConstQualified() && kinds.frozenViews(type) &&
         StaticViews(kinds).only(variable.getAnyInitializer()))
       return;
+    // A table of callables, each written there.
+    if (type.isConstQualified() && kinds.frozenCalls(type) &&
+        StaticViews(kinds, /*withCalls=*/true)
+            .only(variable.getAnyInitializer()) &&
+        StaticViews(kinds).fixedCallables(variable.getAnyInitializer()))
+      return;
     globals.insert(canonical);
     if (!type.isConstQualified())
       kinds.want(at, {.kind = Want::Kind::Const,
@@ -852,6 +917,12 @@ private:
              " is 'mutable', so 'const' does not keep it from changing; "
              "make it a 'std::atomic', or lock it with a 'std::mutex' "
              "member" +
+             own;
+    if (kinds.frozenCalls(held) && !kinds.frozenViews(held))
+      return what + (member != nullptr ? ", a " + spelled + "," : "") +
+             " holds callables, and a call of one may change what it "
+             "captured; write each in the initializer as a lambda that "
+             "captures nothing" +
              own;
     if (kinds.tracked(held) && kinds.frozenViews(held))
       return what + (member != nullptr ? ", a " + spelled + "," : "") +
@@ -1594,13 +1665,13 @@ private:
     const std::string what = kinds.keptCapture(*lambda);
     if (what.empty())
       return;
-    report(
-        field.getLocation(), "escape",
-        "the callable that initializes '" + field.getNameAsString() +
-            "' is kept by it and captures " + what,
-        lambda->getBeginLoc(),
-        CxxKinds::keptFix(what == "'this'" && CxxKinds::sharesFromThis(&record))
-            .str());
+    report(field.getLocation(), "escape",
+           "the callable that initializes '" + field.getNameAsString() +
+               "' is kept by it and captures " + what,
+           lambda->getBeginLoc(),
+           CxxKinds::keptFix(
+               what == "'this'" && CxxKinds::sharesFromThis(&record),
+               what == "'this'" ? record.getNameAsString() : std::string()));
   }
 
   /// RFC 0047 §5.2 (K): an aliased class owns no storage that changes type
@@ -1900,8 +1971,19 @@ private:
         clang::DeclGroupRef(&variable), at, variable.getEndLoc());
     made->setBody(clang::CompoundStmt::Create(
         ast, declares, clang::FPOptionsOverride(), at, variable.getEndLoc()));
-    keptAddresses(ast, *made, true, &report, kinds.fixes);
+    kept(*made);
     (void)flows(*made);
+  }
+
+  /// RFC 0048 §4, and the lines it reports, which the flow leaves out.
+  void kept(const clang::FunctionDecl &function) {
+    const RuleReport noted =
+        [&](clang::SourceLocation at, llvm::StringRef id, llvm::StringRef what,
+            clang::SourceLocation noteAt, llvm::StringRef note) {
+          kinds.keptAt.insert(kinds.lineOf(at));
+          report(at, id, what, noteAt, note);
+        };
+    keptAddresses(ast, function, true, &noted, kinds.fixes);
   }
 
   /// The rules for one function and the lambdas written in it. Whether
@@ -1918,7 +2000,7 @@ private:
       return true;
     }
     rules.run(function);
-    keptAddresses(ast, function, true, &report, kinds.fixes);
+    kept(function);
     usedBounds = bounds.check(function) || declaresBounds(function);
     if (kinds.threadRules)
       threadGlobals(function);
@@ -1984,7 +2066,7 @@ private:
     });
     CxxRules fresh(ast, kinds, report);
     fresh.run(function);
-    keptAddresses(ast, function, true, &report, kinds.fixes);
+    kept(function);
     (void)bounds.check(function);
     (void)checkCxxFlow(ast, kinds, function, *body, nullptr, report);
     std::vector<const clang::LambdaExpr *> lambdas;
@@ -2217,6 +2299,8 @@ public:
             initializer->getAnyMember()->getType()->isPointerType() &&
             !borrowed(initializer->getAnyMember()) && safe) {
           keeper = initializer->getAnyMember();
+          const llvm::SaveAndRestore<clang::QualType> as(storedAs,
+                                                         keeper->getType());
           keep(valueOrigins(value), at,
                "'" + initializer->getAnyMember()->getNameAsString() + "'");
           keeper = nullptr;
@@ -2256,6 +2340,8 @@ public:
          llvm::isa<clang::UnaryOperator>(left) ||
          llvm::isa<clang::DeclRefExpr>(left))) {
       const llvm::SaveAndRestore<const clang::Expr *> into(storedIn, left);
+      const llvm::SaveAndRestore<bool> follows(tracked, followed(left));
+      const llvm::SaveAndRestore<clang::QualType> as(storedAs, op->getType());
       keep(valueOrigins(op->getRHS()), op->getOperatorLoc(),
            "'" + spelled(left) + "'");
     }
@@ -2338,6 +2424,8 @@ private:
         kept;
     std::set<const clang::FunctionDecl *> done;
     std::set<const clang::FunctionDecl *> read;
+    /// What `returnedBy` found.
+    std::map<const clang::FunctionDecl *, std::set<Origin>> returned;
     bool running = false;
     bool grew = false;
   };
@@ -2345,6 +2433,10 @@ private:
 
   /// Where what is being kept is stored, if that is known.
   const clang::Expr *storedIn = nullptr;
+  /// The flow follows what is stored there.
+  bool tracked = false;
+  /// The type that the pointer being kept is stored as.
+  clang::QualType storedAs;
 
   /// RFC 0052, amendment 22: whether `into` names a variable `closure`
   /// captured by reference, or a part of it, so that the flow follows what
@@ -2695,15 +2787,22 @@ private:
     const clang::QualType given = argument.IgnoreParenImpCasts()->getType();
     const bool held = isLibrary(callee) && given->isPointerType() &&
                       storesPointers(callee, given);
-    if (type->isReferenceType() && keeps(type))
+    if (type->isReferenceType() && keeps(type)) {
       keep(objectOrigins(&argument), at, what);
-    else if ((type->isPointerType() && (keeps(type) || generic(parameter))) ||
-             held)
+    } else if ((type->isPointerType() && (keeps(type) || generic(parameter))) ||
+               held) {
+      // (The flow follows what a constructed container holds too.)
+      const llvm::SaveAndRestore<bool> follows(
+          tracked, held && (followed(storedIn) ||
+                            llvm::isa<clang::CXXConstructorDecl>(callee)));
+      const llvm::SaveAndRestore<clang::QualType> as(
+          storedAs, held ? given : clang::QualType());
       keep(valueOrigins(&argument), at, what);
-    else if (bodyKeeps(callee, parameter))
+    } else if (bodyKeeps(callee, parameter)) {
       keep(type->isPointerType() ? valueOrigins(&argument)
                                  : objectOrigins(&argument),
            at, what);
+    }
   }
 
   /// Where a pointer value points: into a local, a parameter's referent,
@@ -2734,6 +2833,8 @@ private:
                 call->getBuiltinCallee() ==
                     clang::Builtin::BI__builtin_addressof)) {
       found = objectOrigins(call->getArg(0), depth + 1);
+    } else if (const auto *result = llvm::dyn_cast<clang::CallExpr>(e)) {
+      found = callOrigins(*result, e->getType()->getPointeeType(), depth + 1);
     } else if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
       if (const auto *parameter =
               llvm::dyn_cast<clang::ParmVarDecl>(named->getDecl());
@@ -2807,7 +2908,155 @@ private:
     }
     if (llvm::isa<clang::CXXThisExpr>(e))
       found.insert({.kind = Origin::Kind::This});
+    else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e);
+             call != nullptr && call->isGLValue())
+      return callOrigins(*call, call->getType(), depth + 1);
     return found;
+  }
+
+  /// Amendment 20: what the result of `call`, a pointer or a reference to a
+  /// `pointee`, is an address in: the object or an argument whose own bytes
+  /// hold the `pointee` (a `std::array`'s element, a short string's
+  /// characters), but not one that owns it in a block, whose pointers are
+  /// references (RFC 0058). Of a function of the program with a body here,
+  /// what it returns; of the C library's, what the table says.
+  std::set<Origin> callOrigins(const clang::CallExpr &call,
+                               clang::QualType pointee, unsigned depth) const {
+    std::set<Origin> found;
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (tracked || callee == nullptr || depth > 12)
+      return found;
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
+    const bool instance = method != nullptr && method->isInstance();
+    const bool op = llvm::isa<clang::CXXOperatorCallExpr>(call);
+    const clang::Expr *object = nullptr;
+    if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call))
+      object = member->getImplicitObjectArgument();
+    else if (instance && op)
+      object = call.getArg(0);
+    const auto from = [&](const clang::Expr &given) {
+      return given.getType()->isPointerType()
+                 ? valueOrigins(&given, depth + 1)
+                 : objectOrigins(&given, depth + 1);
+    };
+    const unsigned first = instance && op ? 1 : 0;
+    const clang::FunctionDecl *definition = nullptr;
+    if (!isLibrary(*callee) && callee->hasBody(definition) &&
+        !definition->isDependentContext() &&
+        (method == nullptr || !method->isVirtual())) {
+      for (const Origin &origin : returnedBy(*definition)) {
+        const auto *parameter =
+            llvm::dyn_cast_or_null<clang::ParmVarDecl>(origin.variable);
+        if (origin.kind == Origin::Kind::This && object != nullptr)
+          found.merge(from(*object));
+        else if (origin.kind == Origin::Kind::Parameter &&
+                 parameter != nullptr &&
+                 first + parameter->getFunctionScopeIndex() < call.getNumArgs())
+          found.merge(
+              from(*call.getArg(first + parameter->getFunctionScopeIndex())));
+      }
+      return found;
+    }
+    if (callee->isExternC()) {
+      const clang::Expr *into = resultArgument(call);
+      return into == nullptr ? found : from(*into);
+    }
+    CxxKinds kinds(ast);
+    if (object != nullptr) {
+      const clang::QualType type = object->getType()->isPointerType()
+                                       ? object->getType()->getPointeeType()
+                                       : object->getType();
+      return inside(kinds, type, pointee) ? from(*object) : found;
+    }
+    // (`std::get_if<int>(&v)`; `std::find(p, q, x)` returns no `x`.)
+    bool pointers = false;
+    for (const bool pointer : {true, false})
+      for (unsigned i = first;
+           i < call.getNumArgs() && i - first < callee->getNumParams() &&
+           (pointer || !pointers);
+           ++i) {
+        const clang::QualType type = callee->getParamDecl(i - first)->getType();
+        if ((pointer ? type->isPointerType() : type->isReferenceType()) &&
+            inside(kinds, type->getPointeeType(), pointee)) {
+          pointers |= pointer;
+          found.merge(from(*call.getArg(i)));
+        }
+      }
+    return found;
+  }
+
+  /// Whether a pointer to a `pointee` in the bytes of an object of `type` is
+  /// kept as an address in it: not one into storage that changes type in
+  /// place, which is stored nowhere (the flow's `switchingStore`).
+  bool inside(CxxKinds &kinds, clang::QualType type,
+              clang::QualType pointee) const {
+    if (!kinds.holdsInside(type, pointee))
+      return false;
+    const clang::QualType as =
+        storedAs.isNull() ? clang::QualType() : storedAs->getPointeeType();
+    return as.isNull() || (as.isConstQualified() && !kinds.holdsPointer(as)) ||
+           clang::ASTContext::hasSameUnqualifiedType(type.getNonReferenceType(),
+                                                     as) ||
+           !kinds.switchesFor(type, as);
+  }
+
+  /// What a pointer or a reference that `definition` returns is an address
+  /// in: its object, or what a parameter refers to.
+  const std::set<Origin> &
+  returnedBy(const clang::FunctionDecl &definition) const {
+    const auto [found, inserted] = bodies->returned.try_emplace(&definition);
+    if (!inserted)
+      return found->second;
+    Kept within(ast, definition, safe, nullptr, nullptr);
+    within.bodies = bodies;
+    localValues(definition.getBody(), within.assigned);
+    std::set<Origin> all;
+    const auto visit = [&](const clang::Stmt *statement,
+                           const auto &self) -> void {
+      if (statement == nullptr || llvm::isa<clang::LambdaExpr>(statement))
+        return;
+      if (const auto *returns = llvm::dyn_cast<clang::ReturnStmt>(statement);
+          returns != nullptr && returns->getRetValue() != nullptr)
+        all.merge(definition.getReturnType()->isPointerType()
+                      ? within.valueOrigins(returns->getRetValue())
+                      : within.objectOrigins(returns->getRetValue()));
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    if (definition.getReturnType()->isPointerType() ||
+        definition.getReturnType()->isReferenceType())
+      visit(definition.getBody(), visit);
+    return bodies->returned[&definition] = std::move(all);
+  }
+
+  /// Whether `stored` is a part of a local, or a local container of the
+  /// library, whose borrows the flow follows (RFC 0052, amendment 7;
+  /// RFC 0053): what is stored there is kept nowhere.
+  static bool followed(const clang::Expr *stored) {
+    while (stored != nullptr) {
+      stored = stored->IgnoreParenImpCasts();
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(stored)) {
+        if (member->isArrow())
+          return false;
+        stored = member->getBase();
+      } else if (const auto *element =
+                     llvm::dyn_cast<clang::ArraySubscriptExpr>(stored);
+                 element != nullptr && element->getBase()
+                                           ->IgnoreParenImpCasts()
+                                           ->getType()
+                                           ->isArrayType()) {
+        stored = element->getBase();
+      } else {
+        break;
+      }
+    }
+    const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(stored);
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    return variable != nullptr && variable->hasLocalStorage() &&
+           !variable->getType()->isReferenceType() &&
+           !variable->getType()->isPointerType();
   }
 
   void keep(const std::set<Origin> &origins, clang::SourceLocation at,
