@@ -1330,6 +1330,26 @@ conversion agents reported (S7). They override the body.
     steps), a borrow read from another field of the same struct stays: the borrow
     keeps the place it was read from while the variable has the same value and
     only owners lead there. Test: `test/Safe/ownership-apart.c`.
+23. **Owners below the first level (§4).** `WEAVEC_OWNED` was compared only
+    where the pointer itself is an owner, so `drop(p, n)` with a `T *WEAVEC_OWNED
+    *` parameter took a `T **` of references and released them. An assignment, an
+    initializer, an argument and a returned value now agree on every level below
+    the first, or are `owner-source`. A level that the destination has `const`
+    (`T *const *`) is not compared: it is only read. A `void *` says nothing, and
+    the pointers of a global's initializer, which can name no block, are not
+    looked at. A local
+    that does not say takes the type of what it is given (`struct entry **p =
+    list;`), and one that is only given an allocation that of where it goes
+    (`items = realloc(list->items, n); … list->items = items;`), so that what is
+    stored and released through it is checked as through the original. The
+    address of a local that is an owner (§2) points to an owner, declared or
+    not. A function given to a function pointer (`ops.done = entry_free`, in a
+    function or a global's initializer; `free` too, whose row says it releases)
+    takes and returns owners as the pointer's type says, on every level. (§6
+    called this `pointer-cast` and nothing checked it: to C the two types are
+    one, and no cast is there.) The fix is `WEAVEC_OWNED` on the declaration that lacks it, that many
+    pointers down. Tests: `test/Safe/owner-elements.c`,
+    `test/Safe/fix-owner-elements.c`, `test/Safe/owner-functions.c`.
 
 ## Measured gates
 

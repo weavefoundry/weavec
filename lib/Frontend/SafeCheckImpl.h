@@ -227,6 +227,11 @@ struct OwnerSummaries {
   unsigned depth = 0;
 };
 
+/// RFC 0043 amendment 23: the functions a global's initializer gives to
+/// function pointers take and return owners as the pointers' types say.
+void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
+                       const RuleReport &report);
+
 /// RFC 0043: ownership's rules (§3) for one safe function's body.
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
                     SafeUnit &unit, const RuleReport &report,

@@ -4619,6 +4619,14 @@ private:
         walk(variable->getInit());
         // RFC 0054 §3.2: the tag a global's initializer gives its union.
         checkTaggedExpression(ast, *variable->getInit(), typeReport());
+        // RFC 0043 amendment 23: what takes and returns owners says so.
+        checkGlobalOwners(ast, *variable,
+                          [this](clang::SourceLocation at, llvm::StringRef rule,
+                                 llvm::StringRef message,
+                                 clang::SourceLocation noteAt,
+                                 llvm::StringRef note) {
+                            report(at, rule, message, note, noteAt);
+                          });
       }
     }
   }

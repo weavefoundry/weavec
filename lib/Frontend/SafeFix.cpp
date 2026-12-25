@@ -2135,13 +2135,14 @@ struct FixPlanner::Impl {
     Owners reached;
     if (const auto *result =
             llvm::dyn_cast_or_null<clang::FunctionDecl>(want.declaration);
-        result != nullptr && result->hasBody() && storesResult(*result))
+        result != nullptr && want.depth == 0 && result->hasBody() &&
+        storesResult(*result))
       return {};
     if (want.declaration != nullptr)
       reached.declared.push_back(
           {.declaration = want.declaration, .depth = want.depth});
     else
-      owners(want.expression, function, 0, reached);
+      owners(want.expression, function, want.depth, reached);
     if (reached.fresh)
       return {};
     llvm::SmallVectorImpl<Owner> &found = reached.declared;
@@ -2179,7 +2180,9 @@ struct FixPlanner::Impl {
           llvm::is_contained(function->parameters(), parameter) &&
           function->doesThisDeclarationHaveABody() &&
           releasedAlways(*parameter, *function);
-      if (parameter != nullptr && want.declaration != nullptr)
+      if (want.depth != 0 && want.declaration == nullptr)
+        why = "what it points to goes to an owner here";
+      else if (parameter != nullptr && want.declaration != nullptr)
         why = "it is given the address of an owner here";
       else if (want.declaration != nullptr)
         why = "it returns a block that nothing else owns";

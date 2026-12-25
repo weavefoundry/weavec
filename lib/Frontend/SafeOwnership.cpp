@@ -44,8 +44,11 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <algorithm>
 #include <map>
@@ -268,6 +271,111 @@ struct Flow {
 
 } // namespace
 
+static bool saysOwned(clang::QualType type, const clang::ASTContext &ast) {
+  return type->isPointerType() &&
+         hasAnnotation(annotationsOf(type, ast), OwnedAnnotation);
+}
+
+/// How many pointers down `taken` and `given` disagree on what is an owner
+/// (`owner`: `given` is one whatever its type says).
+static std::optional<unsigned> ownersDiffer(clang::QualType taken,
+                                            clang::QualType given, bool owner,
+                                            const clang::ASTContext &ast) {
+  for (unsigned depth = 0; taken->isPointerType() && given->isPointerType();
+       ++depth) {
+    if (saysOwned(taken, ast) !=
+        (saysOwned(given, ast) || (depth == 0 && owner)))
+      return depth;
+    taken = taken->getPointeeType();
+    given = given->getPointeeType();
+  }
+  return std::nullopt;
+}
+
+/// Amendment 23: how the function `given` takes or returns owners and the
+/// function pointer type `taken` does not say, or the reverse; empty when
+/// they agree. The two are one type to C, so that no cast says it.
+static std::string functionsDiffer(clang::QualType taken,
+                                   const clang::Expr *given,
+                                   const clang::ASTContext &ast) {
+  const auto prototype = [](clang::QualType type) {
+    if (type->isPointerType())
+      type = type->getPointeeType();
+    return type->getAs<clang::FunctionProtoType>();
+  };
+  given = given->IgnoreParenImpCasts();
+  if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(given);
+      address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+    given = address->getSubExpr()->IgnoreParenImpCasts();
+  const auto *to = prototype(taken);
+  const auto *from = prototype(given->getType());
+  if (to == nullptr || from == nullptr ||
+      to->getNumParams() != from->getNumParams())
+    return {};
+  const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(given);
+  const auto *function =
+      named == nullptr ? nullptr
+                       : llvm::dyn_cast<clang::FunctionDecl>(named->getDecl());
+  core::LibraryMatch row;
+  if (function != nullptr && function->getIdentifier() != nullptr)
+    row = core::LibrarySpec::shipped()
+              .lookup(function->getName().str(), from->getNumParams())
+              .value_or(core::LibraryMatch{});
+  for (unsigned i = 0; i < to->getNumParams(); ++i) {
+    const int at = row.entry == nullptr ? -1 : row.rowArgument(i);
+    const core::LibraryParam *param =
+        at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+    const bool owner = param != nullptr &&
+                       (param->effect == core::LibraryParam::Effect::Release ||
+                        param->effect == core::LibraryParam::Effect::Realloc);
+    const clang::QualType own =
+        function != nullptr && i < function->getNumParams()
+            ? function->getParamDecl(i)->getType()
+            : from->getParamType(i);
+    if (const std::optional<unsigned> depth =
+            ownersDiffer(to->getParamType(i), own, owner, ast)) {
+      const bool takes = saysOwned(own, ast) || owner;
+      const std::string which = std::to_string(i + 1);
+      if (*depth != 0)
+        return cat("differs in the owners that parameter ", which,
+                   " points to");
+      return cat(takes ? "takes an owner" : "only borrows", " as parameter ",
+                 which);
+    }
+  }
+  const clang::QualType result =
+      function != nullptr ? function->getReturnType() : from->getReturnType();
+  const bool owned = row.entry != nullptr && row.entry->owned;
+  if (ownersDiffer(to->getReturnType(), result, owned, ast))
+    return owned || saysOwned(result, ast) ? "returns an owner"
+                                           : "does not return an owner";
+  return {};
+}
+
+/// Reports `given`, a function given to a pointer of type `taken`.
+static void checkFunctionPointer(
+    clang::QualType taken, const clang::Expr *given,
+    const clang::ASTContext &ast,
+    llvm::function_ref<void(clang::SourceLocation, const std::string &,
+                            const std::string &)>
+        then) {
+  if (const std::string differs = functionsDiffer(taken, given, ast);
+      !differs.empty()) {
+    const std::string name =
+        clang::Lexer::getSourceText(
+            clang::CharSourceRange::getTokenRange(
+                given->IgnoreParenImpCasts()->getSourceRange()),
+            ast.getSourceManager(), ast.getLangOpts())
+            .str();
+    then(given->getExprLoc(),
+         cat("'", name, "' ", differs,
+             ", and the type of the function pointer it is given to says "
+             "otherwise"),
+         "declare the same in both: 'void (*done)(T *WEAVEC_OWNED)' for a "
+         "function that takes a block over");
+  }
+}
+
 template <typename T>
 static void addUnique(llvm::SmallVectorImpl<T> &to, const T &value) {
   if (llvm::find(to, value) == to.end())
@@ -391,7 +499,10 @@ public:
     const clang::Stmt *body = function.getBody();
     if (body == nullptr)
       return;
+    findElements(body);
     classifyLocals(body);
+    if (summary == nullptr)
+      checkElements(body);
     // A function that names no owner, makes or takes none and holds no
     // struct with owners has nothing for the rules to follow.
     if (!relevant)
@@ -440,6 +551,9 @@ private:
   /// Pointer parameters the body reads once, to give a local another type:
   /// `struct list *list = context;`.
   llvm::DenseSet<const clang::VarDecl *> renamed;
+  /// Amendment 23: the types of the pointer locals that do not say that what
+  /// they point to are owners, and are only given pointers to owners.
+  llvm::DenseMap<const clang::VarDecl *, clang::QualType> madeOf;
   /// The flow at the statement being looked at.
   const Flow *here = nullptr;
   /// Variables whose address the body takes: something else may assign them.
@@ -903,7 +1017,7 @@ private:
       Located located;
       located.known = true;
       located.place.root = variable;
-      located.type = variable->getType();
+      located.type = typeOf(*variable);
       located.named = variable->hasLocalStorage();
       located.owner = isOwnerVariable(*variable);
       return located;
@@ -1256,6 +1370,340 @@ private:
                    !llvm::isa<clang::ParmVarDecl>(variable)
                ? variable
                : nullptr;
+  }
+
+  /// Amendment 23: the type of a variable, with what its values say of it.
+  [[nodiscard]] clang::QualType typeOf(const clang::VarDecl &variable) const {
+    const auto found = madeOf.find(&variable);
+    return found == madeOf.end() ? variable.getType() : found->second;
+  }
+
+  /// The type of a value as its declaration writes it, annotations included;
+  /// null where nothing says one (what a `void *` points to).
+  [[nodiscard]] clang::QualType written(const clang::Expr *value) const {
+    const clang::Expr *e = value->IgnoreParens();
+    const auto decayed = [&](clang::QualType type) {
+      const auto *array =
+          type.isNull() ? nullptr : type->getAsArrayTypeUnsafe();
+      return array == nullptr ? type
+                              : ast.getPointerType(array->getElementType());
+    };
+    const auto pointee = [&](const clang::Expr *pointer) {
+      const clang::QualType type = decayed(written(pointer));
+      return type.isNull() || !type->isPointerType() ? clang::QualType()
+                                                     : type->getPointeeType();
+    };
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
+      if (cast->getCastKind() == clang::CK_ArrayToPointerDecay)
+        return decayed(written(cast->getSubExpr()));
+      return written(cast->getSubExpr());
+    }
+    if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
+      const auto *variable =
+          llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      return variable == nullptr ? clang::QualType() : typeOf(*variable);
+    }
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+      return member->getMemberDecl()->getType();
+    if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(e))
+      return pointee(subscript->getBase());
+    if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(e))
+      return literal->getType();
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e)) {
+      if (unary->getOpcode() == clang::UO_Deref)
+        return pointee(unary->getSubExpr());
+      if (unary->isIncrementDecrementOp())
+        return written(unary->getSubExpr());
+      if (unary->getOpcode() != clang::UO_AddrOf)
+        return {};
+      const clang::QualType type = written(unary->getSubExpr());
+      return type.isNull() ? type : ast.getPointerType(type);
+    }
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (binary->isAssignmentOp())
+        return written(binary->getLHS());
+      if (binary->getOpcode() == clang::BO_Comma)
+        return written(binary->getRHS());
+      if (binary->isAdditiveOp())
+        return decayed(written(binary->getLHS()->getType()->isPointerType()
+                                   ? binary->getLHS()
+                                   : binary->getRHS()));
+      return {};
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      if (const clang::FunctionDecl *callee = call->getDirectCallee())
+        return callee->getReturnType();
+      const auto *prototype = prototypeOf(*call);
+      return prototype == nullptr ? clang::QualType()
+                                  : prototype->getReturnType();
+    }
+    return {};
+  }
+
+  /// Where a pointer of type `given` goes to one of type `taken`: how many
+  /// pointers down the two disagree on which are owners, and which says so.
+  struct Disagreement {
+    unsigned depth = 0;
+    bool taken = false;
+  };
+  [[nodiscard]] std::optional<Disagreement>
+  disagree(clang::QualType taken, clang::QualType given,
+           const clang::Expr *value = nullptr) const {
+    // (Which locals are owners, §2 says too.)
+    const auto *address = llvm::dyn_cast_or_null<clang::UnaryOperator>(
+        value == nullptr ? nullptr : stripCasts(value));
+    const bool local = address != nullptr &&
+                       address->getOpcode() == clang::UO_AddrOf &&
+                       ownerLocals.contains(localOf(address->getSubExpr()));
+    const auto step = [](clang::QualType &type) {
+      if (const auto *array = type->getAsArrayTypeUnsafe())
+        type = array->getElementType();
+      else if (type->isPointerType())
+        type = type->getPointeeType();
+      else
+        return false;
+      return true;
+    };
+    for (unsigned depth = 1; !taken.isNull() && !given.isNull(); ++depth) {
+      if (!step(taken) || !step(given))
+        break;
+      // (A pointer to `const` pointers only reads them: it takes none.)
+      const bool owner = isOwnerType(given) || (depth == 1 && local);
+      if (isOwnerType(taken) != owner && taken->isPointerType() &&
+          given->isPointerType() && !taken.isConstQualified())
+        return Disagreement{.depth = depth, .taken = isOwnerType(taken)};
+    }
+    return std::nullopt;
+  }
+
+  /// Calls `then` for each value `expression` may have.
+  static void eachValue(const clang::Expr *expression,
+                        llvm::function_ref<void(const clang::Expr *)> then) {
+    const clang::Expr *e = expression->IgnoreParenImpCasts();
+    if (const auto *branch =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
+      eachValue(branch->getTrueExpr(), then);
+      eachValue(branch->getFalseExpr(), then);
+      return;
+    }
+    if (const auto *opaque = llvm::dyn_cast<clang::OpaqueValueExpr>(e);
+        opaque != nullptr && opaque->getSourceExpr() != nullptr) {
+      eachValue(opaque->getSourceExpr(), then);
+      return;
+    }
+    then(expression);
+  }
+
+  /// Amendment 23: a local that says nothing of what its pointer points to
+  /// (`struct entry **p = list;`) is what it is given.
+  void findElements(const clang::Stmt *body) {
+    struct Values {
+      llvm::SmallVector<const clang::Expr *, 4> given;
+      llvm::SmallVector<clang::QualType, 2> goes;
+    };
+    llvm::MapVector<const clang::VarDecl *, Values> locals;
+    const auto plain = [](const clang::VarDecl *variable) {
+      return variable != nullptr && variable->hasLocalStorage() &&
+             !llvm::isa<clang::ParmVarDecl>(variable) &&
+             variable->getType()->isPointerType() &&
+             variable->getType()->getPointeeType()->isPointerType();
+    };
+    forEachStatement(body, [&](const clang::Stmt *statement) {
+      if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(statement))
+        for (const clang::Decl *decl : declaration->decls())
+          if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
+              plain(variable) && variable->getInit() != nullptr)
+            locals[variable].given.push_back(variable->getInit());
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign)
+        if (const clang::VarDecl *variable = localOf(assign->getLHS());
+            plain(variable))
+          locals[variable].given.push_back(assign->getRHS());
+    });
+    if (locals.empty())
+      return;
+    eachGiven(body, [&](clang::QualType taken, const clang::Expr *value,
+                        const std::string & /*destination*/,
+                        const clang::Decl * /*declared*/, unsigned /*below*/) {
+      if (value != nullptr && !taken.isNull())
+        eachValue(value, [&](const clang::Expr *each) {
+          if (const clang::VarDecl *variable =
+                  localOf(each->IgnoreParenCasts());
+              plain(variable))
+            locals[variable].goes.push_back(taken);
+        });
+    });
+    const auto take = [&](const clang::VarDecl *variable,
+                          clang::QualType type) {
+      const std::optional<Disagreement> found =
+          disagree(variable->getType(), type);
+      return found && !found->taken && type->isPointerType() &&
+             ast.hasSameType(
+                 type->getPointeeType().getUnqualifiedType(),
+                 variable->getType()->getPointeeType().getUnqualifiedType()) &&
+             madeOf.try_emplace(variable, type).second;
+    };
+    // (Each round types what is given a local the last one typed.)
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &[variable, values] : locals) {
+        // What is allocated is what it goes to.
+        bool allocated = true;
+        for (const clang::Expr *value : values.given)
+          eachValue(value, [&, variable = variable](const clang::Expr *each) {
+            const clang::QualType type = written(each);
+            changed = take(variable, type) || changed;
+            allocated =
+                allocated && (type.isNull() || type->isVoidPointerType() ||
+                              !type->isPointerType());
+          });
+        if (allocated)
+          for (const clang::QualType &taken : values.goes)
+            changed = take(variable, taken) || changed;
+      }
+    }
+  }
+
+  /// Calls `then` where the body gives a value to a declaration, with the
+  /// type it goes to, what an error calls that, the declaration, and how many
+  /// pointers below it that is.
+  using Given = llvm::function_ref<void(clang::QualType, const clang::Expr *,
+                                        const std::string &,
+                                        const clang::Decl *, unsigned)>;
+  void eachGiven(const clang::Stmt *body, Given then) const {
+    forEachStatement(body, [&](const clang::Stmt *statement) {
+      if (const auto *declaration =
+              llvm::dyn_cast<clang::DeclStmt>(statement)) {
+        for (const clang::Decl *decl : declaration->decls())
+          if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl))
+            then(typeOf(*variable), variable->getInit(),
+                 "'" + variable->getName().str() + "'", variable, 0);
+      } else if (const auto *list =
+                     llvm::dyn_cast<clang::InitListExpr>(statement)) {
+        if (const auto *form = list->getSemanticForm())
+          list = form;
+        if (const auto *array = list->getType()->getAsArrayTypeUnsafe()) {
+          for (const clang::Expr *each : list->inits())
+            then(array->getElementType(), each, "the element", nullptr, 0);
+        } else if (const clang::RecordDecl *record =
+                       list->getType()->getAsRecordDecl();
+                   record != nullptr && !record->isUnion()) {
+          unsigned index = 0;
+          for (const clang::FieldDecl *field : record->fields())
+            if (!field->isUnnamedBitField() && index < list->getNumInits())
+              then(field->getType(), list->getInit(index++),
+                   "'" + field->getName().str() + "'", field, 0);
+        }
+      } else if (const auto *assign =
+                     llvm::dyn_cast<clang::BinaryOperator>(statement);
+                 assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+        then(written(assign->getLHS()), assign->getRHS(),
+             "'" + text(assign->getLHS()) + "'",
+             declarationOf(assign->getLHS()), derefs(assign->getLHS()));
+      } else if (const auto *call =
+                     llvm::dyn_cast<clang::CallExpr>(statement)) {
+        for (unsigned i = 0; i < call->getNumArgs(); ++i)
+          // (A library function that changes an owner says so in its row.)
+          if (rowOf(*call).entry == nullptr ||
+              effectOf(*call, i) == Effect::Borrow)
+            then(parameterType(*call, i), call->getArg(i),
+                 "parameter " + std::to_string(i + 1) + " of '" +
+                     calleeName(*call) + "'",
+                 parameterOf(*call, i), 0);
+      } else if (const auto *ret =
+                     llvm::dyn_cast<clang::ReturnStmt>(statement)) {
+        then(function.getReturnType(), ret->getRetValue(),
+             "the result of '" + function.getName().str() + "'", &function, 0);
+      }
+    });
+  }
+
+  /// Amendment 23: what a pointer points to are owners where it goes and
+  /// where it comes from, or in neither.
+  void checkElements(const clang::Stmt *body) {
+    const llvm::SaveAndRestore<bool> reporting(emit, true);
+    const auto check = [&](clang::QualType taken, const clang::Expr *value,
+                           const std::string &destination,
+                           const clang::Decl *declared, unsigned below) {
+      if (taken.isNull() || !taken->isPointerType() || value == nullptr)
+        return;
+      if (taken->isFunctionPointerType()) {
+        eachValue(value, [&](const clang::Expr *each) {
+          checkFunctionPointer(taken, each, ast,
+                               [&](clang::SourceLocation at,
+                                   const std::string &message,
+                                   const std::string &note) {
+                                 error(at, rule::OwnerSource, message, {}, note,
+                                       Want{.kind = Want::Kind::Subject,
+                                            .declaration = declared,
+                                            .subjects = {}});
+                               });
+        });
+        return;
+      }
+      eachValue(value, [&](const clang::Expr *each) {
+        const std::optional<Disagreement> found =
+            disagree(taken, written(each), each);
+        if (!found)
+          return;
+        const std::string from = text(each->IgnoreParenImpCasts());
+        const std::string stars(found->depth, '*');
+        if (found->taken)
+          error(each->getExprLoc(), rule::OwnerSource,
+                destination + " points to owners, and what '" + from +
+                    "' points to are references: whatever they point to would "
+                    "have two owners",
+                {},
+                "declare what '" + from +
+                    "' points to an owner where it comes "
+                    "from ('T *WEAVEC_OWNED " +
+                    stars + "'), or take a 'T *const " + stars +
+                    "' if they are only read",
+                Want{.kind = Want::Kind::Owned,
+                     .expression = each,
+                     .subjects = declaredBy(declared),
+                     .depth = found->depth});
+        else
+          error(each->getExprLoc(), rule::OwnerSource,
+                "'" + from + "' points to owners and " + destination +
+                    " does not say so: " +
+                    (llvm::isa_and_nonnull<clang::ParmVarDecl>(declared)
+                         ? "the callee could overwrite one"
+                         : "one could be overwritten through it"),
+                {},
+                "declare it 'T *WEAVEC_OWNED " + stars + "', or 'T *const " +
+                    stars + "' if it only reads them",
+                Want{.kind = Want::Kind::Owned,
+                     .declaration = declared,
+                     .subjects = {},
+                     .depth = found->depth + below});
+      });
+    };
+    eachGiven(body, check);
+  }
+
+  /// How many pointers `target` is below the declaration it is reached from.
+  static unsigned derefs(const clang::Expr *target) {
+    unsigned count = 0;
+    while (true) {
+      target = target->IgnoreParenImpCasts();
+      if (const auto *subscript =
+              llvm::dyn_cast<clang::ArraySubscriptExpr>(target))
+        target = subscript->getBase();
+      else if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(target);
+               unary != nullptr && unary->getOpcode() == clang::UO_Deref)
+        target = unary->getSubExpr();
+      else
+        return count;
+      ++count;
+    }
+  }
+
+  static std::vector<const clang::Decl *>
+  declaredBy(const clang::Decl *declaration) {
+    if (declaration == nullptr)
+      return {};
+    return {declaration};
   }
 
   /// §2: which locals are owners (declared so, or given the result of a
@@ -2401,9 +2849,9 @@ private:
   /// Whether `unnamed`, which lies in `region`, may be the owner place
   /// `named` is (`it->name`, with `it` taken from `b->it`, and
   /// `b->it->name`): the same members of what they are in.
-  [[nodiscard]] bool mayBe(const Located &unnamed,
-                           llvm::ArrayRef<Anchor> region,
-                           const Place &named) const {
+  [[nodiscard]] static bool mayBe(const Located &unnamed,
+                                  llvm::ArrayRef<Anchor> region,
+                                  const Place &named) {
     if (!inRegion(region, named))
       return false;
     const llvm::ArrayRef<std::uintptr_t> a = inBlock(unnamed.place.path);
@@ -4384,38 +4832,6 @@ private:
         break;
       }
     }
-    // A pointer to owners goes only where the parameter says so, or where
-    // it is read only (`T *const *`).
-    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
-      const clang::QualType parameter = parameterType(call, i);
-      const clang::Expr *argument = call.getArg(i)->IgnoreParenImpCasts();
-      const clang::QualType given = argument->getType();
-      const auto *declared = llvm::dyn_cast<clang::DeclRefExpr>(argument);
-      const auto *member = llvm::dyn_cast<clang::MemberExpr>(argument);
-      clang::QualType source = given;
-      if (declared != nullptr)
-        source = declared->getDecl()->getType();
-      else if (member != nullptr)
-        source = member->getMemberDecl()->getType();
-      if (parameter.isNull() || !parameter->isPointerType() ||
-          !source->isPointerType() || !isOwnerType(source->getPointeeType()))
-        continue;
-      const clang::QualType pointee = parameter->getPointeeType();
-      if (isOwnerType(pointee) || pointee.isConstQualified() ||
-          pointee->isVoidType())
-        continue;
-      error(argument->getExprLoc(), rule::OwnerSource,
-            "'" + text(argument) + "' points to owners and parameter " +
-                std::to_string(i + 1) + " of '" + calleeName(call) +
-                "' does not say so: the callee could overwrite one",
-            {},
-            "declare the parameter 'T *WEAVEC_OWNED *', or 'T *const *' if "
-            "it only reads them",
-            Want{.kind = Want::Kind::Owned,
-                 .declaration = parameterOf(call, i),
-                 .subjects = {},
-                 .depth = 1});
-    }
     const clang::VarDecl *result = resultLocal(call);
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       const Argument &argument = arguments[i];
@@ -5258,6 +5674,43 @@ void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
   if (!ownershipRules)
     return;
   Ownership(ast, function, unit, report, summaries, fixes).run();
+}
+
+void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
+                       const RuleReport &report) {
+  if (!ownershipRules)
+    return;
+  const std::function<void(clang::QualType, const clang::Expr *)> visit =
+      [&](clang::QualType type, const clang::Expr *value) {
+        if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(value)) {
+          if (const auto *form = list->getSemanticForm())
+            list = form;
+          unsigned index = 0;
+          if (const auto *array = type->getAsArrayTypeUnsafe()) {
+            for (const clang::Expr *each : list->inits())
+              visit(array->getElementType(), each);
+          } else if (const clang::FieldDecl *member =
+                         list->getInitializedFieldInUnion()) {
+            if (list->getNumInits() != 0)
+              visit(member->getType(), list->getInit(0));
+          } else if (const clang::RecordDecl *record =
+                         type->getAsRecordDecl()) {
+            for (const clang::FieldDecl *field : record->fields())
+              if (!field->isUnnamedBitField() && index < list->getNumInits())
+                visit(field->getType(), list->getInit(index++));
+          }
+          return;
+        }
+        if (type->isFunctionPointerType())
+          checkFunctionPointer(
+              type, value, ast,
+              [&](clang::SourceLocation at, const std::string &message,
+                  const std::string &note) {
+                report(at, rule::OwnerSource, message, {}, note);
+              });
+      };
+  if (const clang::Expr *value = global.getInit())
+    visit(global.getType(), value);
 }
 
 } // namespace weavec::frontend

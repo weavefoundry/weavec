@@ -1850,6 +1850,41 @@ A borrowed parameter, the address of a local or a global, a string literal and a
 
 Assign a struct that holds owners as a struct, `*a = *b`, which moves them.
 
+The elements of an array are owners where the pointer to it goes and where it comes from, or in neither:
+
+```c rejected
+struct entry { int id; };
+void drop_all(struct entry *WEAVEC_OWNED *WEAVEC_COUNTED_BY(n) list, int n);
+struct index { struct entry **WEAVEC_COUNTED_BY(n) found; int n; };
+void index_clear(struct index *x) {
+  drop_all(x->found, x->n);
+}
+```
+
+Here `found` holds references to entries that something else releases. If it owned them, its declaration would say `struct entry *WEAVEC_OWNED *`. A function that only reads the elements takes `struct entry *const *`, which accepts both. A local that does not say, `struct entry **p = list;`, is what it is given.
+
+A function pointer's type says what its functions take over:
+
+```c rejected
+struct entry { int id; };
+void entry_free(struct entry *WEAVEC_OWNED e);
+struct ops { void (*done)(struct entry *e); };
+void finish(struct entry *WEAVEC_OWNED e) {
+  struct ops heap = {entry_free};
+  heap.done(e);
+}
+```
+
+```c accepted
+struct entry { int id; };
+void entry_free(struct entry *WEAVEC_OWNED e);
+struct ops { void (*done)(struct entry *WEAVEC_OWNED e); };
+void finish(struct entry *WEAVEC_OWNED e) {
+  struct ops heap = {entry_free};
+  heap.done(e);
+}
+```
+
 ## owner-path
 
 What an object owns is changed only from the pointer that owns the object. Other pointers to it, such as a `prev` or `parent` field, can only read.
