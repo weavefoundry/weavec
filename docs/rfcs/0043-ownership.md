@@ -1791,6 +1791,25 @@ conversion agents reported (S7). They override the body.
     the allocator. Tests `test/Safe/ownership-mapping.c`,
     `test/Guards/munmap-heap.c`.
 
+80. **Two elements of one array (§5 rule 2).** An element is a place the
+    function does not name, so that giving up one ended every borrow below the
+    array: `y = x->kids[i]; z = x->kids[i + 1]; x->kids[i + 1] = NULL;` ended
+    `y`, as the nodes of every B-tree are merged. A borrow of an element's
+    block now remembers the element as written, and stays where another one is
+    given up whose index differs from its own by a constant other than zero, or
+    where what is given up is below the block of such a one: no two owners hold
+    one block. It forgets the element when something that its text names is
+    assigned or declared again, when an element of that array is moved within
+    it, when a call is given a struct or an array of pointers that it may
+    change (`qsort`, `memmove`, a function of the program), when the block is
+    given to another owner, and where two paths join with two of them. An
+    element counts only when it is reached from a local whose address is not
+    taken, through owners and arrays, and its index is made of such locals and
+    constants: a member in the index is one that a call may change. An array
+    below a block of another element is not the array that element is in, so
+    that shifting the child's own children leaves the parent's as they are.
+    Test `test/Safe/ownership-other-element.c`.
+
 ## Measured gates
 
 Measured on darwin-arm64 (Homebrew LLVM 23.1, `dev` preset) on 2026-11-11.

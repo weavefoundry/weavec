@@ -82,10 +82,10 @@ int tail_first(struct queue *q, struct node *WEAVEC_OWNED n) {
   q->tail = q->head;
   return 0;
 }
-int released_element(struct inner *p, int i) {
+int released_element(struct inner *p, int i, int j) {
   struct inner *y = p->kids[i];
-  free(p->kids[i + 1]);
-  p->kids[i + 1] = NULL;
+  free(p->kids[j]);
+  p->kids[j] = NULL;
   return y->n; // expected-error {{'y' points into what 'p->kids[...]' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
 }
 int stored_element(struct inner *p, int i) {

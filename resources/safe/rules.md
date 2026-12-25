@@ -2627,6 +2627,22 @@ There are three ways to fix it:
 
 Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change. That includes a `void *`, such as the context of a callback.
 
+Two elements of one array are told apart when their indexes differ by a constant and are made of locals and constants. Taking out `x->kids[i + 1]` leaves what you hold of `x->kids[i]` alone:
+
+```c accepted
+struct node { int n; struct node *WEAVEC_OWNED kids[8]; };
+void node_free(struct node *WEAVEC_OWNED x);
+void merge(struct node *x, int i) {
+  struct node *left = x->kids[i];
+  struct node *right = x->kids[i + 1];
+  x->kids[i + 1] = NULL;
+  left->n += right->n;
+  node_free(right);
+}
+```
+
+With an index that may be the same one, such as `x->kids[j]`, `left` ends.
+
 A local struct is followed in the same way, by its `WEAVEC_BORROWED` fields:
 
 ```c rejected
