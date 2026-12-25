@@ -1354,15 +1354,15 @@ struct FixPlanner::Impl {
   static std::optional<clang::SourceLocation> sigil(clang::TypeLoc type,
                                                     unsigned behind = 0) {
     for (unsigned depth = 0; !type.isNull() && depth < 16; ++depth) {
-      if (auto qualified = type.getAs<clang::QualifiedTypeLoc>())
+      if (auto qualified = type.getAs<clang::QualifiedTypeLoc>()) {
         type = qualified.getUnqualifiedLoc();
-      else if (auto attributed = type.getAs<clang::AttributedTypeLoc>())
+      } else if (auto attributed = type.getAs<clang::AttributedTypeLoc>()) {
         type = attributed.getModifiedLoc();
-      else if (auto macro = type.getAs<clang::MacroQualifiedTypeLoc>())
+      } else if (auto macro = type.getAs<clang::MacroQualifiedTypeLoc>()) {
         type = macro.getInnerLoc();
-      else if (auto parens = type.getAs<clang::ParenTypeLoc>())
+      } else if (auto parens = type.getAs<clang::ParenTypeLoc>()) {
         type = parens.getInnerLoc();
-      else if (auto array = type.getAs<clang::ArrayTypeLoc>()) {
+      } else if (auto array = type.getAs<clang::ArrayTypeLoc>()) {
         type = array.getElementLoc();
         behind -= behind != 0 ? 1 : 0;
       } else if (auto pointer = type.getAs<clang::PointerTypeLoc>()) {
@@ -1370,12 +1370,13 @@ struct FixPlanner::Impl {
           return pointer.getStarLoc();
         type = pointer.getPointeeLoc();
         --behind;
-      } else if (auto reference = type.getAs<clang::LValueReferenceTypeLoc>())
+      } else if (auto reference = type.getAs<clang::LValueReferenceTypeLoc>()) {
         return reference.getAmpLoc();
-      else if (auto moved = type.getAs<clang::RValueReferenceTypeLoc>())
+      } else if (auto moved = type.getAs<clang::RValueReferenceTypeLoc>()) {
         return moved.getAmpAmpLoc();
-      else
+      } else {
         return std::nullopt;
+      }
     }
     return std::nullopt;
   }
@@ -1862,14 +1863,35 @@ struct FixPlanner::Impl {
       if (llvm::any_of(values[variable], [&](const clang::Expr *value) {
             return givesOwner(value);
           })) {
-        found.fresh = true;
-        return;
+        // The elements of an array it allocates are what it says they are.
+        if (depth != 0)
+          add(variable);
+        found.fresh = depth == 0;
+        if (found.fresh)
+          return;
       }
       if (depth == 0)
         found.locals.push_back(variable);
       for (const clang::Expr *value : values[variable])
         owners(value, function, depth, found);
     }
+  }
+
+  /// Whether `local` is given what it points to: `p = p->next`.
+  static bool walks(const clang::VarDecl &local,
+                    const clang::FunctionDecl *function) {
+    LocalValues values;
+    if (function != nullptr)
+      localValues(function->getBody(), values);
+    return llvm::any_of(values[&local], [&](const clang::Expr *value) {
+      const auto *member =
+          llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenCasts());
+      const auto *base = member == nullptr
+                             ? nullptr
+                             : llvm::dyn_cast<clang::DeclRefExpr>(
+                                   member->getBase()->IgnoreParenImpCasts());
+      return base != nullptr && base->getDecl() == &local;
+    });
   }
 
   bool says(const Owner &owner, llvm::StringRef annotation) const {
@@ -1889,6 +1911,7 @@ struct FixPlanner::Impl {
             value == nullptr ? nullptr : value->IgnoreParenCasts());
         return reference == nullptr ? nullptr : reference->getDecl();
       }
+      // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
       bool VisitReturnStmt(clang::ReturnStmt *statement) {
         returned.insert(named(statement->getRetValue()));
         return true;
@@ -1901,6 +1924,7 @@ struct FixPlanner::Impl {
           stored.insert(named(binary->getRHS()));
         return true;
       }
+      // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     } results;
     // A visitor takes a mutable body, and does not change it.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
@@ -2052,6 +2076,45 @@ struct FixPlanner::Impl {
     return type;
   }
 
+  /// The members and variables this unit gives a string literal, which nothing
+  /// can release: they own nothing always.
+  struct Literals : clang::RecursiveASTVisitor<Literals> {
+    llvm::DenseSet<const clang::Decl *> given;
+
+    static bool literal(const clang::Expr *value) {
+      return value != nullptr &&
+             llvm::isa<clang::StringLiteral>(value->IgnoreParenCasts());
+    }
+    void give(const clang::Expr *target) {
+      const clang::Expr *e = target->IgnoreParenImpCasts();
+      while (const auto *subscript =
+                 llvm::dyn_cast<clang::ArraySubscriptExpr>(e))
+        e = subscript->getBase()->IgnoreParenImpCasts();
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+        given.insert(member->getMemberDecl()->getCanonicalDecl());
+      else if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e))
+        given.insert(named->getDecl()->getCanonicalDecl());
+    }
+    // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    bool VisitBinaryOperator(clang::BinaryOperator *binary) {
+      if (binary->getOpcode() == clang::BO_Assign && literal(binary->getRHS()))
+        give(binary->getLHS());
+      return true;
+    }
+    bool VisitVarDecl(clang::VarDecl *variable) {
+      if (literal(variable->getInit()))
+        given.insert(variable->getCanonicalDecl());
+      return true;
+    }
+    // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  };
+  std::optional<Literals> literals;
+  bool givenLiteral(const clang::Decl &declaration) {
+    if (!literals)
+      literals.emplace().TraverseDecl(ast.getTranslationUnitDecl());
+    return literals->given.contains(declaration.getCanonicalDecl());
+  }
+
   /// §2: WEAVEC_OWNED on what a block that is released, returned or stored
   /// in an owner comes from.
   std::vector<Planned> owned(const Want &want,
@@ -2071,8 +2134,12 @@ struct FixPlanner::Impl {
       return {};
     llvm::SmallVectorImpl<Owner> &found = reached.declared;
     // A local that is given only what owners have takes it from them.
-    if (llvm::all_of(found, [&](const Owner &owner) {
-          return says(owner, OwnedAnnotation);
+    // (One that walks a list, `p = p->next`, only looks.)
+    if (llvm::all_of(
+            found,
+            [&](const Owner &owner) { return says(owner, OwnedAnnotation); }) &&
+        !llvm::any_of(reached.locals, [&](const clang::VarDecl *local) {
+          return want.into && walks(*local, function);
         }))
       for (const clang::VarDecl *local : reached.locals)
         found.push_back({.declaration = local});
@@ -2081,7 +2148,8 @@ struct FixPlanner::Impl {
       const clang::QualType type = behind(owner.declaration, owner.depth);
       if (isLibrary(*pattern(owner.declaration)) || type.isNull() ||
           !type->isPointerType() || type->isFunctionPointerType() ||
-          hasAnnotation(annotationsOf(type, ast), OwnedAnnotation))
+          hasAnnotation(annotationsOf(type, ast), OwnedAnnotation) ||
+          givenLiteral(*owner.declaration))
         continue;
       const auto *parameter =
           llvm::dyn_cast<clang::ParmVarDecl>(owner.declaration);

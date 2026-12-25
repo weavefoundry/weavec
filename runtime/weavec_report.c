@@ -500,8 +500,7 @@ static int describeHeap(uintptr_t address) {
   return 1;
 }
 
-/* Whether the page holding `at` is mapped. */
-static int mapped(uintptr_t at) {
+int weavecRtMapped(uintptr_t at) {
   const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
   unsigned char resident;
   return mincore((void *)(at & ~(page - 1)), 1, (void *)&resident) == 0;
@@ -544,7 +543,7 @@ static int describeFrame(uintptr_t address) {
       continue;
     /* (Another thread's stack may have been unmapped since its shadow was
      * written.) */
-    if (!own && !mapped(at))
+    if (!own && !weavecRtMapped(at))
       return 0;
     if (words[0] != WeavecRtFrameMagic)
       continue;
@@ -1282,7 +1281,7 @@ void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
       put(&found, "the pointer has no declared bound and ");
       putHex(&found, lo);
       put(&found, " has no record (memory WeaveC did not allocate or "
-                  "define): one object; declare the bound of '");
+                  "define): one object, or one string; declare the bound of '");
       put(&found, declaration != NULL ? declaration : "the pointer");
       put(&found, "'");
     } else {

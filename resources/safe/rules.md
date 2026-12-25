@@ -1542,45 +1542,43 @@ private:
 
 ## string-index
 
-A string ends at its zero byte, and only reading it tells you where that is. So you can read the current byte and step forward. To jump to an index, get the length first.
+A string ends at its zero byte. You can index it and move through it as you like: its bound is found when the function runs, and an access past the end of its object stops the program.
 
-```c rejected
+```c accepted
 char at(const char *WEAVEC_NULL_TERMINATED s, size_t i) { return s[i]; }
-```
 
-```c accepted
-char at(const char *WEAVEC_NULL_TERMINATED s, size_t i) {
-  size_t n = strlen(s);
-  return i < n ? s[i] : 0;
+const char *WEAVEC_NULL_TERMINATED skip(const char *WEAVEC_NULL_TERMINATED WEAVEC_LIFETIMEBOUND s) {
+  s += strspn(s, " ");
+  return s;
 }
 ```
 
-After `size_t n = strlen(s);`, `s` has that length until you assign it again. When you step over a byte, do it in the branch that tested it:
+It is an error in two places. Under `-fweavec-safe-bounds=declared` no bound is found, so get the length first: after `size_t n = strlen(s);`, `s` has that length until you assign it again. And in C++, a pointer that `c_str()` returned points inside the library's object, where no bound is found: index the `std::string` or make a `std::string_view`.
 
-```c accepted
-size_t spaces(const char *WEAVEC_NULL_TERMINATED s) {
-  size_t n = 0;
-  while (*s != 0) {
-    n += *s == ' ';
-    s++;
-  }
-  return n;
+```cpp rejected
+#include <string>
+char last(const std::string &s) {
+  const char *p = s.c_str();
+  return p[s.size() - 1];
 }
 ```
 
-### In C++
-
-The same for a `WEAVEC_NULL_TERMINATED` pointer, and for what `c_str()` returns. To index it, make a `std::string_view` from it.
+```cpp accepted
+#include <string>
+char last(const std::string &s) { return s.back(); }
+```
 
 ## string-write
 
-A string is read-only in safe code. If you overwrite its zero byte, everyone who reads it runs past the end. If you write to a buffer, declare its count.
+A string is read-only in safe code. If you overwrite its zero byte, everyone who reads it runs past the end. A pointer you write through is a buffer: leave the annotation out, and its bound is found when the function runs, or declare its count.
 
 ```c rejected
 void trim(char *WEAVEC_NULL_TERMINATED s) { s[0] = 0; }
 ```
 
 ```c accepted
+void cut(char *s) { s[0] = 0; }
+
 void trim(char *WEAVEC_COUNTED_BY(cap) s, size_t cap) {
   if (cap > 0)
     s[0] = 0;
@@ -2987,7 +2985,7 @@ In a file compiled with `-fweavec-safe`, these warnings of Clang's are errors:
 | --- | --- |
 | `-Wreturn-type` | A path returns no value |
 | `-Winvalid-noreturn` | A `noreturn` function returns |
-| `-Wformat`, `-Wformat-security` | A format does not match its arguments, or is not a literal |
+| `-Wformat`, `-Wformat-security`, `-Wformat-nonliteral` | A format does not match its arguments, or is not a literal, so nothing can compare them. A function that takes a format says `__attribute__((format(printf, 1, 2)))` |
 | `-Wunsequenced` | One expression changes an object twice, in no fixed order |
 | `-Wdeprecated-non-prototype` | In C, a call of a function declared without parameters |
 

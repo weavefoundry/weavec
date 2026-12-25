@@ -2,7 +2,7 @@
 // unless WEAVEC_ESCAPES; it is returned only through a lifetimebound
 // parameter. The address of a local may be kept, which places the local on
 // the heap (§6), but not returned (amendment 20).
-// RUN: %weavec_cc -fsyntax-only -Wno-return-stack-address -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cc -fsyntax-only -ferror-limit=0 -Wno-return-stack-address -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stddef.h>
 #include <stdlib.h>

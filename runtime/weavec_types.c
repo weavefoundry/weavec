@@ -777,6 +777,27 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
   return bounds;
 }
 
+/* Amendment 41: one past the zero byte that ends the string at `address`, in
+ * memory with no record (`strerror`, `setlocale`: the C library's own data),
+ * or one past its first byte when what is there does not end in one before
+ * memory that is poisoned or not mapped. */
+static uintptr_t stringEnd(uintptr_t address) {
+  const uintptr_t page = 4096;
+  uintptr_t at = address;
+  if (!__weavec_rt_range_ok(address, 1) || !weavecRtMapped(address))
+    return address + 1;
+  for (;;) {
+    const size_t room = (size_t)(page - (at & (page - 1)));
+    const size_t length = strnlen((const char *)at, room);
+    at += length;
+    if (length < room)
+      return __weavec_rt_range_ok(address, at + 1 - address) ? at + 1
+                                                             : address + 1;
+    if (!__weavec_rt_range_ok(at, 1) || !weavecRtMapped(at))
+      return address + 1;
+  }
+}
+
 struct __weavec_rt_bounds
 weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
                   struct __weavec_rt_question *question) {
@@ -791,8 +812,11 @@ weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
       (question->flags & WeavecRtQuestionResolved) == 0)
     resolveQuestion(question, element);
   bounds = boundOf(address, element, &record, &whole, &wholeType);
-  if (record == 0)
+  if (record == 0) {
     weavecRtCount(WeavecRtStatBoundsNone);
+    if (element->size == 1 && plainScalar(element))
+      bounds.high = stringEnd(address);
+  }
   /* Section 7: the block's type, for the short path's next answer. */
   if (wholeType != 0 && question != NULL)
     __atomic_store_n(&question->type, wholeType, __ATOMIC_RELAXED);

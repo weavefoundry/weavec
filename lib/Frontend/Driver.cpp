@@ -613,9 +613,9 @@ static bool applyAsanCompat(clang::CompilerInstance &compiler,
 /// between (amendment); in C, a call through a declaration without a
 /// prototype.
 static void promoteSafeWarnings(clang::DiagnosticsEngine &diagnostics, bool c) {
-  llvm::SmallVector<llvm::StringRef, 6> groups{
-      "return-type", "invalid-noreturn", "format", "format-security",
-      "unsequenced"};
+  llvm::SmallVector<llvm::StringRef, 7> groups{
+      "return-type",     "invalid-noreturn",  "format",
+      "format-security", "format-nonliteral", "unsequenced"};
   if (c)
     groups.push_back("deprecated-non-prototype");
   for (const llvm::StringRef group : groups)

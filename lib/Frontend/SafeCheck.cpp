@@ -285,14 +285,14 @@ static void pointersAt(clang::QualType type, std::uint64_t offset,
         ast.getTypeSizeInChars(array->getElementType()).getQuantity());
     for (std::uint64_t i = 0;
          i < array->getZExtSize() && out.size() < MaxResultPointers; ++i)
-      pointersAt(array->getElementType(), offset + i * stride, ast, out,
+      pointersAt(array->getElementType(), offset + (i * stride), ast, out,
                  depth + 1);
   } else if (const auto *record = type->getAsRecordDecl()) {
     const clang::ASTRecordLayout &layout =
         ast.getASTRecordLayout(record->getDefinition());
     for (const clang::FieldDecl *field : record->getDefinition()->fields())
       pointersAt(field->getType(),
-                 offset + layout.getFieldOffset(field->getFieldIndex()) / 8,
+                 offset + (layout.getFieldOffset(field->getFieldIndex()) / 8),
                  ast, out, depth + 1);
   }
 }
@@ -1721,6 +1721,8 @@ private:
   /// address of a pointer field; variables assigned after their
   /// initialization; variables whose string `strlen` measures.
   llvm::DenseSet<const clang::VarDecl *> localStrings;
+  /// Those that may hold what `c_str()` gives.
+  llvm::DenseSet<const clang::VarDecl *> libraryStrings;
   llvm::DenseSet<const clang::VarDecl *> localFieldAddresses;
   llvm::DenseSet<const clang::VarDecl *> reassigned;
   llvm::DenseSet<const clang::VarDecl *> assignedOnce;
@@ -1763,6 +1765,11 @@ private:
         for (const clang::Expr *value : values) {
           if (!localStrings.contains(variable) && nullTerminated(value)) {
             localStrings.insert(variable);
+            changed = true;
+          }
+          if (cxx && !libraryStrings.contains(variable) &&
+              libraryString(value)) {
+            libraryStrings.insert(variable);
             changed = true;
           }
           if (!localFieldAddresses.contains(variable) &&
@@ -2414,6 +2421,31 @@ private:
     return false;
   }
 
+  /// Whether `expression` may be a string inside an object of the library
+  /// (`c_str()`), which no record of the program bounds.
+  bool libraryString(const clang::Expr *expression) const {
+    const clang::Expr *e = expression->IgnoreParenCasts();
+    if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
+      const auto *variable =
+          llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      return variable != nullptr && libraryStrings.contains(variable);
+    }
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e))
+      return libraryString(op->getLHS()) || libraryString(op->getRHS());
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e))
+      return op->isIncrementDecrementOp() && libraryString(op->getSubExpr());
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e))
+      return libraryString(conditional->getTrueExpr()) ||
+             libraryString(conditional->getFalseExpr());
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(e);
+    if (call == nullptr)
+      return false;
+    const auto [qualified, member] = libraryMember(*call);
+    return !qualified.empty() && core::LibrarySpec::shipped().classMember(
+                                     qualified, "strings", member);
+  }
+
   /// An integer constant that moves a string pointer forward (or not at
   /// all): `negated` for a subtraction.
   bool forwardConstant(const clang::Expr *offset, bool negated) const {
@@ -2443,6 +2475,11 @@ private:
               .expression = pointer,
               .keeper = nullptr,
               .subjects = {}});
+    // RFC 0056 amendment 40: its bound is found, as an undeclared one's is.
+    if (!libraryString(pointer) &&
+        found(at, pointer, rule::StringIndex,
+              "points into a string and is indexed or offset"))
+      return;
     report(at, rule::StringIndex,
            "'" + text(pointer) +
                "' points into a string and is indexed or moved by a "
@@ -2477,8 +2514,13 @@ private:
            "store through '" + text(base) +
                "', which points into a string: safe code only reads a "
                "string",
-           "take the buffer and its size to write it: "
-           "'char *WEAVEC_COUNTED_BY(cap) s, size_t cap'");
+           unit.foundBounds
+               ? "a pointer that is written is not declared a string: leave "
+                 "WEAVEC_NULL_TERMINATED out, and its bound is found when the "
+                 "function runs, or take its size: 'char "
+                 "*WEAVEC_COUNTED_BY(cap) s, size_t cap'"
+               : "take the buffer and its size to write it: "
+                 "'char *WEAVEC_COUNTED_BY(cap) s, size_t cap'");
   }
 
   /// RFC 0042 `call-args`: a pointer to one object

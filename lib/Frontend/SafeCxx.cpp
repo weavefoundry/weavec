@@ -153,12 +153,13 @@ private:
         return false;
     }
     if (const auto *construct =
-            llvm::dyn_cast<clang::CXXConstructExpr>(statement))
-      if (!body(*construct->getConstructor()) ||
-          llvm::any_of(construct->arguments(), [&](const clang::Expr *given) {
-            return viewsTemporary(*construct, given);
-          }))
-        return false;
+            llvm::dyn_cast<clang::CXXConstructExpr>(statement);
+        construct != nullptr &&
+        (!body(*construct->getConstructor()) ||
+         llvm::any_of(construct->arguments(), [&](const clang::Expr *given) {
+           return viewsTemporary(*construct, given);
+         })))
+      return false;
     return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
       return leaves(child, inner);
     });

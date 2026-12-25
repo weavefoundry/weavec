@@ -318,7 +318,7 @@ hands to something that reads past its first object has a bound, a range
    (§3).
 
 A pointer declared `WEAVEC_NULL_TERMINATED` is a string as before, with
-`string-index` and `string-write`. A `char *` with no annotation is not a
+`string-write` (and `string-index`: amendment 40). A `char *` with no annotation is not a
 string: its found bound is its object's bytes, which may be read and, if
 the pointer is not to `const`, written.
 
@@ -661,7 +661,7 @@ weavec: the bounds were found: <the object's paragraph, as a guard's report give
 or, with no record,
 
 ```
-weavec: the pointer has no declared bound and <address> has no record (memory WeaveC did not allocate or define): one object; declare the bound of '<declaration>'
+weavec: the pointer has no declared bound and <address> has no record (memory WeaveC did not allocate or define): one object, or one string; declare the bound of '<declaration>'
 ```
 
 or, for a released block, `weavec: the bounds were found: the block was
@@ -783,8 +783,6 @@ int main(void) {
 
 ## Future work
 
-- **Declared strings indexed** (`string-index`): the found bound of the
-  string's object could replace the `strlen` the rule asks for.
 - **Variadic functions of the program** (499 errors): a call checked
   against a `format` attribute, as the library's rows are.
 - **A bound for a result**, passed back as §6 passes parameters, if the
@@ -805,7 +803,8 @@ Accepted as drafted on 2026-12-03.
   type that the runtime's records show (§3), asked once for an arrival
   whose bound is needed (§2). `index-single` and `call-args` are narrowed
   to what §10 says.
-- **D3. No record is one object**, never believed, and the report says
+- **D3. No record is one object** (or one string: amendment 41), never
+  believed, and the report says
   what to declare.
 - **D4. Declarations keep their meaning and are never required.**
 - **D5. A safe caller passes the bounds it holds** to a safe body through
@@ -1070,6 +1069,29 @@ building it and from what S0 and the gates found. They override the body.
     address is a constant that does not); the limit is now the rest of the
     marked object where there is one. A row passed to a library function
     (`memset(m[0], 0, sizeof m)`) is bounded by the whole array.
+40. **A declared string that is indexed has a found bound.** Adding
+    `WEAVEC_NULL_TERMINATED` to a parameter made `s[i]` and
+    `s += strspn(s, " ")` errors that the same code without it did not
+    have, so an annotation could only cost. A declared string is now an
+    arrival when the function indexes or steps it by a variable or backward,
+    with no `strlen` of it before; one that is read at constant offsets and
+    stepped forward by constants is a string as before, and asks nothing.
+    `string-index` remains under
+    `-fweavec-safe-bounds=declared`, and for what `c_str()` returns
+    (amendment 37: the library's object is not in the records).
+41. **A string with no record reaches to its end** (D3 narrowed). The
+    strings the C library keeps (`strerror`, `ctime`, `setlocale`,
+    `localeconv()->decimal_point`) are in no record, so `strlen` of one, or
+    `message[i]`, stopped a correct program at the string's second byte.
+    Where a pointer to bytes (`char`, `unsigned char`) points into memory
+    with no record, its bound is one past the zero byte that ends the string
+    there, when one comes before memory that is poisoned or not mapped, and
+    one byte otherwise. That is what every library function that takes a
+    string reads, declared or not. The report says "one object, or one
+    string". Any other pointer into such memory still has one object.
+    Bytes that are not a string and have no record (a mapped file) are
+    bounded by the first zero byte that follows them, which can be in the
+    next mapping: declare the size of those.
 
 ## Measured gates
 

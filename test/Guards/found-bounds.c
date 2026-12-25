@@ -123,7 +123,7 @@ WEAVEC_GUARDED __attribute__((noinline)) char dynamic(long n, long i) {
 // NORECORD: weavec: pointer-out-of-bounds at {{.*}}found-bounds.c:[[@LINE-63]]:{{[0-9]+}}: read of 4 bytes at
 // NORECORD-NEXT: #0 {{.*}} in element
 // NORECORD: is 0 bytes after the 4-byte bounds of the pointer at
-// NORECORD-NEXT: weavec: the pointer has no declared bound and 0x{{[0-9a-f]+}} has no record (memory WeaveC did not allocate or define): one object; declare the bound of 'p'
+// NORECORD-NEXT: weavec: the pointer has no declared bound and 0x{{[0-9a-f]+}} has no record (memory WeaveC did not allocate or define): one object, or one string; declare the bound of 'p'
 
 // RELEASED: weavec: pointer-out-of-bounds at {{.*}}found-bounds.c:[[@LINE+5]]:{{[0-9]+}}: read of 4 bytes at
 // RELEASED: bounds of the pointer at

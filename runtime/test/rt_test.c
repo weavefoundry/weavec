@@ -2979,6 +2979,24 @@ static void foundReleased(void) {
                          (uintptr_t)foundBlock, &trapSite, &aQuestion);
 }
 
+static void testBoundForeignString(void) {
+  /* Bytes with no record: a string reaches to its zero byte, across pages;
+   * what does not end before memory that is not mapped is one byte, and
+   * any other element is one object. */
+  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  char *base = (char *)mmap(NULL, 3 * page, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  makeBoundLayouts();
+  CHECK(base != MAP_FAILED);
+  CHECK(munmap(base + 2 * page, page) == 0);
+  memset(base, 'x', 2 * page);
+  CHECK(boundIs(base + 7, &byteLayout, base + 7, 1));
+  base[page + 9] = 0;
+  CHECK(boundIs(base + 7, &byteLayout, base + 7, page + 3));
+  CHECK(boundIs(base + 8, &packetLayout.head, base + 8, 8));
+  CHECK(munmap(base, 2 * page) == 0);
+}
+
 static void testBoundReports(void) {
   /* The three forms of a found bound's report: the object the records
    * gave, memory with no record and the declaration to bound, a released
@@ -2998,7 +3016,7 @@ static void testBoundReports(void) {
   CHECK(strstr(text, "weavec: the pointer has no declared bound and 0x") !=
         NULL);
   CHECK(strstr(text, " has no record (memory WeaveC did not allocate or "
-                     "define): one object; declare the bound of 'p'\n") !=
+                     "define): one object, or one string; declare the bound of 'p'\n") !=
         NULL);
   free(foundBlock);
   outputOf(foundReleased, text, sizeof text);
@@ -3272,6 +3290,7 @@ static const struct {
     {"bound-guarded-frames", testBoundGuardedFrames},
     {"bound-shared-frames", testBoundSharedFrames},
     {"bound-empty-element", testBoundEmptyElement},
+    {"bound-foreign-string", testBoundForeignString},
     {"bound-reports", testBoundReports},
     {"foreign-watch", testForeignWatch},
     {"foreign-watch-nested", testForeignWatchNested},

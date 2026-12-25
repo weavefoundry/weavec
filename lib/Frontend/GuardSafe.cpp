@@ -558,9 +558,7 @@ static void endAtReturns(llvm::IntrinsicInst &end, unsigned depth = 0) {
     // (Two edges of a switch to one block stay one.)
     llvm::BasicBlock *before = llvm::BasicBlock::Create(
         end.getContext(), "", end.getFunction(), successor);
-    // The block owns its branch.
-    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
-    llvm::UncondBrInst::Create(successor, before);
+    llvm::IRBuilder<>(before).CreateBr(successor);
     for (llvm::PHINode &phi : successor->phis()) {
       llvm::Value *value = phi.getIncomingValueForBlock(branch->getParent());
       while (phi.getBasicBlockIndex(branch->getParent()) >= 0)
@@ -739,7 +737,7 @@ private:
       const std::uint64_t stride =
           module.layout.getTypeAllocSize(array->getElementType())
               .getFixedValue();
-      if (offset / stride >= array->getNumElements())
+      if (stride == 0 || offset / stride >= array->getNumElements())
         return nullptr;
       return wordAt(builder,
                     builder.CreateExtractValue(
@@ -1657,7 +1655,7 @@ private:
     if (foundRoots.contains(value))
       return known[value] = ask(value);
     if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value)) {
-      const std::uint64_t size = *globalSize(global);
+      const std::uint64_t size = globalSize(global).value_or(0);
       constantSizes[value] = {.bytes = size, .mayBeNull = false};
       Bounds bounds{
           .lo = global,
@@ -1776,6 +1774,9 @@ private:
       bytes =
           builder.CreateSelect(builder.CreateIsNull(call),
                                llvm::ConstantInt::get(module.i64, 0), bytes);
+    } else if (callee == nullptr) {
+      // (`rooted` accepts no other call: it would have no bytes.)
+      bytes = llvm::ConstantInt::get(module.i64, 0);
     } else if (callee->result.kind == PointerBounds::Kind::Single) {
       // RFC 0042 §6: the single result of a function that is not typed is
       // checked against the shadow; a typed one's checked its return.
@@ -1872,13 +1873,15 @@ private:
                 ? typedFieldOf(module, load->getPointerOperand())
                 : nullptr;
         if (field != nullptr && !field->count &&
-            field->field.kind == FieldBounds::Kind::NullTerminated)
+            field->field.kind == FieldBounds::Kind::NullTerminated &&
+            !foundRoots.contains(load))
           stringRoots.insert(load);
       } else if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
         const FunctionBounds *bounds = calleeBounds(module, *call);
         if (callee != nullptr && bounds != nullptr && typedCallee(*callee) &&
-            bounds->result.kind == PointerBounds::Kind::NullTerminated)
+            bounds->result.kind == PointerBounds::Kind::NullTerminated &&
+            !foundRoots.contains(call))
           stringRoots.insert(call);
       }
     }
@@ -1969,19 +1972,8 @@ private:
       for (llvm::User *user : pointer->users()) {
         // `strlen` itself, or the string marker GuardInsert made of it.
         auto *call = llvm::dyn_cast<llvm::CallInst>(user);
-        llvm::LibFunc libraryFunction{};
-        const auto *max =
-            call != nullptr && ModuleContext::markerOf(*call) == MarkerString
-                ? llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1))
-                : nullptr;
-        const bool length =
-            call != nullptr &&
-            ((max != nullptr && max->isAllOnesValue()) ||
-             (call->getCalledFunction() != nullptr &&
-              info.getLibFunc(*call->getCalledFunction(), libraryFunction) &&
-              libraryFunction == llvm::LibFunc_strlen));
-        if (length && call->getArgOperand(0) == pointer &&
-            tree.dominates(call, marker)) {
+        if (call != nullptr && measures(*call, info) &&
+            call->getArgOperand(0) == pointer && tree.dominates(call, marker)) {
           measured[marker] = call;
           break;
         }
@@ -2858,13 +2850,14 @@ private:
           argument->getDereferenceableBytes() != 0)
         return false;
       const PointerBounds *bounds = parameterOf(argument);
-      return bounds == nullptr || (!bounds->bounded() && !bounds->guarded);
+      return bounds == nullptr || declaredString(value) ||
+             (!bounds->bounded() && !bounds->guarded);
     }
     if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
       if (libraryTable(value))
         return false;
       const TypedField *field = typedFieldOf(module, load->getPointerOperand());
-      return field == nullptr ||
+      return field == nullptr || declaredString(value) ||
              (!field->count && field->field.kind == FieldBounds::Kind::Single);
     }
     if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value)) {
@@ -2876,10 +2869,89 @@ private:
       if (callee != nullptr && ModuleContext::isRuntimeName(callee->getName()))
         return false;
       const FunctionBounds *bounds = calleeBounds(module, *call);
-      return bounds == nullptr ||
+      return bounds == nullptr || declaredString(value) ||
              (!bounds->result.bounded() && !bounds->result.guarded);
     }
     return false;
+  }
+
+  /// Whether the declaration that `value` (a parameter, a load, a call's
+  /// result) comes from says that it points into a string.
+  bool declaredString(const llvm::Value *value) {
+    if (const PointerBounds *bounds = parameterOf(value))
+      return bounds->kind == PointerBounds::Kind::NullTerminated;
+    if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
+      const TypedField *field = typedFieldOf(module, load->getPointerOperand());
+      return field != nullptr && !field->count &&
+             field->field.kind == FieldBounds::Kind::NullTerminated;
+    }
+    if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value)) {
+      const FunctionBounds *callee = calleeBounds(module, *call);
+      return callee != nullptr &&
+             callee->result.kind == PointerBounds::Kind::NullTerminated;
+    }
+    return false;
+  }
+
+  /// Amendment 40: whether the function indexes or steps `leaf`, a declared
+  /// string, by a variable or backward, where no `strlen` of it measured the
+  /// string before. A string read at constant offsets and stepped forward by
+  /// constants stays one (findStrings).
+  bool neededString(const llvm::Value *leaf) {
+    const llvm::TargetLibraryInfoImpl library(module.module.getTargetTriple());
+    const llvm::TargetLibraryInfo info(library);
+    llvm::SmallVector<const llvm::CallInst *, 2> lengths;
+    for (const llvm::User *user : leaf->users())
+      if (const auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->arg_size() != 0 &&
+          call->getArgOperand(0) == leaf && measures(*call, info))
+        lengths.push_back(call);
+    std::optional<llvm::DominatorTree> tree;
+    llvm::SmallVector<std::pair<const llvm::Value *, bool>, 16> work{
+        {leaf, true}};
+    llvm::SmallPtrSet<const llvm::Value *, 16> seen{leaf};
+    while (!work.empty()) {
+      // (`plain`: made from the leaf by arithmetic alone.)
+      const auto [value, plain] = work.pop_back_val();
+      for (const llvm::Use &use : value->uses()) {
+        const auto *user = llvm::dyn_cast<llvm::Instruction>(use.getUser());
+        const auto *gep = llvm::dyn_cast_or_null<llvm::GetElementPtrInst>(user);
+        if (gep != nullptr && gep->getPointerOperand() == value) {
+          llvm::APInt offset(64, 0);
+          if (!gep->accumulateConstantOffset(module.layout, offset) ||
+              offset.isNegative()) {
+            if (!lengths.empty() && !tree)
+              tree.emplace(function);
+            if (!plain ||
+                llvm::none_of(lengths, [&](const llvm::CallInst *length) {
+                  return tree->dominates(length, gep);
+                }))
+              return true;
+          }
+        } else if (!llvm::isa_and_nonnull<llvm::PHINode>(user) &&
+                   (!llvm::isa_and_nonnull<llvm::SelectInst>(user) ||
+                    use.getOperandNo() == 0)) {
+          continue;
+        }
+        if (seen.insert(user).second)
+          work.emplace_back(user, plain && gep != nullptr);
+      }
+    }
+    return false;
+  }
+
+  /// Whether `call` is `strlen`, or the string marker GuardInsert made of it.
+  static bool measures(const llvm::CallInst &call,
+                       const llvm::TargetLibraryInfo &info) {
+    if (ModuleContext::markerOf(call) == MarkerString) {
+      const auto *max =
+          llvm::dyn_cast<llvm::ConstantInt>(call.getArgOperand(1));
+      return max != nullptr && max->isAllOnesValue();
+    }
+    llvm::LibFunc known{};
+    return call.getCalledFunction() != nullptr &&
+           info.getLibFunc(*call.getCalledFunction(), known) &&
+           known == llvm::LibFunc_strlen;
   }
 
   /// The bytes of the one object `value`, an arrival, is believed to point
@@ -3122,7 +3194,9 @@ private:
     for (const llvm::Value *leaf : arrived) {
       const auto layout =
           safe.layouts.find(safe.arrivals[arrivalOf.lookup(leaf)].layout);
-      if (layout == safe.layouts.end() || !needed(leaf, layout->second.size))
+      if (layout == safe.layouts.end() ||
+          !(declaredString(leaf) ? neededString(leaf)
+                                 : needed(leaf, layout->second.size)))
         continue;
       foundRoots.insert(leaf);
       // The pointer is still believed to point to one object of its type
