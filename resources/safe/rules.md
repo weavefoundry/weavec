@@ -649,7 +649,7 @@ struct lexer { const char *WEAVEC_BORROWED at; struct token token; };
 void begin(struct lexer *l) { l->token.start = l->at; }
 ```
 
-A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into:
+A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into. (Mark it all the same if a caller changes what the result owns: see [`owner-path`](#owner-path).)
 
 ```c accepted
 static const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
@@ -2133,7 +2133,7 @@ int push(struct queue *q, int v) {
 
 If that owner still holds a block, the block is leaked, and the compiler does not see it.
 
-To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
+To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. `weavec fix` writes that where the function's body shows it. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
 A pointer to `const` does not change owners either.
 

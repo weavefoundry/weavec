@@ -1619,6 +1619,16 @@ conversion agents reported (S7). They override the body.
     says that the queue is empty where `pop` returns null: `while ((n =
     pop(q))) node_free(n);` leaves an empty queue. Test
     `test/Safe/ownership-outcomes.c`.
+43. **What a call returns, given to another (§5 rule 3, `owner-path`).**
+    `set(find(t, 1), "x")` was not followed: `find`'s result, below what `t`
+    owns, was given to a function that may change it, and a borrow of the old
+    name lived on, whether `find` marks its parameter `WEAVEC_LIFETIMEBOUND` or
+    not. Marked, the call may now change what the argument reaches, as if it
+    were given that; not marked, the result is a reference, as when a local
+    holds it first, if `find`'s body shows that it is below its parameter. Each
+    arm of a `?:` is read so. (A function that returns no such pointer, as one
+    that gives the address of a global, is read as before.) Test
+    `test/Safe/owner-path-found.c`.
 
 ## Measured gates
 

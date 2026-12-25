@@ -144,6 +144,7 @@ struct Want {
   /// Other declarations the rule read.
   std::vector<const clang::Decl *> subjects;
   /// `Owned`: `expression` is given to an owner, which `subjects` says.
+  /// `Lifetime`: the function's flow shows that its result is below it.
   bool into = false;
   /// `Owned`: of `declaration`'s pointer behind this many others.
   unsigned depth = 0;
@@ -292,6 +293,15 @@ struct OwnerSummary {
   std::map<std::pair<const clang::FunctionDecl *, unsigned>,
            std::set<std::vector<std::uintptr_t>>>
       given;
+  /// The parameters that what it returns, other than null, is below on some
+  /// path; `unlent`, on some path it is not known to be below any (RFC 0061
+  /// amendment 6).
+  std::set<unsigned> lends;
+  bool unlent = false;
+  [[nodiscard]] const std::set<unsigned> &lent() const {
+    static const std::set<unsigned> None;
+    return settled && !unlent ? lends : None;
+  }
 };
 /// RFC 0043 amendment 39: the parameters below which a function of the unit
 /// may move, release or replace an owner, itself or through what it calls.

@@ -1932,7 +1932,7 @@ private:
       if (callee == nullptr)
         return {};
       for (unsigned i = 0; i < call->getNumArgs(); ++i) {
-        if (!resultPointsInto(*call, i))
+        if (!resultBelow(*call, i))
           continue;
         Located located = pointeeOf(call->getArg(i));
         if (!located.known)
@@ -2945,7 +2945,7 @@ private:
         value.call->getDirectCallee() != nullptr) {
       bool bound = false;
       for (unsigned i = 0; i < value.call->getNumArgs(); ++i)
-        if (resultPointsInto(*value.call, i)) {
+        if (resultBelow(*value.call, i)) {
           const clang::Expr *argument = value.call->getArg(i);
           const clang::QualType given =
               argument->IgnoreParenImpCasts()->getType();
@@ -3334,6 +3334,19 @@ private:
     return anchors;
   }
 
+  /// The values `expression` may have: its own, or those of the arms of a
+  /// `?:`.
+  static void eachArm(const clang::Expr &expression,
+                      llvm::function_ref<void(const clang::Expr &)> visit) {
+    const auto *conditional =
+        llvm::dyn_cast<clang::AbstractConditionalOperator>(
+            stripCasts(&expression));
+    if (conditional == nullptr)
+      return visit(expression);
+    eachArm(*conditional->getTrueExpr(), visit);
+    eachArm(*conditional->getFalseExpr(), visit);
+  }
+
   /// Where a pointer argument can reach: the places at or below which a
   /// callee given it can change owners.
   [[nodiscard]] llvm::SmallVector<Anchor, 2> reachOf(const Flow &flow,
@@ -3372,6 +3385,16 @@ private:
       inner.place = value.place;
       return reachOf(flow, inner);
     }
+    case Value::Kind::Other:
+      // (What it returns is below an argument, or an owner there.)
+      for (unsigned i = 0;
+           value.call != nullptr && i < value.call->getNumArgs(); ++i)
+        if (resultBelow(*value.call, i))
+          eachArm(*value.call->getArg(i), [&](const clang::Expr &arm) {
+            for (const Anchor &each : reachOf(flow, classify(&arm)))
+              addUnique(reach, Anchor{.place = each.place, .below = true});
+          });
+      return reach;
     default:
       return reach;
     }
@@ -3825,7 +3848,7 @@ private:
     if (callee == nullptr)
       return borrow;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
-      if (!resultPointsInto(call, i))
+      if (!resultBelow(call, i))
         continue;
       const Value value = classify(call.getArg(i));
       for (const Anchor &anchor : reachOf(flow, value))
@@ -4341,7 +4364,8 @@ private:
             {},
             "change an owner from the pointer that owns it: reach it from a "
             "parameter or a local owner through owners; a function that "
-            "finds it marks its parameter WEAVEC_LIFETIMEBOUND");
+            "finds it marks its parameter WEAVEC_LIFETIMEBOUND",
+            lentWant(located.barrierAt));
       return false;
     case Barrier::Const:
       error(expr->getExprLoc(), rule::OwnerPath,
@@ -6844,10 +6868,10 @@ private:
   /// those its parameters reach, from its own flow; nothing for one that is
   /// not safe, that another definition may replace, or that is being looked
   /// at.
-  const OwnerSummary &summaryOf(const clang::CallExpr &call) {
+  const OwnerSummary &summaryOf(const clang::CallExpr &call) const {
     return summaryOf(call.getDirectCallee());
   }
-  const OwnerSummary &summaryOf(const clang::FunctionDecl *callee) {
+  const OwnerSummary &summaryOf(const clang::FunctionDecl *callee) const {
     static const OwnerSummary Nothing;
     const clang::FunctionDecl *definition = definitionOf(callee);
     if (definition == nullptr)
@@ -6871,6 +6895,86 @@ private:
     if (made.settled)
       kept = std::move(made);
     return kept;
+  }
+
+  /// Whether what `call` returns is below its argument `index`: its parameter
+  /// or its row says so, or, in a summary, its body shows it.
+  [[nodiscard]] bool resultBelow(const clang::CallExpr &call,
+                                 unsigned index) const {
+    return resultPointsInto(call, index) ||
+           (summary != nullptr && summaryOf(call).lent().contains(index));
+  }
+
+  /// RFC 0061 amendment 6: the parameters that what the function returns is
+  /// below.
+  void summarizeLent(const Flow &flow, const clang::Expr *value) {
+    const clang::QualType type = function.getReturnType();
+    if (!type->isPointerType() || isOwnerType(type) ||
+        classify(value).kind == Value::Kind::Null)
+      return;
+    const BorrowState borrow = borrowOf(flow, value);
+    bool other = borrow.ended || borrow.loose || borrow.gone;
+    std::set<unsigned> found;
+    const auto add = [&](const clang::VarDecl *root) {
+      const auto *parameter = llvm::dyn_cast_or_null<clang::ParmVarDecl>(root);
+      if (parameter == nullptr || reassigned.contains(parameter) ||
+          !parameter->getType()->isPointerType() ||
+          parameter->getType()->getPointeeType().isConstQualified())
+        other = true;
+      else
+        found.insert(parameter->getFunctionScopeIndex());
+    };
+    for (const Anchor &anchor : borrow.anchors)
+      add(anchor.place.root);
+    for (const clang::VarDecl *root : borrow.roots)
+      add(root);
+    summary->unlent = summary->unlent || other || found.empty();
+    summary->lends.insert(found.begin(), found.end());
+  }
+
+  /// Whether `value` is a reference: a pointer that no owner is known to be
+  /// above of.
+  [[nodiscard]] bool isReference(const Value &value) const {
+    const Place &place = value.place.place;
+    return value.kind == Value::Kind::Load && !value.place.owner &&
+           (!place.path.empty() || !place.root->hasLocalStorage() ||
+            (borrowLocals.contains(place.root) &&
+             !pathLocals.contains(place.root)));
+  }
+
+  /// RFC 0061 amendment 6: `at`, a pointer that is no path to an owner, is
+  /// what a function of this file returned from below its own parameter: that
+  /// is `WEAVEC_LIFETIMEBOUND`.
+  [[nodiscard]] std::optional<Want> lentWant(const clang::Expr *at) const {
+    if (fixes == nullptr || !emit || at == nullptr)
+      return std::nullopt;
+    std::vector<const clang::CallExpr *> calls;
+    const auto add = [&](const clang::Expr *value) {
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(stripCasts(value));
+      if (call != nullptr)
+        calls.push_back(call);
+    };
+    add(at);
+    if (const clang::VarDecl *local = variableOf(at->IgnoreParenCasts()))
+      forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+        if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+            assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+            variableOf(assign->getLHS()) == local)
+          add(assign->getRHS());
+        if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
+          for (const clang::Decl *one : declared->decls())
+            if (one == local && local->getInit() != nullptr)
+              add(local->getInit());
+      });
+    for (const clang::CallExpr *call : calls)
+      for (const unsigned index : summaryOf(*call).lent())
+        if (!resultPointsInto(*call, index))
+          return Want{.kind = Want::Kind::Lifetime,
+                      .declaration =
+                          call->getDirectCallee()->getParamDecl(index),
+                      .subjects = {},
+                      .into = true};
+    return std::nullopt;
   }
 
   /// The owners in what the function returns: those null on this path.
@@ -6916,6 +7020,7 @@ private:
   void summarizeReturn(const Flow &flow, const clang::Expr *value) {
     if (summary == nullptr || !emit)
       return;
+    summarizeLent(flow, value);
     const Value classified = classify(value);
     const auto none = [](const Place &) { return false; };
     if (isOwnerType(function.getReturnType())) {
@@ -8172,7 +8277,13 @@ private:
           argument.value.kind = Value::Kind::Address;
           argument.value.place = std::move(*target);
         }
-      argument.reach = reachOf(flow, argument.value);
+      if (argument.value.kind == Value::Kind::Conditional)
+        eachArm(*call.getArg(i), [&](const clang::Expr &arm) {
+          for (const Anchor &each : reachOf(flow, classify(&arm)))
+            addUnique(argument.reach, each);
+        });
+      else
+        argument.reach = reachOf(flow, argument.value);
       clang::QualType type = parameterType(call, i);
       if (type.isNull())
         type = call.getArg(i)->IgnoreParenImpCasts()->getType();
@@ -8371,22 +8482,35 @@ private:
             for (const Anchor &reach : argument.reach)
               flow.emptied.insert(reach.place);
           // M6: a callee given a reference cannot change owners through it.
-          if (argument.value.kind == Value::Kind::Load &&
-              !argument.value.place.owner &&
-              (!argument.value.place.place.path.empty() ||
-               !argument.value.place.place.root->hasLocalStorage() ||
-               (borrowLocals.contains(argument.value.place.place.root) &&
-                !pathLocals.contains(argument.value.place.place.root))))
-            error(expression->getExprLoc(), rule::OwnerPath,
-                  "'" + text(expression) + "' is a reference, and '" +
-                      calleeName(call) +
-                      "' may change the owners below what it points to",
-                  {},
-                  "pass the pointer that owns it (a parameter or an owner), "
-                  "or declare the parameter 'const' if '" +
-                      calleeName(call) + "' changes no owner");
+          // (What a function of this file finds below its argument is known
+          // to be one.)
+          eachArm(*expression, [&](const clang::Expr &arm) {
+            const auto *direct =
+                llvm::dyn_cast<clang::CallExpr>(stripCasts(&arm));
+            const auto finds = [&](unsigned index) {
+              return !resultPointsInto(*direct, index);
+            };
+            if (isReference(classify(&arm)) ||
+                (direct != nullptr &&
+                 llvm::any_of(summaryOf(*direct).lent(), finds)))
+              error(arm.getExprLoc(), rule::OwnerPath,
+                    "'" + text(&arm) + "' is a reference, and '" +
+                        calleeName(call) +
+                        "' may change the owners below what it points to",
+                    {},
+                    "pass the pointer that owns it (a parameter or an owner), "
+                    "declare the parameter 'const' if '" +
+                        calleeName(call) +
+                        "' changes no owner, or mark the parameter of the "
+                        "function that finds it WEAVEC_LIFETIMEBOUND",
+                    lentWant(&arm));
+          });
           endReach(flow, argument, expression, call);
-          forget(flow, nullptr, anchorsOf(flow, argument.value),
+          forget(flow, nullptr,
+                 argument.value.kind == Value::Kind::Conditional ||
+                         argument.value.kind == Value::Kind::Other
+                     ? argument.reach
+                     : anchorsOf(flow, argument.value),
                  StateHolds | StateNull);
           leaveToCallee(flow, argument.value, isDrops(parameterType(call, i)),
                         call, i, before);
@@ -8438,6 +8562,9 @@ private:
         argument.value.place.place.path.empty())
       self = argument.value.place.place.root;
     Place at = argument.reach.empty() ? Place{} : argument.reach.front().place;
+    // (`t`, where what it points to is reached.)
+    if (at.path.size() == 1 && at.path.back() == StepDeref)
+      at.path.clear();
     if (argument.value.kind == Value::Kind::Load && argument.value.place.known)
       at = argument.value.place.place;
     // What the argument was reached from, for a borrow whose owner is known
