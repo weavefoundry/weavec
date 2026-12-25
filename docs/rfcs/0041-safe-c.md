@@ -1156,6 +1156,15 @@ They override the body.
     own locals, nor a block it owns) and nothing else may have written it (its
     address is only given for a pointer to `const`); any other is still an
     origin itself, and is not returned.
+28. **A local array of pointers is local pointers (§5).** `cols[n++] = t;` and
+    `const char *parts[] = {prefix, name};` were `escape` for a borrowed `t`,
+    though the array ends with the frame. A borrowed pointer may be stored in an
+    element of a local array of pointers, of any dimensions, and in one made in
+    place. What is read from it, by its name or by a pointer that may point into
+    it (`*c`, `**q`, what a call returns through a `WEAVEC_LIFETIMEBOUND`
+    parameter), has the origins of all that was stored in it; so has a pointer
+    read through `&p`, which had none. An array in a struct is its field, which
+    says `WEAVEC_BORROWED` or does not. Test: `test/Safe/slots.c`.
 
 ## Measured gates
 

@@ -612,6 +612,7 @@ Say what the function does with it:
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
 | Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
+| Puts it in a local array of pointers | Nothing: `cols[n++] = p` stays in the function |
 
 What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
 
