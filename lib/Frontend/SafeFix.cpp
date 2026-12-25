@@ -328,9 +328,15 @@ struct FixPlanner::Impl {
     const auto *named = llvm::dyn_cast<clang::NamedDecl>(declaration);
     if (named == nullptr)
       return "";
-    if (const auto *field = llvm::dyn_cast<clang::FieldDecl>(named))
-      return field->getParent()->getName().str() +
+    if (const auto *field = llvm::dyn_cast<clang::FieldDecl>(named)) {
+      // (`typedef struct { … } Parser;`: by the name it has.)
+      const clang::RecordDecl *record = field->getParent();
+      const clang::TypedefNameDecl *alias =
+          record->getName().empty() ? record->getTypedefNameForAnonDecl()
+                                    : nullptr;
+      return (alias != nullptr ? alias->getName() : record->getName()).str() +
              "::" + field->getName().str();
+    }
     return named->getNameAsString();
   }
 

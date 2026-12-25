@@ -16,6 +16,7 @@
 
 #include "weavec/Frontend/SafeCheck.h"
 
+#include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
@@ -4253,10 +4254,12 @@ private:
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e))
       return cast->getCastKind() != clang::CK_ArrayToPointerDecay &&
              heldWithin(cast->getSubExpr(), parameter, seen);
+    // (Of a struct in it, what the struct's own WEAVEC_BORROWED fields hold.)
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
-      return hasAnnotation(
-                 annotationsOf(member->getMemberDecl()->getType(), ast),
-                 BorrowedAnnotation) &&
+      return (e->getType()->isRecordType() ||
+              hasAnnotation(
+                  annotationsOf(member->getMemberDecl()->getType(), ast),
+                  BorrowedAnnotation)) &&
              fieldOfParameter(member) == &parameter;
     if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
       const auto *local = llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
@@ -4412,13 +4415,15 @@ private:
       return;
     llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
     if (const clang::ParmVarDecl *parameter =
-            into == nullptr || !value->getType()->isPointerType()
+            into == nullptr || (!value->getType()->isPointerType() &&
+                                !value->getType()->isRecordType())
                 ? nullptr
                 : fieldOfParameter(into);
         parameter != nullptr && heldWithin(value, *parameter, seen)) {
       const auto *member =
           llvm::cast<clang::MemberExpr>(into->IgnoreParenImpCasts());
-      if (hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
+      if (value->getType()->isRecordType() ||
+          hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
                         BorrowedAnnotation))
         return;
       keeper = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
@@ -5767,6 +5772,7 @@ public:
 private:
   /// RFC 0054 §2.3: the marks of the unit's safe functions.
   std::unique_ptr<TypeMarks> typeMarks;
+  std::unique_ptr<UnfollowedChanges> changes;
   /// RFC 0058 §4.1: the library's structure, as its classes are defined.
   std::unique_ptr<LibraryStructure> structure;
 
@@ -5855,9 +5861,19 @@ private:
               /*DefinitionRequired=*/true);
         };
     }
+    // RFC 0062: found in the code as it was written, marked after the rest.
+    const bool follows = safe && out->fast && !ast.getLangOpts().CPlusPlus;
+    if (follows) {
+      if (!changes)
+        changes = std::make_unique<UnfollowedChanges>(function.getASTContext(),
+                                                      *out, *typeMarks);
+      changes->find(function);
+    }
     if (safe)
       typeMarks->mark(function);
     typeMarks->limitCalls(function);
+    if (follows)
+      changes->mark(function);
   }
 
   /// After the rules: the marks again, those of the functions whose code is
@@ -5867,6 +5883,10 @@ private:
       return;
     if (!typeMarks)
       typeMarks = std::make_unique<TypeMarks>(ast, *out);
+    if (changes)
+      changes->decide();
+    else if (ast.getLangOpts().CPlusPlus && out->fast)
+      addCxxLeads(ast, *out);
     typeMarks->redo();
     for (const clang::MemberExpr *member : out->starts)
       typeMarks->compare(*member);

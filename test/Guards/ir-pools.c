@@ -22,7 +22,7 @@ struct node {
 // as one of Safe C++ does (it calls no `tests_released`); since RFC 0058
 // §9 a checked unit does not tell the runtime otherwise either (a pooled
 // slot is a block nobody referenced): only a unit in verify mode does.
-// CHECK-DAG: @[[TYPE:__weavec.type[.0-9]*]] = private global { i64, i64, ptr, i64 } { i64 {{-?[0-9]+}}, i64 0, ptr @__weavec.layout.{{[0-9A-F]+}}, i64 0 }, align 16
+// CHECK-DAG: @[[TYPE:__weavec.type[.0-9]*]] = private global { i64, i64, ptr, i64, i64 } { i64 {{-?[0-9]+}}, i64 0, ptr @__weavec.layout.{{[0-9A-F]+}}, i64 0, i64 {{-?[0-9]+}} }, align 16
 // CHECK-DAG: @[[TYPED:__weavec.site[.0-9]*]] = private unnamed_addr constant { i64, i32, i16, i16 } {{.*}}, i16 16 }
 // CHECK-LABEL: define {{.*}} @make.weavec.safe(
 // CHECK: call noalias ptr @__weavec_rt_take(i64 16, ptr @__weavec.type{{[.0-9]*}}, i32 0)

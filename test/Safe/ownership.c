@@ -171,10 +171,10 @@ void bytes(struct item *a, struct item *b) {
   memcpy(a, b, sizeof *a); // expected-error {{copying 'struct item' as bytes would leave two owners of its blocks [weavec-safe:owner-source]}}
 }
 
-// owner-path
+// owner-path. (Not through a reference or below a global: RFC 0062.)
 void unlinkPrev(struct node *n) {
-  struct node *WEAVEC_OWNED next = n->prev->next; // expected-error {{'n->prev->next' is reached through the reference 'n->prev' and cannot be moved or released from here [weavec-safe:owner-path]}}
-  n->prev->next = NULL; // expected-error {{[weavec-safe:owner-path]}}
+  struct node *WEAVEC_OWNED next = n->prev->next;
+  n->prev->next = NULL;
   node_drop(next);
 }
 
@@ -210,8 +210,8 @@ void dropAfterNext(struct node *n) {
 
 void dropAfterPrev(struct node *n) {
   n = n->prev;
-  node_drop(n->next); // expected-error {{'n->next' is reached through the reference 'n' and cannot be moved or released from here [weavec-safe:owner-path]}}
-  n->next = NULL; // expected-error {{[weavec-safe:owner-path]}}
+  node_drop(n->next);
+  n->next = NULL;
 }
 
 void throughConst(const struct item *it) {
@@ -219,7 +219,7 @@ void throughConst(const struct item *it) {
 }
 
 void inPlace(void) {
-  free(global_item->name); // expected-error {{'global_item->name' is below the global 'global_item', read in place, and cannot be moved or released [weavec-safe:owner-path]}}
+  free(global_item->name); // expected-error {{'global_item->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
 }
 
 void movedOut(void) {

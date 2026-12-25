@@ -641,6 +641,14 @@ llvm::Value *colorRoot(llvm::Value *base, RootCache *cache = nullptr);
 /// its mark: links and copied references from the checker's annotations,
 /// and in a fast C++ unit the library's moves and its own addresses.
 void recordReferences(ModuleContext &module, llvm::Module &ir);
+/// RFC 0058 amendment 20: a mark of `pointer`'s block, made before inlining.
+void markEarly(llvm::Instruction &before, llvm::Value *pointer);
+/// RFC 0062 §4: the runtime's words for what the thread's callers borrow, and
+/// its table of what the program's structs lead to.
+inline constexpr llvm::StringLiteral HeldName = "__weavec_rt_held";
+inline constexpr llvm::StringLiteral LeadsName = "__weavec_rt_leads";
+/// Makes what the checker's `__weavec.change` marks stand for.
+void expandChanges(ModuleContext &module, llvm::Module &ir);
 /// Amendment 2: at the peephole points, before the function is inlined
 /// into the program, a library function's scope on the library code
 /// inlined into it.

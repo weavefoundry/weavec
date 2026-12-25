@@ -516,6 +516,11 @@ static llvm::FunctionCallee earlyMarkFunction(llvm::Module &ir) {
   return callee;
 }
 
+void markEarly(llvm::Instruction &before, llvm::Value *pointer) {
+  llvm::IRBuilder<> builder(&before);
+  builder.CreateCall(earlyMarkFunction(*before.getModule()), {pointer});
+}
+
 /// Amendment 20: the locals the checker says hold pointers in a class of the
 /// library stay locals (`HolderAnnotation`).
 static void keepHolders(llvm::Module &ir) {

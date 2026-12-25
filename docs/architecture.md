@@ -406,6 +406,16 @@ It notes them as alias scopes of the domain `weavec.refs`, because the optimizer
 
 `release` and `poolGive` (`runtime/weavec_alloc.c`) test the block's marks with one or two loads. A block without one goes to its pool. A block with one is zeroed and waits in the quarantine, until a sweep finds no pointer to it. A stale reference then reads its own dead block, zeroed, and never another object.
 
+### What a caller still borrows
+
+A call may release a block by a path that no rule follows, while a function further up has a pointer to it in a local. `lib/Frontend/SafeChanges.cpp` finds the calls where that can happen. For each, it works out the types of the blocks that the caller borrows and the call may release. Each type has one bit of 64, from a hash of its name.
+
+`lib/Frontend/GuardChanges.cpp` sets those bits in `__weavec_rt_held`, a pair of words of the thread, before the call, and puts the old words back after it. `release` and `poolGive` compare the words with the types that the block holds, and send a block that matches to the quarantine.
+
+A caller may not see what a struct of another file owns. Each file therefore tells the runtime, when the program starts, what its structs lead to (`__weavec_rt_leads`), and the caller reads the entry of the struct it names.
+
+Design: [RFC 0062](rfcs/0062-changes-no-rule-follows.md).
+
 ### How the exemptions are checked
 
 Under verify mode, a released block without a mark is _watched_ instead of pooled. If a sweep finds a pointer to it, the runtime reports `weavec.proven: unmarked-reference`.

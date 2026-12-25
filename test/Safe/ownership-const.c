@@ -71,7 +71,7 @@ void cut_found(struct list *l) {
 void cut_found_const(const struct list *l) {
   struct node *n = find(l, 3);
   if (n)
-    cut(n); // expected-error {{'n' is a reference, and 'cut' may change the owners below what it points to [weavec-safe:owner-path]}}
+    cut(n); // (RFC 0062: what callers borrowed is kept, though 'l' is const.)
 }
 static int visit(struct node *n) { return ++n->value; }
 int visits(const struct list *l) { return l->head ? visit(l->head) : 0; }

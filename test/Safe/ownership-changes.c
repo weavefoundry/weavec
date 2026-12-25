@@ -58,7 +58,7 @@ bool second(struct target *t, struct target *of) {
   return add(t, of->deps[0]);
 }
 bool first(struct target *WEAVEC_ESCAPES t, struct target *of) {
-  return add(of->deps[0], t); // expected-error {{'of->deps[0]' is a reference, and 'add' may change the owners below what it points to [weavec-safe:owner-path]}}
+  return add(of->deps[0], t); // (RFC 0062: a change through a reference.)
 }
 
 // A borrow lives on past a call that changes nothing.
@@ -122,22 +122,22 @@ int calls(struct target *t, int which) {
   struct target *d = t->deps[0];
   switch (which) {
   case 0:
-    by_local(d); // expected-error {{weavec-safe:owner-path}}
+    by_local(d);
     break;
   case 1:
-    by_link(d); // expected-error {{weavec-safe:owner-path}}
+    by_link(d);
     break;
   case 2:
-    by_callback(d, outside); // expected-error {{weavec-safe:owner-path}}
+    by_callback(d, outside);
     break;
   case 3:
-    by_clearing(d); // expected-error {{weavec-safe:owner-path}}
+    by_clearing(d);
     break;
   case 4:
-    by_other(d); // expected-error {{weavec-safe:owner-path}}
+    by_other(d);
     break;
   case 5:
-    by_global(d); // expected-error {{weavec-safe:owner-path}}
+    by_global(d);
     break;
   default:
     by_context(t);

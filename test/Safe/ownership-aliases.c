@@ -344,7 +344,7 @@ void step_other(struct item *it) {
 }
 void set(struct item **to);
 void set_between(struct item *it) {
-  free(it->name); // expected-error {{'it->name' is reached through the reference 'it' and cannot be moved or released from here [weavec-safe:owner-path]}}
+  free(it->name); // expected-error {{'it->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   set(&it);
-  it->name = NULL; // expected-error {{'it->name' is reached through the reference 'it' and cannot be replaced from here [weavec-safe:owner-path]}}
+  it->name = NULL;
 }

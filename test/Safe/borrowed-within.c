@@ -61,6 +61,17 @@ int main(void) {
   return 0;
 }
 #ifndef RUN
+// A struct in it, copied to another one in it.
+struct parser {
+  struct token current, previous;
+  struct token kept[2];
+};
+void step_parser(struct parser *p) {
+  p->previous = p->current;
+}
+void step_other(struct parser *p, struct parser *other) {
+  other->previous = p->current; // expected-error {{'p' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
+}
 // Not a pointer into the struct, nor one from elsewhere.
 void inside(struct lexer *l) {
   l->at = l->text; // expected-error {{'l' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}

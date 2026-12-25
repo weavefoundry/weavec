@@ -97,18 +97,19 @@ weavec: runtime: 4 stacks recorded (0 KiB)
 weavec: runtime: 1 MiB of writable memory the runtime does not track (mappings the program or its libraries made: objects an allocator of their own carves from them are not checked)
 ```
 
-| Counter                       | Tells you                                                                                                                               |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| recycled slots                | Freed blocks that a sweep cleared for reuse                                                                                             |
-| slow guards                   | Guards the inline check could not decide, each of which took a call. Compare it between runs                                            |
-| range guards, string guards   | Checks of a run of memory or of a string                                                                                                |
-| sweeps took …                 | The total and longest pause                                                                                                             |
-| the last retained …           | Freed blocks something still points to. A number that grows is memory held by stale pointers                                            |
-| at most … waiting for a sweep | The memory that delayed reuse cost                                                                                                      |
-| does not track                | Memory the program mapped itself. A large number means it has an allocator of its own, whose objects are not checked against each other |
-| pools, typed allocations      | [Fast safe code's](/guides/builds/) allocations                                                                                         |
-| typed releases referenced     | Safe code's freed blocks that another object still pointed to, so they had to wait for a sweep                                          |
-| bounds found                  | How often safe code looked up [the bound of a pointer](/guides/safe-c/bounds/) that declares none, with the places that asked most      |
+| Counter                                       | Tells you                                                                                                                               |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| recycled slots                                | Freed blocks that a sweep cleared for reuse                                                                                             |
+| slow guards                                   | Guards the inline check could not decide, each of which took a call. Compare it between runs                                            |
+| range guards, string guards                   | Checks of a run of memory or of a string                                                                                                |
+| sweeps took …                                 | The total and longest pause                                                                                                             |
+| the last retained …                           | Freed blocks something still points to. A number that grows is memory held by stale pointers                                            |
+| at most … waiting for a sweep                 | The memory that delayed reuse cost                                                                                                      |
+| does not track                                | Memory the program mapped itself. A large number means it has an allocator of its own, whose objects are not checked against each other |
+| pools, typed allocations                      | [Fast safe code's](/guides/builds/) allocations                                                                                         |
+| typed releases referenced                     | Safe code's freed blocks that another object still pointed to, so they had to wait for a sweep                                          |
+| typed releases that a caller's borrow may see | Safe code's freed blocks of a type that a function further up still held a pointer to, so they had to wait for a sweep                  |
+| bounds found                                  | How often safe code looked up [the bound of a pointer](/guides/safe-c/bounds/) that declares none, with the places that asked most      |
 
 The counters are not synchronized between threads, so treat them as estimates. In a program with fast safe code, counting also turns off its shortest allocation paths.
 

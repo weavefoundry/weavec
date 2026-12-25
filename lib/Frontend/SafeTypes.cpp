@@ -34,6 +34,7 @@
 
 #include "SafeTypes.h"
 
+#include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "weavec/Core/LibrarySpec.h"
 
@@ -792,6 +793,9 @@ std::string TypeLayouts::layoutOf(clang::QualType type) {
   layout.size =
       static_cast<std::uint64_t>(ast.getTypeSizeInChars(type).getQuantity());
   layout.display = type.getAsString(ast.getPrintingPolicy());
+  if (!ast.getLangOpts().CPlusPlus)
+    if (const TypeSet held = blockTypes(type, ast); held.below == 0)
+      layout.holds = held.bits;
   if (!notPlain(type))
     layout.flags |= 1U;
   if (completeRecord(type) == nullptr)
@@ -1295,6 +1299,40 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
                                           link.getExprLoc(), assign.getLHS()),
                       .slot = slot});
   rewrites.back().apply();
+}
+
+void TypeMarks::kept(clang::Stmt **slot, std::uint64_t index) {
+  auto *pointer = llvm::cast<clang::Expr>(*slot);
+  rewrites.push_back(
+      {.node = nullptr,
+       .original = pointer,
+       .replacement = call(ChangeMarker, pointer, index, pointer->getExprLoc()),
+       .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::emptied(clang::Stmt **slot, const clang::Expr &place,
+                        std::uint64_t index) {
+  auto *call = llvm::cast<clang::Expr>(*slot);
+  const clang::SourceLocation at = call->getExprLoc();
+  auto *address = clang::UnaryOperator::Create(
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      ast, const_cast<clang::Expr *>(&place), clang::UO_AddrOf,
+      ast.getPointerType(place.getType()), clang::VK_PRValue,
+      clang::OK_Ordinary, at, false, clang::FPOptionsOverride());
+  rewritten.insert(address);
+  auto *made = clang::BinaryOperator::Create(
+      ast, call, this->call(EmptyMarker, address, index, at), clang::BO_Comma,
+      address->getType(), clang::VK_PRValue, clang::OK_Ordinary, at,
+      clang::FPOptionsOverride());
+  rewritten.insert(made);
+  rewrites.push_back(
+      {.node = nullptr, .original = call, .replacement = made, .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::around(clang::CallExpr &call, std::uint64_t index) {
+  kept(&*call.child_begin(), index);
 }
 
 void TypeMarks::closes(const clang::CallExpr &copy) {

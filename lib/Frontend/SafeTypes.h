@@ -235,6 +235,14 @@ public:
   /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
   void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
   void compare(const clang::BinaryOperator &assign);
+  /// RFC 0062: `*slot` is a pointer: `mark(pointer)`.
+  void kept(clang::Stmt **slot, std::uint64_t index);
+  /// `*slot` is a call that gives up the block of `place`:
+  /// `(call, mark(&place))`.
+  void emptied(clang::Stmt **slot, const clang::Expr &place,
+               std::uint64_t index);
+  /// The mark on the function that `call` calls.
+  void around(clang::CallExpr &call, std::uint64_t index);
 
   clang::ASTContext &ast;
   SafeUnit &unit;

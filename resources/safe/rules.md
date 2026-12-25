@@ -649,7 +649,7 @@ struct lexer { const char *WEAVEC_BORROWED at; struct token token; };
 void begin(struct lexer *l) { l->token.start = l->at; }
 ```
 
-A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into. (Mark it all the same if a caller changes what the result owns: see [`owner-path`](#owner-path).)
+A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into.
 
 ```c accepted
 static const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
@@ -2181,54 +2181,7 @@ void finish(struct entry *WEAVEC_OWNED e) {
 
 ## owner-path
 
-What an object owns is changed only from the pointer that owns the object. Other pointers to it, such as a `prev` or `parent` field, can only read.
-
-```c rejected
-struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
-void node_free(struct node *WEAVEC_OWNED n);
-void drop_next(struct node *n) {
-  struct node *next = n->prev->next;
-  n->prev->next = NULL;
-  node_free(next);
-}
-```
-
-```c accepted
-struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
-void node_free(struct node *WEAVEC_OWNED n);
-void drop_next(struct node *n) {
-  struct node *next = n->next;
-  n->next = NULL;
-  node_free(next);
-}
-```
-
-You may give a block to an owner that you reach this way, as when a list keeps its last node:
-
-```c accepted
-struct node { struct node *WEAVEC_OWNED next; int v; };
-struct queue { struct node *WEAVEC_OWNED head; struct node *tail; };
-int push(struct queue *q, int v) {
-  struct node *n = calloc(1, sizeof *n);
-  if (n == NULL)
-    return -1;
-  n->v = v;
-  if (q->head == NULL)
-    q->head = n;
-  else
-    q->tail->next = n;
-  q->tail = n;
-  return 0;
-}
-```
-
-If that owner still holds a block, the block is leaked, and the compiler does not see it.
-
-To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. `weavec fix` writes that where the function's body shows it. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
-
-A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`. A call through a function pointer runs any function, so the pointer's type says it: `int (*run)(const struct entry *e)` in a table of commands that only read. `weavec fix` writes that `const`, in the table and in its functions, where it sees all of them.
-
-Callers rely on that `const`. A function that takes `const struct list *` does not give the list, or a node it finds there, to a function that may change owners, with or without a cast:
+A function that takes a pointer to `const` leaves alone what the object owns, and what those blocks own in turn. In C++, the rule is about shared objects too: see below.
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; int v; };
@@ -2238,6 +2191,48 @@ void shorten(const struct list *l) {
   if (l->head) cut_after(l->head);
 }
 ```
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+void cut_after(struct node *n);
+void shorten(struct list *l) {
+  if (l->head) cut_after(l->head);
+}
+```
+
+Callers rely on that `const`. They keep what they borrowed from the list while the function runs. A cast does not change it.
+
+**Fix:** no `const` on the parameter, or `const` on the parameter of the function that is called, if that one only reads. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`. A call through a function pointer runs any function, so the pointer's type says it: `int (*run)(const struct entry *e)` in a table of commands that only read. `weavec fix` writes that `const`, in the table and in its functions, where it sees all of them.
+
+The `const` is for what the object owns. What it only refers to may change:
+
+```c accepted
+struct table { char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED text; };
+struct app { struct table *table; };
+void reset(const struct app *a) {
+  free(a->table->text);
+  a->table->text = NULL;
+}
+```
+
+### Changes through other pointers
+
+A pointer without `const` may change what it leads to, wherever it came from: a context that every function is given, a `parent` or `tail` link, a global.
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
+void drop_next(struct node *n) {
+  struct node *next = n->prev->next;
+  n->prev->next = next->next;
+  next->next = NULL;
+  free(next);
+}
+```
+
+The compiler cannot always tell what such a change ends. If your function still holds a pointer to a block that was freed this way, it reads its own block, cleared, and never another object. The checked build stops there with `heap-use-after-free`. See [What a call may free](/guides/safe-c/ownership/#what-a-call-may-free).
+
+If an owner that you assign over still holds a block, the block is leaked, and the compiler does not always see it.
 
 ### Lists linked both ways
 
@@ -2279,10 +2274,6 @@ void unlink_slot(struct cache *c, struct slot *s) {
   s->prev = s->next = NULL;
 }
 ```
-
-### Globals
-
-Take a global owner into a local, change it there, and put it back: `T *s = g; g = NULL;`.
 
 ### In C++
 
