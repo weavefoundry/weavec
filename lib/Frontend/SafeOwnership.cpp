@@ -1320,6 +1320,29 @@ private:
     return cat("free(", name, ");");
   }
 
+  /// What releases the block of `place`, which is written `name`: the one
+  /// function of the program that takes its type over (and what it links to),
+  /// or `free`.
+  [[nodiscard]] std::string freeing(const Place &place,
+                                    const std::string &name) {
+    const clang::QualType type = declaredType(place);
+    bool others = false;
+    const clang::FunctionDecl *releases =
+        type.isNull() || !type->isPointerType()
+            ? nullptr
+            : releaserOf(
+                  type->getPointeeType(),
+                  [&](const clang::FunctionDecl &each) {
+                    return isOwnerType(each.getParamDecl(0)->getType());
+                  },
+                  others);
+    return cat(releases != nullptr &&
+                       (walks(*releases) || !linked(type->getPointeeType()))
+                   ? releases->getName()
+                   : llvm::StringRef("free"),
+               "(", name, ");");
+  }
+
   /// Whether what a library call returns is a block for `free`.
   [[nodiscard]] bool freed(const clang::CallExpr &call) const {
     const core::LibraryMatch row = rowOf(call);
@@ -4544,8 +4567,8 @@ private:
                 cat("the elements of '", name, "' may still own blocks when '",
                     name, "' is released: '", inner, "'"),
                 {},
-                cat("release each element's first: 'free(", inner, "); ", inner,
-                    " = NULL;' for every 'i'"));
+                cat("release each element's first: '", freeing(field, inner),
+                    " ", inner, " = NULL;' for every 'i'"));
           continue;
         }
         const std::string inner = text(field);
@@ -4553,10 +4576,9 @@ private:
               cat("'", inner, "' may still own its block when '", name,
                   "' is released"),
               {},
-              cat("release '", inner, "' first: 'free(", inner,
-                  ");', or, if it was moved out before, stop when it is not "
-                  "null: 'if (",
-                  inner, ") abort();'"),
+              cat("release '", inner, "' first: '", freeing(field, inner),
+                  "'; or, if it is always null here, say so: 'if (", inner,
+                  ") abort();'"),
               stoppedWant(state, field, by));
       }
     } else {
@@ -6901,12 +6923,11 @@ private:
                     "' still owns its block: assign the result to a new local, "
                     "test it, then assign '" +
                     name + "'"
-              : "'" + name +
-                    "' owns a block since here; release it first ('free(" +
-                    name +
-                    ");'), move it into another owner, or store where a test "
-                    "finds it null ('if (!" +
-                    name + ")')",
+              : "'" + name + "' owns a block since here; release it first ('" +
+                    freeing(place, name) +
+                    "'), move it into another owner, or, if it is always null "
+                    "here, say so: 'if (" +
+                    name + ") abort();'",
           std::move(wanted));
   }
 
@@ -10304,8 +10325,8 @@ private:
               cat("returning while '", name, "' may still own its block, and '",
                   parameter->getName().str(), "' is WEAVEC_DROPS"),
               {},
-              cat("release '", name, "' and assign it null ('free(", name,
-                  "); ", name, " = NULL;') before this"),
+              cat("release '", name, "' and assign it null ('",
+                  freeing(place, name), " ", name, " = NULL;') before this"),
               Want{.kind = Want::Kind::Drops, .subjects = {parameter}});
       }
     }

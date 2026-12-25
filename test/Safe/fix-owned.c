@@ -36,7 +36,7 @@ void node_free(struct node *n) {
   free(n->name);
   // The one error left: what 'next' is here is the program's to say.
   // LEFT: 'n->next' may still own its block when 'n' is released [weavec-safe:owner-leak]
-  // LEFT: note: release 'n->next' first: 'free(n->next);', or, if it was moved out before, stop when it is not null: 'if (n->next) abort();'
+  // LEFT: note: release 'n->next' first: 'free(n->next);'; or, if it is always null here, say so: 'if (n->next) abort();'
   // LEFT: weavec: 1 error
   free(n);
 }
