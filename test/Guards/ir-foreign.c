@@ -38,7 +38,7 @@ typedef int (*writer)(struct lib_ctx *, char *WEAVEC_COUNTED_BY(n), size_t n);
 // FULL: [[ANSWER:%.*]] = {{.*}}call i32 @__weavec_rt_foreign_before(ptr %out, i64 %m, ptr {{.*}}@__weavec.site{{.*}}, ptr {{.*}}@__weavec.file{{.*}}, i32 2)
 // FULL: [[WATCHED:%.*]] = phi i32 [ [[ANSWER]], %{{.*}} ], [ 0, %{{.*}} ]
 // FULL-NEXT: call i32 @lib_write(ptr {{.*}}%ctx, ptr {{.*}}%out, i64 {{.*}}%m)
-// FULL-NEXT: icmp ne i32 [[WATCHED]], 0
+// FULL: icmp ne i32 [[WATCHED]], 0
 // FULL: call void @__weavec_rt_foreign_after(ptr %out, i32 2, i32 [[WATCHED]])
 
 // GUARDED-LABEL: define {{.*}}i32 @fills(ptr {{.*}}%ctx, ptr {{.*}}%out, i64 {{.*}}%n, i64 {{.*}}%m)

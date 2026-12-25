@@ -39,11 +39,9 @@ static llvm::cl::opt<bool> printHeld("weavec-print-held", llvm::cl::init(false),
 
 namespace weavec::frontend::guard {
 
-/// The runtime's word `field` for the calling thread: 0, the types that are
-/// held whatever releases them; 1, those held from what a global leads to.
-static llvm::Value *heldWord(ModuleContext &module, llvm::IRBuilder<> &builder,
-                             unsigned field) {
-  auto *type = llvm::ArrayType::get(module.i64, 2);
+llvm::Value *heldWord(ModuleContext &module, llvm::IRBuilder<> &builder,
+                      unsigned field) {
+  auto *type = llvm::ArrayType::get(module.i64, 3);
   llvm::GlobalVariable *held =
       module.module.getGlobalVariable(HeldName, /*AllowInternal=*/true);
   if (held == nullptr)

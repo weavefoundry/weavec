@@ -2270,6 +2270,7 @@ releaseSlow(void *p, unsigned form, size_t size, const void *caller,
             const struct __weavec_rt_site *site) {
   ThreadCache *self;
   uint32_t stack = 0;
+  ++__weavec_rt_held.ended;
   self = ownCache();
   /* (An entry that is on and full gives half its slots to its pool's
    * shared list first.) */
@@ -2346,6 +2347,7 @@ void *weavecRtReallocAt(void *p, size_t size,
   void *moved;
   if (p == NULL)
     return __weavec_rt_alloc(size, 0);
+  ++__weavec_rt_held.ended;
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
     uint32_t *word = &slotWords(ref.region)[ref.slot];
@@ -3105,6 +3107,7 @@ poolGive(void *p, unsigned form, size_t bytes,
   /* (No compare-and-swap, D4: two threads that release one block at the
    * same instant may both push it; Safe C++'s thread rules reject such a
    * program, and the slot stays memory of its type, Y2.) */
+  ++__weavec_rt_held.ended;
   storeWord(word, ClaimedWord);
   zeroObject(address, size);
   slot = &entry->slots[count];

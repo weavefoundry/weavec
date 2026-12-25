@@ -96,6 +96,10 @@ constexpr llvm::StringLiteral ProgramFact = "weavec.program";
 /// unit an access with no fact has no scope of the domain, and merging it
 /// drops the other's.)
 constexpr llvm::StringLiteral OtherFact = "weavec.other";
+/// Amendment 22: a store, in a C unit, of a pointer that was compared with
+/// the bounds of the pointers it is made from: it is into (or at the end of)
+/// their block. It holds only alone.
+constexpr llvm::StringLiteral InsideFact = "weavec.inside";
 /// Amendment 15: a local a library function declared (on its `alloca`,
 /// which the inliner copies with its metadata).
 constexpr llvm::StringLiteral LibraryLocalKind = "weavec.refs.local";
@@ -160,7 +164,7 @@ static bool ours(const llvm::MDNode *scope) {
 static bool isFact(const llvm::MDNode *scope) {
   const llvm::StringRef name = llvm::AliasScopeNode(scope).getName();
   return name == LinkFact || name == OwnFact || name == CopiedFact ||
-         name == ProgramFact || name == OtherFact;
+         name == ProgramFact || name == OtherFact || name == InsideFact;
 }
 
 /// The domain's scopes on `instruction`.
@@ -187,7 +191,18 @@ static bool hasFact(const llvm::Instruction &instruction,
 /// library's own.
 static bool storesLink(const llvm::StoreInst &store) {
   return (hasFact(store, LinkFact) || hasFact(store, OwnFact)) &&
-         !hasFact(store, OtherFact);
+         !hasFact(store, OtherFact) && !hasFact(store, InsideFact);
+}
+
+/// Whether `store`, and every store merged into it, is of a pointer into the
+/// block of the pointers it is made from.
+static bool storesInside(const llvm::Instruction *store) {
+  if (store == nullptr)
+    return false;
+  const llvm::SmallVector<const llvm::MDNode *, 2> scopes = scopesOf(*store);
+  return !scopes.empty() && llvm::all_of(scopes, [](const auto *scope) {
+    return llvm::AliasScopeNode(scope).getName() == InsideFact;
+  });
 }
 
 /// Whether `load`, or every load merged into it, is a link's.
@@ -917,15 +932,33 @@ private:
     }
   }
 
-  /// Whether `value` is stored into memory in `call`'s block after it.
+  /// Whether `value` is stored into memory after `call`, on every path but
+  /// those on which a check of the store stops the program.
   [[nodiscard]] bool stored(const llvm::CallInst &call,
                             const llvm::Value &value) const {
-    for (const llvm::Instruction *next = call.getNextNode(); next != nullptr;
-         next = next->getNextNode())
+    constexpr unsigned Checks = 8;
+    const llvm::Instruction *next = call.getNextNode();
+    for (unsigned passed = 0; next != nullptr;) {
       if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(next);
           store != nullptr && store->getValueOperand() == &value &&
           !locals.only(store->getPointerOperand()) && !storesLink(*store))
         return true;
+      if (!next->isTerminator()) {
+        next = next->getNextNode();
+        continue;
+      }
+      const llvm::BasicBlock *only = nullptr;
+      for (const llvm::BasicBlock *after : llvm::successors(next)) {
+        if (llvm::isa<llvm::UnreachableInst>(after->getTerminator()))
+          continue;
+        if (only != nullptr)
+          return false;
+        only = after;
+      }
+      if (only == nullptr || ++passed > Checks)
+        return false;
+      next = &only->front();
+    }
     return false;
   }
 
@@ -1146,7 +1179,9 @@ private:
       return exemption(cast->getOperand(0), at, seen);
     if (const auto *gep = llvm::dyn_cast<llvm::GEPOperator>(value)) {
       // (Stepped within its block, a pointer marks the block it came from.)
-      if (!gep->isInBounds())
+      // (Safe code's arithmetic wraps, RFC 0051, and is compared with the
+      // bounds where it is stored.)
+      if (!gep->isInBounds() && !storesInside(at))
         return Exemption::None;
       return exemption(gep->getPointerOperand(), at, seen);
     }
@@ -1548,6 +1583,25 @@ void widenScopes(llvm::Function &function) {
                      [](const llvm::MDNode *each) { return !isFact(each); }))
       addScope(instruction, own);
   }
+}
+
+void staysInBlock(llvm::StoreInst &store) {
+  if (!scopesOf(store).empty())
+    return;
+  llvm::MDBuilder builder(store.getContext());
+  llvm::MDNode *domain = builder.createAnonymousAliasScopeDomain(ScopeDomain);
+  llvm::MDNode *inside =
+      llvm::MDNode::get(store.getContext(),
+                        builder.createAnonymousAliasScope(domain, InsideFact));
+  addScope(store, inside);
+  // (And the mark recorded beside it, amendment 20.)
+  for (llvm::Instruction *before = store.getPrevNode(); before != nullptr;
+       before = before->getPrevNode())
+    if (auto *call = llvm::dyn_cast<llvm::CallInst>(before);
+        call != nullptr && isEarlyMark(*call) &&
+        call->getArgOperand(0) == store.getValueOperand() &&
+        scopesOf(*call).empty())
+      addScope(*call, inside);
 }
 
 void markReferences(ModuleContext &module, llvm::Function &function) {

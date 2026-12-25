@@ -1,4 +1,4 @@
-// RFC 0056 amendment 51: a table that the optimizer makes keeps the alignment
+// RFC 0056 amendment 52: a table that the optimizer makes keeps the alignment
 // it was given, once a byte follows it.
 //
 // RUN: %weavec_cc -O2 -fweavec-safe %s -o %t && %t | FileCheck %s

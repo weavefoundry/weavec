@@ -94,7 +94,7 @@ static bool hasExtent(const llvm::GlobalVariable &global,
   return !size.isScalable() && size.getFixedValue() != 0;
 }
 
-/// RFC 0056 amendment 51: a byte after a constant that the linker lays out
+/// RFC 0056 amendment 52: a byte after a constant that the linker lays out
 /// next to others, or merges with them (`"abc"`), so that a pointer one past
 /// it is in no other object.
 static llvm::GlobalVariable *keepApart(ModuleContext &module,

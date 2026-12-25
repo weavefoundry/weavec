@@ -76,3 +76,43 @@ __attribute__((noinline)) void global(struct node *WEAVEC_ESCAPES n) { kept = n;
 WEAVEC_GUARDED __attribute__((noinline)) void guarded(struct node *n, struct node *p) {
   n->prev = p;
 }
+
+struct cursor {
+  const char *at; // a reference
+  int *top;       // a reference
+};
+
+// Amendment 22: a pointer that was compared with the bounds of the one it was
+// made from is into the same block, which that one marked.
+// CHECK-LABEL: define {{.*}} @step.weavec.safe(
+// CHECK-NOT: store i8 1
+// CHECK: store ptr
+// CHECK-NOT: store i8 1
+// CHECK: ret void
+__attribute__((noinline)) void step(struct cursor *c) { c->at++; }
+
+// CHECK-LABEL: define {{.*}} @push.weavec.safe(
+// CHECK-NOT: store i8 1
+// CHECK: store ptr
+// CHECK-NOT: store i8 1
+// CHECK: ret void
+__attribute__((noinline)) void push(struct cursor *c, int v) { *c->top++ = v; }
+
+// One made from a parameter marks its block, once.
+// CHECK-LABEL: define {{.*}} @set.weavec.safe(
+// CHECK: store i8 1, ptr
+// CHECK-NOT: store i8 1
+// CHECK: store ptr
+// CHECK-NOT: store i8 1
+// CHECK: ret void
+__attribute__((noinline)) void set(struct cursor *c, const char *WEAVEC_ESCAPES p, int n) {
+  c->at = p + n;
+}
+
+// Guarded code's arithmetic is compared with nothing.
+// CHECK-LABEL: define {{.*}} @far(
+// CHECK: store i8 1, ptr
+// CHECK: ret void
+WEAVEC_GUARDED __attribute__((noinline)) void far(struct cursor *c, long n) {
+  c->at = (const char *)((unsigned long)c->at + n);
+}

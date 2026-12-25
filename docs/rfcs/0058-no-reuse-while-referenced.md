@@ -1087,6 +1087,18 @@ building it and from what S0 and the gates found. They override the body.
     (`refs-moves.cpp`: 400 of 8200 typed releases). It is safe, and slower
     where vectors grow. Not in an SDK of Apple's yet; the exemption to add is
     a swap between two objects that the library alone names.
+22. **A cursor that is stepped makes no mark, in Safe C** (§4.4). `l->p++`
+    stores a pointer computed from one that a reference member held. A safe
+    function's arithmetic wraps (RFC 0051), so the step was no step within a
+    block as far as the exemption could tell, and an interpreter marked its
+    instruction pointer's block at each instruction. A safe function compares
+    what it stores with the bounds of the pointer it is made from: it is into
+    that block, or at its end, and the block is marked already. The pass that
+    compares records it on the store (`weavec.inside`), and the exemption
+    follows the step back to the pointer it starts at. In C only: safe C++
+    steps no reference. The mark recorded before inlining (amendment 20) is
+    also found to have its store when the comparison is between the two; both
+    were made. Test `test/Guards/ir-refs.c`.
 
 ## Measured gates
 
