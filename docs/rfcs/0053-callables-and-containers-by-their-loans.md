@@ -1123,6 +1123,48 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     names is no part of the object that holds it: an aliased `Holder` made
     changes through its `Room &` pass. Test
     `test/Safe/cxx-reached-members.cpp`.
+77. **A predicate is only asked (amendment 20, §1).** A callable whose calls
+    all return a number or nothing, which a function of the standard library
+    takes by value, gives no element and is kept by nothing:
+    `std::erase_if(nodes, [&](const auto &n) { return n->name == name; })`
+    stored `name` in `nodes` where the elements could hold a borrow, and the
+    iterator `std::remove_if` returns held what the predicate captured. A
+    view an adaptor makes (`std::views::filter`) holds its predicate still,
+    since its type is made for it. A range whose elements erase what they hold
+    (a `std::vector` of `std::function`s) was not seen as filled: a callable
+    that `std::fill` copies into it is kept, as one that is assigned. Test
+    `test/Safe/cxx-predicates.cpp`.
+78. **A store through an owner in a lambda (RFC 0052 §5.1).** `n->kind = s`,
+    for a `std::unique_ptr` the lambda is given or captured, stores in what
+    the pointer owns, and so in the pointer: these were read as a store
+    through a plain pointer, whose target nothing followed, and a view of a
+    local stayed in a member. So does one in what a plain pointer the lambda
+    captured points to (`at->kind = s`), and one in a member of the object it
+    captured (`[&] { root.kind = s; }()`), which the body alone, checked as a
+    function, does not see end. What a pointer kept in memory points to
+    (`holder->node->kind`) is not followed, as nowhere else: it is a
+    reference. What is stored is compared by the type of the part it is
+    stored in, not of the element that has it. Tests
+    `test/Safe/cxx-lambda-stores-owned.cpp`, `cxx-lambda-stores-behind.cpp`.
+79. **An object made from its parameters (RFC 0052 §6).** A constructor
+    whose body is empty and which gives each member that can hold a borrow
+    one of its parameters makes what a list of the arguments would: a
+    reference member refers to the argument, a view member points where the
+    argument does, and a call of the object no longer ends what its other
+    members hold (a scanner's text, by a call that fills the table of names it
+    refers to). An object that refers to one that holds views and owns
+    nothing (`Parser(Lexer &)`) borrows it: such an argument was read as a
+    view, of which only a copy is kept, so the parser could be used after its
+    lexer ended. A token copied out of a parser that refers to a lexer
+    points where the lexer's views do. An element a container makes with
+    `emplace_back` from an object it refers to borrows the object, not what it
+    owns, so that a second one can be made. Test
+    `test/Safe/cxx-refers-to-view.cpp`.
+80. **A map made from pairs (§5).** `std::map<int, std::string_view>
+    names{{1, text}}` makes its own pairs from the parts of the list's, whose
+    class none of its members names, and was read as holding nothing: what a
+    view's elements hold is looked at too. Test
+    `test/Safe/cxx-maps-of-views.cpp`.
 
 ## Measured gates
 

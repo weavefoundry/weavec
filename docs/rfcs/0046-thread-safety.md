@@ -1435,6 +1435,10 @@ building it and from what the gates found. They override the body.
     parameter, another function's result) and a table that a constructor of
     the program fills are not read. What a body changes is checked where it is
     written. Test `test/Safe/cxx-callable-tables.cpp`.
+36. **The future of a task a smart pointer owns (amendment 8).**
+    `task->get_future()` holds what the task captured, as `task.get_future()`
+    does, and no place in the pointer: a function may return the future of a
+    task it made with `std::make_unique`. Test `test/Safe/cxx-futures.cpp`.
 
 ## Measured gates
 
