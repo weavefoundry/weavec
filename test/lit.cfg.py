@@ -97,8 +97,9 @@ config.substitutions.append(("%cxx_threads", jthread_flags()))
 # align)`, so they have no type and go through the sweep, not a pool, and
 # keeps a std::unique_ptr's pointer in a `__compressed_pair` element, which is
 # no link; the tests of typed library blocks and their marks need a newer one
-# (or libstdc++).
-def libcxx_before_20():
+# (or libstdc++). What a test expects of one library is under `libcxx` or
+# `libstdcxx`.
+def libcxx_version():
     probe = "#include <cstddef>\n"
     defined = subprocess.run(
         [os.path.join(config.weavec_tools_dir, "weavec-c++"), "-std=c++20", "-E", "-dM",
@@ -108,9 +109,11 @@ def libcxx_before_20():
     for line in defined.stdout.splitlines():
         words = line.split()
         if len(words) == 3 and words[:2] == ["#define", "_LIBCPP_VERSION"]:
-            return words[2].isdigit() and int(words[2]) < 200000
-    return False
+            return int(words[2]) if words[2].isdigit() else 0
+    return None
 
 
-if libcxx_before_20():
+libcxx = libcxx_version()
+config.available_features.add("libstdcxx" if libcxx is None else "libcxx")
+if libcxx is not None and libcxx < 200000:
     config.available_features.add("libcxx-before-20")

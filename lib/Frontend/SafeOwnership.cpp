@@ -5140,6 +5140,17 @@ private:
     return plain && uses == 1 && releasedAfter(loop, slot, array);
   }
 
+  /// The pointer to the struct that `array` is in (`t` of `t->child`).
+  [[nodiscard]] static const clang::Expr *holderOf(const clang::Expr *array) {
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(array->IgnoreParenImpCasts());
+    while (member != nullptr && !member->isArrow())
+      member = llvm::dyn_cast<clang::MemberExpr>(
+          member->getBase()->IgnoreParenImpCasts());
+    return member != nullptr ? member->getBase()->IgnoreParenImpCasts()
+                             : nullptr;
+  }
+
   /// Whether what follows `loop` releases `array` before anything reads
   /// `slot` again.
   [[nodiscard]] bool releasedAfter(const clang::Stmt *loop,
@@ -5152,7 +5163,10 @@ private:
     const auto *next = llvm::find(outer->body(), loop);
     for (++next; next != outer->body_end(); ++next) {
       if (const clang::Expr *released = releasedBy(*next))
-        return sameSlot(array, released);
+        return sameSlot(array, released) ||
+               (array->getType()->isConstantArrayType() &&
+                holderOf(array) != nullptr &&
+                sameSlot(holderOf(array), released));
       // Another loop over the array, checked as this one is, that does not
       // release the same owners.
       const auto *another = llvm::dyn_cast<clang::ForStmt>(*next);
@@ -7815,7 +7829,8 @@ private:
 
   /// Amendments 31 and 34: the local owner that borrows the block of the slot
   /// `destination`, which `source` is assigned to: it owns the block now, and
-  /// `source` is read from it (`*p = e->next;`).
+  /// `source` is read from it (`*p = e->next;`). No `source`: the statement
+  /// after `by` assigns the slot.
   void takeBack(Flow &flow, const Located &destination,
                 const clang::Expr *target, const clang::Expr *source,
                 const clang::Stmt *by) {
@@ -7873,6 +7888,8 @@ private:
         });
     if (!llvm::is_contained(destination.place.path, StepIndex))
       standing.emplace(destination.place, whole);
+    if (source == nullptr)
+      return;
     // What is assigned is no owner that may still be below the block.
     const Value value = classify(source);
     // (`a[0] = a[--n]; a[n] = NULL;`: whatever it was, it is not there.)
@@ -7890,6 +7907,34 @@ private:
     }
   }
 
+  /// Amendment 47: `free(n); l->head = NULL;`: the call `by` takes the block
+  /// that `n` borrows from a place that the next statement assigns. The local
+  /// owns it from here on.
+  bool takeNow(Flow &flow, const Value &value, const clang::Stmt *by) {
+    if (value.kind != Value::Kind::Load || !value.place.place.path.empty() ||
+        !lent(value.place.place.root))
+      return false;
+    const clang::VarDecl *local = value.place.place.root;
+    const auto borrow = flow.borrows.find(local);
+    if (borrow == flow.borrows.end() || borrow->second.ended ||
+        borrow->second.given || !borrow->second.slot)
+      return false;
+    const clang::Expr *slot = borrow->second.slot->written;
+    if (slot == nullptr) {
+      slot = lentFrom(stateOf(flow, value.place.place).cause);
+      if (slot == nullptr)
+        return false;
+      slot = stripLoad(slot);
+      if (!sameAs(*borrow->second.slot, slot))
+        return false;
+    }
+    if (borrowerOf(flow, slot) != local || !assignedNext(slot, by))
+      return false;
+    takeBack(flow, placeOf(slot), slot, nullptr, by);
+    standing.reset();
+    return !lent(local);
+  }
+
   /// `a[0] = last;`, whose block the local `whole` took: every borrow of one
   /// of the array's blocks ends but `last`, if the statement that follows
   /// assigns the place it was read from too (`a[n - 1] = NULL;`). That may be
@@ -7897,7 +7942,7 @@ private:
   /// below both.
   void endReplaced(Flow &flow, const Located &destination, const Place &whole,
                    const clang::Expr *source, const clang::Stmt *by) {
-    const Value value = classify(source);
+    const Value value = source != nullptr ? classify(source) : Value{};
     const clang::VarDecl *giver =
         value.kind == Value::Kind::Load && value.place.place.path.empty()
             ? value.place.place.root
@@ -8803,6 +8848,8 @@ private:
       case Effect::Consume:
       case Effect::Release:
       case Effect::Realloc: {
+        if (takeNow(flow, argument.value, &call))
+          argument.value = classify(expression);
         const Value &value = argument.value;
         noteGiven(flow, call, i, value);
         if (value.kind == Value::Kind::Null ||

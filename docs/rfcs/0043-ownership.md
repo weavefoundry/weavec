@@ -1667,6 +1667,14 @@ conversion agents reported (S7). They override the body.
     the caller took from there before the call still ends with it. The note no
     longer says that `const` on the other parameter helps. Test
     `test/Safe/ownership-alias-names.c`.
+47. **Released before the place is assigned (amendment 34).** `n = t->child[i];
+    … free(n); t->child[i] = NULL;` releases the block through the local that
+    borrows it. The local takes the block at the call, as it would take it at
+    the assignment, if the next statement is that assignment: nothing can read
+    the place in between. And `free(t);` releases the array `t->child` with
+    the struct it is in: after a loop over it that releases each element it
+    counts as `free(a);` does (amendment 40). Test
+    `test/Safe/ownership-release-first.c`.
 
 ## Measured gates
 

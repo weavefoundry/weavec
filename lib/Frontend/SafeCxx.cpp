@@ -2549,7 +2549,7 @@ private:
     if (record == nullptr || depth > 8 || !record->hasDefinition())
       return false;
     record = record->getDefinition();
-    if (CxxKinds::aliased(record) ||
+    if (CxxKinds::aliased(record) || CxxKinds(ast).linksItself(*record) ||
         (!isLibrary(*record) &&
          llvm::any_of(record->ctors(),
                       [&](const auto *each) { return keepsMade(each); })))

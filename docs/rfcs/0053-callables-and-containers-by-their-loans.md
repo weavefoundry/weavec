@@ -1007,6 +1007,33 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     lambda that captured something: only its own body stores in its
     captures. One none of whose captures can hold a borrow holds none. Test
     `test/Safe/cxx-loans-plain-lambda.cpp`.
+59. **An object that points into itself (§5; RFC 0044 §7).** The rule asked
+    this only of `this`: `void f(C &c) { c.view = c.text; }` was accepted, and
+    a `C` returned by value then had a view of the characters its original
+    kept in itself, in a frame that returned. A view stored in what a
+    parameter names, or in a parameter taken by value, is `escape` too when it
+    points into the same object, however it is stored (assigned, added to a
+    container, passed to a function of the program that may store it). In a
+    local the borrow is followed, and ends with a move. A view of one
+    parameter stored in another (`c.view = d.text`) is reported whatever else
+    the class of `d` holds.
+
+    An iterator of a `std::list`, a `std::map` or a `std::set` that is a
+    member of the same object may be stored there (the textbook LRU cache): an
+    element has a block of its own, which goes along when the object moves.
+    The table says which containers (a class that `adds` with `insert` or
+    `push_front`). Once the element is released the iterator is a reference
+    (RFC 0058). The end of such a container is in the object itself, so a
+    local of a class that keeps such iterators lives in typed memory
+    (RFC 0048 §5). Test `test/Safe/cxx-own-parts.cpp`.
+60. **What an adaptor makes (amendment 34).** The members of a view were read
+    for what its result may borrow, and those of a cache are a library's own:
+    libc++'s `v | std::views::filter(f)` pointed into the elements before its
+    first `begin()`, and into the adaptor's own object when that held a
+    number. A view that a function of `std::views` (or `|`) makes refers to
+    the range it is given by name. It copies another view, a callable, a
+    number and the adaptor, with what they borrow, and moves a temporary.
+    Test `test/Safe/cxx-ranges.cpp`.
 
 ## Measured gates
 

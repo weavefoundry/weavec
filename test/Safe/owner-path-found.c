@@ -1,4 +1,4 @@
-// RFC 0043 amendment 43, RFC 0061 amendment 6: what a function finds below its
+// RFC 0043 amendment 45, RFC 0061 amendment 6: what a function finds below its
 // parameter is a reference until the parameter is WEAVEC_LIFETIMEBOUND, given to
 // a call at once or kept in a local first; then a call that is given it may
 // change what the structure owns, which ends the borrows from there.
