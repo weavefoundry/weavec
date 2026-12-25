@@ -2686,7 +2686,7 @@ In C, that is a call that starts a thread, such as `pthread_create`. Safe C does
 - Coroutines, `goto`, GNU statement expressions and `setjmp`.
 - The C functions that start threads. Use `std::jthread`.
 - Algorithms with a parallel execution policy, and OpenMP.
-- A guard made with a tag such as `std::defer_lock`, or moved, and `std::lock` and `try_lock`.
+- A guard made with `std::try_to_lock` or `std::adopt_lock`, or from another guard, and `try_lock`.
 
 ```cpp rejected
 int count_down(int n) {
@@ -2709,8 +2709,9 @@ To take two locks, use a `std::scoped_lock`, which takes them in a safe order:
 
 ```cpp rejected
 void both(std::mutex &a, std::mutex &b) {
-  std::unique_lock first(a, std::defer_lock);
-  std::unique_lock second(b, std::defer_lock);
+  std::lock(a, b);
+  std::unique_lock first(a, std::adopt_lock);
+  std::unique_lock second(b, std::adopt_lock);
 }
 ```
 

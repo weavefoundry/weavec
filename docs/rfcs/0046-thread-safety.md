@@ -1385,6 +1385,14 @@ building it and from what the gates found. They override the body.
     derived in another source file, whose object crosses to a unit that
     starts threads as a pointer to the base, is not found. A comparison at
     the link (RFC 0051 §5) could find it, and is future work.
+28. **Guards that lock later (§5).** `std::unique_lock lock(m,
+    std::defer_lock)` was `not-modeled`. The table marks the tag `deferred`:
+    the guard is known and holds nothing until its `lock()`, or a
+    `std::lock` (the row clause `locks`) it is given to with others, and
+    what was taken under it ends where it is released, as before. The tags
+    whose guard may or may not hold the lock (`std::try_to_lock`,
+    `std::adopt_lock`) and a guard made from another stay `not-modeled`.
+    Test `test/Safe/cxx-defer-lock.cpp`.
 
 ## Measured gates
 

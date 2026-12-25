@@ -5233,8 +5233,17 @@ private:
     if (construct == nullptr)
       return;
     const bool shared = CxxKinds::tableIs(variable.getType(), "guard(shared)");
+    // RFC 0046, amendment 28: made with `std::defer_lock`, it holds nothing
+    // until it takes its lock (`locks`).
+    const auto defers = [](const clang::Expr *argument) {
+      return CxxKinds::tableIs(argument->getType(), "deferred");
+    };
+    const bool deferred = llvm::any_of(construct->arguments(), defers);
+    llvm::SmallVector<HeldGuard, 1> &locks =
+        guardLocks[variable.getCanonicalDecl()];
+    locks.clear();
     for (const clang::Expr *argument : construct->arguments()) {
-      if (llvm::isa<clang::CXXDefaultArgExpr>(argument))
+      if (llvm::isa<clang::CXXDefaultArgExpr>(argument) || defers(argument))
         continue;
       if (!CxxKinds::lockClass(argument->getType())) {
         error(argument->getExprLoc(), rule::NotModeled,
@@ -5242,14 +5251,16 @@ private:
               "followed by the rules",
               argument->getExprLoc(),
               "construct the guard from the lock alone ('std::unique_lock "
-              "lock(mu_);')");
+              "lock(mu_);'), or with 'std::defer_lock' to take the lock "
+              "later");
         return;
       }
       if (std::optional<HeldGuard> guard = guardOn(argument)) {
         guard->guard = variable.getCanonicalDecl();
         guard->shared = shared;
-        flow.guards.push_back(*guard);
-        guardLocks[guard->guard].push_back(*guard);
+        if (!deferred)
+          flow.guards.push_back(*guard);
+        locks.push_back(*guard);
       }
     }
   }
@@ -5257,6 +5268,16 @@ private:
   /// What each guard local was constructed on, to take again (`locks`).
   llvm::DenseMap<const clang::VarDecl *, llvm::SmallVector<HeldGuard, 1>>
       guardLocks;
+
+  /// The guard takes the locks it was made on.
+  void relock(Flow &flow, const clang::VarDecl *guard) {
+    const auto made = guardLocks.find(guard->getCanonicalDecl());
+    if (made == guardLocks.end())
+      return;
+    for (const HeldGuard &held : made->second)
+      if (!llvm::is_contained(flow.guards, held))
+        flow.guards.push_back(held);
+  }
 
   /// §6: a guard that ends, or gives its lock away for a while, ends the
   /// borrows taken under it.
@@ -5420,9 +5441,7 @@ private:
                      guardLocks.contains(guard)) {
             // The guard takes its lock again; borrows taken before stay
             // ended.
-            for (const HeldGuard &held : guardLocks[guard])
-              if (!llvm::is_contained(flow.guards, held))
-                flow.guards.push_back(held);
+            relock(flow, guard);
           } else {
             error(call.at, rule::NotModeled,
                   "'" + call.method->getNameAsString() +
@@ -5467,6 +5486,9 @@ private:
       // A guard passed to be given away for a while (a condition
       // variable's `wait`) ends the borrows taken under it.
       unlock(flow, guard, argument.expression->getExprLoc(), /*ends=*/false);
+      // (`std::lock(first, second)` takes the locks of both.)
+      if (standardFunction(call, "locks"))
+        relock(flow, guard);
       if (library || call.method == nullptr)
         continue;
       // Helpers take the guard: one held on the lock of the object the

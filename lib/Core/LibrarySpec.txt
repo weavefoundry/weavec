@@ -195,7 +195,7 @@
 # CLASSES
 #   entry    ::= 'class' NAME { '::' NAME } ':' cclause { ',' cclause } ';'
 #              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
-#   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills'
+#   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
@@ -2107,6 +2107,8 @@ class std::shared_mutex : lock;
 class std::shared_timed_mutex : lock;
 class std::lock_guard : guard;
 class std::scoped_lock : guard;
+class std::defer_lock_t : deferred;
+function std::lock : locks;
 class std::unique_lock : guard, resets(unlock, release), locks(lock);
 class std::shared_lock : guard(shared), resets(unlock, release), locks(lock);
 class std::atomic : shareable;
