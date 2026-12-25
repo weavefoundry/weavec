@@ -286,7 +286,7 @@ void DiagnosticCollector::HandleDiagnostic(
                           .text = hint.CodeToInsert,
                           .removed = data.slice(offset, end).str()});
   }
-  if (each.level == "error" && !sayPlace(info, each))
+  if (level >= clang::DiagnosticsEngine::Error && !sayPlace(info, each))
     sayInclude(info, each);
   collected.push_back(std::move(each));
 }

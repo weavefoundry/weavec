@@ -2,14 +2,9 @@
 // pointer when its struct is a local; a pointer loaded from it is borrowed,
 // and so is the local's address and a copy of it.
 // RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+#include "Inputs/borrowed.h"
 #include <weavec.h>
 #include <stddef.h>
-
-typedef struct {
-  const unsigned char *WEAVEC_BORROWED WEAVEC_COUNTED_BY(length) content;
-  size_t length;
-  size_t offset;
-} parse_buffer;
 
 static parse_buffer *kept;
 static const unsigned char *kept_bytes;

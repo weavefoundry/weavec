@@ -611,21 +611,26 @@ Say what the function does with it:
 | Keeps the pointer | `T *WEAVEC_ESCAPES p` |
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
-| Puts it in a local struct, to pass on | A `WEAVEC_BORROWED` field in that struct |
+| Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
 
 What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
 
 ```c rejected
-const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
+static const char *last;
+void remember(const char *WEAVEC_NULL_TERMINATED path) {
+  last = strrchr(path, '.');
+}
+```
+
+A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into:
+
+```c accepted
+static const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
   return strrchr(path, '.');
 }
 ```
 
-```c accepted
-const char *extension(const char *WEAVEC_NULL_TERMINATED path WEAVEC_LIFETIMEBOUND) {
-  return strrchr(path, '.');
-}
-```
+A function in a header says it in its declaration, since other files see only that.
 
 ### The address of a local
 
@@ -677,7 +682,7 @@ void listen(void) {
 
 You can give the address to a function of your own that keeps it. The local is then placed in memory that only ever holds its type, and later uses of the pointer are checked.
 
-**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
+**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the field of a local struct in C, or on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
 
 ### In C++
 
@@ -1891,6 +1896,41 @@ A borrowed parameter, the address of a local or a global, a string literal and a
 
 Assign a struct that holds owners as a struct, `*a = *b`, which moves them.
 
+The elements of an array are owners where the pointer to it goes and where it comes from, or in neither:
+
+```c rejected
+struct entry { int id; };
+void drop_all(struct entry *WEAVEC_OWNED *WEAVEC_COUNTED_BY(n) list, int n);
+struct index { struct entry **WEAVEC_COUNTED_BY(n) found; int n; };
+void index_clear(struct index *x) {
+  drop_all(x->found, x->n);
+}
+```
+
+Here `found` holds references to entries that something else releases. If it owned them, its declaration would say `struct entry *WEAVEC_OWNED *`. A function that only reads the elements takes `struct entry *const *`, which accepts both. A local that does not say, `struct entry **p = list;`, is what it is given.
+
+A function pointer's type says what its functions take over:
+
+```c rejected
+struct entry { int id; };
+void entry_free(struct entry *WEAVEC_OWNED e);
+struct ops { void (*done)(struct entry *e); };
+void finish(struct entry *WEAVEC_OWNED e) {
+  struct ops heap = {entry_free};
+  heap.done(e);
+}
+```
+
+```c accepted
+struct entry { int id; };
+void entry_free(struct entry *WEAVEC_OWNED e);
+struct ops { void (*done)(struct entry *WEAVEC_OWNED e); };
+void finish(struct entry *WEAVEC_OWNED e) {
+  struct ops heap = {entry_free};
+  heap.done(e);
+}
+```
+
 ## owner-path
 
 What an object owns is changed only from the pointer that owns the object. Other pointers to it, such as a `prev` or `parent` field, can only read.
@@ -2182,6 +2222,18 @@ There are three ways to fix it:
 - declare the called function's parameter `const`, if it changes nothing.
 
 Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change.
+
+A local struct is followed in the same way, by its `WEAVEC_BORROWED` fields:
+
+```c rejected
+struct part { const char *WEAVEC_BORROWED text; };
+int first_byte(const char *WEAVEC_NULL_TERMINATED line) {
+  char *copy = strdup(line);
+  struct part part = {copy};
+  free(copy);
+  return part.text ? part.text[0] : 0;
+}
+```
 
 ### In C++
 

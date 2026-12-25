@@ -262,7 +262,7 @@ Without the mark, or when the parameter is a pointer to `const`, the caller can 
 
 ## Pointers a function keeps
 
-A function may use a parameter while it runs. If it stores it somewhere that lasts longer, say so with `WEAVEC_ESCAPES`. If it returns it, use `WEAVEC_LIFETIMEBOUND`:
+A function may use a parameter while it runs. If it stores it somewhere that lasts longer, say so with `WEAVEC_ESCAPES`. If it returns it, use `WEAVEC_LIFETIMEBOUND`, unless the function is only declared in this file, where the compiler sees that by itself:
 
 ```c accepted
 struct node { struct node *next; int value; };
@@ -297,7 +297,21 @@ int first(const char *WEAVEC_COUNTED_BY(length) text, size_t length) {
 }
 ```
 
-Such a struct can be passed down to other functions. It cannot be returned or stored, so a lexer whose tokens outlive a call gives them an offset and a length in place of a pointer.
+Such a struct can be copied, passed to other functions, and returned. What it returns points into a parameter, so a function that a header declares marks that parameter `WEAVEC_LIFETIMEBOUND`, as if it returned the pointer:
+
+```c accepted
+struct part {
+  const char *WEAVEC_BORROWED text;
+  size_t length;
+};
+
+struct part first_word(const char *WEAVEC_NULL_TERMINATED line WEAVEC_LIFETIMEBOUND) {
+  const char *end = strchr(line, ' ');
+  return (struct part){line, end ? (size_t)(end - line) : strlen(line)};
+}
+```
+
+Using the struct after its text was freed is an error, as it is for a pointer. The struct cannot be stored in memory that outlives the call, so a lexer that keeps its tokens gives them an offset and a length in place of a pointer.
 
 ## Pointers that only refer
 

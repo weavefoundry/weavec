@@ -166,7 +166,14 @@ static bool signalFlag(clang::QualType type, const clang::ASTContext &ast) {
                llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
                    type->getAsCXXRecordDecl());
            record != nullptr && record->isInStdNamespace() &&
-           record->getName() == "atomic" &&
+           llvm::any_of(record->decls(),
+                        [](const clang::Decl *member) {
+                          const auto *named =
+                              llvm::dyn_cast<clang::VarDecl>(member);
+                          return named != nullptr &&
+                                 named->getName() == "is_always_lock_free";
+                        }) &&
+           record->getTemplateArgs().size() == 1 &&
            record->getTemplateArgs()[0].getKind() ==
                clang::TemplateArgument::Type)
     held = record->getTemplateArgs()[0].getAsType();

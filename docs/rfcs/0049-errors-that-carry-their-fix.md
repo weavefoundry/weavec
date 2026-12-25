@@ -1206,6 +1206,11 @@ building it and from what the gates found. They override the body.
     function WEAVEC_GUARDED" is gone from the notes of Safe C++'s rules but
     the coroutine's, which has no other way. The loop over a range that is
     no variable is named as it is written (`the loop over 'holder.rows'`).
+21. **(D5) in C (§3.3).** A borrowed parameter stored in a pointer field of a
+    local struct carries `WEAVEC_BORROWED` for the field (likely), and no
+    `WEAVEC_ESCAPES`: nothing outlives the call. Where a call keeps the
+    parameter and is given the address of a local struct as well,
+    `WEAVEC_ESCAPES` is likely, not certain.
 22. **What a return gives, read further (E7, §3.2).** `return d ? d + 1 : "";`
     with `d = strrchr(p, '.')` is how C returns a part of a string, and its
     error carried advice and no fix. Both arms of a conditional are read now,

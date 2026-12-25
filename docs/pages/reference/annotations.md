@@ -81,7 +81,7 @@ What happens to a pointer after a call. See [Ownership](/guides/safe-c/ownership
 | `T *p WEAVEC_LIFETIMEBOUND` | Parameter, after its name | The result may point into `p`                                                        |
 | `T *WEAVEC_BORROWED p`      | Field                     | The field holds a borrowed pointer, so its struct must not outlive what it points to |
 
-`WEAVEC_LIFETIMEBOUND` is Clang's `lifetimebound`.
+`WEAVEC_LIFETIMEBOUND` is Clang's `lifetimebound`. A C function that no header declares does not need it: the compiler reads it from the body.
 
 ## C only
 
