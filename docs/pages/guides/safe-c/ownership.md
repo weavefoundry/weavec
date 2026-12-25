@@ -367,7 +367,7 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 
 ## Structs that hold owners
 
-- **Start it empty,** with `= {0}` or `calloc`, or return it by value from a function. An `init` function that stores null through a pointer is rejected: the field might already own something.
+- **Start it empty,** with `= {0}` or `calloc`, return it by value from a function, or give it to an `init` function that sets every member.
 - **Copying** such a struct moves its owners to the copy, and so does passing it by value. If the original stays reachable, as an element of an array does, assign it in the next statement: `(struct item){0}`, or another element to swap the two.
 - **A struct you keep by value** has no block of its own to free. Give its destructor a `WEAVEC_DROPS` parameter: it releases what is inside and leaves it null. A caller that forgets to call it gets an `owner-leak` error.
 - **`const` matters.** A call that receives a non-`const` pointer to a struct may change the owners in it, so it ends your borrows from them. Take `const` in functions that only read.

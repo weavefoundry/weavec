@@ -630,7 +630,10 @@ static void markEarly(ModuleContext &module, llvm::Function &function,
     // local it returns to (Clang's store of it has no access tag): an
     // iterator (`begin()` of a range-based `for`) or a view, which the rules
     // follow.
-    if (const auto *made = llvm::dyn_cast<llvm::CallBase>(value);
+    // (Arm's calling convention returns a class of one pointer as an integer.)
+    const auto *coerced = llvm::dyn_cast<llvm::IntToPtrInst>(value);
+    if (const auto *made = llvm::dyn_cast<llvm::CallBase>(
+            coerced != nullptr ? coerced->getOperand(0) : value);
         made != nullptr && made->getCalledFunction() != nullptr &&
         store->getMetadata(llvm::LLVMContext::MD_tbaa) == nullptr &&
         llvm::isa<llvm::AllocaInst>(

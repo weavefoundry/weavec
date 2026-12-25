@@ -1745,7 +1745,23 @@ int last(struct item *WEAVEC_OWNED it) {
 }
 ```
 
-Passing an owner to a `WEAVEC_OWNED` parameter gives it away. So does returning it, or storing it in another owner. Assign it, as in `p = NULL`, and you can use it again.
+Passing an owner to a `WEAVEC_OWNED` parameter gives it away. So does returning it. Assign it, as in `p = NULL`, and you can use it again.
+
+Storing it in another owner moves the block there. You can go on using the local, which now points to what that place owns, but not free it or store it again:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+int push(struct list *l, int v) {
+  struct node *n = calloc(1, sizeof *n);
+  if (n == NULL)
+    return -1;
+  n->next = l->head;
+  l->head = n;
+  n->v = v;
+  return 0;
+}
+```
 
 ### Fields
 
@@ -1832,6 +1848,34 @@ int check(int c) {
 
 Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count.
 
+A function that fills in a struct may leave nothing in it when it fails. A caller in the same file knows this from the result that it tests:
+
+```c accepted
+struct doc { char *WEAVEC_OWNED title; char *WEAVEC_OWNED body; };
+static int doc_open(struct doc *d, const char *WEAVEC_NULL_TERMINATED title) {
+  *d = (struct doc){0};
+  d->title = strdup(title);
+  d->body = strdup("");
+  if (d->title != NULL && d->body != NULL)
+    return 0;
+  free(d->title);
+  free(d->body);
+  *d = (struct doc){0};
+  return -1;
+}
+int title_length(const char *WEAVEC_NULL_TERMINATED title) {
+  struct doc d;
+  if (doc_open(&d, title) != 0)
+    return -1;
+  int n = (int)strlen(d.title);
+  free(d.title);
+  free(d.body);
+  return n;
+}
+```
+
+From another file, release the struct on both paths. What it does not own is null, so that does nothing.
+
 A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
 
 ### Taking a block out of a field
@@ -1862,7 +1906,18 @@ struct node *WEAVEC_OWNED take(struct list *l) {
 
 ### Starting a struct
 
-A function that sets the fields of someone else's struct to null is rejected, since they might own something already. Define the struct with `= {0}`, or return it by value:
+A function may start the struct it is given, by clearing it or by setting every member:
+
+```c accepted
+struct stack { int *WEAVEC_OWNED data; size_t len, cap; };
+void stack_init(struct stack *s) {
+  s->data = NULL;
+  s->len = 0;
+  s->cap = 0;
+}
+```
+
+A function that sets only some members is rejected if one of them is an owner, since it might own something already. So is a call that starts a struct again while it still owns a block. Or define the struct with `= {0}`, or return it by value:
 
 ```c accepted
 struct vec {
@@ -2012,7 +2067,28 @@ void drop_next(struct node *n) {
 }
 ```
 
-Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
+You may give a block to an owner that you reach this way, as when a list keeps its last node:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct queue { struct node *WEAVEC_OWNED head; struct node *tail; };
+int push(struct queue *q, int v) {
+  struct node *n = calloc(1, sizeof *n);
+  if (n == NULL)
+    return -1;
+  n->v = v;
+  if (q->head == NULL)
+    q->head = n;
+  else
+    q->tail->next = n;
+  q->tail = n;
+  return 0;
+}
+```
+
+If that owner still holds a block, the block is leaked, and the compiler does not see it.
+
+To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
 A pointer to `const` does not change owners either.
 

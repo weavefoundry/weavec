@@ -39,5 +39,9 @@ int main(int argc, char **argv) {
   for (size_t i = 0; i < v->count; i++)
     puts(vec_at(v, i));
   vec_free(v);
+  // What a function of another file releases, its declaration says.
+  struct vec local = {0};
+  vec_add(&local, "three");
+  vec_clear(&local);
   return 0;
 }

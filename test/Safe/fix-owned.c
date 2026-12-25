@@ -1,12 +1,11 @@
 // RFC 0061: the fixes of ownership's errors: WEAVEC_OWNED on what a released,
-// returned or stored block comes from, WEAVEC_DROPS on a parameter whose
-// owners the function releases, null in what a release left.
+// returned or stored block comes from, null in what a release left.
 // RUN: rm -rf %t && mkdir -p %t && cp %s %t/list.c
 // RUN: not %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 %t/list.c 2>&1 | FileCheck %s --check-prefix=NOTE
 // RUN: %weavec fix %t/list.c -- | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=FIXED < %t/list.c
 // RUN: not %weavec check %t/list.c -- | FileCheck %s --check-prefix=LEFT
-// FIX: weavec: fix: 12 edits in 1 file; 4 errors before, 1 after: 0 with a choice or a withdrawn fix, 1 with no fix
+// FIX: weavec: fix: 11 edits in 1 file; 4 errors before, 1 after: 0 with a choice or a withdrawn fix, 1 with no fix
 #include <stdlib.h>
 #include <string.h>
 
@@ -75,7 +74,8 @@ int list_has(const struct list *l, const char *name) {
   return 0;
 }
 
-// FIXED: void list_clear(struct list *WEAVEC_DROPS l) {
+// (Its callers are in this file, and know what it leaves.)
+// FIXED: void list_clear(struct list *l) {
 void list_clear(struct list *l) {
   // FIXED: struct node *WEAVEC_OWNED n = l->head;
   struct node *n = l->head;

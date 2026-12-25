@@ -1125,7 +1125,9 @@ building it and from what S0 and the gates found. They override the body.
     through it, and the step's store stopped with `bounds-conversion`. The
     step is made as `l->p = l->p + 1`, with the place evaluated once and the
     value it holds marked, in C, for any place but a local variable (whose
-    value is followed from where it arrived). Test
+    value is followed from where it arrived). A parameter is such a place too:
+    in `while (n--) sum += *p++;` nothing else reads it, and the loop stopped
+    at the second element. Test
     `test/Guards/found-bounds-step.c`.
 46. **A library call's `void *` has a found bound (§1, §3).** `strcpy(xmalloc(
     strlen(x) + 1), x)`, `memcmp(a, b, n)` of two `const void *`: the rows

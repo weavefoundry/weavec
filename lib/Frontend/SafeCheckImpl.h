@@ -25,6 +25,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -243,6 +244,17 @@ struct OwnerSummary {
   /// The parameters whose block it releases (true), or gives to another
   /// owner on some path (RFC 0061 §4).
   std::map<unsigned, bool> releases;
+  /// The parameters whose struct it initializes, whatever its owners held
+  /// (RFC 0043 amendment 25).
+  std::set<unsigned> initializes;
+  /// For a negative, a zero (false, null) and a positive result: whether the
+  /// function returns one, and the owners below each parameter that are null
+  /// when it does, by their path (RFC 0043 amendment 26).
+  struct Outcome {
+    bool seen = false;
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> nulls;
+  };
+  std::array<Outcome, 3> outcomes;
 };
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
