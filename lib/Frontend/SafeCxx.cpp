@@ -83,6 +83,7 @@ static void symbolsOf(const clang::FunctionDecl &function,
 namespace {
 
 namespace rule {
+constexpr llvm::StringLiteral Escape = "escape";
 constexpr llvm::StringLiteral RawOwner = "raw-owner";
 constexpr llvm::StringLiteral IntToPointer = "int-to-pointer";
 constexpr llvm::StringLiteral PointerCast = "pointer-cast";
@@ -444,6 +445,8 @@ public:
     if (construct->getNumArgs() != 0)
       constView(construct->getType(), construct->getArg(0),
                 construct->getExprLoc());
+    if (constructor->isCopyConstructor())
+      copied(construct->getType(), construct->getExprLoc());
     if (construct->getNumArgs() == 0 || constructor->getNumParams() == 0 ||
         !isLibrary(*record))
       return true;
@@ -479,6 +482,7 @@ public:
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr || callee->getIdentifier() == nullptr)
       return true;
+    copiesGiven(*call, *callee);
     if (callee->hasAttr<clang::ReturnsTwiceAttr>()) {
       error(call->getExprLoc(), rule::NotModeled,
             "'" + callee->getNameAsString() +
@@ -574,7 +578,61 @@ public:
     if (call->getOperator() == clang::OO_Equal && call->getNumArgs() == 2)
       constView(call->getArg(0)->getType(), call->getArg(1),
                 call->getOperatorLoc());
+    if (const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
+            call->getDirectCallee());
+        method != nullptr && method->isCopyAssignmentOperator() &&
+        !(method->isUserProvided() && !isLibrary(*method)))
+      copied(call->getArg(0)->getType(), call->getOperatorLoc());
     return true;
+  }
+
+  /// A function of the library that makes an object, or an element, from the
+  /// one of its type it is given by name copies that.
+  void copiesGiven(const clang::CallExpr &call,
+                   const clang::FunctionDecl &callee) {
+    if (!isLibrary(callee))
+      return;
+    const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call);
+    const clang::TemplateArgumentList *made = nullptr;
+    if (member != nullptr && member->getMethodDecl() != nullptr) {
+      const clang::QualType object = member->getObjectType();
+      if (const auto *container =
+              llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                  object->getAsCXXRecordDecl());
+          container != nullptr &&
+          (CxxKinds::memberIs(*member->getMethodDecl(), object, "takes") ||
+           CxxKinds::memberIs(*member->getMethodDecl(), object, "makes")))
+        made = &container->getTemplateArgs();
+    } else if (core::LibrarySpec::shipped().functionIs(
+                   CxxKinds::qualifiedName(callee), "makes")) {
+      made = callee.getTemplateSpecializationArgs();
+    }
+    if (made == nullptr)
+      return;
+    for (const clang::Expr *given : call.arguments())
+      if (given->isLValue() &&
+          llvm::any_of(
+              made->asArray(), [&](const clang::TemplateArgument &argument) {
+                return argument.getKind() == clang::TemplateArgument::Type &&
+                       ast.hasSameUnqualifiedType(argument.getAsType(),
+                                                  given->getType());
+              }))
+        copied(given->getType(), given->getExprLoc());
+  }
+
+  /// RFC 0053, amendment 86: a copy at `at` of an object of `type` that may
+  /// keep iterators into its own lists.
+  void copied(clang::QualType type, clang::SourceLocation at) {
+    const clang::CXXRecordDecl *record =
+        kinds.copiesLinks(type.getNonReferenceType());
+    if (record == nullptr)
+      return;
+    const std::string name = record->getNameAsString();
+    error(at, rule::Escape,
+          "the copy of a '" + name +
+              "' keeps iterators into the one it is copied from",
+          "move it, or pass it by reference; or write a copy constructor and "
+          "an assignment that find the iterators again in the copy");
   }
 
   /// §4: a global of the unit that safe code names, defined elsewhere.

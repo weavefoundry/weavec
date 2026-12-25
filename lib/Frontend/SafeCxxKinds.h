@@ -2607,6 +2607,73 @@ public:
                         });
   }
 
+  /// RFC 0053, amendment 86: the class of an object that a copy of one of
+  /// `type` copies member by member and that may keep iterators into itself:
+  /// the copy's would be into the original.
+  [[nodiscard]] const clang::CXXRecordDecl *copiesLinks(clang::QualType type,
+                                                        unsigned depth = 0) {
+    if (type.isNull() || type->isReferenceType() || depth > 8)
+      return nullptr;
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return nullptr;
+    record = record->getDefinition();
+    llvm::SmallVector<clang::QualType, 8> parts;
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      if (specialization == nullptr || shared(record) || pureView(type) ||
+          erased(type))
+        return nullptr;
+      llvm::append_range(parts, typeArguments(*specialization));
+    } else {
+      // (A copy constructor the program wrote copies as it says.)
+      if (llvm::any_of(
+              record->ctors(), [](const clang::CXXConstructorDecl *made) {
+                return made->isCopyConstructor() && made->isUserProvided();
+              }))
+        return nullptr;
+      if (linksItself(*record))
+        return record;
+      for (const clang::CXXBaseSpecifier &base : record->bases())
+        parts.push_back(base.getType());
+      for (const clang::FieldDecl *field : record->fields())
+        parts.push_back(field->getType());
+    }
+    for (const clang::QualType part : parts)
+      if (const clang::CXXRecordDecl *found = copiesLinks(part, depth + 1))
+        return found;
+    return nullptr;
+  }
+
+  /// Moving an object of `type` moves each of its parts: no class in it has a
+  /// move constructor that the program wrote, or none.
+  [[nodiscard]] bool movesParts(clang::QualType type, unsigned depth = 0) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition() || depth > 8)
+      return depth <= 8;
+    record = record->getDefinition();
+    return isLibrary(*record) ||
+           (record->hasMoveConstructor() &&
+            llvm::none_of(record->ctors(),
+                          [](const clang::CXXConstructorDecl *made) {
+                            return made->isMoveConstructor() &&
+                                   (made->isUserProvided() ||
+                                    made->isDeleted());
+                          }) &&
+            llvm::all_of(record->bases(),
+                         [&](const clang::CXXBaseSpecifier &base) {
+                           return movesParts(base.getType(), depth + 1);
+                         }) &&
+            llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+              return movesParts(field->getType(), depth + 1);
+            }));
+  }
+
   /// An object of `type` holds a pointer (not to a function).
   [[nodiscard]] bool holdsPointer(clang::QualType type, unsigned depth = 0) {
     type = type.getNonReferenceType();

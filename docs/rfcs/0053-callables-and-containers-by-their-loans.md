@@ -1353,6 +1353,40 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     when the lambda runs is not known.
     (`test/Safe/cxx-local-callables.cpp`, `cxx-local-callables-errors.cpp`,
     `test/Guards/local-callables.cpp`)
+86. **An object with iterators into its own lists moves, and is not copied
+    (amendment 59).** A function that built an object with an iterator of its
+    own `std::list` in one of its members could not return it: the borrow named
+    the local. Where the object is moved part by part (it is returned by name,
+    or initializes a local of its type, and no class in it has a move
+    constructor that the program wrote), an iterator that amendment 59 lets it
+    keep goes along: it is not returned as a borrow, and in a local it is one of
+    the new object.
+    A copy was not looked at, and an LRU cache copied by its implicit copy
+    constructor kept iterators into the list of the original, which `splice`
+    then linked into its own. Copying, member by member, an object of a class
+    with a list or a tree in one member and iterators of it in another is
+    `escape`: by a copy constructor or assignment that the program did not write,
+    of the object itself or of one that holds it, and by a function of the
+    library that makes an element or an object from it. A class that copies
+    itself says how. (`test/Safe/cxx-own-iterators.cpp`)
+87. **A position in another container (§5).** `a.erase(b.begin())` was accepted:
+    it takes an element of `b` out of `a`. Where a member function of a
+    container of the library takes an `iterator` or a `const_iterator`, what it
+    is given does not point into another variable or member of the same class:
+    `call-args`. After a parameter that is a container (`a.splice(at, b,
+    first)`), positions are in that one. The elements of two ranges of one
+    container (`v[0].erase(v[1].begin())`) are not told apart, and an iterator
+    loaded from memory is not asked. (`test/Safe/cxx-other-position.cpp`)
+88. **A constructor changes what it took a view of (§6).** `View(std::string &s)
+    : text(s) { s += "…"; }` returned an object whose view was stale at once:
+    the caller's borrow starts after the call. A member that keeps a borrow of
+    what a parameter owns is followed to the end of the constructor, and a
+    change of that by the library, by an assignment, or by a member function
+    whose body the unit has read, is `stale-borrow`, unless the member is
+    assigned again afterwards. A call of a function the unit does not have the
+    body of ends nothing here: a parser that keeps two tokens of a lexer it was
+    given (`now(lexer.next()), then(lexer.next())`) is what most such
+    constructors are. (`test/Safe/cxx-kept-then-changed.cpp`)
 
 ## Measured gates
 

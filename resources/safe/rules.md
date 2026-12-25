@@ -827,7 +827,43 @@ private:
 };
 ```
 
-What the compiler looks for:
+An iterator into a list, a map or a set of the same object needs none of this, since an element stays where it is when the object moves. Only a copy, member by member, is rejected: it would keep iterators into the original.
+
+```cpp rejected
+#include <list>
+
+class Recent {
+  std::list<std::string> items_;
+  std::unordered_map<std::string, std::list<std::string>::iterator> where_;
+public:
+  void add(const std::string &item) {
+    items_.push_front(item);
+    where_[item] = items_.begin();
+  }
+};
+Recent copy(const Recent &from) { return from; }
+```
+
+```cpp accepted
+#include <list>
+
+class Recent {
+  std::list<std::string> items_;
+  std::unordered_map<std::string, std::list<std::string>::iterator> where_;
+public:
+  void add(const std::string &item) {
+    items_.push_front(item);
+    where_[item] = items_.begin();
+  }
+};
+Recent one(const std::string &item) {
+  Recent made;
+  made.add(item);
+  return made;  // moved
+}
+```
+
+What the compiler looks for in a class that keeps views:
 
 - The two members are private, the class has no friends, and the file has the body of each of its functions.
 - The views are of `const` objects: a `std::string_view`, a `std::span<const T>`, a `const T *`, or a container or a struct of them. An iterator is not one, but that of a list, a map or a set may be kept.
@@ -1348,6 +1384,20 @@ std::string_view view(const char *p, std::size_t n) {
 std::string_view view(const char *WEAVEC_COUNTED_BY(n) p, std::size_t n) {
   return std::string_view(p, n);
 }
+```
+
+#### A position in the same container
+
+A member function that takes an iterator takes one into its own container:
+
+```cpp rejected
+void drop_first(std::vector<int> &done, std::vector<int> &queue) {
+  done.erase(queue.begin());
+}
+```
+
+```cpp accepted
+void drop_first(std::vector<int> &queue) { queue.erase(queue.begin()); }
 ```
 
 #### Returning a position
@@ -2942,6 +2992,27 @@ void reset(Value &v) {
   convert();  // may change what 'convert' holds, 'v'
   text += "!";
 }
+```
+
+#### Constructors that change what they took a view of
+
+A constructor may keep a view of a parameter, and the caller then sees that the object borrows it. The parameter does not change after the view was taken, since the object would be stale from the start:
+
+```cpp rejected
+struct Line {
+  std::string_view text;
+  explicit Line(std::string &from) : text(from) { from += '\n'; }
+};
+```
+
+```cpp accepted
+struct Line {
+  std::string_view text;
+  explicit Line(std::string &from) {
+    from += '\n';
+    text = from;
+  }
+};
 ```
 
 #### Objects that hold a reference
