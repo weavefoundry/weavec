@@ -156,12 +156,14 @@ long elementA14(std::vector<std::string> us) {
   return a.size(); // expected-error {{'a' points into 'us', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
 }
 
+#ifdef __cpp_lib_ranges_zip
 long elementA15(std::vector<std::string> us) {
   std::string_view a = us[0];
   for (auto &&[i, s] : std::views::zip(us, us))
     s = "a";
   return a.size(); // expected-error {{'a' points into 'us', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
 }
+#endif
 
 long boundA1(std::vector<std::string> us) {
   std::string_view a = us[0];
