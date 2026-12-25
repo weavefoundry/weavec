@@ -1453,7 +1453,8 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     was `call-alias`.
     1. A lambda that uses a captured struct only by its members changes only
        the members that it does not just read, so `world.events.push(e)`
-       leaves `world.registry` alone.
+       leaves `world.registry` alone, and what a view among its members points
+       to only if it names that member.
     2. A lambda that only adds to maps with stable elements (the table's `adds`
        and `rehashes`, and member functions whose bodies end nothing but
        iterators) moves no element. Passed beside the object, it is accepted if
@@ -1471,7 +1472,8 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
        objects of their type arguments (the table's new class clause `values`:
        `std::tuple<Position *, Weapon *>`), but not through iterators.
 
-    (`test/Safe/cxx-callback-adds.cpp`, `cxx-callback-members.cpp`)
+    (`test/Safe/cxx-callback-adds.cpp`, `cxx-callback-members.cpp`,
+    `cxx-callback-parts.cpp`, `cxx-callback-again.cpp`)
 95. **A callback that looks into the object (§1).** Any lambda with a capture
     into an object that the callee changes was `call-alias`, also where it named
     the object itself: `table.each([&](Row &row) { n += table.size(); })`. Such

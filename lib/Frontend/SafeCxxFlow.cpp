@@ -8890,10 +8890,11 @@ private:
 
   /// Amendment 94: the members of the captured variable that the lambda's body
   /// may change, and whether it only adds to maps in one; nothing if it uses
-  /// the variable other than by its members.
+  /// the variable other than by its members. `leads`: it names one that a
+  /// borrow in the variable may be in.
   [[nodiscard]] std::optional<llvm::MapVector<const clang::FieldDecl *, bool>>
   membersChanged(const clang::LambdaExpr &capturing,
-                 const clang::ValueDecl &captured) {
+                 const clang::ValueDecl &captured, bool &leads) {
     const clang::CXXRecordDecl *record =
         captured.getType().getNonReferenceType()->getAsCXXRecordDecl();
     if (record == nullptr || isLibrary(*record))
@@ -8920,6 +8921,8 @@ private:
                      record->getCanonicalDecl();
         if (whole)
           return;
+        leads |= kinds.tracked(field->getType()) ||
+                 field->getType()->isPointerType();
         const bool before = std::exchange(addsToMaps, false);
         if (!constUse(named, false, false, 0, /*numbers=*/true))
           changed[field] = false;
@@ -11563,15 +11566,18 @@ private:
               {.objects = object(flow, given), .held = kept, .moves = true});
         continue;
       }
+      bool leads = true;
       if (byReference) {
+        bool named = false;
         const Value whole = object(flow, given);
         // Amendment 94: (or only some of its members.)
         if (const auto changed =
-                (!view || onlyPolymorphic(held)) && !held->isPointerType() &&
+                !held->isPointerType() &&
                         !CxxKinds::anyCallable(variable->getType())
-                    ? membersChanged(lambda, *variable)
+                    ? membersChanged(lambda, *variable, named)
                     : std::nullopt;
-            changed.has_value())
+            changed.has_value()) {
+          leads = named;
           for (const auto &[field, moves] : *changed) {
             Value from = whole;
             // (Not what views in the others point to.)
@@ -11587,12 +11593,13 @@ private:
             else
               objects.add(part);
           }
-        else
+        } else {
           objects.add(whole);
+        }
       }
       const bool itself =
           tracked && byReference && storesOnly(lambda, *variable);
-      if (tracked && !itself &&
+      if (tracked && !itself && leads &&
           (writes || held->isPointerType() ||
            CxxKinds::anyCallable(variable->getType())) &&
           !CxxKinds::shared(variable->getType()->getAsCXXRecordDecl()))
