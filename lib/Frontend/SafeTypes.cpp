@@ -3206,6 +3206,15 @@ private:
         }
         value = result.Val.getInt().getZExtValue() & tagged->mask;
       }
+      // (`{.type = NIL, .as = {.number = 0}}`: no member is for that value of
+      // the tag, so nothing reads the bytes before a store of the tag clears
+      // them. An owner there would be lost.)
+      if (!chosen->getType()->isPointerType() &&
+          !chosen->getType()->isRecordType() &&
+          llvm::none_of(tagged->when, [&](const auto &each) {
+            return llvm::is_contained(each.second, value);
+          }))
+        continue;
       const auto values = tagged->when.find(chosen);
       if (values == tagged->when.end() ||
           !llvm::is_contained(values->second, value))
