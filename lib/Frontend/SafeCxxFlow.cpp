@@ -5248,9 +5248,9 @@ private:
         continue;
       if (!emit)
         return true;
-      const bool pins = why.empty() && keeper != nullptr && !source.shared &&
-                        loan.root.kind == RootKind::This &&
-                        !CxxKinds::pinned(thisClass());
+      const bool pins = why == OnlyCopies;
+      if (pins || why == NothingHelps)
+        why.clear();
       error(at, rule::Escape,
             where + " would point into " + nameOf(loan.root) +
                 ", a part of the same object",
@@ -5279,10 +5279,11 @@ private:
   /// copies or moves the object, no function of the class changes what the
   /// view points into while `keeper` holds one, and none lets a view out of
   /// `keeper`, or lets others change the member. `why`: what would have to be
-  /// different, if that is one thing the program can do; empty, with false,
-  /// if only the class's copies are left (or nothing helps).
+  /// different, if that is one thing the program can do, or `OnlyCopies`, or
+  /// `NothingHelps`.
   [[nodiscard]] bool staysWith(const clang::FieldDecl &keeper, const Loan &loan,
                                std::string &why) {
+    why = NothingHelps;
     const clang::FieldDecl *owner = loan.root.field;
     const clang::CXXRecordDecl *record = thisClass();
     if (!emit || writtenAs != nullptr || record == nullptr ||
@@ -5309,12 +5310,13 @@ private:
     else
       why = whyNot(*record, keeper, *owner, loan);
     const bool stays = !copied && why.empty();
-    if (why == NothingHelps)
-      why.clear();
+    if (copied && why.empty())
+      why = OnlyCopies;
     kinds.callees->kept[key] = {stays, why};
     return stays;
   }
   static constexpr llvm::StringLiteral NothingHelps = "-";
+  static constexpr llvm::StringLiteral OnlyCopies = "+";
 
   /// What of the class keeps `staysWith` from being true; empty if nothing.
   [[nodiscard]] std::string whyNot(const clang::CXXRecordDecl &record,
@@ -7100,28 +7102,37 @@ private:
 
   /// The program can write a copy of an object of `type`.
   [[nodiscard]] static bool copyable(clang::QualType type) {
+    llvm::SmallPtrSet<const clang::CXXRecordDecl *, 8> seen;
+    return copyable(type, seen);
+  }
+  [[nodiscard]] static bool
+  copyable(clang::QualType type,
+           llvm::SmallPtrSetImpl<const clang::CXXRecordDecl *> &seen) {
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || !record->hasDefinition() || record->isAbstract() ||
         record->isLambda())
+      return false;
+    record = record->getDefinition();
+    // (A `struct Node` with a `std::vector<Node>`.)
+    if (!seen.insert(record).second)
+      return true;
+    if (!record->needsImplicitCopyConstructor() &&
+        llvm::none_of(
+            record->ctors(), [](const clang::CXXConstructorDecl *each) {
+              return each->isCopyConstructor() && !each->isDeleted() &&
+                     each->getAccess() == clang::AS_public;
+            }))
       return false;
     if (const auto *specialization =
             llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record))
       for (const clang::QualType argument :
            CxxKinds::typeArguments(*specialization))
-        if (argument->isRecordType() && !copyable(argument))
+        if (argument->isRecordType() && !copyable(argument, seen))
           return false;
-    return llvm::all_of(record->getDefinition()->fields(),
-                        [](const clang::FieldDecl *field) {
-                          return !field->getType()->isRecordType() ||
-                                 copyable(field->getType());
-                        }) &&
-           (record->getDefinition()->needsImplicitCopyConstructor() ||
-            llvm::any_of(record->getDefinition()->ctors(),
-                         [](const clang::CXXConstructorDecl *each) {
-                           return each->isCopyConstructor() &&
-                                  !each->isDeleted() &&
-                                  each->getAccess() == clang::AS_public;
-                         }));
+    return llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+      return !field->getType()->isRecordType() ||
+             copyable(field->getType(), seen);
+    });
   }
 
   /// Whether the body of `function`, if the unit has it, never reaches
