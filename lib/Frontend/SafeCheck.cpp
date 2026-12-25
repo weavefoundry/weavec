@@ -251,8 +251,7 @@ static bool boundedBy(llvm::ArrayRef<TypeAnnotation> annotations) {
   });
 }
 
-static bool hasAnnotateAttr(const clang::Decl &declaration,
-                            llvm::StringRef name) {
+bool hasAnnotateAttr(const clang::Decl &declaration, llvm::StringRef name) {
   return llvm::any_of(declaration.specific_attrs<clang::AnnotateAttr>(),
                       [&](const clang::AnnotateAttr *attribute) {
                         return attribute->getAnnotation() == name;
