@@ -175,7 +175,7 @@ void repeat_first(Log &log) {
 
 `add` may change `lines` and then read `line`, which points into it. The compiler does not look inside `add`, so it rejects the call. Take the parameter by value instead, and move it in.
 
-An object and one of its own members overlap too, if the member owns something: `f(log.lines, log)`. The exception is a function in the same file whose body leaves that member of the object alone, such as a `sort(items_)` that works only on what it is given.
+An object and one of its own members overlap too, if the member owns something: `f(log.lines, log)`. The exception is a function in the same file whose body leaves that member of the object alone, such as a `sort(items_)` that works only on what it is given. The same goes for an element: in a loop over `units_`, `unit.step(*this)` is accepted if `step`, and what it calls with the object, never name `units_`.
 
 A lambda counts too. Passing a vector together with a lambda that changes that vector is rejected. So is calling a callable that lies in the object it is given: `task_(*this)` may replace `task_` while it runs. [Command tables](/guides/safe-cxx/patterns/#a-table-of-commands) shows what to write.
 
@@ -188,7 +188,7 @@ The compiler looks at one function at a time, so it reads what a call could do f
 - A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see: one that only reads, or only changes numbers, ends nothing, and one that stores a view in a variable it captured makes that variable a borrow of what it stored. What the lambda's body makes ends with its call, so a view of it can't be stored there.
 - A **global** that is not `const` may be changed by any function of yours. A borrow from one does not survive a call.
 
-An **object with a reference or a view in it** may keep any other view that you pass to a member function which is not `const`. In a loop that shows up as an error at the second call. If the function keeps nothing, make it `const`, or take a `const std::string &`:
+An **object with a reference or a view in it** could keep any other view that you pass to it. If the member function's body is in the same file, the compiler looks whether it does. If it can't see the body, and the function is not `const`, it assumes that the view is kept, which shows up in a loop as an error at the second call. Then make the function `const`, or take a `const std::string &`:
 
 ```cpp accepted
 class Store {
@@ -210,7 +210,7 @@ void serve(Store &store, int requests) {
   const Session session(store);
   for (int i = 0; i < requests; ++i) {
     const std::string line = "put " + std::to_string(i);
-    session.handle(line);   // rejected if 'handle' is not const
+    session.handle(line);   // rejected if 'handle' is only declared and not const
   }
 }
 ```

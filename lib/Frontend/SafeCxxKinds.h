@@ -813,6 +813,8 @@ public:
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || depth > 12)
       return false;
+    if (const std::optional<bool> character = holdsCharacter(*record, pointee))
+      return *character;
     record = record->getDefinition();
     if (record == nullptr)
       return false;
@@ -963,6 +965,24 @@ public:
     });
   }
 
+  /// A `pointee` that a string of class `record` holds: a character. No
+  /// function of a string gives a pointer to its size or its capacity
+  /// (RFC 0045, amendment 21). Empty for a class that is no string.
+  [[nodiscard]] static std::optional<bool>
+  holdsCharacter(const clang::CXXRecordDecl &record, clang::QualType pointee) {
+    if (!isLibrary(record) || !core::LibrarySpec::shipped().classMember(
+                                  qualifiedName(record), "strings", "c_str"))
+      return std::nullopt;
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+    if (specialization == nullptr)
+      return std::nullopt;
+    const llvm::SmallVector<clang::QualType, 4> arguments =
+        typeArguments(*specialization);
+    return arguments.empty() || clang::ASTContext::hasSameUnqualifiedType(
+                                    arguments.front(), pointee);
+  }
+
   /// An object of `type` is, or holds as a member, an element or a base, a
   /// `pointee`.
   [[nodiscard]] bool contains(clang::QualType type, clang::QualType pointee,
@@ -975,6 +995,8 @@ public:
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || depth > Deepest)
       return false;
+    if (const std::optional<bool> character = holdsCharacter(*record, pointee))
+      return *character;
     record = record->getDefinition();
     return record != nullptr &&
            (llvm::any_of(record->bases(),
@@ -995,11 +1017,22 @@ public:
                                     1);
   }
 
+  /// The types that the borrows an object of `type` keeps point to; false
+  /// when it may point to anything.
+  [[nodiscard]] bool pointees(clang::QualType type,
+                              llvm::SmallVectorImpl<clang::QualType> &named) {
+    Seen seen;
+    return !type.isNull() && pointees(type, named, seen, 0);
+  }
+
   /// RFC 0048, amendment 21: whether what a borrow of depth `depth` into an
   /// object of `type` points at may be in the object's own bytes: a member,
   /// an element of an array, a short string's characters; not what it owns
-  /// in a block.
-  [[nodiscard]] bool ownBytes(clang::QualType type, unsigned depth) {
+  /// in a block. Of a class of the program (`Number{&cell(1)}`, a function
+  /// declared and not seen), by what a borrow kept in an object of type
+  /// `into` can point to: one in the object's bytes (amendment 22).
+  [[nodiscard]] bool ownBytes(clang::QualType type, unsigned depth,
+                              clang::QualType into) {
     if (depth == 0)
       return true;
     type = type.getNonReferenceType();
@@ -1009,8 +1042,15 @@ public:
         return true;
     }
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
-    if (record == nullptr || !isLibrary(*record))
+    if (record == nullptr)
       return false;
+    if (!isLibrary(*record)) {
+      llvm::SmallVector<clang::QualType, 4> named;
+      return pointees(into, named) &&
+             llvm::any_of(named, [&](clang::QualType pointee) {
+               return holdsInside(type, pointee);
+             });
+    }
     if (core::LibrarySpec::shipped().classMember(qualifiedName(*record),
                                                  "strings", "c_str"))
       return depth == 1;
@@ -1027,7 +1067,7 @@ public:
     return specialization != nullptr && !pureView(type) &&
            llvm::any_of(typeArguments(*specialization),
                         [&](clang::QualType argument) {
-                          return ownBytes(argument, depth - 1);
+                          return ownBytes(argument, depth - 1, into);
                         });
   }
 
@@ -1047,6 +1087,8 @@ public:
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || depth > Deepest)
       return false;
+    if (const std::optional<bool> character = holdsCharacter(*record, pointee))
+      return *character;
     record = record->getDefinition();
     if (record == nullptr)
       return false;

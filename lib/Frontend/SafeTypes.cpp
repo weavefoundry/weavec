@@ -1268,9 +1268,10 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
         ast, compared, assign.getRHS(), clang::BO_Comma,
         assign.getRHS()->getType(), clang::VK_PRValue, clang::OK_Ordinary, at,
         clang::FPOptionsOverride());
-    for (clang::Expr *made :
-         {static_cast<clang::Expr *>(named), static_cast<clang::Expr *>(value),
-          compared, static_cast<clang::Expr *>(both)})
+    for (const clang::Expr *made : {static_cast<const clang::Expr *>(named),
+                                    static_cast<const clang::Expr *>(value),
+                                    static_cast<const clang::Expr *>(compared),
+                                    static_cast<const clang::Expr *>(both)})
       rewritten.insert(made);
     rewrites.push_back({.node = nullptr,
                         .original = assign.getRHS(),

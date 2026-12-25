@@ -1076,6 +1076,9 @@ building it and from what S0 and the gates found. They override the body.
     (`std::pair<const User *, int>`), a local of that class stays in memory
     until the marks are made (`HolderAnnotation`, `keepHolders`).
     Tests `test/Guards/refs-inlined.c`, `refs-inlined.cpp`.
+    A mark writes the map of marks, which no guard reads, and says so (it is
+    in a part of the memory the program cannot name that is not the shadow's),
+    so that the guards of a loop that stores pointers still move out of it.
 21. **A vector's growth in libc++ 23 marks** (§4.2). That libc++ keeps a
     vector's and its split buffer's pointers in a class of layouts, which it
     swaps by reference one at a time (`__vector/layout.h`): the ends it

@@ -286,6 +286,11 @@ const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 [[nodiscard]] bool movesElements(const clang::CallExpr &call,
                                  const clang::ASTContext &ast);
 
+/// Whether `call` is a `memmove` of whole elements within one array, whatever
+/// they are: the array holds afterwards what it held before.
+[[nodiscard]] bool movesWithin(const clang::CallExpr &call,
+                               const clang::ASTContext &ast);
+
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.
 struct OwnerSummary {
@@ -311,7 +316,7 @@ struct OwnerSummary {
   /// The parameters whose block it takes out of the place that owns it
   /// (amendment 70), and what it does with the block then.
   struct Unlink {
-    enum class End {
+    enum class End : std::uint8_t {
       Left,     ///< Nothing: its caller owns the block (amendment 72).
       Returned, ///< It returns it.
       Gone,     ///< It releases it, or gives it to another place.
@@ -335,6 +340,11 @@ struct OwnerSummary {
     /// is below then (none: it was null); `lost`, that it may not be
     /// (amendment 50).
     std::map<unsigned, std::set<const clang::VarDecl *>> kept;
+    /// And the states of the parameter itself, and whether what its block
+    /// owns is null, or as it was (amendment 75).
+    std::map<unsigned, unsigned> owned;
+    std::set<unsigned> changed;
+    std::set<unsigned> filled;
     std::set<unsigned> lost;
   };
   std::array<Outcome, 3> outcomes;
@@ -376,9 +386,15 @@ struct OwnerSummaries {
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   std::map<const clang::FunctionDecl *, OwnerChanges> changes;
   unsigned depth = 0;
-  /// The functions of the file that something else than a call names, found
-  /// when first asked for (RFC 0043 amendment 72).
-  std::optional<std::set<const clang::FunctionDecl *>> addressTaken;
+  /// How the functions of the file are used, found when first asked for.
+  struct Uses {
+    /// Those that something else than a call names (amendment 72).
+    std::set<const clang::FunctionDecl *> addressTaken;
+    /// Those of which a caller goes on to give up the variable it gave as
+    /// argument `i` (amendment 75): `if (add(l, n) != 0) free(n);`.
+    std::set<std::pair<const clang::FunctionDecl *, unsigned>> givenUpAfter;
+  };
+  std::optional<Uses> uses;
 };
 
 /// RFC 0043 amendment 23: the functions a global's initializer gives to

@@ -543,7 +543,10 @@ libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments) {
     return std::nullopt;
   std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(callee.getName().str(), arguments);
-  if (match && isProgramsOwn(callee))
+  // (A template of the C++ library is not the C function of its name:
+  // `std::bind`.)
+  if (match &&
+      (isProgramsOwn(callee) || callee.getPrimaryTemplate() != nullptr))
     return std::nullopt;
   return match;
 }
@@ -631,18 +634,18 @@ clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
       break;
   }
   // (`struct node *next = n->next; … l->head = next;`)
-  if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
-    if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+  if (auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
+    if (auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
         local != nullptr && local->hasLocalStorage() &&
         !llvm::isa<clang::ParmVarDecl>(local) && local->hasInit())
-      value =
-          const_cast<clang::Expr *>(local->getInit())->IgnoreParenImpCasts();
+      value = local->getInit()->IgnoreParenImpCasts();
   auto *link = llvm::dyn_cast<clang::MemberExpr>(value);
   if (assign.getOpcode() != clang::BO_Assign || link == nullptr ||
       !link->isArrow() || !ownerLink(*link->getMemberDecl(), ast) ||
       !assign.getLHS()->getType()->isPointerType() ||
-      !ast.hasSameUnqualifiedType(assign.getLHS()->getType()->getPointeeType(),
-                                  link->getBase()->getType()->getPointeeType()))
+      !clang::ASTContext::hasSameUnqualifiedType(
+          assign.getLHS()->getType()->getPointeeType(),
+          link->getBase()->getType()->getPointeeType()))
     return nullptr;
   const auto *node = llvm::dyn_cast<clang::DeclRefExpr>(
       link->getBase()->IgnoreParenImpCasts());
@@ -663,34 +666,36 @@ bool ownerLink(const clang::Decl &member, const clang::ASTContext &ast) {
          hasAnnotation(annotationsOf(field->getType(), ast), OwnedAnnotation);
 }
 
-bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
+/// The type of the elements that `call` moves, if it is a `memmove` of whole
+/// elements within one array; null if not.
+static clang::QualType elementsMoved(const clang::CallExpr &call,
+                                     const clang::ASTContext &ast) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
   const unsigned id = callee == nullptr ? 0 : callee->getBuiltinID();
   if (ast.getLangOpts().CPlusPlus || call.getNumArgs() < 3 ||
       (id != clang::Builtin::BImemmove &&
        id != clang::Builtin::BI__builtin_memmove &&
        id != clang::Builtin::BI__builtin___memmove_chk))
-    return false;
+    return {};
   const clang::Expr *to = call.getArg(0)->IgnoreParenImpCasts();
   if (!to->getType()->isPointerType() && !to->getType()->isArrayType())
-    return false;
+    return {};
   const clang::QualType type =
       to->getType()->isPointerType()
           ? to->getType()->getPointeeType()
           : ast.getAsArrayType(to->getType())->getElementType();
-  if (type->isVoidType() || type->isIncompleteType() ||
-      type->isFunctionType() || !holdsOwners(type, ast))
-    return false;
+  if (type->isVoidType() || type->isIncompleteType() || type->isFunctionType())
+    return {};
   const clang::Expr *array = arrayOf(to, type);
   const clang::Expr *from = arrayOf(call.getArg(1), type);
   if (array == nullptr || from == nullptr)
-    return false;
+    return {};
   llvm::FoldingSetNodeID a;
   llvm::FoldingSetNodeID b;
   array->Profile(a, ast, /*Canonical=*/true);
   from->Profile(b, ast, /*Canonical=*/true);
   if (a != b || array->HasSideEffects(ast))
-    return false;
+    return {};
   // Whole elements: `n * sizeof *a`.
   const auto whole = [&](const clang::Expr *size, const auto &self) -> bool {
     size = size->IgnoreParenImpCasts();
@@ -708,7 +713,16 @@ bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
     return product->isAdditiveOp() && self(product->getLHS(), self) &&
            self(product->getRHS(), self);
   };
-  return whole(call.getArg(2), whole);
+  return whole(call.getArg(2), whole) ? type : clang::QualType();
+}
+
+bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  const clang::QualType type = elementsMoved(call, ast);
+  return !type.isNull() && holdsOwners(type, ast);
+}
+
+bool movesWithin(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  return !elementsMoved(call, ast).isNull();
 }
 
 bool isPositionType(clang::QualType pointee) {
@@ -3807,10 +3821,13 @@ private:
   }
 
   /// Whether `call` is a library call that only reorders the elements of the
-  /// array `argument` (`qsort(s->names, …)`): it stores no other pointers
-  /// into the field, and keeps no address of it.
+  /// array `argument` (`qsort(s->names, …)`, `memmove(&s->names[0],
+  /// &s->names[1], …)`): it stores no other pointers into the field, and keeps
+  /// no address of it.
   bool reorders(const clang::CallExpr &call,
                 const clang::Expr &argument) const {
+    if (movesWithin(call, ast))
+      return true;
     const clang::FunctionDecl *callee = call.getDirectCallee();
     const clang::Expr *array = argument.IgnoreParenCasts();
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
@@ -4624,7 +4641,9 @@ private:
   /// are written and a function has just returned them (`strcpy(xmalloc(n),
   /// s)`). Bytes written through a parameter or a member may be a pointer of
   /// the object it points to: its declaration says how many there are, and
-  /// the callers are then held to objects without pointers.
+  /// the callers are then held to objects without pointers. (Of a member that
+  /// is `void *`, the count is often a product, which none can declare: what is
+  /// there is asked when the call runs. RFC 0056 amendment 50.)
   bool bytesFound(const clang::CallExpr &call, int argument) const {
     if (argument < 0)
       return false;
@@ -4635,7 +4654,7 @@ private:
     case VoidAccess::Read:
       return true;
     case VoidAccess::Write:
-      return llvm::isa<clang::CallExpr>(
+      return llvm::isa<clang::CallExpr, clang::MemberExpr>(
           call.getArg(index)->IgnoreParenImpCasts());
     }
     return false;
