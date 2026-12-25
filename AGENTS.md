@@ -334,7 +334,7 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
    under RFC 0056 a found bound is a remark (`-Rpass=weavec-safe`), not a
    diagnostic; RFC 0051's one exception: in a unit compiled with `-fweavec-safe`,
    Clang's `-Wreturn-type`, `-Winvalid-noreturn`, `-Wformat`,
-   `-Wformat-security` and `-Wunsequenced` (and in C
+   `-Wformat-security`, `-Wformat-nonliteral` and `-Wunsequenced` (and in C
    `-Wdeprecated-non-prototype`) are errors under Clang's own names
    (`test/Safe/defined.cpp`, `defined.c`), and a link's
    `definition-mismatch` and `foreign-call` (RFC 0057,

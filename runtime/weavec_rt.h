@@ -963,7 +963,8 @@ int weavecRtFrameKnown(const struct __weavec_rt_frame *frame);
  * `[low, high)` is the run: the largest range around the pointer that the
  * record of what holds it shows to be whole objects of the element's type,
  * one after another, with the pointer at the start of one of them (or one
- * past the last). Memory with no record is one object, a released block
+ * past the last). Memory with no record is one object, or for a pointer to
+ * bytes the string there, if there is one (amendment 41); a released block
  * and null are empty. */
 struct __weavec_rt_bounds {
   uintptr_t low;
@@ -1138,6 +1139,8 @@ enum { WeavecRtReportFrames = 32 };
 /* The calling thread's number (T<n>; the main thread is T0) and stack. */
 unsigned weavecRtThread(void);
 void weavecRtOwnStack(uintptr_t *low, uintptr_t *high);
+/* Whether the page holding `at` is mapped. */
+int weavecRtMapped(uintptr_t at);
 /* Up to `max` call addresses from the frame records at `fp`, after `pc`
  * (a faulting instruction) or else past the runtime's own frames. */
 unsigned weavecRtUnwind(uintptr_t *frames, unsigned max, uintptr_t fp,
