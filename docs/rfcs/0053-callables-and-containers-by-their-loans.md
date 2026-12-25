@@ -1237,6 +1237,16 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     is. In a function that stores a copy of what a `const Made &` parameter
     names there is no error: each caller is asked.
     (`test/Safe/cxx-callables-in-structs.cpp`)
+82. **A member that refers to its own object (§5).** A class whose member
+    holds a reference to the object the member is a part of
+    (`rules_.push_back(Rule{*this})`, for a `Rule` with a `Game &`) could
+    change that object where no borrow is seen to end: the rule reads what a
+    member of `*this` points to as another object. It is `escape` where it is
+    stored, also in a constructor and also in a function that says
+    `WEAVEC_ESCAPES`; the object is given to the call that uses it. A pointer
+    in such a struct is kept as a plain one is (`links_.emplace_back(this)`).
+    A thread's `this` stays RFC 0046's, and an aliased class owns nothing such
+    a borrow points into (RFC 0047 §5.2). (`test/Safe/cxx-own-reference.cpp`)
 
 ## Measured gates
 

@@ -4849,6 +4849,36 @@ private:
     }
   }
 
+  /// An object of `type` may hold a reference to one of `record`, or a
+  /// pointer. (What a lambda does with the object it is given a call for, its
+  /// own rule says.)
+  [[nodiscard]] bool refersTo(clang::QualType type,
+                              const clang::CXXRecordDecl &record) {
+    llvm::SmallVector<clang::QualType, 4> named;
+    return !type.isNull() && kinds.pointees(type, named) &&
+           llvm::any_of(named, [&](clang::QualType pointee) {
+             const clang::CXXRecordDecl *of = pointee->getAsCXXRecordDecl();
+             return of != nullptr &&
+                    (of->getCanonicalDecl() == record.getCanonicalDecl() ||
+                     (record.hasDefinition() && of->hasDefinition() &&
+                      record.isDerivedFrom(of)));
+           });
+  }
+
+  /// A container whose elements, of a class the program wrote, a call makes
+  /// from what it is given (`nodes.emplace_back(this)`).
+  [[nodiscard]] static bool makesOfProgram(clang::QualType type) {
+    const auto *made =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+    return made != nullptr && isLibrary(*made) &&
+           llvm::any_of(CxxKinds::typeArguments(*made),
+                        [](clang::QualType argument) {
+                          const auto *record = argument->getAsCXXRecordDecl();
+                          return record != nullptr && !isLibrary(*record);
+                        });
+  }
+
   /// §7: a view stored where it outlives the function's locals, or in the
   /// object it points into. `into`: the type of what it is stored in.
   /// `pointer`: it is stored as a plain pointer, which the rule of kept
@@ -4875,6 +4905,29 @@ private:
     const bool toThis = llvm::any_of(target.loans, [](const Loan &loan) {
       return loan.root.kind == RootKind::This;
     });
+    // RFC 0053 §5, amendment 82: the object itself, in a member of its own
+    // that has a reference to it: what it does through that ends borrows of
+    // the object's parts that no function sees end. (A thread's is RFC 0046's
+    // to say; a class other objects keep pointers to owns nothing such a
+    // borrow points into, RFC 0047.)
+    if (viewTarget && !pointer && toThis && !kinds.holdsThread(into) &&
+        !CxxKinds::future(into) &&
+        llvm::any_of(source.loans, [&](const Loan &loan) {
+          return loan.root.kind == RootKind::This && !loan.root.beyond &&
+                 loan.root.field == nullptr && loan.depth == 0;
+        }))
+      if (const auto *method =
+              llvm::dyn_cast<clang::CXXMethodDecl>(&enclosing());
+          method != nullptr && !CxxKinds::aliased(method->getParent()) &&
+          refersTo(into, *method->getParent())) {
+        error(at, rule::Escape,
+              where + " would hold a reference to the object it is a part of",
+              at,
+              "give the object to the call that uses it, as an argument ('" +
+                  method->getParent()->getNameAsString() +
+                  " &'), not to what the object keeps");
+        return;
+      }
     // RFC 0053 §5: what another parameter refers to (an out parameter).
     const auto intoParameter = [&](const clang::ParmVarDecl *parameter) {
       return llvm::any_of(target.loans, [&](const Loan &loan) {
@@ -10967,10 +11020,11 @@ private:
             /*viewTarget=*/viewOrErased(objectType(call)) ||
                 onlyPolymorphic(objectType(call)),
             objectType(call), {}, /*pointer=*/
-            llvm::all_of(call.arguments, [](const auto &argument) {
-              const clang::QualType given = argument.expression->getType();
-              return given->isPointerType() || given->isArithmeticType();
-            }));
+            !makesOfProgram(objectType(call)) &&
+                llvm::all_of(call.arguments, [](const auto &argument) {
+                  const clang::QualType given = argument.expression->getType();
+                  return given->isPointerType() || given->isArithmeticType();
+                }));
     }
     // §7, received: a callable of a reference parameter kept inside a class
     // of the program (`entries.push_back({1, task})`).
