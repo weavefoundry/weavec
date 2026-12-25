@@ -95,11 +95,35 @@ void left_by_for(struct list *l) {
 void not_cleared(struct map *m, size_t i) {
   // CHECK: [[@LINE+1]]:{{[0-9]+}}: error: 'm->slots[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]
   for (struct node *WEAVEC_OWNED e = m->slots[i], *WEAVEC_OWNED next; e; e = next) {
-    // CHECK: note: fix (certain): write 'm->slots[i] = NULL;' first in the loop
     next = e->next;
     e->next = NULL;
     node_free(e);
   }
+  // CHECK: note: fix (certain): write 'm->slots[i] = NULL;' after the loop
+}
+void not_cleared_plain(struct map *m, size_t i) {
+  // CHECK: [[@LINE+1]]:{{[0-9]+}}: error: 'm->slots[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]
+  for (struct node *e = m->slots[i], *next; e; e = next) {
+    next = e->next;
+    e->next = NULL;
+    node_free(e);
+  }
+  // CHECK: note: fix (certain): write 'm->slots[i] = NULL;' after the loop
+}
+int not_cleared_leaves(struct map *m, size_t i, int value) {
+  // CHECK: [[@LINE+1]]:{{[0-9]+}}: error: 'm->slots[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]
+  for (struct node *WEAVEC_OWNED e = m->slots[i], *WEAVEC_OWNED next; e; e = next) {
+    // CHECK: note: fix (certain): write 'm->slots[i] = NULL;' first in the loop
+    next = e->next;
+    e->next = NULL;
+    int last = e->value;
+    node_free(e);
+    if (last == value) {
+      node_free(next);
+      return 1;
+    }
+  }
+  return 0;
 }
 // The loop's body need not run.
 void other_condition(struct map *m, size_t i, int times) {
