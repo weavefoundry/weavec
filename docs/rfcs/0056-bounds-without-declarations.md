@@ -1070,6 +1070,15 @@ building it and from what S0 and the gates found. They override the body.
     address is a constant that does not); the limit is now the rest of the
     marked object where there is one. A row passed to a library function
     (`memset(m[0], 0, sizeof m)`) is bounded by the whole array.
+40. **`held` passes no bound a joined pointer has from one object (§6).** A
+    pointer believed to point to one object (a call's result with no declared
+    bound) is not held for a callee: the records may know more. A pointer
+    that joins such a result with null or, in a loop, with its own previous
+    value was held with that one object's bound, and the callee stopped at a
+    correct access (`while ((row = strsep(&rest, "\n")) != NULL)
+    length_of(row);`). What a joined pointer derives from is followed now
+    also where its bounds are already made. Test
+    `test/Guards/found-bounds-joined.c`.
 
 ## Measured gates
 

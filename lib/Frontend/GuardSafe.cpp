@@ -2364,7 +2364,9 @@ private:
       const llvm::Value *next = work.pop_back_val();
       if (singles.contains(next))
         return false;
-      if (isRoot(next))
+      // (Not isRoot: what it derives from has bounds by now, which it takes
+      // from pointers believed to point to one object, on one path or all.)
+      if (foundRoots.contains(next))
         continue;
       if (const auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(next);
           gep != nullptr && entersFound(*gep))
