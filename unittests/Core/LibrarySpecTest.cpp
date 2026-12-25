@@ -588,6 +588,13 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.functionIs("std::sort", "moves"));
   EXPECT_TRUE(table.functionIs("std::remove", "writes"));
   EXPECT_TRUE(table.functionIs("std::copy", "fills"));
+  EXPECT_TRUE(table.functionIs("std::lock", "locks"));
+  EXPECT_TRUE(table.classIs("std::defer_lock_t", "deferred"));
+  EXPECT_FALSE(table.classIs("std::adopt_lock_t", "deferred"));
+  EXPECT_TRUE(table.classIs("std::optional", "nullable"));
+  EXPECT_FALSE(table.classIs("std::vector", "nullable"));
+  EXPECT_TRUE(table.classIs("std::move_iterator", "consumes"));
+  EXPECT_FALSE(table.classIs("std::reverse_iterator", "consumes"));
   EXPECT_TRUE(table.functionIs("std::find", "reads"));
   EXPECT_TRUE(table.classIs("std::recursive_mutex", "lock"));
   EXPECT_TRUE(table.classIs("std::recursive_mutex", "reenters"));

@@ -907,6 +907,17 @@ building it and from what S0 and the gates found. They override the body.
       holds a borrow of nothing but literals and globals.
     A parameter that the library's template forwards (`T &&`) is what
     something is made from, and takes nothing.
+21. **Elements moved from, and views in temporaries (§5).** `std::move(v[0])`
+    given to what takes it ended no borrow of `v[0]`'s characters, since
+    only a name's object was tracked as moved. It ends the borrows into the
+    element's owner (all elements': the flow does not tell them apart), or,
+    for a class whose move only hands a pointer on (`std::unique_ptr`),
+    those of the pointer itself. The table's `consumes` marks an iterator
+    whose reading moves (`std::move_iterator`): its `*`, and a call given
+    one, do the same. And `std::swap(view, *std::make_unique<std::string_view>(s))`
+    gave `view` a borrow of the temporary, not of what the temporary's view
+    points to; what a temporary holds is read from what it is made from.
+    Test `test/Safe/cxx-moved-elements.cpp`.
 
 ## Measured gates
 

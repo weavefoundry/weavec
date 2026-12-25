@@ -2033,6 +2033,7 @@ function std::tie : reads;
 function std::back_inserter : reads;
 function std::front_inserter : reads;
 function std::inserter : reads;
+class std::move_iterator : consumes;
 class std::back_insert_iterator : inserts;
 class std::front_insert_iterator : inserts;
 class std::insert_iterator : inserts;

@@ -601,6 +601,13 @@ private:
                        name;
       break;
     case End::Why::Moved:
+      if (end.with != nullptr) {
+        message = name + " points into " + owner + ", and " +
+                  spell(end.with, ast) + " was moved";
+        note = "moved here; take " + name +
+               " from the object it was moved to, or copy it before";
+        break;
+      }
       message = name + " points into " + owner + ", which was moved";
       note = "moved here; take " + name + " from the object it was moved to";
       break;
@@ -1056,7 +1063,7 @@ private:
 
   /// Where the views kept in the named objects point: a view local's own
   /// borrows; for anything else, into the object.
-  [[nodiscard]] static Value viewOf(const Flow &flow, const Value &objects) {
+  [[nodiscard]] Value viewOf(const Flow &flow, const Value &objects) {
     Value value;
     value.reference = objects.reference;
     value.shared = objects.shared;
@@ -1072,6 +1079,9 @@ private:
           value.add(inner);
         value.reference |= found->second.reference;
         value.shared |= found->second.shared;
+      } else if (const Value within = heldByTemporary(flow, loan.root);
+                 !within.loans.empty()) {
+        value.add(within);
       } else {
         Root held = loan.root;
         held.beyond = true;
@@ -1079,6 +1089,18 @@ private:
       }
     }
     return value;
+  }
+
+  /// Where the views a temporary holds, or owns, point: as what it was made
+  /// from does (`*std::make_unique<std::string_view>(text)`).
+  [[nodiscard]] Value heldByTemporary(const Flow &flow, const Root &root) {
+    if (root.kind != RootKind::Temp || root.beyond)
+      return {};
+    const auto *made = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(
+        static_cast<const clang::Expr *>(root.base));
+    if (made == nullptr || !kinds.tracked(made->getType()))
+      return {};
+    return points(flow, made->getSubExpr());
   }
 
   /// Where a view (a pointer, or an object of a view or erased class)
@@ -7079,13 +7101,18 @@ private:
                                     throughShared(target, call.object)));
 
     // §5: moves.
-    for (const Call::Argument &argument : call.arguments)
-      if (takes(argument.parameter))
-        if (const std::optional<Place> place = movedFrom(argument.expression)) {
-          rehome(flow, *place, destination(flow, call, *expression, argument),
-                 rehomed);
-          move(flow, *place, argument.expression->getExprLoc());
-        }
+    for (const Call::Argument &argument : call.arguments) {
+      if (!takes(argument.parameter))
+        continue;
+      if (const std::optional<Place> place = movedFrom(argument.expression)) {
+        rehome(flow, *place, destination(flow, call, *expression, argument),
+               rehomed);
+        move(flow, *place, argument.expression->getExprLoc());
+      } else {
+        movesPart(flow, argument.expression);
+      }
+    }
+    consumes(flow, call);
 
     // RFC 0052 §5.3: a callable stored in what erases its contents (a
     // `std::function`, a container of them) is kept.
@@ -7492,6 +7519,61 @@ private:
   void move(Flow &flow, const Place &place, clang::SourceLocation at) {
     flow.moved.emplace(place, at);
     invalidate(flow, rootOf(place), Ends::All, End::Why::Moved, at, nullptr);
+  }
+
+  /// RFC 0052, amendment 21: an owner that no name says (an element, what a
+  /// pointer points to) is moved from where a call takes `std::move` of it:
+  /// what it owned is another's.
+  void movesPart(Flow &flow, const clang::Expr *given) {
+    given = strip(given);
+    while (const auto *temporary =
+               llvm::dyn_cast_or_null<clang::MaterializeTemporaryExpr>(given))
+      given = strip(temporary->getSubExpr());
+    const auto *moves = llvm::dyn_cast_or_null<clang::CallExpr>(given);
+    if (moves == nullptr || !moves->isCallToStdMove())
+      return;
+    const clang::Expr *part = moves->getArg(0);
+    if (!kinds.holdsOwners(part->getType()) ||
+        part->getType().isConstQualified())
+      return;
+    invalidate(flow, object(flow, part),
+               kinds.movesPlainly(part->getType()) ? Ends::Itself : Ends::Into,
+               End::Why::Moved, given->getExprLoc(), nullptr, part);
+  }
+
+  /// Amendment 21: reading through an iterator that moves its elements (the
+  /// table's `consumes`: `std::move_iterator`), or a call that is given one,
+  /// moves the elements from where they are.
+  void consumes(Flow &flow, const Call &call) {
+    const auto moving = [&](const clang::Expr *given) {
+      const clang::QualType type = given->getType();
+      llvm::SmallVector<clang::QualType, 4> named;
+      if (!CxxKinds::tableIs(type, "consumes") ||
+          !kinds.pointsTo(type, named) || named.empty() ||
+          !kinds.holdsOwners(named.front()))
+        return;
+      invalidate(flow, fit(points(flow, given), named.front()),
+                 kinds.movesPlainly(named.front()) ? Ends::Itself : Ends::Into,
+                 End::Why::Moved, call.at, nullptr, given);
+    };
+    if (call.object != nullptr && call.method != nullptr &&
+        (call.method->getOverloadedOperator() == clang::OO_Star ||
+         call.method->getOverloadedOperator() == clang::OO_Subscript))
+      moving(call.object);
+    // (Not where it is copied or compared.)
+    if (call.callee == nullptr || call.callee->isOverloadedOperator() ||
+        (call.method != nullptr &&
+         CxxKinds::tableIs(ast.getCanonicalTagType(call.method->getParent()),
+                           "consumes")))
+      return;
+    if (const auto *made =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(call.callee);
+        made != nullptr &&
+        CxxKinds::tableIs(ast.getCanonicalTagType(made->getParent()),
+                          "consumes"))
+      return;
+    for (const Call::Argument &argument : call.arguments)
+      moving(argument.expression);
   }
 
   static void unmove(Flow &flow, const Place &place) {
