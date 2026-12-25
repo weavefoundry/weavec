@@ -1482,6 +1482,15 @@ building it and from what the gates found. They override the body.
     function with a `bool`. The record writes `bool` always. The error names
     a function whose result has an annotation, and shows annotations as they
     are written (`test/Driver/definitions-bool.c`).
+24. **A handler that only sets a flag (§4.3).** The rule told a program to let
+    its handler only set a `volatile sig_atomic_t`, and then to register it in
+    a function that is not checked. It is accepted now: a function the file
+    defines, whose body only assigns constants or its own argument to a global
+    `volatile sig_atomic_t` or an atomic of an integer, given to `signal`, or
+    to `sigaction` in a local `struct sigaction` that is given nothing else.
+    Not for the signals of a fault (`SIGFPE`, `SIGILL`, `SIGSEGV`, `SIGBUS`,
+    `SIGABRT`, `SIGTRAP`), whose handlers do not return. Tests
+    `test/Safe/signal-flag.c`, `signal-handler.cpp`.
 
 ## Measured gates
 

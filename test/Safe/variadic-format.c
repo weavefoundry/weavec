@@ -1,4 +1,4 @@
-// RFC 0041 amendment 24: a safe function passes its variadic arguments on,
+// RFC 0041 amendment 26: a safe function passes its variadic arguments on,
 // all together, to what reads them by the function's own printf format, which
 // its `format` attribute names; and it calls such a function, whose arguments
 // Clang checks. The list is started, read once and ended on every path.

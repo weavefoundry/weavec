@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// RFC 0041 amendment 24: what a safe function, in C and C++, may do with
+// RFC 0041 amendment 26: what a safe function, in C and C++, may do with
 // variadic arguments. It reads none of them (`variadic`), since nothing says
 // how many there are or of which types. It may pass them on, all together, to
 // a function that reads them by a printf format (`vsnprintf`), when the format
@@ -336,10 +336,7 @@ private:
     std::optional<unsigned> format;
     std::optional<unsigned> list;
     bool unchecked = false;
-    const auto match = callee.getIdentifier() == nullptr
-                           ? std::nullopt
-                           : core::LibrarySpec::shipped().lookup(
-                                 callee.getName().str(), call.getNumArgs());
+    const auto match = libraryRowOf(callee, call.getNumArgs());
     if (match && match->entry != nullptr) {
       if (match->entry->format && match->entry->format->vaList) {
         const int at = match->callArgument(match->entry->format->format);

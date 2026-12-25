@@ -1,4 +1,4 @@
-// RFC 0041 amendment 24, in C++: a safe function passes its variadic
+// RFC 0041 amendment 26, in C++: a safe function passes its variadic
 // arguments on with its own printf format, a member function's included; it
 // reads none, and a lambda does not see the list.
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note,remark %s

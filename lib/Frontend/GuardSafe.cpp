@@ -3081,13 +3081,20 @@ private:
                .getFixedValue() > size;
   }
 
+  /// Whether `gep` is its pointer (`&p[0]`), which reaches what the pointer
+  /// does: it selects no member of the object (RFC 0056 amendment 47).
+  static bool restates(const llvm::GetElementPtrInst &gep) {
+    const auto *first = llvm::dyn_cast<llvm::ConstantInt>(gep.getOperand(1));
+    return gep.getNumIndices() == 1 && first != nullptr && first->isZero();
+  }
+
   /// Whether `gep` selects a member of the first object of a pointer whose
   /// bound was found and which is believed to point to one.
   bool entersFound(const llvm::GetElementPtrInst &gep) const {
     const llvm::Value *from = gep.getPointerOperand();
     const auto first = constantSizes.find(from);
     return first != constantSizes.end() && foundRoots.contains(from) &&
-           !steps(gep, first->second.bytes);
+           !restates(gep) && !steps(gep, first->second.bytes);
   }
 
   /// The one root whose bound was found that `value`, a phi, derives from
@@ -3156,7 +3163,7 @@ private:
           if (!member && stepped)
             return true;
           if (seen.insert(gep).second) {
-            if (member || !stepped)
+            if (member || !(stepped || restates(*gep)))
               inside.insert(gep);
             llvm::APInt offset(64, 0);
             if (const auto at = offsets.find(value);

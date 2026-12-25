@@ -1,14 +1,16 @@
 // RFC 0041 §3, §5, rule escape: a parameter is borrowed for the call
 // unless WEAVEC_ESCAPES; it is returned only through a lifetimebound
 // parameter. The address of a local may be kept, which places the local on
-// the heap (§6), but not returned (amendment 20).
+// the heap (§6), but not returned (amendment 20). A function that
+// only this file declares is `lifetimebound` without saying so
+// (returned-inferred.c).
 // RUN: %weavec_cc -fsyntax-only -ferror-limit=0 -Wno-return-stack-address -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+#include "Inputs/returned.h"
 #include <weavec.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-struct node { struct node *next; int v; };
 struct list { struct node *head; };
 static struct node *last;
 
@@ -142,7 +144,6 @@ WEAVEC_SAFE long offset_result(int i) {
 // what the C library returns or stores.
 #define TEXT const char *WEAVEC_NULL_TERMINATED
 static const char *kept;
-struct name { char text[8]; int length; };
 
 WEAVEC_SAFE const char *swapped(TEXT a WEAVEC_LIFETIMEBOUND, TEXT b) {
   a = b;

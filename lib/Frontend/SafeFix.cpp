@@ -571,8 +571,8 @@ struct FixPlanner::Impl {
       return;
     }
     if (isLibrary(callee) || callee.isExternC()) {
-      const auto match = core::LibrarySpec::shipped().lookup(
-          callee.getName().str(), static_cast<unsigned>(arguments.size()));
+      const auto match =
+          libraryRowOf(callee, static_cast<unsigned>(arguments.size()));
       if (!match || match->entry == nullptr ||
           index >= match->entry->params.size())
         return;
@@ -1385,6 +1385,14 @@ struct FixPlanner::Impl {
   /// a name (`leading`), `text ` otherwise.
   bool after(clang::SourceLocation at, const std::string &text, Insertions &out,
              bool leading = false) const {
+    // (A declaration a macro of the program writes is annotated in the
+    // macro: `#define VEC(T) struct { T *data; ... }`. A token `##` made is
+    // written nowhere.)
+    if (at.isMacroID()) {
+      if (sources.isWrittenInScratchSpace(sources.getSpellingLoc(at)))
+        return false;
+      at = sources.getSpellingLoc(at);
+    }
     if (at.isInvalid() || !at.isFileID() || sources.isInSystemHeader(at))
       return false;
     const clang::SourceLocation end =
@@ -1420,7 +1428,11 @@ struct FixPlanner::Impl {
       if (!fact.name.empty() && argument.empty())
         return false;
       const auto at = sigil(type, fact.depth);
-      return at && after(*at, macroOf(fact, argument), out);
+      // (A name need not mean in a macro what it does where it is used.)
+      return at &&
+             !(at->isMacroID() && !argument.empty() &&
+               !llvm::isDigit(argument.front())) &&
+             after(*at, macroOf(fact, argument), out);
     };
     if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(target)) {
       const auto *function =
@@ -1517,6 +1529,13 @@ struct FixPlanner::Impl {
 
   /// What a declaration reads as with the insertions at it: the note's
   /// text.
+  std::string textOf(const clang::Expr *expression) const {
+    return clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(
+                                           expression->getSourceRange()),
+                                       sources, ast.getLangOpts())
+        .str();
+  }
+
   std::string spelled(const clang::Decl *target, const Insertions &insertions) {
     if (insertions.empty())
       return "";
@@ -1727,6 +1746,11 @@ struct FixPlanner::Impl {
   /// destructor, copy or move) or each one that this file makes is a local
   /// (a guard, whose destructor uses what it points to).
   std::string viewing(const clang::FieldDecl *member) {
+    // In C, a field of a local struct.
+    if (!ast.getLangOpts().CPlusPlus)
+      return member->getType()->isPointerType()
+                 ? "'" + nameOf(member) + "' is a field of a local struct"
+                 : "";
     const auto *record =
         llvm::dyn_cast<clang::CXXRecordDecl>(pattern(member)->getDeclContext());
     if (record == nullptr || !record->hasDefinition())
@@ -2047,15 +2071,6 @@ struct FixPlanner::Impl {
     return true;
   }
 
-  static core::LibraryMatch rowOf(const clang::CallExpr &call) {
-    const clang::FunctionDecl *callee = call.getDirectCallee();
-    if (callee == nullptr || callee->getIdentifier() == nullptr)
-      return {};
-    return core::LibrarySpec::shipped()
-        .lookup(callee->getName().str(), call.getNumArgs())
-        .value_or(core::LibraryMatch{});
-  }
-
   /// The type of a declaration's pointer behind `depth` others, as written.
   static clang::QualType behind(const clang::Decl *declaration,
                                 unsigned depth) {
@@ -2123,13 +2138,14 @@ struct FixPlanner::Impl {
     Owners reached;
     if (const auto *result =
             llvm::dyn_cast_or_null<clang::FunctionDecl>(want.declaration);
-        result != nullptr && result->hasBody() && storesResult(*result))
+        result != nullptr && want.depth == 0 && result->hasBody() &&
+        storesResult(*result))
       return {};
     if (want.declaration != nullptr)
       reached.declared.push_back(
           {.declaration = want.declaration, .depth = want.depth});
     else
-      owners(want.expression, function, 0, reached);
+      owners(want.expression, function, want.depth, reached);
     if (reached.fresh)
       return {};
     llvm::SmallVectorImpl<Owner> &found = reached.declared;
@@ -2167,7 +2183,9 @@ struct FixPlanner::Impl {
           llvm::is_contained(function->parameters(), parameter) &&
           function->doesThisDeclarationHaveABody() &&
           releasedAlways(*parameter, *function);
-      if (parameter != nullptr && want.declaration != nullptr)
+      if (want.depth != 0 && want.declaration == nullptr)
+        why = "what it points to goes to an owner here";
+      else if (parameter != nullptr && want.declaration != nullptr)
         why = "it is given the address of an owner here";
       else if (want.declaration != nullptr)
         why = "it returns a block that nothing else owns";
@@ -2268,13 +2286,21 @@ struct FixPlanner::Impl {
                        {.kind = "borrowed", .name = "", .parameter = -1},
                        "likely", "borrowed", why))
             planned.push_back(std::move(*each));
+      // (In C nothing outlives the call: the parameter does not escape.)
+      if (!planned.empty() && !ast.getLangOpts().CPlusPlus)
+        return planned;
       // (A destructor's object ends with it: nothing it says keeps it.)
       if (want.declaration == nullptr ||
           llvm::isa<clang::CXXDestructorDecl>(want.declaration))
         return planned;
-      if (auto each = plan(want.declaration,
-                           {.kind = "escapes", .name = "", .parameter = -1},
-                           "certain", "escapes", ""))
+      if (auto each =
+              plan(want.declaration,
+                   {.kind = "escapes", .name = "", .parameter = -1},
+                   want.expression == nullptr ? "certain" : "likely", "escapes",
+                   want.expression == nullptr
+                       ? ""
+                       : "it may only be kept in '" + textOf(want.expression) +
+                             "', a local"))
         planned.push_back(std::move(*each));
       return planned;
     }
@@ -2455,12 +2481,21 @@ struct FixPlanner::Impl {
                                    .removed = removed,
                                    .needsInclude = false});
     }
-    for (const auto &[at, text] : planned.insertions)
-      planned.fix.edits.push_back(
-          {.file = path(at),
-           .offset = sources.getFileOffset(at),
-           .text = text,
-           .needsInclude = want.macros && !defined(at)});
+    for (const auto &[at, text] : planned.insertions) {
+      const FixEdit edit{.file = path(at),
+                         .offset = sources.getFileOffset(at),
+                         .text = text,
+                         .needsInclude = want.macros && !defined(at)};
+      // (What goes where text is taken out replaces it: one edit.)
+      if (!removed.empty() && planned.fix.edits.front().text.empty() &&
+          planned.fix.edits.front().file == edit.file &&
+          planned.fix.edits.front().offset == edit.offset) {
+        planned.fix.edits.front().text = text;
+        planned.fix.edits.front().needsInclude = edit.needsInclude;
+        continue;
+      }
+      planned.fix.edits.push_back(edit);
+    }
     // (Edits in offset order, as the fixer writes them.)
     llvm::stable_sort(
         planned.fix.edits, [](const FixEdit &a, const FixEdit &b) {
@@ -2663,8 +2698,8 @@ struct FixPlanner::Impl {
         call != nullptr && call->getDirectCallee() != nullptr &&
         call->getDirectCallee()->getDeclName().isIdentifier() &&
         isLibrary(*call->getDirectCallee())) {
-      const auto match = core::LibrarySpec::shipped().lookup(
-          call->getDirectCallee()->getName().str(), call->getNumArgs());
+      const auto match =
+          libraryRowOf(*call->getDirectCallee(), call->getNumArgs());
       if (match && match->entry != nullptr && match->entry->resultOf &&
           *match->entry->resultOf < call->getNumArgs())
         return gives(call->getArg(*match->entry->resultOf), own, function,
@@ -2879,8 +2914,10 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
     if (each.fix.level == "choice") {
       text = "choice: " + each.what;
     } else if (each.fix.aspect == "borrowed") {
-      text = "fix (likely): declare the member '" + each.what +
-             "', a view's; " + each.fix.evidence;
+      text = "fix (likely): declare the member '" + each.what + "'" +
+             (impl->ast.getLangOpts().CPlusPlus ? ", a view's"
+                                                : ", which borrows") +
+             "; " + each.fix.evidence;
     } else if (i != 0 && planned.front().fix.aspect == "borrowed") {
       // D5: the parameter, if the class's objects are kept after all.
       text = "(certain) the parameter '" + each.what + "' if '" +

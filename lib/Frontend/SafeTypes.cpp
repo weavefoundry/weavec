@@ -337,8 +337,7 @@ VoidAccess voidAccess(const clang::CallExpr &call, unsigned argument,
            ->getType()
            ->isVoidPointerType())
     return VoidAccess::None;
-  const auto match = core::LibrarySpec::shipped().lookup(
-      callee->getName().str(), call.getNumArgs());
+  const auto match = libraryRowOf(*callee, call.getNumArgs());
   const int row = match ? match->rowArgument(argument) : -1;
   if (row < 0 || match->entry == nullptr ||
       static_cast<std::size_t>(row) >= match->entry->params.size())
@@ -2088,8 +2087,7 @@ public:
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
         (callee->getBuiltinID() == 0 && !callee->isExternC()))
       return true;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee->getName().str(), call->getNumArgs());
+    const auto match = libraryRowOf(*callee, call->getNumArgs());
     if (!match || match->entry == nullptr || match->entry->wide ||
         !match->entry->wrapperTakesLimit())
       return true;

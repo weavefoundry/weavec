@@ -1305,6 +1305,51 @@ conversion agents reported (S7). They override the body.
     points somewhere into what the argument does, which is a borrow. Before,
     the first was `owner-leak` and the second returned a borrow. Test:
     `test/Safe/owner-result-argument.c`.
+21. **Borrows in local structs (§5).** A block kept in a `WEAVEC_BORROWED`
+    field of a local struct could be freed and the struct used. The flow now
+    has a borrow for each such field, by its place (one for all the elements of
+    an array, and one for a whole struct a call returned or stored in), which
+    the same events end, move to a new owner and join. Reading the field,
+    copying or passing the struct and passing its address are its uses. A call
+    given the address of one that is not `const`, and a pointer for a
+    `WEAVEC_ESCAPES` parameter, may store that pointer in it, and is taken to
+    give it a new value first (`cursor_init(&c, text)`); an assignment, `memset`
+    and a library call that stores a pointer do give it one. A struct whose
+    address is kept anywhere else is not followed. What a function returns from
+    an owner's field without `WEAVEC_LIFETIMEBOUND` is a reference, in a struct
+    as alone.
+22. **What an unnamed change ends (§5 rule 2).** A change of an owner that the
+    function does not name exactly (`tail->next = n`) ended every borrow with a
+    root in common, so that of two lists in one struct an append through the tail
+    of one ended the tail of the other. It now ends the borrows that may point
+    at or below where the change is: below the places that what it goes through
+    points to. A borrow that on some path has only roots (it points into memory
+    that no owner the function knows of holds) is still ended by them, and so is
+    every borrow with a root in common where the change goes through such a one.
+    Where nothing says more than the variable (`(*dir)->child`, with a `dir` that
+    steps), a borrow read from another field of the same struct stays: the borrow
+    keeps the place it was read from while the variable has the same value and
+    only owners lead there. Test: `test/Safe/ownership-apart.c`.
+23. **Owners below the first level (§4).** `WEAVEC_OWNED` was compared only
+    where the pointer itself is an owner, so `drop(p, n)` with a `T *WEAVEC_OWNED
+    *` parameter took a `T **` of references and released them. An assignment, an
+    initializer, an argument and a returned value now agree on every level below
+    the first, or are `owner-source`. A level that the destination has `const`
+    (`T *const *`) is not compared: it is only read. A `void *` says nothing, and
+    the pointers of a global's initializer, which can name no block, are not
+    looked at. A local
+    that does not say takes the type of what it is given (`struct entry **p =
+    list;`), and one that is only given an allocation that of where it goes
+    (`items = realloc(list->items, n); … list->items = items;`), so that what is
+    stored and released through it is checked as through the original. The
+    address of a local that is an owner (§2) points to an owner, declared or
+    not. A function given to a function pointer (`ops.done = entry_free`, in a
+    function or a global's initializer; `free` too, whose row says it releases)
+    takes and returns owners as the pointer's type says, on every level. (§6
+    called this `pointer-cast` and nothing checked it: to C the two types are
+    one, and no cast is there.) The fix is `WEAVEC_OWNED` on the declaration that lacks it, that many
+    pointers down. Tests: `test/Safe/owner-elements.c`,
+    `test/Safe/fix-owner-elements.c`, `test/Safe/owner-functions.c`.
 
 ## Measured gates
 

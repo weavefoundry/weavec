@@ -168,7 +168,7 @@ std::uint64_t typeKey(const ModuleContext &module, llvm::StringRef name,
 /// one with a `typed` clause, called with its row's arguments.
 static const core::LibraryEntry *typedRow(const llvm::CallBase &call) {
   const llvm::Function *callee = call.getCalledFunction();
-  if (callee == nullptr)
+  if (callee == nullptr || !callee->isDeclarationForLinker())
     return nullptr;
   const std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(libraryName(callee->getName()),
@@ -191,7 +191,7 @@ bool arrayNew(const llvm::CallBase &call) {
 /// gives an owner without a typed form.
 static llvm::StringRef untypedReason(const llvm::CallBase &call) {
   const llvm::Function *callee = call.getCalledFunction();
-  if (callee == nullptr)
+  if (callee == nullptr || !callee->isDeclarationForLinker())
     return {};
   const std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(libraryName(callee->getName()),
