@@ -63,6 +63,7 @@ HEADERS = [
     "unistd.h",
     "fcntl.h",
     "sys/stat.h",
+    "sys/xattr.h",
     "dirent.h",
     "sys/mman.h",
     "dlfcn.h",

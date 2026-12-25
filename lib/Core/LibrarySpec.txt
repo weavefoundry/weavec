@@ -646,6 +646,28 @@ readlink (r:str, w:bytes(a2):null-if-zero(a2), int) -> int \
     chk(__readlink_chk:0,1,2,size);
 readlinkat (int, r:str, w:bytes(a3):null-if-zero(a3), int) -> int \
     chk(__readlinkat_chk:0,1,2,3,size);
+# <sys/xattr.h>: glibc's, then macOS's, which takes a position and options
+# and answers a null buffer with the size, whatever size it is given.
+getxattr (r:str, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+getxattr (r:str, r:str, w:bytes(a3):null-ok, int, int, int) -> int;
+lgetxattr (r:str, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+fgetxattr (int, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+fgetxattr (int, r:str, w:bytes(a3):null-ok, int, int, int) -> int;
+setxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+setxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int, int) -> int;
+lsetxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+fsetxattr (int, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+fsetxattr (int, r:str, r:bytes(a3):null-if-zero(a3), int, int, int) -> int;
+listxattr (r:str, w:bytes(a2):null-if-zero(a2), int) -> int;
+listxattr (r:str, w:bytes(a2):null-ok, int, int) -> int;
+llistxattr (r:str, w:bytes(a2):null-if-zero(a2), int) -> int;
+flistxattr (int, w:bytes(a2):null-if-zero(a2), int) -> int;
+flistxattr (int, w:bytes(a2):null-ok, int, int) -> int;
+removexattr (r:str, r:str) -> int;
+removexattr (r:str, r:str, int) -> int;
+lremovexattr (r:str, r:str) -> int;
+fremovexattr (int, r:str) -> int;
+fremovexattr (int, r:str, int) -> int;
 symlink (r:str, r:str) -> int;
 symlinkat (r:str, int, r:str) -> int;
 link (r:str, r:str) -> int;
