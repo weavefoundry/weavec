@@ -2639,7 +2639,8 @@ private:
           return own;
       return std::nullopt;
     }
-    if (!e->getType()->isPointerType())
+    // (A struct that a call returns may point into what the call was given.)
+    if (!e->getType()->isPointerType() && !e->getType()->isRecordType())
       return std::nullopt;
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
       if (cast->getCastKind() == clang::CK_ArrayToPointerDecay)
@@ -5940,7 +5941,9 @@ private:
       if (const auto *function =
               llvm::dyn_cast<clang::FunctionDecl>(declaration);
           function != nullptr && function->doesThisDeclarationHaveABody() &&
-          isSafe(*function, sources) &&
+          (isSafe(*function, sources) ||
+           (out->survey && !exempt(*function) &&
+            !sources.isInSystemHeader(function->getLocation()))) &&
           (function->getReturnType()->isPointerType() ||
            function->getReturnType()->isRecordType()) &&
           !hasAnnotation(annotationsOf(function->getReturnType(), ast),

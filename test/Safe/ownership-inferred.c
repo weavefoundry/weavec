@@ -118,6 +118,39 @@ char *WEAVEC_OWNED steal(struct node *n) {
   return s;
 }
 
+// The removal of a tree's node: its only child takes its place. (The store to
+// `t->right` above is of another path.)
+struct tree {
+  int key;
+  struct tree *WEAVEC_OWNED left, *WEAVEC_OWNED right;
+};
+struct tree *WEAVEC_OWNED tree_remove(struct tree *WEAVEC_OWNED t, int key) {
+  if (!t)
+    return NULL;
+  if (key < t->key)
+    t->left = tree_remove(t->left, key);
+  else if (key > t->key)
+    t->right = tree_remove(t->right, key);
+  else {
+    if (!t->left) {
+      struct tree *r = t->right;
+      free(t);
+      return r;
+    }
+    if (!t->right) {
+      struct tree *l = t->left;
+      free(t);
+      return l;
+    }
+    struct tree *m = t->right;
+    while (m->left)
+      m = m->left;
+    t->key = m->key;
+    t->right = tree_remove(t->right, m->key);
+  }
+  return t;
+}
+
 // The first element of a heap, whose place the last one takes. (With one
 // element, both are `a[0]`, which is null then.)
 struct heap {
@@ -240,6 +273,19 @@ int main(void) {
     if (!ok || l.head)
       abort();
   }
+  struct tree *t = NULL;
+  for (int i = 0; i < 5; i++) {
+    struct tree *n = calloc(1, sizeof *n);
+    if (!n)
+      abort();
+    n->key = i;
+    n->left = t;
+    t = n;
+  }
+  for (int i = 0; i < 5; i++)
+    t = tree_remove(t, i);
+  if (t)
+    return 5;
   struct heap h = {0};
   for (int i = 0; i < 3; i++) {
     struct list l = {0};

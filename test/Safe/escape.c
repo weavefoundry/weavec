@@ -206,3 +206,20 @@ WEAVEC_SAFE void by_value(struct view v) {
   kept_view = v;                  // expected-error {{'v' is borrowed for this call and cannot be stored}}
   kept = v.text;                  // expected-error {{'v' is borrowed for this call and cannot be stored}}
 }
+// A struct that points into what it was made from, by a function of the file.
+static struct view view_of(const char *text) {
+  struct view v = {text};
+  return v;
+}
+WEAVEC_SAFE struct view view_twice(TEXT text WEAVEC_LIFETIMEBOUND) {
+  return view_of(view_of(text).text);
+}
+WEAVEC_SAFE struct view view_local(int which) {
+  char b[4] = "abc";
+  if (which == 0)
+    return view_of(b);            // expected-error {{the address of 'b' cannot be returned}}
+  if (which == 1)
+    return which ? view_of("x") : view_of(b); // expected-error {{the address of 'b' cannot be returned}}
+  struct view v = view_of(b);
+  return v;                       // expected-error {{'v' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be returned}}
+}

@@ -1512,12 +1512,35 @@ private:
     });
     return kept;
   }
+  /// The type of the member or the element that `value` initializes in `list`.
+  [[nodiscard]] static clang::QualType
+  memberGiven(const clang::InitListExpr &list, const clang::Expr *value) {
+    const clang::InitListExpr &all =
+        list.getSemanticForm() != nullptr ? *list.getSemanticForm() : list;
+    const auto *record = all.getType()->getAsRecordDecl();
+    if (record == nullptr)
+      return value->getType();
+    if (const clang::FieldDecl *only = all.getInitializedFieldInUnion())
+      return only->getType();
+    unsigned i = 0;
+    for (const clang::FieldDecl *field : record->fields()) {
+      if (field->isUnnamedBitField())
+        continue;
+      if (i < all.getNumInits() &&
+          all.getInit(i)->IgnoreParenImpCasts() == value->IgnoreParenImpCasts())
+        return field->getType();
+      ++i;
+    }
+    return value->getType();
+  }
   /// Whether what `value`, a use of `variable`, goes to may keep it.
   [[nodiscard]] bool
   keepsValue(const clang::Stmt &body, const clang::ParentMap &above,
              const clang::Expr &value, const clang::VarDecl &variable,
              llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
     const clang::Expr *at = &value;
+    // (`(struct entry){copy, size}`: the struct goes where it would.)
+    bool held = false;
     while (const clang::Stmt *parent = above.getParent(at)) {
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(parent)) {
         for (unsigned i = 0; i < call->getNumArgs(); ++i)
@@ -1548,6 +1571,18 @@ private:
           return local == nullptr || !local->hasLocalStorage() ||
                  keptIn(body, above, *local, seen);
         }
+      }
+      if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(parent);
+          list != nullptr && !list->getType()->isScalarType()) {
+        if (isOwnerType(memberGiven(*list, at)))
+          return false;
+        held = true;
+        at = list;
+        continue;
+      }
+      if (held && expression->getType()->isRecordType()) {
+        at = expression;
+        continue;
       }
       // What is read through it is not it.
       if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(parent);
@@ -2651,7 +2686,10 @@ private:
       if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
           assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
           llvm::any_of(slots, [&](const clang::Expr *slot) {
-            return sameSlot(stripLoad(slot), assign->getLHS());
+            // (An assignment before the read says nothing of what follows it.)
+            return sameSlot(stripLoad(slot), assign->getLHS()) &&
+                   sources.isBeforeInTranslationUnit(slot->getBeginLoc(),
+                                                     assign->getBeginLoc());
           }))
         cleared.push_back(assign);
     });
