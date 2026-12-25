@@ -1059,7 +1059,15 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     (`void keep(NodePtr p, std::vector<NodePtr> &v)`), and for a call on
     `this` in a class of views (`next()` that only counts). Test
     `test/Safe/cxx-constructor-changes.cpp`.
-
+63. **The first object of a member (amendment 62).** `Hold(NodePtr p) { a =
+    std::move(p); }` ended every borrow that the object `p` owns could reach,
+    as an assignment to an owning pointer destroys what it owned before. In a
+    constructor it owned nothing: a member of the class itself, null when the
+    body starts, is assigned by a statement of the body, and nothing before
+    it names the member or uses `this` as a whole. That assignment runs
+    nothing, as the initializer `a(std::move(p))` does. `if (!p) return;`
+    before it leaves only where there is nothing to destroy. Test
+    `test/Safe/cxx-constructor-changes.cpp`.
 70. **A table of callables (§1, §3).** A program that runs commands keeps them
     in a table, and gives each the object they change. A `const` member of an
     object is where it was, and holds what it held, after any change of the

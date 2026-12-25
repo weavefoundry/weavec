@@ -242,3 +242,132 @@ int e4(std::vector<std::string> &v) {
   m.emplace_back(s);
   return r.size();
 }
+
+// Amendment 63: the first object a constructor's body gives a member that is
+// null until then: nothing is destroyed.
+struct Assigns {
+  NodePtr a;
+  explicit Assigns(NodePtr p) { a = std::move(p); }
+};
+struct AssignsTwo {
+  NodePtr a, b;
+  int n = 0;
+  AssignsTwo(NodePtr p, NodePtr q) {
+    a = std::move(p);
+    n = 3;
+    b = std::move(q);
+  }
+};
+struct AssignsNull {
+  NodePtr a = nullptr;
+  explicit AssignsNull(NodePtr p) {
+    if (!p)
+      return;
+    this->a = std::move(p);
+  }
+};
+struct AssignsAgain {
+  NodePtr a;
+  explicit AssignsAgain(NodePtr p) {
+    a = std::move(p);
+    a = nullptr;
+  }
+};
+struct AssignsOver {
+  NodePtr a;
+  AssignsOver(NodePtr p, NodePtr q) : a(std::move(p)) { a = std::move(q); }
+};
+struct AssignsAfter {
+  NodePtr a;
+  AssignsAfter(NodePtr p, NodePtr q) {
+    set(std::move(p));
+    a = std::move(q);
+  }
+  void set(NodePtr p) { a = std::move(p); }
+};
+struct AssignsNamed {
+  NodePtr a;
+  AssignsNamed(NodePtr p, NodePtr q) {
+    auto &same = a;
+    same = std::move(p);
+    a = std::move(q);
+  }
+};
+struct AssignsLoop {
+  NodePtr a;
+  explicit AssignsLoop(NodePtr p) {
+    for (int i = 0; i < 2; ++i)
+      a = std::move(p); // expected-error {{'p' is used after it was moved [weavec-safe:owner-moved]}}
+  }
+};
+int f1(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  Assigns s(std::move(p));
+  return r.size();
+}
+int f2(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  AssignsTwo s(std::move(p), nullptr);
+  return r.size();
+}
+int f3(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  AssignsNull s(std::move(p));
+  return r.size();
+}
+int g1(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  AssignsAgain s(std::move(p));
+  return r.size(); // expected-error {{'r' points into 'x', which the call to 'AssignsAgain' may reach through 'std::move(p)' [weavec-safe:stale-borrow]}}
+}
+int g2(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  AssignsOver s(std::move(p), nullptr);
+  return r.size(); // expected-error {{'r' points into 'x', which the call to 'AssignsOver' may reach through 'std::move(p)' [weavec-safe:stale-borrow]}}
+}
+int g3(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  AssignsAfter s(std::move(p), nullptr);
+  return r.size(); // expected-error {{'r' points into 'x', which the call to 'AssignsAfter' may reach through 'std::move(p)' [weavec-safe:stale-borrow]}}
+}
+int g4(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  AssignsNamed s(std::move(p), nullptr);
+  return r.size(); // expected-error {{'r' points into 'x', which the call to 'AssignsNamed' may reach through 'std::move(p)' [weavec-safe:stale-borrow]}}
+}
+int g5(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  AssignsLoop s(std::move(p));
+  return r.size(); // expected-error {{'r' points into 'x', which the call to 'AssignsLoop' may reach through 'std::move(p)' [weavec-safe:stale-borrow]}}
+}
+int g6(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  {
+    Assigns s(std::move(p));
+  }
+  return r.size(); // expected-error {{'r' points into 'x', which the call to '~Assigns' may reach through its object [weavec-safe:stale-borrow]}}
+}
+// Leaving where the parameter owns something destroys it.
+struct AssignsUnless {
+  NodePtr a;
+  explicit AssignsUnless(NodePtr p) {
+    if (p)
+      return;
+    a = std::move(p);
+  }
+};
+int g7(std::string &x) {
+  NodePtr p = std::make_unique<Ref>(x);
+  std::string_view r = x;
+  AssignsUnless s(std::move(p));
+  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+}

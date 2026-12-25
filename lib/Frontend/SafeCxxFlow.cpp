@@ -3496,7 +3496,7 @@ private:
     const std::string where = spell(given, ast);
     if (into->isPointerType() || !viewOrErased(into) ||
         !pointsIntoItself(target, lent, into, call.at, where))
-      storedOutside(target, lent, call.at, where, /*viewTarget=*/false);
+      storedOutside(target, lent, call.at, where, /*viewTarget=*/false, into);
   }
 
   /// Amendment 20: an algorithm of the standard library that assigns the
@@ -3566,7 +3566,7 @@ private:
     keepWithin(flow, target, lent);
     if (outside(target))
       storedOutside(target, lent, call.at, spell(argument.expression, ast),
-                    /*viewTarget=*/false);
+                    /*viewTarget=*/false, element);
   }
 
   /// RFC 0049, amendment 25: the shared pointer that `expression` goes
@@ -4246,11 +4246,11 @@ private:
   /// RFC 0045 §7: a pointer into storage that changes type in place is not
   /// kept where the rules stop following it, unless what it points to is
   /// `const` and holds no pointer.
-  void switchingStore(const Value &source, clang::SourceLocation at,
+  bool switchingStore(const Value &source, clang::SourceLocation at,
                       const std::string &where, clang::QualType pointee) {
     if (pointee.isNull() ||
         (pointee.isConstQualified() && !kinds.holdsPointer(pointee)))
-      return;
+      return false;
     for (const Loan &loan : source.loans) {
       clang::QualType type;
       if (loan.root.kind == RootKind::Guard)
@@ -4276,8 +4276,9 @@ private:
             at,
             "keep the index or the key and look the value up when it is "
             "used; 'weavec explain escape' shows the forms");
-      return;
+      return true;
     }
+    return false;
   }
 
   [[nodiscard]] static bool threadLocal(const clang::VarDecl &variable) {
@@ -4377,12 +4378,27 @@ private:
   }
 
   /// §7: a view stored where it outlives the function's locals, or in the
-  /// object it points into. `pointer`: it is stored as a plain pointer,
-  /// which the rule of kept addresses reads (RFC 0048 §4).
+  /// object it points into. `into`: the type of what it is stored in.
+  /// `pointer`: it is stored as a plain pointer, which the rule of kept
+  /// addresses reads (RFC 0048 §4).
   void storedOutside(const Value &target, const Value &source,
                      clang::SourceLocation at, const std::string &where,
-                     bool viewTarget, const std::string &fix = {},
-                     bool pointer = false) {
+                     bool viewTarget, clang::QualType into,
+                     const std::string &fix = {}, bool pointer = false) {
+    // RFC 0045, amendment 22: a pointer in a struct (`t = Text{&*name}`) is
+    // kept as a plain one is.
+    if (!viewTarget && !pointer &&
+        (writtenAs == nullptr || !target.loans.empty()))
+      if (llvm::SmallVector<clang::QualType, 4> named;
+          kinds.pointees(into, named)) {
+        Value within = source;
+        llvm::erase_if(within.loans,
+                       [](const Loan &loan) { return loan.depth == 0; });
+        if (llvm::any_of(named, [&](clang::QualType pointee) {
+              return switchingStore(within, at, where, pointee);
+            }))
+          return;
+      }
     const bool toThis = llvm::any_of(target.loans, [](const Loan &loan) {
       return loan.root.kind == RootKind::This;
     });
@@ -4485,7 +4501,7 @@ private:
       if (!viewTarget && !pointer &&
           (parameter == nullptr || !toThis ||
            !llvm::isa<clang::CXXConstructorDecl>(&function)) &&
-          keptInside(loan, parameter, at, where))
+          keptInside(loan, parameter, target, into, at, where))
         return;
     }
   }
@@ -4532,19 +4548,33 @@ private:
   /// RFC 0048, amendment 21: a struct, or a container, with a pointer into
   /// the bytes of what a parameter or `this` refers to is stored in `where`,
   /// which outlives the call: its address is kept (RFC 0048 §4 finds one
-  /// that is stored as a pointer).
+  /// that is stored as a pointer). In a lambda, what it stores in a variable
+  /// it captured by reference, or in what its caller gives it, is followed
+  /// where it is called (RFC 0053, amendments 23 and 39); what it stores
+  /// through `this`, or through a pointer it captured, is kept.
   bool keptInside(const Loan &loan, const clang::ParmVarDecl *parameter,
+                  const Value &target, clang::QualType into,
                   clang::SourceLocation at, const std::string &where) {
-    if (loan.root.beyond || writtenAs != nullptr ||
-        kinds.keptAt.contains(kinds.lineOf(at)))
+    if (loan.root.beyond || kinds.keptAt.contains(kinds.lineOf(at)))
       return false;
-    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    if (writtenAs != nullptr &&
+        (target.loans.empty() ||
+         llvm::any_of(target.loans, [&](const Loan &each) {
+           const clang::VarDecl *variable = each.root.variable();
+           return variable != nullptr &&
+                  (ownLocal(*variable) ||
+                   !variable->getType()->isPointerType());
+         })))
+      return false;
+    const clang::FunctionDecl &keeping = enclosing();
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&keeping);
     clang::QualType type;
     if (loan.root.kind == RootKind::This && method != nullptr &&
         !keepsObject(*method))
       type = ast.getCanonicalTagType(method->getParent());
-    else if (parameter != nullptr && ownLocal(*parameter) &&
-             !keeps(parameter) && !function.isMain() &&
+    else if (parameter != nullptr &&
+             (ownLocal(*parameter) || writtenAs != nullptr) &&
+             !keeps(parameter) && !keeping.isMain() &&
              (parameter->getType()->isReferenceType() ||
               parameter->getType()->isPointerType()))
       type = parameter->getType()->getPointeeType();
@@ -4553,14 +4583,14 @@ private:
     if (CxxKinds::aliased(type->getAsCXXRecordDecl()) ||
         !kinds.ownBytes(loan.root.field != nullptr ? loan.root.field->getType()
                                                    : type,
-                        loan.depth))
+                        loan.depth, into))
       return false;
     if (emit)
       kinds.want(
           at, {.kind = Want::Kind::Escapes,
                .declaration = parameter != nullptr
                                   ? static_cast<const clang::Decl *>(parameter)
-                                  : &function,
+                                  : &keeping,
                .expression = nullptr,
                .keeper = nullptr,
                .subjects = {}});
@@ -4568,17 +4598,33 @@ private:
           (parameter != nullptr
                ? "the address of '" + parameter->getNameAsString() + "'"
                : std::string("'this'")) +
-              " is kept by " + where + ", and '" + function.getNameAsString() +
+              " is kept by " + where + ", and '" + keeping.getNameAsString() +
               "' only borrows it",
           at,
           parameter != nullptr
               ? "declare the parameter WEAVEC_ESCAPES (after its '*' or '&') "
                 "if '" +
-                    function.getNameAsString() +
+                    keeping.getNameAsString() +
                     "' keeps it; a caller's local then lives in typed memory"
               : "write WEAVEC_ESCAPES after the parameter list of '" +
-                    function.getNameAsString() + "'");
+                    keeping.getNameAsString() + "'");
     return true;
+  }
+
+  /// The function, or the one the lambda is written in.
+  [[nodiscard]] const clang::FunctionDecl &enclosing() const {
+    const clang::FunctionDecl *found = &function;
+    while (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(found)) {
+      const clang::DeclContext *outer = method->getParent()->isLambda()
+                                            ? method->getParent()->getParent()
+                                            : nullptr;
+      while (outer != nullptr && !llvm::isa<clang::FunctionDecl>(outer))
+        outer = outer->getParent();
+      if (outer == nullptr)
+        break;
+      found = llvm::cast<clang::FunctionDecl>(outer);
+    }
+    return *found;
   }
 
   /// A member function that says it keeps its object, or of a class whose
@@ -4658,7 +4704,7 @@ private:
                    clang::SourceLocation at) {
     if (!ownLocal(into))
       storedOutside({}, source, at, "'" + into.getNameAsString() + "'",
-                    /*viewTarget=*/false);
+                    /*viewTarget=*/false, into.getType());
   }
 
   /// Whether a place is a global or a part of one.
@@ -5105,12 +5151,88 @@ private:
         });
   }
 
+  /// Amendment 63: `call` gives a member of the object a constructor makes
+  /// its first object: an owning pointer that is null until then, so that the
+  /// assignment releases nothing. A statement of the constructor's body
+  /// itself, before which nothing names the member, or gives `this` away.
+  [[nodiscard]] bool firstAssigned(const Call &call) const {
+    const auto *constructor =
+        llvm::dyn_cast<clang::CXXConstructorDecl>(&function);
+    if (constructor == nullptr || call.object == nullptr ||
+        call.method == nullptr ||
+        call.method->getOverloadedOperator() != clang::OO_Equal)
+      return false;
+    const auto *target =
+        llvm::dyn_cast<clang::MemberExpr>(call.object->IgnoreParenImpCasts());
+    const auto *field =
+        target == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::FieldDecl>(target->getMemberDecl());
+    if (field == nullptr ||
+        !llvm::isa<clang::CXXThisExpr>(
+            target->getBase()->IgnoreParenImpCasts()) ||
+        field->getParent()->getCanonicalDecl() !=
+            constructor->getParent()->getCanonicalDecl() ||
+        !CxxKinds::tableIs(field->getType(), "apart"))
+      return false;
+    const auto touches = [&](const clang::Stmt *statement,
+                             const auto &self) -> bool {
+      if (statement == nullptr)
+        return false;
+      if (llvm::isa<clang::CXXThisExpr>(statement))
+        return true;
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(statement);
+          member != nullptr && llvm::isa<clang::CXXThisExpr>(
+                                   member->getBase()->IgnoreParenImpCasts()))
+        return !llvm::isa<clang::FieldDecl>(member->getMemberDecl()) ||
+               member->getMemberDecl() == field;
+      if (const auto *byDefault =
+              llvm::dyn_cast<clang::CXXDefaultInitExpr>(statement))
+        return self(byDefault->getExpr(), self);
+      return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+        return self(child, self);
+      });
+    };
+    bool empty = false;
+    for (const clang::CXXCtorInitializer *each : constructor->inits()) {
+      const clang::Expr *value = each->getInit();
+      if (touches(value, touches))
+        return false;
+      if (each->getMember() != field)
+        continue;
+      if (const auto *byDefault =
+              llvm::dyn_cast<clang::CXXDefaultInitExpr>(value))
+        value = byDefault->getExpr();
+      const auto *made =
+          llvm::dyn_cast<clang::CXXConstructExpr>(value->IgnoreImplicit());
+      empty = made != nullptr && (made->getNumArgs() == 0 ||
+                                  llvm::isa<clang::CXXNullPtrLiteralExpr>(
+                                      made->getArg(0)->IgnoreParenImpCasts()));
+    }
+    const auto *written = llvm::dyn_cast<clang::CompoundStmt>(&body);
+    if (!empty || written == nullptr)
+      return false;
+    for (const clang::Stmt *statement : written->body()) {
+      const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+      if (const auto *assignment =
+              llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(
+                  expression == nullptr ? nullptr : strip(expression));
+          assignment != nullptr &&
+          assignment->getOperator() == clang::OO_Equal &&
+          assignment->getArg(0)->IgnoreParenImpCasts() == target)
+        return !touches(assignment->getArg(1), touches);
+      if (touches(statement, touches))
+        return false;
+    }
+    return false;
+  }
+
   /// `call` may call a function of a polymorphic object, or destroy one.
   [[nodiscard]] bool runsHeld(const Call &call) {
     const auto held = [&](clang::QualType type) {
       return onlyPolymorphic(type) && writable(type);
     };
-    if (leavesHeld(call))
+    if (leavesHeld(call) || firstAssigned(call))
       return false;
     const bool library = call.callee != nullptr && isLibrary(*call.callee);
     if (call.object != nullptr && held(objectType(call)) &&
@@ -9101,7 +9223,7 @@ private:
       keepWithin(flow, target, value);
       if (outside(target) && !onlyPolymorphic(into) && !keepsCallables(into))
         storedOutside(target, value, call.at, spell(given, ast),
-                      /*viewTarget=*/true);
+                      /*viewTarget=*/true, into);
     };
     if (callable == nullptr || callable == call.object) {
       const unsigned index =
@@ -9345,7 +9467,7 @@ private:
         });
         storedOutside(targets, views, call.at,
                       "'" + each.into->getNameAsString() + "'",
-                      /*viewTarget=*/false);
+                      /*viewTarget=*/false, into);
       }
       for (const Loan &target : targets.loans) {
         const clang::VarDecl *local = target.root.variable();
@@ -10028,7 +10150,7 @@ private:
             target, taken, call.at, spell(call.object, ast),
             /*viewTarget=*/viewOrErased(objectType(call)) ||
                 onlyPolymorphic(objectType(call)),
-            {}, /*pointer=*/
+            objectType(call), {}, /*pointer=*/
             llvm::all_of(call.arguments, [](const auto &argument) {
               const clang::QualType given = argument.expression->getType();
               return given->isPointerType() || given->isArithmeticType();
@@ -10043,7 +10165,7 @@ private:
       for (const Call::Argument &argument : call.arguments)
         lent.add(lentCallables(flow, argument.expression));
       storedOutside(target, lent, call.at, spell(call.object, ast),
-                    /*viewTarget=*/false);
+                    /*viewTarget=*/false, objectType(call));
     }
     // RFC 0045 §7: a pointer kept by a container that outlives the call.
     if (call.object != nullptr && changing(call) && outside(target))
@@ -10116,7 +10238,7 @@ private:
             !(constructs && declaresLocal(expression)))
           storedOutside({}, lentCallables(flow, given), given->getExprLoc(),
                         "what " + called(call.callee) + " keeps",
-                        /*viewTarget=*/false);
+                        /*viewTarget=*/false, given->getType());
       } else if (const clang::VarDecl *keeper = ownObject(call.object)) {
         // A local that keeps what it is passed holds its borrows.
         Borrow &borrow = flow.borrows[keeper];
@@ -10148,7 +10270,7 @@ private:
         storedOutside(
             {}, source, given->getExprLoc(),
             "what " + called(call.callee) + " keeps",
-            /*viewTarget=*/!given->getType()->isPointerType(),
+            /*viewTarget=*/!given->getType()->isPointerType(), given->getType(),
             given->getType()->isPointerType()
                 ? ""
                 : "capture by value what the callable needs ('[count]', "
@@ -10310,7 +10432,7 @@ private:
                             spell(&through, ast)) &&
           outside(into))
         storedOutside(into, source, call.at, spell(&through, ast),
-                      /*viewTarget=*/viewOrErased(container));
+                      /*viewTarget=*/viewOrErased(container), container);
     }
     into = points(flow, &through);
     into.through.clear();
@@ -10897,7 +11019,8 @@ private:
     keepWithin(flow, target, value);
     if (outside(target)) {
       storedOutside(target, value, binary.getOperatorLoc(), spell(left, ast),
-                    /*viewTarget=*/false, {}, /*pointer=*/true);
+                    /*viewTarget=*/false, left->getType(), {},
+                    /*pointer=*/true);
       switchingStore(value, binary.getOperatorLoc(), spell(left, ast),
                      left->getType()->getPointeeType());
     }
@@ -11223,7 +11346,7 @@ private:
     if (!views || !pointsIntoItself(target, value, type,
                                     initializer.getSourceLocation(), name))
       storedOutside(target, value, initializer.getSourceLocation(), name,
-                    /*viewTarget=*/views, {},
+                    /*viewTarget=*/views, type, {},
                     /*pointer=*/type->isPointerType());
     if (type->isPointerType())
       switchingStore(value, initializer.getSourceLocation(),
