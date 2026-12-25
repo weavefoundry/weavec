@@ -852,7 +852,8 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     both, so that `p.reset()` left `b` usable.
     One passed by value to a function of the program that keeps it is still
     not seen: such a parameter is as often used and dropped; nor is one in
-    a member of a class made for the call (`{std::make_unique<D>(n), 1}`).
+    a member of a class made for the call (`{std::make_unique<D>(n), 1}`;
+    since amendment 57 it is).
 37. **Destructors use what their object borrows (§5).** One the program
     wrote runs at the end of the scope: an object whose borrow has ended by
     then (its vector grew, its lock was released) is `stale-borrow` there.
@@ -961,6 +962,51 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     fills or moves elements runs their class's code also when it is given
     pointers to them, or iterators whose class names a pointer (libc++'s).
     Test `test/Safe/cxx-steps.cpp`.
+55. **Nor does taking a place (D6).** `std::begin(v)`, `std::next(it)`,
+    `std::size(v)` and `std::ranges::end(v)` were still read as calls that
+    make or destroy elements, and ended every borrow into a global when the
+    elements' class had a constructor the program wrote. The table marks
+    these functions `reaches`: they return a place, a position or a number,
+    and run no code of the elements' class. Given an object of a class of
+    the program they call its `begin()`, which may change a global. A copy
+    or a move that the compiler wrote, of a class none of whose parts has a
+    copy, a move or a destructor the program wrote, changes no global
+    either: the class's other constructors do not run. Test
+    `test/Safe/cxx-steps-free.cpp`.
+56. **A polymorphic object passed by value (§6, D5).** `NodePtr id(NodePtr
+    node) { return node; }`, and a function that returns a tree made from the
+    trees it was given, were `escape`: what the parameter was made from was
+    read as a borrow of the parameter that the result's type does not show.
+    §6 gives a polymorphic object no loans by default; that now holds for a
+    parameter, a member and an element that is moved from too. The caller,
+    which knows what it passed, follows it: a result that is a holder of a
+    polymorphic object has the loans of each such object the call was given
+    by value. Before, it lost them, and `p = id(std::make_unique<Ref>(x))`
+    could be used after `x` had ended. Test
+    `test/Safe/cxx-polymorphic-values.cpp`.
+57. **A class that holds a polymorphic object (§6, D5).** Amendment 36 left
+    one unseen "in a member of a class made for the call", and a tree with a
+    member `std::vector<std::unique_ptr<Node>>` was followed only where a
+    function changed the member itself: `scene.add(std::make_unique<Ref>(x))`,
+    `return {std::make_unique<Ref>(x)};` and `tree = wrap(...)` lost the
+    borrow of `x`. A class of the program with a member that is or owns a
+    polymorphic object is now followed as a smart pointer to one is, with no
+    loans by default. A base counts for its members, not for its class. A
+    reference to such an object is a plain reference: an insertion that
+    leaves the elements of a `std::map` in place leaves it. A call of its
+    member functions reaches what the objects were made from, unless the
+    body, read as amendment 51 has it, calls and destroys none of them
+    (`void add(NodePtr n) { nodes_.push_back(std::move(n)); }`). Test
+    `test/Safe/cxx-polymorphic-members.cpp`, `cxx-polymorphic-calls.cpp`,
+    `cxx-polymorphic-parts.cpp`.
+58. **A lambda that holds no borrow (RFC 0052, amendment 20).** A function
+    may assign what it is given by a reference that is not `const`, and a
+    lambda given so to a member function of a view (`cache.get(key, load)`,
+    for `F &&load`) was taken to hold a borrow of the object afterwards, and
+    was `call-alias` or, in a loop, `stale-borrow`. No function assigns a
+    lambda that captured something: only its own body stores in its
+    captures. One none of whose captures can hold a borrow holds none. Test
+    `test/Safe/cxx-loans-plain-lambda.cpp`.
 
 ## Measured gates
 
