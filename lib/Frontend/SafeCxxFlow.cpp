@@ -9080,8 +9080,8 @@ private:
             (call.method->isConst() || kinds.accessor(*call.method)) &&
             CxxKinds::pointerLike(gives) &&
             !gives->getPointeeType().isConstQualified() &&
-            CxxKinds::libraryOwner(call.method->getParent()) &&
-            !CxxKinds::shared(objectType(call)->getAsCXXRecordDecl());
+            CxxKinds::libraryOwner(pointerType(call)->getAsCXXRecordDecl()) &&
+            !CxxKinds::shared(pointerType(call)->getAsCXXRecordDecl());
         if (!through && !owned && !kinds.accessor(*call.method))
           return {};
         if (owned && gives->isPointerType())
@@ -9211,7 +9211,7 @@ private:
         stored.leaf = leaf;
         stored.out = out;
         stored.pointed =
-            place.pointed &&
+            place.pointed && place.variable != nullptr &&
             each->getCanonicalDecl() == place.variable->getCanonicalDecl();
         llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
         for (const clang::Expr *source : from)
@@ -9622,10 +9622,10 @@ private:
                         (call.callee == nullptr || !isLibrary(*call.callee) ||
                          handsTemporaries(call, callable, lambda));
     for (const ViewStored &each : all) {
-      const clang::QualType into = each.into == nullptr ? each.leaf
-                                   : each.out || each.pointed
-                                       ? each.into->getType()->getPointeeType()
-                                       : each.into->getType();
+      clang::QualType into = each.leaf;
+      if (each.into != nullptr)
+        into = each.out || each.pointed ? each.into->getType()->getPointeeType()
+                                        : each.into->getType();
       // (A function object of the library, `std::ranges::for_each`, by its
       // name.)
       const std::string by =
