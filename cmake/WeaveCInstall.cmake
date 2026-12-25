@@ -80,6 +80,23 @@ if(WEAVEC_CLANG_RESOURCES)
       FILES "${_weavec_library}"
       DESTINATION "${_weavec_clang_dest}/${_weavec_relative_dir}"
       COMPONENT WeaveC_Runtime)
+    # (Homebrew's dylib names itself by where Homebrew has it, which the
+    # programs linked with it would look for. Clang links them with an rpath of
+    # the directory it is in.)
+    if(_weavec_library MATCHES "\\.dylib$")
+      get_filename_component(_weavec_name "${_weavec_library}" NAME)
+      install(
+        CODE "
+        set(_library \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_weavec_clang_dest}/${_weavec_relative}\")
+        execute_process(
+          COMMAND install_name_tool -id \"@rpath/${_weavec_name}\" \"\${_library}\"
+          COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(
+          COMMAND codesign --force --sign - \"\${_library}\"
+          COMMAND_ERROR_IS_FATAL ANY)
+        "
+        COMPONENT WeaveC_Runtime)
+    endif()
   endforeach()
 endif()
 
