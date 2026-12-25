@@ -266,7 +266,7 @@ int ended28() {
   std::vector<std::string_view> v(2);
   auto f = [&] {
     std::string t = "a";
-    std::fill(v.begin(), v.end(), t); // expected-error {{a borrow of 't' is stored in 'v.begin()', which outlives it [weavec-safe:escape]}} expected-error {{a borrow of 't' is stored in 'v.end()', which outlives it [weavec-safe:escape]}}
+    std::fill(v.begin(), v.end(), t); // expected-error {{a borrow of 't' is stored in 'v.begin()', which outlives it [weavec-safe:escape]}}
   };
   f();
   return (int)v[0].size();

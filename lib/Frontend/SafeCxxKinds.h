@@ -1830,7 +1830,10 @@ public:
   }
 
   /// A local of this type has a set of borrows the rules follow.
+  /// An array holds what its elements do.
   [[nodiscard]] bool tracked(clang::QualType type) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
     return view(type) || erased(type) ||
            borrowing(type.getNonReferenceType()->getAsCXXRecordDecl()) ||
            polymorphicHolder(type);

@@ -3118,6 +3118,20 @@ private:
   void fillsViews(Flow &flow, const Call &call) {
     if (!standardFunction(call, "fills") && !standardFunction(call, "writes"))
       return;
+    // (`std::ranges::fill(names, name)`: the range is what it assigns.)
+    if (standardFunction(call, "writes") && call.callee != nullptr &&
+        inRanges(*call.callee) && !call.arguments.empty()) {
+      const Call::Argument &range = call.arguments.front();
+      const clang::QualType element = elementOf(range.expression->getType());
+      if (range.expression->isGLValue() && !element.isNull() &&
+          element->isLValueReferenceType() &&
+          !element->getPointeeType().isConstQualified() &&
+          kinds.tracked(element->getPointeeType()) &&
+          !onlyPolymorphic(element->getPointeeType()))
+        fillsWith(flow, call, range, element->getPointeeType(),
+                  object(flow, range.expression));
+    }
+    Loans filled;
     for (const Call::Argument &argument : call.arguments) {
       const clang::QualType type = argument.expression->getType();
       llvm::SmallVector<clang::QualType, 4> named;
@@ -3127,37 +3141,46 @@ private:
           named.front().isConstQualified() || !kinds.tracked(named.front()) ||
           onlyPolymorphic(named.front()))
         continue;
-      const clang::QualType element = named.front();
-      Value lent;
-      for (const Call::Argument &other : call.arguments) {
-        const clang::QualType given = other.expression->getType();
-        // (A comparator or a predicate gives no element.)
-        const clang::QualType gives = resultOf({other.expression});
-        if (&other == &argument ||
-            (!gives.isNull() && gives->isArithmeticType()))
-          continue;
-        llvm::SmallVector<clang::QualType, 4> from;
-        if (!kinds.tracked(given)) {
-          if (other.expression->isGLValue() && given->isRecordType() &&
-              couldName(element, given))
-            lent.add(object(flow, other.expression).inside());
-        } else if ((given->isPointerType() || kinds.view(given)) &&
-                   !clang::ASTContext::hasSameUnqualifiedType(given, element) &&
-                   kinds.pointsTo(given, from) && !from.empty()) {
-          const Value range = points(flow, other.expression);
-          lent.add(viewOf(flow, range));
-          if (!clang::ASTContext::hasSameUnqualifiedType(from.front(), element))
-            lent.add(range);
-        } else {
-          lent.add(points(flow, other.expression));
-        }
-      }
+      // (The end of a range is where its begin is.)
       const Value target = points(flow, argument.expression);
-      keepWithin(flow, target, lent);
-      if (outside(target))
-        storedOutside(target, lent, call.at, spell(argument.expression, ast),
-                      /*viewTarget=*/false);
+      if (target.loans == filled && !target.loans.empty())
+        continue;
+      filled = target.loans;
+      fillsWith(flow, call, argument, named.front(), target);
     }
+  }
+
+  /// The elements, of type `element`, of the range at `target`, which
+  /// `call` is given as `argument`, hold what the other arguments do.
+  void fillsWith(Flow &flow, const Call &call, const Call::Argument &argument,
+                 clang::QualType element, const Value &target) {
+    Value lent;
+    for (const Call::Argument &other : call.arguments) {
+      const clang::QualType given = other.expression->getType();
+      // (A comparator or a predicate gives no element.)
+      const clang::QualType gives = resultOf({other.expression});
+      if (&other == &argument || (!gives.isNull() && gives->isArithmeticType()))
+        continue;
+      llvm::SmallVector<clang::QualType, 4> from;
+      if (!kinds.tracked(given)) {
+        if (other.expression->isGLValue() && given->isRecordType() &&
+            couldName(element, given))
+          lent.add(object(flow, other.expression).inside());
+      } else if ((given->isPointerType() || kinds.view(given)) &&
+                 !clang::ASTContext::hasSameUnqualifiedType(given, element) &&
+                 kinds.pointsTo(given, from) && !from.empty()) {
+        const Value range = points(flow, other.expression);
+        lent.add(viewOf(flow, range));
+        if (!clang::ASTContext::hasSameUnqualifiedType(from.front(), element))
+          lent.add(range);
+      } else {
+        lent.add(points(flow, other.expression));
+      }
+    }
+    keepWithin(flow, target, lent);
+    if (outside(target))
+      storedOutside(target, lent, call.at, spell(argument.expression, ast),
+                    /*viewTarget=*/false);
   }
 
   void owners(const Value &objects, clang::SourceLocation at,
@@ -7547,7 +7570,8 @@ private:
         for (const clang::NamedDecl *member : each->lookup(name))
           if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(member);
               method != nullptr && method->getNumParams() == 0 &&
-              !method->getReturnType()->isUndeducedType())
+              !method->getReturnType()->isUndeducedType() &&
+              (found == nullptr || method->isConst() == of.isConstQualified()))
             found = method;
         return found == nullptr;
       };
