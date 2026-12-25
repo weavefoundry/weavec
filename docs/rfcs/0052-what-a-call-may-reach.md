@@ -918,6 +918,21 @@ building it and from what S0 and the gates found. They override the body.
     gave `view` a borrow of the temporary, not of what the temporary's view
     points to; what a temporary holds is read from what it is made from.
     Test `test/Safe/cxx-moved-elements.cpp`.
+22. **Lambdas that keep what their parameter refers to (§5.1, RFC 0048 §4).**
+    `[&](User &e) { out.push_back(&e); }` was `escape` (the parameter does
+    not say `WEAVEC_ESCAPES`), and with a `std::reference_wrapper`
+    `call-alias` (the lambda reaches, through what `out` holds, the vector
+    whose elements it is given). The parameter needs no annotation if the
+    lambda stores it in a variable captured by reference, by its name, and
+    the function only calls the lambda, or gives it to a function of the
+    standard library that runs it and keeps it in nothing it returns: the
+    flow then makes the variable a borrow of what each call gives. A lambda
+    given to anything else, stored, or returned is `escape` as before. Where
+    a function of the program's own template, or a lambda, keeps what it is
+    given without saying so, its body is read, so that the caller's local is
+    placed (RFC 0048 §5.1). And a lambda that only adds to a captured
+    container, or counts its elements, changes the container, not what its
+    elements point to. Test `test/Safe/cxx-lambda-parameters.cpp`.
 
 ## Measured gates
 

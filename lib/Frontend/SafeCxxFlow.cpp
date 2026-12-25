@@ -2229,7 +2229,7 @@ private:
   /// nothing; and the table's `reads` functions change nothing themselves.
   [[nodiscard]] Change changedBy(const Call &call,
                                  const Call::Argument &argument) {
-    if (!changes(argument.parameter))
+    if (!changes(argument.parameter) || lambdaOnlyReads(argument))
       return Change::Nothing;
     const auto *callee = llvm::dyn_cast<clang::FunctionDecl>(
         argument.parameter->getDeclContext());
@@ -2278,6 +2278,30 @@ private:
                         })
                ? Change::Everything
                : Change::Nothing;
+  }
+
+  /// Amendment 22: `argument` is given to a parameter of a lambda written in
+  /// this function, whose body only reads what it refers to, returns it (its
+  /// uses are the caller's), or keeps its address.
+  [[nodiscard]] bool lambdaOnlyReads(const Call::Argument &argument) {
+    const auto *call = argument.parameter == nullptr
+                           ? nullptr
+                           : llvm::dyn_cast<clang::CXXMethodDecl>(
+                                 argument.parameter->getDeclContext());
+    if (call == nullptr || !call->getParent()->isLambda() ||
+        call->getBody() == nullptr || !parents.hasParent(call->getBody()) ||
+        !reading.insert(argument.parameter->getCanonicalDecl()).second)
+      return false;
+    const bool pointer = argument.parameter->getType()->isPointerType();
+    const bool reads = everyUse(
+        call->getBody(), *argument.parameter,
+        [&](const clang::DeclRefExpr &use) {
+          return (!pointer && llvm::isa_and_nonnull<clang::ReturnStmt>(
+                                  parents.getParentIgnoreParens(&use))) ||
+                 constUse(&use, false, pointer, 0, /*numbers=*/true);
+        });
+    reading.erase(argument.parameter->getCanonicalDecl());
+    return reads;
   }
 
   /// A parameter declared `T &&` for the function's own template parameter
@@ -3891,6 +3915,10 @@ private:
       if (const auto *construct = llvm::dyn_cast<clang::CXXConstructExpr>(up)) {
         const clang::CXXConstructorDecl *constructor =
             construct->getConstructor();
+        // (`std::reference_wrapper`, `std::span`: what is done with it.)
+        if (!pointer && isLibrary(*constructor) &&
+            isLibraryView(construct->getType()))
+          return viewRead(*construct, depth, numbers);
         for (unsigned i = 0; i < construct->getNumArgs(); ++i)
           if (construct->getArg(i)->IgnoreParens() == at)
             return passedConst(i < constructor->getNumParams()
@@ -4034,7 +4062,7 @@ private:
     const clang::VarDecl *into =
         named == nullptr ? nullptr : variableOf(*named);
     if (into == nullptr || !into->hasLocalStorage() ||
-        !given.getType()->isPointerType() ||
+        !(given.getType()->isPointerType() || isLibraryView(given.getType())) ||
         !CxxKinds::memberIs(*member->getMethodDecl(),
                             into->getType().getNonReferenceType(), "takes"))
       return false;
@@ -6232,15 +6260,18 @@ private:
   /// own loans do.
   [[nodiscard]] Value reachOf(const Flow &flow, const clang::Expr *callable) {
     Value reach;
+    Value alone;
     if (const clang::LambdaExpr *lambda = lambdaOf(callable))
       for (const Reach &each : lambdaReach(flow, *lambda))
-        reach.add(each.objects);
+        (each.itself ? alone : reach).add(each.objects);
     else
       reach = callable->getType()->isPointerType()
                   ? viewOf(flow, pointee(flow, callable))
                   : points(flow, callable);
+    alone.through.clear();
     reach.through.clear();
-    return deepen(flow, std::move(reach));
+    alone.add(deepen(flow, std::move(reach)));
+    return alone;
   }
 
   /// RFC 0053 §1, §5: what a call that reaches `value` reaches through the
@@ -6306,7 +6337,45 @@ private:
   struct Reach {
     Value objects;
     Value held;
+    /// It changes the captured object alone, not what the object points to.
+    bool itself = false;
   };
+
+  /// (A `std::reference_wrapper` has a call operator for every type; one of
+  /// the library that erases a callable has a call operator that runs it.)
+  [[nodiscard]] static bool standardClass(clang::QualType type) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    return record != nullptr && isStandard(*record);
+  }
+
+  /// RFC 0052, amendment 22: the lambda's body uses the container it captured
+  /// by reference only by calls of the library that change the container (or
+  /// count its elements), not what its elements point to:
+  /// `picked.push_back(e)`.
+  [[nodiscard]] bool storesOnly(const clang::LambdaExpr &lambda,
+                                const clang::ValueDecl &variable) {
+    const auto *local = llvm::dyn_cast<clang::VarDecl>(&variable);
+    const clang::CXXRecordDecl *record =
+        variable.getType().getNonReferenceType()->getAsCXXRecordDecl();
+    if (local == nullptr || record == nullptr || !isStandard(*record))
+      return false;
+    return llvm::all_of(bodiesOf(lambda), [&](const clang::Stmt *run) {
+      return everyUse(run, *local, [&](const clang::DeclRefExpr &use) {
+        const auto *of = llvm::dyn_cast_or_null<clang::MemberExpr>(
+            parents.getParentIgnoreParens(&use));
+        const auto *invoked = llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(
+            of == nullptr ? nullptr : parents.getParentIgnoreParens(of));
+        return invoked != nullptr &&
+               (invoked->getType()->isVoidType() ||
+                invoked->getType()->isArithmeticType()) &&
+               llvm::none_of(invoked->arguments(),
+                             [](const clang::Expr *given) {
+                               return CxxKinds::anyCallable(given->getType()) &&
+                                      !standardClass(given->getType());
+                             });
+      });
+    });
+  }
 
   /// One entry for each capture its body does not only read. A write of a
   /// number changes no owner, and so ends no borrow. A lambda of the function
@@ -6371,7 +6440,9 @@ private:
         continue;
       if (byReference)
         objects.add(object(flow, given));
-      if (tracked &&
+      const bool itself =
+          tracked && byReference && storesOnly(lambda, *variable);
+      if (tracked && !itself &&
           (writes || held->isPointerType() ||
            CxxKinds::anyCallable(variable->getType())) &&
           !CxxKinds::shared(variable->getType()->getAsCXXRecordDecl()))
@@ -6381,7 +6452,8 @@ private:
       // local's business, as in a call on the local where the lambda is.)
       if (const auto *local = llvm::dyn_cast<clang::VarDecl>(variable))
         objects.through.push_back(local->getCanonicalDecl());
-      reaches.push_back({.objects = std::move(objects), .held = kept});
+      reaches.push_back(
+          {.objects = std::move(objects), .held = kept, .itself = itself});
     }
     return reaches;
   }
@@ -6631,7 +6703,8 @@ private:
       const auto through = each.objects.through;
       Value objects = each.objects;
       objects.through.clear();
-      objects = deepen(flow, std::move(objects));
+      if (!each.itself)
+        objects = deepen(flow, std::move(objects));
       objects.through = through;
       const auto found =
           self == nullptr ? flow.borrows.end() : flow.borrows.find(self);
