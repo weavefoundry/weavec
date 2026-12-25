@@ -3025,6 +3025,22 @@ void drop(struct list *l) {
 
 So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
+A function that changes what a global owns by its name is not given a pointer into that global either. Let it reach the global one way:
+
+```c rejected
+struct list { char *WEAVEC_OWNED name; };
+static struct list all;
+static void clear(void) {
+  free(all.name);
+  all.name = NULL;
+}
+static int first(const struct list *l) {
+  clear();
+  return l->name ? l->name[0] : 0;
+}
+int start(void) { return first(&all); }
+```
+
 ### In C++
 
 This applies to functions of your program. The standard library copes with such arguments, so `v.push_back(v[0])` is fine.

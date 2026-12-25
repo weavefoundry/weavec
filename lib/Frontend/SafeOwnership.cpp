@@ -325,6 +325,7 @@ struct Behind {
   }
 };
 
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): by what they say.
 struct BorrowState {
   llvm::SmallVector<Anchor, 2> anchors;
   llvm::SmallVector<const clang::VarDecl *, 2> roots;
@@ -851,6 +852,25 @@ static bool join(Flow &into, const Flow &from,
   return changed;
 }
 
+/// The declaration that names `record`: the type's, if only that does.
+static const clang::Decl &namedAs(const clang::RecordDecl &record) {
+  const clang::TypedefNameDecl *type = record.getTypedefNameForAnonDecl();
+  return record.getIdentifier() == nullptr && type != nullptr
+             ? static_cast<const clang::Decl &>(*type)
+             : record;
+}
+
+/// Calls `visit` for a statement and all that is in it.
+static void
+forEachStatement(const clang::Stmt *statement,
+                 const std::function<void(const clang::Stmt *)> &visit) {
+  if (statement == nullptr)
+    return;
+  visit(statement);
+  for (const clang::Stmt *child : statement->children())
+    forEachStatement(child, visit);
+}
+
 namespace {
 /// How the functions of a file are used.
 struct UseFinder : clang::RecursiveASTVisitor<UseFinder> {
@@ -937,25 +957,6 @@ private:
       uses.givenUpAfter.insert(found->second.begin(), found->second.end());
   }
 };
-
-/// The declaration that names `record`: the type's, if only that does.
-static const clang::Decl &namedAs(const clang::RecordDecl &record) {
-  const clang::TypedefNameDecl *type = record.getTypedefNameForAnonDecl();
-  return record.getIdentifier() == nullptr && type != nullptr
-             ? static_cast<const clang::Decl &>(*type)
-             : record;
-}
-
-/// Calls `visit` for a statement and all that is in it.
-static void
-forEachStatement(const clang::Stmt *statement,
-                 const std::function<void(const clang::Stmt *)> &visit) {
-  if (statement == nullptr)
-    return;
-  visit(statement);
-  for (const clang::Stmt *child : statement->children())
-    forEachStatement(child, visit);
-}
 
 /// The checker for one function.
 class Ownership {
@@ -2041,12 +2042,12 @@ private:
   /// one of the structs that the place is in: it is a link, or leads back.
   [[nodiscard]] bool linksInto(const Place &place,
                                clang::QualType pointee) const {
-    for (const std::uintptr_t step : place.path)
-      if (step != StepDeref && step != StepIndex)
-        if (const clang::RecordDecl *in = fieldOf(step)->getParent();
-            pointee->getAsRecordDecl() == in || leadsTo(pointee, in))
-          return true;
-    return false;
+    return std::ranges::any_of(place.path, [&](std::uintptr_t step) {
+      if (step == StepDeref || step == StepIndex)
+        return false;
+      const clang::RecordDecl *in = fieldOf(step)->getParent();
+      return pointee->getAsRecordDecl() == in || leadsTo(pointee, in);
+    });
   }
   /// The `if` whose condition, or the `return` whose value, `at` is part of,
   /// if it is among others; null for anything else.
@@ -2085,11 +2086,11 @@ private:
                                  parents.getParentIgnoreParenCasts(at));
     const bool given =
         call != nullptr && llvm::is_contained(call->arguments(), at);
-    const clang::QualType pointee =
-        named != nullptr ? at->getType()->getPointeeType()
-        : given && declaredType(place).isNull() ? clang::QualType()
-        : given ? declaredType(place)->getPointeeType()
-                : clang::QualType();
+    clang::QualType pointee;
+    if (named != nullptr)
+      pointee = at->getType()->getPointeeType();
+    else if (given && !declaredType(place).isNull())
+      pointee = declaredType(place)->getPointeeType();
     const bool member =
         (named != nullptr || given) && !place.path.empty() &&
         place.path.front() == StepDeref && !pointee.isNull() &&
@@ -2155,7 +2156,7 @@ private:
     // (A struct that the function reads was initialized before the call.)
     if (borrowed) {
       wanted.level = "choice";
-    } else if (member && !(given && state.since != nullptr) &&
+    } else if (member && (!given || state.since == nullptr) &&
                !readBefore(*place.root, *statement)) {
       // (Or every object of its type that the program makes was.)
       wanted.level = "choice";
@@ -2168,9 +2169,11 @@ private:
     }
     wanted.aspect = "slot";
     wanted.fact = cat("released ", text(place));
-    wanted.because = {given    ? fieldOf(place.path.back())
-                      : member ? declarationOf(at)
-                               : place.root};
+    wanted.because = {place.root};
+    if (given)
+      wanted.because = {fieldOf(place.path.back())};
+    else if (member)
+      wanted.because = {declarationOf(at)};
     if (from != nullptr && from->hasLocalStorage())
       wanted.because.push_back(from);
     if (!insertBefore(wanted, *statement, "", release))
@@ -2272,8 +2275,8 @@ private:
   }
   /// How sure a release of what `variable` owns, `wanted`, is: likely, if
   /// nothing may keep the block; a choice, which other files may settle.
-  [[nodiscard]] std::string releaseLevel(Want &wanted,
-                                         const clang::VarDecl &variable) const {
+  [[nodiscard]] llvm::StringRef
+  releaseLevel(Want &wanted, const clang::VarDecl &variable) const {
     std::vector<std::string> rests;
     if (keptBy(variable, &rests))
       return "choice";
@@ -2636,8 +2639,8 @@ private:
       located.place.path.push_back(stepOf(field));
       located.type = field->getType();
       located.owner = isOwnerType(field->getType()) &&
-                      !(searchKeys.contains(located.place.root) &&
-                        !llvm::is_contained(located.place.path, StepDeref));
+                      (!searchKeys.contains(located.place.root) ||
+                       llvm::is_contained(located.place.path, StepDeref));
       if (fieldCount(located.place) > MaxFields)
         located.named = false;
       return located;
@@ -3789,18 +3792,18 @@ private:
     if (address == nullptr || address->getOpcode() != clang::UO_AddrOf ||
         at != use.IgnoreParens())
       return false;
-    const clang::Stmt *given_to = address;
-    parent = parents.getParent(given_to);
+    const clang::Stmt *givenTo = address;
+    parent = parents.getParent(givenTo);
     while (llvm::isa_and_nonnull<clang::ParenExpr, clang::ImplicitCastExpr>(
         parent)) {
-      given_to = parent;
+      givenTo = parent;
       parent = parents.getParent(parent);
     }
     const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(parent);
     if (call == nullptr)
       return false;
     for (unsigned i = 0; i < call->getNumArgs(); ++i) {
-      if (call->getArg(i) != given_to)
+      if (call->getArg(i) != givenTo)
         continue;
       const clang::QualType type = parameterType(*call, i);
       const core::LibraryMatch row = rowOf(*call);
@@ -6107,10 +6110,10 @@ private:
   /// The fix of a use of an owner that was moved into a local, which still
   /// holds its block: use the local, or the member of it that does
   /// (`struct field f = {name}; … free(name);`).
-  [[nodiscard]] std::optional<Want> heldWant(const Flow &flow,
-                                             const Located &located,
-                                             const OwnerState &state,
-                                             const clang::Expr *at) const {
+  [[nodiscard]] static std::optional<Want> heldWant(const Flow &flow,
+                                                    const Located &located,
+                                                    const OwnerState &state,
+                                                    const clang::Expr *at) {
     if (state.bits != StateMoved || state.cause == nullptr || located.aliased)
       return std::nullopt;
     const clang::VarDecl *holder = takenBy(state.cause);
@@ -10304,6 +10307,53 @@ private:
     });
   }
 
+  /// Amendment 106: `sweep(&vm)`, where `sweep`, or what it calls, changes
+  /// owners below the global `vm` by its name: its body is checked as if what
+  /// it is given were apart from the globals.
+  void checkGlobalsApart(const Flow &flow, const clang::CallExpr &call) {
+    const clang::FunctionDecl *definition = definitionOf(call);
+    if (definition == nullptr || !emit)
+      return;
+    // (A copy: what follows may look at other functions.)
+    const OwnerGlobals globals = changesOf(*definition).globals;
+    if (globals.empty())
+      return;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const clang::Expr *argument = call.getArg(i);
+      if (effectOf(call, i) != Effect::Borrow || !owns(pointeeGiven(argument)))
+        continue;
+      Value value = classify(argument);
+      if (value.kind == Value::Kind::Load)
+        if (std::optional<Located> target = targetOf(value.place)) {
+          value.kind = Value::Kind::Address;
+          value.place = std::move(*target);
+        }
+      const llvm::SmallVector<Anchor, 2> reach = reachOf(flow, value);
+      for (const auto &[global, members] : globals) {
+        llvm::SmallVector<Anchor, 2> changed;
+        for (const clang::FieldDecl *member : members) {
+          Anchor place{.place = Place{.root = global}, .below = true};
+          if (global->getType()->isPointerType())
+            place.place.path.push_back(StepDeref);
+          if (member != nullptr)
+            place.place.path.push_back(stepOf(member));
+          changed.push_back(std::move(place));
+        }
+        if (!overlaps(reach, changed) || unlinksIn(call, i) != nullptr ||
+            !readsApart(call, i) || touchesApart(flow, call, i, changed))
+          continue;
+        const std::string name = global->getName().str();
+        error(argument->getExprLoc(), rule::CallAlias,
+              cat("'", text(argument), "' reaches into the global '", name,
+                  "', whose owners '", calleeName(call), "' may change"),
+              {},
+              cat("let '", calleeName(call), "', and what it calls, reach '",
+                  name, "' one way: through its parameter, or by its name"));
+        return;
+      }
+    }
+  }
+
   /// Whether the pointer that `use` names is only compared, or stored in a
   /// place that is no local.
   [[nodiscard]] static bool onlyNames(const clang::ParentMap &above,
@@ -10355,6 +10405,8 @@ private:
       std::size_t size = each.all ? 1 : 0;
       for (const auto &[parameter, members] : each.parameters)
         size += members.size();
+      for (const auto &[global, members] : each.globals)
+        size += members.size();
       return size;
     };
     for (bool more = true; more;) {
@@ -10362,8 +10414,12 @@ private:
       for (const clang::FunctionDecl *each : added) {
         OwnerChanges &mine = known[each];
         const std::size_t before = sizeOf(mine);
-        for (const clang::FunctionDecl *callee : mine.callees)
+        for (const clang::FunctionDecl *callee : mine.callees) {
           mine.all = mine.all || known[callee].all;
+          if (callee != each)
+            for (const auto &[global, members] : known[callee].globals)
+              mine.globals[global].insert(members.begin(), members.end());
+        }
         for (const OwnerChanges::Given &given : mine.given)
           if (const auto changed =
                   known[given.callee].parameters.find(given.parameter);
@@ -10377,6 +10433,8 @@ private:
               else
                 mine.parameters[root.parameter].insert(root.member);
             mine.all = mine.all || given.all;
+            for (const auto &[global, below] : given.globals)
+              mine.globals[global].insert(below.begin(), below.end());
           }
         more = more || sizeOf(mine) != before;
       }
@@ -10442,7 +10500,8 @@ private:
   /// the member of what each points to that it goes through first. `all`: it
   /// may be reached from elsewhere.
   [[nodiscard]] std::set<OwnerRoot>
-  rootsOf(const Values &values, const clang::Expr *from, bool &all) const {
+  rootsOf(const Values &values, const clang::Expr *from, bool &all,
+          OwnerGlobals *globals = nullptr) const {
     struct Left {
       const clang::Expr *at = nullptr;
       bool through = false;
@@ -10529,6 +10588,8 @@ private:
           root.parameter = 0;
         } else if (!variable->hasLocalStorage()) {
           all = true;
+          if (globals != nullptr)
+            (*globals)[variable->getCanonicalDecl()].insert(root.member);
         }
         // (What a struct of the function's own points to.)
         if (!pointer && through)
@@ -10623,8 +10684,15 @@ private:
     const clang::QualType type = pointeeGiven(call.getArg(index));
     const clang::RecordDecl *record =
         type.isNull() ? nullptr : type->getAsRecordDecl();
+    // (`&all`, a global: it is where it is.)
+    const bool global =
+        elements && value.kind == Value::Kind::Address &&
+        value.place.place.root != nullptr &&
+        value.place.place.root->hasGlobalStorage() &&
+        !llvm::is_contained(value.place.place.path, StepDeref) &&
+        !llvm::is_contained(value.place.place.path, StepIndex);
     if (record == nullptr || !value.place.known ||
-        (!value.place.named &&
+        (!value.place.named && !global &&
          (!elements || value.kind != Value::Kind::Address ||
           !throughOwners(value.place.place, /*elements=*/true))) ||
         value.place.barrier != Barrier::None ||
@@ -10655,7 +10723,8 @@ private:
     }
     const Values values = valuesIn(*body);
     const auto change = [&](const clang::Expr *lvalue) {
-      for (const OwnerRoot &root : rootsOf(values, lvalue, out.all))
+      for (const OwnerRoot &root :
+           rootsOf(values, lvalue, out.all, &out.globals))
         out.parameters[root.parameter].insert(root.member);
     };
     forEachStatement(body, [&](const clang::Stmt *each) {
@@ -10705,7 +10774,7 @@ private:
           OwnerChanges::Given given;
           given.callee = definition;
           given.parameter = i;
-          given.roots = rootsOf(values, argument, given.all);
+          given.roots = rootsOf(values, argument, given.all, &given.globals);
           out.given.push_back(std::move(given));
         } else {
           change(argument);
@@ -12594,6 +12663,8 @@ private:
         break;
       }
     }
+    if (!aliased)
+      checkGlobalsApart(flow, call);
     // An owner consumed by the call is not passed to it again.
     bool twice = false;
     for (unsigned i = 0; i < call.getNumArgs() && !twice; ++i) {

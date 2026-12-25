@@ -387,12 +387,17 @@ struct OwnerRoot {
   bool exact = true;
   auto operator<=>(const OwnerRoot &) const = default;
 };
+/// The globals below which owners change, and the members of each that the
+/// way goes through first (null: any).
+using OwnerGlobals = std::map<const clang::VarDecl *, OwnerMembers>;
 /// RFC 0043 amendment 39: the parameters below which a function of the unit
 /// may move, release or replace an owner, itself or through what it calls.
 struct OwnerChanges {
   std::map<unsigned, OwnerMembers> parameters;
   /// Below any of them: it changes an owner that is reached some other way.
   bool all = false;
+  /// Those of them that are globals it names (amendment 106).
+  OwnerGlobals globals;
   /// What it gives to other functions of the unit: the parameters that lead
   /// to the argument.
   struct Given {
@@ -400,6 +405,7 @@ struct OwnerChanges {
     unsigned parameter = 0;
     std::set<OwnerRoot> roots;
     bool all = false;
+    OwnerGlobals globals;
   };
   std::vector<Given> given;
   std::set<const clang::FunctionDecl *> callees;
