@@ -1209,6 +1209,16 @@ They override the body.
     Other compiles, whose callers the attribute would begin to warn, hear
     nothing new (`collectMissingFormats` in `SafeVariadic.cpp`; tests
     `test/Safe/fix-format.c`, `defined.cpp`, `cxx-variadic-format.cpp`).
+30. **A borrowed pointer stays in its struct (§5).** A lexer keeps its place
+    and its token in one struct: `lexer->token.start = lexer->at;` stored a
+    borrowed pointer through a parameter, which was `escape`, with a fix
+    (`WEAVEC_ESCAPES`) that broke every caller. What a `WEAVEC_BORROWED` field
+    of what a parameter points to held, stepped, searched (`strchr`) or kept
+    in a local since, may be stored in another `WEAVEC_BORROWED` field of the
+    same struct, or of a struct in it: the struct then holds nothing that it
+    did not hold before, which is what its owner's borrows follow. A pointer
+    into the struct itself (`lexer->at = lexer->text;`) is no such value.
+    Test `test/Safe/borrowed-within.c`.
 
 ## Measured gates
 

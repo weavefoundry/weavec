@@ -1982,7 +1982,8 @@ struct FixPlanner::Impl {
     // In C, a field of a local struct.
     if (!ast.getLangOpts().CPlusPlus)
       return member->getType()->isPointerType()
-                 ? "'" + nameOf(member) + "' is a field of a local struct"
+                 ? "a struct keeps a borrowed pointer in '" + nameOf(member) +
+                       "'"
                  : "";
     const auto *record =
         llvm::dyn_cast<clang::CXXRecordDecl>(pattern(member)->getDeclContext());

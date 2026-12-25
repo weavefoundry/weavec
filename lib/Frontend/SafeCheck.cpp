@@ -1470,7 +1470,8 @@ public:
     if (!cxx && op->getOpcode() == clang::BO_Assign &&
         !isLocalSlot(op->getLHS()) && !isBorrowedSlot(op->getLHS()) &&
         slotsOf(op->getLHS()) == nullptr)
-      storesBorrowed(op->getRHS(), op->getExprLoc(), localField(op->getLHS()));
+      storesBorrowed(op->getRHS(), op->getExprLoc(), localField(op->getLHS()),
+                     op->getLHS());
     if (op->isAssignmentOp()) {
       writesString(*op->getLHS(), op->getExprLoc());
       const bool decrease =
@@ -1585,7 +1586,7 @@ public:
         // `strtol(s, &p->end, 10)` stores what `p->end = end` would.
         if (!isBorrowedSlot(member))
           storesBorrowed(storedInto(*call, static_cast<unsigned>(index)),
-                         argument->getExprLoc());
+                         argument->getExprLoc(), nullptr, member);
       } else if (!reorders(*call, *argument) &&
                  !outParameter(*call, static_cast<unsigned>(index)) &&
                  !onlyReadsField(*call, static_cast<unsigned>(index))) {
@@ -3819,12 +3820,110 @@ private:
            "'calloc(n, sizeof *p)'");
   }
 
-  /// `keeper`: the plain field of a local struct it is stored in.
+  /// RFC 0041 amendment 30: the parameter `p` where `lvalue` is a field of
+  /// what `p` points to, or of a struct in it (`p->token.start`), and no
+  /// other object can be meant: `p` keeps its value.
+  const clang::ParmVarDecl *fieldOfParameter(const clang::Expr *lvalue) const {
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(lvalue->IgnoreParenImpCasts());
+    while (member != nullptr) {
+      const clang::Expr *base = member->getBase()->IgnoreParenImpCasts();
+      if (!member->isArrow()) {
+        if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(base);
+            op != nullptr && op->getOpcode() == clang::UO_Deref) {
+          base = op->getSubExpr()->IgnoreParenImpCasts();
+        } else {
+          member = llvm::dyn_cast<clang::MemberExpr>(base);
+          continue;
+        }
+      }
+      const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(base);
+      const auto *parameter =
+          reference == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::ParmVarDecl>(reference->getDecl());
+      return parameter != nullptr && !reassigned.contains(parameter) ? parameter
+                                                                     : nullptr;
+    }
+    return nullptr;
+  }
+
+  /// Whether all that `value` borrows is what a WEAVEC_BORROWED field of
+  /// `*parameter` held: not `parameter`, nor a pointer into its struct.
+  bool heldWithin(const clang::Expr *value, const clang::ParmVarDecl &parameter,
+                  llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
+    if (originsOf(value).empty())
+      return true;
+    const clang::Expr *e = value->IgnoreParens();
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e))
+      return cast->getCastKind() != clang::CK_ArrayToPointerDecay &&
+             heldWithin(cast->getSubExpr(), parameter, seen);
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+      return hasAnnotation(
+                 annotationsOf(member->getMemberDecl()->getType(), ast),
+                 BorrowedAnnotation) &&
+             fieldOfParameter(member) == &parameter;
+    if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
+      const auto *local = llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      if (local == nullptr || llvm::isa<clang::ParmVarDecl>(local) ||
+          !isLocalPointer(*local))
+        return false;
+      if (!seen.insert(local).second)
+        return true;
+      const auto found = valuesOf.find(local);
+      return found != valuesOf.end() &&
+             llvm::all_of(found->second, [&](const clang::Expr *each) {
+               return heldWithin(each, parameter, seen);
+             });
+    }
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e))
+      return op->isIncrementDecrementOp() &&
+             heldWithin(op->getSubExpr(), parameter, seen);
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (op->getOpcode() == clang::BO_Assign ||
+          op->getOpcode() == clang::BO_Comma)
+        return heldWithin(op->getRHS(), parameter, seen);
+      return (op->isAdditiveOp() || op->isCompoundAssignmentOp()) &&
+             heldWithin(op->getLHS(), parameter, seen) &&
+             heldWithin(op->getRHS(), parameter, seen);
+    }
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e))
+      return heldWithin(conditional->getTrueExpr(), parameter, seen) &&
+             heldWithin(conditional->getFalseExpr(), parameter, seen);
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      for (unsigned i = 0; i < call->getNumArgs(); ++i)
+        if (resultPointsInto(*call, i) &&
+            (call->getArg(i)->isNullPointerConstant(
+                 ast, clang::Expr::NPC_ValueDependentIsNotNull) ||
+             !heldWithin(call->getArg(i), parameter, seen)))
+          return false;
+      return true;
+    }
+    return false;
+  }
+
+  /// `keeper`: the plain field of a local struct it is stored in; `into`:
+  /// where it is stored, if that is known.
   void storesBorrowed(const clang::Expr *value, clang::SourceLocation at,
-                      const clang::FieldDecl *keeper = nullptr) {
+                      const clang::FieldDecl *keeper = nullptr,
+                      const clang::Expr *into = nullptr) {
     const Origins origins = originsOf(value);
     if (origins.empty())
       return;
+    llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
+    if (const clang::ParmVarDecl *parameter =
+            into == nullptr || !value->getType()->isPointerType()
+                ? nullptr
+                : fieldOfParameter(into);
+        parameter != nullptr && heldWithin(value, *parameter, seen)) {
+      const auto *member =
+          llvm::cast<clang::MemberExpr>(into->IgnoreParenImpCasts());
+      if (hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
+                        BorrowedAnnotation))
+        return;
+      keeper = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+    }
     const bool field = llvm::isa<clang::FieldDecl>(**origins.begin());
     if (!field)
       want(at, {.kind = Want::Kind::Escapes,

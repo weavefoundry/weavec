@@ -1401,6 +1401,15 @@ conversion agents reported (S7). They override the body.
     such an owner ends them as before, except one to another element of the
     same array (`a[i + 1] = a[i];`), whose block stays the array's. Test
     `test/Safe/ownership-append.c`.
+28. **Views through a pointer (amendment 21).** A local struct whose address
+    was in a local pointer (`struct lexer *p = &l;`) was not followed at all:
+    `free(text); return *p->at;` was accepted. It is now followed wherever its
+    address goes, and what a local pointer reaches is what it points to: that
+    struct, or, where it may be one of several or an element of an array, each
+    of them, in which a store adds and replaces nothing. A call given the
+    address of a struct with more than one `WEAVEC_BORROWED` field may copy
+    one to another (RFC 0041 amendment 30), so each then holds what all did.
+    Tests `test/Safe/borrowed-through.c`, `borrowed-within.c`.
 30. **An assignment's value is the owner it was given (§3).** `head = tail =
     n;`, where `tail` is a borrow, was `owner-source`, as if `head` took the
     borrow. It takes `n`, and `tail` follows the block to `head`. Test
