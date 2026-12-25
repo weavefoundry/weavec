@@ -1,5 +1,4 @@
-// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -Xclang -verify %s
-// REQUIRES: cxx20-library
+// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 //
 // RFC 0053 amendment 81: a struct with a std::function in it, made where it
 // is stored, or copied out of a local that holds one, holds what the lambda

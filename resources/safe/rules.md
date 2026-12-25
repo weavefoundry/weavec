@@ -899,7 +899,9 @@ struct Button {
 };
 ```
 
-In place of `this`, let the callable take the object as an argument. If the class derives from `std::enable_shared_from_this`, capture `[weak = weak_from_this()]` and lock it in the body.
+#### Callables that capture `this`
+
+A callable that captures `this` may be kept in a member of the same object: they end together. A copy of the object would hold a callable that uses the original, so the class must have no copies. `weavec fix` writes the two lines:
 
 ```cpp rejected
 struct Panel {
@@ -910,12 +912,63 @@ struct Panel {
 
 ```cpp accepted
 struct Panel {
+  Panel() = default;
+  Panel(const Panel &) = delete;
+  Panel &operator=(const Panel &) = delete;
   int clicks = 0;
-  std::function<void(Panel &)> on_click = [](Panel &self) {
-    ++self.clicks;
-  };
+  std::function<void()> on_click = [this] { ++clicks; };
 };
 ```
+
+It works for a `std::function`, a container of them, and a container of structs with one, as in a table of commands. Three things follow:
+
+- Such a callable changes no member that keeps callables, since it would replace or destroy itself while it runs. Have it set a member that the object looks at after the call.
+- A call of one changes the object, so a borrow into another member ends at the call.
+- A copy of one stays in the object, or in a local that ends before it.
+
+```cpp rejected
+class Menu {
+public:
+  Menu() {
+    items_.push_back([this] { items_.clear(); });  // destroys itself
+  }
+  Menu(const Menu &) = delete;
+  Menu &operator=(const Menu &) = delete;
+private:
+  std::vector<std::function<void()>> items_;
+};
+```
+
+```cpp accepted
+class Menu {
+public:
+  Menu() {
+    items_.push_back([this] { closed_ = true; });
+  }
+  Menu(const Menu &) = delete;
+  Menu &operator=(const Menu &) = delete;
+  void run() {
+    for (const auto &item : items_)
+      item();
+    if (closed_)
+      items_.clear();
+  }
+private:
+  bool closed_ = false;
+  std::vector<std::function<void()>> items_;
+};
+```
+
+If objects of the class are copied or moved, let the callable take the object as an argument:
+
+```cpp accepted
+struct Dial {
+  int turns = 0;
+  std::function<void(Dial &)> on_turn = [](Dial &self) { ++self.turns; };
+};
+```
+
+If the class derives from `std::enable_shared_from_this`, capture `[weak = weak_from_this()]` and lock it in the body.
 
 #### Functions that keep a callable
 

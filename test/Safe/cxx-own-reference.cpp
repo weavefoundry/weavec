@@ -1,5 +1,4 @@
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
-// REQUIRES: cxx20-library
 //
 // RFC 0053 amendment 82: a member with a reference to the object it is a part
 // of would change the object behind the borrows of its own functions.

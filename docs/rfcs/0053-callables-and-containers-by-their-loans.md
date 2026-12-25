@@ -1247,6 +1247,39 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     in such a struct is kept as a plain one is (`links_.emplace_back(this)`).
     A thread's `this` stays RFC 0046's, and an aliased class owns nothing such
     a borrow points into (RFC 0047 §5.2). (`test/Safe/cxx-own-reference.cpp`)
+83. **A callable that captured the object it is kept in (§3, RFC 0052
+    §5.3).** A table of commands made of lambdas that capture `this`, in a
+    member of the same object, is what most programs write first, and the
+    table does end with the object it uses. It is accepted where nothing can
+    part the two: the class deletes its copy operations or its moves, is not
+    aliased, and holds no lock and no thread. Its _own_ members are those that
+    hold, by value, a `std::function`, a container of them, or structs with
+    one, with no destructor of the program in them. Three rules keep it sound.
+    - A lambda that captures `this` and is kept in an own member changes no
+      own member, by itself or by a function it calls; one whose body the
+      unit does not have is refused. So a callable does not end while it
+      runs, and a loop over the table may call its elements.
+    - What a call of a callable in an own member reaches is the object, all
+      of it but its own members, and what the object's views point to. The
+      flow has a root for it (`Root::except`), and finds it wherever such a
+      callable is called: from an element, an iterator, a structured binding
+      or a pointer, from a copy, in an algorithm, through a function of the
+      program given the table or an element whose body calls one (or is not
+      in the unit), and in a `const` member function of the object that does.
+      The borrows into the object's other members end there.
+    - A copy of such a callable is a borrow of the object. It may go to
+      another own member of the same object and to a local that ends before
+      it; stored elsewhere, returned, or exchanged with a table of another
+      object, it is `escape`. One in an object that is reached through a
+      pointer kept in memory is `owner-path` where it is called.
+
+    A class with no copy or move of its own that nothing in the unit copies
+    gets the deleted operations as the fix of all its errors (likely,
+    `weavec fix`). A local of such a class lives in typed memory (RFC 0048
+    §4). A survey reads the default initializers of classes too.
+    (`test/Safe/cxx-own-callables.cpp`, `cxx-own-callables-calls.cpp`,
+    `cxx-own-callables-changes.cpp`, `test/Driver/safe-fix-copies.cpp`,
+    `test/Guards/own-callables.cpp`)
 
 ## Measured gates
 

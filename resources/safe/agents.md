@@ -26,7 +26,7 @@ Write modern C++ (C++20 or later) in which values own things and references are 
 - For graphs, trees with cross links, and arenas, keep the nodes in one `std::vector` and refer to them by index.
 - Through a `std::shared_ptr<T>` you may only read. What several owners change is a `std::shared_ptr<weavec::cell<T>>` (`#include <weavec/cell.h>`), which works as Rust's `Rc<RefCell<T>>`: `list->write()->push_back(x)`, and `const auto items = list->read();` before a loop over `*items`.
 - One of several types is a `std::variant` with `std::visit` or `std::get_if`, or a class hierarchy. Not a `union`, and not `reinterpret_cast`.
-- A callable used during a call may capture by reference (take it as a template parameter or `const std::function<…> &`). One that is kept captures by value.
+- A callable used during a call may capture by reference (take it as a template parameter or `const std::function<…> &`). One that is kept captures by value. It may capture `this` if it is kept in a member of the same object and the class deletes its copy operations.
 - Between threads, pass values. What two threads share is `const`, atomic, or a class that owns its `std::mutex` and locks it in every member function. A `std::jthread` or a `std::thread` that is joined in the same function may borrow a local.
 - In a class that owns its mutex, put what the lock guards into one `struct State`, and write private helpers as functions of `State &`: the public function locks once and passes `state_`. Never lock again in a helper. A thread that is a member is the last member, and starts in the constructor.
 - To read or write bytes, use `std::memcpy` or `std::bit_cast` on integers and floating-point values.

@@ -243,7 +243,7 @@ struct Line {
 Whether a callable is _used_ or _kept_ decides how it captures.
 
 - **Used during the call:** take it as a template parameter, or as a `const std::function<…> &`. It can capture by reference.
-- **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference, `this` or a pointer.
+- **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference or a pointer, and it can capture `this` only if it is kept in a member of the same object, whose class has no copies.
 
 ```cpp accepted
 template <typename F>
@@ -287,7 +287,7 @@ void wire(Button &button, std::shared_ptr<int> clicks) {
 }
 ```
 
-If a kept callback needs the object it belongs to, pass that object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
+If a kept callback needs the object it belongs to, capture `this` and delete the copy operations of the class (see [A table of commands](#a-table-of-commands)), or pass the object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
 
 ### An event loop
 
@@ -332,7 +332,37 @@ int main() {
 
 ## A table of commands
 
-Commands that change an object take it as an argument. The table is `static const`, so no command can replace the one that runs, and a copy of the object does not call back into the original, as a lambda that captured `this` would:
+The commands of an object can capture `this` when the table is a member of the object. A copy of the object would call back into the original, so the class deletes its copy operations; if they are missing, `weavec fix` writes them:
+
+```cpp accepted
+class Shell {
+public:
+  Shell() {
+    commands_["add"] = [this] { ++count_; };
+    commands_["reset"] = [this] { count_ = 0; };
+    commands_["quit"] = [this] { running_ = false; };
+  }
+  Shell(const Shell &) = delete;
+  Shell &operator=(const Shell &) = delete;
+
+  bool run(const std::string &command) {
+    const auto it = commands_.find(command);
+    if (it == commands_.end())
+      return false;
+    it->second();
+    return running_;
+  }
+
+private:
+  int count_ = 0;
+  bool running_ = true;
+  std::map<std::string, std::function<void()>> commands_;
+};
+```
+
+No command changes the table itself: the callable that runs would be destroyed. And a command may change every other member, so a reference into one is taken again after the call.
+
+If objects of the class are copied or moved, the commands take the object as an argument. The table is then `static const`, one for all objects:
 
 ```cpp accepted
 class Editor {

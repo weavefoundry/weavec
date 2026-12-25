@@ -1594,15 +1594,10 @@ public:
       listFields(*record);
       // A class's bounds matter to safe code only: a guarded unit keeps
       // compiling whatever its classes say, as a C unit does.
-      if (isSafe(*record)) {
-        bounds.checkRecord(*record);
-        aliasedOwns(*record);
-        for (const clang::FieldDecl *field : record->fields()) {
-          rules.run(*field);
-          memberInitializer(*field);
-          keptDefault(*record, *field);
-        }
-      }
+      if (isSafe(*record))
+        checkClass(*record, rules);
+      else if (unit.survey && surveyed(*record))
+        surveyClass(*record);
       implicitMembers(*record);
     }
     return true;
@@ -1635,6 +1630,34 @@ private:
     symbolsOf(function, names, safe ? unit.cxxSafe : unit.cxxOther);
   }
 
+  /// The rules over what a class says of its members.
+  void checkClass(const clang::CXXRecordDecl &record, CxxRules &by) {
+    bounds.checkRecord(record);
+    aliasedOwns(record);
+    for (const clang::FieldDecl *field : record.fields()) {
+      by.run(*field);
+      memberInitializer(*field);
+      keptDefault(record, *field);
+    }
+  }
+
+  /// RFC 0047 §7: the same over a class of code that is not safe yet, whose
+  /// errors the checker counts.
+  void surveyClass(const clang::CXXRecordDecl &record) {
+    const clang::PresumedLoc at =
+        ast.getSourceManager().getPresumedLoc(record.getLocation());
+    const ErrorOwner owner{.name = record.getQualifiedNameAsString(),
+                           .file = at.isValid() ? at.getFilename() : "",
+                           .line = at.isValid() ? at.getLine() : 0,
+                           .global = false,
+                           .surveyed = true,
+                           .function = nullptr};
+    bounds.owner(&owner);
+    CxxRules fresh(ast, kinds, report);
+    checkClass(record, fresh);
+    bounds.owner(nullptr);
+  }
+
   /// The members the compiler writes for a class of the unit, which run as
   /// its own code: safe for a safe class.
   void implicitMembers(const clang::CXXRecordDecl &record) {
@@ -1655,23 +1678,49 @@ private:
   /// is kept by the member, and captures no reference, `this` or pointer.
   void keptDefault(const clang::CXXRecordDecl &record,
                    const clang::FieldDecl &field) {
-    if (!field.hasInClassInitializer() || !kinds.erased(field.getType()) ||
+    if (!field.hasInClassInitializer() || !kinds.holdsErased(field.getType()) ||
         kinds.holdsThread(field.getType()))
       return;
-    const clang::LambdaExpr *lambda =
-        CxxKinds::lambdaIn(field.getInClassInitializer());
-    if (lambda == nullptr)
+    llvm::SmallVector<const clang::LambdaExpr *, 2> lambdas;
+    lambdasUnder(field.getInClassInitializer(), lambdas);
+    for (const clang::LambdaExpr *lambda : lambdas)
+      keptDefault(record, field, *lambda);
+  }
+
+  /// The lambdas written in `statement`, not in the body of one.
+  static void
+  lambdasUnder(const clang::Stmt *statement,
+               llvm::SmallVectorImpl<const clang::LambdaExpr *> &lambdas) {
+    if (statement == nullptr)
+      return;
+    if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement)) {
+      lambdas.push_back(lambda);
+      return;
+    }
+    for (const clang::Stmt *child : statement->children())
+      lambdasUnder(child, lambdas);
+  }
+
+  void keptDefault(const clang::CXXRecordDecl &record,
+                   const clang::FieldDecl &field,
+                   const clang::LambdaExpr &made) {
+    const clang::LambdaExpr *lambda = &made;
+    if (keptInOwnMember(ast, kinds, made, field, report))
       return;
     const std::string what = kinds.keptCapture(*lambda);
     if (what.empty())
       return;
+    const bool pins = kinds.keptCapture(*lambda, /*own=*/true).empty() &&
+                      kinds.wouldOwn(record).contains(&field);
     report(field.getLocation(), "escape",
            "the callable that initializes '" + field.getNameAsString() +
                "' is kept by it and captures " + what,
            lambda->getBeginLoc(),
-           CxxKinds::keptFix(
-               what == "'this'" && CxxKinds::sharesFromThis(&record),
-               what == "'this'" ? record.getNameAsString() : std::string()));
+           pins ? kinds.pin(record, field.getLocation())
+                : CxxKinds::keptFix(what == "'this'" &&
+                                        CxxKinds::sharesFromThis(&record),
+                                    what == "'this'" ? record.getNameAsString()
+                                                     : std::string()));
   }
 
   /// RFC 0047 §5.2 (K): an aliased class owns no storage that changes type
@@ -2039,11 +2088,14 @@ private:
   /// Whether a survey looks at the function: nothing says that it is not to
   /// be safe.
   [[nodiscard]] static bool surveyed(const clang::FunctionDecl &function) {
-    if (hasAnnotate(function, UnsafeAnnotation) ||
-        function.hasAttr<clang::NoSanitizeAttr>() ||
-        function.hasAttr<clang::DisableSanitizerInstrumentationAttr>())
-      return false;
-    for (const clang::DeclContext *context = &function; context != nullptr;
+    return !hasAnnotate(function, UnsafeAnnotation) &&
+           !function.hasAttr<clang::NoSanitizeAttr>() &&
+           !function.hasAttr<clang::DisableSanitizerInstrumentationAttr>() &&
+           surveyed(static_cast<const clang::DeclContext &>(function));
+  }
+  /// Nor of what is written in `inner`, a function or a class.
+  [[nodiscard]] static bool surveyed(const clang::DeclContext &inner) {
+    for (const clang::DeclContext *context = &inner; context != nullptr;
          context = context->getParent())
       if (llvm::isa<clang::FunctionDecl, clang::CXXRecordDecl>(context) &&
           hasAnnotate(*llvm::cast<clang::Decl>(context), GuardedAnnotation))
@@ -2633,7 +2685,8 @@ private:
   }
 
   /// RFC 0047 §5, RFC 0048 §4: a class whose objects other objects keep
-  /// pointers to: aliased, or of a constructor that keeps its object.
+  /// pointers to: aliased, or of a constructor that keeps its object; or that
+  /// callables in its own members may (RFC 0053, amendment 83).
   bool keptType(clang::QualType type, unsigned depth) const {
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
@@ -2641,7 +2694,9 @@ private:
     if (record == nullptr || depth > 8 || !record->hasDefinition())
       return false;
     record = record->getDefinition();
-    if (CxxKinds::aliased(record) || CxxKinds(ast).linksItself(*record) ||
+    CxxKinds of(ast);
+    if (CxxKinds::aliased(record) || of.linksItself(*record) ||
+        (!isLibrary(*record) && !of.ownCallables(*record).empty()) ||
         (!isLibrary(*record) &&
          llvm::any_of(record->ctors(),
                       [&](const auto *each) { return keepsMade(each); })))
