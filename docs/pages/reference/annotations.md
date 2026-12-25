@@ -87,12 +87,13 @@ What happens to a pointer after a call. See [Ownership](/guides/safe-c/ownership
 
 Who frees a block. In C++, an owner is an object such as a `std::unique_ptr`, and these are errors in safe code.
 
-| Annotation          | Where                           | Meaning                                                                                                                                          |
-| ------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `T *WEAVEC_OWNED p` | Result                          | The caller has to release it                                                                                                                     |
-|                     | Parameter                       | The function takes it over                                                                                                                       |
-|                     | Field, element, global or local | This pointer is responsible for the block                                                                                                        |
-| `T *WEAVEC_DROPS p` | Parameter                       | The function releases every owner inside `*p` and leaves them null, but not `p` itself. This is the destructor of a struct that the caller keeps |
+| Annotation          | Where                            | Meaning                                                                                                                                          |
+| ------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `T *WEAVEC_OWNED p` | Result                           | The caller has to release it                                                                                                                     |
+|                     | Parameter                        | The function takes it over                                                                                                                       |
+|                     | Parameter, with `WEAVEC_ESCAPES` | The function takes it over and stores it below another argument, so that the caller can go on using it                                           |
+|                     | Field, element, global or local  | This pointer is responsible for the block                                                                                                        |
+| `T *WEAVEC_DROPS p` | Parameter                        | The function releases every owner inside `*p` and leaves them null, but not `p` itself. This is the destructor of a struct that the caller keeps |
 
 <!-- since 0.26.0 -->
 

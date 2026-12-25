@@ -71,6 +71,12 @@ struct RuleFix {
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::vector<std::string> because = {};
+  /// RFC 0061 amendment 20: of a choice, what would make it a likely fix that
+  /// this unit cannot see: facts that other units may report. With all of
+  /// them, `weavec fix` writes it.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<std::string> rests = {};
 };
 
 /// RFC 0059 §4: a note under an error or a warning, where it points.

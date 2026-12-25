@@ -72,8 +72,8 @@ int main(void) {
 
 #ifndef RUN
 void stays(char *WEAVEC_OWNED *WEAVEC_OWNED v) {
-  for (char **p = v; *p;) // expected-error {{'*p' is '*v', which may have been released by 'free' [weavec-safe:owner-moved]}}
-    free(*p);
+  for (char **p = v; *p;)
+    free(*p); // expected-error {{'*p' is '*v', which may have been released by 'free' [weavec-safe:owner-moved]}}
   free(v);
 }
 void back(char *WEAVEC_OWNED *WEAVEC_OWNED v, int again) {

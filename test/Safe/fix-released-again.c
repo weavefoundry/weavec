@@ -29,6 +29,6 @@ int add(struct list *l, const char *text) {
 char first(struct list *l, char *WEAVEC_OWNED text) {
   push(l, text);
   // NOTE: error: 'text' is used after it was moved to 'push' [weavec-safe:owner-moved]
-  // NOTE: note: moved here; use it before this, or keep what you need from it in a local first
+  // NOTE: note: choice: declare it 'char *WEAVEC_ESCAPES WEAVEC_OWNED text' if 'push' always keeps it below another argument
   return *text;
 }

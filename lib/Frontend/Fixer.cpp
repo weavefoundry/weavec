@@ -295,15 +295,48 @@ struct Fixer {
     });
   }
 
+  /// RFC 0061 amendment 20: whether the other units show what the choice
+  /// `fix` rests on. (Without their ledgers, it is a choice.)
+  /// `late`: nothing else is left to write, so that what a function was found
+  /// to need is on its declaration, and that it asks for nothing is a fact
+  /// (amendment 22).
+  bool shown(const RuleFix &fix, bool late) const {
+    return !fix.rests.empty() &&
+           llvm::all_of(fix.rests, [&](const std::string &fact) {
+             const llvm::StringRef text = fact;
+             // (Objects that no file leaves with other bytes.)
+             if (text.starts_with("zeroed ") &&
+                 !unitOf("raw " + text.substr(7).str()).empty())
+               return false;
+             return (late || !text.starts_with("checked ")) &&
+                    !unitOf(fact).empty();
+           });
+  }
+  /// The source of a unit that reports `fact`; empty if none does.
+  std::string unitOf(const std::string &fact) const {
+    for (const auto &[key, unit] : units)
+      for (const RuleFix &each : unit.evidence)
+        if (each.level == "fact" && each.fact == fact)
+          return unit.source;
+    return "";
+  }
+  /// What says so, for the log.
+  std::string sourceOf(const RuleFix &fix) const {
+    std::set<std::string> sources;
+    for (const std::string &fact : fix.rests)
+      sources.insert(unitOf(fact));
+    return "as " + llvm::join(sources, ", ") + " shows";
+  }
+
   /// §3.2: what the units say of each declaration, merged: one fix to
   /// write, or a choice.
   std::map<std::string, RuleFix>
-  merge(std::map<std::string, std::string> &choices) {
+  merge(std::map<std::string, std::string> &choices, bool late = false) {
     std::map<std::string, std::vector<const RuleFix *>> proposed;
     const auto propose = [&](const std::vector<RuleFix> &fixes) {
       for (const RuleFix &fix : fixes) {
-        if (fix.level != "choice" && !withdrawn.contains(keyOf(fix)) &&
-            !applied.contains(keyOf(fix)) &&
+        if ((fix.level != "choice" || shown(fix, late)) &&
+            !withdrawn.contains(keyOf(fix)) && !applied.contains(keyOf(fix)) &&
             (!certainOnly || fix.level == "certain"))
           proposed[keyOf(fix)].push_back(&fix);
         // The others are other ways, but for owners (RFC 0061 §2): a block
@@ -365,6 +398,10 @@ struct Fixer {
       // The edits of every unit (a header's declaration and a source's),
       // once each, with an include if any unit needs one there.
       RuleFix fix = *facts.begin()->second;
+      if (fix.level == "choice") {
+        fix.level = "likely";
+        fix.evidence = sourceOf(fix);
+      }
       for (const RuleFix *each : fixes)
         for (const FixEdit &edit : each->edits) {
           if (each->fact != fix.fact)
@@ -416,7 +453,8 @@ struct Fixer {
           if (kind == "owned" && there.starts_with("WEAVEC_ESCAPES")) {
             edit.removed = space ? " WEAVEC_ESCAPES" : "WEAVEC_ESCAPES";
             edit.text = (space ? " " : "") + macro;
-          } else if (kind == "escapes" && there.starts_with("WEAVEC_OWNED")) {
+          } else if (kind == "escapes" && fix.aspect != "kept" &&
+                     there.starts_with("WEAVEC_OWNED")) {
             continue;
           }
           fix.edits.push_back(std::move(edit));
@@ -1160,7 +1198,7 @@ int runFix(llvm::ArrayRef<const char *> operands,
   std::set<std::string> judged;
   for (unsigned round = 1; round <= fixer.rounds; ++round) {
     choices.clear();
-    const std::map<std::string, RuleFix> fixes = fixer.merge(choices);
+    std::map<std::string, RuleFix> fixes = fixer.merge(choices);
     if (fixer.dryRun) {
       fixer.diff(fixes);
       return 0;
@@ -1171,19 +1209,25 @@ int runFix(llvm::ArrayRef<const char *> operands,
       if (!fixer.bounds &&
           !fixer.judgeOwners(atFirst, round, judged, gone, reasons))
         return leave(1);
-      if (gone.empty()) {
+      if (gone.empty() && !fixer.bounds) {
+        choices.clear();
+        fixes = fixer.merge(choices, /*late=*/true);
+      }
+      if (gone.empty() && fixes.empty()) {
         llvm::outs() << "weavec: fix: round " << round
                      << ": nothing to apply\n";
         break;
       }
-      fixer.log.push_back(
-          llvm::json::Object{{.K = "round", .V = round},
-                             {.K = "applied", .V = llvm::json::Array{}},
-                             {.K = "withdrawn", .V = std::move(reasons)}});
-      llvm::outs() << "weavec: fix: round " << round << ": "
-                   << counted(gone.size(), "owner") << " withdrawn; "
-                   << counted(fixer.errors().size(), "error") << " after\n";
-      continue;
+      if (!gone.empty()) {
+        fixer.log.push_back(
+            llvm::json::Object{{.K = "round", .V = round},
+                               {.K = "applied", .V = llvm::json::Array{}},
+                               {.K = "withdrawn", .V = std::move(reasons)}});
+        llvm::outs() << "weavec: fix: round " << round << ": "
+                     << counted(gone.size(), "owner") << " withdrawn; "
+                     << counted(fixer.errors().size(), "error") << " after\n";
+        continue;
+      }
     }
     // §6 step 2: a file changed since its ledger stops the fixer before
     // anything of the round is written.

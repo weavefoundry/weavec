@@ -179,6 +179,11 @@ struct Want {
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::vector<const clang::Decl *> because = {};
+  /// Write, Escapes: the facts of other units it rests on (`factOf`), if it
+  /// is a choice without them.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<std::string> rests = {};
   /// What is written where nothing can be for the rest.
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
@@ -358,6 +363,14 @@ struct OwnerSummary {
   /// amendment 6).
   std::set<unsigned> lends;
   bool unlent = false;
+  /// The parameter that what it returns, other than null, is what that points
+  /// to or a block that this leads to through owners, on every path;
+  /// `astray`, on some path it is not known to be (RFC 0043 amendment 102).
+  std::optional<unsigned> within;
+  bool astray = false;
+  [[nodiscard]] std::optional<unsigned> inside() const {
+    return settled && !astray ? within : std::nullopt;
+  }
   [[nodiscard]] const std::set<unsigned> &lent() const {
     static const std::set<unsigned> None;
     return settled && !unlent ? lends : None;
@@ -400,6 +413,15 @@ struct OwnerSummaries {
   std::map<const clang::FunctionDecl *,
            std::optional<std::map<unsigned, OwnerMembers>>>
       returned;
+  /// The members of what a parameter points to that the function names, and
+  /// those that it gives it to do; null, it does more with it (amendment
+  /// 103).
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>,
+           std::optional<OwnerMembers>>
+      touched;
+  /// The members that a function of the file indexes, found when first asked
+  /// for (amendment 104).
+  std::optional<std::set<const clang::ValueDecl *>> indexed;
   unsigned depth = 0;
   /// How the functions of the file are used, found when first asked for.
   struct Uses {
@@ -421,6 +443,11 @@ void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
                     SafeUnit &unit, const RuleReport &report,
                     OwnerSummaries &summaries, FixPlanner *fixes);
+
+/// RFC 0061 amendment 27: for the fixes of every file, the structs of which
+/// this one makes objects whose bytes are zero or given (`zeroed`), and those
+/// of which it makes others (`raw`).
+void reportObjects(clang::ASTContext &ast, FixPlanner &fixes);
 
 /// RFC 0047 §1: what Safe C's bounds give Safe C++ (SafeCheck.cpp).
 struct BoundsRules {
@@ -567,6 +594,11 @@ public:
   /// the same function) does not, written on `other`, and back.
   std::optional<Note> agree(const clang::FunctionDecl &first,
                             const clang::FunctionDecl &other, RuleError &error);
+  /// RFC 0061 amendment 20: `kind` is so of `declaration`, as a fix that
+  /// rests on it and the unit that reports it (`report`) both spell it.
+  [[nodiscard]] std::string factOf(llvm::StringRef kind,
+                                   const clang::Decl &declaration) const;
+  void report(std::string fact);
   /// §5: what this unit's evidence says of the wanted declarations.
   void evidence(const std::vector<std::string> &wants,
                 std::vector<RuleFix> &out);

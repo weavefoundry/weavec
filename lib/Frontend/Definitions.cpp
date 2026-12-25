@@ -125,10 +125,11 @@ std::string mixedRecord() {
 /// The WeaveC annotations of a type, as text.
 static std::string annotationText(clang::QualType type,
                                   const clang::ASTContext &ast) {
-  std::string text;
+  // (`WEAVEC_OWNED WEAVEC_ESCAPES`, in either order.)
+  std::set<std::string> each;
   for (const TypeAnnotation &annotation : annotationsOf(type, ast))
-    text += (annotation.name + "(" + annotation.argument + ")").str();
-  return text;
+    each.insert((annotation.name + "(" + annotation.argument + ")").str());
+  return llvm::join(each, "");
 }
 
 /// The WeaveC annotations a declaration carries as attributes, but those

@@ -125,7 +125,7 @@ void sometimes(struct list *l, int clear) {
   struct entry *e = l->head;
   if (clear)
     l->head = NULL;
-  // CHECK: [[@LINE+1]]:{{[0-9]+}}: error: 'e' is used after it may have been moved [weavec-safe:owner-moved]
+  // CHECK: [[@LINE+2]]:{{[0-9]+}}: error: 'e' is used after it may have been moved [weavec-safe:owner-moved]
   while (e) {
     struct entry *next = e->next;
     free(e->name);
