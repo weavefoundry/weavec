@@ -3142,7 +3142,7 @@ private:
                 "' was moved out of it and not assigned"),
             locationOf(state.cause),
             cat("'", name, "' was moved here; before this, assign it: '",
-                assignment(inner)),
+                assignmentAfter(inner, state.cause)),
             clearWant(inner, state.cause));
       return;
     }
@@ -3620,6 +3620,75 @@ private:
     }
   }
 
+  /// `place` as `cause`, which moved it, writes it: `e->name`, where `e` goes
+  /// along a list from the `head` that names the place. None if `cause` does
+  /// not say which it is.
+  struct Spelled {
+    std::string name;
+    const clang::VarDecl *root = nullptr;
+  };
+  [[nodiscard]] std::optional<Spelled>
+  spelledIn(const Place &place, const clang::Stmt *cause) const {
+    const std::string name = text(place);
+    const clang::FieldDecl *last = place.path.empty() ||
+                                           place.path.back() == StepDeref ||
+                                           place.path.back() == StepIndex
+                                       ? nullptr
+                                       : fieldOf(place.path.back());
+    const auto rootOf = [](const clang::Expr *e) -> const clang::VarDecl * {
+      while (true) {
+        e = e->IgnoreParenCasts();
+        if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+          e = member->getBase();
+        else if (const auto *element =
+                     llvm::dyn_cast<clang::ArraySubscriptExpr>(e))
+          e = element->getBase();
+        else if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e))
+          e = op->getSubExpr();
+        else
+          break;
+      }
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e);
+      return named == nullptr
+                 ? nullptr
+                 : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    };
+    bool same = false;
+    bool rooted = false;
+    std::map<std::string, const clang::VarDecl *> others;
+    forEachStatement(cause, [&](const clang::Stmt *each) {
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        rooted = rooted || named->getDecl() == place.root;
+      const auto *cast = llvm::dyn_cast<clang::CastExpr>(each);
+      if (cast == nullptr || cast->getCastKind() != clang::CK_LValueToRValue)
+        return;
+      const clang::Expr *read = cast->getSubExpr()->IgnoreParens();
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(read);
+      if (text(read) == name)
+        same = true;
+      else if (last != nullptr && member != nullptr &&
+               member->getMemberDecl()->getCanonicalDecl() ==
+                   last->getCanonicalDecl())
+        others.emplace(text(read), rootOf(read));
+    });
+    if (same || (others.empty() && rooted))
+      return Spelled{.name = name, .root = place.root};
+    if (others.size() != 1 || others.begin()->second == nullptr)
+      return std::nullopt;
+    return Spelled{.name = others.begin()->first,
+                   .root = others.begin()->second};
+  }
+
+  /// `assignment`, of a place that `cause` moved, as `cause` writes it.
+  [[nodiscard]] std::string assignmentAfter(const Place &place,
+                                            const clang::Stmt *cause) const {
+    const std::string whole = assignment(place);
+    if (cause == nullptr || whole != text(place) + " = NULL;'")
+      return whole;
+    const std::optional<Spelled> spelled = spelledIn(place, cause);
+    return (spelled ? spelled->name : text(place)) + " = NULL;'";
+  }
+
   /// RFC 0061 §4: null assigned to an owner that `cause` moved out, right
   /// after it.
   [[nodiscard]] std::optional<Want> clearWant(const Place &place,
@@ -3627,11 +3696,14 @@ private:
     if (cause == nullptr || llvm::is_contained(place.path, StepIndex) ||
         !llvm::StringRef(assignment(place)).ends_with(" = NULL;'"))
       return std::nullopt;
-    const std::string name = text(place);
+    const std::optional<Spelled> spelled = spelledIn(place, cause);
+    if (!spelled)
+      return std::nullopt;
+    const std::string &name = spelled->name;
     std::optional<Want> wanted = assignedWant(name, cause, "NULL");
     if (!wanted)
       return std::nullopt;
-    if (const Later later = readLater(name, place.root, cause);
+    if (const Later later = readLater(name, spelled->root, cause);
         !later.reads.empty() || later.called)
       return readElsewhere(later, name, cause, *std::move(wanted));
     return wanted;
@@ -5474,7 +5546,8 @@ private:
                 "' returns",
             locationOf(state.cause),
             "it was " + described(state.how, state.cause) +
-                " here; assign it before returning: '" + assignment(place),
+                " here; assign it before returning: '" +
+                assignmentAfter(place, state.cause),
             leftWant(place, state));
     }
   }
