@@ -243,8 +243,8 @@ void known(struct items *l, char *WEAVEC_OWNED s) {
 }
 struct item *item_in(const struct items *l WEAVEC_LIFETIMEBOUND, size_t i);
 void through_const(const struct items *l) {
-  struct item *it = item_in(l, 0);
-  free(it->name); // (RFC 0062: what is borrowed there is kept.)
+  struct item *it = item_in(l, 0); // expected-error {{'item_in' returns a pointer to what 'l' points to, which is const, and the owners below it could change through it [weavec-safe:owner-path]}}
+  free(it->name);
   it->name = NULL;
 }
 int find_ends(struct items *l) {

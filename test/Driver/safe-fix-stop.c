@@ -20,10 +20,12 @@ struct queue {
   size_t count;
 };
 
-// CHECK-LABEL: static void msg_free(
-static void msg_free(struct msg *WEAVEC_OWNED m) {
-  // CHECK: {{^}}  if (m->next) abort();
-  // CHECK-NEXT: {{^}}  free(m);
+// (Of a static function, the calls are looked at: amendment 112 of RFC 0043.)
+// CHECK-LABEL: void msg_free(
+void msg_free(struct msg *WEAVEC_OWNED m) {
+  // (The program compares `m->next` with null here: amendment 117.)
+  // CHECK-NOT: {{^}}  if (m->next)
+  // CHECK: {{^}}  free(m);
   free(m);
 }
 static struct msg *WEAVEC_OWNED msg_new(int id) {

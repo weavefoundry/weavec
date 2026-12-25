@@ -50,6 +50,7 @@ class DiagnosticsEngine;
 class FunctionDecl;
 class BinaryOperator;
 class CallExpr;
+class FieldDecl;
 class MemberExpr;
 class Stmt;
 class Type;
@@ -573,9 +574,13 @@ struct SafeUnit {
     std::string member;
     std::uint64_t offset = 0;
     bool compared = false;
+    /// Amendment 117: the local, as written, whose block is released with it.
+    std::string released;
   };
   std::vector<StartedLink> startedLinks;
   std::vector<const clang::MemberExpr *> starts;
+  std::vector<std::pair<const clang::CallExpr *, const clang::FieldDecl *>>
+      dropped;
   /// Amendment 70: the same for `__weavec.unlinks`: the place and the node, as
   /// written; `unlinks`, the assignments that need the comparison.
   struct Unlinked {
@@ -695,14 +700,18 @@ struct SafeUnit {
     bool write = false;
   };
   std::vector<TaggedAccess> taggedAccesses;
-  /// RFC 0054 §3.3: each store of a tag in safe code, which clears the
-  /// union when the value changes.
+  /// RFC 0054 §3.3: each store of a tag in safe code, which clears its
+  /// unions when the value changes.
   struct TagStore {
     std::uint64_t tagOffset = 0;
     unsigned tagWidth = 0;
-    std::uint64_t mask = ~std::uint64_t{0};
-    std::uint64_t unionOffset = 0;
-    std::uint64_t unionSize = 0;
+    /// Each union it is the tag of (amendment 26).
+    struct Union {
+      std::uint64_t mask = ~std::uint64_t{0};
+      std::uint64_t offset = 0;
+      std::uint64_t size = 0;
+    };
+    std::vector<Union> unions;
   };
   std::vector<TagStore> tagStores;
   /// RFC 0054 §1.2: the layouts of the unit's globals, by symbol, and of

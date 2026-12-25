@@ -222,9 +222,11 @@
 /** After a field of union type (or the closing brace of an anonymous
  * union): `tag`, a field of integer or enumeration type of the same struct,
  * says which member is live; `WEAVEC_TAGGED_BY(tag, mask)` compares the tag
- * after `& mask`. */
+ * after `& mask`, a constant. Several unions of a struct may have one tag. */
 #define WEAVEC_TAGGED_BY(...)                                                  \
-  WEAVEC_ANNOTATE_ARGS_("weavec.tagged_by", #__VA_ARGS__)
+  WEAVEC_ANNOTATE_ARGS_("weavec.tagged_by", #__VA_ARGS__,                      \
+                        WEAVEC_TAG_MASK_(__VA_ARGS__, -1, 0))
+#define WEAVEC_TAG_MASK_(tag, mask, ...) (mask)
 /** After a member of a tagged union: the constant values of the tag the
  * member is for. A member without one is never used by safe code. */
 #define WEAVEC_WHEN(...) WEAVEC_ANNOTATE_ARGS_("weavec.when", __VA_ARGS__)

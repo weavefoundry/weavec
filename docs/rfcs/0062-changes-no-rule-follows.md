@@ -178,7 +178,8 @@ does through it, the callee sees to. If nothing is left, the call is as it was.
 
 A change below a parameter that points to `const`, through a pointer that a
 finder returned without it, is one no caller expects. The types that it releases
-are held at the change itself.
+are held at the change itself. (Such a change is an error since amendment 118 of
+RFC 0043.)
 
 ### 4. The word
 

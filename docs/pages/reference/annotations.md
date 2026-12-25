@@ -115,7 +115,7 @@ Which member a union holds. See [Values of several types](/guides/safe-c/variant
 | Annotation                    | Where                  | Meaning                                                        |
 | ----------------------------- | ---------------------- | -------------------------------------------------------------- |
 | `WEAVEC_TAGGED_BY(tag)`       | After the union's name | `tag`, a field of the same struct, says which member is stored |
-| `WEAVEC_TAGGED_BY(tag, mask)` | The same               | The tag is `tag & mask`                                        |
+| `WEAVEC_TAGGED_BY(tag, mask)` | The same               | The tag is `tag & mask`; `mask` is a constant or a macro       |
 | `WEAVEC_WHEN(value, …)`       | After a member         | The member is stored when the tag has one of these values      |
 
 ## Foreign code

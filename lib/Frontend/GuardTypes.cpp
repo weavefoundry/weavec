@@ -313,14 +313,24 @@ private:
     if (const auto index = indexOf(call, unit.startedLinks.size());
         index && unit.startedLinks[*index].compared) {
       const SafeUnit::StartedLink &link = unit.startedLinks[*index];
-      llvm::IRBuilder<> builder(&call);
+      // (Amendment 117: `free(n)`, where `n` may be null.)
+      const bool released = !link.released.empty();
+      llvm::Instruction *at = &call;
+      if (released) {
+        llvm::IRBuilder<> test(&call);
+        test.SetCurrentDebugLocation(call.getDebugLoc());
+        at = llvm::SplitBlockAndInsertIfThen(test.CreateIsNotNull(node),
+                                             call.getIterator(), false);
+      }
+      llvm::IRBuilder<> builder(at);
       builder.SetCurrentDebugLocation(call.getDebugLoc());
       llvm::Value *held = builder.CreateAlignedLoad(
           module.ptr,
           builder.CreateGEP(module.i8, node,
                             llvm::ConstantInt::get(module.i64, link.offset)),
           llvm::Align(8));
-      linkFail(builder.CreateIsNotNull(held), call, held, link.member, nullptr);
+      linkFail(builder.CreateIsNotNull(held), call, at, held, link.member,
+               released ? module.text(link.released) : nullptr, released);
     }
     eraseMarker(call, node);
   }
@@ -337,8 +347,8 @@ private:
       builder.SetCurrentDebugLocation(call.getDebugLoc());
       llvm::Value *held =
           builder.CreateAlignedLoad(module.ptr, place, llvm::Align(8));
-      linkFail(builder.CreateICmpNE(held, node), call, held, taken.place,
-               module.text(taken.node));
+      linkFail(builder.CreateICmpNE(held, node), call, &call, held, taken.place,
+               module.text(taken.node), false);
     }
     eraseMarker(call, node);
   }
@@ -356,20 +366,24 @@ private:
     eraseMarker(call, call.getArgOperand(0));
   }
 
-  /// Stops the program at `call` if `wrong`: `place` owns `held`.
-  void linkFail(llvm::Value *wrong, llvm::CallInst &call, llvm::Value *held,
-                const std::string &place, llvm::Value *node) {
-    llvm::IRBuilder<> report(coldIf(wrong, &call));
+  /// Stops the program before `at` if `wrong`: `place` owns `held`.
+  void linkFail(llvm::Value *wrong, llvm::CallInst &call, llvm::Instruction *at,
+                llvm::Value *held, const std::string &place, llvm::Value *node,
+                bool released) {
+    llvm::IRBuilder<> report(coldIf(wrong, at));
     report.SetCurrentDebugLocation(call.getDebugLoc());
     report.CreateCall(
         module.runtime("link_fail",
                        llvm::FunctionType::get(
                            llvm::Type::getVoidTy(module.context),
-                           {module.ptr, module.ptr, module.ptr, module.ptr},
+                           {module.ptr, module.ptr, module.ptr, module.ptr,
+                            llvm::Type::getInt32Ty(module.context)},
                            false)),
         {held, module.text(place),
          node != nullptr ? node : llvm::ConstantPointerNull::get(module.ptr),
-         module.site(call.getDebugLoc(), 0)});
+         module.site(call.getDebugLoc(), 0),
+         llvm::ConstantInt::get(llvm::Type::getInt32Ty(module.context),
+                                released ? 1 : 0)});
   }
 
   /// §2.2.
@@ -595,7 +609,8 @@ private:
     eraseMarker(call, structure);
   }
 
-  /// §3.3: a store of the tag that changes its value clears the union.
+  /// §3.3: a store of the tag that changes its value clears each union it is
+  /// of.
   void tag(llvm::CallInst &call) {
     llvm::Value *structure = call.getArgOperand(0);
     const auto index = indexOf(call, unit.tagStores.size());
@@ -634,21 +649,23 @@ private:
       builder.SetCurrentDebugLocation(location);
       llvm::Value *old = builder.CreateAlignedLoad(
           tagType, write->getPointerOperand(), llvm::Align(store.tagWidth));
-      llvm::Instruction *next = write->getNextNode();
-      builder.SetInsertPoint(next);
-      llvm::Value *mask = llvm::ConstantInt::get(tagType, store.mask);
-      llvm::Value *changed = builder.CreateICmpNE(
-          builder.CreateAnd(old, mask),
-          builder.CreateAnd(write->getValueOperand(), mask));
-      llvm::Instruction *clear =
-          llvm::SplitBlockAndInsertIfThen(changed, next->getIterator(), false);
-      llvm::IRBuilder<> zero(clear);
-      zero.SetCurrentDebugLocation(location);
-      zero.CreateMemSet(
-          zero.CreateGEP(module.i8, structure,
-                         llvm::ConstantInt::get(module.i64, store.unionOffset)),
-          llvm::ConstantInt::get(module.i8, 0), store.unionSize,
-          llvm::MaybeAlign(1));
+      for (const SafeUnit::TagStore::Union &each : store.unions) {
+        llvm::Instruction *next = write->getNextNode();
+        builder.SetInsertPoint(next);
+        llvm::Value *mask = llvm::ConstantInt::get(tagType, each.mask);
+        llvm::Value *changed = builder.CreateICmpNE(
+            builder.CreateAnd(old, mask),
+            builder.CreateAnd(write->getValueOperand(), mask));
+        llvm::Instruction *clear = llvm::SplitBlockAndInsertIfThen(
+            changed, next->getIterator(), false);
+        llvm::IRBuilder<> zero(clear);
+        zero.SetCurrentDebugLocation(location);
+        zero.CreateMemSet(
+            zero.CreateGEP(module.i8, structure,
+                           llvm::ConstantInt::get(module.i64, each.offset)),
+            llvm::ConstantInt::get(module.i8, 0), each.size,
+            llvm::MaybeAlign(1));
+      }
     }
   }
 };

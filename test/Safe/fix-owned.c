@@ -4,8 +4,9 @@
 // RUN: not %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 %t/list.c 2>&1 | FileCheck %s --check-prefix=NOTE
 // RUN: %weavec fix %t/list.c -- | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=FIXED < %t/list.c
-// RUN: not %weavec check %t/list.c -- | FileCheck %s --check-prefix=LEFT
-// FIX: weavec: fix: 8 edits in 1 file; 4 errors before, 1 after: 0 with a choice or a withdrawn fix, 1 with no fix
+// RUN: %weavec check %t/list.c -- | FileCheck %s --check-prefix=LEFT
+// FIX: weavec: fix: 9 edits in 1 file; 4 errors before, 0 after
+// LEFT: weavec: no errors
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,10 +35,7 @@ struct node *node_new(const char *name) {
 // FIXED: {{^}}void node_free(struct node *WEAVEC_OWNED n) {
 void node_free(struct node *n) {
   free(n->name);
-  // The one error left: what 'next' is here is the program's to say.
-  // LEFT: 'n->next' may still own its block when 'n' is released [weavec-safe:owner-leak]
-  // LEFT: note: release 'n->next' first: 'free(n->next);'; or, if it is always null here, say so: 'if (n->next) abort();'
-  // LEFT: weavec: 1 error
+  // (The program compares 'n->next' with null here: amendment 117 of RFC 0043.)
   free(n);
 }
 

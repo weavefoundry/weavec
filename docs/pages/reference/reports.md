@@ -229,6 +229,12 @@ weavec: owner-leak at queue.c:14:11: 'next' is assigned over while it owns a blo
 A safe function assigned a link from one node to another, such as `n->next = l->head;` or `last->next = n;`, but the link still owned a node, which nothing would release any more. Take that node out first, or release it. The next line is the block that would be lost.
 
 ```text
+weavec: owner-leak at list.c:30:3: 'n' is released while 'n->next' owns a block
+```
+
+`free(n);` releases a node whose link still owns the rest of the list. Release that first, or take the node out and clear its link: `l->head = n->next; n->next = NULL;`.
+
+```text
 weavec: owner-leak at queue.c:21:16: 'n' is taken out of 'l->head', which owns another block
 ```
 

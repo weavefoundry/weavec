@@ -45,7 +45,7 @@ char *WEAVEC_OWNED kept(struct buffer *b) {
   char *data = b->data;
   if (!data)
     data = calloc(1, 1);
-  // CHECK: :[[#@LINE+1]]:10: error: 'data' is used after it may have been moved [weavec-safe:owner-moved]
+  // CHECK: :[[#@LINE+1]]:10: error: 'data' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]
   return data;
 }
 // What the place owns is not what the local holds.
@@ -55,7 +55,7 @@ char *WEAVEC_OWNED other(struct buffer *b, int fresh) {
     data = calloc(1, 1);
   // CHECK: :[[#@LINE+1]]:{{[0-9]+}}: error: 'b->data' is assigned over while it may still own its block [weavec-safe:owner-leak]
   b->data = NULL;
-  // CHECK: :[[#@LINE+1]]:10: error: 'data' is used after it may have been moved [weavec-safe:owner-moved]
+  // CHECK: :[[#@LINE+1]]:10: error: 'data' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]
   return data;
 }
 // The block made was released.

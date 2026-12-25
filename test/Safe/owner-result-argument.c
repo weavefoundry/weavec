@@ -36,7 +36,7 @@ char *WEAVEC_OWNED tested(TEXT s) {
 char *WEAVEC_OWNED other(TEXT s, int wanted) {
   const size_t size = strlen(s) + 1;
   char *copy = malloc(size);
-  return wanted ? copy : NULL; // expected-error {{the result of 'other' is an owner and an owner is moved from one owner, not through '?:'}} expected-error {{returning while 'copy' may still own its block}}
+  return wanted ? copy : NULL; // expected-error {{returning while 'copy' may still own its block}}
 }
 
 int stored(struct entry *WEAVEC_ESCAPES e, TEXT s) {

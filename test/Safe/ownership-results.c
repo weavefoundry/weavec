@@ -121,8 +121,8 @@ char either_twice(const char *WEAVEC_NULL_TERMINATED text) {
   return value ? value[0] : 0; // expected-error {{'value' is used after it was released by 'free' [weavec-safe:owner-moved]}}
 }
 void either_borrowed(const char *WEAVEC_NULL_TERMINATED text, char *given) {
-  char *value = *text ? copy(text) : given; // expected-error {{the result of 'copy' is an owner and goes through '?:' [weavec-safe:owner-source]}}
-  (void)value;
+  char *value = *text ? copy(text) : given;
+  (void)value; // expected-error {{'value' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
 }
 struct node *WEAVEC_OWNED either_fresh(int c) {
   struct node *n = c ? new_node(1) : new_node(2);

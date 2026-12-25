@@ -24,6 +24,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
 
 #include <array>
 #include <cstdint>
@@ -288,6 +289,11 @@ const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 [[nodiscard]] bool ownerLink(const clang::Decl &member,
                              const clang::ASTContext &ast);
 
+/// RFC 0043 amendment 117: the links of the struct whose block `call`, a
+/// `free(n)` of a local or a parameter, releases; none for another call.
+[[nodiscard]] llvm::SmallVector<const clang::FieldDecl *, 2>
+linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast);
+
 /// RFC 0043 amendment 29: whether `call` is a `memmove` of whole elements
 /// within one array that holds owners (`memmove(&a[i], &a[i + 1], (n - i - 1)
 /// * sizeof *a)`), which moves them.
@@ -321,6 +327,8 @@ struct OwnerSummary {
   /// The links in the block of a parameter that is an owner which it assigns
   /// without having looked at them, by their path (amendment 49).
   std::map<unsigned, std::set<std::vector<std::uintptr_t>>> starts;
+  /// The same, which it releases the block with (amendment 117).
+  std::map<unsigned, std::set<std::vector<std::uintptr_t>>> dropsLinks;
   /// The parameters whose block it takes out of the place that owns it
   /// (amendment 70), and what it does with the block then.
   struct Unlink {
@@ -437,8 +445,26 @@ struct OwnerSummaries {
     /// Those of which a caller goes on to give up the variable it gave as
     /// argument `i` (amendment 75): `if (add(l, n) != 0) free(n);`.
     std::set<std::pair<const clang::FunctionDecl *, unsigned>> givenUpAfter;
+    /// The functions that call each.
+    std::map<const clang::FunctionDecl *,
+             llvm::SmallSetVector<const clang::FunctionDecl *, 4>>
+        callers;
   };
   std::optional<Uses> uses;
+  /// Amendment 112: an owner in the block that a function takes as a
+  /// parameter, by the members that lead to it.
+  struct Taken {
+    const clang::FunctionDecl *callee = nullptr;
+    unsigned parameter = 0;
+    std::vector<std::uintptr_t> path;
+    auto operator<=>(const Taken &) const = default;
+  };
+  /// The call that gives a function a block in which that owner may hold one;
+  /// null: none does.
+  std::map<Taken, const clang::CallExpr *> holding;
+  /// Amendment 113: whether the annotated locals of a function borrow until
+  /// the place they were read from is assigned.
+  std::map<const clang::FunctionDecl *, bool> borrowing;
 };
 
 /// RFC 0043 amendment 23: the functions a global's initializer gives to

@@ -125,8 +125,8 @@ void sometimes(struct list *l, int clear) {
   struct entry *e = l->head;
   if (clear)
     l->head = NULL;
-  // CHECK: [[@LINE+2]]:{{[0-9]+}}: error: 'e' is used after it may have been moved [weavec-safe:owner-moved]
   while (e) {
+    // CHECK: [[@LINE+1]]:{{[0-9]+}}: error: 'e' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]
     struct entry *next = e->next;
     free(e->name);
     free(e);

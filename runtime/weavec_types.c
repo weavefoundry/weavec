@@ -132,7 +132,7 @@ struct FrameRecord {
  * runtime a program that weavec-cc did not link loads with dlopen must fit
  * glibc's small surplus of static TLS (the allocator's cache copy is
  * initial-exec), which a list of FrameRecords entries does not. */
-static __thread struct FrameRecord *frameRecords;
+static __thread struct ThreadRecords *threadRecords;
 
 /* RFC 0056 amendment 53: the thread's last answers about globals and the
  * other objects the units registered, by the address and the element, after
@@ -144,44 +144,44 @@ struct GlobalAnswer {
   uint64_t generation;
   struct __weavec_rt_bounds bounds;
 };
-enum {
-  FrameBytes = FrameRecords * sizeof(struct FrameRecord) +
-               GlobalAnswers * sizeof(struct GlobalAnswer)
+struct ThreadRecords {
+  struct FrameRecord frames[FrameRecords];
+  struct GlobalAnswer answers[GlobalAnswers];
 };
 static __thread uint32_t frameDepth;
 static pthread_key_t frameKey;
 static pthread_once_t frameKeyOnce = PTHREAD_ONCE_INIT;
 static int frameKeyReady;
 
-static void dropFrameRecords(void *list) {
-  frameRecords = NULL;
+static void dropThreadRecords(void *records) {
+  threadRecords = NULL;
   frameDepth = 0;
-  (void)munmap(list, FrameBytes);
+  (void)munmap(records, sizeof(struct ThreadRecords));
 }
 
 static void makeFrameKey(void) {
-  frameKeyReady = pthread_key_create(&frameKey, dropFrameRecords) == 0;
+  frameKeyReady = pthread_key_create(&frameKey, dropThreadRecords) == 0;
 }
 
-/* The calling thread's list, mapped if it has none; null when it cannot
+/* The calling thread's records, mapped if it has none; null when they cannot
  * be. */
-static struct FrameRecord *ownFrameRecords(void) {
-  void *list;
-  if (frameRecords != NULL)
-    return frameRecords;
+static struct ThreadRecords *ownRecords(void) {
+  void *records;
+  if (threadRecords != NULL)
+    return threadRecords;
   (void)pthread_once(&frameKeyOnce, makeFrameKey);
   if (!frameKeyReady)
     return NULL;
-  list = mmap(NULL, FrameBytes, PROT_READ | PROT_WRITE,
-              MAP_PRIVATE | MAP_ANON, -1, 0);
-  if (list == MAP_FAILED)
+  records = mmap(NULL, sizeof(struct ThreadRecords), PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (records == MAP_FAILED)
     return NULL;
-  if (pthread_setspecific(frameKey, list) != 0) {
-    (void)munmap(list, FrameBytes);
+  if (pthread_setspecific(frameKey, records) != 0) {
+    (void)munmap(records, sizeof(struct ThreadRecords));
     return NULL;
   }
-  frameRecords = (struct FrameRecord *)list;
-  return frameRecords;
+  threadRecords = (struct ThreadRecords *)records;
+  return threadRecords;
 }
 
 uint32_t __weavec_rt_frame_push(const void *address,
@@ -189,10 +189,12 @@ uint32_t __weavec_rt_frame_push(const void *address,
                                 uint64_t size) {
   const uint32_t depth = frameDepth;
   const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
-  struct FrameRecord *const list = ownFrameRecords();
+  struct ThreadRecords *const records = ownRecords();
+  struct FrameRecord *list;
   uint32_t top = depth;
-  if (list == NULL)
+  if (records == NULL)
     return depth;
+  list = records->frames;
   /* The entries of frames that are gone. */
   while (top != 0 && list[top - 1].address < sp)
     --top;
@@ -219,9 +221,9 @@ void __weavec_rt_frame_pop(uint32_t depth) {
  * them would otherwise find. */
 void weavecRtSettleFrames(uintptr_t frame) {
   uint32_t top = frameDepth;
-  if (frameRecords == NULL)
+  if (threadRecords == NULL)
     return;
-  while (top != 0 && frameRecords[top - 1].address < frame)
+  while (top != 0 && threadRecords->frames[top - 1].address < frame)
     --top;
   frameDepth = top;
 }
@@ -231,7 +233,7 @@ static const struct FrameRecord *recordAt(uintptr_t address) {
   const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
   uint32_t i = frameDepth;
   while (i != 0) {
-    const struct FrameRecord *record = &frameRecords[--i];
+    const struct FrameRecord *record = &threadRecords->frames[--i];
     if (record->address < sp)
       continue;
     if (address >= record->address && address - record->address < record->size)
@@ -822,11 +824,10 @@ static uintptr_t accessibleFrom(uintptr_t address) {
 static struct GlobalAnswer *
 globalAnswer(uintptr_t address, const struct __weavec_rt_layout *element) {
   const uintptr_t key = (address >> 4) ^ ((uintptr_t)element >> 5);
-  struct FrameRecord *const list = ownFrameRecords();
-  if (list == NULL)
+  struct ThreadRecords *const records = ownRecords();
+  if (records == NULL)
     return NULL;
-  return (struct GlobalAnswer *)(void *)(list + FrameRecords) +
-         (key ^ (key >> 7)) % GlobalAnswers;
+  return &records->answers[(key ^ (key >> 7)) % GlobalAnswers];
 }
 
 /* What section 3's table answers for `address`; `*record` says whether a
@@ -872,7 +873,7 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
       /* A recorded local, or one past it when no recorded local holds the
        * address: a local may end where another begins. */
       while (i != 0) {
-        const struct FrameRecord *local = &frameRecords[--i];
+        const struct FrameRecord *local = &threadRecords->frames[--i];
         if (local->address < sp || address < local->address ||
             address - local->address > local->size)
           continue;
@@ -908,7 +909,8 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
     const struct __weavec_rt_global *global = NULL;
     struct GlobalAnswer *kept = globalAnswer(address, element);
     const uint64_t generation = weavecRtDefinedGeneration();
-    if (kept != NULL && kept->element == element && kept->generation == generation &&
+    if (kept != NULL && kept->element == element &&
+        kept->generation == generation &&
         address - kept->bounds.low < kept->bounds.high - kept->bounds.low &&
         (address - kept->bounds.low) % element->size == 0)
       return kept->bounds;
@@ -1043,11 +1045,15 @@ int weavecRtBoundRecord(uintptr_t address) {
 
 static __attribute__((noinline)) void
 linkFail(const void *block, const char *place, const char *node,
-         const struct __weavec_rt_site *site) {
+         const struct __weavec_rt_site *site, uint32_t released) {
   char message[320];
   if (node == NULL)
     (void)snprintf(message, sizeof message,
                    "'%s' is assigned over while it owns a block", place);
+  else if (released != 0)
+    (void)snprintf(message, sizeof message,
+                   "'%s' is released while '%s->%s' owns a block", node, node,
+                   place);
   else
     (void)snprintf(message, sizeof message,
                    "'%s' is taken out of '%s', which owns %s block", node,
@@ -1057,8 +1063,9 @@ linkFail(const void *block, const char *place, const char *node,
 
 void __weavec_rt_link_fail(const void *block, const char *place,
                            const char *node,
-                           const struct __weavec_rt_site *site) {
-  linkFail(block, place, node, site);
+                           const struct __weavec_rt_site *site,
+                           uint32_t released) {
+  linkFail(block, place, node, site, released);
 }
 
 /*===-- Tagged unions (RFC 0054 section 3) --------------------------------===*/

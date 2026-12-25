@@ -673,6 +673,38 @@ bool ownerLink(const clang::Decl &member, const clang::ASTContext &ast) {
          hasAnnotation(annotationsOf(field->getType(), ast), OwnedAnnotation);
 }
 
+llvm::SmallVector<const clang::FieldDecl *, 2>
+linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  llvm::SmallVector<const clang::FieldDecl *, 2> links;
+  if (ast.getLangOpts().CPlusPlus || call.getNumArgs() != 1 ||
+      call.getDirectCallee() == nullptr)
+    return links;
+  const core::LibraryMatch row = rowOf(call);
+  const int argument = row.entry == nullptr ? -1 : row.rowArgument(0);
+  const core::LibraryParam *released =
+      argument < 0 ? nullptr
+                   : row.entry->param(static_cast<unsigned>(argument));
+  if (released == nullptr ||
+      released->effect != core::LibraryParam::Effect::Release)
+    return links;
+  const auto *named =
+      llvm::dyn_cast<clang::DeclRefExpr>(call.getArg(0)->IgnoreParenImpCasts());
+  const auto *local = named == nullptr
+                          ? nullptr
+                          : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+  if (local == nullptr || !local->hasLocalStorage() ||
+      !local->getType()->isPointerType())
+    return links;
+  const clang::RecordDecl *record =
+      local->getType()->getPointeeType()->getAsRecordDecl();
+  if (record != nullptr && record->getDefinition() != nullptr &&
+      !record->isUnion())
+    for (const clang::FieldDecl *field : record->getDefinition()->fields())
+      if (ownerLink(*field, ast))
+        links.push_back(field);
+  return links;
+}
+
 /// The type of the elements that `call` moves, if it is a `memmove` of whole
 /// elements within one array; null if not.
 static clang::QualType elementsMoved(const clang::CallExpr &call,
@@ -5980,6 +6012,9 @@ private:
     for (const clang::MemberExpr *member : out->starts)
       typeMarks->compare(*member);
     out->starts.clear();
+    for (const auto &[call, field] : out->dropped)
+      typeMarks->compare(*call, *field);
+    out->dropped.clear();
     for (const clang::BinaryOperator *assign : out->unlinks)
       typeMarks->compare(*assign);
     out->unlinks.clear();

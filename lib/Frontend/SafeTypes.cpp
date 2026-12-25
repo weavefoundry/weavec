@@ -185,16 +185,22 @@ std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
   }
   const auto [name, rest] = text->getString().split(',');
   out.tagName = name.trim().str();
+  const clang::ASTContext &ast = field.getASTContext();
   if (!rest.trim().empty()) {
-    const auto mask = literal(rest);
+    // (Amendment 26: the macro gives its value beside its text.)
+    std::optional<std::uint64_t> mask = literal(rest);
+    clang::Expr::EvalResult result;
+    if (tagged->args_size() > 1)
+      if (const clang::Expr *value = bare(*std::next(tagged->args_begin()));
+          value != nullptr && value->EvaluateAsInt(result, ast))
+        mask = static_cast<std::uint64_t>(result.Val.getInt().getExtValue());
     if (!mask) {
       out.problem = "the mask of 'WEAVEC_TAGGED_BY(" + text->getString().str() +
-                    ")' is not an integer literal";
+                    ")' is not an integer constant";
       return out;
     }
     out.mask = *mask;
   }
-  const clang::ASTContext &ast = field.getASTContext();
   for (const clang::FieldDecl *other : out.record->fields())
     if (other->getName() == out.tagName)
       out.tag = other;
@@ -214,20 +220,6 @@ std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
     out.problem = "'" + out.tagName + "' is wider than 64 bits";
     return out;
   }
-  // One tag, one union: its store clears the union it names.
-  for (const clang::FieldDecl *other : out.record->fields())
-    if (other != &field && other->getType()->getAsRecordDecl() != nullptr &&
-        other->getType()->getAsRecordDecl()->isUnion())
-      if (const clang::AnnotateAttr *again =
-              annotation(*other, TaggedByAnnotation)) {
-        const auto *otherText =
-            llvm::dyn_cast<clang::StringLiteral>(bare(*again->args_begin()));
-        if (otherText != nullptr &&
-            otherText->getString().split(',').first.trim() == out.tagName) {
-          out.problem = "'" + out.tagName + "' is the tag of two unions";
-          return out;
-        }
-      }
   if (out.tagWidth < 8)
     out.mask &= (std::uint64_t{1} << (out.tagWidth * 8)) - 1;
   out.unionOffset = ast.getFieldOffset(&field) / 8;
@@ -272,13 +264,19 @@ std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
   return out;
 }
 
-const clang::FieldDecl *tagOf(const clang::FieldDecl &field) {
+llvm::SmallVector<TaggedUnion, 1> taggedBy(const clang::FieldDecl &field) {
+  llvm::SmallVector<TaggedUnion, 1> unions;
   for (const clang::FieldDecl *other : field.getParent()->fields())
     if (other != &field)
-      if (const auto tagged = taggedUnion(*other);
+      if (auto tagged = taggedUnion(*other);
           tagged && tagged->tag == &field && tagged->problem.empty())
-        return other;
-  return nullptr;
+        unions.push_back(*std::move(tagged));
+  return unions;
+}
+
+const clang::FieldDecl *tagOf(const clang::FieldDecl &field) {
+  const auto unions = taggedBy(field);
+  return unions.empty() ? nullptr : unions.front().field;
 }
 
 /// The member access `member` is of a tagged union's member: the union's
@@ -1241,13 +1239,52 @@ void TypeMarks::starts(clang::MemberExpr &member) {
        .offset = static_cast<std::uint64_t>(
            ast.toCharUnitsFromBits(
                   static_cast<std::int64_t>(ast.getFieldOffset(field)))
-               .getQuantity())});
+               .getQuantity()),
+       .released = {}});
   rewrites.push_back({.node = nullptr,
                       .original = expression,
                       .replacement = call(StartsMarker, expression, index,
                                           member.getExprLoc()),
                       .slot = slot});
   rewrites.back().apply();
+}
+
+void TypeMarks::drops(clang::CallExpr &call) {
+  const llvm::SmallVector<const clang::FieldDecl *, 2> released =
+      linksReleased(call, ast);
+  if (released.empty() || droppedLinks.contains({&call, released.front()}))
+    return;
+  clang::Stmt **slot = &*std::next(call.child_begin());
+  auto *expression = llvm::cast<clang::Expr>(*slot);
+  const std::string name =
+      llvm::cast<clang::DeclRefExpr>(expression->IgnoreParenImpCasts())
+          ->getDecl()
+          ->getNameAsString();
+  clang::Expr *compared = expression;
+  for (const clang::FieldDecl *field : released) {
+    const std::uint64_t index = unit.startedLinks.size();
+    droppedLinks.emplace(std::pair(&call, field), index);
+    unit.startedLinks.push_back(
+        {.member = field->getName().str(),
+         .offset = static_cast<std::uint64_t>(
+             ast.toCharUnitsFromBits(
+                    static_cast<std::int64_t>(ast.getFieldOffset(field)))
+                 .getQuantity()),
+         .released = name});
+    compared = this->call(StartsMarker, compared, index, call.getExprLoc());
+  }
+  rewrites.push_back({.node = nullptr,
+                      .original = expression,
+                      .replacement = compared,
+                      .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::compare(const clang::CallExpr &call,
+                        const clang::FieldDecl &link) {
+  if (const auto at = droppedLinks.find({&call, &link});
+      at != droppedLinks.end())
+    unit.startedLinks[at->second].compared = true;
 }
 
 void TypeMarks::compare(const clang::MemberExpr &member) {
@@ -1544,6 +1581,7 @@ public:
   bool VisitCallExpr(clang::CallExpr *call) {
     if (movesElements(*call, ast))
       marks.moved(*call, &*std::next(call->child_begin()));
+    marks.drops(*call);
     lends(*call);
     recordsPassed(*call);
     // (In C every address taken is recorded where it is taken.)
@@ -1627,19 +1665,21 @@ private:
         llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
     if (field == nullptr)
       return;
-    const clang::FieldDecl *unionField = tagOf(*field);
-    if (unionField == nullptr)
+    const auto unions = taggedBy(*field);
+    if (unions.empty())
       return;
-    const auto tagged = taggedUnion(*unionField);
     clang::Expr *base = member->getBase();
     if (!member->isArrow() && !base->isGLValue())
       return;
     const std::uint64_t index = marks.unit.tagStores.size();
-    marks.unit.tagStores.push_back({.tagOffset = tagged->tagOffset,
-                                    .tagWidth = tagged->tagWidth,
-                                    .mask = tagged->mask,
-                                    .unionOffset = tagged->unionOffset,
-                                    .unionSize = tagged->unionSize});
+    SafeUnit::TagStore store{.tagOffset = unions.front().tagOffset,
+                             .tagWidth = unions.front().tagWidth,
+                             .unions = {}};
+    for (const TaggedUnion &tagged : unions)
+      store.unions.push_back({.mask = tagged.mask,
+                              .offset = tagged.unionOffset,
+                              .size = tagged.unionSize});
+    marks.unit.tagStores.push_back(std::move(store));
     marks.add(member, base, marks.wrap(TagMarker, base, index));
   }
 
@@ -3032,6 +3072,12 @@ static std::optional<Want> whenWant(const clang::FieldDecl &chosen,
 
 namespace {
 
+/// A tagged union in a message: by its name, if it has one.
+std::string named(const clang::FieldDecl &field) {
+  return field.isAnonymousStructOrUnion() ? "the union"
+                                          : "'" + field.getNameAsString() + "'";
+}
+
 class UnionRules final : public clang::RecursiveASTVisitor<UnionRules> {
 public:
   UnionRules(clang::ASTContext &ast, const TypeRuleReport &report,
@@ -3047,8 +3093,7 @@ public:
       const auto tagged = taggedUnion(*field);
       if (tagged && tagged->problem.empty() && !bases.contains(member)) {
         report(member->getMemberLoc(), "union-pointer",
-               "'" + field->getNameAsString() + "' is used without '" +
-                   tagged->tagName + "'",
+               named(*field) + " is used without '" + tagged->tagName + "'",
                "use a member of it, or copy the struct that holds both");
       }
     }
@@ -3066,9 +3111,9 @@ public:
         tag != nullptr && tagOf(*tag) != nullptr &&
         escapes(*member, /*tag=*/true))
       report(member->getMemberLoc(), "union-pointer",
-             "'" + tag->getNameAsString() + "' is the tag of '" +
-                 tagOf(*tag)->getNameAsString() +
-                 "': it is changed only by an assignment, which clears the "
+             "'" + tag->getNameAsString() + "' is the tag of " +
+                 named(*tagOf(*tag)) +
+                 ": it is changed only by an assignment, which clears the "
                  "union",
              "assign it ('x->" + tag->getNameAsString() +
                  " = value'), and read it by value");
@@ -3293,10 +3338,13 @@ private:
       if (init != nullptr && payload == nullptr &&
           !llvm::isa<clang::ImplicitValueInitExpr>(init)) {
         report(init->getExprLoc(), "union-pointer",
-               "'" + field->getNameAsString() +
-                   "' is initialized as a whole union, whose member '" +
+               named(*field) +
+                   " is initialized as a whole union, whose member '" +
                    tagged->tagName + "' does not say",
-               "initialize one member, '." + field->getNameAsString() +
+               "initialize one member, '" +
+                   (field->isAnonymousStructOrUnion()
+                        ? std::string()
+                        : "." + field->getNameAsString()) +
                    ".<member> = …', with a value of '" + tagged->tagName +
                    "' it is for");
         continue;
@@ -3561,8 +3609,13 @@ private:
         std::erase_if(tags, another);
         continue;
       }
+      // (A tag is of each union that names it.)
+      const auto tagField = [](const Store &each) {
+        return each.tag != nullptr ? each.tag
+                                   : taggedUnion(*each.unionField)->tag;
+      };
       const auto sameUnion = [&](const Store &each) {
-        return each.base == store->base && each.unionField == store->unionField;
+        return each.base == store->base && tagField(each) == tagField(*store);
       };
       if (store->tag == nullptr) {
         // (A member stored after its tag in the block is the member the tag
@@ -3572,13 +3625,13 @@ private:
         continue;
       }
       tags.push_back(*store);
-      const auto tagged = taggedUnion(*store->unionField);
       clang::Expr::EvalResult result;
       const bool constant = store->value->EvaluateAsInt(result, ast);
       bool moved = false;
       for (const Store &member : pending) {
         if (!sameUnion(member))
           continue;
+        const auto tagged = taggedUnion(*member.unionField);
         if (constant && tagged) {
           const auto values = tagged->when.find(member.member);
           if (values != tagged->when.end() &&

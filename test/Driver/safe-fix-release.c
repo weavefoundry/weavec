@@ -25,13 +25,13 @@ struct request {
   char *path, *body;
 };
 
-// Every call in this file gives a node whose `next` was moved out: a test says
-// so.
-// CHECK-LABEL: static void node_free(
-static void node_free(struct node *n) {
+// Every call in this file gives a node whose `next` was moved out: the program
+// compares it with null here (amendment 117 of RFC 0043).
+// CHECK-LABEL: void node_free(
+void node_free(struct node *n) {
   free(n->name);
-  // CHECK: {{^}}  if (n->next) abort();
-  // CHECK-NEXT: {{^}}  free(n);
+  // CHECK-NOT: {{^}}  if (n->next)
+  // CHECK: {{^}}  free(n);
   free(n);
 }
 static struct node *node_new(const char *name, struct node *next) {

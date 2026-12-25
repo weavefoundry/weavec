@@ -24,6 +24,7 @@
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <utility>
 
@@ -279,6 +280,85 @@ bool excludedByTag(const clang::Expr &whole, const TaggedUnion &tagged,
   if (tagged.mask != full)
     return false;
   return TagTests(whole, tagged, parents, ast, leaves).excludes(values->second);
+}
+
+bool TagTest::allows(std::uint64_t masked, std::uint64_t mask,
+                     bool truth) const {
+  // (What `mask` leaves out may be anything.)
+  const bool may =
+      (value & ~bits) == 0 && ((value ^ masked) & bits & mask) == 0;
+  const bool must = may && (bits & ~mask) == 0;
+  return truth == equal ? may : !must;
+}
+
+std::optional<TagTest> tagTest(const clang::Expr &condition,
+                               const clang::ASTContext &ast) {
+  const auto constant =
+      [&](const clang::Expr *e) -> std::optional<std::int64_t> {
+    clang::Expr::EvalResult result;
+    if (e->isValueDependent() || !e->getType()->isIntegerType() ||
+        !e->EvaluateAsInt(result, ast) ||
+        result.Val.getInt().getActiveBits() > 63)
+      return std::nullopt;
+    return result.Val.getInt().getExtValue();
+  };
+  TagTest test;
+  const clang::Expr *tested = condition.IgnoreParenImpCasts();
+  std::int64_t against = 0;
+  // (As a condition, `e` is `e != 0`.)
+  test.equal = false;
+  if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(tested);
+      binary != nullptr && binary->isEqualityOp()) {
+    test.equal = binary->getOpcode() == clang::BO_EQ;
+    auto known = constant(binary->getRHS());
+    tested = binary->getLHS()->IgnoreParenImpCasts();
+    if (!known) {
+      known = constant(binary->getLHS());
+      tested = binary->getRHS()->IgnoreParenImpCasts();
+    }
+    if (!known)
+      return std::nullopt;
+    against = *known;
+  }
+  std::optional<std::int64_t> bits;
+  if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(tested);
+      binary != nullptr && binary->getOpcode() == clang::BO_And) {
+    bits = constant(binary->getRHS());
+    tested = binary->getLHS()->IgnoreParenImpCasts();
+    if (!bits) {
+      bits = constant(binary->getLHS());
+      tested = binary->getRHS()->IgnoreParenImpCasts();
+    }
+    if (!bits)
+      return std::nullopt;
+  }
+  test.member = llvm::dyn_cast<clang::MemberExpr>(tested);
+  if (test.member == nullptr ||
+      !llvm::isa<clang::FieldDecl>(test.member->getMemberDecl()) ||
+      !test.member->getType()->isIntegralOrEnumerationType())
+    return std::nullopt;
+  const std::uint64_t width = ast.getTypeSize(test.member->getType());
+  if (width > 64)
+    return std::nullopt;
+  const std::uint64_t full =
+      width == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << width) - 1;
+  // (A value that the member's type does not have equals nothing: not read.)
+  const auto fits = [&](std::int64_t value) {
+    const std::uint64_t kept = static_cast<std::uint64_t>(value) & full;
+    if (!test.member->getType()->isSignedIntegerOrEnumerationType() ||
+        width == 64)
+      return kept == static_cast<std::uint64_t>(value);
+    return llvm::SignExtend64(kept, static_cast<unsigned>(width)) == value;
+  };
+  // (Nor bits above it, which a negative value has.)
+  if (bits ? !fits(*bits) && (static_cast<std::uint64_t>(*bits) & ~full) != 0
+           : !fits(against))
+    return std::nullopt;
+  test.bits = bits ? static_cast<std::uint64_t>(*bits) & full : full;
+  test.value = static_cast<std::uint64_t>(against) & full;
+  if (bits && test.value != static_cast<std::uint64_t>(against))
+    return std::nullopt;
+  return test;
 }
 
 } // namespace weavec::frontend

@@ -1,0 +1,3 @@
+#include "pre.h"
+struct s { struct n *WEAVEC_OWNED *WEAVEC_COUNTED_BY(cap) WEAVEC_OWNED v; int len; int cap; };
+struct n *WEAVEC_OWNED f(struct s *s, int i) { if (i < 0 || i >= s->len) return NULL; struct n *n = s->v[i]; for (int j = i + 1; j < s->len; j++) s->v[j - 1] = s->v[j]; s->v[--s->len] = NULL; return n; }

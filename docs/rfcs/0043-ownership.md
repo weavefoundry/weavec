@@ -2122,6 +2122,66 @@ conversion agents reported (S7). They override the body.
     its address; and each argument through which it changes an owner is a
     local that owns. Where a call did end it, the note names the call. Test
     `test/Safe/ownership-sorted.c`.
+112. **A block whose links its callers know (§5, `owner-leak`).** `static void
+    drop(struct node *WEAVEC_OWNED n) { free(n->name); free(n); }` said
+    nothing of `n->next`, and was rejected although each caller clears the
+    link first. Where every use of a function is a call in the file, the
+    calls are read: an owner in the block, which the function never looks at,
+    is no error at its `free` if each call gives a block whose member is null
+    (or none). Where one does not, the error stays, and its note names that
+    call. Test `test/Safe/ownership-node-free.c`.
+113. **A local that says it owns (amendments 34 and 38).** `struct node
+    *WEAVEC_OWNED next = cur->next;` was a move at once, so that writing the
+    annotation on the locals of a list that compiled without it made errors.
+    Both readings of such a local are sound: that it takes the block where it
+    is initialized, and that it borrows until the place it was read from is
+    assigned, as one with no annotation does. The function is read both ways
+    and keeps the first, unless that one has errors and the second fewer. The
+    choice is one for the function, made once. Same test.
+114. **An owner that `?:` chooses (§5 rule 2).** `tail->next = a ? a : b;`,
+    `whole = whole ? join(whole, one) : one;`, `return a ? a : b;` and `a ?:
+    b` are read as the `if` that they stand for: each arm is stored, or
+    returned, in the state at its own end, and the states are joined. Only an
+    assignment to a place whose expression has a side effect, and a `?:`
+    inside an argument, still choose between owners with one state for both.
+    What an owner and a borrow make together is said where it is used: `'n'
+    owns its block on some paths that lead here and only borrows one on
+    others`. Test `test/Safe/ownership-merge.c`.
+115. **Two owners of which one is null (§5 rule 5).** After `while (a &&
+    b)`, one of them is null, and `return a ? a : b;` leaves neither. The
+    dataflow keeps the pairs of locals of which at most one owns a block: a
+    pair starts where a condition, or the join of two paths, shows it, and
+    ends where either is given another value, or its address was taken and a
+    call or a store through memory may do so. Same test.
+116. **The node above (§5 rule 3).** After `tail->next = b;`, the local
+    `tail` is in the block above `b`'s, and an assignment that ends the
+    borrows from what `b` owns does not end `tail`. It is known until a call,
+    or a store of a pointer that may link the nodes the other way. Same test.
+117. **A node that is released with its link (amendment 49).** `void
+    node_free(struct node *WEAVEC_OWNED n) { free(n->name); free(n); }`, which
+    other files call, knows nothing of `n->next`. As for a link that is
+    assigned over, the compiler compares it with null when the program runs,
+    and `free(n)` stops with `owner-leak` (`'n' is released while 'n->next'
+    owns a block`) instead of losing the rest of the list. It is so for the
+    links of a parameter that is an owner, and of what a function of another
+    file returned; what else the node owns stays an error, a caller in the
+    file that gives a link it knows to own a block is one too, and so is a
+    static function (amendment 112). Tests `test/Safe/ownership-node-free.c`,
+    `test/Guards/release-owner-link.c`.
+118. **A result that lost its const (amendment 53).** `struct node *find(const
+    struct node *n, int value)` returns a pointer into what it was given, as
+    `strchr` does. A caller whose own `n` is `const` could release what the
+    node owns through the result, and its caller, which goes by that `const`,
+    still held it. A result through which owners can change is as `const` as
+    the argument it points into: the parameter that says
+    `WEAVEC_LIFETIMEBOUND` (or whose body says so, amendment 24 of RFC 0041),
+    or else one whose type leads to the result's, unless a parameter without
+    `const` leads there too. The function may read through the result, compare
+    it and make it a pointer to `const`; any other use is `owner-path` at the
+    call. Test `test/Safe/ownership-const-results.c`.
+119. **One error for a local that owns on some paths only (amendment 114).**
+    After it, the function has none about what the local's block owns, what
+    points into it or where the local ends: they followed from the first.
 
 ## Measured gates
 

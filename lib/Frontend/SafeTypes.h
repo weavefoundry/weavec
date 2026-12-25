@@ -73,7 +73,10 @@ struct TaggedUnion {
 /// The tagged union `field` is, if it is one.
 [[nodiscard]] std::optional<TaggedUnion>
 taggedUnion(const clang::FieldDecl &field);
-/// The union field whose tag `field` is, if it is one.
+/// The tagged unions whose tag `field` is.
+[[nodiscard]] llvm::SmallVector<TaggedUnion, 1>
+taggedBy(const clang::FieldDecl &field);
+/// The first union field whose tag `field` is, if it is one.
 [[nodiscard]] const clang::FieldDecl *tagOf(const clang::FieldDecl &field);
 /// Whether `member` uses a member of a tagged union (its base selects one).
 [[nodiscard]] bool taggedMember(const clang::MemberExpr &member);
@@ -232,6 +235,10 @@ public:
   /// statement assigns; `compare`, that it must be null then.
   void starts(clang::MemberExpr &member);
   void compare(const clang::MemberExpr &member);
+  /// Amendment 117: the same for `free(n)`, of each link of what `n` points
+  /// to.
+  void drops(clang::CallExpr &call);
+  void compare(const clang::CallExpr &call, const clang::FieldDecl &link);
   /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
   void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
   /// RFC 0058 amendment 23: `assign`'s value is marked; `given`, once the
@@ -273,6 +280,9 @@ private:
   llvm::DenseSet<const clang::Expr *> arrived;
   /// The indexes of the links marked (SafeUnit::startedLinks).
   llvm::DenseMap<const clang::MemberExpr *, std::size_t> links;
+  std::map<std::pair<const clang::CallExpr *, const clang::FieldDecl *>,
+           std::size_t>
+      droppedLinks;
   /// The same of `SafeUnit::unlinked`.
   llvm::DenseMap<const clang::BinaryOperator *, std::size_t> unlinked;
   /// The index in SafeUnit::given of an assignment's mark.

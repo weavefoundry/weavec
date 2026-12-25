@@ -532,7 +532,7 @@ void set(struct value *v,
 
 The compiler compares the tag before each use of a member, and the program stops with `union-member` when it says another one. Storing a different tag clears the union.
 
-If the tag shares its field with other bits, use `WEAVEC_TAGGED_BY(tag, mask)`. A member without `WEAVEC_WHEN` cannot be used.
+If the tag shares its field with other bits, use `WEAVEC_TAGGED_BY(tag, mask)`. The mask is a constant, which a macro may name. Several unions of a struct may have the same tag. A member without `WEAVEC_WHEN` cannot be used.
 
 ### Store the tag first
 
@@ -2205,6 +2205,32 @@ void shorten(struct list *l) {
 Callers rely on that `const`. They keep what they borrowed from the list while the function runs. A cast does not change it.
 
 **Fix:** no `const` on the parameter, or `const` on the parameter of the function that is called, if that one only reads. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`. A call through a function pointer runs any function, so the pointer's type says it: `int (*run)(const struct entry *e)` in a table of commands that only read. `weavec fix` writes that `const`, in the table and in its functions, where it sees all of them.
+
+The same holds for what a function returns. `find` below may be called for a list that changes and for one that does not. For the second, its result is a pointer to `const` too:
+
+```c rejected
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct node *find(const struct node *n, int v);
+void cut_after(struct node *n);
+void shorten(const struct node *n) {
+  struct node *at = find(n, 3);
+  if (at) cut_after(at);
+}
+```
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct node *find(const struct node *n, int v);
+void cut_after(struct node *n);
+void shorten(struct node *n) {
+  struct node *at = find(n, 3);
+  if (at) cut_after(at);
+}
+int value_after(const struct node *n) {
+  const struct node *at = find(n, 3);
+  return at && at->next ? at->next->v : 0;
+}
+```
 
 The `const` is for what the object owns. What it only refers to may change:
 

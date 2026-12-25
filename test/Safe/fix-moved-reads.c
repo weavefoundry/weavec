@@ -12,6 +12,7 @@
 
 struct node { int v; struct node *WEAVEC_OWNED next; };
 struct stack { struct node *WEAVEC_OWNED top; };
+struct ref { struct stack *s; };
 static struct node *WEAVEC_OWNED all;
 void print(const struct stack *s);
 
@@ -37,12 +38,25 @@ void pop(struct stack *s) {
   s->top = s->top->next;
   free(n);
 }
-// CHECK: fix-moved-reads.c:[[@LINE-3]]:12: error: 's->top' is used after it was moved into 'n' [weavec-safe:owner-moved]
-// CHECK: fix-moved-reads.c:[[@LINE-4]]:12: note: fix (certain): write 'n' here: 'n' has the block
+// (Nor here: with an annotation or without, 'n' borrows until then.)
+// CHECK-NOT: 's->top'
 // AFTER-LABEL: void pop(struct stack *s)
-// AFTER: struct node *WEAVEC_OWNED n = s->top;
+// AFTER: s->top = s->top->next;
+
+// (The rules follow no place below a reference: 'n' takes the block at once.)
+void pop_through(struct ref *r) {
+  struct node *WEAVEC_OWNED n = r->s->top;
+  if (n == NULL)
+    return;
+  r->s->top = r->s->top->next;
+  free(n);
+}
+// CHECK: fix-moved-reads.c:[[@LINE-6]]:{{[0-9]+}}: error: 'r->s->top' is moved out and still holds the pointer [weavec-safe:owner-slot]
+// CHECK: fix-moved-reads.c:[[@LINE-4]]:{{[0-9]+}}: note: fix (certain): write 'n->next' here: 'n' has the block
+// AFTER-LABEL: void pop_through(struct ref *r)
+// AFTER: struct node *WEAVEC_OWNED n = r->s->top;
 // AFTER-NEXT: if (n == NULL)
-// AFTER: s->top = n->next;
+// AFTER: r->s->top = n->next;
 
 // (Where a function of the program may read it, the reader says.)
 void shown(struct stack *s) {

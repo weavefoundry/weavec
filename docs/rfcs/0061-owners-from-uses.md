@@ -488,6 +488,11 @@ written by hand.
     rules ask for the same text again, right behind it, ended nothing: it is
     withdrawn (`again` in the log) and not written eleven times over. Test
     `test/Driver/safe-fix-buffer.c`.
+32. **A step that empties its own link.** For `a = a->next;`, where the node
+    was given away and its link still owns the rest, the fix wrote `a->next =
+    NULL;` behind the step, where `a` is the next node: the list lost its
+    tail. It now reads the link first: `struct node *next = a->next; a->next =
+    NULL; a = next;`. Test `test/Safe/fix-step.c`.
 
 ## Measured gates
 

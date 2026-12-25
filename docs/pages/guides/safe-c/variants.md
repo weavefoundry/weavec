@@ -104,7 +104,7 @@ struct value value_copy(const struct value *v) {
 }
 ```
 
-Copy the whole struct and not the union alone, and do not take the address of a member. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`.
+Copy the whole struct and not the union alone, and do not take the address of a member. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`. The mask may be a macro of your program. One field may be the tag of several unions of the struct, each with its own mask.
 
 A union with no tag can still be read as any member that holds no pointer, as you would to see the bits of a `float`.
 

@@ -967,6 +967,24 @@ building it and from what S0 and the gates found. They override the body.
     for `VAL_NIL`: nothing reads the bytes, and a store of the tag clears them.
     A member that is neither a pointer nor a struct may be initialized there.
     Test `test/Safe/tagged-union-empty.c`.
+26. **One tag of several unions, and its mask (§3.1, §3.2; the cJSON trial).**
+    cJSON's `type` says of two of an item's pointers whether they are owned.
+    A field may be the tag of several unions of its struct, each with a mask of
+    its own, and a store of it clears each. Only the last one was cleared
+    before, and a member of the other kept another's bytes. The mask is any
+    integer constant, a macro's too (it was dropped if the preprocessor
+    replaced it). `v->type |= F` and `v->type &= ~F` clear the unions whose
+    masks have a bit of `F`. A message calls a union with no name _the union_,
+    and spells its member as the program does. An owner that the function stored
+    in a member and that a store of the tag then clears is `owner-leak`, wherever
+    the block came from; only one the function had made was. Tests
+    `test/Safe/tagged-union-uses.c`, `test/Guards/union-shared-tag.c`.
+27. **A tested tag says what a union does not hold (§3.3, RFC 0043).** After
+    `if (!(i->type & REFERENCE)) free(i->text);`, the member `text` holds
+    nothing on the other path: the union has another member there. `i->text =
+    NULL;` after both, or the return, is no `owner-leak`. What a function of
+    the file leaves in the members of a union is known to its callers, as it is
+    of fields. Test `test/Guards/union-shared-tag.c`.
 
 ## Measured gates
 
