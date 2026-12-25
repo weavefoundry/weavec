@@ -4,7 +4,7 @@ A safe function is checked against these rules when it compiles. A function is s
 
 Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec explain owner-leak` prints that rule's section of this page, and `weavec explain all` prints everything.
 
-The rules look at one function at a time, with the declarations it can see and what the safe functions of the same file leave in the owners they return. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
+The rules look at one function at a time, with the declarations it can see. From the bodies of the safe functions of the same file they read two things: what a function leaves in the owners it returns and, in C++, which members a member function changes. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
 
 Where C and C++ share a rule, the C part comes first and _In C++_ follows. Before you write Safe C++, read [`safe-cxx`](#safe-cxx).
 
@@ -2282,6 +2282,20 @@ public:
 };
 ```
 
+Reading is fine, also through a function that is not `const`, such as `find`. If the compiler does not see that a use only reads, take what the pointer holds as `const` with `const auto &` or `std::as_const(*impl_)`:
+
+```cpp accepted
+class Table {
+  std::unique_ptr<std::map<std::string, int>> rows_ =
+      std::make_unique<std::map<std::string, int>>();
+public:
+  int find(const std::string &key) const {
+    const auto row = rows_->find(key);
+    return row == rows_->end() ? 0 : row->second;
+  }
+};
+```
+
 Design: [RFC 0043](/rfcs/0043-ownership/), [RFC 0044](/rfcs/0044-safe-cxx/) and [RFC 0047](/rfcs/0047-conversion-in-place/).
 
 ## owner-slot
@@ -2464,6 +2478,25 @@ int first_after_growing(std::vector<int> &v) {
   v.push_back(1);
   int &first = v[0];  // taken after the change
   return first;
+}
+```
+
+A member function of your own class changes what its body changes, if the compiler sees the body. Without it, or if the function is virtual, it may change every member:
+
+```cpp accepted
+class Shapes {
+public:
+  std::string &add(std::string name) {
+    names_.push_back(std::make_unique<std::string>(std::move(name)));
+    return *names_.back();
+  }
+private:
+  std::vector<std::unique_ptr<std::string>> names_;
+};
+std::string both(Shapes &shapes) {
+  std::string &first = shapes.add("a");
+  std::string &second = shapes.add("b");  // moves pointers, not strings
+  return first + second;
 }
 ```
 
@@ -2848,7 +2881,7 @@ In C, that is a call that starts a thread, such as `pthread_create`. Safe C does
 - Coroutines, `goto`, GNU statement expressions and `setjmp`.
 - The C functions that start threads. Use `std::jthread`.
 - Algorithms with a parallel execution policy, and OpenMP.
-- A guard made with a tag such as `std::defer_lock`, or moved, and `std::lock` and `try_lock`.
+- A guard made with `std::try_to_lock` or `std::adopt_lock`, or from another guard, and `try_lock`.
 
 ```cpp rejected
 int count_down(int n) {
@@ -2871,8 +2904,9 @@ To take two locks, use a `std::scoped_lock`, which takes them in a safe order:
 
 ```cpp rejected
 void both(std::mutex &a, std::mutex &b) {
-  std::unique_lock first(a, std::defer_lock);
-  std::unique_lock second(b, std::defer_lock);
+  std::lock(a, b);
+  std::unique_lock first(a, std::adopt_lock);
+  std::unique_lock second(b, std::adopt_lock);
 }
 ```
 

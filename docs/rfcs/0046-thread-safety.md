@@ -1412,6 +1412,20 @@ building it and from what the gates found. They override the body.
     std::unique_ptr<Store>` whose `Store` locks its members. A
     `std::future<T>` and a `std::shared_future<T>` are frozen if `T` is: a
     `const` one is waited for, or read.
+33. **Guards that lock later (§5).** `std::unique_lock lock(m,
+    std::defer_lock)` was `not-modeled`. The table marks the tag `deferred`:
+    the guard is known and holds nothing until its `lock()`, or a
+    `std::lock` (the row clause `locks`) it is given to with others, and
+    what was taken under it ends where it is released, as before. The tags
+    whose guard may or may not hold the lock (`std::try_to_lock`,
+    `std::adopt_lock`) and a guard made from another stay `not-modeled`.
+    Test `test/Safe/cxx-defer-lock.cpp`.
+34. **The fix for a callable another thread runs (§8).** The error on a
+    `std::function` stored in a class that locks its members named
+    `WEAVEC_SENDS` and wrote nothing. Where what is stored is the function's
+    own parameter, taken by value, `weavec fix` writes it on every
+    declaration: certain, since the parameter is stored whatever callers
+    give. Test `test/Safe/fix-sends.cpp`.
 
 ## Measured gates
 

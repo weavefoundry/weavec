@@ -90,7 +90,7 @@ public:
     std::lock_guard<std::recursive_mutex> a(mutex_);
     const int &first = values_[0];
     grow();
-    n_ = first; // expected-error {{'first' points into 'this object', which 'grow' may have changed [weavec-safe:stale-borrow]}}
+    n_ = first; // expected-error {{'first' points into 'values_', which 'grow' may have changed [weavec-safe:stale-borrow]}}
   }
   void grow() {
     std::lock_guard<std::recursive_mutex> b(mutex_);
