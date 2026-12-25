@@ -187,11 +187,21 @@ void checkUndefined(
 /// function's own format.
 void checkVariadic(
     clang::ASTContext &ast, const clang::FunctionDecl &function,
+    const SafeUnit &unit,
     const std::function<void(clang::SourceLocation, llvm::StringRef,
                              llvm::StringRef, llvm::StringRef)> &report);
+/// RFC 0041 amendment 29: `variadic` for a function that reads arguments by a
+/// format its callers give with no attribute that says so, with the certain
+/// fix that adds it.
+void reportMissingFormat(
+    clang::ASTContext &ast, const SafeUnit::MissingFormat &missing,
+    const std::function<void(clang::SourceLocation, llvm::StringRef,
+                             llvm::StringRef, llvm::StringRef)> &report,
+    FixPlanner &fixes);
 /// Whether a format attribute says how `function` reads its `...`, so that
-/// Clang checks the arguments of each call.
-[[nodiscard]] bool readsByFormat(const clang::FunctionDecl &function);
+/// Clang checks the arguments of each call, or an error asks for one.
+[[nodiscard]] bool readsByFormat(const clang::FunctionDecl &function,
+                                 const SafeUnit &unit);
 
 /// RFC 0051 §4.2: whether `type` holds a `bool` at any depth of its own
 /// bytes (not behind a pointer).

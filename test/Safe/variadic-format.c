@@ -99,7 +99,7 @@ PRINTF(1, 2) static void moved(FORMAT format, ...) {
   va_end(args);
 }
 static void given(FORMAT format, va_list args) {
-  vprintf(format, args); // expected-error {{adding the 'format(printf, 1, 0)' attribute to the declaration of 'given'}}
+  vprintf(format, args); // expected-error {{'format' is a format, and nothing compares it with the arguments that the callers of 'given' give [weavec-safe:variadic]}}
 }
 // Read twice, read before it starts, read in a loop, not ended, ended twice.
 PRINTF(1, 2) static void twice(FORMAT format, ...) {

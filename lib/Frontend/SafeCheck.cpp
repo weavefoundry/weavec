@@ -1328,7 +1328,7 @@ public:
     TraverseStmt(function.getBody());
     // RFC 0051 §4: what the function may not assert, in both languages.
     checkUndefined(ast, function, report, fixes);
-    checkVariadic(ast, function, report);
+    checkVariadic(ast, function, unit, report);
   }
 
   /// RFC 0041, amendment 24: the borrowed parameters the function's results
@@ -1619,7 +1619,7 @@ public:
     // foreign rules' (SafeForeign.cpp): what its call passes through `...`
     // decides.
     if (prototype != nullptr && prototype->isVariadic() &&
-        callee->isDefined() && !readsByFormat(*callee) &&
+        callee->isDefined() && !readsByFormat(*callee, unit) &&
         !libraryRowOf(*callee, call->getNumArgs()).has_value())
       report(call->getExprLoc(), rule::Variadic,
              "'" + callee->getName().str() +
@@ -4838,6 +4838,7 @@ public:
     // RFC 0054 §2.3: the rules read the code as it was written.
     if (typeMarks)
       typeMarks->undo();
+    missingFormats(ast);
     Declarations &declarations = declarationsFor(ast);
     if (out->fast)
       listLocalTypes(ast, *out);
@@ -5010,6 +5011,39 @@ private:
   std::unique_ptr<TypeMarks> typeMarks;
   /// RFC 0058 §4.1: the library's structure, as its classes are defined.
   std::unique_ptr<LibraryStructure> structure;
+
+  /// RFC 0041 amendment 29: the functions that take a format and do not say
+  /// so, before the rules, which then read them as if they did. A format is
+  /// compared with its arguments in the whole of a unit compiled as safe, its
+  /// guarded functions too (RFC 0051 §4.4).
+  void missingFormats(clang::ASTContext &ast) {
+    llvm::erase_if(out->missingFormats, [&](const auto &each) {
+      return !unitSafe && !safeToMark(*each.function) &&
+             (!out->survey || exempt(*each.function));
+    });
+    for (const SafeUnit::MissingFormat &each : out->missingFormats) {
+      owner = ownerOf(*each.function, !unitSafe && !safeToMark(*each.function));
+      reportMissingFormat(
+          ast, each,
+          [this](clang::SourceLocation at, llvm::StringRef rule,
+                 llvm::StringRef message,
+                 llvm::StringRef fix) { report(at, rule, message, fix); },
+          fixes());
+    }
+    owner.reset();
+  }
+
+  /// Whether `function`, or what it is in, says it is not safe.
+  static bool exempt(const clang::FunctionDecl &function) {
+    for (const clang::DeclContext *context = &function; context != nullptr;
+         context = context->getParent())
+      if (const auto *declaration = llvm::dyn_cast<clang::Decl>(context);
+          declaration != nullptr &&
+          (hasAnnotateAttr(*declaration, UnsafeAnnotation) ||
+           hasAnnotateAttr(*declaration, GuardedAnnotation)))
+        return true;
+    return false;
+  }
 
   [[nodiscard]] TypeRuleReport typeReport() {
     return [this](clang::SourceLocation at, llvm::StringRef rule,
@@ -5351,7 +5385,8 @@ private:
   ErrorOwner ownerOf(const clang::FunctionDecl &function, bool surveyed) {
     const clang::PresumedLoc at =
         compiler.getSourceManager().getPresumedLoc(function.getLocation());
-    return {.name = function.getName().str(),
+    // (An operator or a lambda's call has no identifier.)
+    return {.name = function.getQualifiedNameAsString(),
             .file = at.isValid() ? at.getFilename() : "",
             .line = at.isValid() ? at.getLine() : 0,
             .global = false,
