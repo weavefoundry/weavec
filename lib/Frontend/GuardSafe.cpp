@@ -3101,15 +3101,19 @@ private:
 
   /// The one root whose bound was found that `value`, a phi, derives from
   /// by steps alone (through phis, selects and arithmetic); null when it
-  /// has another root, or a member of the root's first object.
-  llvm::Value *onlyRoot(llvm::Value *value) {
+  /// has another root, or a member of the root's first object, or where a
+  /// path that leaves `value` undefined does not pass the root.
+  llvm::Value *onlyRoot(llvm::PHINode *value) {
     llvm::Value *root = nullptr;
+    bool undefined = false;
     llvm::SmallVector<llvm::Value *, 8> work{value};
     llvm::SmallPtrSet<const llvm::Value *, 8> seen{value};
     while (!work.empty()) {
       llvm::Value *next = work.pop_back_val();
-      if (llvm::isa<llvm::UndefValue>(next))
+      if (llvm::isa<llvm::UndefValue>(next)) {
+        undefined = true;
         continue;
+      }
       if (next != value && isRoot(next)) {
         if (!foundRoots.contains(next) || (root != nullptr && root != next))
           return nullptr;
@@ -3127,6 +3131,12 @@ private:
           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
           work.push_back(const_cast<llvm::Value *>(each));
     }
+    // (`return &m->entries[i];` in a loop joins the slot of the result that
+    // the loop's end leaves as it was.)
+    if (const auto *made = llvm::dyn_cast_or_null<llvm::Instruction>(root);
+        undefined && made != nullptr &&
+        !llvm::DominatorTree(function).dominates(made, value))
+      return nullptr;
     return root;
   }
 

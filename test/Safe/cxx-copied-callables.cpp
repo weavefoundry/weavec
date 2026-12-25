@@ -62,7 +62,7 @@ class M { std::vector<int> v; Task t; std::any a;
  Task no18() { Task r = [this] { v.clear(); }; return r; } // expected-error {{the callable that is returned captures 'this object' by reference, and its type does not show it [weavec-safe:escape]}}
  Task no19() { return [&w = v] { w.clear(); }; } // expected-error {{the callable that is returned captures 'v' by reference, and its type does not show it [weavec-safe:escape]}}
  Task no20() { return [w = &v[0]] { *w = 3; }; } // expected-error {{the callable that is returned captures 'v' by reference, and its type does not show it [weavec-safe:escape]}}
- std::any no21() { return &v[0]; } // expected-error {{the callable that is returned captures 'v' by reference, and its type does not show it [weavec-safe:escape]}}
+ std::any no21() { return &v[0]; } // expected-error {{what is returned may hold a borrow of 'v', and its type 'std::any' does not show it [weavec-safe:escape]}}
 };
 class Q { Entry e; std::vector<Entry> es; public: explicit Q(Task f) : e{1, std::move(f)} {} Entry entry() const { return e; } };
 Entry g2(const Q &q);

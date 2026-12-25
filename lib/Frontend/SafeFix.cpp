@@ -1584,8 +1584,8 @@ struct FixPlanner::Impl {
       const auto at = sigil(type, fact.depth);
       // (A name need not mean in a macro what it does where it is used.)
       return at &&
-             !(at->isMacroID() && !argument.empty() &&
-               !llvm::isDigit(argument.front())) &&
+             (!at->isMacroID() || argument.empty() ||
+              llvm::isDigit(argument.front())) &&
              after(*at, macroOf(fact, argument), out);
     };
     if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(target)) {
@@ -2082,7 +2082,7 @@ struct FixPlanner::Impl {
 
   /// The member, the global or the local (or the elements of one) that
   /// `lvalue` is.
-  std::optional<Slot> slotOf(const clang::Expr *lvalue) const {
+  static std::optional<Slot> slotOf(const clang::Expr *lvalue) {
     for (unsigned depth = 0;;) {
       const clang::Expr *e = lvalue->IgnoreParenCasts();
       if (const auto *subscript =
@@ -2134,7 +2134,7 @@ struct FixPlanner::Impl {
     bool leaves = false;
     for (const clang::Stmt *at = map.getParent(first); at != nullptr;
          under = at, at = map.getParent(at)) {
-      const auto found = llvm::find(above, at);
+      const auto *const found = llvm::find(above, at);
       if (found == above.end()) {
         if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(at))
           leaves = leaves || (!block->body_empty() &&
@@ -2258,6 +2258,22 @@ struct FixPlanner::Impl {
             if (const auto slot = slotOf(start))
               all[*slot].walked = true;
         }
+      // So does what takes its first element off: `h = l->head; l->head =
+      // h->next;`.
+      for (const Store &store : stores) {
+        const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+            store.assign->getRHS()->IgnoreParenCasts());
+        const clang::VarDecl *first =
+            member == nullptr ? nullptr : variableOf(member->getBase());
+        if (first == nullptr ||
+            llvm::none_of(values[first], [&](const clang::Expr *given) {
+              return slotOf(given) == store.to;
+            }))
+          continue;
+        all[store.to].walked = true;
+        if (const auto link = slotOf(member))
+          all[*link].walked = true;
+      }
       const clang::ParentMap &map = parents(function);
       const auto text = [&](const clang::Expr *e) {
         return clang::Lexer::getSourceText(
@@ -2876,7 +2892,7 @@ struct FixPlanner::Impl {
       subject(want.declaration);
       if (const auto *parameter =
               llvm::dyn_cast_or_null<clang::ParmVarDecl>(want.declaration))
-        return lifetime(parameter);
+        return lifetime(parameter, /*known=*/want.into);
       return {};
     case Want::Kind::Owned:
       return owned(want, function, subjects);
@@ -3228,7 +3244,9 @@ struct FixPlanner::Impl {
     if (depth > 6)
       return false;
     const auto both = [](std::optional<bool> a, std::optional<bool> b) {
-      return !a ? b : !b ? a : std::optional<bool>(*a && *b);
+      if (!a || !b)
+        return a ? a : b;
+      return std::optional<bool>(*a && *b);
     };
     const clang::Expr *e = value->IgnoreParenImpCasts();
     if (e->isNullPointerConstant(ast, clang::Expr::NPC_ValueDependentIsNotNull))
@@ -3278,8 +3296,10 @@ struct FixPlanner::Impl {
   }
 
   /// E7: a function that returns one parameter (a position in it, or
-  /// null) on every return; `parameter` is that one, if it is.
-  std::vector<Planned> lifetime(const clang::ParmVarDecl *parameter) {
+  /// null) on every return; `parameter` is that one, if it is, or if it is
+  /// `known` to be.
+  std::vector<Planned> lifetime(const clang::ParmVarDecl *parameter,
+                                bool known = false) {
     const auto *function =
         llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
     const clang::FunctionDecl *definition = nullptr;
@@ -3309,15 +3329,17 @@ struct FixPlanner::Impl {
       for (const clang::Stmt *child : statement->children())
         self(child, self);
     };
-    visit(definition->getBody(), visit);
-    if (!every || !any)
+    if (!known)
+      visit(definition->getBody(), visit);
+    if (!known && (!every || !any))
       return {};
     std::vector<Planned> planned;
     if (auto each =
             plan(own, {.kind = "lifetimebound", .name = "", .parameter = -1},
                  "likely", "lifetimebound",
                  "every return of '" + function->getNameAsString() +
-                     "' gives '" + own->getName().str() + "'"))
+                     (known ? "' is below '" : "' gives '") +
+                     own->getName().str() + "'"))
       planned.push_back(std::move(*each));
     return planned;
   }
@@ -3456,9 +3478,11 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
   }
   std::vector<Planned> planned;
   if (taken &&
-      impl->sources.getFileLoc(taken->at) == impl->sources.getFileLoc(at))
+      impl->sources.getFileLoc(taken->at) == impl->sources.getFileLoc(at)) {
     planned = impl->wanted(taken->want, function, error.subjects);
-  else
+    if (planned.empty() && taken->want.otherwise != nullptr)
+      planned = impl->wanted(*taken->want.otherwise, function, error.subjects);
+  } else
     planned = impl->fromMessage(error, function, error.subjects);
   if (planned.empty())
     return std::nullopt;
@@ -3486,7 +3510,8 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
           (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
                    each.fix.aspect == "tag" || each.fix.aspect == "order" ||
                    each.fix.aspect == "slot" || each.fix.aspect == "format" ||
-                   each.fix.aspect == "argument" || each.fix.aspect == "cell"
+                   each.fix.aspect == "argument" || each.fix.aspect == "cell" ||
+                   each.fix.aspect == "test"
                ? each.what
                : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;
@@ -3494,7 +3519,7 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
         if (place != each.at && each.fix.aspect != "copy" &&
             each.fix.aspect != "tag" && each.fix.aspect != "order" &&
             each.fix.aspect != "slot" && each.fix.aspect != "argument" &&
-            each.fix.aspect != "cell") {
+            each.fix.aspect != "cell" && each.fix.aspect != "test") {
           const clang::PresumedLoc there = impl->sources.getPresumedLoc(place);
           if (there.isValid())
             elsewhere.insert(std::string(there.getFilename()) + ":" +

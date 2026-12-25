@@ -225,7 +225,16 @@ std::string shownType(clang::QualType type, const clang::ASTContext &ast) {
   };
   llvm::SmallVector<llvm::StringRef, 8> words;
   llvm::SplitString(text, words, " <>,:*&()[]");
-  if (llvm::any_of(words, reserved) ||
+  // (And one the library wrote in its own namespace, `unique_ptr<T>`, is
+  // written out.)
+  const auto *alias = type->getAs<clang::TypedefType>();
+  const clang::NamedDecl *named =
+      alias != nullptr ? static_cast<const clang::NamedDecl *>(alias->getDecl())
+                       : type->getAsTagDecl();
+  const bool unqualified =
+      named != nullptr && isStandard(*named) &&
+      !llvm::StringRef(text).split('<').first.contains("::");
+  if (llvm::any_of(words, reserved) || unqualified ||
       llvm::StringRef(text).starts_with("typename "))
     text = type.getCanonicalType().getUnqualifiedType().getAsString(
         ast.getPrintingPolicy());
@@ -251,8 +260,7 @@ static bool boundedBy(llvm::ArrayRef<TypeAnnotation> annotations) {
   });
 }
 
-static bool hasAnnotateAttr(const clang::Decl &declaration,
-                            llvm::StringRef name) {
+bool hasAnnotateAttr(const clang::Decl &declaration, llvm::StringRef name) {
   return llvm::any_of(declaration.specific_attrs<clang::AnnotateAttr>(),
                       [&](const clang::AnnotateAttr *attribute) {
                         return attribute->getAnnotation() == name;
@@ -598,11 +606,11 @@ static const clang::Expr *arrayOf(const clang::Expr *e, clang::QualType type) {
       continue;
     }
     const clang::QualType given = e->getType();
-    const clang::QualType element =
-        given->isPointerType() ? given->getPointeeType()
-        : given->isArrayType()
-            ? clang::QualType(given->getArrayElementTypeNoTypeQual(), 0)
-            : clang::QualType();
+    clang::QualType element;
+    if (given->isPointerType())
+      element = given->getPointeeType();
+    else if (given->isArrayType())
+      element = clang::QualType(given->getArrayElementTypeNoTypeQual(), 0);
     return !element.isNull() && !llvm::isa<clang::ExplicitCastExpr>(e) &&
                    clang::ASTContext::hasSameUnqualifiedType(element, type)
                ? e
@@ -2639,7 +2647,8 @@ private:
           return own;
       return std::nullopt;
     }
-    if (!e->getType()->isPointerType())
+    // (A struct that a call returns may point into what the call was given.)
+    if (!e->getType()->isPointerType() && !e->getType()->isRecordType())
       return std::nullopt;
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
       if (cast->getCastKind() == clang::CK_ArrayToPointerDecay)
@@ -3754,7 +3763,7 @@ private:
                                  stated[0].name != NullTerminatedAnnotation)))
         return false;
     }
-    return ast.hasSameType(field, place);
+    return clang::ASTContext::hasSameType(field, place);
   }
 
   /// RFC 0042 amendment 29: the field whose address is argument `index` of a
@@ -3811,8 +3820,8 @@ private:
     if (const clang::ArrayType *array = ast.getAsArrayType(field))
       field = array->getElementType();
     if (!field->isPointerType() || field->getPointeeType()->isPointerType() ||
-        !ast.hasSameUnqualifiedType(field->getPointeeType(),
-                                    place->getPointeeType()))
+        !clang::ASTContext::hasSameUnqualifiedType(field->getPointeeType(),
+                                                   place->getPointeeType()))
       return false;
     const auto facts = annotationsOf(field, ast);
     return !hasAnnotation(facts, OwnedAnnotation) &&
@@ -4631,8 +4640,9 @@ private:
   }
 
   /// A pointer type spelled as a member typedef of a library class (a
-  /// container's `iterator` that happens to be a pointer): arithmetic on it
-  /// is the iterator's, and its accesses keep their guards.
+  /// container's `iterator` that happens to be a pointer), or as an argument of
+  /// one (what an element is, `const T &`): arithmetic on it is the
+  /// iterator's, and its accesses keep their guards.
   bool libraryIterator(clang::QualType type) const {
     for (unsigned depth = 0; depth < 16 && !type.isNull(); ++depth) {
       if (const auto *alias =
@@ -4642,6 +4652,13 @@ private:
             llvm::isa<clang::CXXRecordDecl>(declaration->getDeclContext()))
           return true;
       }
+      if (const auto *argument =
+              llvm::dyn_cast<clang::SubstTemplateTypeParmType>(
+                  type.getTypePtr()))
+        if (const clang::Decl *of = argument->getAssociatedDecl();
+            of != nullptr && isLibrary(*of) &&
+            llvm::isa<clang::CXXRecordDecl, clang::ClassTemplateDecl>(of))
+          return true;
       const clang::QualType next = type.getSingleStepDesugaredType(ast);
       if (next == type)
         break;
@@ -5380,6 +5397,7 @@ public:
               report(at, rule, message, note, noteAt);
             },
             summaries, &fixes());
+        checkTaggedUnions(ast, *function, typeReport(), &fixes());
       }
     }
     owner.reset();
@@ -5668,6 +5686,8 @@ private:
                                         "%0 [weavec-safe:%1]"))
         << message << rule;
     note(fixed, noteAt.isValid() ? noteAt : at, fix);
+    if (owner)
+      noteInstance(owner->function);
     ++printed;
     if (!error.fixes.empty())
       ++printedFixes;
@@ -5772,6 +5792,29 @@ private:
       builder << clang::FixItHint::CreateInsertion(place, inserted);
     for (const clang::CharSourceRange &removed : fixed->removals)
       builder << clang::FixItHint::CreateRemoval(removed);
+  }
+
+  /// An error in an instance of a template may be the arguments' (a lambda
+  /// that captures by reference, given to a pool): the note says which
+  /// instance, and where it is made.
+  void noteInstance(const clang::FunctionDecl *function) {
+    while (function != nullptr && !function->isTemplateInstantiation())
+      function = llvm::dyn_cast_or_null<clang::FunctionDecl>(
+          function->getParentFunctionOrMethod());
+    if (function == nullptr || function->getPrimaryTemplate() == nullptr ||
+        function->getPointOfInstantiation().isInvalid())
+      return;
+    std::string name;
+    llvm::raw_string_ostream stream(name);
+    function->getNameForDiagnostic(stream,
+                                   compiler.getASTContext().getPrintingPolicy(),
+                                   /*Qualified=*/true);
+    clang::DiagnosticsEngine &diagnostics = compiler.getDiagnostics();
+    diagnostics.Report(
+        function->getPointOfInstantiation(),
+        diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                    "in '%0', which this makes"))
+        << name;
   }
 
   /// RFC 0049 §1: a function as the owner of the errors in its code.
@@ -5939,7 +5982,11 @@ private:
       if (const auto *function =
               llvm::dyn_cast<clang::FunctionDecl>(declaration);
           function != nullptr && function->doesThisDeclarationHaveABody() &&
-          isSafe(*function, sources) &&
+          (isSafe(*function, sources) ||
+           // (Surveyed, as if it were safe.)
+           (out->survey && !exempt(*function) &&
+            !hasAnnotateAttr(*function, UnsafeAnnotation) &&
+            !sources.isInSystemHeader(function->getLocation()))) &&
           (function->getReturnType()->isPointerType() ||
            function->getReturnType()->isRecordType()) &&
           !hasAnnotation(annotationsOf(function->getReturnType(), ast),

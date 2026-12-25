@@ -5,6 +5,7 @@
 // 32, 33 and 36).
 // RUN: %weavec_cxx -std=c++23 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <algorithm>
+#include <list>
 #include <map>
 #include <memory>
 #include <ranges>
@@ -31,6 +32,18 @@ auto returned() { std::vector<int> v; return v | std::views::take(1); } // expec
 void cached(std::vector<int> &v) { auto f = v | std::views::filter(big); for (int x : f) use(x); v.push_back(1); for (int x : f) use(x); } // expected-error {{'f' points into 'v', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
 void unused(std::vector<int> &v) { auto f = v | std::views::filter(big); v.push_back(1); for (int x : f) use(x); }
 void nested(std::vector<int> &v) { auto f = v | std::views::filter(big) | std::views::take(3); use(*f.begin()); v.push_back(1); use(*f.begin()); } // expected-error {{'f' points into 'v', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
+// (It has found nothing before its `begin()`, in a list either.)
+void unusedList(std::list<int> &v) { auto f = v | std::views::filter(big); v.clear(); for (int x : f) use(x); }
+void usedList(std::list<int> &v) { auto f = v | std::views::filter(big); use(*f.begin()); v.clear(); for (int x : f) use(x); } // expected-error {{'f' points into 'v', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+
+// An adaptor is copied into the view it makes, with what it captured; so are
+// another view, a predicate and a number.
+void piped(std::vector<int> &v) { int n = 3; auto t = std::views::take(n); auto f = v | std::views::filter(big); auto g = f | t; n = 4; t = std::views::take(1); use(*g.begin()); }
+auto counted() { return std::views::iota(1, 5) | std::views::filter(big); }
+auto moved(std::vector<int> v) { return std::move(v) | std::views::filter(big); }
+auto capturing(std::vector<int> &v) { int n = 3; return v | std::views::filter([&](int i) { return i < n; }); } // expected-error {{what is returned points into 'n', which does not outlive the function [weavec-safe:escape]}}
+auto captured(std::vector<int> &v) { int n = 3; auto c = std::views::filter([&](int i) { return i < n; }); return v | c; } // expected-error {{what is returned points into 'n', which does not outlive the function [weavec-safe:escape]}}
+auto viewing(std::string s) { std::string_view w = s; auto c = std::views::filter([w](char c) { return w.find(c) != w.npos; }); return std::views::iota('a', 'z') | c; } // expected-error {{what is returned points into 's', which does not outlive the function [weavec-safe:escape]}}
 
 // A stream that a part of the range is written to changes nothing of it.
 void pieces(std::ostringstream &out, const std::string &s) { for (const auto part : s | std::views::split(',')) out << std::string_view(part) << ';'; }

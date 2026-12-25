@@ -3,6 +3,7 @@
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify %s
 // RUN: %weavec_cc -O2 -fweavec-safe -DRUN %s -o %t && %t
 // expected-note@* 0+ {{}}
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <weavec.h>
@@ -151,6 +152,29 @@ int del_global(int v) {
   free(cur);
   return 1;
 }
+// A list of the function's own, which other functions fill.
+static int push(struct list *l, int v) {
+  struct node *n = malloc(sizeof *n);
+  if (!n)
+    return 0;
+  n->v = v;
+  n->next = l->head;
+  l->head = n;
+  return 1;
+}
+int drain(void) {
+  struct list l = {0};
+  int sum = 0;
+  if (!push(&l, 1) || !push(&l, 2))
+    sum = -1;
+  while (l.head) {
+    struct node *n = l.head;
+    l.head = n->next;
+    sum += n->v;
+    free(n);
+  }
+  return sum;
+}
 void free_all(struct node *WEAVEC_OWNED head) {
   while (head) {
     struct node *n = head;
@@ -167,9 +191,9 @@ void use(struct list *l);
 void early(struct list *l, int c) {
   struct node *n = l->head;
   if (c)
-    node_free(n); // expected-error {{'n' is given up while 'l->head' still owns its block [weavec-safe:owner-moved]}}
+    node_free(n);
   l->head = NULL;
-  node_free(n);
+  node_free(n); // expected-error {{'n' is used after it may have been moved to 'node_free' [weavec-safe:owner-moved]}}
 }
 
 void twice(struct list *l) {
@@ -200,23 +224,55 @@ void called(struct list *l) {
 
 // Another element.
 void element(struct table *t, int i) {
-  struct node *n = t->slots[i];
+  struct node *n = t->slots[i]; // expected-error {{'t->slots[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   i++;
   t->slots[i] = NULL;
-  node_free(n); // expected-error {{'n' is given up while 't->slots[i]' still owns its block [weavec-safe:owner-moved]}}
+  node_free(n);
 }
 void size(struct table *t, int h) {
-  struct node *n = t->slots[h & t->mask];
+  struct node *n = t->slots[h & t->mask]; // expected-error {{weavec-safe:owner-slot}}
   t->mask = 1;
   t->slots[h & t->mask] = NULL;
-  node_free(n); // expected-error {{weavec-safe:owner-moved}}
+  node_free(n);
 }
 void widen(struct table *t);
 void resized(struct table *t, int h) {
-  struct node *n = t->slots[h & t->mask];
+  struct node *n = t->slots[h & t->mask]; // expected-error {{weavec-safe:owner-slot}}
   widen(t);
   t->slots[h & t->mask] = NULL;
-  node_free(n); // expected-error 1+ {{weavec-safe:}}
+  node_free(n);
+}
+// Once it is given up, the index may change.
+void unlinked(struct table *t, int h, FILE *log) {
+  struct node *n = t->slots[h & t->mask];
+  fprintf(log, "%d\n", n->v);
+  t->slots[h & t->mask] = n->next;
+  t->mask = 1;
+  free(n);
+}
+// The element that `i` says then is another.
+void later(struct table *t, struct node *WEAVEC_OWNED y) {
+  int i = 5;
+  struct node *n = t->slots[i]; // expected-error {{'t->slots[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  i = 0;
+  t->slots[i] = y;
+  node_free(n);
+}
+// (Where one path had assigned it, and the index changed since.)
+void looped(struct table *t, struct node *WEAVEC_OWNED y, int k) {
+  int i = 0;
+  struct node *n = NULL;
+  while (i < k) {
+    n = t->slots[i];
+    if (n && n->v)
+      break;
+    t->slots[i] = NULL;
+    node_free(n);
+    i++;
+  }
+  i = 0;
+  t->slots[i] = y;
+  node_free(n); // expected-error {{weavec-safe:owner-moved}}
 }
 
 // `prev` is not the node before `cur`.
@@ -251,15 +307,24 @@ void reversed(struct list *l, int v) {
   node_free(cur); // expected-error 1+ {{weavec-safe:}}
 }
 
-// Two owners of one block.
+// Two owners of one block, while a call may look.
 void shared(struct list *l) {
-  struct node *WEAVEC_OWNED n = malloc(sizeof *n);
+  struct node *n = malloc(sizeof *n);
+  if (!n)
+    return;
+  struct node *cur = l->head;
+  n->next = cur;
+  use(l); // expected-error {{'l' is passed to 'use' while 'l->head' was moved out of it and not assigned [weavec-safe:owner-moved]}}
+  l->head = n; // expected-error {{'l->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
+}
+void counted(struct list *l) {
+  struct node *n = malloc(sizeof *n);
   struct node *cur = l->head;
   if (!n)
     return;
-  n->next = cur; // expected-error {{'n->next' is an owner and 'cur' is a borrow, not an owner [weavec-safe:owner-source]}}
+  n->next = cur;
   l->n++;
-  l->head = n; // expected-error {{'l->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
+  l->head = n;
 }
 
 // Two names of one element, or of one global.
@@ -287,6 +352,28 @@ void between(void) {
   node_free(n); // expected-error {{'n' is given up while 'stack' still owns its block [weavec-safe:owner-moved]}}
 }
 
+// A call changes a list whose address it is given, and another name of it is
+// the same list.
+void call_between(void) {
+  struct list l = {0};
+  push(&l, 1);
+  struct node *n = l.head;
+  push(&l, 2);
+  l.head = NULL; // expected-error {{'l.head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
+  node_free(n); // expected-error 1+ {{weavec-safe:}}
+}
+void two_names(void) {
+  struct list l = {0};
+  push(&l, 1);
+  struct list *p = &l;
+  struct node *n = l.head;
+  struct node *m = p->head;
+  p->head = NULL;
+  l.head = NULL;
+  node_free(m);
+  node_free(n); // expected-error 1+ {{weavec-safe:}}
+}
+
 void leaves_one(struct list *l, int v) {
   struct node *WEAVEC_OWNED n = malloc(sizeof *n);
   struct node *prev = NULL, *cur = l->head;
@@ -301,7 +388,7 @@ void leaves_one(struct list *l, int v) {
     prev->next = n;
   else
     node_free(n);
-}
+} // expected-error {{'cur' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
 #endif
 
 static void list_free(struct list *WEAVEC_DROPS l) {

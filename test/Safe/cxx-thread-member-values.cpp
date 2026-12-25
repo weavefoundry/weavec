@@ -1,6 +1,7 @@
 // RFC 0046 §7 (amendment): a thread or future kept in a member asks something
 // of the class only if what it runs is given `this`.
 // RUN: %weavec_cxx -std=c++20 %cxx_threads -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+#include <functional>
 #include <future>
 #include <thread>
 

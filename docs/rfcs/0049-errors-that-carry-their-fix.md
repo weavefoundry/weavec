@@ -1270,9 +1270,10 @@ building it and from what the gates found. They override the body.
     view in it gets the same note, not "take it as a parameter". Test
     `test/Safe/cxx-accepted-forms.cpp`.
 
-    _Measured._ Three programs that the rules reject by design (an event
-    loop, an observer, a tree with weak parents), changed only as their notes
-    say, have no error and print what they printed; `weavec fix` alone does it for the observer.
+    _Measured._ Five programs that the rules reject by design (an event
+    loop, an observer, a tree with weak parents, a cache with statistics, a
+    text adventure), changed only as their notes say, have no error and print
+    what they printed; `weavec fix` alone does it for the observer.
 
 ## Measured gates
 

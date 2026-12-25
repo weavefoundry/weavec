@@ -74,6 +74,9 @@ annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
 [[nodiscard]] bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
                                  llvm::StringRef name);
+/// Whether an attribute on `declaration` itself says `name`.
+[[nodiscard]] bool hasAnnotateAttr(const clang::Decl &declaration,
+                                   llvm::StringRef name);
 
 /// An error of a rule, with a note: at `noteAt` when it is valid (where the
 /// error's cause is), else at the error.
@@ -144,6 +147,7 @@ struct Want {
   /// Other declarations the rule read.
   std::vector<const clang::Decl *> subjects;
   /// `Owned`: `expression` is given to an owner, which `subjects` says.
+  /// `Lifetime`: the function's flow shows that its result is below it.
   bool into = false;
   /// `Owned`: of `declaration`'s pointer behind this many others.
   unsigned depth = 0;
@@ -175,6 +179,10 @@ struct Want {
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::vector<const clang::Decl *> because = {};
+  /// What is written where nothing can be for the rest.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::shared_ptr<const Want> otherwise = {};
 };
 
 class FixPlanner;
@@ -281,13 +289,47 @@ struct OwnerSummary {
   struct Outcome {
     bool seen = false;
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> nulls;
+    /// Those it has not touched, which are null if they were (amendment 37).
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> untouched;
   };
   std::array<Outcome, 3> outcomes;
+  /// The owners below what it gives each function as an owner (a parameter,
+  /// by its index) that are null whenever it does (RFC 0061 amendment 4).
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>,
+           std::set<std::vector<std::uintptr_t>>>
+      given;
+  /// The parameters that what it returns, other than null, is below on some
+  /// path; `unlent`, on some path it is not known to be below any (RFC 0061
+  /// amendment 6).
+  std::set<unsigned> lends;
+  bool unlent = false;
+  [[nodiscard]] const std::set<unsigned> &lent() const {
+    static const std::set<unsigned> None;
+    return settled && !unlent ? lends : None;
+  }
+};
+/// RFC 0043 amendment 39: the parameters below which a function of the unit
+/// may move, release or replace an owner, itself or through what it calls.
+struct OwnerChanges {
+  std::set<unsigned> parameters;
+  /// Below any of them: it changes an owner that is reached some other way.
+  bool all = false;
+  /// What it gives to other functions of the unit: the parameters that lead
+  /// to the argument.
+  struct Given {
+    const clang::FunctionDecl *callee = nullptr;
+    unsigned parameter = 0;
+    std::set<unsigned> roots;
+    bool all = false;
+  };
+  std::vector<Given> given;
+  std::set<const clang::FunctionDecl *> callees;
 };
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
+  std::map<const clang::FunctionDecl *, OwnerChanges> changes;
   unsigned depth = 0;
 };
 

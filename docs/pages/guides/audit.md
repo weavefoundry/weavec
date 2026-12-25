@@ -51,7 +51,7 @@ int main(void) {
     head = push(head, id);
   while (head) {
     printf("%d %u\n", head->id, checksum(&head->id, sizeof head->id));
-    struct job *WEAVEC_OWNED next = head->next;
+    struct job *next = head->next;
     head->next = NULL;
     free(head);
     head = next;

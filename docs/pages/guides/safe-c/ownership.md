@@ -112,7 +112,7 @@ int bytes_grow(struct bytes *b) {
 }
 ```
 
-`p = realloc(p, size)` is rejected, because it leaks the block when it fails.
+`p = realloc(p, size)` is rejected, because it leaks the block when it fails, unless the next statement ends the program then (`if (!p) abort();`).
 
 A pointer into the old block is no good after it has grown:
 
@@ -149,7 +149,7 @@ struct items {
 struct item *WEAVEC_OWNED items_pop(struct items *v) {
   if (v->length == 0)
     return NULL;
-  struct item *WEAVEC_OWNED item = v->data[--v->length];
+  struct item *item = v->data[--v->length];
   v->data[v->length] = NULL;
   return item;
 }
@@ -163,7 +163,7 @@ void items_clear(struct items *v) {
 }
 ```
 
-A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, set the place it came from to null, or to what comes next. The local owns the block from then on. Declare the local `WEAVEC_OWNED` if you free it before you clear its place, and then clear the place in the next statement. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
+A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, set the place it came from to null, or to what comes next. The local owns the block from then on. You can also free it first, and clear its place in the next statement. A local that frees or gives away what it took is an owner, and you never have to say so. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
 
 An array of structs works the same way. Free what each struct owns, then the array:
 
@@ -192,7 +192,7 @@ void list_remove(struct node *WEAVEC_OWNED *head, int value) {
   struct node *WEAVEC_OWNED *link = head;
   while (*link) {
     if ((*link)->value == value) {
-      struct node *WEAVEC_OWNED found = *link;
+      struct node *found = *link;
       *link = found->next;
       found->next = NULL;
       free(found);
@@ -353,44 +353,41 @@ In version %VERSION%, loading the stale reference stops the program in both buil
 
 If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
 
-A reference can be read, but not used to change what an object owns. So adding to the end of a list through its `tail` is [owner-path](/reference/rules/owner-path/). Keep that one step in a `WEAVEC_GUARDED` function that takes the whole queue:
+A reference can be read, but not used to take away or replace what an object owns ([`owner-path`](/reference/rules/owner-path/)). You may give a block to an owner that is empty through one, so a queue can keep a `tail`:
 
+<!-- since 0.26.0 -->
 ```c accepted
 struct job { struct job *WEAVEC_OWNED next; int id; };
 struct queue {
   struct job *WEAVEC_OWNED head;
-  struct job *tail;   // the last job in the list, or null
+  struct job *tail;   // the last job in the list
 };
-
-WEAVEC_GUARDED void queue_link(struct queue *q, struct job *WEAVEC_OWNED job) {
-  struct job *last = job;
-  if (q->tail)
-    q->tail->next = job;
-  else
-    q->head = job;
-  q->tail = last;
-}
 
 int queue_push(struct queue *q, int id) {
   struct job *job = calloc(1, sizeof *job);
   if (!job)
     return -1;
   job->id = id;
-  queue_link(q, job);
+  if (q->head)
+    q->tail->next = job;
+  else
+    q->head = job;
+  q->tail = job;
   return 0;
 }
 
 struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
-  struct job *WEAVEC_OWNED job = q->head;
+  struct job *job = q->head;
   if (!job)
     return NULL;
   q->head = job->next;
   job->next = NULL;
-  if (!q->head)
-    q->tail = NULL;
   return job;
 }
 ```
+
+Test the owner, `q->head`, and not `q->tail` or a count. The rules know which owners are empty from the tests of those owners, and do not know what your other fields say about them. `weavec fix` writes the test for you.
+<!-- /since -->
 
 ## Structs that hold owners
 

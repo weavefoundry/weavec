@@ -649,7 +649,7 @@ struct lexer { const char *WEAVEC_BORROWED at; struct token token; };
 void begin(struct lexer *l) { l->token.start = l->at; }
 ```
 
-A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into:
+A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into. (Mark it all the same if a caller changes what the result owns: see [`owner-path`](#owner-path).)
 
 ```c accepted
 static const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
@@ -1920,7 +1920,7 @@ int check(int c) {
 }
 ```
 
-Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count.
+Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count. `weavec fix` writes the release before a `return` and at the end of a scope, unless something may still need the block.
 
 A function that fills in a struct may leave nothing in it when it fails. A caller in the same file knows this from the result that it tests:
 
@@ -2056,7 +2056,7 @@ void vec_free(struct vec *WEAVEC_DROPS v) {
 
 ### Replacing a value
 
-Release the old block before you store the new one. `p = realloc(p, n)` loses the block when `realloc` fails, so assign the result to another local, test it, and then assign `p`.
+Release the old block before you store the new one. `p = realloc(p, n)` loses the block when `realloc` fails, so assign the result to another local, test it, and then assign `p`. If the next statement ends the program when `p` is null (`if (!p) abort();`), nothing is lost and there is no error.
 
 ## owner-source
 
@@ -2129,7 +2129,7 @@ What an object owns is changed only from the pointer that owns the object. Other
 struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
 void node_free(struct node *WEAVEC_OWNED n);
 void drop_next(struct node *n) {
-  struct node *WEAVEC_OWNED next = n->prev->next;
+  struct node *next = n->prev->next;
   n->prev->next = NULL;
   node_free(next);
 }
@@ -2139,7 +2139,7 @@ void drop_next(struct node *n) {
 struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
 void node_free(struct node *WEAVEC_OWNED n);
 void drop_next(struct node *n) {
-  struct node *WEAVEC_OWNED next = n->next;
+  struct node *next = n->next;
   n->next = NULL;
   node_free(next);
 }
@@ -2166,13 +2166,13 @@ int push(struct queue *q, int v) {
 
 If that owner still holds a block, the block is leaked, and the compiler does not see it.
 
-To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
+To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. `weavec fix` writes that where the function's body shows it. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
-A pointer to `const` does not change owners either.
+A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`.
 
 ### Globals
 
-Take a global owner into a local, change it there, and put it back: `T *WEAVEC_OWNED s = g; g = NULL;`.
+Take a global owner into a local, change it there, and put it back: `T *s = g; g = NULL;`.
 
 ### In C++
 
@@ -2371,6 +2371,44 @@ void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
 ```
 
 **Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead.
+
+A loop that shifts the elements by one assigns each element that it moved from in its next turn. Assign the last one in the statement after the loop:
+
+```c accepted
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) items;
+  size_t len, capacity;
+};
+void insert(struct bag *b, size_t i, char *WEAVEC_OWNED text) {
+  for (size_t j = b->len; j > i; j--)
+    b->items[j] = b->items[j - 1];
+  b->items[i] = text;
+  b->len++;
+}
+void remove_at(struct bag *b, size_t i) {
+  free(b->items[i]);
+  b->items[i] = NULL;
+  for (size_t j = i; j + 1 < b->len; j++)
+    b->items[j] = b->items[j + 1];
+  b->items[--b->len] = NULL;
+}
+```
+
+A loop that starts with the slot's block assigns the slot first in its body:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct map { struct node *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) slots; size_t n; };
+void clear(struct map *m) {
+  for (size_t i = 0; i < m->n; i++)
+    for (struct node *WEAVEC_OWNED e = m->slots[i], *WEAVEC_OWNED next; e; e = next) {
+      m->slots[i] = NULL;
+      next = e->next;
+      e->next = NULL;
+      free(e);
+    }
+}
+```
 
 A loop that frees every element needs no assignment if the next statement frees the array:
 
@@ -2812,7 +2850,32 @@ void again(struct bag *b) {
 }
 ```
 
-Pass only the object and an index into it. Or make the other parameter `const`, if the function does not change it.
+Pass only the object and an index into it. Or make the parameter for the object `const`, if the function does not change it.
+
+A function in the same file that only compares the other pointer, or stores it in a member, does not read through it, and is given both:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; };
+struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
+// Goes from the head to the link that owns `n`, and takes the node out.
+struct node *WEAVEC_OWNED take(struct list *l, const struct node *n) {
+  struct node **link = &l->head;
+  while (*link && *link != n)
+    link = &(*link)->next;
+  struct node *taken = *link;
+  if (!taken)
+    return NULL;
+  *link = taken->next;
+  taken->next = NULL;
+  return taken;
+}
+void drop(struct list *l) {
+  free(take(l, l->tail));
+  l->tail = NULL;
+}
+```
+
+So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
 ### In C++
 

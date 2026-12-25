@@ -168,6 +168,15 @@ public:
     return tableIs(type, "guard");
   }
 
+  /// An object of `type` waits for a result that another thread makes
+  /// (`std::future`).
+  [[nodiscard]] static bool future(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return record != nullptr && core::LibrarySpec::shipped().classMember(
+                                    qualifiedName(*record), "joins", "get");
+  }
+
   /// §7: an object of `type` is, or holds as an element, a thread object.
   [[nodiscard]] bool holdsThread(clang::QualType type, unsigned depth = 0) {
     type = type.getNonReferenceType();
@@ -1947,6 +1956,95 @@ public:
                       ->getPointeeType()
                       ->getAsCXXRecordDecl()) &&
            made.getParamDecl(1)->getType()->isPointerType();
+  }
+
+  /// RFC 0053 amendment 59: the iterators of the containers inside an object
+  /// of `type` that keep each element in a block of its own (the table's
+  /// `adds`: a list, a tree), which stay with their element however the
+  /// object changes or moves.
+  using Iterators = llvm::SmallPtrSet<const clang::Type *, 4>;
+  void nodeIterators(clang::QualType type, Iterators &found,
+                     unsigned depth = 0) const {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || depth > 8 || !record->hasDefinition())
+      return;
+    record = record->getDefinition();
+    if (isLibrary(*record)) {
+      const std::string name = qualifiedName(*record);
+      const core::LibrarySpec &table = core::LibrarySpec::shipped();
+      if (!table.classMember(name, "adds", "insert") &&
+          !table.classMember(name, "adds", "push_front"))
+        return;
+      for (const llvm::StringRef member : {"iterator", "const_iterator"})
+        for (const clang::NamedDecl *each :
+             record->lookup(&ast.Idents.get(member)))
+          if (const auto *named = llvm::dyn_cast<clang::TypedefNameDecl>(each))
+            found.insert(
+                clang::ASTContext::getCanonicalType(named->getUnderlyingType())
+                    .getTypePtr());
+      return;
+    }
+    for (const clang::CXXBaseSpecifier &base : record->bases())
+      nodeIterators(base.getType(), found, depth + 1);
+    for (const clang::FieldDecl *field : record->fields())
+      nodeIterators(field->getType(), found, depth + 1);
+  }
+
+  /// Every borrow an object of `type` keeps is one of `iterators`.
+  [[nodiscard]] bool keepsOnly(clang::QualType type, const Iterators &iterators,
+                               unsigned depth = 0) {
+    type = clang::ASTContext::getCanonicalType(type.getNonReferenceType());
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (iterators.contains(type.getTypePtr()))
+      return true;
+    if (type->isPointerType() || erased(type) || depth > 8)
+      return false;
+    if (!tracked(type))
+      return true;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return false;
+    llvm::SmallVector<clang::QualType, 8> parts;
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      if (specialization == nullptr)
+        return false;
+      llvm::append_range(parts, typeArguments(*specialization));
+    } else {
+      record = record->getDefinition();
+      for (const clang::CXXBaseSpecifier &base : record->bases())
+        parts.push_back(base.getType());
+      // (A pointer member is a reference, stored as one is.)
+      for (const clang::FieldDecl *field : record->fields())
+        if (!field->getType()->isPointerType())
+          parts.push_back(field->getType());
+    }
+    // (One that no part explains keeps something else.)
+    return llvm::any_of(parts,
+                        [&](clang::QualType part) { return tracked(part); }) &&
+           llvm::all_of(parts, [&](clang::QualType part) {
+             return keepsOnly(part, iterators, depth + 1);
+           });
+  }
+
+  /// An object of the class may keep an iterator into itself: one of its
+  /// members is a list or a tree, and another holds iterators of it. (The
+  /// end of one is in the object, not in a block of its own.)
+  [[nodiscard]] bool linksItself(const clang::CXXRecordDecl &record) {
+    if (isLibrary(record) || !record.hasDefinition())
+      return false;
+    Iterators iterators;
+    nodeIterators(ast.getCanonicalTagType(&record), iterators);
+    return !iterators.empty() &&
+           llvm::any_of(record.getDefinition()->fields(),
+                        [&](const clang::FieldDecl *field) {
+                          return tracked(field->getType()) &&
+                                 keepsOnly(field->getType(), iterators);
+                        });
   }
 
   /// An object of `type` holds a pointer (not to a function).

@@ -2371,9 +2371,14 @@ void TypeMarks::collect() {
 static std::string sourceText(const clang::Expr &expression,
                               const clang::ASTContext &ast) {
   const clang::SourceManager &sources = ast.getSourceManager();
+  const clang::SourceRange range = expression.getSourceRange();
+  // (An argument of a macro, as `printf` is one where its calls are fortified,
+  // is what is written there, not the whole call.)
+  const clang::CharSourceRange written = clang::Lexer::makeFileCharRange(
+      clang::CharSourceRange::getTokenRange(range), sources, ast.getLangOpts());
   return clang::Lexer::getSourceText(
-             sources.getExpansionRange(expression.getSourceRange()), sources,
-             ast.getLangOpts())
+             written.isValid() ? written : sources.getExpansionRange(range),
+             sources, ast.getLangOpts())
       .str();
 }
 

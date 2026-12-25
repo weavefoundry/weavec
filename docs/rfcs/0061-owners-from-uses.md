@@ -113,7 +113,8 @@ are references. Two members, globals or locals are such rivals if a function
 stores one value in both, on one path, or links two objects both ways
 (`a->next = b; b->prev = a;`). Of rivals, the owner is one that is annotated
 already, else the one whose block is released, given to an owner or (a local's)
-returned, else the one that a loop goes along (`p = p->next`) or starts from.
+returned, else the one that a loop goes along (`p = p->next`) or starts from, or that has its first
+element taken off (`l->head = first->next`).
 The others get no fix. Where that does not tell, the fix is a choice that names
 them. Two members of one type that are given a block each (`left`, `right`) are
 no rivals, and both own.
@@ -265,6 +266,79 @@ RFC 0049's bounds from uses; Laertes and CRustS, which rewrite raw pointers
 to owned ones after `c2rust`; Clang's `-Wunsafe-buffer-usage` fix-its; the
 Clang Static Analyzer's `ownership_returns` and `ownership_takes`, which are
 written by hand.
+
+## Implementation amendments
+
+1. **No fix makes a local an owner (§2).** The rules read it from what the
+   function does (RFC 0043 amendments 34 and 38): a local that takes a block
+   out of a place and releases it or gives it away is an owner as it is
+   written. What §2 says of a local's sources still decides which place the
+   fix writes on.
+2. **A test of what goes with an owner.** `if (q->tail) q->tail->next = m;
+   else q->head = m;` is how C appends to a list. The rules do not know that
+   `q->head` is null where `q->tail` is, and nothing says it, so that the
+   store is `owner-leak`. The likely fix asks the owner itself, `if
+   (q->head)`: where the two disagree, the program stops at the null `tail`
+   in place of losing a list. It is written where the assignment stands in the
+   branch in which a condition finds another member of the same struct (or
+   another variable) null, a pointer of the owner's type or a count that is
+   zero (`!q->count`, `q->count > 0`).
+3. **An owner that a function returns with (§1).** Where no declaration is to
+   blame, the fix is the statement that releases it, before the `return` or at
+   the end of the scope: with the one function declared before that takes only
+   that type (`node_free(n);`), or that releases what the struct holds
+   (`request_free(&r);`), and otherwise with `free`. A value that is returned
+   and reads the block goes to a local first (`int result = (int)strlen(copy);
+   free(copy); return result;`). The fix is likely where nothing can need the
+   block later: it is a choice where it is stored in a place that does not own
+   it, or is given to a function that keeps it or whose body is not in this
+   file, and none is offered where the function releases its parameter on
+   another path, as a counter of references does. Where a loop starts with the
+   block (`for (T *e = l->head; e; …)`), the place is cleared after the loop,
+   or, for a slot that the function does not name, first in its body. Where an
+   assignment, or a call that starts a struct, overwrites an owner, the release
+   goes before it: a choice while a local still borrows from the block. Test
+   `test/Driver/safe-fix-release.c`.
+4. **A member that was moved out before (§1).** `node_free` releases a node
+   whose `next` may still own the rest of the list. Where every call in the file
+   gives it a node whose `next` is null, by the flow of the function that calls,
+   the fix is `if (n->next) abort();` before the release, which the rules read
+   as proof, and which stops the program if a later caller forgets.
+5. **An owner that a call emptied (§1).** `while (q.count) msg_free(pop(&q));`
+   leaves `q.head` null, which no rule sees. Where an owner may still hold its
+   block at a return, a scope's end, a release or an assignment, and since a
+   block was last put there a function of the file was given what it is in that
+   empties it, the fix is `if (q.head) abort();` before that. A function empties
+   a member if it, or one it calls, assigns null to it, or goes along it (`q->head
+   = n->next`) in a loop, its own or the caller's. Nothing is written inside that
+   loop, where the rest may still be there, nor where the last call may have put
+   a block there. The function that empties it is `WEAVEC_DROPS` instead where
+   its own flow shows it. A real leak gets the release of amendment 3, and never
+   with a function that frees one node of a list that may have more. Test
+   `test/Driver/safe-fix-stop.c`.
+6. **What a function finds below its parameter.** `struct row *r =
+   table_row(t);` is a reference, and the errors about it (`owner-path`: it is
+   released through, assigned through, or given to a function that changes what
+   it owns) want `WEAVEC_LIFETIMEBOUND` on `t`. The fix is likely where the flow
+   of `table_row` shows that each pointer it returns, other than null, is below
+   `t`, itself or through another function of the file. It is no part of the
+   language that a safe function infers: such a result is a borrow, which ends
+   when what `t` owns changes, and a reference is not. The survey reads what
+   functions return as a safe unit does (RFC 0041, amendment 24), so that
+   `return entry ? entry->value : otherwise;` is no error in it alone. Test
+   `test/Driver/safe-fix-found.c`.
+7. **Where null is stored.** For `last = a[n - 1]; a[0] = last;` null goes into
+   `a[n - 1]` after the second statement, not after the read: with one element
+   both are the same one, and `root = a[0]`, read before, would lose it. An
+   element of a local array that a call through a pointer takes is cleared
+   with certainty where the function reads the array no more. Tests
+   `test/Safe/fix-heap-swap.c`, `fix-embedded.c`.
+8. **Annotations at the wrong side of a name.** `struct json *j WEAVEC_DROPS` is
+   an error of Clang's that `weavec check` explains (RFC 0059, amendment 15).
+   `weavec fix` moves such an annotation first, and goes on. And a statement that
+   it wrote about a local (`free(copy);`) is taken out again where an error with
+   no fix is about that local, as a likely annotation is. Test
+   `test/Driver/safe-fix-place.c`.
 
 ## Measured gates
 
