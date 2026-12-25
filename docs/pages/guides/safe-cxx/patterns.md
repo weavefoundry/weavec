@@ -289,6 +289,32 @@ void wire(Button &button, std::shared_ptr<int> clicks) {
 
 If a kept callback needs the object it belongs to, pass that object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
 
+## A table of commands
+
+Commands that change an object take it as an argument. The table is `static const`, so no command can replace the one that runs, and a copy of the object does not call back into the original, as a lambda that captured `this` would:
+
+```cpp accepted
+class Editor {
+public:
+  bool run(const std::string &command) {
+    static const std::map<std::string, std::function<void(Editor &)>> commands =
+        {{"clear", [](Editor &self) { self.text_.clear(); }},
+         {"save", &Editor::save}};
+    const auto it = commands.find(command);
+    if (it == commands.end())
+      return false;
+    it->second(*this);
+    return true;
+  }
+  void save() { saved_ = text_; }
+
+private:
+  std::string text_, saved_;
+};
+```
+
+If the table changes while the program runs, make it a member, and call a copy of the command: `const auto command = it->second; command(*this);`.
+
 ## A pool that returns results
 
 The task is a local that its future comes from, and is then moved into the queue. `submit` is a template, so the compiler reads what each callable captured from its type; for a pool that takes a `std::function`, see [A pool](/guides/safe-cxx/threads/#a-pool).

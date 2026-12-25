@@ -102,15 +102,67 @@ constexpr llvm::StringLiteral ThreadShare = "thread-share";
 /// functions and constructors of the program it calls are read too.
 class StaticViews {
 public:
-  explicit StaticViews(CxxKinds &typeKinds) : kinds(typeKinds) {}
+  /// `withCalls`: what it makes may hold callables, which `fixedCallables`
+  /// reads.
+  explicit StaticViews(CxxKinds &typeKinds, bool withCalls = false)
+      : kinds(typeKinds), calls(withCalls) {}
 
   [[nodiscard]] bool only(const clang::Stmt *statement) {
     return leaves(statement, false);
   }
 
+  /// Whether each callable the initializer puts in what it makes is a
+  /// function, or a lambda that a call leaves as it was: one that is not
+  /// `mutable`, and whose captures lead to nothing that can change. What the
+  /// initializer reads or calls says nothing of the callables it holds.
+  [[nodiscard]] bool fixedCallables(const clang::Stmt *statement) {
+    if (statement == nullptr)
+      return true;
+    if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement))
+      return !lambda->isMutable() &&
+             llvm::all_of(
+                 lambda->capture_inits(), [&](const clang::Expr *init) {
+                   return !init->isGLValue() && kinds.frozen(init->getType());
+                 });
+    if (const auto *expression = llvm::dyn_cast<clang::Expr>(statement)) {
+      const clang::QualType type = expression->getType();
+      const auto *construct =
+          llvm::dyn_cast<clang::CXXConstructExpr>(expression);
+      const clang::CXXRecordDecl *record =
+          type.getNonReferenceType()->getAsCXXRecordDecl();
+      const bool lambda = record != nullptr && record->isLambda();
+      const bool copies =
+          construct != nullptr &&
+          construct->getConstructor()->isCopyOrMoveConstructor();
+      if (record != nullptr && !lambda && !isLibrary(*record) &&
+          !kinds.frozen(type) && !copies && construct != nullptr)
+        return false;
+      if (!lambda && !kinds.frozenViews(type.getNonReferenceType()) &&
+          llvm::isa<clang::DeclRefExpr, clang::MemberExpr, clang::CallExpr>(
+              expression))
+        return type->isFunctionType();
+      if (record != nullptr && !lambda && !isLibrary(*record) &&
+          record->hasDefinition() && !copies && callable(*record))
+        return false;
+    }
+    return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
+      return fixedCallables(child);
+    });
+  }
+
 private:
   CxxKinds &kinds;
+  bool calls;
   llvm::SmallPtrSet<const clang::FunctionDecl *, 8> seen;
+
+  [[nodiscard]] static bool callable(const clang::CXXRecordDecl &record) {
+    return !record
+                .lookup(
+                    record.getASTContext().DeclarationNames.getCXXOperatorName(
+                        clang::OO_Call))
+                .empty() ||
+           record.getDefinition()->getNumBases() != 0;
+  }
 
   /// `inner`: in the body of a function the initializer calls, whose locals
   /// and parameters are its own (what it returns is checked there).
@@ -217,7 +269,8 @@ private:
       const clang::CXXRecordDecl *record = argument->getAsCXXRecordDecl();
       if (record == nullptr || isLibrary(*record) || !record->hasDefinition())
         continue;
-      if (!kinds.frozenViews(argument) ||
+      if (!(calls ? kinds.frozenCalls(argument)
+                  : kinds.frozenViews(argument)) ||
           !llvm::all_of(record->getDefinition()->ctors(),
                         [&](const clang::CXXConstructorDecl *constructor) {
                           return constructor->isDeleted() ||
@@ -257,6 +310,12 @@ private:
       return false;
     const clang::QualType type = made.getType();
     const clang::QualType from = given->getType();
+    if (kinds.copiesLambda(type, from))
+      return kinds.tracked(from);
+    // (The address of a function is a value.)
+    if (from->isFunctionPointerType() || from->isMemberPointerType() ||
+        from->isNullPtrType())
+      return false;
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || from->isArrayType() ||
         clang::ASTContext::hasSameUnqualifiedType(type, from))
@@ -812,6 +871,12 @@ public:
     if (type.isConstQualified() && kinds.frozenViews(type) &&
         StaticViews(kinds).only(variable.getAnyInitializer()))
       return;
+    // A table of callables, each written there.
+    if (type.isConstQualified() && kinds.frozenCalls(type) &&
+        StaticViews(kinds, /*withCalls=*/true)
+            .only(variable.getAnyInitializer()) &&
+        StaticViews(kinds).fixedCallables(variable.getAnyInitializer()))
+      return;
     globals.insert(canonical);
     if (!type.isConstQualified())
       kinds.want(at, {.kind = Want::Kind::Const,
@@ -852,6 +917,12 @@ private:
              " is 'mutable', so 'const' does not keep it from changing; "
              "make it a 'std::atomic', or lock it with a 'std::mutex' "
              "member" +
+             own;
+    if (kinds.frozenCalls(held) && !kinds.frozenViews(held))
+      return what + (member != nullptr ? ", a " + spelled + "," : "") +
+             " holds callables, and a call of one may change what it "
+             "captured; write each in the initializer as a lambda that "
+             "captures nothing" +
              own;
     if (kinds.tracked(held) && kinds.frozenViews(held))
       return what + (member != nullptr ? ", a " + spelled + "," : "") +

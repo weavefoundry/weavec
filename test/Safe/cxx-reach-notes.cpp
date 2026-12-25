@@ -4,6 +4,7 @@
 // `lifetimebound`.
 // RUN: not %weavec_cxx -std=c++23 -fsyntax-only -fweavec-safe -fno-caret-diagnostics %s 2>&1 | FileCheck %s
 #include <functional>
+#include <map>
 #include <string>
 #include <variant>
 
@@ -63,3 +64,19 @@ void e8(std::string &x, std::string &y) {
   // CHECK-NEXT: cxx-reach-notes.cpp:{{[0-9]+}}:{{[0-9]+}}: note: fix (likely): declare it 'const std::string &a WEAVEC_LIFETIMEBOUND'; every return of 'firstOf' gives 'a'
   (void)r;
 }
+class Commands {
+public:
+  Commands() {
+    // CHECK: cxx-reach-notes.cpp:[[@LINE+2]]:{{[0-9]+}}: error: the lambda is kept by 'this->table_["x"]' and captures 'this' [weavec-safe:escape]
+    // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+1]]:{{[0-9]+}}: note: let the callable take the object as an argument ('[](Commands &self, ...) { ... }') and keep it in a 'static const' table, or call a copy of it
+    table_["x"] = [this] { ++count_; };
+    // CHECK: cxx-reach-notes.cpp:[[@LINE+2]]:{{[0-9]+}}: error: 'this->given_["x"]' points into 'this object', which 'operator()' may change through '*this' [weavec-safe:call-alias]
+    // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+1]]:{{[0-9]+}}: note: call a copy of the callable, or keep it in a 'const' member or a 'static const' table, which nothing changes while it runs
+    given_["x"](*this);
+  }
+
+private:
+  int count_ = 0;
+  std::map<std::string, std::function<void()>> table_;
+  std::map<std::string, std::function<void(Commands &)>> given_;
+};
