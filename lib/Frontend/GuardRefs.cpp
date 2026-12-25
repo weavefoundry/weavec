@@ -484,6 +484,14 @@ private:
 
 } // namespace
 
+/// What a mark writes is the map of marks, which no guard reads: a guard of
+/// the same address still moves out of a loop that stores pointers. (Guards
+/// read the inaccessible memory; this is another part of what the program
+/// cannot name.)
+static llvm::MemoryEffects markEffects() {
+  return {llvm::IRMemLocation::TargetMem0, llvm::ModRefInfo::Mod};
+}
+
 /// `__weavec.mark.early(ptr)`: a mark made before inlining (amendment 20).
 /// Unlike the mark's own call it takes the pointer, which it does not
 /// capture.
@@ -499,8 +507,7 @@ static llvm::FunctionCallee earlyMarkFunction(llvm::Module &ir) {
     function->setDoesNotFreeMemory();
     function->setWillReturn();
     function->setNoSync();
-    function->setMemoryEffects(
-        llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::Mod));
+    function->setMemoryEffects(markEffects());
     function->addFnAttr(llvm::Attribute::NoMerge);
     function->addFnAttr("call-inline-cost", "0");
     function->addParamAttr(0, llvm::Attribute::getWithCaptureInfo(
@@ -1471,8 +1478,7 @@ llvm::FunctionCallee markFunction(llvm::Module &ir) {
     function->setDoesNotFreeMemory();
     function->setWillReturn();
     function->setNoSync();
-    function->setMemoryEffects(
-        llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::Mod));
+    function->setMemoryEffects(markEffects());
     function->addFnAttr(llvm::Attribute::NoMerge);
   }
   return callee;
