@@ -1,7 +1,9 @@
 // RFC 0052 amendment 22: a lambda that keeps the address of what its parameter
 // refers to, in a local it captured, is called where the function sees it: the
 // local points into what each call gives.
-// RUN: %weavec_cxx -std=c++23 %cxx_threads -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (C++20: Clang rejects every call of what libstdc++ 14's std::bind_front
+// returns in C++23.)
+// RUN: %weavec_cxx -std=c++20 %cxx_threads -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <algorithm>
 #include <functional>
 #include <memory>

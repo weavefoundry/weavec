@@ -173,6 +173,10 @@ struct Want {
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::vector<const clang::Decl *> because = {};
+  /// What is written where nothing can be for the rest.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::shared_ptr<const Want> otherwise = {};
 };
 
 class FixPlanner;
