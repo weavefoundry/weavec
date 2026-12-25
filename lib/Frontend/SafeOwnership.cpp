@@ -1033,10 +1033,50 @@ private:
     return {};
   }
 
+  /// The arm `p` of `p ? p : NULL`, or of `p == NULL ? NULL : p`: the whole
+  /// is `p`. Null for any other.
+  [[nodiscard]] const clang::Expr *
+  sameWhenNull(const clang::ConditionalOperator &conditional) const {
+    const auto null = [&](const clang::Expr *value) {
+      return value->isNullPointerConstant(
+                 ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+             clang::Expr::NPCK_NotNull;
+    };
+    const clang::Expr *arm = conditional.getTrueExpr();
+    const clang::Expr *other = conditional.getFalseExpr();
+    const clang::Expr *tested = conditional.getCond()->IgnoreParenImpCasts();
+    while (const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(tested)) {
+      if (negated->getOpcode() != clang::UO_LNot)
+        return nullptr;
+      std::swap(arm, other);
+      tested = negated->getSubExpr()->IgnoreParenImpCasts();
+    }
+    if (const auto *compared = llvm::dyn_cast<clang::BinaryOperator>(tested)) {
+      if (!compared->isEqualityOp())
+        return nullptr;
+      if (compared->getOpcode() == clang::BO_EQ)
+        std::swap(arm, other);
+      if (null(compared->getRHS()))
+        tested = compared->getLHS()->IgnoreParenImpCasts();
+      else if (null(compared->getLHS()))
+        tested = compared->getRHS()->IgnoreParenImpCasts();
+      else
+        return nullptr;
+    }
+    const clang::VarDecl *local = localOf(tested);
+    if (local == nullptr || !null(other))
+      return nullptr;
+    const clang::Expr *value = throughValue(arm);
+    while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(value))
+      value = throughValue(cast->getSubExpr());
+    return localOf(value) == local ? arm : nullptr;
+  }
+
   /// The expression whose value `expression` has: the last of a comma's or
-  /// of a statement expression's, and `a` for the `a` of `a ?: b`.
-  [[nodiscard]] static const clang::Expr *
-  throughValue(const clang::Expr *expression) {
+  /// of a statement expression's, `a` for the `a` of `a ?: b`, and `p` for
+  /// `strcpy(p, s)` and for `p ? p : NULL`.
+  [[nodiscard]] const clang::Expr *
+  throughValue(const clang::Expr *expression) const {
     const clang::Expr *e = expression->IgnoreParens();
     while (true) {
       const clang::Expr *next = nullptr;
@@ -1049,6 +1089,11 @@ private:
                statement != nullptr && !statement->getSubStmt()->body_empty())
         next =
             llvm::dyn_cast<clang::Expr>(statement->getSubStmt()->body_back());
+      else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e))
+        next = resultArgument(*call);
+      else if (const auto *conditional =
+                   llvm::dyn_cast<clang::ConditionalOperator>(e))
+        next = sameWhenNull(*conditional);
       if (next == nullptr)
         return e;
       e = next->IgnoreParens();
@@ -3199,8 +3244,8 @@ private:
 
   /// The value of a struct expression: an initializer list, a load, or what
   /// else makes one.
-  [[nodiscard]] static const clang::Expr *
-  recordValue(const clang::Expr *expression) {
+  [[nodiscard]] const clang::Expr *
+  recordValue(const clang::Expr *expression) const {
     const clang::Expr *e = throughValue(expression);
     while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
       if (cast->getCastKind() == clang::CK_LValueToRValue) {
@@ -3518,6 +3563,13 @@ private:
               llvm::dyn_cast<clang::ConditionalOperator>(parent);
           conditional != nullptr && conditional->getCond() != child &&
           classify(conditional).kind == Value::Kind::OwnedCall) {
+        child = parent;
+        parent = parents.getParent(child);
+        continue;
+      }
+      // `strcpy(f(), s)`, which gives back what it is given.
+      if (const auto *outer = llvm::dyn_cast<clang::CallExpr>(parent);
+          outer != nullptr && resultArgument(*outer) == child) {
         child = parent;
         parent = parents.getParent(child);
         continue;

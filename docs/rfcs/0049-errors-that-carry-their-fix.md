@@ -1197,6 +1197,15 @@ building it and from what the gates found. They override the body.
     so a wrong bound is an error or a trap, not a hole; holding back the
     likely fixes on a header's declarations to round 2, or surveying once
     with the wants, is future work.
+20. **Notes that can be followed.** The choice WEAVEC_ALIASED is offered
+    only where the class can have it: for an object reached through a plain
+    pointer kept in memory, of a class of the program that owns no storage
+    that changes type in place. For one reached through a
+    `std::shared_ptr`, the note proposes a `weavec::cell<...>` for what
+    changes (RFC 0060), whose `write()` checks when it runs. "or keep this
+    function WEAVEC_GUARDED" is gone from the notes of Safe C++'s rules but
+    the coroutine's, which has no other way. The loop over a range that is
+    no variable is named as it is written (`the loop over 'holder.rows'`).
 
 ## Measured gates
 

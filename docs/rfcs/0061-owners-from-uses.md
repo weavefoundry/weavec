@@ -101,6 +101,10 @@ As an owner, `lz4fRead` leaks on every other path. Those errors name it and
 have no fix, so the fix is withdrawn, and the error at the wrong release is
 what is left.
 
+A result is not proposed when the function also stores what it returns in a
+place that is not a local (a `search` that adds a missing node and returns
+it): the block's owner is that place.
+
 None is proposed for what points to `const` and is stored in an owner: that
 is a text the caller lends, and the program needs a copy. Nor for a library
 function, an address, a literal or a pointer inside a block.

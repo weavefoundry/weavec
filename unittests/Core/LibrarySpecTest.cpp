@@ -107,7 +107,8 @@ static std::string renderResult(const LibraryEntry &entry) {
     if (entry.resultBytes)
       return "ptr bytes=" + entry.resultBytes->str();
     if (entry.resultOf)
-      return "ptr of=a" + std::to_string(*entry.resultOf);
+      return std::string(entry.resultIsArgument ? "ptr is=a" : "ptr of=a") +
+             std::to_string(*entry.resultOf);
     if (entry.resultTable)
       return "ptr table=" + std::to_string(entry.resultTable->below) + "," +
              std::to_string(entry.resultTable->from);
@@ -737,16 +738,16 @@ static constexpr auto HeapExpectations = std::to_array<Expectation>({
 // <string.h>, <strings.h>: C17 7.24, POSIX, glibc and BSD extensions.
 static constexpr auto StringExpectations = std::to_array<Expectation>({
     {"memcpy", "W bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
-     "ptr of=a0",
+     "ptr is=a0",
      "disjoint=0/1/a2 chk=__builtin___memcpy_chk:0/1/2/size "
      "chk=__memcpy_chk:0/1/2/size"},
     {"memmove", "W bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
-     "ptr of=a0",
+     "ptr is=a0",
      "chk=__builtin___memmove_chk:0/1/2/size chk=__memmove_chk:0/1/2/size"},
-    {"memset", "W bytes=a2 nullable-if=a2, int, int", "ptr of=a0",
+    {"memset", "W bytes=a2 nullable-if=a2, int, int", "ptr is=a0",
      "fills=a1 chk=__builtin___memset_chk:0/1/2/size "
      "chk=__memset_chk:0/1/2/size"},
-    {"memset_explicit", "W bytes=a2 nullable-if=a2, int, int", "ptr of=a0",
+    {"memset_explicit", "W bytes=a2 nullable-if=a2, int, int", "ptr is=a0",
      "fills=a1"},
     {"memcmp", "R bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
      "int", ""},
@@ -765,13 +766,13 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
      "ptr of=a0",
      "disjoint=0/1/min(a3,strlen(a1)+1) "
      "chk=__builtin___memccpy_chk:0/1/2/3/size"},
-    {"strcpy", "W bytes=strlen(a1)+1, R str", "ptr of=a0",
+    {"strcpy", "W bytes=strlen(a1)+1, R str", "ptr is=a0",
      "disjoint=0/1/strlen(a1)+1 wrapper=strcpy "
      "chk=__builtin___strcpy_chk:0/1/size chk=__strcpy_chk:0/1/size"},
     {"strncpy",
      "W bytes=a2 nullable-if=a2, R bytes=min(a2,strlen(a1)+1) nullable-if=a2, "
      "int",
-     "ptr of=a0",
+     "ptr is=a0",
      "disjoint=0/1/min(a2,strlen(a1)+1) chk=__builtin___strncpy_chk:0/1/2/size "
      "chk=__strncpy_chk:0/1/2/size"},
     {"stpcpy", "W bytes=strlen(a1)+1, R str", "ptr of=a0",
@@ -785,13 +786,13 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
      "disjoint=0/1/min(a2,strlen(a1)+1) chk=__builtin___stpncpy_chk:0/1/2/size "
      "chk=__stpncpy_chk:0/1/2/size "
      "chk=__stpncpy:0/1/2"},
-    {"strcat", "RW str bytes=strlen(a0)+strlen(a1)+1, R str", "ptr of=a0",
+    {"strcat", "RW str bytes=strlen(a0)+strlen(a1)+1, R str", "ptr is=a0",
      "disjoint=0/1/strlen(a0)+strlen(a1)+1 wrapper=strcat "
      "chk=__builtin___strcat_chk:0/1/size chk=__strcat_chk:0/1/size"},
     {"strncat",
      "RW str bytes=strlen(a0)+min(a2,strlen(a1))+1, R "
      "bytes=min(a2,strlen(a1)+1) nullable-if=a2, int",
-     "ptr of=a0",
+     "ptr is=a0",
      "disjoint=0/1/strlen(a0)+min(a2,strlen(a1))+1 "
      "chk=__builtin___strncat_chk:0/1/2/size chk=__strncat_chk:0/1/2/size"},
     {"strlcpy", "W bytes=a2 nullable-if=a2, R str, int", "int value=strlen(a1)",
@@ -1462,24 +1463,24 @@ static constexpr auto WideExpectations = std::to_array<Expectation>({
     {"wcslen", "R str", "int value=strlen(a0)", "wide"},
     {"wcsnlen", "R count=min(a1,strlen(a0)+1) nullable-if=a1, int",
      "int value=min(a1,strlen(a0))", "wide"},
-    {"wcscpy", "W count=strlen(a1)+1, R str", "ptr of=a0",
+    {"wcscpy", "W count=strlen(a1)+1, R str", "ptr is=a0",
      "wide chk=__wcscpy_chk:0/1/size"},
     {"wcsncpy",
      "W count=a2 nullable-if=a2, R count=min(a2,strlen(a1)+1) nullable-if=a2, "
      "int",
-     "ptr of=a0", "wide chk=__wcsncpy_chk:0/1/2/size"},
+     "ptr is=a0", "wide chk=__wcsncpy_chk:0/1/2/size"},
     {"wcpcpy", "W count=strlen(a1)+1, R str", "ptr of=a0",
      "wide chk=__wcpcpy_chk:0/1/size"},
     {"wcpncpy",
      "W count=a2 nullable-if=a2, R count=min(a2,strlen(a1)+1) nullable-if=a2, "
      "int",
      "ptr of=a0", "wide chk=__wcpncpy_chk:0/1/2/size"},
-    {"wcscat", "RW str count=strlen(a0)+strlen(a1)+1, R str", "ptr of=a0",
+    {"wcscat", "RW str count=strlen(a0)+strlen(a1)+1, R str", "ptr is=a0",
      "wide chk=__wcscat_chk:0/1/size"},
     {"wcsncat",
      "RW str count=strlen(a0)+min(a2,strlen(a1))+1, R "
      "count=min(a2,strlen(a1)+1) nullable-if=a2, int",
-     "ptr of=a0", "wide chk=__wcsncat_chk:0/1/2/size"},
+     "ptr is=a0", "wide chk=__wcsncat_chk:0/1/2/size"},
     {"wcscmp", "R str, R str", "int", "wide"},
     {"wcsncmp",
      "R count=min(a2,strlen(a0)+1) nullable-if=a2, R "
@@ -1503,10 +1504,10 @@ static constexpr auto WideExpectations = std::to_array<Expectation>({
     {"wcswidth", "R count=min(a1,strlen(a0)+1) nullable-if=a1, int", "int",
      "wide"},
     {"wmemcpy", "W count=a2 nullable-if=a2, R count=a2 nullable-if=a2, int",
-     "ptr of=a0", "wide chk=__wmemcpy_chk:0/1/2/size"},
+     "ptr is=a0", "wide chk=__wmemcpy_chk:0/1/2/size"},
     {"wmemmove", "W count=a2 nullable-if=a2, R count=a2 nullable-if=a2, int",
-     "ptr of=a0", "wide chk=__wmemmove_chk:0/1/2/size"},
-    {"wmemset", "W count=a2 nullable-if=a2, int, int", "ptr of=a0",
+     "ptr is=a0", "wide chk=__wmemmove_chk:0/1/2/size"},
+    {"wmemset", "W count=a2 nullable-if=a2, int, int", "ptr is=a0",
      "wide chk=__wmemset_chk:0/1/2/size"},
     {"wmemcmp", "R count=a2 nullable-if=a2, R count=a2 nullable-if=a2, int",
      "int", "wide"},

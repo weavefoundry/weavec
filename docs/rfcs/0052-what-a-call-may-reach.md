@@ -816,6 +816,35 @@ building it and from what S0 and the gates found. They override the body.
     switch of alternative: RFC 0044 ends borrows only at changes of objects
     that hold owners. Found while writing the tests; future work with the
     other storage that changes type in place.
+13. **A copy of a view is a view of the same (§6, §4.1).** A value a member
+    function of the program returns whose class cannot name what the object
+    owns, but can name what the object's own views do, holds those views'
+    loans and none of the object (`Token next() const` of a lexer over a
+    `std::string_view`; `Line line() const { return line_; }`). A call that
+    may write through a view it reaches ends only the borrows of what such a
+    view could name and an object of a type that is not `const` could own.
+    A view given by reference to a member function of the program, its
+    implicit assignment included, is stored: `token = Token{text, 1}` gave
+    `token` nothing, and a use after `text` died was accepted.
+14. **A lambda the function wrote, capture by capture (§5.1).** A call of one
+    ends the borrows into what it changes through a capture, but not the
+    borrow the capture itself holds, nor the lambda's: `run` that calls
+    `engine->print()`, on an engine that borrows `out`, can be called twice,
+    as `engine->print()` can. A borrow another capture holds of the same
+    object ends (`[&] { v.push_back(1); return view[0]; }`). A lambda one
+    captures is read the same way. A write of a number (`frame.next += 2`)
+    changes no owner and ends no borrow, and what a view of `const` points
+    to is not changed through it.
+15. **A lambda that stores a view (§5.1).** `[&] { last = names[0]; }` gave
+    `last` nothing, and a use after `names` was cleared was accepted. A view
+    the body assigns, or passes where a callee may store one (a member
+    function that is not `const`, an out parameter), holds after each call
+    what the storing expression names: the other captures, through the
+    body's locals, `*this`, and, for a parameter of the lambda, what the
+    call gives it or the library function it is passed to is given. A
+    function of the program it is passed to may give it a view of its own
+    local, so a lambda that stores its parameter is `escape` there, as one
+    is in Rust: keep a copy, or return what was found.
 
 ## Measured gates
 

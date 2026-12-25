@@ -1119,6 +1119,20 @@ building it and from what the gates found. They override the body.
     its pointer; and a C++ unit's classes' bounds, rule K and the agreement
     of declarations are checked in safe code only, so that a guarded unit
     keeps compiling whatever its classes say, as a C unit does.
+21. **`owner-path` follows the shared pointer, not how it was written (§5.2,
+    W).** The rule read the expression for a `->` or `*` on a named
+    `std::shared_ptr`, and missed `(*std::get_if<std::shared_ptr<List>>(
+    &v))->items`, `lists[0]->items`, a member of a range-`for`'s element
+    and an iterator's `second`. A borrow now remembers that it was taken
+    through a shared pointer: what a call returns by reference, pointer or
+    view was, when its argument reaches the result's type only through one.
+    A shared pointer the function made and has not given away
+    (`auto list = std::make_shared<List>()`, filled and then returned) is
+    still its only holder.
+22. **A member that locks itself (§5.2, W).** `env->names.add("a")`, where
+    `names` is of a class that locks its members (RFC 0046 §6), is a change
+    under a lock whatever reaches `env`: the rule asks of the member, or a
+    member it is in, what it asked of the whole object.
 
 ## Measured gates
 

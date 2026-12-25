@@ -90,6 +90,9 @@
 #                    These are what a declared contract's result lowers to
 #                    (WEAVEC_FOREIGN, section 4.1); a row of this file says
 #                    them where they hold.
+#   ptr:is(aN)       the result is argument N itself: a block it owns goes
+#                    where the result goes (`strcpy(malloc(n), s)`, RFC 0043
+#                    section 2). It is ptr:of(aN) too.
 #   ptr:table(M,N)   the result points to a pointer into a table of the
 #                    library's, which has M bytes before the place it points
 #                    to and N from there on. Safe code that indexes the table
@@ -326,14 +329,14 @@ backtrace_symbols_fd (r:bytes(a1*8), int, int) -> void;
 #============================================================================
 
 memcpy (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr:of(a0) disjoint(0,1,a2) chk(__builtin___memcpy_chk:0,1,2,size) \
+    ptr:is(a0) disjoint(0,1,a2) chk(__builtin___memcpy_chk:0,1,2,size) \
     chk(__memcpy_chk:0,1,2,size);
 memmove (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr:of(a0) chk(__builtin___memmove_chk:0,1,2,size) \
+    ptr:is(a0) chk(__builtin___memmove_chk:0,1,2,size) \
     chk(__memmove_chk:0,1,2,size);
-memset (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0) fills(a1) \
+memset (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:is(a0) fills(a1) \
     chk(__builtin___memset_chk:0,1,2,size) chk(__memset_chk:0,1,2,size);
-memset_explicit (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0) fills(a1);
+memset_explicit (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:is(a0) fills(a1);
 memcmp (r:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
     int;
 # RFC 0038 section 2: memchr reads up to the match, or all n bytes.
@@ -352,11 +355,11 @@ memccpy (w:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), \
     r:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), int, int) -> ptr:of(a0) \
     disjoint(0,1,min(a3,strlen(a1)+1)) \
     chk(__builtin___memccpy_chk:0,1,2,3,size);
-strcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:of(a0) disjoint(0,1,strlen(a1)+1) \
+strcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:is(a0) disjoint(0,1,strlen(a1)+1) \
     wrapper(strcpy) chk(__builtin___strcpy_chk:0,1,size) \
     chk(__strcpy_chk:0,1,size);
 strncpy (w:bytes(a2):null-if-zero(a2), \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
     chk(__builtin___strncpy_chk:0,1,2,size) chk(__strncpy_chk:0,1,2,size);
 stpcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:of(a0) disjoint(0,1,strlen(a1)+1) \
@@ -367,11 +370,11 @@ stpncpy (w:bytes(a2):null-if-zero(a2), \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
     chk(__builtin___stpncpy_chk:0,1,2,size) chk(__stpncpy_chk:0,1,2,size) \
     chk(__stpncpy:0,1,2);
-strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:of(a0) \
+strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:is(a0) \
     disjoint(0,1,strlen(a0)+strlen(a1)+1) wrapper(strcat) \
     chk(__builtin___strcat_chk:0,1,size) chk(__strcat_chk:0,1,size);
 strncat (rw:bytes(strlen(a0)+min(a2,strlen(a1))+1):str, \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     disjoint(0,1,strlen(a0)+min(a2,strlen(a1))+1) \
     chk(__builtin___strncat_chk:0,1,2,size) chk(__strncat_chk:0,1,2,size);
 # BSD, glibc 2.38: the whole source is read to compute the result.
@@ -1119,18 +1122,18 @@ fts_set (rw, rw, int) -> int;
 wcslen (r:str) -> int:value(strlen(a0)) wide;
 wcsnlen (r:count(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> \
     int:value(min(a1,strlen(a0))) wide;
-wcscpy (w:count(strlen(a1)+1), r:str) -> ptr:of(a0) chk(__wcscpy_chk:0,1,size) wide;
+wcscpy (w:count(strlen(a1)+1), r:str) -> ptr:is(a0) chk(__wcscpy_chk:0,1,size) wide;
 wcsncpy (w:count(a2):null-if-zero(a2), \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     chk(__wcsncpy_chk:0,1,2,size) wide;
 wcpcpy (w:count(strlen(a1)+1), r:str) -> ptr:of(a0) chk(__wcpcpy_chk:0,1,size) wide;
 wcpncpy (w:count(a2):null-if-zero(a2), \
     r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     chk(__wcpncpy_chk:0,1,2,size) wide;
-wcscat (rw:count(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:of(a0) \
+wcscat (rw:count(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:is(a0) \
     chk(__wcscat_chk:0,1,size) wide;
 wcsncat (rw:count(strlen(a0)+min(a2,strlen(a1))+1):str, \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     chk(__wcsncat_chk:0,1,2,size) wide;
 wcscmp (r:str, r:str) -> int wide;
 wcsncmp (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
@@ -1149,10 +1152,10 @@ wcscspn (r:scan, r:str) -> int wide;
 wcstok (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) wide;
 wcswidth (r:count(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> int wide;
 wmemcpy (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr:of(a0) chk(__wmemcpy_chk:0,1,2,size) wide;
+    ptr:is(a0) chk(__wmemcpy_chk:0,1,2,size) wide;
 wmemmove (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr:of(a0) chk(__wmemmove_chk:0,1,2,size) wide;
-wmemset (w:count(a2):null-if-zero(a2), int, int) -> ptr:of(a0) \
+    ptr:is(a0) chk(__wmemmove_chk:0,1,2,size) wide;
+wmemset (w:count(a2):null-if-zero(a2), int, int) -> ptr:is(a0) \
     chk(__wmemset_chk:0,1,2,size) wide;
 wmemcmp (r:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
     int wide;

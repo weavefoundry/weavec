@@ -1223,7 +1223,12 @@ building it and from what the gates found. They override the body.
     `ir-strings.c`; `rt_test`'s `placed-slots` and `pool-pairs` are
     `pool-keeps-many` and `string-entry` (the pair benchmark is not a
     test); `cxx-bounds.cpp` gained no case.
-18. **The process's arguments are not a frame (§7, issue 95).** The escape
+18. **What is not kept (§4).** A view made from a pointer
+    (`std::span(argv, argc)`) keeps nothing: the flow follows what it points
+    to. A container keeps a pointer it stores, not a pointer to the elements
+    it copies (`std::vector<char *>(argv, argv + argc)`). A function's
+    address outlives everything, and what `main` is given too.
+19. **The process's arguments are not a frame (§7, issue 95).** The escape
     check took every address between the main thread's stack's ends, and
     glibc gives a top rounded up to a page: the strings of `argv` and of the
     environment, which the kernel puts above the first frame, were below it

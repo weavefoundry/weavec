@@ -363,7 +363,7 @@ int hole() {
   std::optional<decltype(l)> o = l;
   const std::string &s = std::get<std::string>(v);
   (*o)();
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call of '* o', which may change what '* o' holds, 'v' [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call of '*o', which may change what '*o' holds, 'v' [weavec-safe:stale-borrow]}}
 }
 } // namespace t56_optional_lambda
 

@@ -1842,7 +1842,9 @@ struct FixPlanner::Impl {
     } else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
       add(member->getMemberDecl());
     } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
-      if (const clang::FunctionDecl *callee = call->getDirectCallee())
+      if (const clang::Expr *given = resultArgument(*call))
+        owners(given, function, depth, found);
+      else if (const clang::FunctionDecl *callee = call->getDirectCallee())
         add(callee);
     } else if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
@@ -1876,6 +1878,39 @@ struct FixPlanner::Impl {
            hasAnnotation(annotationsOf(type, ast), annotation);
   }
 
+  /// Whether `function` returns a pointer that it also stores somewhere: the
+  /// block has its owner there, and what is returned is a reference to it.
+  static bool storesResult(const clang::FunctionDecl &function) {
+    struct Results : clang::RecursiveASTVisitor<Results> {
+      std::set<const clang::ValueDecl *> returned;
+      std::set<const clang::ValueDecl *> stored;
+      static const clang::ValueDecl *named(const clang::Expr *value) {
+        const auto *reference = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
+            value == nullptr ? nullptr : value->IgnoreParenCasts());
+        return reference == nullptr ? nullptr : reference->getDecl();
+      }
+      bool VisitReturnStmt(clang::ReturnStmt *statement) {
+        returned.insert(named(statement->getRetValue()));
+        return true;
+      }
+      bool VisitBinaryOperator(clang::BinaryOperator *binary) {
+        const auto *target =
+            llvm::dyn_cast_or_null<clang::VarDecl>(named(binary->getLHS()));
+        if (binary->getOpcode() == clang::BO_Assign &&
+            (target == nullptr || !target->hasLocalStorage()))
+          stored.insert(named(binary->getRHS()));
+        return true;
+      }
+    } results;
+    // A visitor takes a mutable body, and does not change it.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    results.TraverseStmt(const_cast<clang::Stmt *>(function.getBody()));
+    results.returned.erase(nullptr);
+    return llvm::any_of(results.returned, [&](const clang::ValueDecl *each) {
+      return results.stored.contains(each);
+    });
+  }
+
   /// Whether `value` is a call that gives its caller a block.
   bool givesOwner(const clang::Expr *value) const {
     const auto *call =
@@ -1884,6 +1919,8 @@ struct FixPlanner::Impl {
         call == nullptr ? nullptr : call->getDirectCallee();
     if (callee == nullptr)
       return false;
+    if (const clang::Expr *given = resultArgument(*call))
+      return givesOwner(given);
     if (hasAnnotation(annotationsOf(callee->getReturnType(), ast),
                       OwnedAnnotation))
       return true;
@@ -2021,6 +2058,10 @@ struct FixPlanner::Impl {
                              const clang::FunctionDecl *function,
                              std::vector<std::string> &subjects) {
     Owners reached;
+    if (const auto *result =
+            llvm::dyn_cast_or_null<clang::FunctionDecl>(want.declaration);
+        result != nullptr && result->hasBody() && storesResult(*result))
+      return {};
     if (want.declaration != nullptr)
       reached.declared.push_back(
           {.declaration = want.declaration, .depth = want.depth});
