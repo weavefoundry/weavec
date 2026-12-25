@@ -43,6 +43,7 @@
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/FormatVariadic.h"
 
 #include <map>
 #include <set>
@@ -416,6 +417,17 @@ private:
     return "'" + name + "'";
   }
 
+  /// A variable's name; of a structured binding, the names it binds.
+  [[nodiscard]] static std::string nameOf(const clang::VarDecl &variable) {
+    const auto *bound = llvm::dyn_cast<clang::DecompositionDecl>(&variable);
+    if (bound == nullptr)
+      return "'" + variable.getNameAsString() + "'";
+    std::string names;
+    for (const clang::BindingDecl *each : bound->bindings())
+      names += (names.empty() ? "" : ", ") + each->getNameAsString();
+    return "'[" + names + "]'";
+  }
+
   /// RFC 0046 §5: whether the range-for whose hidden variable this is only
   /// reads its range.
   [[nodiscard]] std::optional<bool>
@@ -430,6 +442,17 @@ private:
                type->getPointeeType().isConstQualified();
       }
     return std::nullopt;
+  }
+
+  /// The local a range-for's hidden variable iterates, if it is one.
+  [[nodiscard]] static const clang::VarDecl *
+  rangeLocal(const clang::VarDecl &variable) {
+    const auto *named = variable.getInit() == nullptr
+                            ? nullptr
+                            : llvm::dyn_cast<clang::DeclRefExpr>(
+                                  variable.getInit()->IgnoreParenImpCasts());
+    return named == nullptr ? nullptr
+                            : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
   }
 
   /// The range a range-for's hidden variable iterates, as written.
@@ -460,7 +483,11 @@ private:
       return;
     const std::string owner = nameOf(end.root);
     const std::optional<std::string> loop = loopRange(variable);
-    const std::string name = "'" + variable.getNameAsString() + "'";
+    // (The loop over a local whose borrow ended the same way, reported.)
+    if (const clang::VarDecl *range = loop ? rangeLocal(variable) : nullptr;
+        range != nullptr && reported.contains({range, end.at.getRawEncoding()}))
+      return;
+    const std::string name = loop ? "'" + *loop + "'" : nameOf(variable);
     std::string message;
     std::string note;
     switch (end.why) {
@@ -595,7 +622,7 @@ private:
   [[nodiscard]] std::string heldBy(clang::QualType type) {
     type = type.getNonReferenceType();
     const clang::FieldDecl *member = kinds.borrowingMember(type);
-    if (member == nullptr)
+    if (member == nullptr || member->getParent()->isLambda())
       return "";
     return "; what " + typeName(type) + " borrows is in the member '" +
            member->getNameAsString() + "' of '" +
@@ -1118,6 +1145,102 @@ private:
     return llvm::isa_and_nonnull<clang::DeclStmt>(up);
   }
 
+  /// Where a view of a range, or an iterator of one, finds its elements: in
+  /// the range the view refers to, or, for a view of the elements of its
+  /// elements (`std::views::join`), in those. A view made from iterators
+  /// (`std::ranges::subrange`) is already in the range. What a view caches
+  /// after its `begin()` says nothing more. What a callable the view holds
+  /// captured stays what a call of it changes.
+  [[nodiscard]] Value inRange(const Flow &flow, const clang::Expr *expression) {
+    // (Not the base that declares `front()`.)
+    const clang::QualType type = expression->IgnoreParenImpCasts()->getType();
+    Value value = points(flow, expression);
+    if (!isRange(type))
+      return value;
+    if (kinds.cachesPosition(type))
+      value.loans = uncached(value.loans);
+    const Loans refers = std::exchange(value.loans, {});
+    for (const Loan &loan : refers) {
+      Value one;
+      one.loans.push_back(loan);
+      if (loan.depth != 0 || calledReaches(type, loan.root))
+        value.add(one);
+      value.add(one.inside());
+    }
+    const auto through = value.through;
+    for (unsigned level = CxxKinds::flattens(type); level != 0; --level)
+      value = value.inside();
+    value.through = through;
+    return value;
+  }
+
+  /// Whether a loan at `root` can be of what a callable in a view of a range
+  /// captured by reference, or through a view or a pointer.
+  [[nodiscard]] bool calledReaches(clang::QualType type, const Root &root,
+                                   unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || depth > 16)
+      return false;
+    if (record->isLambda())
+      return llvm::any_of(
+          record->captures(), [&](const clang::LambdaCapture &capture) {
+            if (capture.capturesThis())
+              return root.kind == RootKind::This;
+            if (!capture.capturesVariable())
+              return false;
+            const auto *variable =
+                llvm::dyn_cast<clang::VarDecl>(capture.getCapturedVar());
+            return variable == nullptr ||
+                   variable->getType()->isReferenceType() ||
+                   kinds.tracked(variable->getType()) ||
+                   variable->getCanonicalDecl() == root.variable();
+          });
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+    if (specialization != nullptr && isStandard(*record) &&
+        !CxxKinds::anyCallable(type))
+      return llvm::any_of(CxxKinds::typeArguments(*specialization),
+                          [&](clang::QualType argument) {
+                            return calledReaches(argument, root, depth + 1);
+                          });
+    return CxxKinds::anyCallable(type) && kinds.tracked(type);
+  }
+
+  /// An iterator of a view of a range: a class inside the view's.
+  [[nodiscard]] static bool rangeIterator(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return record != nullptr && rangeView(llvm::dyn_cast<clang::CXXRecordDecl>(
+                                    record->getDeclContext()));
+  }
+
+  /// Without the loans into what another of them points at.
+  [[nodiscard]] static Loans uncached(const Loans &loans) {
+    Loans shallow;
+    llvm::copy_if(loans, std::back_inserter(shallow), [&](const Loan &loan) {
+      return llvm::none_of(loans, [&](const Loan &other) {
+        return other.root == loan.root && other.depth < loan.depth;
+      });
+    });
+    return shallow;
+  }
+
+  /// A range, as a range-based `for` takes one, and not an iterator.
+  [[nodiscard]] bool isRange(clang::QualType type) const {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return false;
+    const clang::DeclarationName begin = &ast.Idents.get("begin");
+    const auto has = [&](const clang::CXXRecordDecl *each) {
+      return !each->lookup(begin).empty();
+    };
+    return has(record) ||
+           !record->forallBases(
+               [&](const clang::CXXRecordDecl *each) { return !has(each); });
+  }
+
   /// A borrow taken through `expression`, the object of a member call.
   /// Through a view that points elsewhere (an iterator, a
   /// `std::string_view`) it points where the view points. Through a view
@@ -1149,11 +1272,11 @@ private:
     }
     // An iterator of a view of a range (`std::views::filter`'s `begin()`) is
     // into the range the view refers to.
-    if (rangeView(type) && kinds.tracked(type) && !kinds.holdsOwners(type)) {
-      Value value = points(flow, expression);
-      value.add(value.inside());
-      return value;
-    }
+    if (rangeView(type) && kinds.tracked(type) && !kinds.holdsOwners(type))
+      return inRange(flow, expression);
+    // (And what the iterator gives is there, not in the iterator.)
+    if (rangeIterator(type) && kinds.tracked(type))
+      return points(flow, expression);
     if (kinds.pureView(type) && (CxxKinds::pointerClass(type) || !namesView))
       return points(flow, expression);
     // RFC 0053 §5: what erases its contents (a `std::any` holding a pointer
@@ -1648,10 +1771,8 @@ private:
     Value value;
     // What an algorithm finds in a view of a range is in the range.
     if (kinds.tracked(given) && !constructs && rangeView(given) &&
-        !rangeView(type)) {
-      value.add(points(flow, expression));
-      value.add(value.inside());
-    }
+        !rangeView(type))
+      value.add(inRange(flow, expression));
     const bool same = CxxKinds::related(given, type);
     // A copy or a move of a view; and what erases its contents copies them
     // in (`std::function`, `std::async`): it keeps their borrows, not
@@ -1987,8 +2108,9 @@ private:
   /// A view of `std::ranges`, which may refer to a range that owns its
   /// elements; an iterator is not one.
   [[nodiscard]] static bool rangeView(clang::QualType type) {
-    type = type.getNonReferenceType();
-    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    return rangeView(type.getNonReferenceType()->getAsCXXRecordDecl());
+  }
+  [[nodiscard]] static bool rangeView(const clang::CXXRecordDecl *record) {
     return record != nullptr && isLibrary(*record) &&
            llvm::isa<clang::NamespaceDecl>(
                record->getDeclContext()->getRedeclContext()) &&
@@ -4516,12 +4638,13 @@ private:
     if (record == lambda.getDefinition() || kinds.erased(type) || depth > 8)
       return true;
     if (const auto *specialization =
-            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record))
-      if (llvm::any_of(CxxKinds::typeArguments(*specialization),
-                       [&](clang::QualType argument) {
-                         return mayHold(argument, lambda, depth + 1);
-                       }))
-        return true;
+            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+        specialization != nullptr &&
+        llvm::any_of(CxxKinds::typeArguments(*specialization),
+                     [&](clang::QualType argument) {
+                       return mayHold(argument, lambda, depth + 1);
+                     }))
+      return true;
     return !isLibrary(*record) &&
            (llvm::any_of(record->bases(),
                          [&](const clang::CXXBaseSpecifier &base) {
@@ -6107,9 +6230,10 @@ private:
               : called(call.callee);
       if (passed && each.given)
         error(call.at, rule::Escape,
-              "the lambda keeps what " + by + " gives it in '" +
-                  each.into->getNameAsString() + "', and " + by +
-                  " may end it before it returns",
+              llvm::formatv("the lambda keeps what {0} gives it in {1}, and "
+                            "{0} may end it before it returns",
+                            by, nameOf(*each.into))
+                  .str(),
               lambda.getBeginLoc(),
               "keep a copy that owns its data ('std::string') or an index, or "
               "let " +
@@ -6564,7 +6688,7 @@ private:
             cached != nullptr && !loan.root.beyond && loan.depth == 0 &&
             flow.borrows.contains(cached)) {
           Value found;
-          found.loans = flow.borrows[cached].loans;
+          found.loans = uncached(flow.borrows[cached].loans);
           for (const Loan &inner : found.inside().loans)
             if (!llvm::is_contained(flow.borrows[cached].loans, inner))
               flow.borrows[cached].loans.push_back(inner);

@@ -323,6 +323,22 @@ public:
            });
   }
 
+  /// How many ranges deeper than those a view of a range is of its elements
+  /// are (the table's `flattens`: `v | std::views::join`).
+  [[nodiscard]] static unsigned flattens(clang::QualType type,
+                                         unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    const auto *view =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+    if (view == nullptr || depth > 16 || !isStandard(*view))
+      return 0;
+    unsigned inner = 0;
+    for (const clang::QualType argument : typeArguments(*view))
+      inner = std::max(inner, flattens(argument, depth + 1));
+    return inner + (tableIs(type, "flattens") ? 1 : 0);
+  }
+
   /// An object of `type` has a `mutable` member, which a `const` path can
   /// write.
   [[nodiscard]] bool holdsMutable(clang::QualType type, unsigned depth = 0) {

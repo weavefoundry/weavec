@@ -577,6 +577,9 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(
       table.classIs("std::ranges::__detail::_CachedPosition", "caches"));
   EXPECT_TRUE(table.classIs("std::ranges::__non_propagating_cache", "caches"));
+  EXPECT_TRUE(table.classIs("std::ranges::join_view", "flattens"));
+  EXPECT_TRUE(table.classIs("std::ranges::join_with_view", "flattens"));
+  EXPECT_FALSE(table.classIs("std::ranges::filter_view", "flattens"));
   EXPECT_TRUE(table.classMember("std::vector", "makes", "emplace_back"));
   EXPECT_FALSE(table.classMember("std::vector", "makes", "insert"));
   // Which additions leave the other elements alone (RFC 0044 §6,

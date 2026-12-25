@@ -8,7 +8,6 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
-#include <vector>
 
 struct User {
   long id = 0;
@@ -49,7 +48,7 @@ int main() {
   root->admin = 1;
   const long seen = directory.admins();
   std::printf("%ld\n", seen);
-  if (seen != 0)
+  if (seen != 0 || root->admin != 1)
     std::abort();
   return 0;
 }

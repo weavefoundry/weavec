@@ -200,7 +200,7 @@
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
 #              | 'lock' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
-#              | 'caches' | 'adds' '(' MEMBER { ',' MEMBER } ')'
+#              | 'caches' | 'flattens' | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
@@ -228,7 +228,8 @@
 #   that adds what it is assigned to the container its type names, which
 #   changes then and not when the iterator is made. caches: a part of a
 #   view of a range (std::views::filter) that keeps the position the view's
-#   begin() found, in the range. adds(...): the member functions of a
+#   begin() found, in the range. flattens: a view of the elements of each
+#   element of a range (std::views::join). adds(...): the member functions of a
 #   container that add elements and neither move nor change one that is
 #   there, so that references and iterators to those stay valid;
 #   rehashes(...): the same, but iterators do not. function NAME : spawns: a library function
@@ -1875,6 +1876,8 @@ class std::front_insert_iterator : inserts;
 class std::insert_iterator : inserts;
 class std::ranges::__detail::_CachedPosition : caches;
 class std::ranges::__non_propagating_cache : caches;
+class std::ranges::join_view : flattens;
+class std::ranges::join_with_view : flattens;
 function std::forward_as_tuple : reads;
 function std::ranges::adjacent_find : reads;
 function std::ranges::all_of : reads;

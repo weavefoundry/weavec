@@ -832,7 +832,9 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     was accepted. The view itself refers to the range, which it reads again,
     and stays valid; one that keeps the position its `begin()` found (the
     table's `caches`) holds a borrow of what the range owns after that
-    call. A local reference that keeps a temporary view alive
+    call. A view of the elements of a range's elements (the table's
+    `flattens`: `std::views::join`) finds them in those, so that a change
+    of one of them (`v[0].push_back(x)`) ends its iterators. A local reference that keeps a temporary view alive
     (`auto &&view = v | …`, the hidden variable of a loop) is that view.
     A reference to an object that could hold no view (the stream
     `out << text` returns) borrows nothing from a view beside it.

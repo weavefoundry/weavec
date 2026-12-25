@@ -53,7 +53,7 @@ public:
   void pointer() { std::unique_lock lock(mu_); auto p = std::make_unique<Runs>([this] { ++items_; }); lock.unlock(); p->go(); } // expected-error {{'p' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}}
   void leaves() { std::unique_lock lock(mu_); AtExit e([this] { ++items_; }); lock.unlock(); } // expected-error {{'e' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}}
   void in_time() { std::unique_lock lock(mu_); AtExit e([this] { ++items_; }); }
-  void view() { std::unique_lock lock(mu_); std::vector<int> v; auto r = v | std::views::filter([this](int i) { return i > items_; }); lock.unlock(); for (int x : r) use(x); } // expected-error {{'r' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}} expected-error {{'__range1' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}}
+  void view() { std::unique_lock lock(mu_); std::vector<int> v; auto r = v | std::views::filter([this](int i) { return i > items_; }); lock.unlock(); for (int x : r) use(x); } // expected-error {{'r' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}}
 
   // A thread does not hold it.
   void referred() { const std::lock_guard lock(mu_); auto &x = items_; std::jthread t([&x] { ++x; }); } // expected-error {{'x' is used under the lock 'lock', which the thread does not hold [weavec-safe:thread-share]}}

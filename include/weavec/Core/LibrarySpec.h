@@ -345,7 +345,8 @@ public:
   /// `guard(shared)`, `shareable`, `checked` (a view whose element access
   /// and slicing the library's hardening checks: RFC 0050 §2), `inserts`
   /// (what is assigned through it is added to a container), `caches` (a
-  /// part of a view that keeps a position in the range).
+  /// part of a view that keeps a position in the range), `flattens` (a view
+  /// of the elements of a range's elements).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
