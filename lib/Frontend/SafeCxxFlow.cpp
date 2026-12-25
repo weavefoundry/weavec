@@ -856,6 +856,37 @@ private:
     return {};
   }
 
+  /// What the pointer in the place `inner` names points at.
+  [[nodiscard]] Value loaded(const Flow &flow, const clang::Expr *inner) {
+    // A pointer read from a place: a local's is what the flow follows;
+    // a borrowed member's or a capture's is its object's; any other was
+    // loaded from memory, and is a reference.
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(inner)) {
+      const clang::VarDecl *variable = variableOf(*named);
+      if (variable != nullptr && variable->hasLocalStorage() &&
+          !typeOf(*variable)->isReferenceType())
+        return borrowOf(flow, *variable);
+    }
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(inner))
+      if (const auto *field =
+              llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+          field != nullptr &&
+          (field->getParent()->isLambda() ||
+           hasAnnotation(annotationsOf(field->getType(), ast),
+                         BorrowedAnnotation)))
+        return viewOf(flow, member->isArrow()
+                                ? pointee(flow, member->getBase())
+                                : object(flow, member->getBase()));
+    // RFC 0053 §5: a pointer kept in a local the flow follows (a member
+    // of a `std::pair`, an element of a `std::vector<T *>`, what a
+    // `std::optional<T *>` holds) points where the local's loans do.
+    if (const Value within = heldIn(flow, inner); !within.loans.empty())
+      return within;
+    Value value;
+    value.reference = true;
+    return value;
+  }
+
   /// What a pointer points at.
   [[nodiscard]] Value pointee(const Flow &flow, const clang::Expr *expression) {
     expression = strip(expression);
@@ -878,34 +909,12 @@ private:
       default:
         return pointee(flow, inner);
       }
-      // A pointer read from a place: a local's is what the flow follows;
-      // a borrowed member's or a capture's is its object's; any other was
-      // loaded from memory, and is a reference.
-      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(inner)) {
-        const clang::VarDecl *variable = variableOf(*named);
-        if (variable != nullptr && variable->hasLocalStorage() &&
-            !typeOf(*variable)->isReferenceType())
-          return borrowOf(flow, *variable);
-      }
-      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(inner))
-        if (const auto *field =
-                llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
-            field != nullptr &&
-            (field->getParent()->isLambda() ||
-             hasAnnotation(annotationsOf(field->getType(), ast),
-                           BorrowedAnnotation)))
-          return viewOf(flow, member->isArrow()
-                                  ? pointee(flow, member->getBase())
-                                  : object(flow, member->getBase()));
-      // RFC 0053 §5: a pointer kept in a local the flow follows (a member
-      // of a `std::pair`, an element of a `std::vector<T *>`, what a
-      // `std::optional<T *>` holds) points where the local's loans do.
-      if (const Value within = heldIn(flow, inner); !within.loans.empty())
-        return within;
-      Value value;
-      value.reference = true;
-      return value;
+      return loaded(flow, inner);
     }
+    // (A pointer taken by reference: a capture, `push_back(p)`.)
+    if (expression->getType()->isPointerType() &&
+        llvm::isa<clang::DeclRefExpr, clang::MemberExpr>(expression))
+      return loaded(flow, expression);
     if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(expression)) {
       if (unary->getOpcode() == clang::UO_AddrOf)
         return object(flow, unary->getSubExpr());
@@ -3308,6 +3317,8 @@ private:
               at = call;
               break;
             }
+            if (numbers && pointer && shift == 0 && keptUnread(*call, *at))
+              return true;
             return passedConst(parameter, pointer);
           }
         if (at == call)
@@ -3339,10 +3350,19 @@ private:
         continue;
       }
       if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(up)) {
-        if (binary->isAssignmentOp())
-          return binary->getRHS()->IgnoreParens() == at &&
-                 (!pointer ||
-                  binary->getType()->getPointeeType().isConstQualified());
+        if (binary->isAssignmentOp()) {
+          if (binary->getRHS()->IgnoreParens() != at)
+            return false;
+          if (!pointer ||
+              binary->getType()->getPointeeType().isConstQualified())
+            return true;
+          const auto *kept = llvm::dyn_cast<clang::DeclRefExpr>(
+              binary->getLHS()->IgnoreParens());
+          const clang::VarDecl *into =
+              kept == nullptr ? nullptr : variableOf(*kept);
+          return numbers && into != nullptr && into->hasLocalStorage() &&
+                 readThrough(*binary, *into, depth);
+        }
         if (binary->getOpcode() == clang::BO_Comma &&
             binary->getLHS()->IgnoreParens() == at)
           return true;
@@ -3374,7 +3394,7 @@ private:
         continue;
       }
       if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(up))
-        return declaredConst(*declaration, at, pointer);
+        return declaredConst(*declaration, at, pointer, depth, numbers);
       if (const auto *capturing = llvm::dyn_cast<clang::LambdaExpr>(up))
         return capturedConst(*capturing, at, depth, numbers);
       if (llvm::isa<clang::ReturnStmt, clang::InitListExpr,
@@ -3383,6 +3403,91 @@ private:
       return !llvm::isa<clang::Expr>(up);
     }
     return false;
+  }
+
+  /// The body of the outermost lambda `at` is in, or of the function.
+  [[nodiscard]] const clang::Stmt *enclosing(const clang::Stmt &at) const {
+    const clang::Stmt *within = function.getBody();
+    for (const clang::Stmt *up = &at; up != nullptr; up = parents.getParent(up))
+      if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(up))
+        within = lambda->getBody();
+    return within;
+  }
+
+  /// Every use of `variable` in `within` satisfies `use`.
+  template <typename Use>
+  [[nodiscard]] static bool everyUse(const clang::Stmt *within,
+                                     const clang::VarDecl &variable,
+                                     const Use &use) {
+    if (within == nullptr)
+      return true;
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(within))
+      if (const clang::VarDecl *of = variableOf(*named);
+          of != nullptr &&
+          of->getCanonicalDecl() == variable.getCanonicalDecl() && !use(*named))
+        return false;
+    return llvm::all_of(within->children(), [&](const clang::Stmt *child) {
+      return everyUse(child, variable, use);
+    });
+  }
+
+  /// What `variable`, a reference or a pointer, refers to is only read (or a
+  /// number in it written) where the lambda around `at` uses it. One that is
+  /// being looked at already is, as far as its other uses go.
+  [[nodiscard]] bool readThrough(const clang::Stmt &at,
+                                 const clang::VarDecl &variable,
+                                 unsigned depth) {
+    if (!reading.insert(variable.getCanonicalDecl()).second)
+      return true;
+    const bool pointer = variable.getType()->isPointerType();
+    const bool reads =
+        everyUse(enclosing(at), variable, [&](const clang::DeclRefExpr &use) {
+          return (pointer && reassigned(use)) ||
+                 constUse(&use, false, pointer, depth, /*numbers=*/true);
+        });
+    reading.erase(variable.getCanonicalDecl());
+    return reads;
+  }
+
+  /// A pointer used only to be given another object to point to.
+  [[nodiscard]] bool reassigned(const clang::DeclRefExpr &use) const {
+    const auto *assignment = llvm::dyn_cast_or_null<clang::BinaryOperator>(
+        parents.getParentIgnoreParens(&use));
+    return assignment != nullptr &&
+           assignment->getOpcode() == clang::BO_Assign &&
+           assignment->getLHS()->IgnoreParens() == &use;
+  }
+
+  /// `adds` adds the pointer `given` to a local container of the library
+  /// whose elements the lambda around it does not use.
+  [[nodiscard]] bool keptUnread(const clang::CallExpr &adds,
+                                const clang::Expr &given) {
+    const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&adds);
+    const auto *named =
+        member == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::DeclRefExpr>(
+                  member->getImplicitObjectArgument()->IgnoreParenImpCasts());
+    const clang::VarDecl *into =
+        named == nullptr ? nullptr : variableOf(*named);
+    if (into == nullptr || !into->hasLocalStorage() ||
+        !given.getType()->isPointerType() ||
+        !CxxKinds::memberIs(*member->getMethodDecl(),
+                            into->getType().getNonReferenceType(), "takes"))
+      return false;
+    return everyUse(enclosing(adds), *into, [&](const clang::DeclRefExpr &use) {
+      const auto *of = llvm::dyn_cast_or_null<clang::MemberExpr>(
+          parents.getParentIgnoreParens(&use));
+      const auto *invoked = llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(
+          of == nullptr ? nullptr : parents.getParentIgnoreParens(of));
+      if (invoked == nullptr)
+        return false;
+      const clang::QualType type = invoked->getType();
+      return type->isVoidType() || type->isArithmeticType() ||
+             !llvm::isa_and_nonnull<clang::Expr, clang::DeclStmt,
+                                    clang::ReturnStmt>(
+                 parents.getParentIgnoreParens(invoked));
+    });
   }
 
   /// A member function called on the object: `const`, or an accessor whose
@@ -3435,14 +3540,17 @@ private:
   }
 
   [[nodiscard]] bool declaredConst(const clang::DeclStmt &declaration,
-                                   const clang::Expr *at, bool pointer) {
+                                   const clang::Expr *at, bool pointer,
+                                   unsigned depth, bool numbers) {
     // `for (const auto &x : v)` reads `v` through a hidden reference.
     if (const auto *loop = llvm::dyn_cast_or_null<clang::CXXForRangeStmt>(
             parents.getParent(&declaration));
         loop != nullptr && loop->getRangeStmt() == &declaration) {
       const clang::QualType type = loop->getLoopVariable()->getType();
       return !type->isReferenceType() ||
-             type->getPointeeType().isConstQualified();
+             type->getPointeeType().isConstQualified() ||
+             (numbers &&
+              readThrough(declaration, *loop->getLoopVariable(), depth));
     }
     for (const clang::Decl *declared : declaration.decls()) {
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(declared);
@@ -3451,7 +3559,9 @@ private:
         continue;
       const clang::QualType type = variable->getType();
       if (type->isReferenceType() || (pointer && type->isPointerType()))
-        return type->getPointeeType().isConstQualified();
+        return type->getPointeeType().isConstQualified() ||
+               (numbers && type->isReferenceType() != pointer &&
+                readThrough(declaration, *variable, depth));
       return !pointer;
     }
     return false;
@@ -3487,13 +3597,21 @@ private:
       if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement);
           named != nullptr && named->refersToEnclosingVariableOrCapture() &&
           named->getDecl()->getCanonicalDecl() == captured.getCanonicalDecl())
-        reads = constUse(named, false, false, depth, numbers);
+        // (What a pointer points to, where a call of the lambda is asked
+        // what it changes; not that the pointer is given another object.)
+        reads = numbers && captured.getType()->isPointerType()
+                    ? reassigned(*named) ||
+                          constUse(named, false, true, depth, numbers)
+                    : constUse(named, false, false, depth, numbers);
       for (const clang::Stmt *child : statement->children())
         self(child, self);
     };
     visit(capturing.getBody(), visit);
     return reads;
   }
+
+  /// The locals `readThrough` is looking at.
+  llvm::SmallPtrSet<const clang::VarDecl *, 4> reading;
 
   /// A view or pointer type through which what it points to is only read.
   [[nodiscard]] static bool readOnlyView(clang::QualType type) {
@@ -5411,7 +5529,9 @@ private:
         continue;
       if (byReference)
         objects.add(object(flow, given));
-      if (tracked && (writes || CxxKinds::anyCallable(variable->getType())) &&
+      if (tracked &&
+          (writes || held->isPointerType() ||
+           CxxKinds::anyCallable(variable->getType())) &&
           !CxxKinds::shared(variable->getType()->getAsCXXRecordDecl()))
         objects.add(points(flow, given));
       objects.through.clear();

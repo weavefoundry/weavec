@@ -882,6 +882,16 @@ building it and from what S0 and the gates found. They override the body.
     not those of the elements. An algorithm the table lists as one of these
     or as `reads` changes nothing else when no callable it is given takes an
     element it could change; before, any callable ended every borrow.
+19. **A lambda that keeps an address (§5.1).** `for (auto &e : v)` in a
+    lambda counted as a change of `v` unless `e` was `const`, so a lambda
+    that stores `&e` in a pointer or a list it captured ended the borrow it
+    had just made. What the body does with a reference or a pointer of its
+    own is now followed: `v` is only read when nothing they name is changed
+    but a number, a pointer the address is stored in is not written through,
+    and a list it is added to is not read in the lambda. In the other
+    direction, a lambda that writes through a pointer it captured by
+    reference (`[&] { q->name = ""; }`) ends the borrows of what `q` points
+    to, which it did not.
 
 ## Measured gates
 
