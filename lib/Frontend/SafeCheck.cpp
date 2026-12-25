@@ -5536,6 +5536,8 @@ private:
                                         "%0 [weavec-safe:%1]"))
         << message << rule;
     note(fixed, noteAt.isValid() ? noteAt : at, fix);
+    if (owner)
+      noteInstance(owner->function);
     ++printed;
     if (!error.fixes.empty())
       ++printedFixes;
@@ -5640,6 +5642,29 @@ private:
       builder << clang::FixItHint::CreateInsertion(place, inserted);
     for (const clang::CharSourceRange &removed : fixed->removals)
       builder << clang::FixItHint::CreateRemoval(removed);
+  }
+
+  /// An error in an instance of a template may be the arguments' (a lambda
+  /// that captures by reference, given to a pool): the note says which
+  /// instance, and where it is made.
+  void noteInstance(const clang::FunctionDecl *function) {
+    while (function != nullptr && !function->isTemplateInstantiation())
+      function = llvm::dyn_cast_or_null<clang::FunctionDecl>(
+          function->getParentFunctionOrMethod());
+    if (function == nullptr || function->getPrimaryTemplate() == nullptr ||
+        function->getPointOfInstantiation().isInvalid())
+      return;
+    std::string name;
+    llvm::raw_string_ostream stream(name);
+    function->getNameForDiagnostic(stream,
+                                   compiler.getASTContext().getPrintingPolicy(),
+                                   /*Qualified=*/true);
+    clang::DiagnosticsEngine &diagnostics = compiler.getDiagnostics();
+    diagnostics.Report(
+        function->getPointOfInstantiation(),
+        diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                    "in '%0', which this makes"))
+        << name;
   }
 
   /// RFC 0049 §1: a function as the owner of the errors in its code.

@@ -289,6 +289,68 @@ void wire(Button &button, std::shared_ptr<int> clicks) {
 
 If a kept callback needs the object it belongs to, pass that object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
 
+## A pool that returns results
+
+The task is a local that its future comes from, and is then moved into the queue. `submit` is a template, so the compiler reads what each callable captured from its type; for a pool that takes a `std::function`, see [A pool](/guides/safe-cxx/threads/#a-pool).
+
+```cpp accepted
+class Pool {
+public:
+  explicit Pool(int threads) {
+    for (int i = 0; i < threads; ++i)
+      workers_.emplace_back([this] { run(); });
+  }
+  Pool(const Pool &) = delete;
+  Pool &operator=(const Pool &) = delete;
+  ~Pool() {
+    {
+      const std::lock_guard lock(mu_);
+      stop_ = true;
+    }
+    ready_.notify_all();
+  }
+  template <typename F>
+  auto submit(F f) -> std::future<decltype(f())> {
+    std::packaged_task<decltype(f())()> task(std::move(f));
+    auto result = task.get_future();
+    {
+      const std::lock_guard lock(mu_);
+      jobs_.emplace_back(std::move(task));
+    }
+    ready_.notify_one();
+    return result;
+  }
+private:
+  void run() {
+    for (;;) {
+      std::packaged_task<void()> job;
+      {
+        std::unique_lock lock(mu_);
+        ready_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
+        if (jobs_.empty())
+          return;
+        job = std::move(jobs_.front());
+        jobs_.pop_front();
+      }
+      job();
+    }
+  }
+  std::mutex mu_;
+  std::condition_variable ready_;
+  std::deque<std::packaged_task<void()>> jobs_;
+  bool stop_ = false;
+  std::vector<std::jthread> workers_;
+};
+
+int length(Pool &pool, std::string text) {
+  auto result = pool.submit(
+      [text = std::move(text)] { return static_cast<int>(text.size()); });
+  return result.get();
+}
+```
+
+The queue holds `std::packaged_task<void()>` or C++23's `std::move_only_function<void()>`, which take a callable that can only be moved. A `std::function` copies what it holds, and so needs a `std::make_shared<std::packaged_task<…>>`, whose two owners could run the task at once: that is `owner-path` and `thread-send`.
+
 ## Shared objects
 
 `std::shared_ptr<const T>` shares an object that nobody changes, and the rules cover it completely.

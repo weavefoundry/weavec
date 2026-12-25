@@ -2886,20 +2886,22 @@ private:
                           "and ") +
                 called(by) + " may change what it owns",
             at,
-            shared ? "put what changes in a 'weavec::cell<" +
-                         (changed.size() <= 40 ? changed : std::string("...")) +
-                         ">' (weavec/cell.h), whose write() checks when it "
-                         "runs; or replace the whole object"
-                   : (aliasable
-                          ? "declare '" + record->getNameAsString() +
-                                "' WEAVEC_ALIASED if its objects are changed "
-                                "through pointers other objects keep; or own "
-                          : std::string(
-                                "hold it by a 'std::shared_ptr' and put what "
-                                "changes in a 'weavec::cell<...>' "
-                                "(weavec/cell.h); or own ")) +
-                         "it, take it as a parameter, or make the member a "
-                         "reference");
+            shared && !moveInstead(object).empty() ? moveInstead(object)
+            : shared
+                ? "put what changes in a 'weavec::cell<" +
+                      (changed.size() <= 40 ? changed : std::string("...")) +
+                      ">' (weavec/cell.h), whose write() checks when it "
+                      "runs; or replace the whole object"
+                : (aliasable
+                       ? "declare '" + record->getNameAsString() +
+                             "' WEAVEC_ALIASED if its objects are changed "
+                             "through pointers other objects keep; or own "
+                       : std::string(
+                             "hold it by a 'std::shared_ptr' and put what "
+                             "changes in a 'weavec::cell<...>' "
+                             "(weavec/cell.h); or own ")) +
+                      "it, take it as a parameter, or make the member a "
+                      "reference");
       return;
     }
     // Amendment 19: what a reference member names is not `*this`'s, and a
@@ -4335,9 +4337,33 @@ private:
              " a 'std::mutex' member, make " + name +
              " 'const' or a 'std::atomic'" + orConst;
     }
+    if (const std::string moved = moveInstead(object); !moved.empty())
+      return moved;
     return typeName(object) +
            " is not synchronized; share an object of a class that locks its "
            "members, a 'std::atomic', or a 'std::shared_ptr<const T>'";
+  }
+
+  /// What to do in place of sharing an object of a library class that has one
+  /// owner (it can be moved and not copied) and that one thread uses at a
+  /// time: a `std::packaged_task`, a `std::promise`; empty for any other.
+  [[nodiscard]] std::string moveInstead(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    if (record == nullptr || !isLibrary(*record) || !record->hasDefinition() ||
+        kinds.view(type) || (kinds.lends(type) && !kinds.erased(type)) ||
+        !record->getDefinition()->hasMoveConstructor() ||
+        llvm::any_of(record->getDefinition()->ctors(),
+                     [](const clang::CXXConstructorDecl *each) {
+                       return each->isCopyConstructor() && !each->isDeleted();
+                     }))
+      return "";
+    return typeName(type.getCanonicalType()) +
+           " has one owner: keep it in a local, and move it into the one "
+           "callable that uses it ('[task = std::move(task)]() mutable { ... "
+           "}'); such callables go in a 'std::move_only_function<void()>' or a "
+           "'std::packaged_task<void()>', not in a 'std::function<void()>', "
+           "which copies";
   }
 
   /// §1: the class of `method` lists it under `clause` in the table.
@@ -4611,13 +4637,17 @@ private:
           crossCopy(flow, *made, (*made)->getType(), at, what, holder);
         return;
       }
+      const std::string moved = moveInstead(subject(type));
       error(at, rule::ThreadSend,
             what + " is a " + typeName(type) +
                 ", which does not say what it captured, and is handed to a "
                 "thread",
             at,
-            "pass the lambda itself, or take the callable as a WEAVEC_SENDS "
-            "parameter, which says that callers give one that may be sent");
+            !moved.empty()
+                ? moved
+                : "pass the lambda itself, or take the callable as a "
+                  "WEAVEC_SENDS parameter, which says that callers give one "
+                  "that may be sent");
       return;
     }
     if (type->isPointerType() || kinds.view(type)) {
@@ -8437,13 +8467,27 @@ private:
                             kinds.erased(loan.root.variable()->getType());
         if (localRoot(loan.root) || handed || copies)
           continue;
+        // (A `std::future` is no callable, and shares what made it holds.)
+        const bool callable = CxxKinds::anyCallable(type);
         error(statement.getReturnLoc(), rule::Escape,
-              "the callable that is returned captures " + nameOf(loan.root) +
-                  " by reference, and its type does not show it",
+              callable
+                  ? "the callable that is returned captures " +
+                        nameOf(loan.root) +
+                        " by reference, and its type does not show it"
+                  : "what is returned may hold a borrow of " +
+                        std::string(loan.root.beyond ? "what " : "") +
+                        nameOf(loan.root) + (loan.root.beyond ? " holds" : "") +
+                        ", and its type " + typeName(type.getCanonicalType()) +
+                        " does not show it",
               statement.getReturnLoc(),
-              "capture by value what the callable needs ('[name]', "
-              "'[value = member_]', a 'std::shared_ptr'), so that it owns "
-              "what it uses");
+              callable ? "capture by value what the callable needs ('[name]', "
+                         "'[value = member_]', a 'std::shared_ptr'), so that "
+                         "it owns what it uses"
+              : CxxKinds::future(type)
+                  ? "make it from an object of this function's own (a local "
+                    "'std::packaged_task' or 'std::promise')"
+                  : "return a copy that owns its data, or a type that shows "
+                    "the borrow");
         return;
       }
     // RFC 0053 §8: a function that marks a parameter `lifetimebound`

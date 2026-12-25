@@ -158,6 +158,15 @@ public:
     return tableIs(type, "guard");
   }
 
+  /// An object of `type` waits for a result that another thread makes
+  /// (`std::future`).
+  [[nodiscard]] static bool future(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return record != nullptr && core::LibrarySpec::shipped().classMember(
+                                    qualifiedName(*record), "joins", "get");
+  }
+
   /// §7: an object of `type` is, or holds as an element, a thread object.
   [[nodiscard]] bool holdsThread(clang::QualType type, unsigned depth = 0) {
     type = type.getNonReferenceType();
