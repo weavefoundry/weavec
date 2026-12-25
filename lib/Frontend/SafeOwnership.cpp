@@ -5230,7 +5230,17 @@ private:
     }
     if (name == "the value" || fixes == nullptr)
       return;
-    if (const clang::ForStmt *loop = startOf(slot, by)) {
+    const clang::ForStmt *loop = startOf(slot, by);
+    if (loop != nullptr) {
+      // (After the loop, if nothing in it reads the slot or leaves it.)
+      const clang::Stmt *from = parents.getParent(by) != nullptr ? by : slot;
+      const clang::CompoundStmt *compound = statementOf(from).first;
+      if (compound != nullptr && restKeepsAway(from, compound, slot)) {
+        by = loop;
+        loop = nullptr;
+      }
+    }
+    if (loop != nullptr) {
       if (std::optional<Want> wanted =
               clearedIn(*loop, cat(name, " = ", value, ";"))) {
         wanted->because = {declarationOf(slot)};
@@ -5257,10 +5267,11 @@ private:
         wanted->description += ", or another of its elements to swap them";
       // (What a shifting loop leaves twice is what the next turn assigns, or
       // is past the new end. `a[i] = a[--n];`: the count says that the last
-      // one went.)
+      // one went. A loop from the slot on gave each block away.)
       if (shiftOf(slot, by))
         wanted->level = "likely";
-      else if (!last && !intoLocal(by) && !unseen(slot, by) &&
+      else if (!llvm::isa<clang::ForStmt>(by) && !last && !intoLocal(by) &&
+               !unseen(slot, by) &&
                !endsBlock(how, by, [&](const clang::Expr *given) {
                  return given == slot;
                }))

@@ -3389,17 +3389,34 @@ private:
            "an allocation");
   }
 
+  /// Whether `callee` takes over the block it is given for `parameter`
+  /// (`free` too, which writes nothing). It may write all of a string's bytes:
+  /// what still points into the block reads a zero byte after it (RFC 0048,
+  /// W3).
+  [[nodiscard]] bool takesOver(const clang::FunctionDecl &callee,
+                               const clang::ParmVarDecl &parameter) const {
+    if (!ast.getLangOpts().CPlusPlus &&
+        hasAnnotation(annotationsOf(parameter.getType(), ast), OwnedAnnotation))
+      return true;
+    const std::optional<core::LibraryMatch> row =
+        libraryRowOf(callee, callee.getNumParams());
+    if (!row || row->entry == nullptr)
+      return false;
+    const int index = row->rowArgument(parameter.getFunctionScopeIndex());
+    return index >= 0 &&
+           static_cast<std::size_t>(index) < row->entry->params.size() &&
+           row->entry->params[static_cast<std::size_t>(index)].effect !=
+               core::LibraryParam::Effect::Borrow;
+  }
+
   /// `string-write`: a string passed where the callee may write it.
   void passesString(const clang::Expr &argument,
                     const clang::ParmVarDecl &parameter,
                     const clang::FunctionDecl &callee) {
     const clang::QualType type = parameter.getType();
-    // Releasing a string writes nothing a reader could see.
-    const unsigned builtin = callee.getBuiltinID();
     if (!type->isPointerType() || type->getPointeeType().isConstQualified() ||
         isStringType(type, ast) || !nullTerminated(&argument) ||
-        builtin == clang::Builtin::BIfree ||
-        builtin == clang::Builtin::BIrealloc)
+        takesOver(callee, parameter))
       return;
     const std::string name =
         parameter.getName().empty()
