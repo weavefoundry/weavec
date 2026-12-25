@@ -3244,8 +3244,8 @@ private:
 
   /// The value of a struct expression: an initializer list, a load, or what
   /// else makes one.
-  [[nodiscard]] static const clang::Expr *
-  recordValue(const clang::Expr *expression) {
+  [[nodiscard]] const clang::Expr *
+  recordValue(const clang::Expr *expression) const {
     const clang::Expr *e = throughValue(expression);
     while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
       if (cast->getCastKind() == clang::CK_LValueToRValue) {
