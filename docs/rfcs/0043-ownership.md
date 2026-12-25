@@ -1414,6 +1414,14 @@ conversion agents reported (S7). They override the body.
     n;`, where `tail` is a borrow, was `owner-source`, as if `head` took the
     borrow. It takes `n`, and `tail` follows the block to `head`. Test
     `test/Safe/ownership-chained.c`.
+31. **`x = realloc(x, n)` (§3, `owner-leak`).** Where it fails, nothing owns
+    the block that `x` had. That is an error only if the program goes on: it
+    is none where the next statement tests `x` for null and its branch ends
+    the program, by a call of a function that does not return, or of one in
+    the file that ends the program whatever it does. Where the branch leaves
+    the function or a loop, the error has a likely fix, which puts the result
+    in a local, tests that, and then assigns it. Test
+    `test/Safe/realloc-in-place.c`.
 
 ## Measured gates
 

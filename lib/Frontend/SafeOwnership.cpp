@@ -4253,13 +4253,211 @@ private:
         initialized.insert(parameter);
   }
 
+  /// Whether the program ends in `statement`, or (with `leaves`) the
+  /// function or the loop round it goes no further.
+  [[nodiscard]] static bool ends(const clang::Stmt *statement, bool leaves,
+                                 unsigned depth = 0) {
+    if (statement == nullptr || depth > 8)
+      return false;
+    if (leaves && llvm::isa<clang::ReturnStmt, clang::GotoStmt,
+                            clang::BreakStmt, clang::ContinueStmt>(statement))
+      return true;
+    if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(statement)) {
+      for (const clang::Stmt *each : block->body()) {
+        if (ends(each, leaves, depth + 1))
+          return true;
+        // (What may leave another way before it.)
+        bool plain = true;
+        forEachStatement(each, [&](const clang::Stmt *inner) {
+          plain =
+              plain && !llvm::isa<clang::ReturnStmt, clang::GotoStmt,
+                                  clang::BreakStmt, clang::ContinueStmt,
+                                  clang::LabelStmt, clang::SwitchCase>(inner);
+        });
+        if (!plain)
+          return false;
+      }
+      return false;
+    }
+    if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(statement))
+      return ends(branch->getThen(), leaves, depth + 1) &&
+             ends(branch->getElse(), leaves, depth + 1);
+    const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+    const auto *call =
+        expression == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::CallExpr>(expression->IgnoreParenCasts());
+    const clang::FunctionDecl *callee =
+        call == nullptr ? nullptr : call->getDirectCallee();
+    if (callee == nullptr)
+      return false;
+    if (callee->isNoReturn())
+      return true;
+    const clang::FunctionDecl *definition = nullptr;
+    return callee->isDefined(definition) && !callee->isWeak() &&
+           ends(definition->getBody(), /*leaves=*/false, depth + 1);
+  }
+
+  /// The `if (!target) …` that is the statement after `by`, and what of its
+  /// condition reads `target`.
+  struct NullTest {
+    const clang::IfStmt *branch = nullptr;
+    const clang::Expr *read = nullptr;
+  };
+  [[nodiscard]] NullTest testedNext(const clang::Expr *target,
+                                    const clang::Stmt *by) const {
+    const auto *block =
+        llvm::dyn_cast_or_null<clang::CompoundStmt>(parents.getParent(by));
+    if (block == nullptr)
+      return {};
+    const auto next = std::next(llvm::find(block->body(), by));
+    const auto *branch = next == block->body_end()
+                             ? nullptr
+                             : llvm::dyn_cast<clang::IfStmt>(*next);
+    if (branch == nullptr || branch->getInit() != nullptr ||
+        branch->getConditionVariable() != nullptr)
+      return {};
+    const clang::Expr *condition = branch->getCond()->IgnoreParenImpCasts();
+    const clang::Expr *read = nullptr;
+    if (const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(condition);
+        negated != nullptr && negated->getOpcode() == clang::UO_LNot) {
+      read = negated->getSubExpr();
+    } else if (const auto *compared =
+                   llvm::dyn_cast<clang::BinaryOperator>(condition);
+               compared != nullptr && compared->getOpcode() == clang::BO_EQ) {
+      if (classify(compared->getRHS()).kind == Value::Kind::Null)
+        read = compared->getLHS();
+      else if (classify(compared->getLHS()).kind == Value::Kind::Null)
+        read = compared->getRHS();
+    }
+    if (read == nullptr)
+      return {};
+    read = read->IgnoreParenImpCasts();
+    return text(read) == text(target->IgnoreParenImpCasts())
+               ? NullTest{.branch = branch, .read = read}
+               : NullTest{};
+  }
+
+  /// `T *` as it is declared, with the owners below its first level; empty if
+  /// it says anything else, or has no simple spelling.
+  [[nodiscard]] std::string spelledPointer(clang::QualType type,
+                                           bool first = true) const {
+    if (!type->isPointerType())
+      return type.getAsString(ast.getPrintingPolicy()) + " ";
+    if (type->isFunctionPointerType() || type->getPointeeType()->isArrayType())
+      return "";
+    const std::string inner = spelledPointer(type->getPointeeType(), false);
+    if (inner.empty())
+      return "";
+    bool owned = false;
+    for (const auto &annotation : annotationsOf(type, ast)) {
+      if (!first && annotation.name != OwnedAnnotation)
+        return "";
+      owned = owned || annotation.name == OwnedAnnotation;
+    }
+    return inner + "*" + (!first && owned ? "WEAVEC_OWNED " : "") +
+           (type.isConstQualified() && !first ? "const " : "");
+  }
+
+  /// Amendment 31: `x = realloc(x, n); if (!x) return -1;`: the result in a
+  /// local of its own, which is tested, and then stored.
+  [[nodiscard]] std::optional<Want> grownWant(const clang::Expr *target,
+                                              const clang::Stmt *by) const {
+    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(by);
+    const NullTest test = testedNext(target, by);
+    if (assign == nullptr || test.branch == nullptr ||
+        test.branch->getElse() != nullptr ||
+        !ends(test.branch->getThen(), /*leaves=*/true))
+      return std::nullopt;
+    const std::string name = text(target->IgnoreParenImpCasts());
+    bool named = false;
+    forEachStatement(test.branch->getThen(), [&](const clang::Stmt *each) {
+      const auto *read = llvm::dyn_cast<clang::Expr>(each);
+      named = named || (read != nullptr && text(read) == name);
+    });
+    const std::string type = spelledPointer(target->getType());
+    const clang::Stmt *then = test.branch->getThen();
+    if (named || type.empty() || assign->getBeginLoc().isMacroID() ||
+        assign->getOperatorLoc().isMacroID() ||
+        test.branch->getBeginLoc().isMacroID() ||
+        test.read->getBeginLoc().isMacroID() ||
+        test.read->getEndLoc().isMacroID() || then->getEndLoc().isMacroID())
+      return std::nullopt;
+    clang::SourceLocation end = then->getEndLoc();
+    if (!llvm::isa<clang::CompoundStmt>(then)) {
+      const std::optional<clang::Token> semicolon =
+          clang::Lexer::findNextToken(end, sources, ast.getLangOpts());
+      if (!semicolon || semicolon->isNot(clang::tok::semi))
+        return std::nullopt;
+      end = semicolon->getLocation();
+    }
+    std::set<std::string> taken;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        taken.insert(reference->getDecl()->getNameAsString());
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
+        for (const clang::Decl *one : declared->decls())
+          if (const auto *local = llvm::dyn_cast<clang::NamedDecl>(one))
+            taken.insert(local->getNameAsString());
+    });
+    std::string grown = "grown";
+    for (unsigned n = 2; taken.contains(grown); ++n)
+      grown = "grown" + std::to_string(n);
+    const auto source = [&](clang::SourceLocation from,
+                            clang::SourceLocation to) {
+      return clang::Lexer::getSourceText(
+                 clang::CharSourceRange::getCharRange(from, to), sources,
+                 ast.getLangOpts())
+          .str();
+    };
+    const auto after = [&](clang::SourceLocation at) {
+      return clang::Lexer::getLocForEndOfToken(at, 0, sources,
+                                               ast.getLangOpts());
+    };
+    const clang::SourceLocation begin = assign->getBeginLoc();
+    const clang::SourceLocation last = after(end);
+    const std::string middle =
+        source(assign->getOperatorLoc(), test.read->getBeginLoc());
+    const std::string rest = source(after(test.read->getEndLoc()), last);
+    if (last.isInvalid() || middle.empty() || rest.empty())
+      return std::nullopt;
+    const unsigned column = sources.getSpellingColumnNumber(begin);
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.level = "likely";
+    wanted.aspect = "slot";
+    wanted.fact = cat("grown ", name);
+    wanted.removal = clang::CharSourceRange::getCharRange(begin, last);
+    wanted.insertions.emplace_back(
+        begin, cat(type, grown, " ", middle, grown, rest, "\n",
+                   std::string(column > 0 ? column - 1 : 0, ' '), name, " = ",
+                   grown, ";"));
+    wanted.description =
+        cat("put the result in a local, 'grown', test that, and then write '",
+            name, " = ", grown, ";'");
+    return wanted;
+  }
+
   void dropCheck(const Flow &flow, const Place &place, const clang::Expr *at,
-                 const std::string &event) {
+                 const std::string &event, const clang::Stmt *by = nullptr) {
     if (initializes(flow, place))
       return;
     const OwnerState state = stateOf(flow, place);
     if ((state.bits & (StateHolds | StatePending)) == 0)
       return;
+    // Amendment 31: `x = realloc(x, n); if (!x) abort();`: nothing goes on
+    // without the block.
+    std::optional<Want> grown;
+    if (const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
+        assign != nullptr && state.bits == StatePending &&
+        state.cause == assign->getRHS()->IgnoreParenCasts()) {
+      if (ends(testedNext(at, by).branch == nullptr
+                   ? nullptr
+                   : testedNext(at, by).branch->getThen(),
+               /*leaves=*/false))
+        return;
+      grown = grownWant(at, by);
+    }
     const std::string name = text(place);
     error(at->getExprLoc(), rule::OwnerLeak,
           "'" + name + "' " + event + " while it may still own its block",
@@ -4274,7 +4472,8 @@ private:
                     name +
                     ");'), move it into another owner, or store where a test "
                     "finds it null ('if (!" +
-                    name + ")')");
+                    name + ")')",
+          std::move(grown));
   }
 
   void ownerSource(const Value &value, const clang::Expr *source,
@@ -4648,7 +4847,7 @@ private:
       flow.borrows.erase(destination.place.root);
     if (destination.named) {
       if (drop)
-        dropCheck(flow, destination.place, target, "is assigned over");
+        dropCheck(flow, destination.place, target, "is assigned over", by);
       flow.owners[destination.place] = next;
       eraseBelow(flow, destination.place);
       if (value.kind == Value::Kind::OwnedCall && !next.fresh) {

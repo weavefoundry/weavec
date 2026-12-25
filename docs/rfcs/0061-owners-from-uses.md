@@ -113,7 +113,8 @@ are references. Two members, globals or locals are such rivals if a function
 stores one value in both, on one path, or links two objects both ways
 (`a->next = b; b->prev = a;`). Of rivals, the owner is one that is annotated
 already, else the one whose block is released, given to an owner or (a local's)
-returned, else the one that a loop goes along (`p = p->next`) or starts from.
+returned, else the one that a loop goes along (`p = p->next`) or starts from, or that has its first
+element taken off (`l->head = first->next`).
 The others get no fix. Where that does not tell, the fix is a choice that names
 them. Two members of one type that are given a block each (`left`, `right`) are
 no rivals, and both own.

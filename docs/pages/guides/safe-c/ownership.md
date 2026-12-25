@@ -112,7 +112,7 @@ int bytes_grow(struct bytes *b) {
 }
 ```
 
-`p = realloc(p, size)` is rejected, because it leaks the block when it fails.
+`p = realloc(p, size)` is rejected, because it leaks the block when it fails, unless the next statement ends the program then (`if (!p) abort();`).
 
 A pointer into the old block is no good after it has grown:
 
