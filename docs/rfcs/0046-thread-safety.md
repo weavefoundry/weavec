@@ -1354,6 +1354,24 @@ building it and from what the gates found. They override the body.
     ends the borrows into what a recursive lock guards, as it does those into
     a global (RFC 0053 §7). Copy what is needed before the call, loop by
     index, or use a `std::mutex`.
+26. **What a thread leaves behind (§4, §5).** A `thread_local` ends with its
+    thread, and what the thread stored in a local lent to it, or returned to
+    a `std::future`, is read afterwards. So a borrow of one is stored only in
+    a local of the function: not in a member, a parameter or a variable a
+    lambda captured. A function returns one only as a reference or a pointer
+    that is not `const`, to the whole object, of a type that is not safe to
+    share, and only if it takes no reference or view and is no member
+    function (`std::mt19937 &engine()`). That type is the mark its callers
+    read: no global but a `thread_local` can be of it (`thread-share`), so
+    what such a call returns is followed as a `thread_local` too, and a
+    thread does not return it. A view, a `const` reference or a struct of one
+    says nothing of the kind, and is an error (`escape`): return a copy.
+
+    The initializer of a global, of a static member and of a member is
+    checked as code (the rules on expressions, the dataflow and the lambdas
+    in it), and what a `thread_local` or a member points into when it is made
+    does not end before it. A `const` global of views was held to
+    `frozenViews` already.
 
 ## Measured gates
 

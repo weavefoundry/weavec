@@ -773,6 +773,21 @@ thread_local std::vector<long> history;
 long latest() { return history.back(); }
 ```
 
+#### A borrow of a `thread_local`
+
+A `thread_local` ends with its thread. Another thread may still read what this one stored or returned, so return a copy. A function that takes no reference may return the object itself, as a reference that is not `const`: callers can tell from the type that it is the thread's own.
+
+```cpp rejected
+thread_local std::string buffer;
+std::string_view text() { return buffer; }
+```
+
+```cpp accepted
+thread_local std::string buffer;
+std::string text() { return buffer; }
+std::string &own() { return buffer; }
+```
+
 #### Lambdas that are kept or returned
 
 A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`.

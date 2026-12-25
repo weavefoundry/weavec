@@ -892,6 +892,21 @@ building it and from what S0 and the gates found. They override the body.
     direction, a lambda that writes through a pointer it captured by
     reference (`[&] { q->name = ""; }`) ends the borrows of what `q` points
     to, which it did not.
+20. **What a borrow is stored in (§5, §6).** Four places kept a borrow of
+    what ends with the function, or with a block, unseen:
+    - a variable a lambda captured by reference (`[&] { std::string s;
+      last = s; }`): in the lambda's body it is there after the call, as a
+      member is;
+    - an out parameter that is not a local: `std::swap(view_, w)`,
+      `w.swap(view_)`, `put(out, s)` store in a member or in a parameter
+      what they are given, and `reader.next(token)` what the reader names
+      or owns;
+    - the elements an algorithm assigns (`std::fill(views.begin(),
+      views.end(), s)`);
+    - an exception: it is caught where the rules do not follow it, so it
+      holds a borrow of nothing but literals and globals.
+    A parameter that the library's template forwards (`T &&`) is what
+    something is made from, and takes nothing.
 
 ## Measured gates
 
