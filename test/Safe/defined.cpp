@@ -34,9 +34,11 @@ void show(const std::string &text, long n) {
 // A format that nothing can compare with its arguments; one a function takes
 // is compared where that function is called.
 void later(const char *format, long n) {
-  std::printf(format, n); // expected-error {{adding the 'format(printf, 1, 2)' attribute to the declaration of 'later'}}
+  std::printf(format, n); // expected-error {{'format' is a format, and nothing compares it with the arguments that the callers of 'later' give [weavec-safe:variadic]}}
 }
-// CHECK: [-Werror,-Wmissing-format-attribute]
+// (RFC 0041 amendment 29: the rule's error. GCC has the attribute only on a
+// function that takes `...`, so the program chooses, and nothing is written.)
+// CHECK: note: pass a string literal here, or declare 'later' with '__attribute__((format(printf, 1, 2)))', which GCC rejects where there is no '...'
 __attribute__((format(printf, 1, 0))) void forward(const char *format, long);
 void chosen(bool hex, long n) {
   const char *const format = hex ? "%lx\n" : "%ld\n";

@@ -19,6 +19,10 @@
 // the library leaves a list it read without a value (C23 7.16p3). That is a
 // small dataflow over Clang's CFG.
 //
+// Where the attribute is missing, Clang knows which one it is
+// (`-Wmissing-format-attribute`), and says it as advice. Amendment 29 takes
+// that diagnostic and reports it as the rule's error, with its fix.
+//
 //===----------------------------------------------------------------------===//
 
 #include "SafeCheckImpl.h"
@@ -33,12 +37,15 @@
 #include "clang/AST/Stmt.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
+#include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <array>
@@ -100,13 +107,30 @@ struct OwnFormat {
   bool ellipsis = false;
 };
 
-const clang::FormatAttr *printfFormat(const clang::FunctionDecl &function) {
+/// How a function reads arguments by a printf format it is given: the
+/// attribute's numbers.
+struct Reads {
+  unsigned format = 0;
+  unsigned first = 0;
+};
+
+/// What `function`'s attribute says, or the one that an error of the unit
+/// already asks for (amendment 29), so that a missing attribute is one error.
+std::optional<Reads> readsFormat(const clang::FunctionDecl &function,
+                                 const SafeUnit &unit) {
   // (The attribute's own words for how a format is read, no function's name.)
   constexpr std::array<llvm::StringLiteral, 2> Kinds{"printf", "gnu_printf"};
   for (const auto *attribute : function.specific_attrs<clang::FormatAttr>())
     if (llvm::is_contained(Kinds, attribute->getType()->getName()))
-      return attribute;
-  return nullptr;
+      return Reads{.format = static_cast<unsigned>(attribute->getFormatIdx()),
+                   .first = static_cast<unsigned>(attribute->getFirstArg())};
+  for (const SafeUnit::MissingFormat &each : unit.missingFormats)
+    if (each.function->getCanonicalDecl() == function.getCanonicalDecl() &&
+        llvm::any_of(Kinds, [&](llvm::StringRef kind) {
+          return llvm::StringRef(each.attribute).contains("(" + kind.str());
+        }))
+      return Reads{.format = each.format, .first = each.first};
+  return std::nullopt;
 }
 
 /// A format attribute counts `this`, which has no parameter.
@@ -115,24 +139,24 @@ unsigned hiddenParameters(const clang::FunctionDecl &function) {
   return method != nullptr && method->isImplicitObjectMemberFunction() ? 1 : 0;
 }
 
-std::optional<OwnFormat> ownFormat(const clang::FunctionDecl &function) {
-  const clang::FormatAttr *attribute = printfFormat(function);
-  if (attribute == nullptr)
+std::optional<OwnFormat> ownFormat(const clang::FunctionDecl &function,
+                                   const SafeUnit &unit) {
+  const std::optional<Reads> reads = readsFormat(function, unit);
+  if (!reads)
     return std::nullopt;
-  const unsigned index = static_cast<unsigned>(attribute->getFormatIdx()) - 1 -
-                         hiddenParameters(function);
+  const unsigned index = reads->format - 1 - hiddenParameters(function);
   if (index >= function.getNumParams())
     return std::nullopt;
   return OwnFormat{.format = function.getParamDecl(index),
-                   .ellipsis = attribute->getFirstArg() != 0};
+                   .ellipsis = reads->first != 0};
 }
 
 class Variadic : public clang::RecursiveASTVisitor<Variadic> {
 public:
   Variadic(clang::ASTContext &ast, const clang::FunctionDecl &function,
-           const Report &report)
-      : ast(ast), function(function), report(report), own(ownFormat(function)) {
-  }
+           const SafeUnit &unit, const Report &report)
+      : ast(ast), function(function), unit(unit), report(report),
+        own(ownFormat(function, unit)) {}
 
   void run() {
     // The visitor takes what it walks as changeable; it changes nothing.
@@ -231,6 +255,7 @@ public:
 private:
   clang::ASTContext &ast;
   const clang::FunctionDecl &function;
+  const SafeUnit &unit;
   const Report &report;
   std::optional<OwnFormat> own;
   bool reported = false;
@@ -326,10 +351,9 @@ private:
         unchecked = !match->entry->wrapper.has_value() ||
                     match->entry->format->kind != core::LibFormat::Kind::Printf;
       }
-    } else if (const clang::FormatAttr *attribute = printfFormat(callee);
-               attribute != nullptr && attribute->getFirstArg() == 0) {
-      format = static_cast<unsigned>(attribute->getFormatIdx()) - 1 -
-               hiddenParameters(callee);
+    } else if (const std::optional<Reads> reads = readsFormat(callee, unit);
+               reads && reads->first == 0) {
+      format = reads->format - 1 - hiddenParameters(callee);
       for (unsigned i = 0; i < callee.getNumParams(); ++i)
         if (isList(callee.getParamDecl(i)->getOriginalType(), ast))
           list = i;
@@ -512,17 +536,167 @@ private:
 
 } // namespace
 
-bool readsByFormat(const clang::FunctionDecl &function) {
-  return llvm::any_of(function.specific_attrs<clang::FormatAttr>(),
-                      [](const clang::FormatAttr *attribute) {
-                        return attribute->getFirstArg() != 0;
-                      });
+namespace {
+
+/// Hands every diagnostic on but `-Wmissing-format-attribute`'s, which the
+/// unit's list takes.
+class FormatInterceptor final : public clang::DiagnosticConsumer {
+public:
+  FormatInterceptor(std::unique_ptr<clang::DiagnosticConsumer> owned,
+                    clang::DiagnosticConsumer &inner, SafeUnit &unit)
+      : owned(std::move(owned)), inner(inner), unit(unit) {}
+
+  void clear() override {
+    inner.clear();
+    count();
+  }
+  void BeginSourceFile(const clang::LangOptions &options,
+                       const clang::Preprocessor *preprocessor) override {
+    inner.BeginSourceFile(options, preprocessor);
+  }
+  void EndSourceFile() override {
+    inner.EndSourceFile();
+    count();
+  }
+  [[nodiscard]] bool IncludeInDiagnosticCounts() const override {
+    return inner.IncludeInDiagnosticCounts();
+  }
+  void HandleDiagnostic(clang::DiagnosticsEngine::Level level,
+                        const clang::Diagnostic &info) override {
+    // (The notes under one that was taken go with it.)
+    if (level == clang::DiagnosticsEngine::Note) {
+      if (!taken)
+        inner.HandleDiagnostic(level, info);
+      return;
+    }
+    taken = info.getID() == clang::diag::warn_missing_format_attribute &&
+            info.getNumArgs() >= 2 &&
+            info.getArgKind(0) == clang::DiagnosticsEngine::ak_std_string &&
+            info.getArgKind(1) == clang::DiagnosticsEngine::ak_nameddecl;
+    if (taken) {
+      const auto *named =
+          // NOLINTNEXTLINE(performance-no-int-to-ptr): Clang's encoding.
+          reinterpret_cast<const clang::NamedDecl *>(info.getRawArg(1));
+      if (const auto *function =
+              llvm::dyn_cast_or_null<clang::FunctionDecl>(named))
+        add(*function, info.getLocation(), info.getArgStdStr(0));
+      return;
+    }
+    inner.HandleDiagnostic(level, info);
+    count();
+  }
+
+private:
+  /// `attribute` is `format(printf, 2, 3)`. Once for each function, however
+  /// often it reads the format.
+  void add(const clang::FunctionDecl &function, clang::SourceLocation at,
+           const std::string &attribute) {
+    llvm::SmallVector<llvm::StringRef, 3> parts;
+    llvm::StringRef(attribute).trim(')').split(parts, ',');
+    SafeUnit::MissingFormat missing{.function = &function,
+                                    .at = at.getRawEncoding(),
+                                    .attribute = attribute};
+    if (parts.size() == 3 &&
+        !parts[1].trim().getAsInteger(10, missing.format) &&
+        !parts[2].trim().getAsInteger(10, missing.first) &&
+        llvm::none_of(unit.missingFormats, [&](const auto &each) {
+          return each.function == &function && each.attribute == attribute;
+        }))
+      unit.missingFormats.push_back(std::move(missing));
+  }
+
+  void count() {
+    NumErrors = inner.getNumErrors();
+    NumWarnings = inner.getNumWarnings();
+  }
+
+  std::unique_ptr<clang::DiagnosticConsumer> owned;
+  clang::DiagnosticConsumer &inner;
+  SafeUnit &unit;
+  bool taken = false;
+};
+
+} // namespace
+
+void collectMissingFormats(clang::DiagnosticsEngine &diagnostics,
+                           SafeUnit &unit) {
+  constexpr llvm::StringLiteral Group = "missing-format-attribute";
+  (void)diagnostics.setSeverityForGroup(clang::diag::Flavor::WarningOrError,
+                                        Group, clang::diag::Severity::Warning);
+  // (An error here would fail the compile before the rule says why.)
+  (void)diagnostics.setDiagnosticGroupWarningAsError(Group, false);
+  clang::DiagnosticConsumer *inner = diagnostics.getClient();
+  std::unique_ptr<clang::DiagnosticConsumer> owned = diagnostics.takeClient();
+  diagnostics.setClient(new FormatInterceptor(std::move(owned), *inner, unit),
+                        /*ShouldOwnClient=*/true);
+}
+
+void reportMissingFormat(clang::ASTContext &ast,
+                         const SafeUnit::MissingFormat &missing,
+                         const Report &report, FixPlanner &fixes) {
+  const clang::SourceManager &sources = ast.getSourceManager();
+  const clang::FunctionDecl &function = *missing.function;
+  const clang::SourceLocation at = sources.getExpansionLoc(
+      clang::SourceLocation::getFromRawEncoding(missing.at));
+  const std::string name = function.getNameAsString();
+  const std::string written = "__attribute__((" + missing.attribute + "))";
+  // The first declaration of the program, which every caller sees.
+  const clang::FunctionDecl *first = function.getTemplateInstantiationPattern();
+  if (first == nullptr)
+    first = &function;
+  for (const clang::FunctionDecl *other = first->getPreviousDecl();
+       other != nullptr; other = other->getPreviousDecl())
+    if (!sources.isInSystemHeader(other->getLocation()))
+      first = other;
+  // GCC takes the attribute on a function without `...` only for a `va_list`
+  // (its third number is 0), and a lambda has it elsewhere: the program
+  // chooses there.
+  const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+  const bool lambda = method != nullptr && method->getParent()->isLambda();
+  const bool everywhere = missing.first == 0 || function.isVariadic();
+  if (everywhere && !lambda) {
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.declaration = first;
+    wanted.level = "certain";
+    wanted.aspect = "format";
+    wanted.fact = missing.attribute;
+    wanted.description = "declare '" + name + "' with '" + written + "'";
+    wanted.insertions.emplace_back(first->getBeginLoc(), written + " ");
+    fixes.want(at, std::move(wanted));
+  }
+  const unsigned index = missing.format - 1 - hiddenParameters(function);
+  const std::string format =
+      index < function.getNumParams()
+          ? "'" + function.getParamDecl(index)->getName().str() + "'"
+          : "a parameter";
+  const std::string who = lambda ? "this lambda" : "'" + name + "'";
+  report(at, rule::Variadic,
+         format +
+             " is a format, and nothing compares it with the arguments that "
+             "the callers of " +
+             who + " give",
+         everywhere
+             ? "declare " + who + " with '" + written +
+                   "', and each call is checked"
+             : "pass a string literal here, or declare " + who + " with '" +
+                   written + "', which GCC rejects where there is no '...'");
+}
+
+bool readsByFormat(const clang::FunctionDecl &function, const SafeUnit &unit) {
+  if (llvm::any_of(function.specific_attrs<clang::FormatAttr>(),
+                   [](const clang::FormatAttr *attribute) {
+                     return attribute->getFirstArg() != 0;
+                   }))
+    return true;
+  const std::optional<Reads> reads = readsFormat(function, unit);
+  return reads && reads->first != 0;
 }
 
 void checkVariadic(clang::ASTContext &ast, const clang::FunctionDecl &function,
-                   const Report &report) {
+                   const SafeUnit &unit, const Report &report) {
   if (function.getBody() != nullptr)
-    Variadic(ast, function, report).run();
+    Variadic(ast, function, unit, report).run();
 }
 
 } // namespace weavec::frontend

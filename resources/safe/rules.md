@@ -1231,6 +1231,20 @@ void message(const char *WEAVEC_NULL_TERMINATED format, ...) {
 void done(int files) { message("%d files\n", files); }
 ```
 
+Without the attribute, nothing compares the format with what a caller gives:
+
+```c rejected
+#include <stdarg.h>
+void message(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  va_end(args);
+}
+```
+
+`weavec fix` writes it. If your function has a format but no `...`, GCC does not accept the attribute, so choose: pass a string literal to `printf` instead, or keep to Clang and add the attribute.
+
 Pass the list to a `v` function of `<stdio.h>`, or to your own function with `format(printf, 1, 0)`. Such a call uses the list up. To format twice, copy it with `va_copy` before the first use. End each list with `va_end` on every path.
 
 ```c rejected
@@ -3041,7 +3055,7 @@ In a file compiled with `-fweavec-safe`, these warnings of Clang's are errors:
 | --- | --- |
 | `-Wreturn-type` | A path returns no value |
 | `-Winvalid-noreturn` | A `noreturn` function returns |
-| `-Wformat`, `-Wformat-security`, `-Wformat-nonliteral` | A format does not match its arguments, or is not a literal, so nothing can compare them. A function that takes a format says `__attribute__((format(printf, 1, 2)))` |
+| `-Wformat`, `-Wformat-security`, `-Wformat-nonliteral` | A format does not match its arguments, or is not a literal, so nothing can compare them. A function that takes a format says `__attribute__((format(printf, 1, 2)))`; without it the error is [`variadic`](#variadic) |
 | `-Wunsequenced` | One expression changes an object twice, in no fixed order |
 | `-Wdeprecated-non-prototype` | In C, a call of a function declared without parameters |
 

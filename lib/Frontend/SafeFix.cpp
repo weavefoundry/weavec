@@ -2890,7 +2890,7 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
       text = "fix (" + each.fix.level + "): " +
              (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
                       each.fix.aspect == "tag" || each.fix.aspect == "order" ||
-                      each.fix.aspect == "slot"
+                      each.fix.aspect == "slot" || each.fix.aspect == "format"
                   ? each.what
                   : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;
