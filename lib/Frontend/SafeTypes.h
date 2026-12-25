@@ -218,6 +218,9 @@ public:
   /// step of a pointer in memory: the value it reads is marked as an arrival
   /// and the step made from that.
   void step(clang::Stmt **slot);
+  /// Amendment 49: marks `*slot`, a pointer, as one that may be a position
+  /// where it goes.
+  void position(clang::Stmt **slot);
   /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
   /// object of `bytes`.
   void extent(clang::Stmt **slot, std::uint64_t bytes);

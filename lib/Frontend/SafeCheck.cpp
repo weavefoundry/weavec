@@ -666,6 +666,13 @@ bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
   return whole(call.getArg(2), whole);
 }
 
+bool isPositionType(clang::QualType pointee) {
+  return !pointee.isNull() && !pointee->isDependentType() &&
+         (pointee->isVoidType() || pointee->isArithmeticType() ||
+          pointee->isVectorType() ||
+          (pointee->isEnumeralType() && !pointee->isIncompleteType()));
+}
+
 const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index) {
   const core::LibraryMatch row = rowOf(call);
   if (row.entry == nullptr)
@@ -854,6 +861,8 @@ public:
     // and reads none).
     bounds.held =
         bounds.kind == PointerBounds::Kind::Single && bounds.pointeeSize != 0;
+    bounds.position = bounds.kind == PointerBounds::Kind::Single &&
+                      !bounds.owned && isPositionType(pointee);
     return bounds;
   }
 
@@ -992,6 +1001,7 @@ public:
         PointerBounds &past = table.parameters[static_cast<std::size_t>(end)];
         past.kind = PointerBounds::Kind::None;
         past.pointeeSize = 0;
+        past.position = false;
       }
     // RFC 0047 §1.1: in C++, `main`'s `argv` has `argc` elements.
     if (ast.getLangOpts().CPlusPlus && function.isMain() &&
@@ -1130,8 +1140,12 @@ public:
           bounds.flags |= FieldBounds::OrNull;
         continue;
       }
-      if (name == EndedByAnnotation ||
-          (bounds.flags & FieldBounds::Array) != 0) {
+      // (A cursor of any type: its end is where its elements end.)
+      if (name == EndedByAnnotation) {
+        bounds.flags |= FieldBounds::Position;
+        continue;
+      }
+      if ((bounds.flags & FieldBounds::Array) != 0) {
         known = false;
         continue;
       }
@@ -1169,6 +1183,12 @@ public:
     if (bounds.kind == FieldBounds::Kind::Single)
       bounds.elementSize =
           static_cast<std::int64_t>(objectSize(type->getPointeeType()));
+    if (bounds.kind != FieldBounds::Kind::Single)
+      bounds.flags &= ~FieldBounds::Position;
+    else if (type->isPointerType() &&
+             (bounds.flags & FieldBounds::Owner) == 0 &&
+             isPositionType(type->getPointeeType()))
+      bounds.flags |= FieldBounds::Position;
     // A pointee completed later: its size is the end of the unit's.
     if (bounds.kind == FieldBounds::Kind::Single && bounds.elementSize == 0 &&
         type->getPointeeType()->isIncompleteType() &&
@@ -3398,17 +3418,34 @@ private:
            "an allocation");
   }
 
+  /// Whether `callee` takes over the block it is given for `parameter`
+  /// (`free` too, which writes nothing). It may write all of a string's bytes:
+  /// what still points into the block reads a zero byte after it (RFC 0048,
+  /// W3).
+  [[nodiscard]] bool takesOver(const clang::FunctionDecl &callee,
+                               const clang::ParmVarDecl &parameter) const {
+    if (!ast.getLangOpts().CPlusPlus &&
+        hasAnnotation(annotationsOf(parameter.getType(), ast), OwnedAnnotation))
+      return true;
+    const std::optional<core::LibraryMatch> row =
+        libraryRowOf(callee, callee.getNumParams());
+    if (!row || row->entry == nullptr)
+      return false;
+    const int index = row->rowArgument(parameter.getFunctionScopeIndex());
+    return index >= 0 &&
+           static_cast<std::size_t>(index) < row->entry->params.size() &&
+           row->entry->params[static_cast<std::size_t>(index)].effect !=
+               core::LibraryParam::Effect::Borrow;
+  }
+
   /// `string-write`: a string passed where the callee may write it.
   void passesString(const clang::Expr &argument,
                     const clang::ParmVarDecl &parameter,
                     const clang::FunctionDecl &callee) {
     const clang::QualType type = parameter.getType();
-    // Releasing a string writes nothing a reader could see.
-    const unsigned builtin = callee.getBuiltinID();
     if (!type->isPointerType() || type->getPointeeType().isConstQualified() ||
         isStringType(type, ast) || !nullTerminated(&argument) ||
-        builtin == clang::Builtin::BIfree ||
-        builtin == clang::Builtin::BIrealloc)
+        takesOver(callee, parameter))
       return;
     const std::string name =
         parameter.getName().empty()

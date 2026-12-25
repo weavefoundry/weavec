@@ -143,6 +143,40 @@ So declare the bounds that are part of an interface, and leave the rest until th
 - [`weavec fix --bounds`](/reference/weavec/#weavec-fix) writes those it is certain of into your source.
 - `-fweavec-safe-bounds=declared` makes a missing bound an error, for a file that should never have one.
 
+## A cursor and its end
+
+C often reads a buffer with two pointers. With numbers or characters behind them, they need no annotation:
+
+```c accepted
+struct reader {
+  const char *cur, *end;
+};
+
+int next(struct reader *r) { return r->cur < r->end ? *r->cur++ : -1; }
+
+int sum(const char *WEAVEC_COUNTED_BY(n) text, size_t n) {
+  struct reader r = {text, text + n};
+  int total = 0;
+  for (int c = next(&r); c != -1; c = next(&r))
+    total += c;
+  return total;
+}
+```
+
+`end` points to no element, and neither does `cur` once the loop is done. You can keep, pass, return and compare such a pointer. Reading through it stops the program with `pointer-out-of-bounds`.
+
+A pointer to a struct is taken to point to one, so its cursors say what they are:
+
+```c accepted
+struct token { int kind; };
+struct tokens {
+  struct token *WEAVEC_ENDED_BY(end) cur;
+  struct token *WEAVEC_COUNTED_BY(0) end;
+};
+
+int kind(const struct tokens *t) { return t->cur < t->end ? t->cur->kind : -1; }
+```
+
 ## A pointer to one thing
 
 Most pointers point to a single object, and need nothing: `struct session *s`. Fields at `s->id` are inside it, and there is nothing to check when the program runs.

@@ -203,7 +203,7 @@ private:
 
 #### Ends
 
-An end points to no element. Declare it `WEAVEC_COUNTED_BY(0)`. You can compare it and subtract it, but not read it.
+An end points to no element. You can keep it, compare it and subtract it, but a read through it stops the program. For numbers and characters it needs no annotation. For a struct, declare it `WEAVEC_COUNTED_BY(0)`. Any end so declared is one the compiler knows, so a read is an error when it compiles:
 
 ```cpp rejected
 struct Range {
@@ -214,7 +214,7 @@ struct Range {
 int past(const Range &r) { return *r.end(); }
 ```
 
-A pointer that moves toward an end is `WEAVEC_ENDED_BY`:
+A pointer that moves toward an end is `WEAVEC_ENDED_BY`. A `char` needs no annotation for this either, but with one the bound is not looked up:
 
 ```cpp accepted
 unsigned digits(const char *WEAVEC_ENDED_BY(end) p, const char *end) {
@@ -1250,7 +1250,7 @@ std::string_view view(const char *WEAVEC_COUNTED_BY(n) p, std::size_t n) {
 
 #### Returning a position
 
-A pointer that you compute and return has to point to an element. An end does not, so declare it `WEAVEC_COUNTED_BY(0)`. Without the annotation it stops with `bounds-conversion` when it runs, or is rejected with declared bounds only.
+A pointer that you compute and return stays with its object, or stops with `bounds-conversion` when it runs. To a number or a character, it may also be the object's end. To a struct it has to point to one, so declare an end `WEAVEC_COUNTED_BY(0)`. With declared bounds only, every end is declared.
 
 ```cpp rejected declared
 class Buffer {
@@ -1741,7 +1741,7 @@ void trim(char *WEAVEC_COUNTED_BY(cap) s, size_t cap) {
 }
 ```
 
-This includes passing a string to a function that may write it.
+This includes passing a string to a function that may write it, unless the function takes the string over (`free`, or a parameter declared `void *WEAVEC_OWNED`).
 
 ### In C++
 
@@ -2169,6 +2169,52 @@ If that owner still holds a block, the block is leaked, and the compiler does no
 To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. `weavec fix` writes that where the function's body shows it. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
 A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`.
+
+### Lists linked both ways
+
+One link owns the next node, and the link back only refers to a node. The node in the middle is owned by the one before it, so it leaves the list through that link:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
+struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
+struct node *WEAVEC_OWNED take(struct list *l, const struct node *n) {
+  struct node **link = &l->head;
+  while (*link && *link != n)
+    link = &(*link)->next;
+  struct node *taken = *link;
+  if (!taken)
+    return NULL;
+  *link = taken->next;
+  taken->next = NULL;
+  if (*link)
+    (*link)->prev = taken->prev;
+  else
+    l->tail = taken->prev;
+  return taken;
+}
+void drop_last(struct list *l) {
+  if (l->tail)
+    free(take(l, l->tail));
+}
+```
+
+This walks the list. To take a node out in constant time, keep all nodes in one array that the list owns. Every link is then a plain pointer into it:
+
+```c accepted
+struct slot { struct slot *prev, *next; int v; };
+struct cache {
+  struct slot *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) slots;
+  int cap;
+  struct slot *first, *last;
+};
+void unlink_slot(struct cache *c, struct slot *s) {
+  if (s->prev) s->prev->next = s->next; else c->first = s->next;
+  if (s->next) s->next->prev = s->prev; else c->last = s->prev;
+  s->prev = s->next = NULL;
+}
+```
+
+Or make `take` alone `WEAVEC_GUARDED`: it may then go to `n->prev->next`, and is checked when it runs. Nothing changes for its callers.
 
 ### Globals
 

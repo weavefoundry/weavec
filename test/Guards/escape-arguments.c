@@ -11,7 +11,7 @@
 // RUN: %t.0 | FileCheck %s
 // RUN: not --crash %t.0 local 2>&1 | FileCheck %s --check-prefix=LOCAL
 // CHECK: 64 kept
-// LOCAL: weavec: stack-escape at {{.*}}escape-arguments.c:{{[0-9]+}}: access at
+// LOCAL: weavec: stack-escape at {{.*}}escape-arguments.c:{{[0-9:]+}}: access at
 // LOCAL: inside 'local'
 #include <stdio.h>
 #include <string.h>

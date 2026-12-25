@@ -1077,7 +1077,10 @@ clang::Expr *TypeMarks::arrivalMark(clang::Expr *value, clang::QualType type,
       static_cast<std::uint64_t>(unit.arrivals.size()));
   if (added)
     unit.arrivals.push_back(
-        {.layout = layout, .text = text, .declared = declared});
+        {.layout = layout,
+         .text = text,
+         .declared = declared,
+         .position = bytes == VoidAccess::None && isPositionType(type)});
   return call(ArrivalMarker, value, entry->second, origin.getExprLoc());
 }
 
@@ -1099,6 +1102,16 @@ void TypeMarks::arrive(clang::Stmt **slot, clang::QualType type,
   rewrites.back().apply();
 }
 
+void TypeMarks::position(clang::Stmt **slot) {
+  auto *expression = llvm::cast<clang::Expr>(*slot);
+  rewrites.push_back({.node = nullptr,
+                      .original = expression,
+                      .replacement = call(PositionMarker, expression, 0,
+                                          expression->getExprLoc()),
+                      .slot = slot});
+  rewrites.back().apply();
+}
+
 void TypeMarks::step(clang::Stmt **slot) {
   auto *expression = llvm::cast<clang::Expr>(*slot);
   const clang::Expr *inner = expression->IgnoreParens();
@@ -1109,6 +1122,8 @@ void TypeMarks::step(clang::Stmt **slot) {
   const clang::QualType type = place->getType().getUnqualifiedType();
   const clang::SourceLocation at = inner->getExprLoc();
   // The place is evaluated once, and the value read from it.
+  // (The AST's context owns its nodes: one made and not used is no leak.)
+  // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks)
   auto *where = new (ast) clang::OpaqueValueExpr(
       at, place->getType(), clang::VK_LValue, place->getObjectKind(), place);
   auto *read = clang::ImplicitCastExpr::Create(
@@ -1118,6 +1133,7 @@ void TypeMarks::step(clang::Stmt **slot) {
   clang::Expr *arrival = arrivalMark(read, type->getPointeeType(), *place);
   if (arrival == nullptr)
     return;
+  // NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
   auto *old = new (ast) clang::OpaqueValueExpr(at, type, clang::VK_PRValue,
                                                clang::OK_Ordinary, arrival);
   const bool down = unary != nullptr
@@ -1131,9 +1147,11 @@ void TypeMarks::step(clang::Stmt **slot) {
                             1),
                 ast.IntTy, at)
           : compound->getRHS();
-  auto *moved = clang::BinaryOperator::Create(
+  clang::Expr *moved = clang::BinaryOperator::Create(
       ast, old, by, down ? clang::BO_Sub : clang::BO_Add, type,
       clang::VK_PRValue, clang::OK_Ordinary, at, clang::FPOptionsOverride());
+  if (isPositionType(type->getPointeeType()))
+    moved = call(PositionMarker, moved, 0, at);
   auto *stored = clang::BinaryOperator::Create(
       ast, where, moved, clang::BO_Assign, type, clang::VK_PRValue,
       clang::OK_Ordinary, at, clang::FPOptionsOverride());
@@ -1715,10 +1733,15 @@ public:
     // the index alone bounds the one access `a[i]`. C code walks all of a
     // two-dimensional array from `&a[0][0]`, and clears it from `a[0]`.
     if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(statement);
-        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
-      addressed.insert(wholeOf(address->getSubExpr()->IgnoreParens()));
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+      const clang::Expr *place = address->getSubExpr()->IgnoreParens();
+      addressed.insert(wholeOf(place));
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(place))
+        given.insert(named->getDecl());
+    }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
       markVoids(*call);
+    findPositions(*statement);
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
       if (const clang::FunctionDecl *callee = call->getDirectCallee();
           callee != nullptr && (callee->getBuiltinID() != 0 ||
@@ -1741,7 +1764,7 @@ public:
         continue;
       }
       if (stepsInMemory(*expression))
-        steps.push_back(&child);
+        steps.push_back({.slot = &child, .local = localIn(*expression)});
       // (An array indexed where it is named is compared with its own
       // bound already, `index-out-of-bounds`, but one Clang takes as
       // flexible.)
@@ -1805,42 +1828,113 @@ public:
 
   /// The steps found, rewritten once what is inside them has been marked.
   void finish() {
-    for (clang::Stmt **slot : llvm::reverse(steps))
-      marks.step(slot);
+    for (const Step &step : llvm::reverse(steps))
+      if (step.local == nullptr || given.contains(step.local))
+        marks.step(step.slot);
+    for (const Step &each : llvm::reverse(positions))
+      if (each.local == nullptr || given.contains(each.local))
+        marks.position(each.slot);
   }
 
 private:
-  std::vector<clang::Stmt **> steps;
+  struct Step {
+    clang::Stmt **slot = nullptr;
+    /// The local it changes, which is in memory only if `given` has it.
+    const clang::VarDecl *local = nullptr;
+  };
+  std::vector<Step> steps;
+  /// The variables whose address the function takes.
+  llvm::SmallPtrSet<const clang::ValueDecl *, 8> given;
+  /// Amendment 49: the pointers that go where no declaration says that they
+  /// may be positions.
+  std::vector<Step> positions;
+
+  /// Amendment 49: the value `statement` stores in a variable, through a
+  /// pointer or in an element (a member's declaration is read where it is
+  /// stored), and the arguments of a call that names no parameter for them.
+  void findPositions(clang::Stmt &statement) {
+    const auto note = [&](clang::Stmt *&slot,
+                          const clang::VarDecl *local = nullptr) {
+      const auto *value = llvm::dyn_cast_or_null<clang::Expr>(slot);
+      if (value != nullptr && value->isPRValue() &&
+          value->getType()->isPointerType() &&
+          isPositionType(value->getType()->getPointeeType()))
+        positions.push_back({.slot = &slot, .local = local});
+    };
+    if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(&statement)) {
+      for (clang::Decl *each : declared->decls())
+        if (auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
+            variable != nullptr && variable->hasLocalStorage() &&
+            variable->hasInit())
+          note(*variable->getInitAddress(), variable);
+      return;
+    }
+    if (const auto *assignment =
+            llvm::dyn_cast<clang::BinaryOperator>(&statement);
+        assignment != nullptr && assignment->getOpcode() == clang::BO_Assign) {
+      const clang::Expr *place = assignment->getLHS()->IgnoreParens();
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(place);
+      const auto *variable =
+          named != nullptr ? llvm::dyn_cast<clang::VarDecl>(named->getDecl())
+                           : nullptr;
+      if (!llvm::isa<clang::MemberExpr>(place))
+        note(*std::next(statement.child_begin()),
+             variable != nullptr && variable->hasLocalStorage() ? variable
+                                                                : nullptr);
+      return;
+    }
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(&statement);
+    if (call == nullptr || llvm::isa<clang::CXXOperatorCallExpr>(call))
+      return;
+    const clang::FunctionDecl *callee = call->getDirectCallee();
+    const unsigned named = callee != nullptr ? callee->getNumParams() : 0;
+    unsigned index = 0;
+    // (The callee is the first child.)
+    for (clang::Stmt *&child : llvm::drop_begin(statement.children())) {
+      if (index >= named && index < call->getNumArgs())
+        note(child);
+      ++index;
+    }
+  }
 
   /// Whether `expression` moves a pointer it reads from memory (`s->p++`):
   /// the read is no expression of its own. So is a parameter's, whose value
   /// arrives with the call, and which `while (n--) sum += *p++;` reads
-  /// nowhere else. (A local's value is followed from where it arrived. Safe
-  /// C++ steps no pointer.)
+  /// nowhere else. (A local's value is followed from where it arrived, unless
+  /// its address is taken: localIn. Safe C++ steps no pointer.)
   bool stepsInMemory(const clang::Expr &expression) const {
     if (marks.ast.getLangOpts().CPlusPlus ||
         !expression.getType()->isPointerType() ||
         expression.getType()->isFunctionPointerType() ||
         expression.getType()->isVoidPointerType())
       return false;
-    const clang::Expr *place = nullptr;
+    const clang::Expr *place = steppedPlace(expression);
+    return place != nullptr && !place->getType()->isAtomicType();
+  }
+
+  /// What `p++`, `p -= n` or the like steps; null for anything else.
+  static const clang::Expr *steppedPlace(const clang::Expr &expression) {
     if (const auto *unary =
             llvm::dyn_cast<clang::UnaryOperator>(expression.IgnoreParens()))
-      place = unary->isIncrementDecrementOp() ? unary->getSubExpr() : nullptr;
-    else if (const auto *compound =
-                 llvm::dyn_cast<clang::CompoundAssignOperator>(
-                     expression.IgnoreParens()))
-      place = compound->getLHS();
-    if (place == nullptr || place->getType()->isAtomicType())
-      return false;
-    const auto *reference =
-        llvm::dyn_cast<clang::DeclRefExpr>(place->IgnoreParens());
+      return unary->isIncrementDecrementOp() ? unary->getSubExpr() : nullptr;
+    const auto *compound = llvm::dyn_cast<clang::CompoundAssignOperator>(
+        expression.IgnoreParens());
+    return compound != nullptr ? compound->getLHS() : nullptr;
+  }
+
+  /// The local variable, not a parameter, that `expression` steps, if it
+  /// steps one.
+  static const clang::VarDecl *localIn(const clang::Expr &expression) {
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(
+        steppedPlace(expression)->IgnoreParens());
     const auto *variable =
         reference != nullptr
             ? llvm::dyn_cast<clang::VarDecl>(reference->getDecl())
             : nullptr;
-    return variable == nullptr || !variable->hasLocalStorage() ||
-           llvm::isa<clang::ParmVarDecl>(variable);
+    return variable != nullptr && variable->hasLocalStorage() &&
+                   !llvm::isa<clang::ParmVarDecl>(variable)
+               ? variable
+               : nullptr;
   }
 
   /// The subscript of the outermost array `element` is an element of:

@@ -118,6 +118,20 @@ void pass(char *WEAVEC_NULL_TERMINATED s) {
   edit(s); // expected-error {{'s' points into a string, and 'p' of 'edit' may write through it: safe code only reads a string [weavec-safe:string-write]}}
 }
 
+// Who takes the block over may do with it what it likes.
+struct named { char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED name; };
+void keep(void *WEAVEC_OWNED block);
+void look(void *block);
+void hand_over(struct named *n) {
+  look(n->name); // expected-error {{'n->name' points into a string, and 'block' of 'look' may write through it: safe code only reads a string [weavec-safe:string-write]}}
+  keep(n->name);
+  n->name = NULL;
+}
+void name_free(struct named *n) {
+  free(n->name);
+  n->name = NULL;
+}
+
 size_t count(const char *WEAVEC_NULL_TERMINATED s) {
   size_t n = 0;
   for (; *s; s++)

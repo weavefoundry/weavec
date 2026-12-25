@@ -1095,6 +1095,10 @@ bytes at <address>` (the destination is not named); its object line is
     it is given (`into(aN)`) stores what the assignment `p->at = end` would,
     and is held to the rule of that (`escape`). Test
     `test/Safe/field-reads.c`.
+30. **A string that is given away (§3, `string-write`).** In C, a string goes
+    where the parameter takes its block over (`void *WEAVEC_OWNED`, as a map's
+    value), as to `free`. The new owner may write each byte of it. A string that
+    still points into the block ends at the zero byte after it (W3).
 
 ## Measured gates
 

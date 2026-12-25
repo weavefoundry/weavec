@@ -83,7 +83,6 @@ int calls(struct list *l) {
     return 0;
   // CHECK: [[@LINE+1]]:27: error: 'l->head' and 'l' overlap, and 'read_after' may change owners through argument 1 [weavec-safe:call-alias]
   int sum = read_after(l, l->head);
-  // CHECK: note: pass only the pointer the callee changes, or, if 'read_after' changes no owner through argument 1, make that parameter 'const'
   if (l->head)
     // CHECK: [[@LINE+1]]:23: error: 'l->head' and 'l' overlap, and 'through' may change owners through argument 1 [weavec-safe:call-alias]
     sum += through(l, l->head);

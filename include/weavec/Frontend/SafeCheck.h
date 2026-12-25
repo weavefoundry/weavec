@@ -126,6 +126,10 @@ inline constexpr llvm::StringLiteral ObjectMarker = "__weavec.object";
 /// (SafeUnit::arrivals: its element's layout and its text). GuardInsert
 /// reads the marks and takes them out before anything else sees the code.
 inline constexpr llvm::StringLiteral ArrivalMarker = "__weavec.arrival";
+/// RFC 0056 amendment 49: the marker of a pointer that goes, as a position,
+/// where no declaration of a parameter or a member says that it may be one:
+/// a variable, `*end`, an element, an argument of an indirect call.
+inline constexpr llvm::StringLiteral PositionMarker = "__weavec.position";
 /// RFC 0056 §3 (B2), amendment 29: `ptr __weavec.extent(ptr value, i64
 /// bytes)`, which the checker puts around an array a safe function converts
 /// to a pointer when the array is a member (not one its struct may extend)
@@ -190,6 +194,9 @@ struct FieldBounds {
   /// RFC 0058 §4.1: the field points to an array of `WEAVEC_OWNED` pointers
   /// (`struct item *WEAVEC_OWNED *items`): a store into an element is a link.
   static constexpr std::uint64_t ElementOwner = 32;
+  /// RFC 0056 amendment 49: a position (PointerBounds::position): `Single`,
+  /// but not believed to point to an object.
+  static constexpr std::uint64_t Position = 64;
 
   Kind kind = Kind::Single;
   std::int64_t elementSize = 0;
@@ -259,6 +266,10 @@ struct PointerBounds {
   /// the first argument (`this`); -1 when the count is not a member.
   std::int64_t memberOffset = -1;
   std::uint64_t memberWidth = 0;
+  /// RFC 0056 amendment 49: the pointer is a position: with no declared
+  /// bound, it may be where its object's elements end, and is not believed to
+  /// point to one (isPositionType).
+  bool position = false;
   /// RFC 0056 §6: a parameter with no declared bound that points to an
   /// object type: its function's body takes the bound a safe caller holds
   /// for it. (From the declaration alone, in every mode.)
@@ -494,6 +505,8 @@ struct SafeUnit {
     // A designated initializer may leave it out.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string declared = {};
+    /// Amendment 49: the pointer may be a position (isPositionType).
+    bool position = false;
   };
   std::vector<Arrival> arrivals;
   /// RFC 0056 §8: the declarations with no bound whose bound a safe
