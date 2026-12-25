@@ -628,18 +628,109 @@ static const clang::Expr *arrayOf(const clang::Expr *e, clang::QualType type) {
   }
 }
 
-clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
-                              const clang::ASTContext &ast) {
-  // (IgnoreParenCasts gives a pointer to `const` for one.)
-  clang::Expr *value = assign.getRHS();
+/// `value` without its parentheses and casts. (IgnoreParenCasts gives a pointer
+/// to `const` for one.)
+static clang::Expr *throughCasts(clang::Expr *value) {
   while (true) {
     if (auto *parens = llvm::dyn_cast<clang::ParenExpr>(value))
       value = parens->getSubExpr();
     else if (auto *cast = llvm::dyn_cast<clang::CastExpr>(value))
       value = cast->getSubExpr();
     else
-      break;
+      return value;
   }
+}
+
+/// The local or parameter that `value` reads; null for anything else.
+static const clang::VarDecl *variableRead(const clang::Expr &value) {
+  const auto *named =
+      llvm::dyn_cast<clang::DeclRefExpr>(value.IgnoreParenCasts());
+  const auto *variable = named == nullptr
+                             ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+  return variable != nullptr && variable->hasLocalStorage() ? variable
+                                                            : nullptr;
+}
+
+Replacements::Replacements(const clang::Stmt *body,
+                           const clang::ASTContext &ast) {
+  using Assigns = llvm::SmallVector<const clang::BinaryOperator *, 8>;
+  Assigns passes;
+  Assigns stores;
+  std::vector<const clang::Stmt *> left;
+  if (!ast.getLangOpts().CPlusPlus)
+    left.push_back(body);
+  while (!left.empty()) {
+    const clang::Stmt *each = left.back();
+    left.pop_back();
+    if (each == nullptr)
+      continue;
+    left.insert(left.end(), each->child_begin(), each->child_end());
+    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+    if (assign == nullptr || assign->getOpcode() != clang::BO_Assign)
+      continue;
+    const auto *to =
+        llvm::dyn_cast<clang::MemberExpr>(assign->getLHS()->IgnoreParens());
+    const auto *from =
+        llvm::dyn_cast<clang::MemberExpr>(throughCasts(assign->getRHS()));
+    if (to != nullptr && from != nullptr && to->isArrow() && from->isArrow() &&
+        to->getMemberDecl() == from->getMemberDecl() &&
+        ownerLink(*to->getMemberDecl(), ast)) {
+      const clang::VarDecl *into = variableRead(*to->getBase());
+      const clang::VarDecl *node = variableRead(*from->getBase());
+      if (into != nullptr && node != nullptr && into != node &&
+          llvm::isa<clang::DeclRefExpr>(from->getBase()->IgnoreParenImpCasts()))
+        passes.push_back(assign);
+    } else if (const clang::Expr *place = assign->getLHS()->IgnoreParens();
+               !llvm::isa<clang::DeclRefExpr>(place) &&
+               variableRead(*assign->getRHS()) != nullptr &&
+               // (`*at`: the type of `at` need not say what it points to.)
+               (llvm::isa<clang::UnaryOperator>(place) ||
+                hasAnnotation(annotationsOf(place->getType(), ast),
+                              OwnedAnnotation))) {
+      stores.push_back(assign);
+    }
+  }
+  for (const clang::BinaryOperator *pass : passes) {
+    const auto *to =
+        llvm::cast<clang::MemberExpr>(pass->getLHS()->IgnoreParens());
+    auto *from = llvm::cast<clang::MemberExpr>(throughCasts(pass->getRHS()));
+    const clang::VarDecl *into = variableRead(*to->getBase());
+    const clang::VarDecl *node = variableRead(*from->getBase());
+    bool replaces = false;
+    bool inserts = false;
+    for (const clang::BinaryOperator *store : stores) {
+      if (variableRead(*store->getRHS()) != into)
+        continue;
+      // (`r->next = at->next; at->next = r;` puts one after `at`.)
+      const auto *place =
+          llvm::dyn_cast<clang::MemberExpr>(store->getLHS()->IgnoreParens());
+      const bool after = place != nullptr && place->isArrow() &&
+                         variableRead(*place->getBase()) == node;
+      inserts = inserts || after;
+      replaces = replaces || !after;
+    }
+    // (Of a tree's node, both links go on.)
+    clang::MemberExpr *const known = links.lookup(into);
+    if (!replaces || inserts ||
+        (known != nullptr && variableRead(*known->getBase()) != node))
+      continue;
+    links.try_emplace(into, from);
+    passing.insert(pass);
+    for (const clang::BinaryOperator *store : stores)
+      if (variableRead(*store->getRHS()) == into)
+        putting.insert(store);
+  }
+}
+
+clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
+                              const Replacements &replaced,
+                              const clang::ASTContext &ast) {
+  if (replaced.passesOn(assign))
+    return nullptr;
+  clang::Expr *value = throughCasts(assign.getRHS());
+  if (replaced.puts(assign))
+    return replaced.linkOf(variableRead(*value));
   // (`struct node *next = n->next; … l->head = next;`)
   if (auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
     if (auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
@@ -4435,11 +4526,12 @@ private:
     };
     bool taken = false;
     bool given = false;
+    const Replacements replaced(in.getBody(), ast);
     eachPart(in.getBody(), [&](const clang::Stmt *each) {
       if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
           assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
           owner(assign->getLHS()->getType())) {
-        const clang::MemberExpr *link = unlinkedBy(*assign, ast);
+        const clang::MemberExpr *link = unlinkedBy(*assign, replaced, ast);
         if (link != nullptr && names(link->getBase())) {
           taken = true;
           eachPart(assign->getLHS(), [&](const clang::Stmt *part) {

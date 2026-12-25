@@ -1466,7 +1466,8 @@ namespace {
 /// Finds the forms one safe function's body marks.
 class Marker final : public clang::RecursiveASTVisitor<Marker> {
 public:
-  Marker(TypeMarks &marks, clang::ASTContext &ast) : marks(marks), ast(ast) {}
+  Marker(TypeMarks &marks, clang::ASTContext &ast, const clang::Stmt *body)
+      : marks(marks), ast(ast), replaced(body, ast) {}
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
   bool VisitCastExpr(clang::CastExpr *cast) {
@@ -1510,7 +1511,7 @@ public:
       writes.insert(op->getLHS()->IgnoreParens());
       // (Before the marks below: the text of the left side is the program's.)
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
-        if (clang::MemberExpr *link = unlinkedBy(*op, ast))
+        if (clang::MemberExpr *link = unlinkedBy(*op, replaced, ast))
           marks.unlinks(*op, *link);
       // RFC 0058 amendment 23. (A member says itself whether it owns.)
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus &&
@@ -1612,6 +1613,7 @@ public:
 private:
   TypeMarks &marks;
   clang::ASTContext &ast;
+  Replacements replaced;
   llvm::DenseSet<const clang::Expr *> writes;
   llvm::DenseSet<const clang::Expr *> subscripted;
   /// RFC 0057 §5.1: the arguments lent to a function with a contract.
@@ -2510,7 +2512,7 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
       function.isDependentContext() || function.getBody() == nullptr ||
       !marked.insert(&function).second)
     return;
-  Marker visitor(*this, ast);
+  Marker visitor(*this, ast, function.getBody());
   visitor.TraverseStmt(function.getBody());
   // A constructor's member initializers are its code too.
   if (const auto *constructor =

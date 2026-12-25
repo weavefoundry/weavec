@@ -1064,7 +1064,8 @@ public:
         summaries(summaries), fixes(fixes), sources(ast.getSourceManager()),
         // ParentMap and the CFG take a mutable body; neither changes it.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-        parents(const_cast<clang::Stmt *>(function.getBody())) {}
+        parents(const_cast<clang::Stmt *>(function.getBody())),
+        replacing(function.getBody(), ast) {}
 
   void run() {
     const clang::Stmt *body = function.getBody();
@@ -1205,6 +1206,8 @@ private:
   llvm::DenseSet<const clang::VarDecl *> unlinked;
   /// The locals that an assignment gives a value.
   llvm::DenseSet<const clang::VarDecl *> storedLocals;
+  /// Amendment 120: the nodes that take the place of others.
+  Replacements replacing;
   /// Amendment 34: `prev`, one node behind the owner local `cur`, by the
   /// link `next`.
   struct Trail {
@@ -4289,7 +4292,7 @@ private:
       const clang::MemberExpr *link =
           assign == nullptr || !isOwnerType(assign->getLHS()->getType())
               ? nullptr
-              : unlinkedBy(*assign, ast);
+              : unlinkedBy(*assign, replacing, ast);
       if (link == nullptr)
         return;
       const auto *node = llvm::cast<clang::VarDecl>(
@@ -9902,10 +9905,97 @@ private:
     });
   }
 
+  /// Amendment 120: `*at = r;`, a later statement of the block that `passes`,
+  /// `r->next = old->next;`, is in, before which nothing reads `old->next`:
+  /// it takes `old` out.
+  struct TakenLater {
+    const clang::BinaryOperator *take = nullptr;
+    /// `old->next = NULL;` runs before it.
+    bool cleared = false;
+  };
+  [[nodiscard]] TakenLater takenLater(const clang::Stmt *passes) const {
+    const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(passes);
+    if (assign == nullptr || !replacing.passesOn(*assign))
+      return {};
+    const auto *link =
+        llvm::cast<clang::MemberExpr>(assign->getRHS()->IgnoreParenCasts());
+    const clang::VarDecl *into = variableOf(
+        llvm::cast<clang::MemberExpr>(assign->getLHS()->IgnoreParens())
+            ->getBase()
+            ->IgnoreParenImpCasts());
+    const auto [compound, statement] = statementOf(passes);
+    if (compound == nullptr || statement != passes || into == nullptr ||
+        storedLocals.contains(into))
+      return {};
+    TakenLater found;
+    const auto *next = std::next(llvm::find(compound->body(), statement));
+    for (; next != compound->body_end(); ++next) {
+      const auto *store = llvm::dyn_cast<clang::BinaryOperator>(*next);
+      if (store != nullptr && replacing.puts(*store) &&
+          reads(store->getRHS(), *into)) {
+        found.take = store;
+        return found;
+      }
+      if (store != nullptr && store->getOpcode() == clang::BO_Assign &&
+          sameSlot(link, store->getLHS()) &&
+          classify(store->getRHS()).kind == Value::Kind::Null)
+        found.cleared = true;
+      else if (!leavesAlone(*next, link))
+        return {};
+    }
+    return {};
+  }
+
+  /// Whether the place that lent `old` is assigned next, as `takenLater` says.
+  [[nodiscard]] bool takenNext(const clang::Stmt *passes) const {
+    const TakenLater later = takenLater(passes);
+    if (later.take == nullptr || here == nullptr)
+      return false;
+    const auto *assign = llvm::cast<clang::BinaryOperator>(passes);
+    const auto *link =
+        llvm::cast<clang::MemberExpr>(assign->getRHS()->IgnoreParenCasts());
+    const clang::VarDecl *old =
+        variableOf(link->getBase()->IgnoreParenImpCasts());
+    const auto state = here->owners.find(Place{.root = old});
+    const clang::Expr *slot =
+        state != here->owners.end() && state->second.how == How::Lent
+            ? lentFrom(state->second.cause)
+            : nullptr;
+    return slot != nullptr && sameSlot(later.take->getLHS(), stripCasts(slot));
+  }
+
+  /// `old` was taken out by `take`: what its link holds, which went to the
+  /// node in its place.
+  void noteGoneOn(Flow &flow, const clang::VarDecl &old,
+                  const clang::Stmt *take) const {
+    const auto [compound, statement] = statementOf(take);
+    if (compound == nullptr)
+      return;
+    for (const clang::Stmt *each : compound->body()) {
+      if (each == statement)
+        return;
+      const TakenLater later = takenLater(each);
+      if (later.take != take)
+        continue;
+      const auto *link =
+          llvm::cast<clang::MemberExpr>(llvm::cast<clang::BinaryOperator>(each)
+                                            ->getRHS()
+                                            ->IgnoreParenCasts());
+      if (variableOf(link->getBase()->IgnoreParenImpCasts()) != &old)
+        continue;
+      const Place place = Place{.root = &old}.with(StepDeref).with(
+          stepOf(llvm::cast<clang::FieldDecl>(link->getMemberDecl())));
+      flow.owners[place] = later.cleared ? OwnerState{.bits = StateNull}
+                                         : OwnerState{.bits = StateMoved,
+                                                      .how = How::Stored,
+                                                      .cause = each};
+    }
+  }
+
   void checkSlot(const clang::Expr *slot, const clang::Stmt *by, How how) {
     leavesSlot(slot, by);
     if (!emit || assignedNext(slot, by) || releasedWithArray(slot, by) ||
-        regrown(slot, by) || movedThrough(slot, by))
+        regrown(slot, by) || movedThrough(slot, by) || takenNext(by))
       return;
     if (const std::optional<Shift> shift = shiftOf(slot, by);
         shift && filledAfter(*shift))
@@ -12050,6 +12140,15 @@ private:
     if (variable == nullptr || addressed.contains(variable))
       return;
     const Located destination = placeOf(target);
+    // Amendment 120: `old->prev->next = r;`, or `r->prev->next = r;`: the owner
+    // is reached through a reference, and `old` leaves the list.
+    if (destination.known && destination.barrier == Barrier::Reference &&
+        replacing.linkOf(variable) != nullptr) {
+      BorrowState elsewhere;
+      elsewhere.loose = true;
+      flow.borrows[variable] = std::move(elsewhere);
+      return;
+    }
     if (!destination.known || destination.place.root == variable)
       return;
     BorrowState borrow = borrowOf(flow, loadOf(target), *variable);
@@ -12227,6 +12326,17 @@ private:
     flow.owners[destination.place] = OwnerState{
         .bits = StateMoved, .how = How::Lent, .cause = by, .since = by};
     flow.borrows[variable] = std::move(borrow);
+    // Amendment 120: `old = *at;`: nothing below `old` holds what `at` points
+    // to. (`forgetHolder` ran before the store.)
+    if (const auto *slot = llvm::dyn_cast<clang::UnaryOperator>(
+            stripLoad(source)->IgnoreParens());
+        slot != nullptr && slot->getOpcode() == clang::UO_Deref &&
+        value.kind == Value::Kind::Load && value.place.owner)
+      if (const clang::VarDecl *at =
+              variableOf(slot->getSubExpr()->IgnoreParenImpCasts());
+          at != nullptr && at != variable && at->hasLocalStorage() &&
+          !addressed.contains(at))
+        flow.holders[variable] = at;
     return true;
   }
 
@@ -12619,7 +12729,7 @@ private:
                                                const clang::Stmt *by) const {
     const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
     const clang::MemberExpr *link =
-        assign == nullptr ? nullptr : unlinkedBy(*assign, ast);
+        assign == nullptr ? nullptr : unlinkedBy(*assign, replacing, ast);
     if (link == nullptr || !destination.owner)
       return nullptr;
     // (`next = n->next; … l->head = next;`: given no other value since.)
@@ -12729,6 +12839,7 @@ private:
         });
     if (!llvm::is_contained(destination.place.path, StepIndex))
       standing.emplace(destination.place, whole);
+    noteGoneOn(flow, *taker, by);
     if (source == nullptr)
       return;
     // What is assigned is no owner that may still be below the block.
@@ -13354,7 +13465,8 @@ private:
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
       handleCall(flow, *call);
       forgetKnown(flow);
-      flow.holders.clear();
+      if (!sparesOwners(*call))
+        flow.holders.clear();
       return;
     }
     if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(statement)) {
@@ -13364,15 +13476,19 @@ private:
           forgetEither(flow, local);
         else
           forgetKnown(flow);
-        // (An owner in memory takes a block, or a struct with some does.)
-        if (local == nullptr &&
-            (binary->getLHS()->getType()->isRecordType() ||
-             (binary->getLHS()->getType()->isPointerType() &&
-              classify(binary->getRHS()).kind != Value::Kind::Null)))
-          flow.holders.clear();
-        handleAssign(flow, binary->getLHS(), binary->getRHS(), binary);
         if (local != nullptr)
           forgetHolder(flow, local);
+        // (An owner in memory takes a block, or a struct with some does: what
+        // was known before the store is not after it.)
+        const std::map<const clang::VarDecl *, const clang::VarDecl *> before =
+            local == nullptr && !givesNoBlock(*binary)
+                ? flow.holders
+                : std::map<const clang::VarDecl *, const clang::VarDecl *>();
+        handleAssign(flow, binary->getLHS(), binary->getRHS(), binary);
+        std::erase_if(flow.holders, [&](const auto &each) {
+          const auto known = before.find(each.first);
+          return known != before.end() && known->second == each.second;
+        });
         noteResult(flow, variableOf(binary->getLHS()), binary->getRHS());
         forgetSlots(flow, binary->getLHS());
       } else if (binary->isCompoundAssignmentOp()) {
@@ -16258,6 +16374,30 @@ private:
     std::erase_if(flow.either, [&](const auto &pair) {
       return known(pair.first) || known(pair.second);
     });
+  }
+
+  /// Whether `call` is of a library function that is given nothing that leads
+  /// to an owner, and no function: `calloc(1, sizeof *n)`, `strlen(n->name)`.
+  [[nodiscard]] bool sparesOwners(const clang::CallExpr &call) const {
+    return rowOf(call).entry != nullptr &&
+           llvm::none_of(call.arguments(), [&](const clang::Expr *argument) {
+             const clang::QualType type =
+                 argument->IgnoreParenCasts()->getType();
+             return type->isFunctionPointerType() || type->isFunctionType() ||
+                    type->isVoidPointerType() ||
+                    (type->isPointerType() && owns(type->getPointeeType())) ||
+                    (type->isArrayType() && owns(type));
+           });
+  }
+
+  /// Whether `assign`, to memory, stores no block in an owner.
+  [[nodiscard]] bool givesNoBlock(const clang::BinaryOperator &assign) const {
+    const clang::Expr *to = assign.getLHS()->IgnoreParens();
+    const clang::QualType type = to->getType();
+    return !type->isRecordType() &&
+           (!type->isPointerType() ||
+            (llvm::isa<clang::MemberExpr>(to) && !isOwnerType(type)) ||
+            classify(assign.getRHS()).kind == Value::Kind::Null);
   }
 
   /// Amendment 116: `local` was given another value.

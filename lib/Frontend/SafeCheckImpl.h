@@ -25,6 +25,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 #include <array>
 #include <cstdint>
@@ -279,12 +280,40 @@ const clang::Expr *resultArgument(const clang::CallExpr &call);
 /// `index` points into (null: it stores none).
 const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 
+/// RFC 0043 amendment 120: the nodes that take the place of others in the body
+/// of a function: `r` of `r->next = old->next; … old->prev->next = r;`.
+class Replacements {
+public:
+  Replacements(const clang::Stmt *body, const clang::ASTContext &ast);
+
+  /// `old->next`, by the node that takes its place.
+  [[nodiscard]] clang::MemberExpr *linkOf(const clang::VarDecl *node) const {
+    return links.lookup(node);
+  }
+  /// Whether `assign` is `r->next = old->next`, which gives the rest to `r`.
+  [[nodiscard]] bool passesOn(const clang::BinaryOperator &assign) const {
+    return passing.contains(&assign);
+  }
+
+  /// Whether `assign` is `P = r`, which puts `r` where `old` was.
+  [[nodiscard]] bool puts(const clang::BinaryOperator &assign) const {
+    return putting.contains(&assign);
+  }
+
+private:
+  llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 2> links;
+  llvm::SmallPtrSet<const clang::BinaryOperator *, 4> putting;
+  llvm::SmallPtrSet<const clang::BinaryOperator *, 2> passing;
+};
+
 /// RFC 0043 amendment 49: whether `member` is a link: it owns a struct of the
 /// kind it is in (`next`, `left`).
 /// Amendment 70: `n->next` of `P = n->next`, for a local or a parameter `n`
 /// and a link `next` of its struct, where P is a pointer to that struct too:
 /// null for any other assignment.
+/// Amendment 120: `old->next` for `P = r` where `r` takes the place of `old`.
 [[nodiscard]] clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
+                                            const Replacements &replaced,
                                             const clang::ASTContext &ast);
 [[nodiscard]] bool ownerLink(const clang::Decl &member,
                              const clang::ASTContext &ast);

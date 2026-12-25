@@ -2182,6 +2182,19 @@ conversion agents reported (S7). They override the body.
 119. **One error for a local that owns on some paths only (amendment 114).**
     After it, the function has none about what the local's block owns, what
     points into it or where the local ends: they followed from the first.
+120. **A node in the place of another (amendment 70; the cJSON trial).**
+    `r->next = old->next; … old->prev->next = r; free(old);` was read as
+    taking `old` out of `r->next`, and a correct program stopped with
+    `owner-leak`. A function that gives `r` the link of `old` and then puts
+    `r` in a place other than that link replaces `old`: the first store moves
+    the rest of the list, and each store of `r` takes `old` out of the place it
+    is assigned to, which the program compares (`l->head = r`, `*at = r`,
+    `old->prev->next = r`, `r->prev->next = r`). From there on `r` points to a
+    node of the list, and `old` owns the one that left. A tree's node passes on
+    both links. With `struct node *old = *at;`, `old->next` may be read by `r`
+    and cleared after `*at = r;`. `r->next = at->next; at->next = r;` is an
+    insertion, as before. Tests `test/Safe/ownership-replace.c`,
+    `test/Guards/replaced-node.c`.
 
 ## Measured gates
 
