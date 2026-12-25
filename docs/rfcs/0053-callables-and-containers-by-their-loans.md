@@ -1387,6 +1387,40 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     body of ends nothing here: a parser that keeps two tokens of a lexer it was
     given (`now(lexer.next()), then(lexer.next())`) is what most such
     constructors are. (`test/Safe/cxx-kept-then-changed.cpp`)
+89. **What a view finds, and who has a place for one (§6, amendment 64).** A
+    pointer that a member function returned pointed where every view it was
+    given does, so `const Item *item = bag.find(command.object());` was
+    `stale-borrow`: `item` "points into a temporary `std::string`". A pointer
+    or reference to a type that what a view names could not hold is not there
+    (the characters of a `std::string_view` hold no `Item`); a
+    `[[clang::lifetimebound]]` parameter still says that it is. A view passed
+    to a member function that is declared and not seen was kept by its object,
+    whatever that is (`quote(s)` in a printer with a `std::ostream &`). It is
+    only lent when neither the object, nor what it leads to by a reference or
+    pointer that may change it, nor another argument taken so, has a place for
+    a copy of the view. And a call through a pointer to a member function
+    keeps, as a call of the function by its name, no argument that it takes by
+    reference. (`test/Safe/cxx-view-arguments.cpp`)
+90. **Chains of calls keep in the one local (§5.3, amendment 85).** In
+    `graph.add("a", f).add("b", g)` the second call's object is what the first
+    returned, and its callable was kept by "what `add` keeps". It is kept by
+    the local the chain starts from when nothing leads from that to another
+    such object: no pointer or reference member, no shared pointer, no callable
+    that returns one. A struct with a callable that a local's member function
+    takes by value (`queue.add({"a", [&] { … }})`) is kept by the local too,
+    which then holds its borrows; before, one given in braces was an error, and
+    one in a variable was not followed after the call, a hole.
+    (`test/Safe/cxx-fluent.cpp`, `cxx-registrars.cpp`)
+91. **What an object refers to takes what the object is given (§5).** A view
+    given to a local that has a reference to where views are kept
+    (`struct Names { std::vector<std::string_view> &all; void add(…); }`) was
+    only the local's borrow, and outlived what it points into in `all`. The
+    call stores it where the object's own borrows point: a local container
+    holds the borrow, and one that outlives the function is `escape`. So does a
+    call that is given such an object as an argument, and a callable given to an
+    object that has no place for one (a registrar on a bus). Where the unit has
+    the function's body, only what it stores outside `*this` counts; otherwise
+    the types say what could be. (`test/Safe/cxx-registrars.cpp`)
 
 ## Measured gates
 

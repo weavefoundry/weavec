@@ -1451,6 +1451,16 @@ building it and from what the gates found. They override the body.
     keeps the answer does not, since the guard may be released before it is
     looked at. `std::adopt_lock` and a guard made from another stay
     `not-modeled`. (`test/Safe/cxx-try-lock.cpp`)
+38. **What a shareable class is asked (§6).** Whether a class that locks its
+    members is shareable depended on what else the unit did with them: the
+    pairs of a `std::map` member, which nothing had made yet, were an unknown
+    type, and `e->run()` through a `std::shared_ptr` was `owner-path`. A
+    library template that has not been made, and whose members each have the
+    type of an argument, or that is an owner, is judged by its arguments. A
+    class that derives from `std::enable_shared_from_this` was asked to be
+    sendable as that base's argument, which a class with a callable in a locked
+    member is not; it is asked for itself alone.
+    (`test/Safe/cxx-shared-members.cpp`)
 
 ## Measured gates
 
