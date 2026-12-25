@@ -1540,7 +1540,7 @@ char at(const char *WEAVEC_NULL_TERMINATED s, size_t i) {
 }
 ```
 
-After `size_t n = strlen(s);`, `s` has that length until you assign it again. When you step over a byte, do it in the branch that tested it:
+After `size_t n = strlen(s);`, `s` has that length until you change it. A pointer you step from it, such as `const char *end = s + n;`, can go back as well. When you step over a byte, do it in the branch that tested it:
 
 ```c accepted
 size_t spaces(const char *WEAVEC_NULL_TERMINATED s) {
@@ -1548,6 +1548,21 @@ size_t spaces(const char *WEAVEC_NULL_TERMINATED s) {
   while (*s != 0) {
     n += *s == ' ';
     s++;
+  }
+  return n;
+}
+```
+
+You can also step to where a library call stopped in the same string:
+
+```c accepted
+size_t words(const char *WEAVEC_NULL_TERMINATED s) {
+  size_t n = 0;
+  while (*s != 0) {
+    s += strspn(s, " ");
+    size_t word = strcspn(s, " ");
+    n += word != 0;
+    s += word;
   }
   return n;
 }

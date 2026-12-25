@@ -292,6 +292,10 @@ struct LibraryEntry {
   /// The argument the call writes first: the one a field's limit and a
   /// fortified form's object size are of (and no other).
   [[nodiscard]] std::optional<unsigned> firstWritten() const noexcept;
+  /// The string argument the result, an integer, is a position in: no more
+  /// than its length (`strlen`, `strnlen`, and what a scan of the string
+  /// stopped at, `strcspn`), in the row's elements.
+  [[nodiscard]] std::optional<unsigned> stopsWithin() const noexcept;
   /// Whether the row's wrapper takes a limit: some fortified form of the
   /// row passes an object size, or the row says so (`wrapper(N, limit)`, a
   /// buffer its caller gives without a size).

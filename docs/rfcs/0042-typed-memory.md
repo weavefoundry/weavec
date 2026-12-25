@@ -1042,6 +1042,30 @@ bytes at <address>` (the destination is not named); its object line is
     reached through a pointer to its own struct alone (`struct one *in =
     &o->in; in->name[i]`) keeps its guard only: nothing at the access says
     what follows. Tests `test/Guards/nested-arrays.c`, `nested-arrays.cpp`.
+26. **Positions from a string's end and from a library call (§3
+    `string-index`, §8).** A string's length was known only for a variable
+    never assigned after its first value, so `text++;` before
+    `text + strlen(text)`, `s + n - k` and `text += strspn(text, " ")` were
+    rejected. Now:
+    - `strlen(s)` measures `s` where nothing changes `s` between the call and
+      the use, as the source reads, nor in a loop around the use that does
+      not measure it again. What is stepped from a measured string is
+      measured (`s + n - k`), as is `s + strlen(s)`, and a local that is only
+      given such pointers (or null), however it is then moved.
+    - A step to where a library call stopped in the same string is accepted:
+      a row whose integer result is no more than its string argument's length
+      (`strlen`, `strnlen`, and a scan's, `strspn` and `strcspn`;
+      `LibraryEntry::stopsWithin`), written in the step or held by a
+      variable given nothing else.
+    - The pass follows both. The bounds of a measured string go to the
+      accesses whose pointer is made from it by any steps, phis and selects,
+      and to each access alone (they were kept with the pointer, whose other
+      accesses may not come after the `strlen`). A step to where a library
+      call stopped is a string position (§8). An access the pass cannot
+      compare keeps its guard.
+
+    Tests: `test/Safe/string-index.c`, `test/Guards/string-ends.c`,
+    `LibrarySpecTest.IntegerResultsThatStopInAString`.
 
 ## Measured gates
 

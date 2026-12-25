@@ -1252,7 +1252,7 @@ public:
       single(subscript->getExprLoc(), base);
     if (base->getType()->isPointerType() && nullTerminated(base) &&
         !forwardConstant(subscript->getIdx(), false))
-      stringIndex(subscript->getExprLoc(), base);
+      stringIndex(subscript->getExprLoc(), base, subscript->getIdx());
     return true;
   }
 
@@ -1343,7 +1343,11 @@ public:
       if (pointer != nullptr && nullTerminated(pointer) &&
           !forwardConstant(offset, op->getOpcode() == clang::BO_Sub ||
                                        op->getOpcode() == clang::BO_SubAssign))
-        stringIndex(op->getExprLoc(), pointer);
+        stringIndex(op->getExprLoc(), pointer,
+                    op->getOpcode() == clang::BO_Add ||
+                            op->getOpcode() == clang::BO_AddAssign
+                        ? offset
+                        : nullptr);
     }
     if (!cxx && op->getOpcode() == clang::BO_Assign &&
         !isLocalSlot(op->getLHS()) && !isBorrowedSlot(op->getLHS()))
@@ -1726,6 +1730,22 @@ private:
   llvm::DenseSet<const clang::VarDecl *> reassigned;
   llvm::DenseSet<const clang::VarDecl *> assignedOnce;
   llvm::DenseSet<const clang::VarDecl *> measuredStrings;
+  /// Where each variable is changed after its declaration, and where
+  /// `strlen` measures its string; variables whose address is taken; and
+  /// the loops.
+  llvm::DenseMap<const clang::VarDecl *, std::vector<clang::SourceLocation>>
+      changes;
+  llvm::DenseMap<const clang::VarDecl *, std::vector<clang::SourceLocation>>
+      measurements;
+  llvm::DenseSet<const clang::VarDecl *> pointedAt;
+  std::vector<clang::SourceRange> loops;
+  /// The values each local pointer variable is assigned, and the variables
+  /// that only ever point into a string whose length the function has.
+  llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
+      pointerValues;
+  llvm::DenseSet<const clang::VarDecl *> measuredPointers;
+  /// What an integer variable declared with no value is assigned.
+  llvm::DenseMap<const clang::VarDecl *, const clang::Expr *> integerValues;
 
   /// What a local pointer variable is assigned: its initializer and every
   /// `=`; a local whose address is taken may be written through it.
@@ -1758,6 +1778,8 @@ private:
       }
     }
     collectTyped(function.getBody());
+    pointerValues = assigned;
+    findMeasuredPointers();
     for (bool changed = true; changed;) {
       changed = false;
       for (auto &[variable, values] : assigned) {
@@ -2340,18 +2362,35 @@ private:
            llvm::isa<clang::ParmVarDecl>(variable) ||
            !assignedOnce.insert(variable).second))
         reassigned.insert(variable);
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(statement);
+        op != nullptr && op->isAssignmentOp())
+      if (const clang::VarDecl *variable = variableOf(op->getLHS())) {
+        changes[variable].push_back(op->getExprLoc());
+        if (op->getOpcode() == clang::BO_Assign &&
+            variable->getType()->isIntegerType())
+          integerValues[variable] = op->getRHS();
+      }
     if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(statement);
         op != nullptr &&
         (op->isIncrementDecrementOp() || op->getOpcode() == clang::UO_AddrOf))
-      if (const clang::VarDecl *variable = variableOf(op->getSubExpr()))
+      if (const clang::VarDecl *variable = variableOf(op->getSubExpr())) {
         reassigned.insert(variable);
+        changes[variable].push_back(op->getExprLoc());
+        if (op->getOpcode() == clang::UO_AddrOf)
+          pointedAt.insert(variable);
+      }
+    if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt,
+                  clang::CXXForRangeStmt>(statement))
+      loops.push_back(statement->getSourceRange());
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
       if (callee != nullptr && call->getNumArgs() == 1 &&
           (callee->getBuiltinID() == clang::Builtin::BIstrlen ||
            callee->getBuiltinID() == clang::Builtin::BI__builtin_strlen))
-        if (const clang::VarDecl *variable = variableOf(call->getArg(0)))
+        if (const clang::VarDecl *variable = variableOf(call->getArg(0))) {
           measuredStrings.insert(variable);
+          measurements[variable].push_back(call->getExprLoc());
+        }
     }
     for (const clang::Stmt *child : statement->children())
       collectTyped(child);
@@ -2425,19 +2464,173 @@ private:
     return negated ? integer.isZero() : !integer.isNegative();
   }
 
-  /// `string-index`, unless `strlen` measured the string (a variable never
-  /// assigned after its initialization): its bounds are then known.
-  void stringIndex(clang::SourceLocation at, const clang::Expr *pointer) {
-    if (ast.getSourceManager().isInSystemMacro(at))
-      return;
+  static const clang::VarDecl *variableIn(const clang::Expr *expression) {
     const auto *reference =
-        llvm::dyn_cast<clang::DeclRefExpr>(pointer->IgnoreParenImpCasts());
-    const auto *variable =
-        reference == nullptr
-            ? nullptr
-            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
-    if (variable != nullptr && measuredStrings.contains(variable) &&
-        !reassigned.contains(variable))
+        llvm::dyn_cast<clang::DeclRefExpr>(expression->IgnoreParenImpCasts());
+    return reference == nullptr
+               ? nullptr
+               : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+  }
+
+  /// Whether `variable` has the value at `to` that it had at `from`, as the
+  /// source reads: nothing changes it between them, nor in a loop around
+  /// `to` that does not come through `from` again.
+  bool unchanged(const clang::VarDecl *variable, clang::SourceLocation from,
+                 clang::SourceLocation to) const {
+    const clang::SourceManager &sources = ast.getSourceManager();
+    const auto before = [&](clang::SourceLocation a, clang::SourceLocation b) {
+      return sources.isBeforeInTranslationUnit(a, b);
+    };
+    const auto inside = [&](clang::SourceRange loop, clang::SourceLocation at) {
+      return !before(at, loop.getBegin()) && !before(loop.getEnd(), at);
+    };
+    if (pointedAt.contains(variable) || before(to, from))
+      return false;
+    const auto found = changes.find(variable);
+    return found == changes.end() ||
+           llvm::none_of(found->second, [&](clang::SourceLocation change) {
+             return (before(from, change) && before(change, to)) ||
+                    llvm::any_of(loops, [&](clang::SourceRange loop) {
+                      return inside(loop, change) && inside(loop, to) &&
+                             !inside(loop, from);
+                    });
+           });
+  }
+
+  /// Whether two expressions without effects are written alike.
+  bool sameValue(const clang::Expr *a, const clang::Expr *b) const {
+    a = a->IgnoreParenImpCasts();
+    b = b->IgnoreParenImpCasts();
+    if (a->HasSideEffects(ast) || b->HasSideEffects(ast))
+      return false;
+    llvm::FoldingSetNodeID first;
+    llvm::FoldingSetNodeID second;
+    a->Profile(first, ast, /*Canonical=*/true);
+    b->Profile(second, ast, /*Canonical=*/true);
+    return first == second;
+  }
+
+  /// Whether `offset`, an integer, is where a library call stopped in the
+  /// very string `pointer` is at (`s + strcspn(s, ",")`), or a variable that
+  /// holds only that: a position of the string, not past its end. `whole`:
+  /// the call is `strlen`, whose position is the end.
+  bool stopsIn(const clang::Expr *pointer, const clang::Expr *offset,
+               bool whole = false) const {
+    const clang::SourceLocation at = pointer->getExprLoc();
+    const clang::VarDecl *held = variableIn(offset);
+    if (held != nullptr) {
+      if (!held->hasLocalStorage() || pointedAt.contains(held) ||
+          reassigned.contains(held))
+        return false;
+      offset = held->getInit();
+      if (offset == nullptr) {
+        const auto found = integerValues.find(held);
+        if (found == integerValues.end())
+          return false;
+        offset = found->second;
+      }
+    }
+    const auto *call =
+        llvm::dyn_cast<clang::CallExpr>(offset->IgnoreParenCasts());
+    const clang::FunctionDecl *callee =
+        call != nullptr ? call->getDirectCallee() : nullptr;
+    if (callee == nullptr || callee->getIdentifier() == nullptr ||
+        callee->isDefined() ||
+        (!isLibrary(*callee) && callee->getBuiltinID() == 0))
+      return false;
+    const auto match = core::LibrarySpec::shipped().lookup(
+        callee->getName().str(), call->getNumArgs());
+    if (!match || match->entry == nullptr || match->entry->wide)
+      return false;
+    const std::optional<unsigned> string = match->entry->stopsWithin();
+    const int argument = string ? match->callArgument(*string) : -1;
+    if (argument < 0 ||
+        !sameValue(pointer, call->getArg(static_cast<unsigned>(argument))) ||
+        (whole &&
+         (!match->entry->value ||
+          match->entry->value->kind != core::LibTerm::Kind::StringLength)))
+      return false;
+    if (held == nullptr)
+      return true;
+    const clang::VarDecl *variable = variableIn(pointer);
+    return variable != nullptr && unchanged(variable, call->getExprLoc(), at);
+  }
+
+  /// Whether `pointer` points into a string whose length the function has
+  /// (`size_t n = strlen(s);`), so that its bounds are known however it is
+  /// moved: `s`, not changed since; what is stepped from it, `s + n - k`, or
+  /// from its end, `s + strlen(s)`; and a local that is only given such.
+  bool measuredString(const clang::Expr *pointer) const {
+    pointer = pointer->IgnoreParenImpCasts();
+    if (const clang::VarDecl *variable = variableIn(pointer)) {
+      if (measuredPointers.contains(variable) ||
+          (measuredStrings.contains(variable) &&
+           !reassigned.contains(variable)))
+        return true;
+      const auto found = measurements.find(variable);
+      return found != measurements.end() &&
+             llvm::any_of(found->second, [&](clang::SourceLocation measured) {
+               return unchanged(variable, measured, pointer->getExprLoc());
+             });
+    }
+    const auto *op = llvm::dyn_cast<clang::BinaryOperator>(pointer);
+    if (op == nullptr || !op->isAdditiveOp() || !op->getType()->isPointerType())
+      return false;
+    const bool left = op->getLHS()->getType()->isPointerType();
+    const clang::Expr *base = left ? op->getLHS() : op->getRHS();
+    return measuredString(base) ||
+           (op->getOpcode() == clang::BO_Add &&
+            stopsIn(base, left ? op->getRHS() : op->getLHS(), /*whole=*/true));
+  }
+
+  /// Whether `offset` steps from `pointer` to where a library call stopped in
+  /// that string, or to a distance from its end (`s[strlen(s) - 1]`).
+  bool stopsInString(const clang::Expr *pointer,
+                     const clang::Expr *offset) const {
+    if (stopsIn(pointer, offset))
+      return true;
+    const auto *op =
+        llvm::dyn_cast<clang::BinaryOperator>(offset->IgnoreParenImpCasts());
+    return op != nullptr && op->isAdditiveOp() &&
+           stopsIn(pointer, op->getLHS(), /*whole=*/true);
+  }
+
+  /// The locals that are only given pointers into measured strings (or
+  /// null), from what each is assigned.
+  void findMeasuredPointers() {
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &[variable, values] : pointerValues) {
+        if (pointedAt.contains(variable) || measuredPointers.contains(variable))
+          continue;
+        const auto null = [&](const clang::Expr *value) {
+          return value->isNullPointerConstant(
+                     ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+                 clang::Expr::NPCK_NotNull;
+        };
+        if (llvm::none_of(values, [&](const clang::Expr *value) {
+              return !null(value) && measuredString(value);
+            }))
+          continue;
+        // (`end = end - 1` moves it as `end--` does.)
+        measuredPointers.insert(variable);
+        if (llvm::all_of(values, [&](const clang::Expr *value) {
+              return null(value) || measuredString(value);
+            }))
+          changed = true;
+        else
+          measuredPointers.erase(variable);
+      }
+    }
+  }
+
+  /// `string-index`, unless the function has the string's length, so that
+  /// its bounds are known, or the step is to where a library call stopped in
+  /// it. (An access the compiler cannot compare keeps its guard.)
+  void stringIndex(clang::SourceLocation at, const clang::Expr *pointer,
+                   const clang::Expr *forward = nullptr) {
+    if (ast.getSourceManager().isInSystemMacro(at) || measuredString(pointer) ||
+        (forward != nullptr && stopsInString(pointer, forward)))
       return;
     want(at, {.kind = Want::Kind::Subject,
               .declaration = nullptr,
@@ -2452,8 +2645,7 @@ private:
            "take the buffer with its size ('const char "
            "*WEAVEC_COUNTED_BY(n) s, size_t n'), or, to only read it, "
            "measure it first: 'size_t n = strlen(s);' with 's' not "
-           "assigned again (one assignment is fine if its declaration has "
-           "no value)");
+           "changed between that and the use");
   }
 
   /// `string-write`: a store through a pointer into a string.

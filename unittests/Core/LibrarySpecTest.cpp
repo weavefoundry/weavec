@@ -650,6 +650,22 @@ TEST(LibrarySpecTest, RowsNameSignalHandlers) {
       << error;
 }
 
+TEST(LibrarySpecTest, IntegerResultsThatStopInAString) {
+  const LibrarySpec &table = LibrarySpec::shipped();
+  const auto stops = [&](const char *name) {
+    const LibraryEntry *entry = table.find(name);
+    EXPECT_NE(entry, nullptr) << name;
+    return entry != nullptr ? entry->stopsWithin() : std::nullopt;
+  };
+  for (const char *name : {"strlen", "strnlen", "strspn", "strcspn", "wcslen"})
+    EXPECT_EQ(stops(name), 0U) << name;
+  // The length of what it copied from.
+  EXPECT_EQ(stops("strlcpy"), 1U);
+  for (const char *name : {"strcmp", "strchr", "atoi", "memcmp", "strcoll",
+                           "strlcat", "snprintf", "scandir"})
+    EXPECT_FALSE(stops(name).has_value()) << name;
+}
+
 TEST(LibrarySpecTest, OverloadsFollowTheArity) {
   const LibrarySpec &spec = LibrarySpec::shipped();
   // glibc's pthread_setname_np(thread, name); macOS's pthread_setname_np(name).

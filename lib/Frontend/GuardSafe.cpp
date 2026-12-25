@@ -1304,6 +1304,7 @@ private:
   llvm::DenseSet<const llvm::Value *> referents;
   /// Accesses through a string that `strlen` measured where they are.
   llvm::DenseMap<const llvm::CallInst *, llvm::CallInst *> measured;
+  llvm::DenseMap<const llvm::CallInst *, Bounds> lengths;
   /// The branches on an `i1` phi (a `&&` or `||`).
   llvm::SmallVector<const llvm::CondBrInst *, 8> phiBranches;
   /// RFC 0056 §2: the function's arrivals (a parameter, a load, a call's
@@ -1861,9 +1862,9 @@ private:
   /// callee's result), and what is derived from one through phis, selects
   /// and steps forward by a constant, each byte stepped over tested not to
   /// be zero where the step is used (the loop's own test, in `for (; *s;
-  /// s++)`). A step whose use no test covers is not one: the accesses
-  /// through it keep their guards. Also the accesses that `strlen` of their
-  /// string measured.
+  /// s++)`), or by what a library call says of the same string. A step
+  /// whose use no test covers is not one: the accesses through it keep
+  /// their guards. Also the accesses that `strlen` of their string measured.
   void findStrings(llvm::ArrayRef<llvm::CallInst *> markers) {
     for (llvm::Instruction &instruction : llvm::instructions(function)) {
       if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
@@ -1899,12 +1900,15 @@ private:
           continue;
         if (const auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
           llvm::APInt offset(64, 0);
-          if (gep->getPointerOperand() != value ||
-              !gep->accumulateConstantOffset(module.layout, offset) ||
-              offset.isNegative() ||
-              offset.getZExtValue() > (shadowless(module) ? 32U : 8U))
+          if (gep->getPointerOperand() != value)
             continue;
-          steps[gep] = offset.getZExtValue();
+          if (!stepsWithin(*gep)) {
+            if (!gep->accumulateConstantOffset(module.layout, offset) ||
+                offset.isNegative() ||
+                offset.getZExtValue() > (shadowless(module) ? 32U : 8U))
+              continue;
+            steps[gep] = offset.getZExtValue();
+          }
         } else if (!llvm::isa<llvm::PHINode, llvm::SelectInst>(user)) {
           continue;
         }
@@ -1959,38 +1963,114 @@ private:
     const llvm::TargetLibraryInfoImpl library(module.module.getTargetTriple());
     const llvm::TargetLibraryInfo info(library);
     for (const llvm::CallInst *marker : markers) {
-      llvm::Value *pointer = marker->getArgOperand(0);
-      while (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(pointer))
-        pointer = gep->getPointerOperand();
-      if (!stringRoots.contains(pointer) ||
-          (ModuleContext::markerOf(*marker) == MarkerGuard &&
-           stringValues.contains(marker->getArgOperand(0))))
+      if (ModuleContext::markerOf(*marker) == MarkerGuard &&
+          stringValues.contains(marker->getArgOperand(0)))
         continue;
-      for (llvm::User *user : pointer->users()) {
-        // `strlen` itself, or the string marker GuardInsert made of it.
-        auto *call = llvm::dyn_cast<llvm::CallInst>(user);
-        llvm::LibFunc libraryFunction{};
-        const auto *max =
-            call != nullptr && ModuleContext::markerOf(*call) == MarkerString
-                ? llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1))
-                : nullptr;
-        const bool length =
-            call != nullptr &&
-            ((max != nullptr && max->isAllOnesValue()) ||
-             (call->getCalledFunction() != nullptr &&
-              info.getLibFunc(*call->getCalledFunction(), libraryFunction) &&
-              libraryFunction == llvm::LibFunc_strlen));
-        if (length && call->getArgOperand(0) == pointer &&
-            tree.dominates(call, marker)) {
-          measured[marker] = call;
-          break;
-        }
-      }
+      if (llvm::CallInst *length = measurement(*marker, info, tree))
+        measured[marker] = length;
     }
     // (Last: the checks split blocks.)
     for (llvm::GetElementPtrInst *gep : unchecked)
       if (stringValues.contains(gep))
         checkStep(*gep, steps.lookup(gep));
+  }
+
+  /// Whether `call` is the length of the string at `pointer`: `strlen`
+  /// itself, or the string marker GuardInsert made of it.
+  static bool lengthOf(const llvm::CallInst &call, const llvm::Value *pointer,
+                       const llvm::TargetLibraryInfo &info) {
+    if (call.arg_size() == 0 || call.getArgOperand(0) != pointer)
+      return false;
+    if (ModuleContext::markerOf(call) == MarkerString) {
+      const auto *max =
+          llvm::dyn_cast<llvm::ConstantInt>(call.getArgOperand(1));
+      return max != nullptr && max->isAllOnesValue();
+    }
+    llvm::LibFunc function{};
+    return call.getCalledFunction() != nullptr &&
+           info.getLibFunc(*call.getCalledFunction(), function) &&
+           function == llvm::LibFunc_strlen;
+  }
+
+  /// The `strlen` before `marker` of the one string position its pointer is
+  /// made from, by any steps, phis and selects; null if there is none. A
+  /// phi's value is made from the position's last value only where the
+  /// position dominates the phi.
+  llvm::CallInst *measurement(const llvm::CallInst &marker,
+                              const llvm::TargetLibraryInfo &info,
+                              const llvm::DominatorTree &tree) const {
+    llvm::CallInst *length = nullptr;
+    llvm::SmallVector<const llvm::Instruction *, 4> joins;
+    llvm::SmallVector<llvm::Value *, 8> work{marker.getArgOperand(0)};
+    llvm::SmallPtrSet<const llvm::Value *, 8> seen{work.front()};
+    while (!work.empty()) {
+      llvm::Value *next = work.pop_back_val();
+      if (length != nullptr && next == length->getArgOperand(0))
+        continue;
+      if (stringValues.contains(next)) {
+        llvm::CallInst *found = nullptr;
+        for (llvm::User *user : next->users())
+          if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+              call != nullptr && lengthOf(*call, next, info) &&
+              tree.dominates(call, &marker))
+            found = call;
+        if (found != nullptr) {
+          if (length != nullptr)
+            return nullptr;
+          length = found;
+          continue;
+        }
+      }
+      llvm::SmallVector<llvm::Value *, 4> from;
+      if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(next)) {
+        from.push_back(gep->getPointerOperand());
+      } else if (auto *phi = llvm::dyn_cast<llvm::PHINode>(next)) {
+        from.append(phi->value_op_begin(), phi->value_op_end());
+        joins.push_back(phi);
+      } else if (auto *select = llvm::dyn_cast<llvm::SelectInst>(next)) {
+        from.append({select->getTrueValue(), select->getFalseValue()});
+      } else {
+        return nullptr;
+      }
+      for (llvm::Value *each : from)
+        if (seen.insert(each).second)
+          work.push_back(each);
+    }
+    if (length == nullptr ||
+        !llvm::all_of(joins, [&](const llvm::Instruction *join) {
+          return tree.dominates(length->getArgOperand(0), join);
+        }))
+      return nullptr;
+    return length;
+  }
+
+  /// Whether `gep` steps from its string position by what a library call
+  /// says of that very string (`s + strcspn(s, ",")`): not past its
+  /// terminator, by the call's row.
+  bool stepsWithin(const llvm::GetElementPtrInst &gep) const {
+    const auto *call =
+        gep.getNumIndices() == 1 && gep.getSourceElementType()->isIntegerTy(8)
+            ? llvm::dyn_cast<llvm::CallInst>(gep.getOperand(1))
+            : nullptr;
+    if (call == nullptr || call->getCalledFunction() == nullptr)
+      return false;
+    if (ModuleContext::markerOf(*call) == MarkerString)
+      return call->getArgOperand(0) == gep.getPointerOperand();
+    if (!call->getCalledFunction()->isDeclarationForLinker())
+      return false;
+    const std::optional<core::LibraryMatch> match =
+        core::LibrarySpec::shipped().lookup(
+            libraryName(call->getCalledFunction()->getName()),
+            call->arg_size());
+    const std::optional<unsigned> string = match && match->entry != nullptr
+                                               ? match->entry->stopsWithin()
+                                               : std::nullopt;
+    if (!string)
+      return false;
+    const int argument = match->callArgument(*string);
+    return argument >= 0 &&
+           call->getArgOperand(static_cast<unsigned>(argument)) ==
+               gep.getPointerOperand();
   }
 
   /// RFC 0048 §3: where `gep` steps `step` bytes from a string position,
@@ -3766,6 +3846,21 @@ private:
     }
   }
 
+  /// The bounds of the string that `length` measured, made after it.
+  Bounds measuredBounds(llvm::CallInst &length) {
+    const auto [at, inserted] = lengths.try_emplace(&length);
+    if (inserted) {
+      llvm::Value *string = length.getArgOperand(0);
+      llvm::IRBuilder<> builder(length.getNextNode());
+      at->second = {.lo = string,
+                    .hi = builder.CreateGEP(
+                        module.i8, string,
+                        builder.CreateAdd(
+                            &length, llvm::ConstantInt::get(module.i64, 1)))};
+    }
+    return at->second;
+  }
+
   /// Replaces the guard `marker` by a check against its pointer's bounds,
   /// when they are known. In a typed function, an access through a string
   /// position needs none, and a guard that stays says why in the ledger.
@@ -3783,17 +3878,12 @@ private:
       removeMarker(marker, *flags, *row);
       return;
     }
+    // (The bounds are this access's: another through the same pointer may
+    // not come after the call that measured it.)
+    std::optional<Bounds> length;
     if (!rooted(pointer)) {
       if (const auto found = measured.find(&marker); found != measured.end()) {
-        llvm::CallInst *length = found->second;
-        llvm::Value *string = length->getArgOperand(0);
-        llvm::IRBuilder<> builder(length->getNextNode());
-        known[pointer] = {.lo = string,
-                          .hi = builder.CreateGEP(
-                              module.i8, string,
-                              builder.CreateAdd(length, llvm::ConstantInt::get(
-                                                            module.i64, 1)))};
-        rootable[pointer] = true;
+        length = measuredBounds(*found->second);
       } else if (!stringValues.contains(pointer) ||
                  ((!guard ||
                    llvm::cast<llvm::ConstantInt>(marker.getArgOperand(1))
@@ -3811,9 +3901,9 @@ private:
         return;
       }
     }
-    if (!rooted(pointer))
+    if (!length && !rooted(pointer))
       return;
-    const Bounds bounds = boundsOf(pointer);
+    const Bounds bounds = length ? *length : boundsOf(pointer);
     llvm::IRBuilder<> builder(&marker);
     builder.SetCurrentDebugLocation(marker.getDebugLoc());
     llvm::Value *width =

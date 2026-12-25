@@ -214,6 +214,28 @@ std::optional<unsigned> LibraryEntry::firstWritten() const noexcept {
   return std::nullopt;
 }
 
+std::optional<unsigned> LibraryEntry::stopsWithin() const noexcept {
+  if (result != Result::Int)
+    return std::nullopt;
+  const auto length = [](const LibTerm &term) -> std::optional<unsigned> {
+    return term.kind == LibTerm::Kind::StringLength
+               ? std::optional<unsigned>(term.arg)
+               : std::nullopt;
+  };
+  if (value) {
+    if (value->kind != LibTerm::Kind::Min)
+      return length(*value);
+    const std::optional<unsigned> first = length(value->operands[0]);
+    return first ? first : length(value->operands[1]);
+  }
+  // An integer result is where the scan stopped; with no `bytes` or `count`,
+  // it is the string's.
+  for (unsigned index = 0; index < params.size(); ++index)
+    if (params[index].scan && !params[index].bytes && !params[index].count)
+      return index;
+  return std::nullopt;
+}
+
 bool LibraryEntry::wrapperTakesLimit() const noexcept {
   return (wrapper && wrapper->limit) ||
          std::ranges::any_of(chk, [](const LibraryChk &each) {
