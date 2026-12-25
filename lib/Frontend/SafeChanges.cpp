@@ -126,12 +126,14 @@ struct Facts {
   std::uint64_t reads = 0;
   /// Where what it returns came from.
   Origin result;
+  /// The owners it is given that it stores below something else.
+  std::set<unsigned> kept;
 
   bool operator==(const Facts &other) const {
     return unfollowed == other.unfollowed && globals == other.globals &&
            parameters == other.parameters && named == other.named &&
            unknown == other.unknown && reads == other.reads &&
-           result.reference == other.result.reference &&
+           kept == other.kept && result.reference == other.result.reference &&
            result.block == other.result.block &&
            result.was == other.result.was &&
            result.globals == other.result.globals &&
@@ -185,6 +187,9 @@ static void visitAll(const clang::Stmt *statement, VisitT visit) {
   while (!left.empty()) {
     const clang::Stmt *next = left.pop_back_val();
     if (next == nullptr)
+      continue;
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(next);
+        call != nullptr && asksObjectSize(*call))
       continue;
     visit(*next);
     const std::size_t from = left.size();
@@ -289,6 +294,9 @@ private:
     std::uint64_t reads = 0;
     /// The locals a pointer to which, or to whose block, was stored.
     std::set<const clang::VarDecl *> escaped;
+    /// The locals that are read after their block was given to an owner that
+    /// was reached through a reference, or to a callee, which may do so.
+    std::set<const clang::VarDecl *> shared;
     /// For each operation: the locals that are read after it, and the values
     /// of the same expression that were computed before it.
     std::map<const clang::Expr *, std::vector<const clang::VarDecl *>> live;
@@ -361,7 +369,7 @@ private:
   [[nodiscard]] static bool follows(const Body &body, const Origin &origin) {
     return !origin.reference && origin.globals.empty() &&
            llvm::none_of(origin.locals, [&](const clang::VarDecl *local) {
-             return body.escaped.contains(local);
+             return body.escaped.contains(local) || body.shared.contains(local);
            });
   }
   Origin originOf(const Body &body, const clang::Expr *value) {
@@ -380,6 +388,10 @@ private:
   Change callChange(const Body &body, const clang::CallExpr &call);
   Facts factsOf(const Body &body);
   void findEscaped(Body &body);
+  void findShared(Body &body);
+  [[nodiscard]] static Visiting sameAs(const Body &body,
+                                       const clang::Expr *value);
+  [[nodiscard]] bool keeps(const clang::CallExpr &call, unsigned index);
   [[nodiscard]] bool mayKeep(const clang::CallExpr &call, unsigned index);
   [[nodiscard]] std::uint64_t
   keptIn(clang::QualType type,
@@ -1023,6 +1035,21 @@ Facts UnfollowedChanges::Impl::factsOf(const Body &body) {
     out.result.add(originOf(body, returned));
   // (The caller's are others.)
   out.result.locals.clear();
+  const auto kept = [&](const clang::Expr *value) {
+    for (const clang::VarDecl *local : sameAs(body, value))
+      if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(local))
+        out.kept.insert(parameter->getFunctionScopeIndex());
+  };
+  for (const clang::Expr *operation : body.operations) {
+    if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(operation)) {
+      if (isOwner(assign->getLHS()->getType()))
+        kept(assign->getRHS());
+    } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(operation)) {
+      for (unsigned i = 0; i < call->getNumArgs(); ++i)
+        if (keeps(*call, i))
+          kept(call->getArg(i));
+    }
+  }
   return out;
 }
 
@@ -1096,6 +1123,75 @@ void UnfollowedChanges::Impl::findEscaped(Body &body) {
       for (unsigned i = 0; i < call->getNumArgs(); ++i)
         if (!givenPointee(call->getArg(i), ast).isNull() && mayKeep(*call, i))
           escapes(call->getArg(i));
+}
+
+/// The locals that `value` is read from, and those they are copies of.
+UnfollowedChanges::Impl::Visiting
+UnfollowedChanges::Impl::sameAs(const Body &body, const clang::Expr *value) {
+  Visiting same;
+  llvm::SmallVector<const clang::Expr *, 4> left = {value};
+  while (!left.empty()) {
+    const clang::Expr *place = placeRead(left.pop_back_val());
+    const clang::VarDecl *local =
+        place == nullptr ? nullptr : variableIn(place);
+    if (local == nullptr || !local->hasLocalStorage() ||
+        !same.insert(local).second)
+      continue;
+    if (const auto values = body.values.find(local);
+        values != body.values.end())
+      left.append(values->second.begin(), values->second.end());
+  }
+  return same;
+}
+
+/// Whether `call` takes its argument `index` to store it below something else:
+/// then alone may its caller still use the block (`owner-moved`).
+bool UnfollowedChanges::Impl::keeps(const clang::CallExpr &call,
+                                    unsigned index) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  if (callee == nullptr || rowOf(call).entry != nullptr ||
+      index >= callee->getNumParams() || !isOwner(parameterOf(call, index)))
+    return false;
+  if (const clang::FunctionDecl *definition = definitionOf(callee))
+    return facts[definition].kept.contains(index);
+  return callee->getDefinition() != nullptr ||
+         llvm::any_of(callee->redecls(), [&](const auto *each) {
+           return hasAnnotation(
+               annotationsOf(each->getParamDecl(index)->getType(), ast),
+               EscapesAnnotation);
+         });
+}
+
+/// Amendment 2: `tail->next = n; … n->value`, `add(list, n); … n->value`.
+void UnfollowedChanges::Impl::findShared(Body &body) {
+  body.shared.clear();
+  for (const clang::Expr *operation : body.operations) {
+    const auto live = body.live.find(operation);
+    if (live == body.live.end() || live->second.empty())
+      continue;
+    const auto given = [&](const clang::Expr *value) {
+      const Visiting same = sameAs(body, value);
+      // (What points into the block, however it was made.)
+      for (const clang::VarDecl *each : live->second)
+        if (each->getType()->isPointerType() &&
+            llvm::any_of(originOf(body, *each).locals,
+                         [&](const clang::VarDecl *local) {
+                           return same.contains(local);
+                         }))
+          body.shared.insert(each);
+    };
+    if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(operation)) {
+      Visiting visiting;
+      if (assign->getOpcode() == clang::BO_Assign &&
+          isOwner(assign->getLHS()->getType()) &&
+          placeOrigin(body, assign->getLHS(), visiting).reference)
+        given(assign->getRHS());
+    } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(operation)) {
+      for (unsigned i = 0; i < call->getNumArgs(); ++i)
+        if (keeps(*call, i))
+          given(call->getArg(i));
+    }
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -1387,6 +1483,11 @@ void UnfollowedChanges::Impl::order(Body &body) {
         }
         continue;
       }
+      // (`p ? f(p) : NULL`, `p && f(p)`: what was tested is done with.)
+      const auto *joined = llvm::dyn_cast<clang::BinaryOperator>(above);
+      if (llvm::isa<clang::AbstractConditionalOperator>(above) ||
+          (joined != nullptr && (joined->isLogicalOp() || joined->isCommaOp())))
+        continue;
       for (const clang::Stmt *child : above->children())
         if (child != inside)
           operand(operation, llvm::dyn_cast_or_null<clang::Expr>(child));
@@ -1483,7 +1584,7 @@ UnfollowedChanges::Impl::heldDuring(const Body &body,
       const Origin from = originOf(body, *variable);
       // (A block that only this local owns is released through it alone.)
       if (!from.reference && from.parameters.empty() && from.globals.empty() &&
-          from.locals.size() == 1)
+          from.locals.size() == 1 && !body.shared.contains(variable))
         continue;
       hold(pointed(variable->getType()), {}, from, -1);
     }
@@ -1746,6 +1847,7 @@ void UnfollowedChanges::Impl::decide() {
   }
   for (auto &[function, body] : bodies) {
     findEscaped(body);
+    findShared(body);
     for (const clang::Expr *operation : body.operations)
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(operation))
         if (const auto index = placed.find({.call = call});

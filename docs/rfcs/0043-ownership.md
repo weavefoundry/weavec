@@ -2061,6 +2061,40 @@ conversion agents reported (S7). They override the body.
     labels of a `switch` on the tag that nothing falls into. Between them and
     the copy stand only such tests and declarations, so nothing changed the
     struct (`lib/Frontend/SafeTags.cpp`). Test `test/Safe/ownership-by-tag.c`.
+107. **One leak is one error (§5, amendments 24 and 50).** A function of the file
+    that loses the block it is given on one path (`if (!item) return false;` is
+    right, a list whose last node is not known is a leak) was then said to keep
+    it nowhere, so that every caller that used the node after it had an error
+    of its own, for a mistake that is not there. A path on which the block is
+    lost is the function's error, and its callers go by the others. Where some
+    ways to the end of a function or a scope lose the block and others do not,
+    the error says which: "returning while 'item' may still own its block, when
+    'child->prev' is null". It is the test on whose one side alone every way
+    loses it, and nothing is said where there is none. And what a function
+    keeps below an argument that is null (`suffix(last, n);` the first time
+    round a loop, where the callee stops) or that leads through a reference
+    (`last = a->prev;`) is a borrow as it is after `last->next = n;`: no owner
+    here ends it, and RFC 0062 (amendment 2) keeps its block. Test
+    `test/Safe/ownership-one-leak.c`.
+108. **A list built in a loop (§5, `owner-leak`).** `for (i = 0; i < n; i++) {
+    …; if (!tail) head = node; else tail->next = node; tail = node; }` is how C
+    builds a list in order, and `if (i == 0)`, `if (first)`, `if (!l.count)`
+    are the same. `head = node;` runs once, and the state at the head of the
+    loop, which joins the turns, says that `head` may own by then. The
+    assignment is accepted when (a) nothing but it assigns that owner in the
+    loop, (b) the owner owns nothing where the loop is entered, and (c) one of
+    the tests that it is under does not hold again once it ran: the tested
+    local, or member of a local or a parameter, is zero (or, for a flag, is
+    not), every change of it in the loop makes it otherwise (`tail = node;`,
+    where `head = node;` is the assignment; `i++`; `first = 0;`), and one such
+    change follows the assignment on every way to the next turn. A counter that
+    is stepped is not also set, and is at least 32 bits wide. A local whose
+    address is taken, a member of the same name that is assigned through
+    another pointer and a call that is given the struct leave the rule as it
+    was. A link of which nothing is known where the loop is entered is compared
+    with null when the program runs (amendment 49). What the rule could miss, a
+    counter of 32 bits that comes round again, is a leak and nothing else.
+    Test `test/Safe/ownership-built-list.c`.
 
 ## Measured gates
 

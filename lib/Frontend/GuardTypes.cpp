@@ -904,6 +904,7 @@ static void hoistQuestions(llvm::Function &function,
     }
 }
 
+namespace {
 /// The last answer that the questions about one declaration got: its start,
 /// its bytes, and how many blocks had ended.
 struct LastAnswer {
@@ -911,6 +912,7 @@ struct LastAnswer {
   llvm::AllocaInst *size;
   llvm::AllocaInst *ended;
 };
+} // namespace
 
 /// What a question asks about: its element's layout, and the text of the
 /// declaration its pointer was read from.
@@ -949,6 +951,7 @@ static bool holdsArray(const llvm::Type *type) {
           }));
 }
 
+namespace {
 /// What an instruction may do to the answers a function has.
 enum class Ending : std::uint8_t {
   None,
@@ -959,6 +962,7 @@ enum class Ending : std::uint8_t {
   /// It ends them.
   Certain,
 };
+} // namespace
 
 /// Whether `instruction` may show the thread what another one did, or give
 /// another one a block of its own.

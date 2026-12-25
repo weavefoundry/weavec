@@ -2,6 +2,7 @@
 // whose elements move to a larger one.
 // RUN: %weavec_cc -DACCEPT -fsyntax-only %s
 // RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cc -isystem %S/Inputs/fortified -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <stdlib.h>
 #include <string.h>
 #include <weavec.h>

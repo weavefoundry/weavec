@@ -3,6 +3,7 @@
 // gave its block up is written over by its whole element, with a value that
 // does not read it.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cc -isystem %S/Inputs/fortified -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 // RUN: %weavec_cc -O0 -fweavec-safe -DRUN %s -o %t.0 && %t.0 | FileCheck %s
 // RUN: %weavec_cc -O2 -fweavec-safe -DRUN %s -o %t.2 && %t.2 | FileCheck %s
 // RUN: %weavec_cc -O2 -fweavec-safe -fweavec-safe-checks=full -D_FORTIFY_SOURCE=3 -DRUN %s -o %t.f && %t.f | FileCheck %s

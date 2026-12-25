@@ -359,8 +359,7 @@ static bool plainAction(const clang::VarDecl &action,
     const auto *called = llvm::dyn_cast<clang::CallExpr>(statement);
     // (`memset(&action, …)` is made with one where it is fortified; it
     // evaluates nothing.)
-    if (called != nullptr &&
-        called->getBuiltinCallee() == clang::Builtin::BI__builtin_object_size)
+    if (called != nullptr && asksObjectSize(*called))
       return true;
     if (const auto *call = called;
         call != nullptr && call->getDirectCallee() != nullptr &&

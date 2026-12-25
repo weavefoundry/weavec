@@ -251,6 +251,9 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 
 /// The library table's row for a direct call.
 core::LibraryMatch rowOf(const clang::CallExpr &call);
+/// Whether `call` asks for the size of an object, which evaluates nothing:
+/// Darwin's `memcpy` is a macro that passes `__builtin_object_size(d, 0)`.
+[[nodiscard]] bool asksObjectSize(const clang::CallExpr &call);
 /// Whether `function` is the program's own, whatever its name: a function a
 /// file of the program defines, or declares with types of its own
 /// (`int stat(struct sample *s, int x)`). The table's rows are not for it.
@@ -442,7 +445,7 @@ void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
 /// RFC 0043 amendment 97 (SafeElements.cpp): the local arrays whose elements
 /// `function` releases are arrays of owners; their types say so from here on
 /// (a second call finds nothing new).
-void findElementOwners(clang::FunctionDecl &function);
+void findElementOwners(const clang::FunctionDecl &function);
 
 /// RFC 0043: ownership's rules (§3) for one safe function's body.
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,

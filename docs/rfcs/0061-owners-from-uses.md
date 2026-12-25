@@ -478,6 +478,17 @@ written by hand.
     Tests of 22 to 30: `test/Driver/safe-fix-other-files.c`,
     `test/Driver/safe-fix-inside.c`, and the programs in `test/Convert/`.
 
+31. **A function that fills what it empties.** `ensure(p, n)` grows `p->buffer`
+    and, where it cannot, frees it and leaves null in it. That was read as a
+    function that empties the member, so that the fixer wrote `if (p.buffer)
+    abort();` before each call that prints: a program that stops on its first
+    character. A function that also puts a block in the member does not empty
+    it, and no such stop is written before a statement that reads the member or
+    calls what empties it. And a stop, a release or a clearing after which the
+    rules ask for the same text again, right behind it, ended nothing: it is
+    withdrawn (`again` in the log) and not written eleven times over. Test
+    `test/Driver/safe-fix-buffer.c`.
+
 ## Measured gates
 
 - **G1** The vector: 7 errors before, none after, with 12 edits. The guide's

@@ -36,12 +36,13 @@ namespace weavec::frontend {
 static clang::VarDecl *arrayIn(const clang::Expr *expression) {
   const auto *reference =
       llvm::dyn_cast<clang::DeclRefExpr>(expression->IgnoreParenCasts());
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
   auto *variable =
       reference == nullptr
           ? nullptr
           : const_cast<clang::VarDecl *>(
                 llvm::dyn_cast<clang::VarDecl>(reference->getDecl()));
+  // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
   return variable != nullptr && variable->hasLocalStorage() &&
                  !llvm::isa<clang::ParmVarDecl>(variable)
              ? variable
@@ -122,6 +123,10 @@ public:
   }
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
+  bool TraverseCallExpr(clang::CallExpr *call) {
+    return asksObjectSize(*call) ||
+           clang::RecursiveASTVisitor<Elements>::TraverseCallExpr(call);
+  }
   bool VisitCallExpr(clang::CallExpr *call) {
     for (unsigned i = 0; i < call->getNumArgs(); ++i) {
       if (!takes(*call, i, ast))
@@ -245,7 +250,7 @@ private:
 
 } // namespace
 
-void findElementOwners(clang::FunctionDecl &function) {
+void findElementOwners(const clang::FunctionDecl &function) {
   clang::Stmt *body = function.getBody();
   if (body == nullptr)
     return;

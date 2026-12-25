@@ -343,15 +343,15 @@ void typeAllocations(ModuleContext &module, llvm::Function &function) {
         (row->typedFlags & core::LibraryEntry::CharBlocks) != 0) {
       arguments.append(call->arg_begin(), call->arg_end());
       arguments.push_back(record);
-    }
-    // RFC 0055 §3: a `realloc` its row's wrapper did not take (one in an
-    // unsafe region), with its site.
-    else if (name == "realloc_typed")
+    } else if (name == "realloc_typed") {
+      // RFC 0055 §3: a `realloc` its row's wrapper did not take (one in an
+      // unsafe region), with its site.
       arguments = {call->getArgOperand(0), call->getArgOperand(1), record,
                    module.site(call->getDebugLoc(),
                                typedRelease(module, function) ? SiteTyped : 0)};
-    else
+    } else {
       arguments = {call->getArgOperand(0), record, flags};
+    }
     llvm::SmallVector<llvm::Type *, 3> types;
     for (const llvm::Value *argument : arguments)
       types.push_back(argument->getType());

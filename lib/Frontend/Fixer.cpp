@@ -795,6 +795,30 @@ struct Fixer {
     return blame;
   }
 
+  /// RFC 0061 amendment 31: those of `fixes`, just written, that did not end
+  /// their error: the rules ask for the same statement again, after it.
+  std::set<std::string>
+  repeated(const std::map<std::string, RuleFix> &fixes) const {
+    std::map<std::pair<std::string, std::string>, std::set<unsigned>> asked;
+    for (const auto &[key, error] : errors())
+      for (const RuleFix &fix : error->fixes)
+        if (fix.aspect == "slot" && fix.level != "choice")
+          for (const FixEdit &edit : fix.edits)
+            asked[{edit.file, edit.text}].insert(edit.offset);
+    std::set<std::string> found;
+    for (const auto &[file, all] : inserted)
+      for (const Inserted &each : all) {
+        const auto fix = fixes.find(each.key);
+        const auto again = asked.find({file, each.text});
+        if (fix != fixes.end() && fix->second.aspect == "slot" &&
+            again != asked.end() &&
+            again->second.contains(each.offset +
+                                   static_cast<unsigned>(each.text.size())))
+          found.insert(each.key);
+      }
+    return found;
+  }
+
   static bool makesOwner(const RuleFix &fix) {
     return llvm::StringRef(fix.aspect).starts_with("owned");
   }
@@ -1257,6 +1281,11 @@ int runFix(llvm::ArrayRef<const char *> operands,
     // §6 step 5: a likely fix that brought an error with no fix.
     llvm::json::Array reasons;
     std::set<std::string> blame = fixer.blamed(open, /*owners=*/false, reasons);
+    if (fixer.broken.empty())
+      for (const std::string &key : fixer.repeated(fixes))
+        if (blame.insert(key).second)
+          reasons.push_back(llvm::json::Object{{.K = "fix", .V = key},
+                                               {.K = "again", .V = true}});
     std::set<std::string> back;
     if (!fixer.broken.empty()) {
       llvm::errs() << "weavec: fix: round " << round

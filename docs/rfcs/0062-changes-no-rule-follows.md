@@ -280,6 +280,17 @@ its structs that they lead to any type.
    once had all its nodes released through the quarantine. An argument whose
    parameter is not an owner, by the function's declaration or the table's row,
    is not given away. Test `test/Guards/ir-refs.c`.
+2. **A local that gave its block away (§1, §3).** `last = list->prev; last->next
+   = n; nodes_free(list); … n->value`. `n` is a local that was the block's only
+   owner, so that what other calls release was not compared with it, and once
+   the block is below `last`, a reference, no rule follows it either: `n` read
+   the next node that was made. A local that is read after its block was stored
+   in an owner that is reached through a reference, or was given to a function
+   that keeps it (its body in the file stores it, or its declaration says
+   `WEAVEC_ESCAPES`; the use of what any other function took is `owner-moved`),
+   and every local that points into that block, is a borrow that no rule
+   follows, and the types it leads to are held while a call runs that may
+   release them. Test `test/Guards/changes-stored.c`.
 
 ## Gates
 

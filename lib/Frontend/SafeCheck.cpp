@@ -560,6 +560,12 @@ core::LibraryMatch rowOf(const clang::CallExpr &call) {
       .value_or(core::LibraryMatch{});
 }
 
+bool asksObjectSize(const clang::CallExpr &call) {
+  const unsigned id = call.getBuiltinCallee();
+  return id == clang::Builtin::BI__builtin_object_size ||
+         id == clang::Builtin::BI__builtin_dynamic_object_size;
+}
+
 bool resultPointsInto(const clang::CallExpr &call, unsigned index) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
   if (callee == nullptr || index >= call.getNumArgs())
@@ -1615,6 +1621,10 @@ public:
 
   // RecursiveASTVisitor's names.
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  bool TraverseCallExpr(clang::CallExpr *call) {
+    return asksObjectSize(*call) ||
+           clang::RecursiveASTVisitor<FunctionCheck>::TraverseCallExpr(call);
+  }
   bool VisitArraySubscriptExpr(clang::ArraySubscriptExpr *subscript) {
     const clang::Expr *base = subscript->getBase();
     if (cxx && base->getType()->isPointerType() && noElement(base))
@@ -5774,12 +5784,10 @@ public:
     // syntax makes none.)
     if (!ast.getLangOpts().CPlusPlus) {
       for (const clang::FunctionDecl *function : safe)
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-        findElementOwners(const_cast<clang::FunctionDecl &>(*function));
+        findElementOwners(*function);
       if (out->survey)
         for (const auto &[function, index] : guarded)
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-          findElementOwners(const_cast<clang::FunctionDecl &>(*function));
+          findElementOwners(*function);
     }
     if (!safe.empty() || (out->survey && !guarded.empty()))
       checkGlobalInits(ast.getTranslationUnitDecl(), ast,
