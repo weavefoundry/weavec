@@ -4934,8 +4934,9 @@ public:
         pointersAt(function->getReturnType(), 0, ast,
                    out->resultPointers[function->getName()]);
     }
-    if (!safe.empty())
-      checkGlobalInits(ast.getTranslationUnitDecl(), ast);
+    if (!safe.empty() || (out->survey && !guarded.empty()))
+      checkGlobalInits(ast.getTranslationUnitDecl(), ast,
+                       /*surveyed=*/safe.empty());
     if (!safe.empty())
       listFields(records, ast);
     OwnerSummaries summaries;
@@ -5096,8 +5097,9 @@ private:
 
   /// RFC 0042 §2: a safe unit's globals are initialized by constants
   /// whose counts the checker compares with their pointers' objects.
+  /// (Surveyed, where no function is safe yet: each is in the file's way.)
   void checkGlobalInits(const clang::DeclContext *context,
-                        clang::ASTContext &ast) {
+                        clang::ASTContext &ast, bool surveyed) {
     auto reportTo = [this](clang::SourceLocation at, llvm::StringRef rule,
                            llvm::StringRef message, llvm::StringRef fix) {
       report(at, rule, message, fix);
@@ -5123,22 +5125,33 @@ private:
     for (const clang::Decl *declaration : context->decls()) {
       if (const auto *inner =
               llvm::dyn_cast<clang::LinkageSpecDecl>(declaration))
-        checkGlobalInits(inner, ast);
+        checkGlobalInits(inner, ast, surveyed);
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(declaration);
       if (variable != nullptr && variable->hasGlobalStorage() &&
           variable->hasInit() &&
           !ast.getSourceManager().isInSystemHeader(variable->getLocation())) {
+        const clang::PresumedLoc at =
+            ast.getSourceManager().getPresumedLoc(variable->getLocation());
+        if (surveyed)
+          owner = {.name = variable->getName().str(),
+                   .file = at.isValid() ? at.getFilename() : "",
+                   .line = at.isValid() ? at.getLine() : 0,
+                   .global = true,
+                   .surveyed = true,
+                   .function = nullptr};
         walk(variable->getInit());
         // RFC 0054 §3.2: the tag a global's initializer gives its union.
         checkTaggedExpression(ast, *variable->getInit(), typeReport());
         // RFC 0043 amendment 23: what takes and returns owners says so.
-        checkGlobalOwners(ast, *variable,
-                          [this](clang::SourceLocation at, llvm::StringRef rule,
-                                 llvm::StringRef message,
-                                 clang::SourceLocation noteAt,
-                                 llvm::StringRef note) {
-                            report(at, rule, message, note, noteAt);
-                          });
+        checkGlobalOwners(
+            ast, *variable,
+            [this](clang::SourceLocation at, llvm::StringRef rule,
+                   llvm::StringRef message, clang::SourceLocation noteAt,
+                   llvm::StringRef note) {
+              report(at, rule, message, note, noteAt);
+            },
+            &fixes());
+        owner.reset();
       }
     }
   }

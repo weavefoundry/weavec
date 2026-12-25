@@ -292,12 +292,22 @@ static std::optional<unsigned> ownersDiffer(clang::QualType taken,
   return std::nullopt;
 }
 
+/// How a function differs in its owners from the type of the pointer that it is
+/// given to; empty if it does not.
+struct FunctionsDiffer {
+  std::string how;
+  /// What the pointer's type lacks: `WEAVEC_OWNED` on the parameter of this
+  /// index (-1: on the result), behind this many pointers.
+  std::optional<int> lacks;
+  unsigned depth = 0;
+};
+
 /// Amendment 23: how the function `given` takes or returns owners and the
 /// function pointer type `taken` does not say, or the reverse; empty when
 /// they agree. The two are one type to C, so that no cast says it.
-static std::string functionsDiffer(clang::QualType taken,
-                                   const clang::Expr *given,
-                                   const clang::ASTContext &ast) {
+static FunctionsDiffer functionsDiffer(clang::QualType taken,
+                                       const clang::Expr *given,
+                                       const clang::ASTContext &ast) {
   const auto prototype = [](clang::QualType type) {
     if (type->isPointerType())
       type = type->getPointeeType();
@@ -334,33 +344,48 @@ static std::string functionsDiffer(clang::QualType taken,
             : from->getParamType(i);
     if (const std::optional<unsigned> depth =
             ownersDiffer(to->getParamType(i), own, owner, ast)) {
-      const bool takes = saysOwned(own, ast) || owner;
+      clang::QualType there = own;
+      for (unsigned level = 0; level < *depth && there->isPointerType();
+           ++level)
+        there = there->getPointeeType();
+      const bool takes = saysOwned(there, ast) || (*depth == 0 && owner);
       const std::string which = std::to_string(i + 1);
-      if (*depth != 0)
-        return cat("differs in the owners that parameter ", which,
-                   " points to");
-      return cat(takes ? "takes an owner" : "only borrows", " as parameter ",
-                 which);
+      FunctionsDiffer differs;
+      differs.how = *depth != 0 ? cat("differs in the owners that parameter ",
+                                      which, " points to")
+                                : cat(takes ? "takes an owner" : "only borrows",
+                                      " as parameter ", which);
+      if (takes)
+        differs.lacks = static_cast<int>(i);
+      differs.depth = *depth;
+      return differs;
     }
   }
   const clang::QualType result =
       function != nullptr ? function->getReturnType() : from->getReturnType();
   const bool owned = row.entry != nullptr && row.entry->owned;
-  if (ownersDiffer(to->getReturnType(), result, owned, ast))
-    return owned || saysOwned(result, ast) ? "returns an owner"
-                                           : "does not return an owner";
+  if (const std::optional<unsigned> depth =
+          ownersDiffer(to->getReturnType(), result, owned, ast)) {
+    const bool gives = owned || saysOwned(result, ast);
+    FunctionsDiffer differs;
+    differs.how = gives ? "returns an owner" : "does not return an owner";
+    if (gives && *depth == 0)
+      differs.lacks = -1;
+    return differs;
+  }
   return {};
 }
 
-/// Reports `given`, a function given to a pointer of type `taken`.
+/// Reports `given`, a function given to a pointer of type `taken`, which
+/// `declared` has.
 static void checkFunctionPointer(
     clang::QualType taken, const clang::Expr *given,
-    const clang::ASTContext &ast,
+    const clang::Decl *declared, const clang::ASTContext &ast,
     llvm::function_ref<void(clang::SourceLocation, const std::string &,
-                            const std::string &)>
+                            const std::string &, Want)>
         then) {
-  if (const std::string differs = functionsDiffer(taken, given, ast);
-      !differs.empty()) {
+  if (const FunctionsDiffer differs = functionsDiffer(taken, given, ast);
+      !differs.how.empty()) {
     const std::string name =
         clang::Lexer::getSourceText(
             clang::CharSourceRange::getTokenRange(
@@ -368,11 +393,16 @@ static void checkFunctionPointer(
             ast.getSourceManager(), ast.getLangOpts())
             .str();
     then(given->getExprLoc(),
-         cat("'", name, "' ", differs,
+         cat("'", name, "' ", differs.how,
              ", and the type of the function pointer it is given to says "
              "otherwise"),
          "declare the same in both: 'void (*done)(T *WEAVEC_OWNED)' for a "
-         "function that takes a block over");
+         "function that takes a block over",
+         Want{.kind = differs.lacks ? Want::Kind::Owned : Want::Kind::Subject,
+              .declaration = declared,
+              .subjects = {},
+              .depth = differs.depth,
+              .signature = differs.lacks});
   }
 }
 
@@ -1629,14 +1659,12 @@ private:
         return;
       if (taken->isFunctionPointerType()) {
         eachValue(value, [&](const clang::Expr *each) {
-          checkFunctionPointer(taken, each, ast,
+          checkFunctionPointer(taken, each, declared, ast,
                                [&](clang::SourceLocation at,
                                    const std::string &message,
-                                   const std::string &note) {
+                                   const std::string &note, Want wanted) {
                                  error(at, rule::OwnerSource, message, {}, note,
-                                       Want{.kind = Want::Kind::Subject,
-                                            .declaration = declared,
-                                            .subjects = {}});
+                                       std::move(wanted));
                                });
         });
         return;
@@ -4617,6 +4645,8 @@ private:
       }
       break;
     }
+    // A parameter that keeps what it is given takes this block over.
+    const clang::Decl *keeper = nullptr;
     if (parent != nullptr) {
       if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(parent);
           assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
@@ -4645,6 +4675,9 @@ private:
             if (effect == Effect::Consume || effect == Effect::Release ||
                 effect == Effect::Realloc)
               return;
+            if (hasAnnotation(annotationsOf(parameterType(*outer, i), ast),
+                              EscapesAnnotation))
+              keeper = parameterOf(*outer, i);
           }
       if (llvm::isa<clang::AbstractConditionalOperator>(parent)) {
         error(call.getExprLoc(), rule::OwnerSource,
@@ -4659,7 +4692,11 @@ private:
               "' owns a block and is not kept in an owner",
           {},
           "store it in an owner ('T *p = " + calleeName(call) +
-              "(...);') and release it");
+              "(...);') and release it",
+          Want{.kind =
+                   keeper != nullptr ? Want::Kind::Owned : Want::Kind::Subject,
+               .declaration = keeper,
+               .subjects = {}});
   }
 
   /// `memset`, `bzero` and their built-in forms.
@@ -5677,40 +5714,44 @@ void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
 }
 
 void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
-                       const RuleReport &report) {
+                       const RuleReport &report, FixPlanner *fixes) {
   if (!ownershipRules)
     return;
-  const std::function<void(clang::QualType, const clang::Expr *)> visit =
-      [&](clang::QualType type, const clang::Expr *value) {
+  const std::function<void(clang::QualType, const clang::Expr *,
+                           const clang::Decl *)>
+      visit = [&](clang::QualType type, const clang::Expr *value,
+                  const clang::Decl *declared) {
         if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(value)) {
           if (const auto *form = list->getSemanticForm())
             list = form;
           unsigned index = 0;
           if (const auto *array = type->getAsArrayTypeUnsafe()) {
             for (const clang::Expr *each : list->inits())
-              visit(array->getElementType(), each);
+              visit(array->getElementType(), each, declared);
           } else if (const clang::FieldDecl *member =
                          list->getInitializedFieldInUnion()) {
             if (list->getNumInits() != 0)
-              visit(member->getType(), list->getInit(0));
+              visit(member->getType(), list->getInit(0), member);
           } else if (const clang::RecordDecl *record =
                          type->getAsRecordDecl()) {
             for (const clang::FieldDecl *field : record->fields())
               if (!field->isUnnamedBitField() && index < list->getNumInits())
-                visit(field->getType(), list->getInit(index++));
+                visit(field->getType(), list->getInit(index++), field);
           }
           return;
         }
         if (type->isFunctionPointerType())
           checkFunctionPointer(
-              type, value, ast,
+              type, value, declared, ast,
               [&](clang::SourceLocation at, const std::string &message,
-                  const std::string &note) {
+                  const std::string &note, Want wanted) {
+                if (fixes != nullptr)
+                  fixes->want(at, std::move(wanted));
                 report(at, rule::OwnerSource, message, {}, note);
               });
       };
   if (const clang::Expr *value = global.getInit())
-    visit(global.getType(), value);
+    visit(global.getType(), value, &global);
 }
 
 } // namespace weavec::frontend
