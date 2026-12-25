@@ -112,6 +112,9 @@ inline constexpr llvm::StringLiteral InHandMetadata = "weavec.inhand";
 /// is the limit of what the call writes (-1: none), so that GuardSafe can
 /// compare what the row accesses through a pointer whose bound was found.
 inline constexpr llvm::StringLiteral WrappedMetadata = "weavec.wrapped";
+/// RFC 0056 amendment 49: on a store or a call, the operands that the
+/// checker marked as positions (PositionMarker).
+inline constexpr llvm::StringLiteral PositionMetadata = "weavec.position";
 /// RFC 0048 §3: a string marker at a fast unit's entry: in constant time
 /// when the string is in a live heap block.
 inline constexpr unsigned MarkerHeapString = 1U << 19U;

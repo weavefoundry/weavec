@@ -666,6 +666,13 @@ bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
   return whole(call.getArg(2), whole);
 }
 
+bool isPositionType(clang::QualType pointee) {
+  return !pointee.isNull() && !pointee->isDependentType() &&
+         (pointee->isVoidType() || pointee->isArithmeticType() ||
+          pointee->isVectorType() ||
+          (pointee->isEnumeralType() && !pointee->isIncompleteType()));
+}
+
 const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index) {
   const core::LibraryMatch row = rowOf(call);
   if (row.entry == nullptr)
@@ -854,6 +861,8 @@ public:
     // and reads none).
     bounds.held =
         bounds.kind == PointerBounds::Kind::Single && bounds.pointeeSize != 0;
+    bounds.position = bounds.kind == PointerBounds::Kind::Single &&
+                      !bounds.owned && isPositionType(pointee);
     return bounds;
   }
 
@@ -992,6 +1001,7 @@ public:
         PointerBounds &past = table.parameters[static_cast<std::size_t>(end)];
         past.kind = PointerBounds::Kind::None;
         past.pointeeSize = 0;
+        past.position = false;
       }
     // RFC 0047 §1.1: in C++, `main`'s `argv` has `argc` elements.
     if (ast.getLangOpts().CPlusPlus && function.isMain() &&
@@ -1130,8 +1140,12 @@ public:
           bounds.flags |= FieldBounds::OrNull;
         continue;
       }
-      if (name == EndedByAnnotation ||
-          (bounds.flags & FieldBounds::Array) != 0) {
+      // (A cursor of any type: its end is where its elements end.)
+      if (name == EndedByAnnotation) {
+        bounds.flags |= FieldBounds::Position;
+        continue;
+      }
+      if ((bounds.flags & FieldBounds::Array) != 0) {
         known = false;
         continue;
       }
@@ -1169,6 +1183,12 @@ public:
     if (bounds.kind == FieldBounds::Kind::Single)
       bounds.elementSize =
           static_cast<std::int64_t>(objectSize(type->getPointeeType()));
+    if (bounds.kind != FieldBounds::Kind::Single)
+      bounds.flags &= ~FieldBounds::Position;
+    else if (type->isPointerType() &&
+             (bounds.flags & FieldBounds::Owner) == 0 &&
+             isPositionType(type->getPointeeType()))
+      bounds.flags |= FieldBounds::Position;
     // A pointee completed later: its size is the end of the unit's.
     if (bounds.kind == FieldBounds::Kind::Single && bounds.elementSize == 0 &&
         type->getPointeeType()->isIncompleteType() &&

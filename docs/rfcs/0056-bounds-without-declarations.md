@@ -1164,6 +1164,58 @@ building it and from what S0 and the gates found. They override the body.
     with the type of the object, and asked about where such an access needs
     the bound. What a library class's member gives (`&v[0]`) is not
     (amendment 37). `test/Guards/reference-bytes.cpp`.
+49. **Ends and cursors without a declaration (B3).** `while (r->cur < r->end)
+    c = *r->cur++;` is how C reads a buffer, and with nothing declared it
+    stopped: `r->end = buf + n` and the last `r->cur++` leave a pointer that
+    points to no element, where a pointer to one was believed.
+    `range(a, a + 3)`, a search that returns its `end`, and a token that
+    starts where the text ends stopped the same way, and nothing in the
+    report said that an end was meant. `WEAVEC_ENDED_BY` on a member, which
+    the rules accept, meant one object too.
+
+    A pointer to a number (an integer, a floating-point number, an `enum`, a
+    vector) or to `void`, with no declared bound, is now a **position**: it is
+    null, inside its object, or where the object's elements end. A safe
+    function believes nothing else of it. Every access through one, that of
+    its first element included, is compared with the bound found (§2) or held
+    by the caller (§6), and one through an end stops with
+    `pointer-out-of-bounds` where it is made. Where a position is stored,
+    passed or returned the function checks that it stayed with its object
+    (`bounds-conversion`, "is outside the object it was made from"), so that
+    the bound found for it next is that object's and not a neighbor's. A
+    declaration alone decides what is a position, so that units agree with
+    nothing to compare: a parameter, a result, a member and a global by their
+    type; a place with no declaration of its own (`*out`, an element, an
+    argument of an indirect call) by the type of what is stored, which the
+    checker marks (`__weavec.position`).
+
+    A pointer to a struct or to a pointer is believed as before: links are
+    most of what a program loads, and a cursor over an array of structs is
+    rare. Its end is declared: `struct token *WEAVEC_ENDED_BY(end) cur;`
+    makes a member of any type a position, and `WEAVEC_COUNTED_BY(0)` an end.
+
+    In C++ a reference is never an end: `f(*p)` through a position is checked
+    where the reference is made.
+
+    What it costs is a question for an access that had none (`*c->slot`, one
+    object behind a member), and the bound a caller holds for `int *out`.
+    What it saves: a question about a pointer that the function stepped from
+    one it asked about has that answer, once the optimizer keeps the member
+    in a register, so a lexer's loop over `l->cur` asks once and not at each
+    byte.
+
+    What is lost: the end of a member array is where the next member starts.
+    `f(s.a + 4)` with `int a[4]; int b[4];` stopped where it was passed; now
+    `f` is given a position, and where no bound comes with it (a call through
+    a pointer, a stored cursor) a read through it is a read of `b[0]`, an
+    object of the same type in the same struct. A member of another type
+    after it stops, as does the end of the struct, and a direct call passes
+    the bound of `a` (§6).
+
+    A step of a local whose address the function gives away (`q += n;
+    use(&q)`) is checked where it is stored too; it was not, and `use` then
+    asked about whatever the pointer had reached. Tests
+    `test/Guards/positions.c`, `positions-inside.c`.
 
 ## Measured gates
 

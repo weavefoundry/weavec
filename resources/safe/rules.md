@@ -203,7 +203,7 @@ private:
 
 #### Ends
 
-An end points to no element. Declare it `WEAVEC_COUNTED_BY(0)`. You can compare it and subtract it, but not read it.
+An end points to no element. You can keep it, compare it and subtract it, but a read through it stops the program. For numbers and characters it needs no annotation. For a struct, declare it `WEAVEC_COUNTED_BY(0)`. Any end so declared is one the compiler knows, so a read is an error when it compiles:
 
 ```cpp rejected
 struct Range {
@@ -214,7 +214,7 @@ struct Range {
 int past(const Range &r) { return *r.end(); }
 ```
 
-A pointer that moves toward an end is `WEAVEC_ENDED_BY`:
+A pointer that moves toward an end is `WEAVEC_ENDED_BY`. A `char` needs no annotation for this either, but with one the bound is not looked up:
 
 ```cpp accepted
 unsigned digits(const char *WEAVEC_ENDED_BY(end) p, const char *end) {
@@ -1217,7 +1217,7 @@ std::string_view view(const char *WEAVEC_COUNTED_BY(n) p, std::size_t n) {
 
 #### Returning a position
 
-A pointer that you compute and return has to point to an element. An end does not, so declare it `WEAVEC_COUNTED_BY(0)`. Without the annotation it stops with `bounds-conversion` when it runs, or is rejected with declared bounds only.
+A pointer that you compute and return stays with its object, or stops with `bounds-conversion` when it runs. To a number or a character, it may also be the object's end. To a struct it has to point to one, so declare an end `WEAVEC_COUNTED_BY(0)`. With declared bounds only, every end is declared.
 
 ```cpp rejected declared
 class Buffer {

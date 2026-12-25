@@ -556,6 +556,20 @@ void dropTypeMarkerDeclarations(const llvm::Module &ir) {
         function->eraseFromParent();
 }
 
+/// RFC 0056 amendment 49: PositionMetadata on the instruction of `use`: a
+/// store of the pointer, or a call with the numbers of such arguments.
+static void notePosition(ModuleContext &module, const llvm::Use &use) {
+  auto *user = llvm::cast<llvm::Instruction>(use.getUser());
+  llvm::SmallVector<llvm::Metadata *, 4> numbers;
+  if (const llvm::MDNode *before = user->getMetadata(PositionMetadata))
+    numbers.append(before->op_begin(), before->op_end());
+  numbers.push_back(llvm::ConstantAsMetadata::get(
+      llvm::ConstantInt::get(module.i64, use.getOperandNo())));
+  if (llvm::isa<llvm::StoreInst, llvm::CallBase>(user))
+    user->setMetadata(PositionMetadata,
+                      llvm::MDNode::get(module.context, numbers));
+}
+
 void readArrivals(ModuleContext &module, const llvm::Module &ir) {
   const bool found =
       module.options.safe != nullptr && module.options.safe->foundBounds;
@@ -578,6 +592,26 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
         module.arrivals.insert(
             {pointer, static_cast<unsigned>(index->getZExtValue())});
       eraseMarker(*call, pointer);
+    }
+    if (marker->use_empty())
+      marker->eraseFromParent();
+  }
+  // Amendment 49: the instruction that takes the marked pointer says so.
+  for (const std::string &symbol :
+       {PositionMarker.str(), "\1" + PositionMarker.str()}) {
+    llvm::Function *marker = ir.getFunction(symbol);
+    if (marker == nullptr)
+      continue;
+    std::vector<llvm::CallInst *> calls;
+    for (llvm::User *user : marker->users())
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->getCalledFunction() == marker)
+        calls.push_back(call);
+    for (llvm::CallInst *call : calls) {
+      if (found)
+        for (const llvm::Use &use : call->uses())
+          notePosition(module, use);
+      eraseMarker(*call, call->getArgOperand(0));
     }
     if (marker->use_empty())
       marker->eraseFromParent();
@@ -631,6 +665,92 @@ static bool callsNothing(const llvm::Loop &loop) {
   return true;
 }
 
+/// The one pointer that `value` is made from by steps (through phis and
+/// selects, null on some paths) and whose definition comes before every one
+/// of them; null when there is none.
+static const llvm::Value *steppedFrom(const llvm::Value *value,
+                                      const llvm::DominatorTree &tree) {
+  const llvm::Value *root = nullptr;
+  llvm::SmallVector<const llvm::Value *, 8> work{value};
+  llvm::SmallPtrSet<const llvm::Value *, 8> seen{value};
+  llvm::SmallVector<const llvm::PHINode *, 4> joined;
+  const auto push = [&](const llvm::Value *next) {
+    if (seen.insert(next).second)
+      work.push_back(next);
+  };
+  while (!work.empty()) {
+    const llvm::Value *next = work.pop_back_val();
+    if (const auto *gep = llvm::dyn_cast<llvm::GEPOperator>(next)) {
+      push(gep->getPointerOperand());
+    } else if (const auto *phi = llvm::dyn_cast<llvm::PHINode>(next)) {
+      joined.push_back(phi);
+      for (const llvm::Value *incoming : phi->incoming_values())
+        push(incoming);
+    } else if (const auto *select = llvm::dyn_cast<llvm::SelectInst>(next)) {
+      push(select->getTrueValue());
+      push(select->getFalseValue());
+    } else if (!llvm::isa<llvm::ConstantPointerNull>(next)) {
+      if (root != nullptr || llvm::isa<llvm::UndefValue>(next))
+        return nullptr;
+      root = next;
+    }
+  }
+  const auto *made = llvm::dyn_cast_or_null<llvm::Instruction>(root);
+  return made == nullptr || llvm::all_of(joined,
+                                         [&](const llvm::PHINode *phi) {
+                                           return tree.dominates(made, phi);
+                                         })
+             ? root
+             : nullptr;
+}
+
+/// Amendment 49: a question about a pointer stepped from one whose bound the
+/// function has asked for before has that answer: a member's cursor that a
+/// loop steps, once the optimizer keeps the member in a register, is asked
+/// about once. (What the function stores as a position is inside its object,
+/// so the runtime would answer the same, but for the object's end, which may
+/// be another's start.) The questions so answered leave `calls`.
+static void joinQuestions(llvm::Function &function,
+                          llvm::SmallVectorImpl<llvm::CallInst *> &calls) {
+  if (calls.size() < 2)
+    return;
+  const llvm::DominatorTree tree(function);
+  const auto alike = [](const llvm::CallInst &a, const llvm::CallInst &b) {
+    const auto isString = [](const llvm::CallInst &call) {
+      const auto *record =
+          llvm::dyn_cast<llvm::GlobalVariable>(call.getArgOperand(2));
+      const auto *fields =
+          record != nullptr && record->hasInitializer()
+              ? llvm::dyn_cast<llvm::ConstantStruct>(record->getInitializer())
+              : nullptr;
+      return fields == nullptr || !fields->getOperand(2)->isNullValue();
+    };
+    return a.getArgOperand(1) == b.getArgOperand(1) && !isString(a) &&
+           !isString(b);
+  };
+  llvm::SmallVector<llvm::CallInst *, 4> answered;
+  for (llvm::CallInst *call : calls) {
+    const llvm::Value *root = steppedFrom(call->getArgOperand(0), tree);
+    if (root == nullptr)
+      continue;
+    const auto *const earlier =
+        llvm::find_if(calls, [&](llvm::CallInst *other) {
+          return other != call && !llvm::is_contained(answered, other) &&
+                 other->getArgOperand(0) == root && alike(*call, *other) &&
+                 tree.dominates(other, call);
+        });
+    if (earlier == calls.end())
+      continue;
+    call->replaceAllUsesWith(*earlier);
+    answered.push_back(call);
+  }
+  llvm::erase_if(calls, [&](const llvm::CallInst *call) {
+    return llvm::is_contained(answered, call);
+  });
+  for (llvm::CallInst *call : answered)
+    call->eraseFromParent();
+}
+
 /// §2: a question in a loop that calls nothing, about a pointer the loop
 /// does not change, is asked before the loop. (The optimizer moves a call
 /// that reads memory out of a loop only when the loop stores nothing, and
@@ -680,11 +800,15 @@ void expandBounds(ModuleContext &module, const llvm::Module &ir) {
       calls.push_back(call);
   {
     llvm::MapVector<llvm::Function *, llvm::SmallVector<llvm::CallInst *, 4>>
-        inLoops;
+        byFunction;
     for (llvm::CallInst *call : calls)
-      inLoops[call->getFunction()].push_back(call);
-    for (auto &[function, each] : inLoops)
+      byFunction[call->getFunction()].push_back(call);
+    calls.clear();
+    for (auto &[function, each] : byFunction) {
+      joinQuestions(*function, each);
       hoistQuestions(*function, each);
+      calls.insert(calls.end(), each.begin(), each.end());
+    }
   }
   llvm::FunctionCallee ask = module.boundFunction();
   for (llvm::CallInst *call : calls) {

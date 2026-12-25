@@ -95,6 +95,8 @@ weavec: bounds-conversion at vec.c:12:10: needs 20 bytes at 0x76dd80000000
 
 A safe function stored, passed or returned a pointer to fewer elements than the destination declares. Look for a count that was updated before its pointer, or the reverse.
 
+`0x76be80000020 is outside the object it was made from` in place of `needs …` means that the pointer was moved past the end of its object, or before its start, and then stored, passed or returned.
+
 ### `unterminated-string`
 
 ```text

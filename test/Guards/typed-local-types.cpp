@@ -6,7 +6,7 @@
 // other type shares is typed, keyed by its unit too.
 // RUN: %weavec_cxx -std=c++23 -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s
 // RUN: %weavec_cxx -std=c++23 -O2 -fweavec-safe %s -o %t
-// RUN: %t | FileCheck %s --check-prefix=OUT
+// RUN: not --crash %t 2>&1 | FileCheck %s --check-prefix=OUT
 #include <bit>
 #include <cstdio>
 #include <memory>
@@ -35,13 +35,13 @@ void stale(Keep &k) {
 } // a's block is released; were it pooled, it would be the next Node's
 
 [[gnu::noinline]] void forge(Keep &k) {
+  // OUT: pointer-out-of-bounds at {{.*}}typed-local-types.cpp:[[@LINE+1]]:
   *k.p = std::bit_cast<long>(&Secret[0]);
 }
 
 // CHECK-LABEL: define {{.*}}@_Z6victimR4Keep(
 // CHECK-NOT: __weavec_rt_take
 // CHECK: call {{.*}}@_Znwm(
-// OUT: name = public
 void victim(Keep &k) {
   struct Node {
     const char *name = "public";
@@ -49,7 +49,7 @@ void victim(Keep &k) {
   };
   auto b = std::make_unique<Node>();
   std::printf("b at %p\n", static_cast<void *>(b.get()));
-  forge(k); // writes through the stale long* to a's block
+  forge(k); // stops: the stale long* points into a's block, not to b
   std::printf("name = %s\n", b->name);
 }
 

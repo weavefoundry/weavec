@@ -51,7 +51,10 @@ __attribute__((noinline)) void fill(char *p, size_t n) { memset(p, 'B', n); }
 // TRAILING: weavec: pointer-out-of-bounds at {{.*}}found-bounds-members.c:[[@LINE+2]]:{{[0-9]+}}: write of 8 bytes at
 // TRAILING: is 0 bytes after the 8-byte bounds of the pointer at
 __attribute__((noinline)) void put(long *p, long i) { p[i] = 0x41414141; }
-__attribute__((noinline)) int deref(const int *p) { return *p; }
+__attribute__((noinline)) int deref(const int *p) {
+  // POINTER: weavec: pointer-out-of-bounds at {{.*}}found-bounds-members.c:[[@LINE+1]]:{{[0-9]+}}: read of 4 bytes at
+  return *p;
+}
 __attribute__((noinline)) char *WEAVEC_OWNED make(size_t n, size_t *got) {
   char *WEAVEC_OWNED made = malloc(n);
   *got = made != NULL ? n : 0;
@@ -118,8 +121,7 @@ int main(int argc, char **argv) {
     struct item *first = items;
     put(first->data, 1 + extra);
   } else if (strcmp(which, "pointer") == 0) {
-    // POINTER: weavec: bounds-conversion at {{.*}}found-bounds-members.c:[[@LINE+1]]:{{[0-9]+}}: needs 4 bytes at
-    total = through(local.a + 4 + extra);
+    total = through(local.b + 4 + extra);
   }
   free(heap);
   free(grid);

@@ -249,6 +249,11 @@ libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments);
 /// Whether what a call returns may point into what argument `index` points
 /// to: a `lifetimebound` parameter, or a row's `ptr:of(aN)`.
 bool resultPointsInto(const clang::CallExpr &call, unsigned index);
+/// RFC 0056 amendment 49: whether a pointer to `pointee` with no declared
+/// bound may be where its object's elements end: a pointer to a number, or to
+/// `void`. It is compared with its bound at every access; a pointer to a
+/// struct or to a pointer is believed to point to one.
+bool isPositionType(clang::QualType pointee);
 /// The argument that is the result of `call` (`strcpy`'s first), or null.
 const clang::Expr *resultArgument(const clang::CallExpr &call);
 

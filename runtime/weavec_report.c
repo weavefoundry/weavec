@@ -1110,11 +1110,18 @@ static void accessWhat(uintptr_t address, uint64_t width) {
     }
     report.op = NULL;
   } else if (strcmp(report.kind, "bounds-conversion") == 0) {
-    /* RFC 0042 section 6: what the pointer's destination needs. */
-    put(&line, "needs ");
-    putUnsigned(&line, width, 10);
-    put(&line, " bytes at ");
-    putHex(&line, address);
+    /* RFC 0042 section 6: what the pointer's destination needs; nothing, of
+     * a position, which only stays with its object (RFC 0056 amendment
+     * 49). */
+    if (width == 0) {
+      putHex(&line, address);
+      put(&line, " is outside the object it was made from");
+    } else {
+      put(&line, "needs ");
+      putUnsigned(&line, width, 10);
+      put(&line, width == 1 ? " byte at " : " bytes at ");
+      putHex(&line, address);
+    }
     report.op = "convert";
   } else if (width == 0) {
     put(&line, "access at ");
