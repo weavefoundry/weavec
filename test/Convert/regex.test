@@ -1,0 +1,2 @@
+# A regular expression engine: a syntax tree, an NFA and its simulation.
+# RUN: %convert %S/Inputs/regex
