@@ -1,0 +1,2 @@
+# A calculator in several files: an arena, a lexer, a parser and a tree.
+# RUN: %convert %S/Inputs/calculator

@@ -3499,7 +3499,8 @@ private:
     });
     const llvm::SmallVector<const clang::Stmt *, 2> gives =
         givesUp(variable, body);
-    if (gives.empty())
+    // (`n = l->head; unlink(l, n); free(n);`: the call takes it out.)
+    if (gives.empty() || detached(variable, body))
       return;
     ownerLocals.insert(&variable);
     // (Of an element that nothing names the same way twice, `a[--n]`, it
@@ -3540,6 +3541,21 @@ private:
         priors.insert(other);
         break;
       }
+  }
+
+  /// Amendment 72: whether a call in `body` takes the block of `variable` out
+  /// of the place that owns it, and leaves it to this function.
+  [[nodiscard]] bool detached(const clang::VarDecl &variable,
+                              const clang::Stmt *body) const {
+    bool taken = false;
+    forEachStatement(body, [&](const clang::Stmt *each) {
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+      for (unsigned i = 0; call != nullptr && i < call->getNumArgs(); ++i)
+        taken = taken ||
+                (variableOf(call->getArg(i)->IgnoreParenCasts()) == &variable &&
+                 leavesToCaller(call->getDirectCallee(), i));
+    });
+    return taken;
   }
 
   /// Amendment 70: `n` of `l->head = n->next;` or `n->prev->next = n->next;`,
@@ -6700,12 +6716,13 @@ private:
         });
       } else if (within(loop->getBody(), init)) {
         if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(init);
-            address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+            address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
           subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(
               address->getSubExpr()->IgnoreParenImpCasts());
-        else if (const auto *sum = llvm::dyn_cast<clang::BinaryOperator>(init);
-                 sum != nullptr && sum->getOpcode() == clang::BO_Add &&
-                 sum->getLHS()->getType()->isPointerType()) {
+        } else if (const auto *sum =
+                       llvm::dyn_cast<clang::BinaryOperator>(init);
+                   sum != nullptr && sum->getOpcode() == clang::BO_Add &&
+                   sum->getLHS()->getType()->isPointerType()) {
           array = sum->getLHS()->IgnoreParenImpCasts();
           index = sum->getRHS()->IgnoreParenImpCasts();
         }
@@ -6736,11 +6753,11 @@ private:
         plain = plain && llvm::isa<clang::BreakStmt>(each) &&
                 leavesInner(each, loop);
       if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each)) {
-        plain = plain && !(after && (reference->getDecl() == through ||
-                                     reference->getDecl() == named));
+        plain = plain && (!after || (reference->getDecl() != through &&
+                                     reference->getDecl() != named));
       }
       if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each))
-        plain = plain && !(after && member->getMemberDecl() == named);
+        plain = plain && (!after || member->getMemberDecl() != named);
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
         plain = plain && changesNothing(*call);
       const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
@@ -6771,15 +6788,13 @@ private:
   /// library that runs none of the program, or one of this file whose body,
   /// and all it calls, changes none.
   [[nodiscard]] bool changesNothing(const clang::CallExpr &call) {
-    if (const core::LibraryMatch row = rowOf(call); row.entry != nullptr) {
-      for (const clang::Expr *argument : call.arguments())
-        if (const clang::QualType type = argument->getType();
-            type->isFunctionPointerType() ||
-            (type->isPointerType() && owns(pointeeGiven(argument)) &&
-             !type->getPointeeType().isConstQualified()))
-          return false;
-      return true;
-    }
+    if (const core::LibraryMatch row = rowOf(call); row.entry != nullptr)
+      return llvm::none_of(call.arguments(), [&](const clang::Expr *argument) {
+        const clang::QualType type = argument->getType();
+        return type->isFunctionPointerType() ||
+               (type->isPointerType() && owns(pointeeGiven(argument)) &&
+                !type->getPointeeType().isConstQualified());
+      });
     const clang::FunctionDecl *definition = definitionOf(call);
     if (definition == nullptr)
       return false;
@@ -8666,8 +8681,8 @@ private:
           (call == nullptr ||
            call->getCallee()->IgnoreParenImpCasts() == reference) &&
           // (An owner that a member is given has moved.)
-          !(isOwnerType(parameter->getType()) && into != nullptr &&
-            variableOf(into) == nullptr && isOwnerType(into->getType())))
+          (!isOwnerType(parameter->getType()) || into == nullptr ||
+           variableOf(into) != nullptr || !isOwnerType(into->getType())))
         copied.insert(parameter);
       if (!isOwnerType(parameter->getType()->getPointeeType()))
         return;
@@ -9519,34 +9534,50 @@ private:
                 holdsReferences(field->getType());
         if (!loose)
           root.member = field->getCanonicalDecl();
-        left.push_back(
-            {member->getBase(), through || member->isArrow(), root, loose});
+        left.push_back({.at = member->getBase(),
+                        .through = through || member->isArrow(),
+                        .from = root,
+                        .loose = loose});
       } else if (const auto *element =
                      llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
-        left.push_back({element->getBase(),
-                        through || !element->getBase()
-                                        ->IgnoreParenImpCasts()
-                                        ->getType()
-                                        ->isArrayType(),
-                        unknown, loose});
+        left.push_back({.at = element->getBase(),
+                        .through = through || !element->getBase()
+                                                   ->IgnoreParenImpCasts()
+                                                   ->getType()
+                                                   ->isArrayType(),
+                        .from = unknown,
+                        .loose = loose});
       } else if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e)) {
         const bool address = unary->getOpcode() == clang::UO_AddrOf;
         if (!unary->getType()->isIntegerType())
-          left.push_back({unary->getSubExpr(),
-                          through || unary->getOpcode() == clang::UO_Deref,
-                          address ? root : unknown, loose});
+          left.push_back(
+              {.at = unary->getSubExpr(),
+               .through = through || unary->getOpcode() == clang::UO_Deref,
+               .from = address ? root : unknown,
+               .loose = loose});
       } else if (const auto *binary =
                      llvm::dyn_cast<clang::BinaryOperator>(e)) {
         const bool same = binary->getOpcode() == clang::BO_Comma ||
                           binary->getOpcode() == clang::BO_Assign;
         if (!same)
-          left.push_back({binary->getLHS(), through, unknown, loose});
-        left.push_back(
-            {binary->getRHS(), through, same ? root : unknown, loose});
+          left.push_back({.at = binary->getLHS(),
+                          .through = through,
+                          .from = unknown,
+                          .loose = loose});
+        left.push_back({.at = binary->getRHS(),
+                        .through = through,
+                        .from = same ? root : unknown,
+                        .loose = loose});
       } else if (const auto *choice =
                      llvm::dyn_cast<clang::ConditionalOperator>(e)) {
-        left.push_back({choice->getTrueExpr(), through, root, loose});
-        left.push_back({choice->getFalseExpr(), through, root, loose});
+        left.push_back({.at = choice->getTrueExpr(),
+                        .through = through,
+                        .from = root,
+                        .loose = loose});
+        left.push_back({.at = choice->getFalseExpr(),
+                        .through = through,
+                        .from = root,
+                        .loose = loose});
       } else if (const clang::VarDecl *variable = variableOf(e)) {
         const bool pointer = variable->getType()->isPointerType();
         // (A member of another type than the variable's: through a cast.)
@@ -9576,7 +9607,10 @@ private:
           if (const auto given = values.of.find(variable);
               given != values.of.end())
             for (const clang::Expr *value : given->second)
-              left.push_back({value, false, root, loose});
+              left.push_back({.at = value,
+                              .through = false,
+                              .from = root,
+                              .loose = loose});
       } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
         if (returnsOwner(*call))
           continue;
@@ -9591,14 +9625,20 @@ private:
             continue;
           any = true;
           if (below == nullptr) {
-            left.push_back({argument, false, unknown, true});
+            left.push_back({.at = argument,
+                            .through = false,
+                            .from = unknown,
+                            .loose = true});
             continue;
           }
           if (const auto found = below->find(i); found != below->end())
             for (const clang::FieldDecl *field : found->second) {
               root = unknown;
               root.member = field;
-              left.push_back({argument, false, root, field == nullptr});
+              left.push_back({.at = argument,
+                              .through = false,
+                              .from = root,
+                              .loose = field == nullptr});
             }
         }
         all = all || !any;

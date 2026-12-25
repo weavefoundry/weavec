@@ -1965,6 +1965,12 @@ conversion agents reported (S7). They override the body.
     element once, before the array. `free(*p++)` reads the place it steps from,
     and the loop's last statement may be the step. Test
     `test/Safe/ownership-stepped.c`.
+95. **The first node, taken out by a call (amendment 72).** In `while
+    (l->head) { struct node *n = l->head; unlink_node(l, n); free(n); }` the
+    local `n` was the head's owner from the start, since the function frees it,
+    and so the call was given a list whose head had moved. Where a call takes
+    the block of a local out of its place and leaves it to the caller, the local
+    borrows until then. Test `test/Safe/ownership-unlinked-first.c`.
 
 ## Measured gates
 
