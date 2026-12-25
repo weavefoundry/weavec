@@ -1222,6 +1222,21 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     class none of its members names, and was read as holding nothing: what a
     view's elements hold is looked at too. Test
     `test/Safe/cxx-maps-of-views.cpp`.
+81. **Callables inside structs, made in place and copied (§1, §5.1).** A
+    struct of the program with a `std::function` in it does not say in its
+    type what the callable holds. A borrow a lambda captured is now followed
+    through every way such a struct is made or copied: in place
+    (`commands.emplace_back("quit", [&n] { … })`, `try_emplace`, an
+    optional's `emplace`), by a constructor, by `new`, `std::make_unique` and
+    `std::make_shared`, and out of a local, an element of a local container or
+    a pair of its iterators. Stored where it outlives the borrow, it is
+    `escape`; a local container that took one holds what it holds, and ends
+    with it. A function of the program given such a struct by reference may
+    copy it: the unit's body says whether it does, and when there is none the
+    call is `escape`, as passing the callable to a parameter that keeps it
+    is. In a function that stores a copy of what a `const Made &` parameter
+    names there is no error: each caller is asked.
+    (`test/Safe/cxx-callables-in-structs.cpp`)
 
 ## Measured gates
 

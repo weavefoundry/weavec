@@ -1606,7 +1606,8 @@ public:
       const std::string name = "'" + variable->getNameAsString() + "'";
       if (capture.getCaptureKind() == clang::LCK_ByRef)
         return name + " by reference";
-      const clang::QualType type = variable->getType();
+      // (A copy of what a reference names.)
+      const clang::QualType type = variable->getType().getNonReferenceType();
       if (pointerLike(type))
         return name + ", a pointer";
       const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();

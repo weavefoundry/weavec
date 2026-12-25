@@ -43,7 +43,7 @@ Task g(const Handler &h);
 void sink(Task t);
 Task no1() { int x = 0; Handler h([&x] { ++x; }); return h.get(); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 Task no2() { int x = 0; Handler h([&x] { ++x; }); return h.t; } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
-Task no3() { int x = 0; Handler h([&x] { ++x; }); return g(h); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
+Task no3() { int x = 0; Handler h([&x] { ++x; }); return g(h); } // expected-error {{'h' holds a callable that uses 'x', and 'g' may keep a copy of it [weavec-safe:escape]}} expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 Task no4() { int x = 0; Handler h([&x] { ++x; }); return h.ref(); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 Task no5() { int x = 0; P h{[&x] { ++x; }, 1}; return h.t; } // expected-error {{the lambda is kept by 't' and captures 'x' by reference [weavec-safe:escape]}}
 Task no6() { int x = 0; P h; h.t = [&x] { ++x; }; return h.t; } // expected-error {{the lambda is kept by 'h.t' and captures 'x' by reference [weavec-safe:escape]}} expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
@@ -68,8 +68,8 @@ class Q { Entry e; std::vector<Entry> es; public: explicit Q(Task f) : e{1, std:
 Entry g2(const Q &q);
 Entry no22() { int x = 0; Q q([&x] { ++x; }); return q.entry(); } // expected-error {{'q.entry()' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
 Entry no23() { int x = 0; Q q([&x] { ++x; }); auto e = q.entry(); return e; } // expected-error {{'e' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
-Entry no24() { int x = 0; Q q([&x] { ++x; }); auto e = g2(q); return e; } // expected-error {{'e' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
-Task no25() { int x = 0; Q q([&x] { ++x; }); auto e = g2(q); return e.run; } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
+Entry no24() { int x = 0; Q q([&x] { ++x; }); auto e = g2(q); return e; } // expected-error {{'q' holds a callable that uses 'x', and 'g2' may keep a copy of it [weavec-safe:escape]}} expected-error {{'e' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
+Task no25() { int x = 0; Q q([&x] { ++x; }); auto e = g2(q); return e.run; } // expected-error {{'q' holds a callable that uses 'x', and 'g2' may keep a copy of it [weavec-safe:escape]}} expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 Task no26() { int x = 0; Q q([&x] { ++x; }); return q.entry().run; } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 class V { std::string_view n; std::string s; std::vector<std::pair<std::string_view, Task>> ps;
  Task no27() { return [n = n] { (void)n.size(); }; } // expected-error {{the callable that is returned captures 'n' by reference, and its type does not show it [weavec-safe:escape]}}
