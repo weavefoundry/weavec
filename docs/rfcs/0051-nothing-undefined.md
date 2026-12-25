@@ -1468,6 +1468,13 @@ building it and from what the gates found. They override the body.
     keeps a local it passes in its own frame, and reads it through the result
     after the local's scope (`test/Driver/definitions-lifetime.c`).
 
+22. **C's `bool` is spelled in one way in a record (§5.1).** Clang prints it
+    `_Bool` in C until the unit has made it consider a diagnostic, and then
+    as `<stdbool.h>` has it, so two units with one header disagreed on each
+    function with a `bool`. The record writes `bool` always. The error names
+    a function whose result has an annotation, and shows annotations as they
+    are written (`test/Driver/definitions-bool.c`).
+
 ## Measured gates
 
 Measured on darwin-arm64 (Homebrew LLVM 23.1, the `dev` preset) on

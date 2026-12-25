@@ -172,6 +172,9 @@ public:
       : ast(ast), sources(ast.getSourceManager()), names(ast),
         policy(ast.getPrintingPolicy()) {
     policy.SuppressTagKeyword = false;
+    // (C spells it `_Bool`, or `bool` where <stdbool.h> is included and
+    // Clang had a diagnostic to print.)
+    policy.Bool = true;
     // (A unit may name a header by another path.)
     policy.AnonymousTagNameStyle =
         llvm::to_underlying(clang::PrintingPolicy::AnonymousTagMode::Plain);
@@ -562,19 +565,32 @@ private:
             .users = {}};
   }
 
+  /// A type as a message shows it, its WeaveC annotations by name (Clang
+  /// prints each as `[[clang::annotate_type(...)]]`).
+  std::string describe(clang::QualType type) const {
+    std::string text = type.getAsString(policy);
+    constexpr llvm::StringRef Printed = " [[clang::annotate_type(...)]]";
+    const auto annotations = annotationsOf(type, ast);
+    // (The outer pointer's are the last ones.)
+    for (std::size_t i = 0; i < annotations.size(); ++i)
+      if (const std::size_t at = llvm::StringRef(text).rfind(Printed);
+          at != llvm::StringRef::npos)
+        text.erase(at, Printed.size());
+    for (const TypeAnnotation &annotation : llvm::reverse(annotations)) {
+      text += " WEAVEC_" + annotation.name.drop_front(7).upper();
+      if (!annotation.argument.empty())
+        text += "(" + annotation.argument + ")";
+    }
+    return text;
+  }
+
   std::string describe(const clang::FunctionDecl &function) const {
-    std::string text = function.getReturnType().getAsString(policy) + " " +
+    std::string text = describe(function.getReturnType()) + " " +
                        function.getQualifiedNameAsString() + "(";
     bool first = true;
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       text += (first ? "" : ", ") +
-              parameter->getType().getUnqualifiedType().getAsString(policy);
-      // What the type's spelling does not show: its WeaveC annotations.
-      for (const TypeAnnotation &annotation :
-           annotationsOf(parameter->getType(), ast))
-        text += (" " + annotation.name.drop_front(7) + "(" +
-                 annotation.argument + ")")
-                    .str();
+              describe(parameter->getType().getUnqualifiedType());
       first = false;
     }
     if (function.isVariadic())
@@ -943,6 +959,23 @@ static void readInput(const std::string &path, const Wanted &wanted,
     readFile(*records.members.back(), std::move(from), wanted, records);
   }
   llvm::consumeError(std::move(error));
+}
+
+/// The function's name in its description, `<result> <name>(<parameters>)`:
+/// what comes before the parameters, whose types and annotations have
+/// parentheses of their own, as the result's may.
+static llvm::StringRef functionName(llvm::StringRef description) {
+  std::size_t at = description.rfind(')');
+  if (at == llvm::StringRef::npos)
+    return description;
+  for (unsigned depth = 1; depth != 0 && at != 0;) {
+    --at;
+    if (description[at] == ')')
+      ++depth;
+    else if (description[at] == '(')
+      --depth;
+  }
+  return description.take_front(at).rsplit(' ').second;
 }
 
 /// The comparison of what each input's read found.
@@ -1317,9 +1350,7 @@ static void compareEntry(
   if (entry.kind == 'F') {
     // A function is named by its qualified name, not its symbol.
     const llvm::StringRef description = entry.text(entry.description);
-    const std::size_t open = description.find('(');
-    if (open != llvm::StringRef::npos)
-      shown = description.take_front(open).rsplit(' ').second;
+    shown = functionName(description);
   }
   LinkError error;
   error.rule = "definition-mismatch";
