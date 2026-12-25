@@ -1414,7 +1414,7 @@ conversion agents reported (S7). They override the body.
     n;`, where `tail` is a borrow, was `owner-source`, as if `head` took the
     borrow. It takes `n`, and `tail` follows the block to `head`. Test
     `test/Safe/ownership-chained.c`.
-31. **`x = realloc(x, n)` (§3, `owner-leak`).** Where it fails, nothing owns
+36. **`x = realloc(x, n)` (§3, `owner-leak`).** Where it fails, nothing owns
     the block that `x` had. That is an error only if the program goes on: it
     is none where the next statement tests `x` for null and its branch ends
     the program, by a call of a function that does not return, or of one in
@@ -1422,6 +1422,22 @@ conversion agents reported (S7). They override the body.
     the function or a loop, the error has a likely fix, which puts the result
     in a local, tests that, and then assigns it. Test
     `test/Safe/realloc-in-place.c`.
+37. **A function that sets the owner it is given a pointer to (§3,
+    `owner-leak`).** `int read_name(FILE *f, char *WEAVEC_OWNED *out)` ends
+    with `*out = name;`, which was an error, since `*out` might own a block.
+    As in amendment 25, a function whose first use of what the parameter
+    points to is a store into it (a test of the pointer itself is no use)
+    stores without a question, and so does one that hands the pointer on to
+    such a function; a second store on one path is an error as before, and
+    so is a function that stores nothing but null, which only loses a block. A
+    caller in the same file is told if its owner may have a block ("'s' is
+    replaced by 'read_name'"). The outcomes of amendment 26 now include that
+    owner, and say besides which owners the function has not touched when it
+    returns a negative, a zero or a positive result: those are null if they
+    were before the call, so that `if (read_name(f, &s) < 0) return 1;` leaks
+    nothing. A parameter that the function copies is not known to be
+    untouched. A local that only counts up from a constant is not negative
+    where it is returned. Test `test/Safe/ownership-out.c`.
 
 ## Measured gates
 

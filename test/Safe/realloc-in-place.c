@@ -1,4 +1,4 @@
-// RFC 0043 amendment 31: `x = realloc(x, n);` loses the block of `x` where it
+// RFC 0043 amendment 36: `x = realloc(x, n);` loses the block of `x` where it
 // fails, which matters only if the program goes on: a test in the next
 // statement that ends the program makes it no error. Where the function
 // returns instead, the fix puts the result in a local first.

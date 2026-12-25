@@ -268,6 +268,8 @@ struct OwnerSummary {
   struct Outcome {
     bool seen = false;
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> nulls;
+    /// Those it has not touched, which are null if they were (amendment 37).
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> untouched;
   };
   std::array<Outcome, 3> outcomes;
 };
