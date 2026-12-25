@@ -397,7 +397,7 @@ entry    ::= 'function' NAME { '::' NAME } ':' 'spawns' ';'
 | --- | --- |
 | `std::thread`, `std::jthread` | `thread, joins(join), detaches(detach)`, beside `erased` |
 | `std::async` | `function std::async : spawns;` |
-| `std::mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex` | `lock` |
+| `std::mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex`, `std::recursive_mutex`, `std::recursive_timed_mutex` (amendment 25) | `lock` |
 | `std::lock_guard`, `std::scoped_lock`, `std::unique_lock` | `guard`, and `resets(unlock, release)` for the last |
 | `std::shared_lock` | `guard(shared), resets(unlock, release)` |
 | `std::atomic`, `std::atomic_flag`, `std::condition_variable`, `std::condition_variable_any`, `std::once_flag`, `std::stop_source`, `std::stop_token`, `std::latch`, `std::barrier`, `std::counting_semaphore` | `shareable` |
@@ -1345,6 +1345,46 @@ building it and from what the gates found. They override the body.
     with it only reads. The rule looked at the parameter alone, which is not
     `const` for an object behind a `std::unique_ptr`. `std::get_if` ends no
     borrow, as `std::get` does not.
+25. **Recursive locks (§6).** `std::recursive_mutex` and
+    `std::recursive_timed_mutex` are locks (`lock, reenters` in the table).
+    A thread that holds one can lock it again, where a second lock of a
+    `std::mutex` never returns: a callback of the program, called under the
+    lock, may change the members it guards through another
+    `std::shared_ptr` to the object. So a call that runs the program's code
+    ends the borrows into what a recursive lock guards, as it does those into
+    a global (RFC 0053 §7). Copy what is needed before the call, loop by
+    index, or use a `std::mutex`.
+26. **What a thread leaves behind (§4, §5).** A `thread_local` ends with its
+    thread, and what the thread stored in a local lent to it, or returned to
+    a `std::future`, is read afterwards. So a borrow of one is stored only in
+    a local of the function: not in a member, a parameter or a variable a
+    lambda captured. A function returns one only as a reference or a pointer
+    that is not `const`, to the whole object, of a type that is not safe to
+    share, and only if it takes no reference or view and is no member
+    function (`std::mt19937 &engine()`). That type is the mark its callers
+    read: no global but a `thread_local` can be of it (`thread-share`), so
+    what such a call returns is followed as a `thread_local` too, and a
+    thread does not return it. A view, a `const` reference or a struct of one
+    says nothing of the kind, and is an error (`escape`): return a copy.
+
+    The initializer of a global, of a static member and of a member is
+    checked as code (the rules on expressions, the dataflow and the lambdas
+    in it), and what a `thread_local` or a member points into when it is made
+    does not end before it. A `const` global of views was held to
+    `frozenViews` already.
+27. **Classes derived from what a pointer names (§2).** A
+    `std::shared_ptr<const Shape>` may own an object of a class derived from
+    `Shape`, whose `const` functions fill a `mutable` cache. So what a
+    pointer, a reference or a smart pointer to a class with virtual
+    functions names is frozen, shareable or sendable if the class is and
+    every class the unit derives from it is; a `final` class is judged
+    alone, as an object held by value is. The error names the derived class.
+    The other choices were to ask that the class be `final`, which rejects
+    every interface, and to judge the class alone, which is a data race. A
+    unit sees only the classes its own files and headers declare: one
+    derived in another source file, whose object crosses to a unit that
+    starts threads as a pointer to the base, is not found. A comparison at
+    the link (RFC 0051 §5) could find it, and is future work.
 
 ## Measured gates
 

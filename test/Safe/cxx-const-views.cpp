@@ -59,7 +59,7 @@ const std::string_view Elsewhere = elsewhere(); // expected-error {{every thread
 const std::vector<std::string_view> OfThread{Scratch}; // expected-error {{every thread can reach the global 'OfThread', and 'std::vector<std::string_view>' is not safe to share [weavec-safe:thread-share]}}
 struct Holder {
   std::string_view text;
-  Holder() : text(Scratch) {}
+  Holder() : text(Scratch) {} // expected-error {{a borrow of 'Scratch', which is thread_local, is stored in 'text', which may outlive the thread or see it change [weavec-safe:escape]}}
 };
 const std::vector<Holder> Holders(3); // expected-error {{every thread can reach the global 'Holders', and 'std::vector<Holder>' is not safe to share [weavec-safe:thread-share]}}
 std::size_t local(const std::string &text) {

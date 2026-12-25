@@ -195,13 +195,13 @@
 # CLASSES
 #   entry    ::= 'class' NAME { '::' NAME } ':' cclause { ',' cclause } ';'
 #              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
-#   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads'
+#   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
-#              | 'lock' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
+#              | 'lock' | 'reenters' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
-#              | 'cut'
+#              | 'cut' | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
 #   Safe C++ treats one made from a view as a view. shared (section 8): a
@@ -213,7 +213,8 @@
 #   not std::__1::function).
 #   RFC 0046. thread: an object of the class runs its callable on another
 #   thread, which joins(...) waits for and detaches(...) lets go. lock: a
-#   mutex. guard: an object that holds a lock from its construction until
+#   mutex; reenters: one that the thread that holds it may take again.
+#   guard: an object that holds a lock from its construction until
 #   it is destroyed or reset; guard(shared) holds it to read; locks(...),
 #   the member functions that take it again after a reset. shareable:
 #   two threads may use one object of the class at once (an atomic, a
@@ -238,6 +239,18 @@
 #   takes what it is given by a forwarding reference, or by one that is not
 #   const, and changes nothing of it itself (std::format, std::ref, an
 #   algorithm of std::ranges that does not modify its range).
+#   RFC 0052, amendment 17. apart: a pointer that owns an object which
+#   stays where it is when the pointer is moved (std::unique_ptr).
+#   moves(...): the member functions of a container that add elements or
+#   move them to other storage and destroy none, so that what a pointer in
+#   the container owns stays where it is. takes(...): those that make what
+#   they are given an element, always (push_back; not a map's insert, which
+#   destroys what it is given when the key is there). function NAME :
+#   moves: the function moves the elements of a range within it
+#   (std::sort); writes: it assigns or destroys what the elements of every
+#   range it is given own (std::remove, std::fill); fills: of the last range
+#   or iterator it is given alone, the output (std::copy). A function that
+#   is given a range by iterators and does neither changes nothing of it.
 #   Row clauses spawns (the C function starts a thread) and unshared (it
 #   keeps state of its own between calls) are RFC 0046's too. RFC 0051: the
 #   row clause handler, the function registers code the system runs between
@@ -1821,20 +1834,23 @@ class std::jthread : erased, thread, joins(join), detaches(detach);
 #============================================================================
 
 class std::basic_string : resets(clear, assign);
-class std::vector : resets(clear, assign), makes(emplace_back);
-class std::deque : resets(clear, assign), makes(emplace_back, emplace_front);
-class std::list : resets(clear, assign), makes(emplace_back, emplace_front);
-class std::forward_list : resets(clear, assign), makes(emplace_front);
-class std::map : resets(clear), makes(emplace, try_emplace);
-class std::multimap : resets(clear);
-class std::set : resets(clear);
-class std::multiset : resets(clear);
-class std::unordered_map : resets(clear), makes(emplace, try_emplace);
-class std::unordered_multimap : resets(clear);
-class std::unordered_set : resets(clear);
-class std::unordered_multiset : resets(clear);
-class std::unique_ptr : resets(reset);
-class std::shared_ptr : shared, resets(reset);
+class std::vector : resets(clear, assign), makes(emplace_back), moves(push_back, emplace_back, insert, emplace, reserve, shrink_to_fit), takes(push_back, emplace_back, insert, emplace);
+class std::deque : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace);
+class std::list : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace);
+class std::forward_list : resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after);
+class std::map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace);
+class std::multimap : resets(clear), moves(insert, emplace, emplace_hint);
+class std::set : resets(clear), moves(insert, emplace, emplace_hint);
+class std::multiset : resets(clear), moves(insert, emplace, emplace_hint);
+class std::unordered_map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash);
+class std::unordered_multimap : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_set : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_multiset : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
+class std::stack : moves(push, emplace), takes(push, emplace);
+class std::queue : moves(push, emplace), takes(push, emplace);
+class std::priority_queue : moves(push, emplace), takes(push, emplace);
+class std::unique_ptr : apart, resets(reset);
+class std::shared_ptr : apart, shared, resets(reset);
 class std::weak_ptr : resets(reset);
 class std::optional : resets(reset), makes(emplace);
 
@@ -1878,6 +1894,145 @@ function std::make_tuple : makes;
 function std::make_optional : makes;
 function std::make_unique : makes;
 function std::make_shared : makes;
+function std::sort : moves;
+function std::stable_sort : moves;
+function std::partial_sort : moves;
+function std::nth_element : moves;
+function std::reverse : moves;
+function std::rotate : moves;
+function std::shuffle : moves;
+function std::partition : moves;
+function std::stable_partition : moves;
+function std::push_heap : moves;
+function std::pop_heap : moves;
+function std::make_heap : moves;
+function std::sort_heap : moves;
+function std::ranges::sort : moves;
+function std::ranges::stable_sort : moves;
+function std::ranges::partial_sort : moves;
+function std::ranges::nth_element : moves;
+function std::ranges::reverse : moves;
+function std::ranges::rotate : moves;
+function std::ranges::shuffle : moves;
+function std::ranges::partition : moves;
+function std::ranges::stable_partition : moves;
+function std::ranges::push_heap : moves;
+function std::ranges::pop_heap : moves;
+function std::ranges::make_heap : moves;
+function std::ranges::sort_heap : moves;
+function std::copy : fills;
+function std::move_backward : writes;
+function std::move : writes;
+function std::remove : writes;
+function std::remove_if : writes;
+function std::remove_copy : fills;
+function std::remove_copy_if : fills;
+function std::unique : writes;
+function std::unique_copy : fills;
+function std::fill : writes;
+function std::fill_n : writes;
+function std::generate : writes;
+function std::generate_n : writes;
+function std::replace : writes;
+function std::replace_if : writes;
+function std::replace_copy : fills;
+function std::replace_copy_if : fills;
+function std::swap_ranges : writes;
+function std::iter_swap : writes;
+function std::inplace_merge : writes;
+function std::shift_left : writes;
+function std::shift_right : writes;
+function std::transform : fills;
+function std::copy_if : fills;
+function std::copy_n : fills;
+function std::copy_backward : fills;
+function std::merge : fills;
+function std::set_union : fills;
+function std::set_intersection : fills;
+function std::set_difference : fills;
+function std::set_symmetric_difference : fills;
+function std::reverse_copy : fills;
+function std::rotate_copy : fills;
+function std::partial_sort_copy : fills;
+function std::sample : fills;
+function std::partial_sum : fills;
+function std::adjacent_difference : fills;
+function std::inclusive_scan : fills;
+function std::exclusive_scan : fills;
+function std::transform_inclusive_scan : fills;
+function std::transform_exclusive_scan : fills;
+function std::partition_copy : writes;
+function std::ranges::copy : fills;
+function std::ranges::move_backward : writes;
+function std::ranges::move : writes;
+function std::ranges::remove : writes;
+function std::ranges::remove_if : writes;
+function std::ranges::remove_copy : fills;
+function std::ranges::remove_copy_if : fills;
+function std::ranges::unique : writes;
+function std::ranges::unique_copy : fills;
+function std::ranges::fill : writes;
+function std::ranges::fill_n : writes;
+function std::ranges::generate : writes;
+function std::ranges::generate_n : writes;
+function std::ranges::replace : writes;
+function std::ranges::replace_if : writes;
+function std::ranges::replace_copy : fills;
+function std::ranges::replace_copy_if : fills;
+function std::ranges::swap_ranges : writes;
+function std::ranges::iter_swap : writes;
+function std::ranges::inplace_merge : writes;
+function std::ranges::shift_left : writes;
+function std::ranges::shift_right : writes;
+function std::ranges::transform : fills;
+function std::ranges::copy_if : fills;
+function std::ranges::copy_n : fills;
+function std::ranges::copy_backward : fills;
+function std::ranges::merge : fills;
+function std::ranges::set_union : fills;
+function std::ranges::set_intersection : fills;
+function std::ranges::set_difference : fills;
+function std::ranges::set_symmetric_difference : fills;
+function std::ranges::reverse_copy : fills;
+function std::ranges::rotate_copy : fills;
+function std::ranges::partial_sort_copy : fills;
+function std::ranges::sample : fills;
+function std::ranges::partition_copy : writes;
+function std::accumulate : reads;
+function std::adjacent_find : reads;
+function std::all_of : reads;
+function std::any_of : reads;
+function std::binary_search : reads;
+function std::count : reads;
+function std::count_if : reads;
+function std::equal : reads;
+function std::equal_range : reads;
+function std::find : reads;
+function std::find_end : reads;
+function std::find_first_of : reads;
+function std::find_if : reads;
+function std::find_if_not : reads;
+function std::includes : reads;
+function std::inner_product : reads;
+function std::is_heap : reads;
+function std::is_partitioned : reads;
+function std::is_permutation : reads;
+function std::is_sorted : reads;
+function std::is_sorted_until : reads;
+function std::lexicographical_compare : reads;
+function std::lower_bound : reads;
+function std::max_element : reads;
+function std::min_element : reads;
+function std::minmax_element : reads;
+function std::mismatch : reads;
+function std::none_of : reads;
+function std::partition_point : reads;
+function std::reduce : reads;
+function std::search : reads;
+function std::search_n : reads;
+function std::transform_reduce : reads;
+function std::upper_bound : reads;
+function std::for_each : reads;
 function std::format : reads;
 function std::format_to : reads;
 function std::format_to_n : reads;
@@ -1958,6 +2113,8 @@ function std::ranges::transform : reads;
 function std::ranges::upper_bound : reads;
 class std::mutex : lock;
 class std::timed_mutex : lock;
+class std::recursive_mutex : lock, reenters;
+class std::recursive_timed_mutex : lock, reenters;
 class std::shared_mutex : lock;
 class std::shared_timed_mutex : lock;
 class std::lock_guard : guard;

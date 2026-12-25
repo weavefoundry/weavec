@@ -175,7 +175,7 @@ static void sourcesIn(const std::string &directory, bool deep,
 std::vector<std::string> withoutOutputs(llvm::ArrayRef<std::string> flags) {
   static constexpr std::array<llvm::StringLiteral, 5> WithValue{
       "-o", "-MF", "-MT", "-MQ", "-MJ"};
-  static constexpr std::array<llvm::StringLiteral, 12> Alone{
+  static constexpr std::array<llvm::StringLiteral, 13> Alone{
       "-c",
       "-S",
       "-E",
@@ -187,15 +187,18 @@ std::vector<std::string> withoutOutputs(llvm::ArrayRef<std::string> flags) {
       "-MP",
       "--serialize-diagnostics",
       "-fsyntax-only",
-      "-fweavec-check"};
-  static constexpr std::array<llvm::StringLiteral, 7> Prefixes{
+      "-fweavec-check",
+      "-Wfatal-errors"};
+  static constexpr std::array<llvm::StringLiteral, 9> Prefixes{
       "-MF",
       "-MT",
       "-MQ",
       "-MJ",
       "-fweavec-ledger=",
       "-fweavec-fix-wants=",
-      "-save-temps"};
+      "-save-temps",
+      "-ferror-limit=",
+      "-fmax-errors="};
   std::vector<std::string> kept;
   for (std::size_t i = 0; i < flags.size(); ++i) {
     const llvm::StringRef flag = flags[i];
@@ -207,6 +210,12 @@ std::vector<std::string> withoutOutputs(llvm::ArrayRef<std::string> flags) {
     // other options; the header itself is included by the next flags.
     if (flag == "-Xclang" && i + 3 < flags.size() &&
         flags[i + 1] == "-include-pch") {
+      i += 3;
+      continue;
+    }
+    // (Every error is read, however many a build prints.)
+    if (flag == "-Xclang" && i + 3 < flags.size() &&
+        flags[i + 1] == "-ferror-limit") {
       i += 3;
       continue;
     }

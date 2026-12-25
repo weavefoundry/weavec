@@ -31,6 +31,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/SourceManager.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -245,6 +246,20 @@ public:
   /// written.
   [[nodiscard]] bool frozen(clang::QualType type) {
     return fact(Fact::Frozen, type);
+  }
+
+  /// RFC 0046 amendment 27: `shareable` of what a pointer or a reference
+  /// names, whose class may be derived from the one it says.
+  [[nodiscard]] bool shareableBehind(clang::QualType type) {
+    return behind(Fact::Shareable, type);
+  }
+  /// The class derived from that of `type` in this unit that keeps what a
+  /// pointer to one names from being frozen, or shareable; null when the
+  /// class itself does, or none.
+  [[nodiscard]] const clang::CXXRecordDecl *derivedBlocker(clang::QualType type,
+                                                           bool toShare) {
+    const Fact which = toShare ? Fact::Shareable : Fact::Frozen;
+    return fact(which, type) ? failing(which, type) : nullptr;
   }
 
   /// §4: as `frozen`, of a `const` global whose views name only literals and
@@ -592,6 +607,14 @@ public:
   /// in a base (libc++'s `optional`, libstdc++'s `shared_ptr`).
   [[nodiscard]] static bool resets(const clang::CXXMethodDecl &method,
                                    clang::QualType object) {
+    return memberIs(method, object, "resets");
+  }
+
+  /// The table's row for the class of `object`, or for the one that declares
+  /// `method`, lists it under `clause`.
+  [[nodiscard]] static bool memberIs(const clang::CXXMethodDecl &method,
+                                     clang::QualType object,
+                                     llvm::StringRef clause) {
     if (method.getIdentifier() == nullptr)
       return false;
     if (!object.isNull() && object->isPointerType())
@@ -602,7 +625,7 @@ public:
     const auto listed = [&](const clang::CXXRecordDecl *record) {
       return record != nullptr && isLibrary(*record) &&
              core::LibrarySpec::shipped().classMember(
-                 qualifiedName(*record), "resets", method.getName());
+                 qualifiedName(*record), clause.str(), method.getName());
     };
     return listed(of) || listed(method.getParent());
   }
@@ -1797,6 +1820,83 @@ public:
                                                 "shared");
   }
 
+  /// RFC 0052, amendment 17: a library pointer the table marks `apart`: the
+  /// object it owns stays where it is when the pointer is moved.
+  [[nodiscard]] static bool apart(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return record != nullptr && isLibrary(*record) &&
+           core::LibrarySpec::shipped().classIs(qualifiedName(*record),
+                                                "apart");
+  }
+
+  /// `method`, called on a pointer of type `object` that is `apart`, gives
+  /// the object it owns (`*p`, `p->`, `p.get()`), not a part of the pointer
+  /// (`p.get_deleter()`).
+  [[nodiscard]] static bool givesApart(const clang::CXXMethodDecl &method,
+                                       clang::QualType object) {
+    if (!apart(object))
+      return false;
+    const auto *of = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+        object.getNonReferenceType()->getAsCXXRecordDecl());
+    if (of == nullptr)
+      return false;
+    const auto plain = [&](clang::QualType type) {
+      if (const clang::ArrayType *array =
+              method.getASTContext().getAsArrayType(type))
+        type = array->getElementType();
+      return type.getCanonicalType().getUnqualifiedType();
+    };
+    const llvm::SmallVector<clang::QualType, 4> parts = typeArguments(*of);
+    const clang::QualType given = method.getReturnType()->getPointeeType();
+    return !parts.empty() && !given.isNull() &&
+           plain(given) == plain(parts[0]) &&
+           (parts.size() < 2 || plain(parts[1]) != plain(parts[0]));
+  }
+
+  /// Moving an object of `type` to other storage only copies the pointers in
+  /// it: the program wrote no copy or move of it, or of a part of it, that
+  /// could make another object of what they own.
+  [[nodiscard]] bool movesPlainly(clang::QualType type, unsigned depth = 0) {
+    if (type.isNull() || depth > 8)
+      return false;
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || apart(type))
+      return true;
+    if (!record->hasDefinition())
+      return false;
+    record = record->getDefinition();
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return specialization == nullptr ||
+             llvm::all_of(typeArguments(*specialization),
+                          [&](clang::QualType part) {
+                            return movesPlainly(part, depth + 1);
+                          });
+    }
+    return llvm::none_of(
+               record->methods(),
+               [](const clang::CXXMethodDecl *method) {
+                 const auto *constructor =
+                     llvm::dyn_cast<clang::CXXConstructorDecl>(method);
+                 return method->isUserProvided() &&
+                        (constructor != nullptr
+                             ? constructor->isCopyOrMoveConstructor()
+                             : method->isCopyAssignmentOperator() ||
+                                   method->isMoveAssignmentOperator());
+               }) &&
+           llvm::all_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return movesPlainly(base.getType(), depth + 1);
+                        }) &&
+           llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return movesPlainly(field->getType(), depth + 1);
+           });
+  }
+
   /// The name the table's class rows use: qualified, without inline
   /// namespaces.
   [[nodiscard]] static std::string
@@ -1913,6 +2013,67 @@ private:
     return result;
   }
 
+  /// Amendment 27: `which` of what a pointer to `type` names: of the class,
+  /// and of each class the unit derives from it, an object of which may be
+  /// there when it has virtual functions.
+  [[nodiscard]] bool behind(Fact which, clang::QualType type) {
+    return fact(which, type) && failing(which, type) == nullptr;
+  }
+  [[nodiscard]] const clang::CXXRecordDecl *failing(Fact which,
+                                                    clang::QualType type) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr ||
+        !derivable(*record->getDefinition()))
+      return nullptr;
+    if (!derived.has_value()) {
+      derived.emplace();
+      Derived(*derived).TraverseDecl(ast.getTranslationUnitDecl());
+    }
+    llvm::SmallVector<const clang::CXXRecordDecl *, 8> all{
+        record->getCanonicalDecl()};
+    llvm::SmallPtrSet<const clang::CXXRecordDecl *, 8> found;
+    while (!all.empty())
+      for (const clang::CXXRecordDecl *each :
+           derived->lookup(all.pop_back_val())) {
+        if (!found.insert(each).second)
+          continue;
+        if (!fact(which, ast.getCanonicalTagType(each)))
+          return each;
+        all.push_back(each->getCanonicalDecl());
+      }
+    return nullptr;
+  }
+
+  using DerivedClasses =
+      llvm::DenseMap<const clang::CXXRecordDecl *,
+                     llvm::SmallVector<const clang::CXXRecordDecl *, 2>>;
+  std::optional<DerivedClasses> derived;
+
+  /// The classes of the program the unit derives from each of its others.
+  class Derived final : public clang::RecursiveASTVisitor<Derived> {
+  public:
+    explicit Derived(DerivedClasses &of) : of(of) {}
+    // RecursiveASTVisitor's names.
+    // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-convert-member-functions-to-static)
+    [[nodiscard]] bool shouldVisitTemplateInstantiations() const {
+      return true;
+    }
+    bool VisitCXXRecordDecl(clang::CXXRecordDecl *record) {
+      if (record->isThisDeclarationADefinition() &&
+          !record->isDependentContext())
+        for (const clang::CXXBaseSpecifier &base : record->bases())
+          if (const clang::CXXRecordDecl *from =
+                  base.getType()->getAsCXXRecordDecl();
+              from != nullptr && !isLibrary(*from))
+            of[from->getCanonicalDecl()].push_back(record);
+      return true;
+    }
+    // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-convert-member-functions-to-static)
+
+  private:
+    DerivedClasses &of;
+  };
+
   [[nodiscard]] bool compute(Fact which, clang::QualType type) {
     const bool sends = which == Fact::Sendable || which == Fact::SendableMember;
     const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
@@ -1923,9 +2084,9 @@ private:
     if (pointerLike(type)) {
       const clang::QualType pointee = type->getPointeeType();
       return which != Fact::Shareable &&
-             (shareable(pointee) ||
+             (behind(Fact::Shareable, pointee) ||
               (which == Fact::FrozenViews && pointee.isConstQualified() &&
-               fact(which, pointee)));
+               behind(which, pointee)));
     }
     if (!type->isRecordType())
       return which != Fact::Shareable;
@@ -1996,10 +2157,12 @@ private:
       if (arguments.empty())
         return false;
       const clang::QualType pointee = arguments.front();
-      return shareable(pointee) ||
+      return behind(Fact::Shareable, pointee) ||
              (pointee.isConstQualified() &&
-              fact(freezes ? which : Fact::Frozen, pointee));
+              behind(freezes ? which : Fact::Frozen, pointee));
     }
+    if (apart(type) && !arguments.empty())
+      return behind(which, arguments.front()) && all(which);
     if (threadClass(type))
       return true;
     if (viewClass(&record) && which != Fact::FrozenViews)

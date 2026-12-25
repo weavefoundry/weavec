@@ -576,10 +576,25 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_FALSE(table.classIs("std::vector", "inserts"));
   EXPECT_TRUE(table.classMember("std::vector", "makes", "emplace_back"));
   EXPECT_FALSE(table.classMember("std::vector", "makes", "insert"));
+  // What only moves elements, and what a pointer owns apart from them (RFC
+  // 0052, amendments 17 and 18).
+  EXPECT_TRUE(table.classIs("std::unique_ptr", "apart"));
+  EXPECT_FALSE(table.classIs("std::vector", "apart"));
+  EXPECT_TRUE(table.classMember("std::vector", "moves", "push_back"));
+  EXPECT_FALSE(table.classMember("std::vector", "moves", "erase"));
+  EXPECT_FALSE(table.classMember("std::vector", "moves", "resize"));
+  EXPECT_TRUE(table.classMember("std::vector", "takes", "push_back"));
+  EXPECT_FALSE(table.classMember("std::map", "takes", "emplace"));
+  EXPECT_TRUE(table.functionIs("std::sort", "moves"));
+  EXPECT_TRUE(table.functionIs("std::remove", "writes"));
+  EXPECT_TRUE(table.functionIs("std::copy", "fills"));
+  EXPECT_TRUE(table.functionIs("std::find", "reads"));
+  EXPECT_TRUE(table.classIs("std::recursive_mutex", "lock"));
+  EXPECT_TRUE(table.classIs("std::recursive_mutex", "reenters"));
+  EXPECT_FALSE(table.classIs("std::mutex", "reenters"));
   for (const char *name : {"std::mutex", "std::timed_mutex",
                            "std::shared_mutex", "std::shared_timed_mutex"})
     EXPECT_TRUE(table.classIs(name, "lock")) << name;
-  EXPECT_FALSE(table.classIs("std::recursive_mutex", "lock"));
   for (const char *name :
        {"std::lock_guard", "std::scoped_lock", "std::unique_lock"}) {
     EXPECT_TRUE(table.classIs(name, "guard")) << name;
@@ -624,7 +639,7 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(parsed->entries()[0].spawns);
   EXPECT_TRUE(parsed->entries()[0].unshared);
   EXPECT_FALSE(LibrarySpec::parse("function f : erased;\n", error));
-  EXPECT_NE(error.find("expected 'spawns', 'fresh', 'makes' or 'reads'"),
+  EXPECT_NE(error.find("expected 'spawns', 'fresh', 'makes', 'reads', 'moves'"),
             std::string::npos)
       << error;
   EXPECT_FALSE(LibrarySpec::parse("class a : guard(exclusive);\n", error));

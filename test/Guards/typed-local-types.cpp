@@ -16,7 +16,10 @@ static const char Secret[] = "secret";
 struct Keep {
   long *p = nullptr;
 };
-void keep(Keep &k, long &WEAVEC_ESCAPES x) { k.p = &x; }
+// (The rules reject a store in 'k' of what 'stale' owns.)
+WEAVEC_GUARDED static Keep Kept;
+WEAVEC_GUARDED void keep(long &WEAVEC_ESCAPES x) { Kept.p = &x; }
+WEAVEC_GUARDED void give(Keep &k) { k = Kept; }
 
 // CHECK-LABEL: define {{.*}}@_Z5staleR4Keep(
 // CHECK-NOT: __weavec_rt_take
@@ -27,7 +30,8 @@ void stale(Keep &k) {
     long y = 8;
   };
   auto a = std::make_unique<Node>();
-  keep(k, a->x);
+  keep(a->x);
+  give(k);
 } // a's block is released; were it pooled, it would be the next Node's
 
 [[gnu::noinline]] void forge(Keep &k) {
