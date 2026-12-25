@@ -221,6 +221,8 @@ Start with the files that the rest of the program is built on and that call litt
 
 **A function that takes a block, or fails.** `weavec fix` writes [`WEAVEC_OWNED_IF`](/guides/safe-c/ownership/#functions-that-can-fail) where the body shows which results mean which. If it offers to remove a release after a failed call as a choice, look at the function first: it may leave the block to you.
 
+**Reference counts.** `weavec fix` finds the member that counts, and marks it and every pointer that holds a share. What it leaves is worth a look: it is often a share that is never given up. See [blocks with several owners](/guides/safe-c/ownership/#blocks-with-several-owners).
+
 **A release through a back pointer.** Move it to a small `WEAVEC_GUARDED` function, because the rest of the file trusts it.
 
 **Functions that edit a string in place.** Give them a counted buffer. A `WEAVEC_NULL_TERMINATED` string is read only.

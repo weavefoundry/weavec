@@ -1632,6 +1632,20 @@ struct FixPlanner::Impl {
           any = true;
           continue;
         }
+        if (fact.kind == "borrowed" && own->getType()->isRecordType()) {
+          // `value WEAVEC_BORROWED v`, and `void show(value);`.
+          if (own->getName().empty()) {
+            if (!after(own->getTypeSourceInfo()->getTypeLoc().getEndLoc(),
+                       "WEAVEC_BORROWED", out, /*leading=*/true))
+              return false;
+          } else if (own->getLocation().isFileID()) {
+            out.emplace_back(own->getLocation(), "WEAVEC_BORROWED ");
+          } else {
+            return false;
+          }
+          any = true;
+          continue;
+        }
         if (!put(own->getTypeSourceInfo()->getTypeLoc(), name(each)))
           return false;
         any = true;
@@ -1656,6 +1670,24 @@ struct FixPlanner::Impl {
     const auto *declarator = llvm::dyn_cast<clang::DeclaratorDecl>(target);
     if (declarator == nullptr || declarator->getTypeSourceInfo() == nullptr)
       return false;
+    if (fact.kind == "refcount") {
+      // `int refs, size;`: an attribute before the names is of each.
+      const clang::SourceLocation named = declarator->getLocation();
+      const std::optional<clang::Token> next =
+          clang::Lexer::findNextToken(named, sources, ast.getLangOpts());
+      if (next && next->is(clang::tok::comma))
+        return after(named, "WEAVEC_REFCOUNT", out, /*leading=*/true);
+      bool alone = true;
+      for (const clang::Decl *other : declarator->getDeclContext()->decls())
+        alone = alone && (other == declarator ||
+                          other->getBeginLoc() != declarator->getBeginLoc());
+      if (!alone)
+        return after(named, "WEAVEC_REFCOUNT", out, /*leading=*/true);
+      if (!named.isFileID())
+        return false;
+      out.emplace_back(named, "WEAVEC_REFCOUNT ");
+      return true;
+    }
     if (fact.kind == "const" && !declarator->getType()->isPointerType() &&
         !declarator->getType()->isArrayType()) {
       const clang::SourceLocation at = declarator->getTypeSpecStartLoc();
@@ -1781,6 +1813,166 @@ struct FixPlanner::Impl {
     return sources.isBeforeInTranslationUnit(directive->getLocation(), at);
   }
 
+  /// RFC 0064 §5: the member of a struct that counts its owners, by what the
+  /// unit does with it: a function gives its struct's block back under a test
+  /// of the count that it made one less (`if (--o->refs == 0) free(o);`), and
+  /// a new one starts with one.
+  void findCounts() const {
+    countsKnown = true;
+    if (ast.getLangOpts().CPlusPlus)
+      return;
+    struct Uses : clang::RecursiveASTVisitor<Uses> {
+      const clang::ASTContext &ast;
+      std::vector<std::pair<std::string, CountStep>> less;
+      std::set<const clang::FieldDecl *> tested;
+      std::vector<const clang::CallExpr *> calls;
+      std::set<const clang::FieldDecl *> others;
+      explicit Uses(const clang::ASTContext &unit) : ast(unit) {}
+      // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+      bool VisitExpr(clang::Expr *e) {
+        if (const auto step = countStep(*e, ast, /*declared=*/false);
+            step && step->by == -1)
+          if (const auto name = spelledPlace(step->object))
+            less.emplace_back(*name, *step);
+        if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(e);
+            assign != nullptr && assign->getOpcode() == clang::BO_Assign)
+          if (const auto place = countPlace(assign->getLHS(), false)) {
+            clang::Expr::EvalResult value;
+            if (assign->getRHS()->EvaluateAsInt(value, ast) &&
+                value.Val.getInt() != 1)
+              others.insert(place->field);
+          }
+        return true;
+      }
+      bool VisitCallExpr(clang::CallExpr *call) {
+        calls.push_back(call);
+        return true;
+      }
+      void test(const clang::Expr *condition) {
+        if (condition == nullptr)
+          return;
+        std::vector<const clang::Stmt *> left{condition};
+        while (!left.empty()) {
+          const clang::Stmt *each = left.back();
+          left.pop_back();
+          if (each == nullptr)
+            continue;
+          if (const auto *e = llvm::dyn_cast<clang::Expr>(each)) {
+            if (const auto step = countStep(*e, ast, false))
+              tested.insert(step->field);
+            else if (const auto place = countPlace(e, false))
+              tested.insert(place->field);
+          }
+          left.insert(left.end(), each->child_begin(), each->child_end());
+        }
+      }
+      bool VisitIfStmt(clang::IfStmt *branch) {
+        test(branch->getCond());
+        return true;
+      }
+      // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    };
+    std::set<const clang::FieldDecl *> otherwise;
+    for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
+      const auto *function = llvm::dyn_cast<clang::FunctionDecl>(each);
+      if (function == nullptr || !function->doesThisDeclarationHaveABody() ||
+          sources.isInSystemHeader(function->getLocation()))
+        continue;
+      Uses made(ast);
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      made.TraverseStmt(const_cast<clang::Stmt *>(function->getBody()));
+      otherwise.insert(made.others.begin(), made.others.end());
+      for (const auto &[name, step] : made.less) {
+        const clang::RecordDecl *record =
+            step.object->getType()->getPointeeType()->getAsRecordDecl();
+        if (record == nullptr || !made.tested.contains(step.field) ||
+            refcountOf(step.object->getType()->getPointeeType()) != nullptr ||
+            hasAnnotateAttr(*step.field, RefcountAnnotation))
+          continue;
+        if (llvm::any_of(made.calls,
+                         [&, &object = name](const clang::CallExpr *call) {
+                           return givesBack(*call, object);
+                         }))
+          foundCounts.try_emplace(record->getCanonicalDecl(), step.field);
+      }
+    }
+    std::erase_if(foundCounts, [&](const auto &each) {
+      return otherwise.contains(each.second);
+    });
+  }
+
+  /// Whether `call` releases the block of what is written `place`.
+  bool givesBack(const clang::CallExpr &call, const std::string &place,
+                 unsigned depth = 0) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (callee == nullptr || depth == 3)
+      return false;
+    const core::LibraryMatch row = rowOf(call);
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      if (spelledPlace(call.getArg(i)) != place)
+        continue;
+      const int at = row.entry == nullptr ? -1 : row.rowArgument(i);
+      const core::LibraryParam *param =
+          at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+      if (param != nullptr &&
+          param->effect == core::LibraryParam::Effect::Release)
+        return true;
+      const clang::FunctionDecl *definition = callee->getDefinition();
+      if (definition == nullptr || definition->getBody() == nullptr ||
+          i >= definition->getNumParams())
+        continue;
+      // (A function that destroys the object.)
+      const clang::ParmVarDecl *own = definition->getParamDecl(i);
+      const std::string inside =
+          own->getName().str() + "@" +
+          std::to_string(
+              own->getCanonicalDecl()->getLocation().getRawEncoding());
+      struct Calls : clang::RecursiveASTVisitor<Calls> {
+        std::vector<const clang::CallExpr *> all;
+        // NOLINTNEXTLINE(readability-identifier-naming)
+        bool VisitCallExpr(clang::CallExpr *each) {
+          all.push_back(each);
+          return true;
+        }
+      } calls;
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      calls.TraverseStmt(const_cast<clang::Stmt *>(definition->getBody()));
+      if (llvm::any_of(calls.all, [&](const clang::CallExpr *each) {
+            return givesBack(*each, inside, depth + 1);
+          }))
+        return true;
+    }
+    return false;
+  }
+  mutable bool countsKnown = false;
+  mutable std::map<const clang::TagDecl *, const clang::FieldDecl *>
+      foundCounts;
+
+  /// The count of what a pointer of `type` points to, said or not.
+  const clang::FieldDecl *countOf(clang::QualType type) const {
+    if (type.isNull() || !type->isPointerType() || ast.getLangOpts().CPlusPlus)
+      return nullptr;
+    const clang::FieldDecl *said = refcountOf(type->getPointeeType());
+    return said != nullptr ? said : unsaidCount(type);
+  }
+  /// The functions whose results the unit takes a share of.
+  std::set<const clang::FunctionDecl *> takenResults;
+
+  /// The count of what a pointer of `type` points to, if no declaration says
+  /// that it is one.
+  const clang::FieldDecl *unsaidCount(clang::QualType type) const {
+    while (!type.isNull() && type->isPointerType())
+      type = type->getPointeeType();
+    const clang::RecordDecl *record =
+        type.isNull() ? nullptr : type->getAsRecordDecl();
+    if (record == nullptr)
+      return nullptr;
+    if (!countsKnown)
+      findCounts();
+    const auto found = foundCounts.find(record->getCanonicalDecl());
+    return found == foundCounts.end() ? nullptr : found->second;
+  }
+
   /// A fix of `target` stating `fact`, at `level`.
   std::optional<Planned> plan(const clang::Decl *target, const Fact &fact,
                               llvm::StringRef level, llvm::StringRef aspect,
@@ -1788,6 +1980,19 @@ struct FixPlanner::Impl {
     target = pattern(target);
     if (target == nullptr || isLibrary(*target))
       return std::nullopt;
+    // RFC 0064 §5: what owns, keeps or lends a block with several owners is
+    // known once its count is.
+    if (fact.kind != "refcount") {
+      const auto *function = llvm::dyn_cast<clang::FunctionDecl>(target);
+      const auto *value = llvm::dyn_cast<clang::ValueDecl>(target);
+      const clang::FieldDecl *count =
+          unsaidCount(function != nullptr ? function->getReturnType()
+                      : value != nullptr  ? value->getType()
+                                          : clang::QualType());
+      if (count != nullptr)
+        return plan(count, {.kind = "refcount", .name = "", .parameter = -1},
+                    "certain", "refcount", "");
+    }
     Planned planned;
     if (!annotate(target, fact, planned.insertions) ||
         planned.insertions.empty())
@@ -2106,6 +2311,10 @@ struct FixPlanner::Impl {
     /// A loop goes along it (`p = p->next`), or starts from it.
     bool walked = false;
     /// The places that are given the same block, both at once.
+    /// The functions that return the block they store here, and the places
+    /// it was in before.
+    std::set<const clang::FunctionDecl *> returned;
+    std::set<Slot> before;
     std::set<Slot> rivals;
   };
   std::optional<std::map<Slot, Holder>> holders;
@@ -2326,6 +2535,17 @@ struct FixPlanner::Impl {
       for (const clang::FunctionDecl *function : definitions)
         each(function->getBody(), [&](const clang::Stmt *at) {
           const auto *call = llvm::dyn_cast<clang::CallExpr>(at);
+          // (RFC 0064: a share of its block is given up.)
+          if (const auto step = countStep(*at, ast, /*declared=*/false);
+              step && step->by < 0 && countOf(step->object->getType()))
+            if (const auto *parameter =
+                    llvm::dyn_cast_or_null<clang::ParmVarDecl>(
+                        variableOf(step->object)))
+              changed = releasing
+                            .insert({function->getCanonicalDecl(),
+                                     parameter->getFunctionScopeIndex()})
+                            .second ||
+                        changed;
           for (unsigned i = 0; call != nullptr && i < call->getNumArgs(); ++i)
             if (const auto *parameter =
                     llvm::dyn_cast_or_null<clang::ParmVarDecl>(
@@ -2399,12 +2619,32 @@ struct FixPlanner::Impl {
         follow(value);
       };
       std::vector<Store> stores;
+      std::set<const clang::VarDecl *> returned;
+      const auto taken = [&](const clang::Expr *value) {
+        from(value, [&](const Slot &slot) { all[slot].taken = true; });
+        std::set<const clang::VarDecl *> seen;
+        const std::function<void(const clang::Expr *)> made =
+            [&](const clang::Expr *given) {
+              if (const auto *call = llvm::dyn_cast<clang::CallExpr>(
+                      given->IgnoreParenCasts());
+                  call != nullptr && call->getDirectCallee() != nullptr)
+                takenResults.insert(
+                    call->getDirectCallee()->getCanonicalDecl());
+              const clang::VarDecl *variable = variableOf(given);
+              if (variable != nullptr && seen.insert(variable).second)
+                for (const clang::Expr *each : values[variable])
+                  made(each);
+            };
+        made(value);
+      };
       each(function->getBody(), [&](const clang::Stmt *at) {
+        if (const auto step = countStep(*at, ast, /*declared=*/false);
+            step && step->by < 0 && countOf(step->object->getType()))
+          taken(step->object);
         if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at)) {
           for (unsigned i = 0; i < call->getNumArgs(); ++i) {
             if (takes(*call, i))
-              from(call->getArg(i),
-                   [&](const Slot &slot) { all[slot].taken = true; });
+              taken(call->getArg(i));
             for (const Slot &slot : storedBy(*call, i))
               stores.push_back(
                   {.to = slot, .at = call, .value = call->getArg(i)});
@@ -2414,8 +2654,10 @@ struct FixPlanner::Impl {
           // (A member that is returned is often only looked at.)
           if (leaving->getRetValue() != nullptr)
             if (const clang::VarDecl *variable =
-                    variableOf(leaving->getRetValue()))
+                    variableOf(leaving->getRetValue())) {
               all[Slot{variable, 0}].taken = true;
+              returned.insert(variable);
+            }
         } else if (const auto *assign =
                        llvm::dyn_cast<clang::BinaryOperator>(at);
                    assign != nullptr &&
@@ -2426,6 +2668,16 @@ struct FixPlanner::Impl {
                 {.to = slot, .at = assign, .value = assign->getRHS()});
         }
       });
+      for (const Store &store : stores) {
+        if (const clang::VarDecl *variable = variableOf(store.value);
+            variable != nullptr && returned.contains(variable))
+          all[store.to].returned.insert(function->getCanonicalDecl());
+        from(store.value, [&](const Slot &slot) {
+          const auto *local = llvm::dyn_cast<clang::VarDecl>(slot.first);
+          if (local == nullptr || !local->isLocalVarDeclOrParm())
+            all[store.to].before.insert(slot);
+        });
+      }
       // A local that goes along a member goes along what it starts from too.
       for (const auto &[variable, given] : values)
         for (const clang::Expr *value : given) {
@@ -2489,8 +2741,9 @@ struct FixPlanner::Impl {
           // `a->next = b; b->prev = a;`: two ways through one list.
           const auto paired = [&](const Store &one, const Store &two) {
             const std::string base = baseOf(one.at);
-            return !base.empty() && base == text(two.value) &&
-                   baseOf(two.at) == text(one.value);
+            const std::string other = baseOf(two.at);
+            return !base.empty() && !other.empty() &&
+                   base == text(two.value) && other == text(one.value);
           };
           if (same || paired(*first, *second)) {
             all[first->to].rivals.insert(second->to);
@@ -2505,8 +2758,42 @@ struct FixPlanner::Impl {
   /// owns it: the one its block is taken from, or, of several, the one that a
   /// loop goes along. The others are references.
   enum class Standing : std::uint8_t { Owner, Reference, Unknown };
+  /// RFC 0064 §5: of the pointers to a struct that counts its owners, those
+  /// whose share the unit gives up are owners, as many as there are; what holds
+  /// a block that a function makes and returns to an owner, and gives up none,
+  /// is a reference (`table[h] = a; return a;`).
+  std::optional<Standing> standingOfShare(const Owner &owner) {
+    if (countOf(behind(owner.declaration, owner.depth)) == nullptr)
+      return std::nullopt;
+    if (const auto *function =
+            llvm::dyn_cast<clang::FunctionDecl>(owner.declaration))
+      return takenResults.contains(function->getCanonicalDecl())
+                 ? std::optional(Standing::Owner)
+                 : std::nullopt;
+    const std::map<Slot, Holder> &all = holding();
+    std::set<Slot> seen;
+    const std::function<bool(const Slot &)> refers = [&](const Slot &slot) {
+      const auto found = all.find(slot);
+      if (found == all.end() || found->second.taken ||
+          !seen.insert(slot).second)
+        return false;
+      return llvm::any_of(found->second.returned,
+                          [&](const clang::FunctionDecl *each) {
+                            return takenResults.contains(each);
+                          }) ||
+             llvm::any_of(found->second.before, refers);
+    };
+    const Slot slot{pattern(owner.declaration), owner.depth};
+    if (const auto found = all.find(slot);
+        found != all.end() && found->second.taken)
+      return Standing::Owner;
+    return refers(slot) ? std::optional(Standing::Reference) : std::nullopt;
+  }
+
   Standing standing(const Owner &owner, std::string &others) {
     const std::map<Slot, Holder> &all = holding();
+    if (const std::optional<Standing> shares = standingOfShare(owner))
+      return *shares;
     // (What a function returns a pointer to is what that is.)
     if (const auto *finder =
             llvm::dyn_cast<clang::FunctionDecl>(owner.declaration)) {
@@ -3234,6 +3521,21 @@ struct FixPlanner::Impl {
       return {};
     case Want::Kind::Owned:
       return owned(want, function, subjects);
+    case Want::Kind::Shares:
+    case Want::Kind::Lent: {
+      subject(want.declaration);
+      const bool lent = want.kind == Want::Kind::Lent;
+      if (auto each = plan(want.declaration,
+                           {.kind = lent ? "borrowed" : "shares",
+                            .name = "",
+                            .parameter = -1},
+                           "likely", lent ? "lent" : "shares",
+                           lent ? "the function gives none of its owners away"
+                                : "it counts one more owner of it, and keeps "
+                                  "no pointer to it"))
+        planned.push_back(std::move(*each));
+      return planned;
+    }
     case Want::Kind::Drops: {
       const auto *call =
           llvm::dyn_cast_or_null<clang::CallExpr>(want.expression);

@@ -316,7 +316,7 @@ A function marked `WEAVEC_SAFE`, and every function of a unit compiled with `-fw
 
 `SafeCheck.cpp` has the rules about bounds and types. It also writes each pointer field's bound and kind (owner, reference or borrowed) where the passes and the ledger can read them.
 
-`checkOwnership` (`SafeOwnership.cpp`) has the rules about owners. It is one forward dataflow over Clang's control-flow graph of the function. For each owner the function names it knows whether it is null, holds a block, or was moved, in part or whole. For each borrow in a local, it knows the owner it points into.
+`checkOwnership` (`SafeOwnership.cpp`) has the rules about owners. It is one forward dataflow over Clang's control-flow graph of the function. For each owner the function names it knows whether it is null, holds a block, or was moved, in part or whole. For each borrow in a local, it knows the owner it points into. Of a struct that counts its owners (`SafeCounts.cpp`), an owner is one share of the block, and the dataflow knows how many shares the function has counted that no owner took yet.
 
 Design: [RFC 0041](rfcs/0041-safe-c.md), [RFC 0042](rfcs/0042-typed-memory.md), [RFC 0043](rfcs/0043-ownership.md).
 
@@ -646,7 +646,7 @@ CMake embeds the text, and `LibrarySpec::shipped()` parses it once. How a librar
 | `GuardFrames.cpp`, `GuardGlobals.cpp` | [Stack and global objects](#stack-and-global-objects) |
 | `GuardRefs.cpp` | [References](#references) |
 | `GuardSafe.cpp`, `GuardTyped.cpp`, `GuardTypes.cpp`, `GuardFast.cpp`, `GuardDefine.cpp` | What safe functions compile to |
-| `SafeCheck.cpp`, `SafeOwnership.cpp`, `SafeTypes.cpp`, `SafeUndefined.cpp`, `SafeForeign.cpp` | The rules of Safe C, and those that both languages share |
+| `SafeCheck.cpp`, `SafeOwnership.cpp`, `SafeCounts.cpp`, `SafeTypes.cpp`, `SafeUndefined.cpp`, `SafeForeign.cpp` | The rules of Safe C, and those that both languages share |
 | `SafeCxx.cpp`, `SafeCxxFlow.cpp`, `SafeCxxKinds.h` | The rules of Safe C++ |
 | `SafeFix.cpp`, `Fixer.cpp` | The fixes that errors carry, and `weavec fix` |
 | `Definitions.cpp` | What safe units record for the link, and the comparison |

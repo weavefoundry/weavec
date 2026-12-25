@@ -428,7 +428,9 @@ WEAVEC_RT_API void __weavec_rt_union_fail(uint64_t tag,
  * `block` (`owner-leak`). Amendment 70: `l->head = n->next`, which takes `node`
  * (null for the other) out of `place`, where `place` owns `block` and not the
  * node. Amendment 117: `free(node)`, where its member `place` still owns
- * `block` (`released`). */
+ * `block` (`released`: 1). RFC 0064 section 2: `free(node)`, where its member
+ * `place` counts `block` owners, more than one (`owner-count`; `released`: 2).
+ */
 WEAVEC_RT_API void __weavec_rt_link_fail(const void *block, const char *place,
                                          const char *node,
                                          const struct __weavec_rt_site *site,

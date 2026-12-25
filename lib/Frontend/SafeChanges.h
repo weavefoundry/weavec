@@ -40,9 +40,9 @@ class TypeMarks;
 
 /// The pointers that `statement` reads from a place to give them to another,
 /// or to a call: what a mark can keep the block of (RFC 0062 §5).
-void eachGiven(const clang::Stmt &statement,
+void eachGiven(const clang::Stmt &statement, const clang::ASTContext &ast,
                llvm::function_ref<void(const clang::Expr &value)> visit);
-bool givesPointer(const clang::Stmt &statement);
+bool givesPointer(const clang::Stmt &statement, const clang::ASTContext &ast);
 
 /// RFC 0062 §2: the bit of a type; what a block of it holds, by value.
 std::uint64_t typeBit(clang::QualType type, const clang::ASTContext &ast);

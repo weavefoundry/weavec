@@ -1252,9 +1252,14 @@ void TypeMarks::starts(clang::MemberExpr &member) {
 void TypeMarks::drops(clang::CallExpr &call) {
   const llvm::SmallVector<const clang::FieldDecl *, 2> released =
       linksReleased(call, ast);
-  if (released.empty() || droppedLinks.contains({&call, released.front()}))
+  // RFC 0064 §2: the block of a struct that counts its owners.
+  const std::optional<CountReleased> counted = countReleased(call, ast);
+  if ((released.empty() && !counted) ||
+      droppedLinks.contains(
+          {&call, released.empty() ? counted->field : released.front()}))
     return;
-  clang::Stmt **slot = &*std::next(call.child_begin());
+  clang::Stmt **slot =
+      &*std::next(call.child_begin(), 1 + (counted ? counted->argument : 0));
   auto *expression = llvm::cast<clang::Expr>(*slot);
   const std::string name =
       llvm::cast<clang::DeclRefExpr>(expression->IgnoreParenImpCasts())
@@ -1271,6 +1276,17 @@ void TypeMarks::drops(clang::CallExpr &call) {
                     static_cast<std::int64_t>(ast.getFieldOffset(field)))
                  .getQuantity()),
          .released = name});
+    compared = this->call(StartsMarker, compared, index, call.getExprLoc());
+  }
+  if (counted) {
+    const std::uint64_t index = unit.startedLinks.size();
+    droppedLinks.emplace(std::pair(&call, counted->field), index);
+    unit.startedLinks.push_back(
+        {.member = counted->name,
+         .offset = counted->offset,
+         .released = name,
+         .count = static_cast<unsigned>(
+             ast.getTypeSizeInChars(counted->field->getType()).getQuantity())});
     compared = this->call(StartsMarker, compared, index, call.getExprLoc());
   }
   rewrites.push_back({.node = nullptr,

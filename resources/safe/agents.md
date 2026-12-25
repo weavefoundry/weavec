@@ -43,6 +43,8 @@ Write C11 or later, `#include <weavec.h>`, and declare what the compiler cannot 
 - `WEAVEC_ESCAPES`: the function keeps the pointer it is given, for longer than the call.
 - `WEAVEC_BORROWED`, on a field: the struct is a view (a slice, a parser's context) that lives no longer than what the field points into. Use it in a local or pass it on; do not store it.
 - `WEAVEC_LIFETIMEBOUND`, after a parameter's name: the result points into what the parameter points to, as in `struct entry *map_find(struct map *m WEAVEC_LIFETIMEBOUND, …)`.
+- `WEAVEC_REFCOUNT`, on an integer member: it counts the struct's owners. Each `WEAVEC_OWNED` pointer to the struct is then one share: `o->refs++` counts one, which the next owner that is given `o` takes, and `if (--o->refs == 0) free(o);` gives one up. `WEAVEC_SHARES`, on a parameter, is for a function that only counts: `void obj_incref(struct obj *WEAVEC_SHARES o)`.
+- `WEAVEC_BORROWED`, on a parameter that is a struct with owners, passed by value: the function only looks at it, and the caller keeps it: `void show(struct value WEAVEC_BORROWED v)`. Without it, the call moves the owners.
 - `WEAVEC_TAGGED_BY(kind)` on a union in a struct, and `WEAVEC_WHEN(KIND_A)` on its members: read a member only under a test of the tag, and set the tag before the member.
 
 When you convert a file that is not annotated yet, run `weavec fix <file>` first. It writes the owners, and the errors that stay are the ones to think about.

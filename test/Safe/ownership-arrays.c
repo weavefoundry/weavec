@@ -222,9 +222,10 @@ void read_first(struct words *WEAVEC_DROPS w) {
   w->at = NULL;
   w->n = 0;
 }
+// (RFC 0043 amendment 129: a release of something else may come between.)
 void other_array(struct words *WEAVEC_DROPS w, struct words *WEAVEC_DROPS x) {
   for (size_t i = 0; i < w->n; i++)
-    free(w->at[i]); // expected-error {{owner-slot}}
+    free(w->at[i]);
   free(x->at);
   x->at = NULL;
   x->n = 0;
@@ -241,4 +242,35 @@ void outer_first(struct words2 *WEAVEC_DROPS w) {
   free(w->at);
   w->at = NULL;
   w->n = 0;
+}
+
+// Amendment 129: an array in a struct whose block goes, and what may come
+// between the loop and that.
+struct named {
+  char *WEAVEC_OWNED name;
+  char *WEAVEC_OWNED at[8];
+  int n;
+};
+void with_others(struct named *WEAVEC_OWNED t) {
+  for (int i = 0; i < 8; i++)
+    free(t->at[i]);
+  free(t->name);
+  t->name = NULL;
+  t->n = 0;
+  free(t);
+}
+void read_between(struct named *WEAVEC_OWNED t) {
+  for (int i = 0; i < 8; i++)
+    free(t->at[i]); // expected-error {{owner-slot}}
+  free(t->name);
+  t->name = NULL;
+  puts(t->at[0]);
+  free(t);
+}
+void kept_after(struct named *t) {
+  for (int i = 0; i < 8; i++)
+    free(t->at[i]); // expected-error {{owner-slot}}
+  free(t->name);
+  t->name = NULL;
+  t->n = 0;
 }

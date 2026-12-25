@@ -149,7 +149,7 @@ void exits(void) {
 // owner-source
 void borrowedIn(struct item *it, char *s) {
   free(it->name);
-  it->name = s; // expected-error {{'it->name' is an owner and 's' is borrowed for this call [weavec-safe:owner-source]}} expected-error {{[weavec-safe:escape]}}
+  it->name = s; // expected-error {{'it->name' is an owner and 's' is borrowed for this call [weavec-safe:owner-source]}}
 }
 
 void literal(struct item *it) {

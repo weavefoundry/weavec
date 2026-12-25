@@ -220,7 +220,7 @@ static const clang::Expr *placeRead(const clang::Expr *value) {
   return nullptr;
 }
 
-void eachGiven(const clang::Stmt &statement,
+void eachGiven(const clang::Stmt &statement, const clang::ASTContext &ast,
                llvm::function_ref<void(const clang::Expr &value)> visit) {
   const auto given = [&](const clang::Expr *value) {
     if (placeRead(value) != nullptr)
@@ -242,12 +242,16 @@ void eachGiven(const clang::Stmt &statement,
       for (const clang::Expr *argument : call->arguments())
         given(argument);
     }
+    // (RFC 0064: a share, where the count goes down.)
+    if (const std::optional<CountStep> step = countStep(each, ast);
+        step && step->by < 0 && !ast.getLangOpts().CPlusPlus)
+      given(step->object);
   });
 }
 
-bool givesPointer(const clang::Stmt &statement) {
+bool givesPointer(const clang::Stmt &statement, const clang::ASTContext &ast) {
   bool found = false;
-  eachGiven(statement, [&](const clang::Expr &) { found = true; });
+  eachGiven(statement, ast, [&](const clang::Expr &) { found = true; });
   return found;
 }
 
@@ -1657,7 +1661,7 @@ void UnfollowedChanges::Impl::givenUp(Body &body) const {
       return false;
     return variableIn(place) != nullptr || isOwner(place->getType());
   };
-  eachGiven(*body.function->getBody(), [&](const clang::Expr &value) {
+  eachGiven(*body.function->getBody(), ast, [&](const clang::Expr &value) {
     if (owns(value))
       body.given.push_back(&value);
   });
@@ -1822,7 +1826,7 @@ void UnfollowedChanges::Impl::decideLeft() {
       unit.unfollowed[emptied->second].kept = true;
       continue;
     }
-    eachGiven(*each.cause, [&](const clang::Expr &value) {
+    eachGiven(*each.cause, ast, [&](const clang::Expr &value) {
       if (const auto kept = placed.find({.value = &value, .left = true});
           kept != placed.end())
         unit.unfollowed[kept->second].kept = true;

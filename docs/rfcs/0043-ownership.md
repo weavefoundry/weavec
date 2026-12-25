@@ -2260,6 +2260,20 @@ conversion agents reported (S7). They override the body.
     would, up to the assignment. A place that no rule follows (`(c ? a : b)->x
     = p`) is still the error, and `p` has no second one about where its block
     goes. Test `test/Safe/ownership-through-result.c`.
+128. **One error where an owner is given a borrow.** `it->name = name;` and
+    `return name;`, of a parameter `name` that is borrowed, were `escape` and
+    `owner-source` together, with two fixes that say different things. Where the
+    place, the parameter or the result is `WEAVEC_OWNED`, only `owner-source`
+    is reported: an owner in its place is the way out, and `WEAVEC_ESCAPES`
+    alone never was. (The address of a local is still `escape`, at a `return`.)
+129. **What comes between the loop and the array's release.** Amendment 21's
+    `for (i = 0; i < n; i++) free(a->v[i]); free(a);` may have other releases,
+    and assignments of constants to members (`free(a->name); a->n = 0;`), in
+    between, as long as they name neither the array nor what it is reached
+    through. A function that is called there cannot reach another object by
+    what the elements still hold: they are places that gave their block up
+    ([RFC 0062](0062-changes-no-rule-follows.md) §5). Test
+    `test/Safe/ownership-arrays.c`.
 
 ## Measured gates
 

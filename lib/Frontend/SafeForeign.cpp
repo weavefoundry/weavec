@@ -1151,7 +1151,7 @@ private:
       const llvm::StringRef name = annotation.name;
       if (name == EscapesAnnotation || name == BorrowedAnnotation ||
           name == OwnedAnnotation || name == DropsAnnotation ||
-          name == SendsAnnotation)
+          name == SharesAnnotation || name == SendsAnnotation)
         continue;
       const int index = indexOf(annotation.argument);
       return (name + "(" +

@@ -50,6 +50,7 @@ weavec_add_library(
           SafeCxx.cpp
           SafeCxxFlow.cpp
           # RFC 0054: one of several types.
+          SafeCounts.cpp
           SafePaths.cpp
           SafeTags.cpp
           SafeTypes.cpp

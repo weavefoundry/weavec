@@ -95,6 +95,58 @@ constexpr unsigned ResultAny = 7;
 [[nodiscard]] bool hasAnnotateAttr(const clang::Decl &declaration,
                                    llvm::StringRef name);
 
+/// RFC 0064 §1: the member that counts the owners of a struct of `type`, its
+/// own or that of a struct in it; null if none does.
+[[nodiscard]] const clang::FieldDecl *refcountOf(clang::QualType type);
+
+/// The count that `lvalue` is, of the struct that `object` points to; without
+/// `declared`, any integer member that could be one.
+struct CountPlace {
+  const clang::Expr *object = nullptr;
+  const clang::FieldDecl *field = nullptr;
+};
+[[nodiscard]] std::optional<CountPlace> countPlace(const clang::Expr *lvalue,
+                                                   bool declared = true);
+
+/// §2: a change of a count: `at` counts `by` more owners of what `object`
+/// points to (fewer, if it is negative).
+struct CountStep {
+  const clang::Expr *at = nullptr;
+  const clang::Expr *object = nullptr;
+  const clang::FieldDecl *field = nullptr;
+  int by = 0;
+  /// Its value is the count before it.
+  bool before = false;
+  bool atomic = false;
+};
+[[nodiscard]] std::optional<CountStep> countStep(const clang::Stmt &statement,
+                                                 const clang::ASTContext &ast,
+                                                 bool declared = true);
+
+/// The count of what `object` points to is given `value`.
+struct CountSet {
+  const clang::Expr *object = nullptr;
+  const clang::FieldDecl *field = nullptr;
+  const clang::Expr *value = nullptr;
+};
+[[nodiscard]] std::optional<CountSet> countSet(const clang::Stmt &statement);
+
+/// How a program names a place, to compare two; none if it does more than name
+/// one (a call, `i++`).
+[[nodiscard]] std::optional<std::string>
+spelledPlace(const clang::Expr *expression);
+/// RFC 0064 §2: the argument of `call` that gives a block back whole, as what
+/// a `void *` points to, where it is a local or a parameter that points to a
+/// struct that counts its owners; the member and where it is.
+struct CountReleased {
+  unsigned argument = 0;
+  const clang::FieldDecl *field = nullptr;
+  std::string name;
+  std::uint64_t offset = 0;
+};
+std::optional<CountReleased> countReleased(const clang::CallExpr &call,
+                                           const clang::ASTContext &ast);
+
 /// An error of a rule, with a note: at `noteAt` when it is valid (where the
 /// error's cause is), else at the error.
 using RuleReport = std::function<void(
@@ -149,6 +201,11 @@ struct Want {
     /// function releases what the object it is given owns. `expression`: the
     /// call of a function whose body is not in this unit, instead.
     Drops,
+    /// RFC 0064 §5: `declaration`, a parameter: a pointer to a struct of
+    /// which the function counts a share for its caller (`WEAVEC_SHARES`); a
+    /// struct with owners that it only borrows (`WEAVEC_BORROWED`).
+    Shares,
+    Lent,
     /// RFC 0051 §4.1: the text of `removal`, which only asserts, taken out
     /// (certain).
     Remove,
@@ -393,6 +450,9 @@ struct OwnerSummary {
     std::map<std::vector<std::uintptr_t>, unsigned> owners;
   };
   std::map<unsigned, Unlink> unlinks;
+  /// Whether it counts one more share of what a parameter points to, for its
+  /// caller, on every path (RFC 0064 §3).
+  std::map<unsigned, bool> shares;
   /// For a negative, a zero (false, null) and a positive result: whether the
   /// function returns one, and the owners below each parameter that are null
   /// when it does, by their path (RFC 0043 amendment 26).

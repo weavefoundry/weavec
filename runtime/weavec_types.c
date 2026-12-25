@@ -1056,6 +1056,13 @@ static __attribute__((noinline)) void
 linkFail(const void *block, const char *place, const char *node,
          const struct __weavec_rt_site *site, uint32_t released) {
   char message[320];
+  if (released == 2) {
+    (void)snprintf(message, sizeof message,
+                   "'%s' is released while '%s->%s' counts %llu owners", node,
+                   node, place, (unsigned long long)(uintptr_t)block);
+    weavecRtFailTyped("owner-count", message, 0, site);
+    return;
+  }
   if (node == NULL)
     (void)snprintf(message, sizeof message,
                    "'%s' is assigned over while it owns a block", place);

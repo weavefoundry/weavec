@@ -102,7 +102,15 @@ Who frees a block. In C++, an owner is an object such as a `std::unique_ptr`, an
 | `T *WEAVEC_OWNED_IF(return == 0) p`    | Parameter                  | The function takes the block with these results, and leaves it to the caller with the others |
 | `T *WEAVEC_OWNED_IF(return == 0) *out` | What a parameter points to | The function leaves a block in `*out` with these results, and nothing with the others        |
 
-The condition is `return` or `!return`, or compares `return` with `0`, `NULL`, `false` or an enumerator that is zero. See [functions that can fail](/guides/safe-c/ownership/#functions-that-can-fail).
+| Annotation                   | Where                                  | Meaning                                                                                            |
+| ---------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `int WEAVEC_REFCOUNT refs`   | Member of a struct, an integer         | It counts the struct's owners. Each `WEAVEC_OWNED` pointer to the struct is one share of the block |
+| `T *WEAVEC_SHARES p`         | Parameter that points to such a struct | The function counts one more share, which the caller has when it returns                           |
+| `struct T WEAVEC_BORROWED v` | Parameter that is a struct with owners | The caller keeps the owners. Without it, a struct passed by value takes them with it               |
+
+See [blocks with several owners](/guides/safe-c/ownership/#blocks-with-several-owners) and [structs that hold owners](/guides/safe-c/ownership/#structs-that-hold-owners).
+
+The condition of `WEAVEC_OWNED_IF` is `return` or `!return`, or compares `return` with `0`, `NULL`, `false` or an enumerator that is zero. See [functions that can fail](/guides/safe-c/ownership/#functions-that-can-fail).
 
 `weavec_leak(p)` is a function, not an annotation. It takes over the block that `p` owns and returns a plain pointer of the same type, for a block that [lives until the program ends](/guides/safe-c/ownership/#blocks-that-live-until-the-program-ends).
 

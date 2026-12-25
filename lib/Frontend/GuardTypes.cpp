@@ -324,13 +324,25 @@ private:
       }
       llvm::IRBuilder<> builder(at);
       builder.SetCurrentDebugLocation(call.getDebugLoc());
-      llvm::Value *held = builder.CreateAlignedLoad(
-          module.ptr,
-          builder.CreateGEP(module.i8, node,
-                            llvm::ConstantInt::get(module.i64, link.offset)),
-          llvm::Align(8));
-      linkFail(builder.CreateIsNotNull(held), call, at, held, link.member,
-               released ? module.text(link.released) : nullptr, released);
+      llvm::Value *place = builder.CreateGEP(
+          module.i8, node, llvm::ConstantInt::get(module.i64, link.offset));
+      if (link.count != 0) {
+        // RFC 0064 §2: a count that says that there are other owners.
+        llvm::Type *type = builder.getIntNTy(link.count * 8);
+        llvm::Value *owners =
+            builder.CreateAlignedLoad(type, place, llvm::Align(1));
+        linkFail(builder.CreateICmpSGT(owners, llvm::ConstantInt::get(type, 1)),
+                 call, at,
+                 builder.CreateIntToPtr(
+                     builder.CreateZExtOrTrunc(owners, module.i64), module.ptr),
+                 link.member, module.text(link.released), 2);
+      } else {
+        llvm::Value *held =
+            builder.CreateAlignedLoad(module.ptr, place, llvm::Align(8));
+        linkFail(builder.CreateIsNotNull(held), call, at, held, link.member,
+                 released ? module.text(link.released) : nullptr,
+                 released ? 1 : 0);
+      }
     }
     eraseMarker(call, node);
   }
@@ -348,7 +360,7 @@ private:
       llvm::Value *held =
           builder.CreateAlignedLoad(module.ptr, place, llvm::Align(8));
       linkFail(builder.CreateICmpNE(held, node), call, &call, held, taken.place,
-               module.text(taken.node), false);
+               module.text(taken.node), 0);
     }
     eraseMarker(call, node);
   }
@@ -369,7 +381,7 @@ private:
   /// Stops the program before `at` if `wrong`: `place` owns `held`.
   void linkFail(llvm::Value *wrong, llvm::CallInst &call, llvm::Instruction *at,
                 llvm::Value *held, const std::string &place, llvm::Value *node,
-                bool released) {
+                unsigned released) {
     llvm::IRBuilder<> report(coldIf(wrong, at));
     report.SetCurrentDebugLocation(call.getDebugLoc());
     report.CreateCall(
@@ -383,7 +395,7 @@ private:
          node != nullptr ? node : llvm::ConstantPointerNull::get(module.ptr),
          module.site(call.getDebugLoc(), 0),
          llvm::ConstantInt::get(llvm::Type::getInt32Ty(module.context),
-                                released ? 1 : 0)});
+                                released)});
   }
 
   /// §2.2.

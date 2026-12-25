@@ -44,5 +44,5 @@ void again(struct editor *e) {
   free(text); // expected-error {{'text' is given up again after it was moved into 'record(e)->text' [weavec-safe:owner-moved]}}
 }
 void borrowed(struct editor *e, char *text) {
-  record(e)->text = text; // expected-error {{'record(e)->text' is an owner and 'text' is borrowed for this call [weavec-safe:owner-source]}} expected-error {{'text' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
+  record(e)->text = text; // expected-error {{'record(e)->text' is an owner and 'text' is borrowed for this call [weavec-safe:owner-source]}}
 }

@@ -38,6 +38,7 @@ export const ruleGroups = [
       rule('owner-moved', 'C, C++', 'Nothing uses a block after it was freed or given away.'),
       rule('owner-leak', 'C', 'Free a block, or give it away, before its owner goes away.'),
       rule('owner-source', 'C', 'Only a pointer that owns a block goes into an owner.'),
+      rule('owner-count', 'C', 'Count one share of a block for each of its owners.'),
       rule('owner-path', 'C, C++', 'What an object owns is changed only through its owner.'),
       rule('owner-slot', 'C', 'After you free an element, assign it at once.'),
       rule('raw-owner', 'C++', 'Objects own memory. No raw new, delete or free.'),

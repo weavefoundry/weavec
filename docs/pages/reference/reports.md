@@ -240,6 +240,14 @@ weavec: owner-leak at queue.c:21:16: 'n' is taken out of 'l->head', which owns a
 
 `l->head = n->next;` takes `n` out of a list, but `l->head` is not `n`: the node is in another list, was taken out before, or the list's links are wrong. See [Lists linked both ways](/guides/safe-c/ownership/#lists-linked-both-ways).
 
+### `owner-count`
+
+```text
+weavec: owner-count at object.c:12:3: 'o' is released while 'o->refs' counts 2 owners
+```
+
+A safe function freed a struct whose [count](/guides/safe-c/ownership/#blocks-with-several-owners) says that others still own it. Give the share up instead, with the function that counts down, and free the block only when the count is zero.
+
 <!-- /since -->
 
 ### `overlapping-copy`

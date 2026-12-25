@@ -164,6 +164,9 @@
  * After the `*` of a field's type: the field may hold a borrowed pointer
  * (a safe function's parameter) when its struct is a local variable; a
  * pointer loaded from it is borrowed.
+ *
+ * On a parameter that is a struct with owners, passed by value (RFC 0064 §4,
+ * `void show(struct value WEAVEC_BORROWED v)`): the caller keeps them.
  */
 #define WEAVEC_BORROWED WEAVEC_TYPE_ANNOTATE_("weavec.borrowed")
 /**
@@ -195,6 +198,20 @@
  * other call given such a pointer, its owners may hold blocks.
  */
 #define WEAVEC_DROPS WEAVEC_TYPE_ANNOTATE_("weavec.drops")
+/**
+ * RFC 0064. On an integer member of a struct (`int WEAVEC_REFCOUNT refs;`): it
+ * counts the struct's owners. Each WEAVEC_OWNED pointer to such a struct is a
+ * share of the block: `p->refs++` counts one more, which the next owner that is
+ * given `p` takes, and `--p->refs` gives up the one that `p` is, which owns the
+ * whole block if the count is zero then.
+ */
+#define WEAVEC_REFCOUNT WEAVEC_ANNOTATE_("weavec.refcount")
+/**
+ * RFC 0064 §3. After the `*` of a parameter's type: the function counts one
+ * more share of the block, which its caller has when it returns
+ * (`void obj_incref(struct obj *WEAVEC_SHARES o)`).
+ */
+#define WEAVEC_SHARES WEAVEC_TYPE_ANNOTATE_("weavec.shares")
 /**
  * C++ only (RFC 0046 §8). After the type of a parameter that is a
  * type-erased callable (`std::function<void()> WEAVEC_SENDS task`), or a

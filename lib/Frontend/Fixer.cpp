@@ -395,6 +395,13 @@ struct Fixer {
             found != proposed.end())
           found->second.push_back(&fix);
     std::map<std::string, RuleFix> merged;
+    // RFC 0064 §5: what a pointer to a struct that counts its owners is to
+    // say is known once the count is.
+    const auto count = [](const auto &each) {
+      return llvm::StringRef(each.first).ends_with("|refcount");
+    };
+    if (llvm::any_of(proposed, count))
+      std::erase_if(proposed, [&](const auto &each) { return !count(each); });
     for (auto &[key, fixes] : proposed) {
       // An owner is taken over: that it is kept, or that a result is borrowed
       // from it, says less.

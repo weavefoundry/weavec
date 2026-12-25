@@ -26,7 +26,7 @@ struct msg *WEAVEC_OWNED read_from(struct queue *q) {
 }
 
 struct msg *WEAVEC_OWNED given_back(struct msg *m) {
-  return m; // expected-error 2 {{'m' is borrowed for this call}}
+  return m; // expected-error {{the result of 'given_back' is an owner and 'm' is borrowed for this call [weavec-safe:owner-source]}}
 }
 
 char *WEAVEC_OWNED literal(void) {

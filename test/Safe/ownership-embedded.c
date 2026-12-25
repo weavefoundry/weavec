@@ -71,7 +71,7 @@ struct shape *WEAVEC_OWNED second(void) {
   return &c->other; // expected-error 1+ {{weavec-safe:owner-}}
 }
 void borrowed(struct circle *c) {
-  shape_free(&c->base); // expected-error {{escaping}} expected-error {{'&c->base' is the address of an object, not a block to release [weavec-safe:owner-source]}}
+  shape_free(&c->base); // expected-error {{'&c->base' is the address of an object, not a block to release [weavec-safe:owner-source]}}
 }
 int used(void) {
   struct circle *c = calloc(1, sizeof *c);

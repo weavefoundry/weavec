@@ -93,6 +93,10 @@ inline constexpr llvm::StringLiteral SafeFilePragmaNamespace = "weavec";
 inline constexpr llvm::StringLiteral SafeFilePragmaWord = "safe";
 /// RFC 0043 §2: the one pointer responsible for releasing its block.
 inline constexpr llvm::StringLiteral OwnedAnnotation = "weavec.owned";
+/// RFC 0064: on a member of a struct, that it counts the struct's owners; on a
+/// parameter, that the function counts one more, for its caller.
+inline constexpr llvm::StringLiteral RefcountAnnotation = "weavec.refcount";
+inline constexpr llvm::StringLiteral SharesAnnotation = "weavec.shares";
 /// RFC 0057 §3: `WEAVEC_FOREIGN`, on a declaration with no body: the
 /// contract of a function or a global that code WeaveC did not compile
 /// defines. `WEAVEC_FOREIGN_FIELD(type, field, annotations)`: a typedef,
@@ -579,6 +583,9 @@ struct SafeUnit {
     bool compared = false;
     /// Amendment 117: the local, as written, whose block is released with it.
     std::string released;
+    /// RFC 0064 §2: the bytes of the member, if it counts the owners of the
+    /// block that is released, and is compared with one.
+    unsigned count = 0;
   };
   std::vector<StartedLink> startedLinks;
   std::vector<const clang::MemberExpr *> starts;

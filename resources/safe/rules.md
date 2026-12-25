@@ -2391,6 +2391,106 @@ void finish(struct entry *WEAVEC_OWNED e) {
 }
 ```
 
+## owner-count
+
+A member marked `WEAVEC_REFCOUNT` counts the owners of a struct. Each `WEAVEC_OWNED` pointer to that struct is one of them, a _share_. Count a share for each new owner, and give one up for each that goes away:
+
+```c accepted
+struct obj { int WEAVEC_REFCOUNT refs; char *WEAVEC_OWNED name; };
+
+struct obj *WEAVEC_OWNED obj_new(const char *WEAVEC_NULL_TERMINATED name) {
+  struct obj *o = calloc(1, sizeof *o);
+  if (!o)
+    return NULL;
+  o->refs = 1;
+  o->name = strdup(name);
+  return o;
+}
+
+struct obj *WEAVEC_OWNED obj_ref(struct obj *o) {
+  o->refs++; // one more share, which the result takes
+  return o;
+}
+
+void obj_unref(struct obj *WEAVEC_OWNED o) {
+  if (--o->refs == 0) { // it was the last: 'o' owns the whole block
+    free(o->name);
+    free(o);
+  }
+}
+```
+
+Callers see an ordinary owner. A share that is never given up is [`owner-leak`](#owner-leak), and one used after `obj_unref` is [`owner-moved`](#owner-moved).
+
+### A share that nobody takes
+
+The next owner that is given the pointer takes the share. If there is none, the block is never released:
+
+```c rejected
+struct obj { int WEAVEC_REFCOUNT refs; };
+struct cache { struct obj *last; };
+void cache_set(struct cache *c, struct obj *o) {
+  o->refs++;
+  c->last = o;
+}
+```
+
+`last` is a plain pointer here, a reference. Make it an owner, or do not count:
+
+```c accepted
+struct obj { int WEAVEC_REFCOUNT refs; };
+struct cache { struct obj *WEAVEC_OWNED last; };
+void obj_unref(struct obj *WEAVEC_OWNED o);
+void cache_set(struct cache *c, struct obj *o) {
+  o->refs++;
+  if (c->last)
+    obj_unref(c->last);
+  c->last = o;
+}
+```
+
+A function that only counts leaves the share to its caller. If it is not `static`, its declaration says so with `WEAVEC_SHARES`:
+
+```c accepted
+struct obj { int WEAVEC_REFCOUNT refs; };
+struct cache { struct obj *WEAVEC_OWNED last; };
+void obj_incref(struct obj *WEAVEC_SHARES o) { o->refs++; }
+void cache_start(struct cache *WEAVEC_ESCAPES c, struct obj *o) {
+  obj_incref(o);
+  *c = (struct cache){o};
+}
+```
+
+### The last share
+
+Test the count when you give a share up. Without a test, nothing would release the block:
+
+```c rejected
+struct obj { int WEAVEC_REFCOUNT refs; };
+void obj_unref(struct obj *WEAVEC_OWNED o) {
+  o->refs--;
+}
+```
+
+`if (--o->refs == 0)`, `if (o->refs-- == 1)`, `if (--o->refs > 0) return;` and `if (atomic_fetch_sub(&o->refs, 1) == 1)` are all fine. With an atomic count, test the result of the operation. Another thread may change the count before you read it again.
+
+`free` takes a whole block, and so it does not take a share that may not be the last:
+
+```c rejected
+struct obj { int WEAVEC_REFCOUNT refs; };
+struct cache { struct obj *WEAVEC_OWNED last; };
+void cache_clear(struct cache *c) {
+  free(c->last);
+  c->last = NULL;
+}
+```
+
+A function that frees the object it is given, without a test, is for the last owner to call. The compiler adds the test, and the program stops with [`owner-count`](/reference/reports/#owner-count) if the count is above one.
+
+### Nothing else changes the count
+
+A new block starts with a constant, `o->refs = 1`. After that the count goes up and down in steps, as above. Any other assignment is an error, and so is a pointer to the count, other than for an atomic operation.
+
 ## owner-path
 
 A function that takes a pointer to `const` leaves alone what the object owns, and what those blocks own in turn. In C++, the rule is about shared objects too: see below.

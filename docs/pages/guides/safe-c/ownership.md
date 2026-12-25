@@ -456,6 +456,45 @@ int copy(FILE *from, FILE *to) {
 
 `weavec fix` writes the condition for a parameter when the body shows it.
 
+## Blocks with several owners
+
+An interpreter's strings or a cache's buffers have many owners, and a count says how many. Mark the count with `WEAVEC_REFCOUNT`, and write the rest as you always have:
+
+```c accepted
+struct obj {
+  int WEAVEC_REFCOUNT refs;
+  char *WEAVEC_OWNED name;
+};
+struct list { struct obj *WEAVEC_OWNED items[16]; int n; };
+
+struct obj *WEAVEC_OWNED obj_ref(struct obj *o) {
+  o->refs++;
+  return o;
+}
+
+void obj_unref(struct obj *WEAVEC_OWNED o) {
+  if (--o->refs == 0) {
+    free(o->name);
+    free(o);
+  }
+}
+
+int list_add(struct list *l, struct obj *o) {
+  if (l->n == 16)
+    return -1;
+  l->items[l->n++] = obj_ref(o);
+  return 0;
+}
+```
+
+- Each `WEAVEC_OWNED` pointer to such a struct is one _share_ of the block. It is moved, given up or leaked like any owner, so a missing `obj_unref` and a use after it are errors when the program compiles.
+- `o->refs++` counts a share, and the next owner that is given `o` takes it. A share that nobody takes is an error ([`owner-count`](/reference/rules/owner-count/)), and so is an owner that is given `o` without one.
+- After `--o->refs`, `o` owns the whole block if the count is zero, and is gone if it is not. Test which.
+- Atomic counts work too, with `atomic_fetch_add` and `atomic_fetch_sub`, and so do macros such as `Py_INCREF(o)`.
+- A plain pointer to a counted struct is a [reference](#pointers-that-only-refer), what others call a weak pointer. A child's `parent` is one: two owners that own each other are never freed, as in Rust and C++.
+
+`weavec fix` recognizes a count by the test that leads to a release. It marks the count and the owners for you.
+
 <!-- /since -->
 
 ## Pointers that only refer
@@ -616,6 +655,7 @@ It is Rust's `Box::leak`, and as easy to search for.
 
 - **Start it empty,** with `= {0}` or `calloc`, return it by value from a function, or give it to an `init` function that sets every member.
 - **Copying** such a struct moves its owners to the copy, and so does passing it by value. If the original stays reachable, as an element of an array does, assign it in the next statement: `(struct item){0}`, or another element to swap the two.
+- **Passing one by value** moves its owners into the call, which is right for `push(vm, v)`. A function that only looks at it says that the caller keeps them: `void show(struct value WEAVEC_BORROWED v)`. `weavec fix` writes that where a caller goes on using the struct.
 - **A struct you keep by value** has no block of its own to free. Give its destructor a `WEAVEC_DROPS` parameter: it releases what is inside and leaves it null. A caller that forgets to call it gets an `owner-leak` error.
 - **`const` matters.** A call that receives a non-`const` pointer to a struct may change the owners in it, so it ends your borrows from them. Take `const` in functions that only read.
 - **Callbacks** carry the annotations in their type: `void (*release)(void *WEAVEC_OWNED)`.
@@ -628,4 +668,4 @@ Returning the address is a mistake, since the local is gone when the function re
 
 ## The rules behind this
 
-[owner-moved](/reference/rules/owner-moved/), [owner-leak](/reference/rules/owner-leak/), [owner-source](/reference/rules/owner-source/), [owner-path](/reference/rules/owner-path/), [owner-slot](/reference/rules/owner-slot/), [stale-borrow](/reference/rules/stale-borrow/), [call-alias](/reference/rules/call-alias/) and [escape](/reference/rules/escape/).
+[owner-moved](/reference/rules/owner-moved/), [owner-leak](/reference/rules/owner-leak/), [owner-source](/reference/rules/owner-source/), [owner-count](/reference/rules/owner-count/), [owner-path](/reference/rules/owner-path/), [owner-slot](/reference/rules/owner-slot/), [stale-borrow](/reference/rules/stale-borrow/), [call-alias](/reference/rules/call-alias/) and [escape](/reference/rules/escape/).

@@ -1,13 +1,13 @@
 // RFC 0061 §6: an owner is judged when nothing is left to write: a chain of
-// owners (a parameter, its caller's local, a field) is finished, and an owner
-// that a function releases on one path only is taken out again.
+// owners (a parameter, its caller's local, a field) is finished. And RFC 0064
+// §5: what a function releases where a count is zero is a share.
 // RUN: rm -rf %t && mkdir -p %t && cp %s %t/f.c
 // RUN: %weavec fix %t/f.c -- | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=FIXED < %t/f.c
 #include <stdlib.h>
 #include <weavec.h>
 
-// FIX: 1 owner withdrawn
+// FIX: 0 after
 
 struct entry { char *name; };
 
@@ -40,9 +40,10 @@ int main(void) {
   return 0;
 }
 
-// A reference count: a release on one path is no owner.
+// A reference count: what gives a share up owns it.
+// FIXED: {{^}}struct shared { int WEAVEC_REFCOUNT references; };
 struct shared { int references; };
-// FIXED: {{^}}void put(struct shared *s) {
+// FIXED: {{^}}void put(struct shared *WEAVEC_OWNED s) {
 void put(struct shared *s) {
   if (--s->references == 0)
     free(s);

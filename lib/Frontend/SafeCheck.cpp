@@ -318,6 +318,7 @@ static bool boundedBy(llvm::ArrayRef<TypeAnnotation> annotations) {
   return llvm::any_of(annotations, [](const TypeAnnotation &annotation) {
     return annotation.name != EscapesAnnotation &&
            annotation.name != DropsAnnotation &&
+           annotation.name != SharesAnnotation &&
            annotation.name != BorrowedAnnotation &&
            annotation.name != OwnedAnnotation;
   });
@@ -1084,6 +1085,10 @@ public:
     bounds.ownedIf =
         static_cast<std::uint8_t>(ownedIf(type, ast).value_or(0U) |
                                   (ownedIf(pointee, ast).value_or(0U) << 3U));
+    // RFC 0064 §2: the function may count a share of it, and keep that.
+    if (!ast.getLangOpts().CPlusPlus && !pointee.isConstQualified() &&
+        refcountOf(pointee) != nullptr)
+      bounds.escapes = true;
     // RFC 0042 §5: the table gives a single pointer's size.
     bounds.pointeeSize = objectSize(pointee);
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
@@ -1094,9 +1099,21 @@ public:
       }
       if (name == DropsAnnotation)
         continue;
+      if (name == SharesAnnotation) {
+        const auto *record = pointee->getAsRecordDecl();
+        if (record != nullptr && record->getDefinition() == nullptr)
+          continue;
+        if (refcountOf(pointee) == nullptr)
+          report(at, rule::BadAnnotation,
+                 "WEAVEC_SHARES is for a pointer to a struct that counts its "
+                 "owners",
+                 "declare the member that counts them 'WEAVEC_REFCOUNT'");
+        continue;
+      }
       if (name == BorrowedAnnotation) {
         report(at, rule::BadAnnotation,
-               "WEAVEC_BORROWED is for a field of a struct",
+               "WEAVEC_BORROWED is for a field of a struct, or a parameter "
+               "that is a struct passed by value",
                "remove it: a parameter with no annotation is borrowed for the "
                "call, and a result points into what a WEAVEC_LIFETIMEBOUND "
                "parameter does");
@@ -1316,12 +1333,20 @@ public:
              "pointers other objects keep; C has none",
              "remove it; Safe C changes what a struct owns only from its "
              "owner");
+    if (!ast.getLangOpts().CPlusPlus)
+      checkCount(record);
     for (const clang::FieldDecl *field : record.fields())
       checkConditions(field->getType(), field->getLocation(), ast, report);
     for (const clang::FieldDecl *field : record.fields())
       for (const TypeAnnotation &annotation :
            annotationsOf(field->getType(), ast)) {
         const llvm::StringRef name = annotation.name;
+        if (name == SharesAnnotation) {
+          report(field->getLocation(), rule::BadAnnotation,
+                 "WEAVEC_SHARES is for a parameter",
+                 "a member that holds a share is 'WEAVEC_OWNED'");
+          continue;
+        }
         if (name == EscapesAnnotation || name == BorrowedAnnotation ||
             name == OwnedAnnotation || name == DropsAnnotation ||
             name == NullTerminatedAnnotation ||
@@ -1346,10 +1371,69 @@ public:
       }
   }
 
+  /// RFC 0064 §1: a struct's count is an integer, and it has one.
+  void checkCount(const clang::RecordDecl &record) {
+    const clang::FieldDecl *first = nullptr;
+    for (const clang::FieldDecl *field : record.fields()) {
+      const bool own = hasAnnotateAttr(*field, RefcountAnnotation);
+      if (!own && (!field->getType()->isRecordType() ||
+                   refcountOf(field->getType()) == nullptr))
+        continue;
+      const std::string name = field->getName().str();
+      const clang::QualType type = field->getType().getAtomicUnqualifiedType();
+      if (own &&
+          (record.isUnion() || field->isBitField() || !type->isIntegerType() ||
+           type->isBooleanType() || type->isAnyCharacterType()))
+        report(field->getLocation(), rule::BadAnnotation,
+               "WEAVEC_REFCOUNT is on '" + name +
+                   "', which cannot count owners",
+               "put it on a member of a struct, of an integer type or an "
+               "atomic one, that is no bit-field");
+      else if (first != nullptr)
+        report(field->getLocation(), rule::BadAnnotation,
+               "the struct has two counts of its owners: '" +
+                   first->getName().str() + "' and '" + name + "'",
+               "keep WEAVEC_REFCOUNT on the one that says when the block is "
+               "released");
+      else
+        first = field;
+    }
+  }
+
+  /// RFC 0064 §3 and §4: where its annotations may stand on a function.
+  void checkShares(const clang::FunctionDecl &function) {
+    if (hasAnnotation(annotationsOf(function.getReturnType(), ast),
+                      SharesAnnotation))
+      report(function.getLocation(), rule::BadAnnotation,
+             "WEAVEC_SHARES is for a parameter",
+             "a result that is a share is 'WEAVEC_OWNED'");
+    for (const clang::ParmVarDecl *parameter : function.parameters()) {
+      const clang::QualType type = parameter->getType();
+      if (type->isPointerType())
+        continue;
+      const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
+      if (hasAnnotation(annotations, SharesAnnotation))
+        report(parameter->getLocation(), rule::BadAnnotation,
+               "WEAVEC_SHARES is for a pointer to a struct that counts its "
+               "owners",
+               "write it after the '*' of the parameter's type");
+      if (const auto *record = type->getAsRecordDecl();
+          hasAnnotation(annotations, BorrowedAnnotation) &&
+          (record == nullptr ||
+           (record->getDefinition() != nullptr && !holdsOwners(type, ast))))
+        report(parameter->getLocation(), rule::BadAnnotation,
+               "WEAVEC_BORROWED is on a parameter that is passed by value and "
+               "owns nothing",
+               "remove it: the function has a copy, and nothing of the "
+               "caller's to give back");
+    }
+  }
+
   FunctionBounds tableOf(const clang::FunctionDecl &function) {
     FunctionBounds table;
     if (!ast.getLangOpts().CPlusPlus &&
         !ast.getSourceManager().isInSystemHeader(function.getLocation())) {
+      checkShares(function);
       const clang::QualType result = function.getReturnType();
       checkConditions(result, function.getLocation(), ast, report);
       for (const clang::ParmVarDecl *parameter : function.parameters())
@@ -1520,7 +1604,8 @@ public:
       if (name == BorrowedAnnotation)
         bounds.flags |= FieldBounds::Borrowed;
       if (name == EscapesAnnotation || name == BorrowedAnnotation ||
-          name == OwnedAnnotation || name == DropsAnnotation)
+          name == OwnedAnnotation || name == DropsAnnotation ||
+          name == SharesAnnotation)
         continue;
       if (name == NullTerminatedAnnotation ||
           name == NullTerminatedOrNullAnnotation) {
@@ -2162,10 +2247,17 @@ public:
       if (bounds != nullptr)
         callArgument(*argument, *parameter, *callee, *bounds);
       if (bounds != nullptr && bounds->escapes &&
-          !(hasAnnotation(annotationsOf(parameter->getType(), ast),
-                          OwnedAnnotation) &&
-            ownedSomewhere(argument))) {
-        const Origins origins = originsOf(argument);
+          !hasAnnotation(annotationsOf(parameter->getType(), ast),
+                         OwnedAnnotation)) {
+        Origins origins = originsOf(argument);
+        // (RFC 0064 §2: a caller knows that one may be kept.)
+        origins.remove_if([&](const clang::NamedDecl *origin) {
+          const auto *given = llvm::dyn_cast<clang::ParmVarDecl>(origin);
+          return !cxx && given != nullptr &&
+                 given->getType()->isPointerType() &&
+                 !given->getType()->getPointeeType().isConstQualified() &&
+                 refcountOf(given->getType()->getPointeeType()) != nullptr;
+        });
         if (!origins.empty())
           want(argument->getExprLoc(), {.kind = Want::Kind::Escapes,
                                         .declaration = *origins.begin(),
@@ -2238,6 +2330,10 @@ public:
                  function.getNameAsString() + "' returns",
              "return the value, write it through a pointer the caller "
              "passes, or allocate it and return a WEAVEC_OWNED pointer");
+    // (An owner is returned, or `owner-source` says that it is none.)
+    if (hasAnnotation(annotationsOf(function.getReturnType(), ast),
+                      OwnedAnnotation))
+      return true;
     for (const clang::NamedDecl *origin : originsOf(value))
       if (!origin->hasAttr<clang::LifetimeBoundAttr>() ||
           !llvm::isa<clang::ParmVarDecl>(origin)) {
@@ -3190,7 +3286,7 @@ private:
                            EscapesAnnotation) &&
             !hasAnnotation(annotationsOf(parameter->getType(), ast),
                            OwnedAnnotation) &&
-            !takenOut(*parameter))
+            !takenOut(*parameter) && !shared(*parameter, function))
           origins.insert(parameter);
         // (One given another value is a borrow of that, too.)
         if (const auto found = localOrigins.find(parameter);
@@ -4647,6 +4743,59 @@ private:
     const TakenOut found = takenOutOf(parameter, function);
     return found.taken && found.given;
   }
+  /// RFC 0064 §2: a parameter of which `in` counts a share, itself or by a
+  /// function that does.
+  bool shared(const clang::ParmVarDecl &parameter,
+              const clang::FunctionDecl &in) const {
+    if (cxx || !parameter.getType()->isPointerType() ||
+        refcountOf(parameter.getType()->getPointeeType()) == nullptr)
+      return false;
+    const auto [known, added] = sharedParameters.try_emplace(&parameter, false);
+    if (!added)
+      return known->second;
+    bool found = false;
+    const auto names = [&](const clang::Expr *value) {
+      const auto *named =
+          llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+      return named != nullptr && named->getDecl() == &parameter;
+    };
+    // (`h->obj = o; h->obj->refs++;` too.)
+    std::set<std::string> counted;
+    eachPart(in.getBody(), [&](const clang::Stmt *each) {
+      if (const std::optional<CountStep> step = countStep(*each, ast);
+          step && step->by > 0)
+        counted.insert(spelledPlace(step->object).value_or(std::string()));
+    });
+    eachPart(in.getBody(), [&](const clang::Stmt *each) {
+      if (const std::optional<CountStep> step = countStep(*each, ast);
+          step && step->by > 0 && names(step->object))
+        found = true;
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+          names(assign->getRHS()))
+        if (const auto into = spelledPlace(assign->getLHS()))
+          found = found || counted.contains(*into);
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+      const clang::FunctionDecl *callee =
+          call == nullptr ? nullptr : call->getDirectCallee();
+      if (callee == nullptr)
+        return;
+      for (unsigned i = 0;
+           i < call->getNumArgs() && i < callee->getNumParams() && !found; ++i)
+        if (names(call->getArg(i))) {
+          const clang::FunctionDecl *definition = callee->getDefinition();
+          found = hasAnnotation(
+                      annotationsOf(callee->getParamDecl(i)->getType(), ast),
+                      SharesAnnotation) ||
+                  (definition != nullptr && definition->hasBody() &&
+                   !definition->isExternallyVisible() &&
+                   shared(*definition->getParamDecl(i), *definition));
+        }
+    });
+    sharedParameters[&parameter] = found;
+    return found;
+  }
+
   struct TakenOut {
     bool taken = false;
     bool given = false;
@@ -4702,34 +4851,7 @@ private:
     return takenOuts[&parameter] = {.taken = taken, .given = given};
   }
   mutable llvm::DenseMap<const clang::ParmVarDecl *, TakenOut> takenOuts;
-
-  /// RFC 0043 amendment 32: a local that is given a new block somewhere, and
-  /// that an owner takes: whether it holds the block or a borrow there is
-  /// ownership's to say.
-  bool ownedSomewhere(const clang::Expr *value) const {
-    const auto *reference =
-        llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
-    const auto *local =
-        reference == nullptr
-            ? nullptr
-            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
-    if (local == nullptr || !isLocalPointer(*local))
-      return false;
-    const auto found = valuesOf.find(local);
-    return found != valuesOf.end() &&
-           llvm::any_of(found->second, [&](const clang::Expr *each) {
-             const auto *call =
-                 llvm::dyn_cast<clang::CallExpr>(each->IgnoreParenCasts());
-             if (call == nullptr || call->getDirectCallee() == nullptr)
-               return false;
-             const core::LibraryMatch row = rowOf(*call);
-             return (row.entry != nullptr && row.entry->owned) ||
-                    hasAnnotation(
-                        annotationsOf(call->getDirectCallee()->getReturnType(),
-                                      ast),
-                        OwnedAnnotation);
-           });
-  }
+  mutable std::map<const clang::ParmVarDecl *, bool> sharedParameters;
 
   /// `keeper`: the plain field of a local struct it is stored in; `into`:
   /// where it is stored, if that is known.
@@ -4738,14 +4860,13 @@ private:
                       const clang::Expr *into = nullptr) {
     const Origins origins = originsOf(value);
     if (origins.empty() ||
-        // (An owner of a local struct: ownership's rules say what it may be
-        // given, `owner-source`; RFC 0043 amendment 105.)
+        // (An owner: ownership's rules say what it may be given,
+        // `owner-source`; RFC 0043 amendments 105 and 128.)
         (keeper != nullptr &&
          hasAnnotation(annotationsOf(keeper->getType(), ast),
                        OwnedAnnotation)) ||
         (into != nullptr &&
-         hasAnnotation(annotationsOf(into->getType(), ast), OwnedAnnotation) &&
-         ownedSomewhere(value)))
+         hasAnnotation(annotationsOf(into->getType(), ast), OwnedAnnotation)))
       return;
     llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
     if (const clang::ParmVarDecl *parameter =
