@@ -1318,6 +1318,18 @@ conversion agents reported (S7). They override the body.
     address is kept anywhere else is not followed. What a function returns from
     an owner's field without `WEAVEC_LIFETIMEBOUND` is a reference, in a struct
     as alone.
+22. **What an unnamed change ends (§5 rule 2).** A change of an owner that the
+    function does not name exactly (`tail->next = n`) ended every borrow with a
+    root in common, so that of two lists in one struct an append through the tail
+    of one ended the tail of the other. It now ends the borrows that may point
+    at or below where the change is: below the places that what it goes through
+    points to. A borrow that on some path has only roots (it points into memory
+    that no owner the function knows of holds) is still ended by them, and so is
+    every borrow with a root in common where the change goes through such a one.
+    Where nothing says more than the variable (`(*dir)->child`, with a `dir` that
+    steps), a borrow read from another field of the same struct stays: the borrow
+    keeps the place it was read from while the variable has the same value and
+    only owners lead there. Test: `test/Safe/ownership-apart.c`.
 
 ## Measured gates
 

@@ -2475,12 +2475,21 @@ struct FixPlanner::Impl {
                                    .removed = removed,
                                    .needsInclude = false});
     }
-    for (const auto &[at, text] : planned.insertions)
-      planned.fix.edits.push_back(
-          {.file = path(at),
-           .offset = sources.getFileOffset(at),
-           .text = text,
-           .needsInclude = want.macros && !defined(at)});
+    for (const auto &[at, text] : planned.insertions) {
+      const FixEdit edit{.file = path(at),
+                         .offset = sources.getFileOffset(at),
+                         .text = text,
+                         .needsInclude = want.macros && !defined(at)};
+      // (What goes where text is taken out replaces it: one edit.)
+      if (!removed.empty() && planned.fix.edits.front().text.empty() &&
+          planned.fix.edits.front().file == edit.file &&
+          planned.fix.edits.front().offset == edit.offset) {
+        planned.fix.edits.front().text = text;
+        planned.fix.edits.front().needsInclude = edit.needsInclude;
+        continue;
+      }
+      planned.fix.edits.push_back(edit);
+    }
     // (Edits in offset order, as the fixer writes them.)
     llvm::stable_sort(
         planned.fix.edits, [](const FixEdit &a, const FixEdit &b) {
