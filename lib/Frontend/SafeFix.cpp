@@ -1489,6 +1489,13 @@ struct FixPlanner::Impl {
 
   /// What a declaration reads as with the insertions at it: the note's
   /// text.
+  std::string textOf(const clang::Expr *expression) const {
+    return clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(
+                                           expression->getSourceRange()),
+                                       sources, ast.getLangOpts())
+        .str();
+  }
+
   std::string spelled(const clang::Decl *target, const Insertions &insertions) {
     if (insertions.empty())
       return "";
@@ -1653,6 +1660,8 @@ struct FixPlanner::Impl {
   /// base or virtual function of its own; members that are scalars,
   /// pointers, references and views) holds a view.
   static bool plain(const clang::FieldDecl *member) {
+    if (!member->getASTContext().getLangOpts().CPlusPlus)
+      return member->getType()->isPointerType();
     const auto *record =
         llvm::dyn_cast<clang::CXXRecordDecl>(pattern(member)->getDeclContext());
     if (record == nullptr || !record->hasDefinition())
@@ -1744,11 +1753,22 @@ struct FixPlanner::Impl {
                              {.kind = "borrowed", .name = "", .parameter = -1},
                              "likely", "borrowed",
                              "'" + nameOf(want.keeper) +
-                                 "' is a member of a class of plain values"))
+                                 (ast.getLangOpts().CPlusPlus
+                                      ? "' is a member of a class of plain "
+                                        "values"
+                                      : "' is a field of a local struct")))
           planned.push_back(std::move(*each));
-      if (auto each = plan(want.declaration,
-                           {.kind = "escapes", .name = "", .parameter = -1},
-                           "certain", "escapes", ""))
+      // (Nothing outlives the call: the parameter does not escape.)
+      if (!planned.empty() && !ast.getLangOpts().CPlusPlus)
+        return planned;
+      if (auto each =
+              plan(want.declaration,
+                   {.kind = "escapes", .name = "", .parameter = -1},
+                   want.expression == nullptr ? "certain" : "likely", "escapes",
+                   want.expression == nullptr
+                       ? ""
+                       : "it may only be kept in '" + textOf(want.expression) +
+                             "', a local"))
         planned.push_back(std::move(*each));
       return planned;
     }
@@ -2277,7 +2297,9 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
     if (each.fix.level == "choice") {
       text = "choice: " + each.what;
     } else if (each.fix.aspect == "borrowed") {
-      text = "fix (likely): declare the member '" + each.what + "', a view's";
+      text = "fix (likely): declare the member '" + each.what + "'" +
+             (impl->ast.getLangOpts().CPlusPlus ? ", a view's"
+                                                : ", which borrows");
     } else if (i != 0 && planned.front().fix.aspect == "borrowed") {
       // D5: the parameter, if the class's objects are kept after all.
       text = "(certain) the parameter '" + each.what + "' if '" +

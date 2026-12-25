@@ -92,7 +92,8 @@ struct Want {
     /// place it goes, `declaration` (C3).
     End,
     /// A parameter, or `this` (`declaration` a member function), is kept
-    /// (C1); `keeper`, the member it is stored in (D5).
+    /// (C1); `keeper`, the member it is stored in (D5); `expression`, a local
+    /// struct the callee that keeps it is given too.
     Escapes,
     /// A global that never changes (C4).
     Const,
@@ -164,12 +165,22 @@ void checkUndefined(
 /// (the table's `handler` rows), for the audit of code that is not safe.
 [[nodiscard]] unsigned countHandlers(const clang::FunctionDecl &function);
 
+/// Whether `type` is a struct (or an array of them) with a field, at some
+/// depth, marked `WEAVEC_BORROWED`.
+[[nodiscard]] bool holdsBorrowed(clang::QualType type,
+                                 const clang::ASTContext &ast,
+                                 unsigned depth = 0);
+
 /// The library table's row for a direct call.
 core::LibraryMatch rowOf(const clang::CallExpr &call);
 
 /// Whether what a call returns may point into what argument `index` points
 /// to: a `lifetimebound` parameter, or a row's `ptr:of(aN)`.
 bool resultPointsInto(const clang::CallExpr &call, unsigned index);
+
+/// The argument that the pointer a library call stores behind argument
+/// `index` points into (null: it stores none).
+const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.

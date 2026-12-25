@@ -1197,6 +1197,11 @@ building it and from what the gates found. They override the body.
     so a wrong bound is an error or a trap, not a hole; holding back the
     likely fixes on a header's declarations to round 2, or surveying once
     with the wants, is future work.
+20. **(D5) in C (§3.3).** A borrowed parameter stored in a pointer field of a
+    local struct carries `WEAVEC_BORROWED` for the field (likely), and no
+    `WEAVEC_ESCAPES`: nothing outlives the call. Where a call keeps the
+    parameter and is given the address of a local struct as well,
+    `WEAVEC_ESCAPES` is likely, not certain.
 
 ## Measured gates
 

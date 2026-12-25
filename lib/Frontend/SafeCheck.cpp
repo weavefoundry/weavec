@@ -240,8 +240,8 @@ static bool holdsPointers(clang::QualType type) {
 
 /// Whether a field of `type` (or of a struct or array in it) is
 /// `WEAVEC_BORROWED`.
-static bool holdsBorrowed(clang::QualType type, const clang::ASTContext &ast,
-                          unsigned depth = 0) {
+bool holdsBorrowed(clang::QualType type, const clang::ASTContext &ast,
+                   unsigned depth) {
   const clang::Type *canonical = type.getCanonicalType().getTypePtr();
   if (depth > 8)
     return false;
@@ -432,6 +432,21 @@ bool resultPointsInto(const clang::CallExpr &call, unsigned index) {
   const core::LibraryMatch row = rowOf(call);
   return row.entry != nullptr && row.entry->resultOf &&
          row.rowArgument(index) == static_cast<int>(*row.entry->resultOf);
+}
+
+const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index) {
+  const core::LibraryMatch row = rowOf(call);
+  if (row.entry == nullptr)
+    return nullptr;
+  const int at = row.rowArgument(index);
+  const core::LibraryParam *param =
+      at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+  if (param == nullptr || !param->into)
+    return nullptr;
+  for (unsigned i = 0; i < call.getNumArgs(); ++i)
+    if (row.rowArgument(i) == static_cast<int>(*param->into))
+      return call.getArg(i);
+  return nullptr;
 }
 
 namespace {
@@ -1299,7 +1314,7 @@ public:
     }
     if (!cxx && op->getOpcode() == clang::BO_Assign &&
         !isLocalSlot(op->getLHS()) && !isBorrowedSlot(op->getLHS()))
-      storesBorrowed(op->getRHS(), op->getExprLoc());
+      storesBorrowed(op->getRHS(), op->getExprLoc(), localField(op->getLHS()));
     if (op->isAssignmentOp()) {
       writesString(*op->getLHS(), op->getExprLoc());
       const bool decrease =
@@ -1462,7 +1477,7 @@ public:
         if (!origins.empty())
           want(argument->getExprLoc(), {.kind = Want::Kind::Escapes,
                                         .declaration = *origins.begin(),
-                                        .expression = nullptr,
+                                        .expression = localGiven(*call, i),
                                         .keeper = nullptr,
                                         .subjects = {parameter}});
         if (!origins.empty())
@@ -1476,6 +1491,30 @@ public:
       }
     }
     return true;
+  }
+
+  /// The field of a local struct that `lvalue` names.
+  static const clang::FieldDecl *localField(const clang::Expr *lvalue) {
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(lvalue->IgnoreParenImpCasts());
+    return member != nullptr && containerOf(member) != nullptr
+               ? llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl())
+               : nullptr;
+  }
+
+  /// An argument beside argument `index` that is the address of a local
+  /// struct, in which the callee may keep what it is given.
+  static const clang::Expr *localGiven(const clang::CallExpr &call,
+                                       unsigned index) {
+    for (unsigned i = 0; i < call.getNumArgs(); ++i)
+      if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+              call.getArg(i)->IgnoreParenImpCasts());
+          i != index && address != nullptr &&
+          address->getOpcode() == clang::UO_AddrOf &&
+          address->getSubExpr()->getType()->isRecordType() &&
+          containerOf(address->getSubExpr()) != nullptr)
+        return address->getSubExpr();
+    return nullptr;
   }
 
   /// RFC 0047 §1.2: a constructor's arguments, as a call's.
@@ -1585,11 +1624,12 @@ public:
       if (element == nullptr || !(element->getType()->isPointerType() ||
                                   holdsBorrowed(element->getType(), ast)))
         continue;
-      if (local && field != nullptr &&
-          hasAnnotation(annotationsOf(field->getType(), ast),
-                        BorrowedAnnotation))
+      if (local && ((field != nullptr &&
+                     hasAnnotation(annotationsOf(field->getType(), ast),
+                                   BorrowedAnnotation)) ||
+                    element->getType()->isRecordType()))
         continue;
-      storesBorrowed(element, element->getExprLoc());
+      storesBorrowed(element, element->getExprLoc(), local ? field : nullptr);
     }
     return true;
   }
@@ -1659,6 +1699,14 @@ private:
   /// Locals that may hold a pointer to more than one object.
   llvm::DenseMap<const clang::VarDecl *, bool> localBounded;
   llvm::DenseMap<const clang::VarDecl *, Origins> localOrigins;
+  /// What each pointer variable and each local struct is given, a field of
+  /// the struct too.
+  llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
+      valuesOf;
+  /// Local structs with `WEAVEC_BORROWED` fields that hold nothing but what
+  /// `localOrigins` says: pointers from the function's parameters, from
+  /// memory and to globals, never to its own locals or blocks.
+  llvm::DenseSet<const clang::VarDecl *> knownStructs;
   /// RFC 0042: locals that may hold a pointer into a string, or the
   /// address of a pointer field; variables assigned after their
   /// initialization; variables whose string `strlen` measures.
@@ -1713,8 +1761,8 @@ private:
   /// given: by an assignment, or by a library call that stores a pointer
   /// into another argument in it (`strtol(s, &end, 10)`).
   void collectOrigins(const clang::Stmt *body) {
-    llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
-        given;
+    // Local structs whose address may be written through.
+    llvm::DenseSet<const clang::VarDecl *> written;
     const auto pointerOf =
         [](const clang::Expr *lvalue) -> const clang::VarDecl * {
       const auto *reference =
@@ -1735,13 +1783,25 @@ private:
       if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(statement))
         for (const clang::Decl *decl : declaration->decls())
           if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
-              variable != nullptr && isLocalPointer(*variable) &&
-              variable->hasInit())
-            given[variable].push_back(variable->getInit());
+              variable != nullptr &&
+              (isLocalPointer(*variable) || isLocalView(*variable))) {
+            if (isLocalView(*variable))
+              knownStructs.insert(variable);
+            if (variable->hasInit())
+              valuesOf[variable].push_back(variable->getInit());
+          }
       if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(statement);
-          op != nullptr && op->getOpcode() == clang::BO_Assign)
+          op != nullptr && op->getOpcode() == clang::BO_Assign) {
         if (const clang::VarDecl *variable = pointerOf(op->getLHS()))
-          given[variable].push_back(op->getRHS());
+          valuesOf[variable].push_back(op->getRHS());
+        else if (const clang::VarDecl *base = structOf(op->getLHS()))
+          valuesOf[base].push_back(op->getRHS());
+      }
+      if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(statement);
+          address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+        if (const clang::VarDecl *base = structOf(address->getSubExpr());
+            base != nullptr && !onlyRead(*address))
+          written.insert(base);
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
         for (unsigned i = 0; i < call->getNumArgs(); ++i) {
           const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
@@ -1750,15 +1810,29 @@ private:
             continue;
           if (const clang::VarDecl *variable = pointerOf(address->getSubExpr()))
             if (const clang::Expr *into = storedInto(*call, i))
-              given[variable].push_back(into);
+              valuesOf[variable].push_back(into);
         }
       for (const clang::Stmt *child : statement->children())
         self(child, self);
     };
     collect(body, collect);
+    for (const clang::VarDecl *variable : written)
+      knownStructs.erase(variable);
     for (bool changed = true; changed;) {
       changed = false;
-      for (const auto &[variable, values] : given) {
+      for (const auto &[variable, values] : valuesOf)
+        if (knownStructs.contains(variable) &&
+            !llvm::all_of(values, [&](const clang::Expr *value) {
+              llvm::SmallPtrSet<const clang::VarDecl *, 8> seen;
+              return fromOutside(value, seen);
+            })) {
+          knownStructs.erase(variable);
+          changed = true;
+        }
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &[variable, values] : valuesOf) {
         Origins origins;
         for (const clang::Expr *value : values)
           for (const clang::NamedDecl *origin : originsOf(value))
@@ -1771,22 +1845,196 @@ private:
     }
   }
 
-  /// The argument the pointer that a library call stores behind argument
-  /// `index` points into.
-  static const clang::Expr *storedInto(const clang::CallExpr &call,
-                                       unsigned index) {
-    const core::LibraryMatch row = rowOf(call);
-    if (row.entry == nullptr)
-      return nullptr;
-    const int at = row.rowArgument(index);
-    const core::LibraryParam *param =
-        at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
-    if (param == nullptr || !param->into)
-      return nullptr;
-    for (unsigned i = 0; i < call.getNumArgs(); ++i)
-      if (row.rowArgument(i) == static_cast<int>(*param->into))
-        return call.getArg(i);
-    return nullptr;
+  /// A local struct (or array of them) with `WEAVEC_BORROWED` fields.
+  bool isLocalView(const clang::VarDecl &variable) const {
+    return variable.hasLocalStorage() &&
+           !llvm::isa<clang::ParmVarDecl>(variable) &&
+           !variable.getType()->isPointerType() &&
+           holdsBorrowed(variable.getType(), ast);
+  }
+
+  /// The local variable `lvalue` is, or is in: `v`, `v.a.b`, `v[i].a`.
+  static const clang::VarDecl *containerOf(const clang::Expr *lvalue) {
+    for (const clang::Expr *e = lvalue->IgnoreParenImpCasts();;) {
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
+        if (member->isArrow())
+          return nullptr;
+        e = member->getBase()->IgnoreParenImpCasts();
+        continue;
+      }
+      if (const auto *subscript =
+              llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+        const auto *decay = llvm::dyn_cast<clang::CastExpr>(
+            subscript->getBase()->IgnoreParens());
+        if (decay == nullptr ||
+            decay->getCastKind() != clang::CK_ArrayToPointerDecay)
+          return nullptr;
+        e = decay->getSubExpr()->IgnoreParenImpCasts();
+        continue;
+      }
+      const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e);
+      const auto *variable =
+          reference == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      return variable != nullptr && variable->hasLocalStorage() ? variable
+                                                                : nullptr;
+    }
+  }
+  const clang::VarDecl *structOf(const clang::Expr *lvalue) const {
+    const clang::VarDecl *variable = containerOf(lvalue);
+    return variable != nullptr && isLocalView(*variable) ? variable : nullptr;
+  }
+
+  /// Whether `address` (`&v`) is an argument the callee only reads through:
+  /// for a parameter that points to `const`.
+  bool onlyRead(const clang::UnaryOperator &address) const {
+    const clang::Expr *at = &address;
+    for (unsigned depth = 0; depth < 4; ++depth) {
+      const auto parents = ast.getParents(*at);
+      if (parents.empty())
+        return false;
+      const auto *next = parents[0].get<clang::Expr>();
+      const auto *call = parents[0].get<clang::CallExpr>();
+      if (call != nullptr) {
+        const clang::FunctionDecl *callee = call->getDirectCallee();
+        for (unsigned i = 0; callee != nullptr && i < call->getNumArgs() &&
+                             i < callee->getNumParams();
+             ++i)
+          if (call->getArg(i) == at)
+            return callee->getParamDecl(i)
+                ->getType()
+                ->getPointeeType()
+                .isConstQualified();
+        return false;
+      }
+      if (next == nullptr ||
+          !llvm::isa<clang::ImplicitCastExpr, clang::ParenExpr>(next))
+        return false;
+      at = next;
+    }
+    return false;
+  }
+
+  /// Whether the pointers in `value` come from outside the function (its
+  /// parameters, memory, globals, literals): none is to a local of its own,
+  /// or to a block it owns, which are gone when it returns.
+  bool fromOutside(const clang::Expr *value,
+                   llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
+    const clang::Expr *e = valueOf(value);
+    if (!e->getType()->isPointerType() && !e->getType()->isArrayType() &&
+        !holdsBorrowed(e->getType(), ast))
+      return true;
+    if (e->isNullPointerConstant(ast,
+                                 clang::Expr::NPC_ValueDependentIsNotNull) !=
+            clang::Expr::NPCK_NotNull ||
+        llvm::isa<clang::StringLiteral, clang::ImplicitValueInitExpr>(e))
+      return true;
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e))
+      return cast->getCastKind() == clang::CK_ArrayToPointerDecay
+                 ? placeOutside(cast->getSubExpr(), seen)
+                 : fromOutside(cast->getSubExpr(), seen);
+    if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(e))
+      return fromOutside(literal->getInitializer(), seen);
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e))
+      return llvm::all_of(list->inits(), [&](const clang::Expr *each) {
+        return each == nullptr || fromOutside(each, seen);
+      });
+    if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
+      const auto *variable =
+          llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      if (variable == nullptr || !variable->hasLocalStorage())
+        return true;
+      if (llvm::isa<clang::ParmVarDecl>(variable) &&
+          hasAnnotation(annotationsOf(variable->getType(), ast),
+                        OwnedAnnotation))
+        return false;
+      if (isLocalView(*variable))
+        return knownStructs.contains(variable);
+      if (!seen.insert(variable).second)
+        return true;
+      const auto found = valuesOf.find(variable);
+      return found == valuesOf.end() ||
+             llvm::all_of(found->second, [&](const clang::Expr *each) {
+               return fromOutside(each, seen);
+             });
+    }
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+      return member->isArrow() || fromOutside(member->getBase(), seen);
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e))
+      return fromOutside(conditional->getTrueExpr(), seen) &&
+             fromOutside(conditional->getFalseExpr(), seen);
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e)) {
+      if (op->getOpcode() == clang::UO_AddrOf)
+        return placeOutside(op->getSubExpr(), seen);
+      return op->getOpcode() == clang::UO_Deref ||
+             (op->isIncrementDecrementOp() &&
+              fromOutside(op->getSubExpr(), seen));
+    }
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (op->getOpcode() == clang::BO_Assign ||
+          op->getOpcode() == clang::BO_Comma)
+        return fromOutside(op->getRHS(), seen);
+      return (op->isAdditiveOp() || op->isCompoundAssignmentOp()) &&
+             (!op->getLHS()->getType()->isPointerType() ||
+              fromOutside(op->getLHS(), seen)) &&
+             (!op->getRHS()->getType()->isPointerType() ||
+              fromOutside(op->getRHS(), seen));
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      const core::LibraryMatch row = rowOf(*call);
+      if (call->getDirectCallee() == nullptr ||
+          (row.entry != nullptr && row.entry->owned) ||
+          hasAnnotation(
+              annotationsOf(call->getDirectCallee()->getReturnType(), ast),
+              OwnedAnnotation))
+        return false;
+      for (unsigned i = 0; i < call->getNumArgs(); ++i)
+        if (resultPointsInto(*call, i) && !fromOutside(call->getArg(i), seen))
+          return false;
+      return true;
+    }
+    if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+      const clang::VarDecl *base = containerOf(subscript);
+      return base == nullptr || knownStructs.contains(base);
+    }
+    return false;
+  }
+
+  /// Whether a place is not one of the function's own locals.
+  bool placeOutside(const clang::Expr *lvalue,
+                    llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
+    const clang::Expr *e = lvalue->IgnoreParens();
+    if (llvm::isa<clang::StringLiteral>(e))
+      return true;
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+      return member->isArrow() ? fromOutside(member->getBase(), seen)
+                               : placeOutside(member->getBase(), seen);
+    if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(e))
+      return fromOutside(subscript->getBase(), seen);
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e))
+      return op->getOpcode() == clang::UO_Deref &&
+             fromOutside(op->getSubExpr(), seen);
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e);
+    const auto *variable =
+        reference == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+    return reference != nullptr &&
+           (variable == nullptr || !variable->hasLocalStorage());
+  }
+
+  /// The origins of the pointers a local struct holds: those it was given,
+  /// or the struct itself where they are not known.
+  void addContents(const clang::VarDecl &variable, Origins &origins) const {
+    if (!knownStructs.contains(&variable)) {
+      origins.insert(&variable);
+      return;
+    }
+    if (const auto found = localOrigins.find(&variable);
+        found != localOrigins.end())
+      origins.insert(found->second.begin(), found->second.end());
   }
 
   static void collectAssignments(
@@ -1939,8 +2187,17 @@ private:
     return origins;
   }
 
-  void addOrigins(const clang::Expr *expression, Origins &origins) const {
+  /// `expression` without parentheses, and the value itself where a member
+  /// of it is read (`make(p).text`: Clang wraps the struct in a temporary).
+  static const clang::Expr *valueOf(const clang::Expr *expression) {
     const clang::Expr *e = expression->IgnoreParens();
+    if (const auto *made = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(e))
+      return made->getSubExpr()->IgnoreParens();
+    return e;
+  }
+
+  void addOrigins(const clang::Expr *expression, Origins &origins) const {
+    const clang::Expr *e = valueOf(expression);
     // An integer (`c.offset`, `end - s`) carries no pointer.
     if (!e->getType()->isPointerType() && !e->getType()->isArrayType() &&
         !holdsBorrowed(e->getType(), ast))
@@ -1975,14 +2232,34 @@ private:
       }
       if (const auto *variable =
               llvm::dyn_cast<clang::VarDecl>(reference->getDecl())) {
-        if (const auto found = localOrigins.find(variable);
-            found != localOrigins.end())
-          origins.insert(found->second.begin(), found->second.end());
         // A copy of a local aggregate copies its borrowed pointers.
-        if (variable->hasLocalStorage() &&
-            holdsBorrowed(variable->getType(), ast))
-          origins.insert(variable);
+        if (isLocalView(*variable))
+          addContents(*variable, origins);
+        else if (const auto found = localOrigins.find(variable);
+                 found != localOrigins.end())
+          origins.insert(found->second.begin(), found->second.end());
       }
+      return;
+    }
+    // A struct made in place, or copied out of an array or from behind a
+    // pointer, holds the borrowed pointers it was given.
+    if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(e)) {
+      addOrigins(literal->getInitializer(), origins);
+      return;
+    }
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e)) {
+      for (const clang::Expr *element : list->inits())
+        if (element != nullptr)
+          addOrigins(element, origins);
+      return;
+    }
+    if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+      if (e->getType()->isPointerType() || e->getType()->isArrayType())
+        return; // loaded from memory
+      if (const clang::VarDecl *base = structOf(subscript))
+        addContents(*base, origins);
+      else
+        addOrigins(subscript->getBase(), origins);
       return;
     }
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
@@ -1992,15 +2269,23 @@ private:
         // origins of the struct's pointer or local, or the field itself
         // when those are not known.
         Origins base;
-        if (member->isArrow())
-          addOrigins(member->getBase(), base);
+        if (const clang::VarDecl *local =
+                member->isArrow() ? nullptr : structOf(member->getBase())) {
+          addContents(*local, origins);
+          return;
+        }
+        // (A call's value and a struct made in place are values.)
+        const clang::Expr *value = valueOf(member->getBase());
+        if (member->isArrow() ||
+            llvm::isa<clang::CallExpr, clang::CompoundLiteralExpr>(value))
+          addOrigins(value, base);
         else
           addAddressOrigins(member->getBase(), base);
         if (base.empty())
           origins.insert(member->getMemberDecl());
         else
           origins.insert(base.begin(), base.end());
-      } else if (!member->isArrow()) {
+      } else if (!member->isArrow() || holdsBorrowed(e->getType(), ast)) {
         addOrigins(member->getBase(), origins);
       }
       return;
@@ -2008,7 +2293,9 @@ private:
     if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e)) {
       if (op->getOpcode() == clang::UO_AddrOf)
         addAddressOrigins(op->getSubExpr(), origins);
-      else if (op->isIncrementDecrementOp())
+      else if (op->isIncrementDecrementOp() ||
+               (op->getOpcode() == clang::UO_Deref &&
+                holdsBorrowed(e->getType(), ast)))
         addOrigins(op->getSubExpr(), origins);
       return;
     }
@@ -2069,6 +2356,9 @@ private:
     if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e);
         op != nullptr && op->getOpcode() == clang::UO_Deref)
       addOrigins(op->getSubExpr(), origins);
+    // `&(struct cursor){text}`: the literal is a local that holds it.
+    if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(e))
+      addOrigins(literal->getInitializer(), origins);
     // `&local`, where the local holds borrowed pointers.
     if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e))
       if (const auto *variable =
@@ -2099,29 +2389,19 @@ private:
   /// borrowed pointer may be stored there, since the local dies with the
   /// frame and its address cannot leave it.
   bool isBorrowedSlot(const clang::Expr *lvalue) const {
+    // A struct as a whole: only its WEAVEC_BORROWED fields hold any.
+    if (lvalue->getType()->isRecordType())
+      return containerOf(lvalue) != nullptr;
     const auto *member =
         llvm::dyn_cast<clang::MemberExpr>(lvalue->IgnoreParenImpCasts());
-    if (member == nullptr ||
-        !hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
-                       BorrowedAnnotation))
-      return false;
-    const clang::Expr *base = member;
-    while (const auto *inner =
-               llvm::dyn_cast<clang::MemberExpr>(base->IgnoreParenImpCasts())) {
-      if (inner->isArrow())
-        return false;
-      base = inner->getBase();
-    }
-    const auto *reference =
-        llvm::dyn_cast<clang::DeclRefExpr>(base->IgnoreParenImpCasts());
-    const auto *variable =
-        reference == nullptr
-            ? nullptr
-            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
-    return variable != nullptr && variable->hasLocalStorage();
+    return member != nullptr &&
+           hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
+                         BorrowedAnnotation) &&
+           containerOf(member) != nullptr;
   }
 
-  /// Whether `list` initializes a local variable (directly or nested).
+  /// Whether `list` initializes a local variable or a struct made in place
+  /// (directly or nested).
   bool initializesLocal(const clang::Expr &list) const {
     const clang::Expr *current = &list;
     for (unsigned depth = 0; depth < 8; ++depth) {
@@ -2130,6 +2410,9 @@ private:
         return false;
       if (const auto *variable = parents[0].get<clang::VarDecl>())
         return variable->hasLocalStorage();
+      // A struct made in place is a local; what takes its value is checked.
+      if (parents[0].get<clang::CompoundLiteralExpr>() != nullptr)
+        return true;
       const auto *next = parents[0].get<clang::InitListExpr>();
       if (next == nullptr)
         return false;
@@ -2759,7 +3042,9 @@ private:
            "'calloc(n, sizeof *p)'");
   }
 
-  void storesBorrowed(const clang::Expr *value, clang::SourceLocation at) {
+  /// `keeper`: the plain field of a local struct it is stored in.
+  void storesBorrowed(const clang::Expr *value, clang::SourceLocation at,
+                      const clang::FieldDecl *keeper = nullptr) {
     const Origins origins = originsOf(value);
     if (origins.empty())
       return;
@@ -2768,7 +3053,7 @@ private:
       want(at, {.kind = Want::Kind::Escapes,
                 .declaration = *origins.begin(),
                 .expression = nullptr,
-                .keeper = nullptr,
+                .keeper = keeper,
                 .subjects = {}});
     report(at, rule::Escape,
            borrowed(**origins.begin()) +

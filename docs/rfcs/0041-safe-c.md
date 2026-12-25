@@ -1095,6 +1095,18 @@ They override the body.
     called by files that see only that, and is still `escape`. A unit that
     declares such a function by hand, without the annotation, does not link
     (RFC 0051 amendment 19).
+22. **A struct that borrows is a value (§5).** A struct with
+    `WEAVEC_BORROWED` fields could not be returned, or copied into another
+    local, and could be copied out of an array or from behind a pointer into
+    a global. Its origins are now those of the pointers it was given, field by
+    field: a compound literal, an initializer, a copy, an element and a call
+    that returns one carry them, a parameter's own is returned if it is
+    `lifetimebound`, and none is stored where it outlives the call. A local
+    struct says all it holds only if every value it was given comes from
+    outside the function (its parameters, memory, globals, literals: not its
+    own locals, nor a block it owns) and nothing else may have written it (its
+    address is only given for a pointer to `const`); any other is still an
+    origin itself, and is not returned.
 
 ## Measured gates
 

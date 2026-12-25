@@ -597,7 +597,7 @@ Say what the function does with it:
 | Keeps the pointer | `T *WEAVEC_ESCAPES p` |
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
-| Puts it in a local struct, to pass on | A `WEAVEC_BORROWED` field in that struct |
+| Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
 
 What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
 
@@ -646,7 +646,7 @@ void listen(void) {
 
 You can give the address to a function of your own that keeps it. The local is then placed in memory that only ever holds its type, and later uses of the pointer are checked.
 
-**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class that only holds plain values (likely).
+**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the field of a local struct, or on the member of a class that only holds plain values (likely).
 
 ### In C++
 
@@ -2099,6 +2099,18 @@ There are three ways to fix it:
 - declare the called function's parameter `const`, if it changes nothing.
 
 Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change.
+
+A local struct is followed in the same way, by its `WEAVEC_BORROWED` fields:
+
+```c rejected
+struct part { const char *WEAVEC_BORROWED text; };
+int first_byte(const char *WEAVEC_NULL_TERMINATED line) {
+  char *copy = strdup(line);
+  struct part part = {copy};
+  free(copy);
+  return part.text ? part.text[0] : 0;
+}
+```
 
 ### In C++
 

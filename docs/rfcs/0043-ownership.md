@@ -1295,6 +1295,19 @@ conversion agents reported (S7). They override the body.
       the statement. It is not proposed where naming the place again would
       repeat an effect other than `--n`, nor for `realloc`, whose slot still
       owns the block if it fails.
+20. **Borrows in local structs (§5).** A block kept in a `WEAVEC_BORROWED`
+    field of a local struct could be freed and the struct used. The flow now
+    has a borrow for each such field, by its place (one for all the elements of
+    an array, and one for a whole struct a call returned or stored in), which
+    the same events end, move to a new owner and join. Reading the field,
+    copying or passing the struct and passing its address are its uses. A call
+    given the address of one that is not `const`, and a pointer for a
+    `WEAVEC_ESCAPES` parameter, may store that pointer in it, and is taken to
+    give it a new value first (`cursor_init(&c, text)`); an assignment, `memset`
+    and a library call that stores a pointer do give it one. A struct whose
+    address is kept anywhere else is not followed. What a function returns from
+    an owner's field without `WEAVEC_LIFETIMEBOUND` is a reference, in a struct
+    as alone.
 
 ## Measured gates
 
