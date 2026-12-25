@@ -2191,13 +2191,15 @@ private:
     if (type->isLValueReferenceType() || !kinds.erased(type))
       return false;
     // A template's parameter that an instantiation gave such a type was
-    // not declared with it: a callable taken as `F f` is called.
+    // not declared with it: a callable taken as `F f` is called. (One of a
+    // class template's own type is an element's: `bool push(T value)`.)
     const auto *callee =
         llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
     const clang::FunctionDecl *pattern =
         callee == nullptr ? nullptr : callee->getTemplateInstantiationPattern();
     const unsigned index = parameter->getFunctionScopeIndex();
     return pattern == nullptr || index >= pattern->getNumParams() ||
+           (callee->getPrimaryTemplate() == nullptr && !isLibrary(*callee)) ||
            !pattern->getParamDecl(index)->getType()->isDependentType();
   }
 
@@ -2934,7 +2936,8 @@ private:
                                 "hold it by a 'std::shared_ptr' and put what "
                                 "changes in a 'weavec::cell<...>' "
                                 "(weavec/cell.h); or own ")) +
-                         "it, take it as a parameter, or make the member a "
+                         "it, keep its key and look it up in what owns it, "
+                         "take it as a parameter, or make the member a "
                          "reference");
       return;
     }
@@ -6072,6 +6075,7 @@ private:
             given->getExprLoc(), this->why(type, false));
       return;
     }
+    sendsFix(given, given->getExprLoc());
     error(given->getExprLoc(), rule::ThreadSend,
           spell(given, ast) + " is stored in " + member +
               ", which another thread may run, and what it captured is "
@@ -6080,6 +6084,53 @@ private:
           "take the callable as a WEAVEC_SENDS parameter "
           "('std::function<void()> WEAVEC_SENDS task'), so that callers "
           "give one that captures by value");
+  }
+
+  /// RFC 0046, amendment 29: `given` is the function's own parameter, taken
+  /// by value, that is stored: the fix says that callers send what they give.
+  void sendsFix(const clang::Expr *given, clang::SourceLocation at) {
+    given = strip(given);
+    if (const auto *moves = llvm::dyn_cast_or_null<clang::CallExpr>(given);
+        moves != nullptr && moves->isCallToStdMove())
+      given = strip(moves->getArg(0));
+    const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(given);
+    const auto *parameter =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::ParmVarDecl>(named->getDecl());
+    if (parameter == nullptr || !ownLocal(*parameter) ||
+        parameter->getDeclContext() != &function ||
+        parameter->getName().empty() || parameter->getType()->isReferenceType())
+      return;
+    const clang::FunctionDecl *declared =
+        function.getTemplateInstantiationPattern();
+    if (declared == nullptr)
+      declared = &function;
+    const clang::SourceManager &sources = ast.getSourceManager();
+    Want wanted;
+    for (const clang::FunctionDecl *each : declared->redecls()) {
+      const clang::ParmVarDecl *own =
+          each->getParamDecl(parameter->getFunctionScopeIndex());
+      if (own->getTypeSourceInfo() == nullptr)
+        return;
+      const clang::SourceLocation end = clang::Lexer::getLocForEndOfToken(
+          own->getTypeSourceInfo()->getTypeLoc().getEndLoc(), 0, sources,
+          ast.getLangOpts());
+      if (end.isInvalid() || end.isMacroID())
+        return;
+      wanted.insertions.emplace_back(end, " WEAVEC_SENDS");
+    }
+    wanted.kind = Want::Kind::Write;
+    wanted.declaration =
+        declared->getParamDecl(parameter->getFunctionScopeIndex());
+    wanted.level = "certain";
+    wanted.aspect = "sends";
+    wanted.fact = "WEAVEC_SENDS";
+    wanted.macros = true;
+    wanted.description =
+        shownType(llvm::cast<clang::ParmVarDecl>(wanted.declaration)->getType(),
+                  ast) +
+        " WEAVEC_SENDS " + parameter->getNameAsString();
+    kinds.want(at, std::move(wanted));
   }
 
   /// §8: the captures of a lambda given to a WEAVEC_SENDS parameter, or

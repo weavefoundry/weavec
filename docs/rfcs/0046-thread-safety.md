@@ -1393,6 +1393,12 @@ building it and from what the gates found. They override the body.
     whose guard may or may not hold the lock (`std::try_to_lock`,
     `std::adopt_lock`) and a guard made from another stay `not-modeled`.
     Test `test/Safe/cxx-defer-lock.cpp`.
+29. **The fix for a callable another thread runs (§8).** The error on a
+    `std::function` stored in a class that locks its members named
+    `WEAVEC_SENDS` and wrote nothing. Where what is stored is the function's
+    own parameter, taken by value, `weavec fix` writes it on every
+    declaration: certain, since the parameter is stored whatever callers
+    give. Test `test/Safe/fix-sends.cpp`.
 
 ## Measured gates
 

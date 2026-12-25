@@ -870,6 +870,12 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     that are not safe yet in the same way. Tests
     `test/Safe/cxx-member-effects.cpp`, `cxx-member-effects-through.cpp`,
     `test/Driver/safe-fix-mark.cpp`.
+52. **What a class template's own type is taken by (RFC 0044 §7).** A
+    callable a function takes by value is one it keeps, but not where a
+    template deduced it (`F f`, which is called). A member function's
+    parameter of its class's own type (`bool push(T value)` of a `Queue<T>`)
+    is an element, and was taken for the second: the error said to take it by
+    value. It is kept. Test `test/Safe/fix-sends.cpp`.
 53. **What an algorithm stores, and what a comparison runs (§1, §5).**
     `std::ranges::find_if(rooms_, [&](const auto &room) { return room->name
     == name; })` was `escape` when the elements could hold a borrow: `rooms_`
