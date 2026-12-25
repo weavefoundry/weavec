@@ -1112,8 +1112,11 @@ private:
   }
 
   /// Where the views kept in the named objects point: a view local's own
-  /// borrows; for anything else, into the object.
-  [[nodiscard]] Value viewOf(const Flow &flow, const Value &objects) {
+  /// borrows; for anything else, into the object (`byDefault`), but nowhere for
+  /// a polymorphic object of which the flow knows nothing (RFC 0053 §6: none by
+  /// default).
+  [[nodiscard]] Value viewOf(const Flow &flow, const Value &objects,
+                             bool byDefault = true) {
     Value value;
     value.reference = objects.reference;
     value.shared = objects.shared;
@@ -1132,7 +1135,7 @@ private:
       } else if (const Value within = heldByTemporary(flow, loan.root);
                  !within.loans.empty()) {
         value.add(within);
-      } else {
+      } else if (byDefault) {
         Root held = loan.root;
         held.beyond = true;
         value.add({.root = held, .depth = 1});
@@ -1203,7 +1206,8 @@ private:
           variable->hasLocalStorage())
         return borrowOf(flow, *variable);
     if (expression->isGLValue()) {
-      Value value = viewOf(flow, object(flow, expression));
+      Value value = viewOf(flow, object(flow, expression),
+                           /*byDefault=*/!onlyPolymorphic(type));
       // A callable kept in a member or a global owns what it uses (RFC 0052
       // §5.3, checked where it is stored), and so does a copy of it.
       if (kinds.erased(type) && !kinds.view(type)) {
@@ -1650,7 +1654,12 @@ private:
               }))
             continue;
         }
-        if (!names && type->isRecordType() &&
+        // RFC 0053, amendment 56: a polymorphic object passed by value may
+        // be what is returned, or in it.
+        const bool carried = kinds.polymorphicHolder(given) &&
+                             !given->isPointerType() &&
+                             kinds.polymorphicHolder(type);
+        if (!names && type->isRecordType() && !carried &&
             !(given->isPointerType()
                   ? kinds.mayBorrow(type->getAsCXXRecordDecl(),
                                     given->getPointeeType())
@@ -9736,7 +9745,10 @@ private:
       if (CxxKinds::pointerLike(type))
         borrow.loans.push_back(
             {.root = {.kind = RootKind::Var, .base = canonical}, .depth = 0});
-      if (!CxxKinds::pointerLike(type) || kinds.tracked(type->getPointeeType()))
+      // (Not a polymorphic object passed by value: RFC 0053 §6, what it was
+      // made from is the caller's to follow.)
+      if (CxxKinds::pointerLike(type) ? kinds.tracked(type->getPointeeType())
+                                      : !onlyPolymorphic(type))
         borrow.loans.push_back(
             {.root = {.kind = RootKind::Var, .base = canonical, .beyond = true},
              .depth = 1});

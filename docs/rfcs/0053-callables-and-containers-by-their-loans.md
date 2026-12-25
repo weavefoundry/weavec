@@ -972,6 +972,17 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     copy, a move or a destructor the program wrote, changes no global
     either: the class's other constructors do not run. Test
     `test/Safe/cxx-steps-free.cpp`.
+56. **A polymorphic object passed by value (§6, D5).** `NodePtr id(NodePtr
+    node) { return node; }`, and a function that returns a tree made from the
+    trees it was given, were `escape`: what the parameter was made from was
+    read as a borrow of the parameter that the result's type does not show.
+    §6 gives a polymorphic object no loans by default; that now holds for a
+    parameter, a member and an element that is moved from too. The caller,
+    which knows what it passed, follows it: a result that is a holder of a
+    polymorphic object has the loans of each such object the call was given
+    by value. Before, it lost them, and `p = id(std::make_unique<Ref>(x))`
+    could be used after `x` had ended. Test
+    `test/Safe/cxx-polymorphic-values.cpp`.
 
 ## Measured gates
 
