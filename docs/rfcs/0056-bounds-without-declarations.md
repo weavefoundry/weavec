@@ -1291,6 +1291,14 @@ building it and from what S0 and the gates found. They override the body.
     since amendment 51 such a function's arguments matched nothing, and the
     buffer was a heap block. Tests `test/Guards/ir-plain-frames.c`,
     `found-bounds-kept.c`.
+54. **One of several arrivals is an arrival (B3).** A pointer that a function
+    stores, passes or returns is checked where arithmetic made it. A merge of
+    pointers (`b->lends ? b->lent : b->own`) counted as arithmetic, so each
+    call of such an accessor asked for a bound that its caller then asked for
+    again. Now a merge is checked only if one of its pointers was stepped.
+    Printing with cJSON, whose buffer is chosen this way, asked 71 million
+    questions in a benchmark and asks 32 million, in 0.73 of the time. Test
+    `test/Guards/ir-found-bounds.c`.
 
 ## Measured gates
 

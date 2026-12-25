@@ -3908,6 +3908,26 @@ private:
     scanned.insert({&call, static_cast<unsigned>(use.arguments[index])});
   }
 
+  /// Amendment 54: whether arithmetic made `value`, or one of the pointers it
+  /// may be (`c ? p : q`); a merge of pointers that each arrived is a pointer
+  /// that arrived.
+  static bool stepped(const llvm::Value *value) {
+    llvm::SmallVector<const llvm::Value *, 8> work{value};
+    llvm::SmallPtrSet<const llvm::Value *, 8> seen;
+    while (!work.empty()) {
+      const llvm::Value *next = work.pop_back_val();
+      if (!seen.insert(next).second)
+        continue;
+      if (llvm::isa<llvm::GetElementPtrInst>(next))
+        return true;
+      if (const auto *phi = llvm::dyn_cast<llvm::PHINode>(next))
+        work.append(phi->value_op_begin(), phi->value_op_end());
+      else if (const auto *select = llvm::dyn_cast<llvm::SelectInst>(next))
+        work.append({select->getTrueValue(), select->getFalseValue()});
+    }
+    return false;
+  }
+
   /// (B3): `value`, made by arithmetic from a pointer whose bound was
   /// found, is about to be stored, passed or returned where no declaration
   /// bounds it: it points to one element inside the bound, or is null
@@ -3917,10 +3937,8 @@ private:
   void leaves(llvm::Instruction &before, llvm::Value *value,
               std::uint64_t reference = 0) {
     if (!value->getType()->isPointerTy() ||
-        (!llvm::isa<llvm::GetElementPtrInst, llvm::PHINode, llvm::SelectInst>(
-             value) &&
-         (reference == 0 || !foundRoots.contains(value) ||
-          !positionLeaf(value))) ||
+        (!stepped(value) && (reference == 0 || !foundRoots.contains(value) ||
+                             !positionLeaf(value))) ||
         !fromFound(value, /*members=*/true) || !rooted(value))
       return;
     convert(before, value,
@@ -3933,10 +3951,7 @@ private:
   /// (or null), so that the bound found where it is used next is that
   /// object's. (One that arrived is already.)
   void staysInside(llvm::Instruction &before, llvm::Value *value) {
-    if (value->getType()->isPointerTy() &&
-        llvm::isa<llvm::GetElementPtrInst, llvm::PHINode, llvm::SelectInst>(
-            value) &&
-        rooted(value))
+    if (value->getType()->isPointerTy() && stepped(value) && rooted(value))
       convert(before, value, llvm::ConstantInt::get(module.i64, 0));
   }
 
