@@ -286,6 +286,11 @@ const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 [[nodiscard]] bool movesElements(const clang::CallExpr &call,
                                  const clang::ASTContext &ast);
 
+/// Whether `call` is a `memmove` of whole elements within one array, whatever
+/// they are: the array holds afterwards what it held before.
+[[nodiscard]] bool movesWithin(const clang::CallExpr &call,
+                               const clang::ASTContext &ast);
+
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.
 struct OwnerSummary {

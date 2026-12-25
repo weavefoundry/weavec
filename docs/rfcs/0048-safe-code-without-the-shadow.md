@@ -1258,6 +1258,18 @@ building it and from what the gates found. They override the body.
     `WEAVEC_ESCAPES`, or of `this`, is the same error with the same fix; a
     caller is then told of its local. Tests `test/Safe/cxx-kept-inside.cpp`,
     `test/Guards/kept-inside.cpp`.
+22. **Kept in a struct, from what is not seen (§4).** Amendment 21 found an
+    address in the object by the member it is in, and so missed `number =
+    Number{&cell(1)}` where `int &cell(int)` is declared and has no body
+    here, or is given another object (`Number{&pick(grid)}`). As amendment 20
+    does for a plain pointer, the class is now asked whether an object of it
+    holds, in its own bytes, what a pointer of the stored struct can point
+    to. A lambda's stores are asked too, by what it stores in: what it
+    captured by reference, and what its caller gives it, the flow follows at
+    each call (RFC 0053, amendments 23 and 39); a struct with the address of
+    what a parameter refers to, stored through `this` or through a pointer
+    the lambda captured, is `escape`, as the address itself was. Tests
+    `test/Safe/cxx-kept-inside-parts.cpp`, `cxx-kept-inside-lambdas.cpp`.
 
 ## Measured gates
 

@@ -2172,7 +2172,9 @@ struct FixPlanner::Impl {
     auto &all = holders.emplace();
     struct Store {
       Slot to;
-      const clang::BinaryOperator *assign;
+      /// The assignment, or the call of a function that stores its argument.
+      const clang::Expr *at;
+      const clang::Expr *value;
     };
     // The unit's functions that release a parameter, and which.
     std::set<std::pair<const clang::FunctionDecl *, unsigned>> releasing;
@@ -2219,6 +2221,49 @@ struct FixPlanner::Impl {
                         changed;
         });
     }
+    // The members and globals where they store a parameter.
+    std::map<std::pair<const clang::FunctionDecl *, unsigned>, std::set<Slot>>
+        storing;
+    const auto storedBy = [&](const clang::CallExpr &call, unsigned i) {
+      const clang::FunctionDecl *callee = call.getDirectCallee();
+      const auto found = callee == nullptr
+                             ? storing.end()
+                             : storing.find({callee->getCanonicalDecl(), i});
+      return found == storing.end() ? std::set<Slot>() : found->second;
+    };
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const clang::FunctionDecl *function : definitions)
+        each(function->getBody(), [&](const clang::Stmt *at) {
+          const auto note = [&](const clang::Expr *value,
+                                const std::set<Slot> &slots) {
+            const auto *parameter =
+                llvm::dyn_cast_or_null<clang::ParmVarDecl>(variableOf(value));
+            if (parameter == nullptr || slots.empty())
+              return;
+            std::set<Slot> &known =
+                storing[{function->getCanonicalDecl(),
+                         parameter->getFunctionScopeIndex()}];
+            for (const Slot &slot : slots)
+              changed = known.insert(slot).second || changed;
+          };
+          if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at)) {
+            for (unsigned i = 0; i < call->getNumArgs(); ++i)
+              note(call->getArg(i), storedBy(*call, i));
+          } else if (const auto *assign =
+                         llvm::dyn_cast<clang::BinaryOperator>(at);
+                     assign != nullptr &&
+                     assign->getOpcode() == clang::BO_Assign &&
+                     assign->getType()->isPointerType()) {
+            const auto slot = slotOf(assign->getLHS());
+            const auto *variable =
+                slot ? llvm::dyn_cast<clang::VarDecl>(slot->first) : nullptr;
+            if (slot &&
+                (variable == nullptr || !variable->isLocalVarDeclOrParm()))
+              note(assign->getRHS(), {*slot});
+          }
+        });
+    }
     for (const clang::FunctionDecl *function : definitions) {
       LocalValues values;
       localValues(function->getBody(), values);
@@ -2239,10 +2284,14 @@ struct FixPlanner::Impl {
       std::vector<Store> stores;
       each(function->getBody(), [&](const clang::Stmt *at) {
         if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at)) {
-          for (unsigned i = 0; i < call->getNumArgs(); ++i)
+          for (unsigned i = 0; i < call->getNumArgs(); ++i) {
             if (takes(*call, i))
               from(call->getArg(i),
                    [&](const Slot &slot) { all[slot].taken = true; });
+            for (const Slot &slot : storedBy(*call, i))
+              stores.push_back(
+                  {.to = slot, .at = call, .value = call->getArg(i)});
+          }
         } else if (const auto *leaving =
                        llvm::dyn_cast<clang::ReturnStmt>(at)) {
           // (A member that is returned is often only looked at.)
@@ -2256,7 +2305,8 @@ struct FixPlanner::Impl {
                    assign->getOpcode() == clang::BO_Assign &&
                    assign->getType()->isPointerType()) {
           if (const auto slot = slotOf(assign->getLHS()))
-            stores.push_back({.to = *slot, .assign = assign});
+            stores.push_back(
+                {.to = *slot, .at = assign, .value = assign->getRHS()});
         }
       });
       // A local that goes along a member goes along what it starts from too.
@@ -2273,8 +2323,8 @@ struct FixPlanner::Impl {
       // So does what takes its first element off: `h = l->head; l->head =
       // h->next;`.
       for (const Store &store : stores) {
-        const auto *member = llvm::dyn_cast<clang::MemberExpr>(
-            store.assign->getRHS()->IgnoreParenCasts());
+        const auto *member =
+            llvm::dyn_cast<clang::MemberExpr>(store.value->IgnoreParenCasts());
         const clang::VarDecl *first =
             member == nullptr ? nullptr : variableOf(member->getBase());
         if (first == nullptr ||
@@ -2294,9 +2344,10 @@ struct FixPlanner::Impl {
                    sources, ast.getLangOpts())
             .str();
       };
-      const auto baseOf = [&](const clang::BinaryOperator *assign) {
-        const auto *member = llvm::dyn_cast<clang::MemberExpr>(
-            assign->getLHS()->IgnoreParenCasts());
+      const auto baseOf = [&](const clang::Expr *at) {
+        const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(at);
+        const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(
+            assign == nullptr ? nullptr : assign->getLHS()->IgnoreParenCasts());
         return member == nullptr ? std::string() : text(member->getBase());
       };
       for (auto first = stores.begin(); first != stores.end(); ++first)
@@ -2304,26 +2355,25 @@ struct FixPlanner::Impl {
           if (first->to == second->to ||
               llvm::isa<clang::FieldDecl>(first->to.first) !=
                   llvm::isa<clang::FieldDecl>(second->to.first) ||
-              exclusive(first->assign, second->assign, map) ||
-              exclusive(second->assign, first->assign, map))
+              exclusive(first->at, second->at, map) ||
+              exclusive(second->at, first->at, map))
             continue;
-          const clang::VarDecl *variable = variableOf(first->assign->getRHS());
+          const clang::VarDecl *variable = variableOf(first->value);
           // One block, stored in both.
           const bool same =
-              variable != nullptr &&
-              variable == variableOf(second->assign->getRHS()) &&
+              variable != nullptr && variable == variableOf(second->value) &&
               llvm::none_of(values[variable], [&](const clang::Expr *given) {
                 const clang::SourceLocation at = given->getBeginLoc();
-                return sources.isBeforeInTranslationUnit(
-                           first->assign->getEndLoc(), at) &&
+                return sources.isBeforeInTranslationUnit(first->at->getEndLoc(),
+                                                         at) &&
                        sources.isBeforeInTranslationUnit(
-                           at, second->assign->getBeginLoc());
+                           at, second->at->getBeginLoc());
               });
           // `a->next = b; b->prev = a;`: two ways through one list.
           const auto paired = [&](const Store &one, const Store &two) {
-            const std::string base = baseOf(one.assign);
-            return !base.empty() && base == text(two.assign->getRHS()) &&
-                   baseOf(two.assign) == text(one.assign->getRHS());
+            const std::string base = baseOf(one.at);
+            return !base.empty() && base == text(two.value) &&
+                   baseOf(two.at) == text(one.value);
           };
           if (same || paired(*first, *second)) {
             all[first->to].rivals.insert(second->to);

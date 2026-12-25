@@ -2998,7 +2998,7 @@ So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
 This applies to functions of your program. The standard library copes with such arguments, so `v.push_back(v[0])` is fine.
 
-An object and a member of it that owns something are not passed together either, as in `f(log.lines, log)`, unless the function is in the same file and its body leaves that member of the object alone.
+An object and a member of it that owns something are not passed together either, as in `f(log.lines, log)`, unless the function is in the same file and its body leaves that member of the object alone. An element of the member is the same: `for (Unit &unit : units_) unit.step(*this);` is accepted if `step`, and what it gives the object to, never name `units_`.
 
 ```cpp rejected
 void append(std::vector<std::string> &to, const std::string &s);

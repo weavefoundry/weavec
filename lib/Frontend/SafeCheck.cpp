@@ -543,7 +543,10 @@ libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments) {
     return std::nullopt;
   std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(callee.getName().str(), arguments);
-  if (match && isProgramsOwn(callee))
+  // (A template of the C++ library is not the C function of its name:
+  // `std::bind`.)
+  if (match &&
+      (isProgramsOwn(callee) || callee.getPrimaryTemplate() != nullptr))
     return std::nullopt;
   return match;
 }
@@ -663,34 +666,36 @@ bool ownerLink(const clang::Decl &member, const clang::ASTContext &ast) {
          hasAnnotation(annotationsOf(field->getType(), ast), OwnedAnnotation);
 }
 
-bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
+/// The type of the elements that `call` moves, if it is a `memmove` of whole
+/// elements within one array; null if not.
+static clang::QualType elementsMoved(const clang::CallExpr &call,
+                                     const clang::ASTContext &ast) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
   const unsigned id = callee == nullptr ? 0 : callee->getBuiltinID();
   if (ast.getLangOpts().CPlusPlus || call.getNumArgs() < 3 ||
       (id != clang::Builtin::BImemmove &&
        id != clang::Builtin::BI__builtin_memmove &&
        id != clang::Builtin::BI__builtin___memmove_chk))
-    return false;
+    return {};
   const clang::Expr *to = call.getArg(0)->IgnoreParenImpCasts();
   if (!to->getType()->isPointerType() && !to->getType()->isArrayType())
-    return false;
+    return {};
   const clang::QualType type =
       to->getType()->isPointerType()
           ? to->getType()->getPointeeType()
           : ast.getAsArrayType(to->getType())->getElementType();
-  if (type->isVoidType() || type->isIncompleteType() ||
-      type->isFunctionType() || !holdsOwners(type, ast))
-    return false;
+  if (type->isVoidType() || type->isIncompleteType() || type->isFunctionType())
+    return {};
   const clang::Expr *array = arrayOf(to, type);
   const clang::Expr *from = arrayOf(call.getArg(1), type);
   if (array == nullptr || from == nullptr)
-    return false;
+    return {};
   llvm::FoldingSetNodeID a;
   llvm::FoldingSetNodeID b;
   array->Profile(a, ast, /*Canonical=*/true);
   from->Profile(b, ast, /*Canonical=*/true);
   if (a != b || array->HasSideEffects(ast))
-    return false;
+    return {};
   // Whole elements: `n * sizeof *a`.
   const auto whole = [&](const clang::Expr *size, const auto &self) -> bool {
     size = size->IgnoreParenImpCasts();
@@ -708,7 +713,16 @@ bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
     return product->isAdditiveOp() && self(product->getLHS(), self) &&
            self(product->getRHS(), self);
   };
-  return whole(call.getArg(2), whole);
+  return whole(call.getArg(2), whole) ? type : clang::QualType();
+}
+
+bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  const clang::QualType type = elementsMoved(call, ast);
+  return !type.isNull() && holdsOwners(type, ast);
+}
+
+bool movesWithin(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  return !elementsMoved(call, ast).isNull();
 }
 
 bool isPositionType(clang::QualType pointee) {
@@ -3807,10 +3821,13 @@ private:
   }
 
   /// Whether `call` is a library call that only reorders the elements of the
-  /// array `argument` (`qsort(s->names, …)`): it stores no other pointers
-  /// into the field, and keeps no address of it.
+  /// array `argument` (`qsort(s->names, …)`, `memmove(&s->names[0],
+  /// &s->names[1], …)`): it stores no other pointers into the field, and keeps
+  /// no address of it.
   bool reorders(const clang::CallExpr &call,
                 const clang::Expr &argument) const {
+    if (movesWithin(call, ast))
+      return true;
     const clang::FunctionDecl *callee = call.getDirectCallee();
     const clang::Expr *array = argument.IgnoreParenCasts();
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
