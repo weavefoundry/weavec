@@ -918,7 +918,7 @@ std::string &own() { return buffer; }
 
 #### Lambdas that are kept or returned
 
-A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`.
+A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`. (One in a local variable, or in a local container, may: they end with the function.)
 
 ```cpp rejected
 std::function<std::size_t()> length_of(const std::string &text) {
@@ -3204,6 +3204,29 @@ public:
       it->second(*this);
   }
 };
+```
+
+The same goes for a callable in a local variable: what it runs does not assign to the variable, or add to the container, that holds it. Let the lambda put new work in a second container.
+
+```cpp rejected
+void run_all() {
+  std::vector<std::function<void()>> todo;
+  todo.push_back([&] { todo.push_back([] {}); });
+  for (std::size_t i = 0; i < todo.size(); ++i)
+    todo[i]();  // may move the callable that runs
+}
+```
+
+```cpp accepted
+void run_all() {
+  std::vector<std::function<void()>> todo;
+  std::vector<std::function<void()>> more;
+  todo.push_back([&] { more.push_back([] {}); });
+  for (const auto &run : todo)
+    run();
+  for (const auto &run : more)
+    run();
+}
 ```
 
 In return, a function that takes a callable can rely on it not to touch its other parameters. So a visitor can loop over its own container and call the function it was given.

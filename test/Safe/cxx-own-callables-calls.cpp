@@ -225,7 +225,7 @@ public:
   }
   int no53() {
     int &r = items[0];
-    std::vector<Task> v{one}; // expected-error {{'this->one' is kept by an element of an array and holds a borrow of 'this object' [weavec-safe:escape]}}
+    std::vector<Task> v{one};
     v[0]();
     return r; // expected-error {{'r' was taken from 'this object' before the call to 'vector', which may call '{this->one}', which may change what '{this->one}' holds, 'this object' [weavec-safe:stale-borrow]}}
   }
@@ -233,7 +233,7 @@ public:
     int &r = items[0];
     auto p = std::ref(one);
     p();
-    return r; // expected-error {{'r' was taken from 'this object' before the call to 'ref', which may call 'this->one', which may change what 'this->one' holds, 'this object' [weavec-safe:stale-borrow]}}
+    return r; // expected-error {{'r' was taken from 'this object' before the call of 'p', which may change what 'p' holds, 'this object' [weavec-safe:stale-borrow]}}
   }
   int no55() {
     int &r = items[0];
@@ -262,9 +262,9 @@ public:
   int no59() {
     int &r = items[0];
     Task f;
-    f = one; // expected-error {{'this->one' is kept by 'f' and holds a borrow of 'this object' [weavec-safe:escape]}}
+    f = one;
     f();
-    return r; // expected-error {{'r' was taken from 'this object' before the call to 'operator=', which may call 'this->one', which may change what 'this->one' holds, 'this object' [weavec-safe:stale-borrow]}}
+    return r; // expected-error {{'r' was taken from 'this object' before the call of 'f', which may change what 'f' holds, 'this object' [weavec-safe:stale-borrow]}}
   }
   int no60() {
     int &r = items[0];
@@ -586,7 +586,7 @@ int no28() {
   Task f;
   {
     I1 i;
-    f = i.t[0]; // expected-error {{'i.t[0]' is kept by 'f' and holds a borrow of 'i' [weavec-safe:escape]}}
+    f = i.t[0];
   }
   f(); // expected-error {{'f' points into 'i', whose lifetime has ended [weavec-safe:stale-borrow]}}
   return 0;
@@ -595,7 +595,7 @@ int no29() {
   std::vector<Task> f;
   {
     I1 i;
-    f = i.t; // expected-error {{'i.t' is kept by 'f' and holds a borrow of 'i' [weavec-safe:escape]}}
+    f = i.t;
   }
   f[0](); // expected-error {{'f' points into 'i', whose lifetime has ended [weavec-safe:stale-borrow]}}
   return 0;
@@ -604,17 +604,17 @@ int no30() {
   std::vector<Task> f;
   {
     I1 i;
-    for (auto &t : i.t) // expected-error {{the loop over 'i.t' continues after the call to 'push_back', which may call 't', which may change what 't' holds, 'i' [weavec-safe:stale-borrow]}}
-      f.push_back(t); // expected-error {{'t' is kept by 'f' and holds a borrow of 'i' [weavec-safe:escape]}}
+    for (auto &t : i.t)
+      f.push_back(t);
   }
-  f[0](); // expected-error {{'f' was taken from 'i' before the call to 'push_back', which may call 't', which may change what 't' holds, 'i' [weavec-safe:stale-borrow]}}
+  f[0](); // expected-error {{'f' points into 'i', whose lifetime has ended [weavec-safe:stale-borrow]}}
   return 0;
 }
 int no31() {
   std::vector<Task> f;
   {
     I1 i;
-    f.swap(i.t); // expected-error {{'i.t' is kept by 'f' and holds a borrow of 'i' [weavec-safe:escape]}}
+    f.swap(i.t);
   }
   f[0](); // expected-error {{'f' points into 'i', whose lifetime has ended [weavec-safe:stale-borrow]}}
   return 0;
@@ -678,7 +678,7 @@ void ok11(A *a) { a->t.at("a")(); }
 struct Stores {
   A *p;
   std::vector<Task> k;
-  void no13() { k.push_back(p->t.at("a")); } // expected-error {{'this->p->t.at("a")' is reached through a pointer kept in memory, and may change the object it is kept in [weavec-safe:owner-path]}} expected-error {{'this->p->t.at("a")' is kept by 'this->k' and holds a borrow of an object reached through a pointer [weavec-safe:escape]}}
+  void no13() { k.push_back(p->t.at("a")); } // expected-error {{'this->p->t.at("a")' is kept by 'this->k' and holds a borrow of an object reached through a pointer [weavec-safe:escape]}}
   Task no14() { return p->t.at("a"); } // expected-error {{what is returned is a copy of a callable that may use an object reached through a pointer, in which it is kept [weavec-safe:escape]}}
 };
 struct Own {

@@ -1909,16 +1909,17 @@ public:
     if (defined == nullptr || isLibrary(*defined) || pinned(defined) ||
         defined->getIdentifier() == nullptr)
       return false;
-    for (const clang::CXXMethodDecl *method : defined->methods()) {
-      const auto *constructor =
-          llvm::dyn_cast<clang::CXXConstructorDecl>(method);
-      if ((constructor != nullptr ? constructor->isCopyOrMoveConstructor()
+    return llvm::all_of(
+        defined->methods(), [](const clang::CXXMethodDecl *method) {
+          const auto *constructor =
+              llvm::dyn_cast<clang::CXXConstructorDecl>(method);
+          const bool copies = constructor != nullptr
+                                  ? constructor->isCopyOrMoveConstructor()
                                   : method->isCopyAssignmentOperator() ||
-                                        method->isMoveAssignmentOperator()) &&
-          (!method->isImplicit() || method->isUsed() || method->isReferenced()))
-        return false;
-    }
-    return true;
+                                        method->isMoveAssignmentOperator();
+          return !copies || (method->isImplicit() && !method->isUsed() &&
+                             !method->isReferenced());
+        });
   }
 
   /// Amendment 83: the fix of a callable that captures `this` and is kept in

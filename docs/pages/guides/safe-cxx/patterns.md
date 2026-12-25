@@ -273,6 +273,7 @@ A table of interned names works in the same way: a `std::deque<std::string>` tha
 Whether a callable is _used_ or _kept_ decides how it captures.
 
 - **Used during the call:** take it as a template parameter, or as a `const std::function<…> &`. It can capture by reference.
+- **Held by a local:** a `std::function` variable, or a local container of them, can also capture by reference, since both end with the function. That covers a recursive lambda and a local table of commands.
 - **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference or a pointer, and it can capture `this` only if it is kept in a member of the same object, whose class has no copies.
 
 ```cpp accepted
@@ -314,6 +315,26 @@ private:
 
 void wire(Button &button, std::shared_ptr<int> clicks) {
   button.on_click([clicks] { ++*clicks; });  // kept: captures by value
+}
+```
+
+A recursive lambda is a `std::function` that captures itself:
+
+```cpp accepted
+struct Item {
+  int weight = 0;
+  std::vector<Item> parts;
+};
+
+int total_weight(const Item &root) {
+  int total = 0;
+  std::function<void(const Item &)> visit = [&](const Item &item) {
+    total += item.weight;
+    for (const Item &part : item.parts)
+      visit(part);
+  };
+  visit(root);
+  return total;
 }
 ```
 

@@ -1315,6 +1315,44 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     (`test/Safe/cxx-own-views.cpp`, `cxx-own-views-changes.cpp`,
     `cxx-own-views-callers.cpp`, `test/Driver/safe-fix-copies.cpp`,
     `test/Guards/own-views.cpp`)
+85. **A callable kept by a local (amendments 1 and 23, RFC 0052 §5.3).** A
+    lambda that captured by reference could be stored in no variable after it
+    was made, so the recursive lambda (`std::function<void(const Node &)> walk
+    = [&](const Node &n) { … walk(*k); };`), a local table of commands and a
+    list of jobs were all rejected, and what was accepted was read wrongly: a
+    `std::function` was taken for the lambda it was initialized with also after
+    another one was assigned to it or swapped into it, and a call of one was
+    trusted, as calls of the library's functions are, not to change what one
+    argument reaches while another points into it (`walk(root, root.name)`).
+    A local, or an object, element or member of one, now keeps any callable,
+    and its loans say what the callable holds:
+    - storing a lambda in a local gives the local's borrow the lambda's loans,
+      and so does whatever the library does with a callable or an object that
+      holds some: `push_back`, `emplace`, braces, `std::swap`, `std::copy` into
+      an inserter. The local is checked as any view is: it does not outlive
+      what it points into, it is not returned, and it is stored nowhere that
+      outlives the function. A lambda's body sees what its function put in the
+      locals it captured;
+    - a local `std::function` whose every use calls it, reads it, captures it
+      or assigns a lambda to it outside any lambda holds one of those lambdas.
+      A call of it runs their bodies, itself included. Of any other local, a
+      call may change all that it holds (amendment 1);
+    - a callable that a call runs, or that is handed to a function that may run
+      it, does not change what holds it: `todo` whose lambda calls
+      `todo.push_back(…)`, or `f` whose lambda assigns `f`, destroys the
+      closure that runs (`call-alias`). Two callables given to one function, or
+      held by one container it is given, do not change what the other points
+      into;
+    - a call of an erased callable passes its arguments as a call of a function
+      of the program does;
+    - calling a callable of a parameter ends no borrow of the callables beside
+      it: the caller answers for that (RFC 0052 §5.2), so
+      `for (const auto &run : callbacks) run();` over a parameter is accepted.
+
+    Inside a lambda, the locals of the function around it still keep nothing:
+    when the lambda runs is not known.
+    (`test/Safe/cxx-local-callables.cpp`, `cxx-local-callables-errors.cpp`,
+    `test/Guards/local-callables.cpp`)
 
 ## Measured gates
 

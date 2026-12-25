@@ -39,7 +39,7 @@ void set(V &v) { v = K; }
 int hole() {
   V v = std::string("hello");
   Bus b;
-  b.f = std::bind(set, std::ref(v)); // expected-error {{'std::bind(set, std::ref(v))' is kept by 'b.f' and holds a borrow of 'v' [weavec-safe:escape]}}
+  b.f = std::bind(set, std::ref(v));
   std::string &s = std::get<std::string>(v);
   b.fire();
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'fire', which may call 'b', which may change what 'b' holds, 'v' [weavec-safe:stale-borrow]}}
@@ -72,7 +72,7 @@ auto mk(V &v) { return [&v] { v = K; }; }
 int hole() {
   V v = std::string("hello");
   Bus b;
-  b.f = mk(v); // expected-error {{'mk(v)' is kept by 'b.f' and holds a borrow of 'v' [weavec-safe:escape]}}
+  b.f = mk(v);
   std::string &s = std::get<std::string>(v);
   b.fire();
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'fire', which may call 'b', which may change what 'b' holds, 'v' [weavec-safe:stale-borrow]}}
@@ -132,7 +132,7 @@ struct Holder { std::function<void()> f; };
 int hole() {
   V v = std::string(48, 'x');
   Holder h;
-  h.f = Flip{v}; // expected-error {{'Flip{v}' is kept by 'h.f' and holds a borrow of 'v' [weavec-safe:escape]}}
+  h.f = Flip{v};
   const std::string &s = std::get<std::string>(v);
   h.f();
   std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call of 'h.f', which may change what 'h.f' holds, 'v' [weavec-safe:stale-borrow]}}

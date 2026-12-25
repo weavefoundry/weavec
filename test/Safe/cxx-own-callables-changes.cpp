@@ -175,23 +175,23 @@ struct N18 {
 };
 struct N19 {
   PINNED(N19) N19() {
-    list.push_back([p = this] { p->list.clear(); }); // expected-error {{the lambda may change 'this object', which is passed with it [weavec-safe:call-alias]}} expected-error {{the lambda is kept by 'this->list' and captures 'p', a pointer [weavec-safe:escape]}}
+    list.push_back([p = this] { p->list.clear(); }); // expected-error {{the lambda is kept by 'this->list' and captures 'p', a pointer [weavec-safe:escape]}}
   }
   std::vector<Task> list;
 };
 struct N20 {
   PINNED(N20) N20() {
-    list.push_back([&self = *this] { self.list.clear(); }); // expected-error {{the lambda may change 'this object', which is passed with it [weavec-safe:call-alias]}} expected-error {{the lambda is kept by 'this->list' and captures 'self' by reference [weavec-safe:escape]}}
+    list.push_back([&self = *this] { self.list.clear(); }); // expected-error {{the lambda is kept by 'this->list' and captures 'self' by reference [weavec-safe:escape]}}
   }
   std::vector<Task> list;
 };
 struct N21 {
-  PINNED(N21) N21() { list.push_back(std::bind(&N21::clear, this)); } // expected-error {{'std::bind(&N21::clear, this)' may change 'this object', which is passed with it [weavec-safe:call-alias]}} expected-error {{'std::bind(&N21::clear, this)' is kept by 'this->list' and holds a borrow of 'this object' [weavec-safe:escape]}}
+  PINNED(N21) N21() { list.push_back(std::bind(&N21::clear, this)); } // expected-error {{'std::bind(&N21::clear, this)' is kept by 'this->list' and holds a borrow of 'this object' [weavec-safe:escape]}}
   void clear() { list.clear(); }
   std::vector<Task> list;
 };
 struct N22 {
-  PINNED(N22) N22() { list.push_back(std::bind_front(&N22::clear, this)); } // expected-error {{'std::bind_front(&N22::clear, this)' may change 'this object', which is passed with it [weavec-safe:call-alias]}} expected-error {{'std::bind_front(&N22::clear, this)' is kept by 'this->list' and holds a borrow of 'this object' [weavec-safe:escape]}}
+  PINNED(N22) N22() { list.push_back(std::bind_front(&N22::clear, this)); } // expected-error {{'std::bind_front(&N22::clear, this)' is kept by 'this->list' and holds a borrow of 'this object' [weavec-safe:escape]}}
   void clear() { list.clear(); }
   std::vector<Task> list;
 };
