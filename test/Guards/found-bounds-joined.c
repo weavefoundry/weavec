@@ -1,4 +1,4 @@
-// RFC 0056 amendment 40: a pointer that is null or a call's result, by the
+// RFC 0056 amendment 42: a pointer that is null or a call's result, by the
 // path (or a loop's previous one), points to as much as the result does. A
 // result the function believes to point to one object says nothing of what
 // is after it, on one path as on all of them, so the callee asks; a bound
