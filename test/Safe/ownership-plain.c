@@ -167,9 +167,9 @@ void use(struct list *l);
 void early(struct list *l, int c) {
   struct node *n = l->head;
   if (c)
-    node_free(n); // expected-error {{'n' is given up while 'l->head' still owns its block [weavec-safe:owner-moved]}}
+    node_free(n);
   l->head = NULL;
-  node_free(n);
+  node_free(n); // expected-error {{'n' is used after it may have been moved to 'node_free' [weavec-safe:owner-moved]}}
 }
 
 void twice(struct list *l) {

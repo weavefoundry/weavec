@@ -2263,7 +2263,7 @@ private:
   /// a number or a plain pointer in a struct (`l->count++; n->prev = p;`).
   [[nodiscard]] const clang::Stmt *storeAfter(const clang::Stmt *by) const {
     const auto [compound, statement] = statementOf(by);
-    if (compound == nullptr)
+    if (compound == nullptr || !llvm::isa<clang::Expr>(statement))
       return nullptr;
     const auto quiet = [&](const clang::Stmt *each) {
       const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
@@ -3895,6 +3895,104 @@ private:
     return away;
   }
 
+  /// Whether nothing in `statement`, which may loop and branch, can read
+  /// `slot`, which was moved out, or leave the function: what it calls only
+  /// releases blocks (or, where `library`, is any library function), and it
+  /// names nothing that could be the slot.
+  [[nodiscard]] bool leavesAlone(const clang::Stmt *statement,
+                                 const clang::Expr *slot,
+                                 bool library = false) const {
+    if (statement == nullptr)
+      return true;
+    const clang::Expr *place = slot->IgnoreParenImpCasts();
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(place);
+    const auto *variable = llvm::dyn_cast<clang::DeclRefExpr>(place);
+    llvm::DenseSet<const clang::Decl *> names;
+    forEachStatement(place, [&](const clang::Stmt *each) {
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        names.insert(reference->getDecl());
+      else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each))
+        names.insert(field->getMemberDecl());
+    });
+    const auto changes = [&](const clang::Expr *lvalue) {
+      const clang::Expr *at = lvalue->IgnoreParens();
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(at))
+        return names.contains(reference->getDecl());
+      const auto *field = llvm::dyn_cast<clang::MemberExpr>(at);
+      return field == nullptr || names.contains(field->getMemberDecl());
+    };
+    bool alone = true;
+    forEachStatement(statement, [&](const clang::Stmt *each) {
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each)) {
+        alone = alone && ((library && rowOf(*call).entry != nullptr) ||
+                          (call->getNumArgs() == 1 &&
+                           effectOf(*call, 0) == Effect::Release));
+      } else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each)) {
+        alone = alone && (member == nullptr ||
+                          field->getMemberDecl() != member->getMemberDecl());
+      } else if (const auto *reference =
+                     llvm::dyn_cast<clang::DeclRefExpr>(each)) {
+        alone = alone && (variable == nullptr ||
+                          reference->getDecl() != variable->getDecl());
+      } else if (llvm::isa<clang::ArraySubscriptExpr>(each) ||
+                 (llvm::isa<clang::UnaryOperator>(each) &&
+                  llvm::cast<clang::UnaryOperator>(each)->getOpcode() ==
+                      clang::UO_Deref)) {
+        // (One that names a block's owner may be the slot by another name.)
+        const clang::QualType type = llvm::cast<clang::Expr>(each)->getType();
+        alone = alone && !isOwnerType(type) && !holdsOwners(type);
+      } else if (const auto *assign =
+                     llvm::dyn_cast<clang::BinaryOperator>(each);
+                 assign != nullptr && assign->isAssignmentOp()) {
+        alone = alone && !changes(assign->getLHS()) &&
+                !assign->getType()->isRecordType();
+      } else if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+                 step != nullptr && step->isIncrementDecrementOp()) {
+        alone = alone && !changes(step->getSubExpr());
+      } else if (llvm::isa<clang::ReturnStmt, clang::GotoStmt,
+                           clang::IndirectGotoStmt, clang::LabelStmt,
+                           clang::StmtExpr>(each)) {
+        alone = false;
+      }
+    });
+    return alone;
+  }
+
+  /// Whether what runs after `by`, up to the end of the statement of
+  /// `compound` that it is in, leaves `slot` alone: `for (n = l->head; n; n =
+  /// next) { next = n->next; free(n); }`, `if ((n = l->head)) free(n);`.
+  [[nodiscard]] bool restKeepsAway(const clang::Stmt *by,
+                                   const clang::CompoundStmt *compound,
+                                   const clang::Expr *slot) const {
+    const clang::Stmt *child = by;
+    for (const clang::Stmt *parent = parents.getParent(child);
+         parent != nullptr && parent != compound;
+         child = parent, parent = parents.getParent(child)) {
+      if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(parent)) {
+        if (child != branch->getThen() && child != branch->getElse() &&
+            (!leavesAlone(branch->getThen(), slot) ||
+             !leavesAlone(branch->getElse(), slot)))
+          return false;
+      } else if (const auto *loop = llvm::dyn_cast<clang::ForStmt>(parent)) {
+        if (child != loop->getInit() || !leavesAlone(loop->getCond(), slot) ||
+            !leavesAlone(loop->getInc(), slot) ||
+            !leavesAlone(loop->getBody(), slot))
+          return false;
+      } else if (llvm::isa<clang::WhileStmt, clang::DoStmt, clang::SwitchStmt,
+                           clang::ReturnStmt>(parent)) {
+        return false;
+      } else if (llvm::isa<clang::Expr>(parent)) {
+        if (const auto *call = llvm::dyn_cast<clang::CallExpr>(parent);
+            call != nullptr && rowOf(*call).entry == nullptr)
+          return false;
+        for (const clang::Stmt *other : parent->children())
+          if (other != child && !leavesAlone(other, slot, /*library=*/true))
+            return false;
+      }
+    }
+    return true;
+  }
+
   /// The path of the member of `slot` that `lvalue` names, if it is one.
   [[nodiscard]] std::optional<Place> memberOf(const clang::Expr *lvalue,
                                               const clang::Expr *slot) const {
@@ -3975,8 +4073,11 @@ private:
           assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
           sameSlot(slot, assign->getLHS()))
         return true;
-    const auto [compound, statement] = statementOf(by);
-    if (compound == nullptr)
+    // (The CFG makes a statement of its own for each of several
+    // declarations: it has no parent.)
+    const clang::Stmt *from = parents.getParent(by) != nullptr ? by : slot;
+    const auto [compound, statement] = statementOf(from);
+    if (compound == nullptr || !restKeepsAway(from, compound, slot))
       return false;
     llvm::SmallVector<Place, 8> left;
     if (slot->getType()->isRecordType())
@@ -4023,7 +4124,9 @@ private:
             continue;
         }
       }
-      if (!keepsAway(next, slot))
+      if (!keepsAway(next, slot) &&
+          (!llvm::isa<clang::ForStmt, clang::WhileStmt>(next) ||
+           !leavesAlone(next, slot)))
         return false;
     }
     return false;
@@ -5539,8 +5642,11 @@ private:
       return false;
     const clang::VarDecl *variable = destination.place.root;
     const clang::Expr *slot = stripCasts(source);
+    // (A local that gives the block up before then, amendment 38, has it at
+    // once: the slot is what is wrong.)
     if (addressed.contains(variable) || assignedNext(slot, by) ||
-        !assignedLater(slot, by))
+        !assignedLater(slot, by) ||
+        (!isOwnerType(variable->getType()) && !foundLocals.contains(variable)))
       return false;
     BorrowState borrow = borrowOf(flow, source, *variable);
     borrow.slot = slotOf(value, source, *variable);
