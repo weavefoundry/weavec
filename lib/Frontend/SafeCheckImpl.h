@@ -287,6 +287,11 @@ struct OwnerSummary {
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> untouched;
   };
   std::array<Outcome, 3> outcomes;
+  /// The owners below what it gives each function as an owner (a parameter,
+  /// by its index) that are null whenever it does (RFC 0061 amendment 4).
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>,
+           std::set<std::vector<std::uintptr_t>>>
+      given;
 };
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
