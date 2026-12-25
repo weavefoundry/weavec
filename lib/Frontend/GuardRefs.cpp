@@ -96,6 +96,10 @@ constexpr llvm::StringLiteral ProgramFact = "weavec.program";
 /// unit an access with no fact has no scope of the domain, and merging it
 /// drops the other's.)
 constexpr llvm::StringLiteral OtherFact = "weavec.other";
+/// Amendment 22: a store, in a C unit, of a pointer that was compared with
+/// the bounds of the pointers it is made from: it is into (or at the end of)
+/// their block. It holds only alone.
+constexpr llvm::StringLiteral InsideFact = "weavec.inside";
 /// Amendment 15: a local a library function declared (on its `alloca`,
 /// which the inliner copies with its metadata).
 constexpr llvm::StringLiteral LibraryLocalKind = "weavec.refs.local";
@@ -104,6 +108,9 @@ constexpr llvm::StringLiteral LibraryLocalKind = "weavec.refs.local";
 constexpr llvm::StringLiteral MarkedAttribute = "weavec-marked";
 /// The mark's call until the guards are expanded (`expandMarks`).
 constexpr llvm::StringLiteral MarkName = "__weavec.mark";
+/// Verify mode's note that an owner holds the pointer (amendment 23): the
+/// monitor cannot tell an array of owners from one of references by its type.
+constexpr llvm::StringLiteral LinkMarkName = "__weavec.mark.link";
 
 /// Amendment 20: a mark recorded before inlining.
 constexpr llvm::StringLiteral EarlyMarkName = "__weavec.mark.early";
@@ -160,7 +167,7 @@ static bool ours(const llvm::MDNode *scope) {
 static bool isFact(const llvm::MDNode *scope) {
   const llvm::StringRef name = llvm::AliasScopeNode(scope).getName();
   return name == LinkFact || name == OwnFact || name == CopiedFact ||
-         name == ProgramFact || name == OtherFact;
+         name == ProgramFact || name == OtherFact || name == InsideFact;
 }
 
 /// The domain's scopes on `instruction`.
@@ -187,7 +194,18 @@ static bool hasFact(const llvm::Instruction &instruction,
 /// library's own.
 static bool storesLink(const llvm::StoreInst &store) {
   return (hasFact(store, LinkFact) || hasFact(store, OwnFact)) &&
-         !hasFact(store, OtherFact);
+         !hasFact(store, OtherFact) && !hasFact(store, InsideFact);
+}
+
+/// Whether `store`, and every store merged into it, is of a pointer into the
+/// block of the pointers it is made from.
+static bool storesInside(const llvm::Instruction *store) {
+  if (store == nullptr)
+    return false;
+  const llvm::SmallVector<const llvm::MDNode *, 2> scopes = scopesOf(*store);
+  return !scopes.empty() && llvm::all_of(scopes, [](const auto *scope) {
+    return llvm::AliasScopeNode(scope).getName() == InsideFact;
+  });
 }
 
 /// Whether `load`, or every load merged into it, is a link's.
@@ -492,6 +510,25 @@ static llvm::MemoryEffects markEffects() {
   return {llvm::IRMemLocation::TargetMem0, llvm::ModRefInfo::Mod};
 }
 
+/// The marker `name`, which expandMarks makes inline.
+static llvm::FunctionCallee markFunction(llvm::Module &ir,
+                                         llvm::StringRef name) {
+  llvm::LLVMContext &context = ir.getContext();
+  llvm::FunctionCallee callee = ir.getOrInsertFunction(
+      name, llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                    {llvm::Type::getInt64Ty(context)},
+                                    /*isVarArg=*/false));
+  if (auto *function = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+    function->setDoesNotThrow();
+    function->setDoesNotFreeMemory();
+    function->setWillReturn();
+    function->setNoSync();
+    function->setMemoryEffects(markEffects());
+    function->addFnAttr(llvm::Attribute::NoMerge);
+  }
+  return callee;
+}
+
 /// `__weavec.mark.early(ptr)`: a mark made before inlining (amendment 20).
 /// Unlike the mark's own call it takes the pointer, which it does not
 /// capture.
@@ -514,6 +551,11 @@ static llvm::FunctionCallee earlyMarkFunction(llvm::Module &ir) {
                                   context, llvm::CaptureInfo::none()));
   }
   return callee;
+}
+
+void markEarly(llvm::Instruction &before, llvm::Value *pointer) {
+  llvm::IRBuilder<> builder(&before);
+  builder.CreateCall(earlyMarkFunction(*before.getModule()), {pointer});
 }
 
 /// Amendment 20: the locals the checker says hold pointers in a class of the
@@ -723,6 +765,14 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
     call->replaceAllUsesWith(call->getArgOperand(0));
     call->eraseFromParent();
   }
+  // Amendment 23: the stores into owners that no member names.
+  for (llvm::Function &function : ir)
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (instruction.getMetadata(GivenMetadata) != nullptr) {
+        instruction.setMetadata(GivenMetadata, nullptr);
+        if (!hasFact(instruction, LinkFact))
+          addScope(instruction, link);
+      }
   linkByTags(ir, link);
   keepHolders(ir);
   for (llvm::Function &function : ir)
@@ -912,15 +962,33 @@ private:
     }
   }
 
-  /// Whether `value` is stored into memory in `call`'s block after it.
+  /// Whether `value` is stored into memory after `call`, on every path but
+  /// those on which a check of the store stops the program.
   [[nodiscard]] bool stored(const llvm::CallInst &call,
                             const llvm::Value &value) const {
-    for (const llvm::Instruction *next = call.getNextNode(); next != nullptr;
-         next = next->getNextNode())
+    constexpr unsigned Checks = 8;
+    const llvm::Instruction *next = call.getNextNode();
+    for (unsigned passed = 0; next != nullptr;) {
       if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(next);
           store != nullptr && store->getValueOperand() == &value &&
           !locals.only(store->getPointerOperand()) && !storesLink(*store))
         return true;
+      if (!next->isTerminator()) {
+        next = next->getNextNode();
+        continue;
+      }
+      const llvm::BasicBlock *only = nullptr;
+      for (const llvm::BasicBlock *after : llvm::successors(next)) {
+        if (llvm::isa<llvm::UnreachableInst>(after->getTerminator()))
+          continue;
+        if (only != nullptr)
+          return false;
+        only = after;
+      }
+      if (only == nullptr || ++passed > Checks)
+        return false;
+      next = &only->front();
+    }
     return false;
   }
 
@@ -935,6 +1003,13 @@ private:
         if (ledger() != nullptr)
           ++(hasFact(*store, OwnFact) ? ledger()->ownStores
                                       : ledger()->linkStores);
+        if (module.verify() && module.options.safe != nullptr &&
+            !module.options.safe->cxx && value->getType()->isPointerTy() &&
+            !llvm::isa<llvm::Constant>(value)) {
+          llvm::IRBuilder<> builder(store);
+          builder.CreateCall(markFunction(module.module, LinkMarkName),
+                             {builder.CreatePtrToInt(value, module.i64)});
+        }
         return;
       }
       markValue(*store, value, store);
@@ -1079,8 +1154,11 @@ private:
     } else if (llvm::isa<llvm::Argument, llvm::PtrToIntInst>(value)) {
       result = true;
     } else if (auto *call = llvm::dyn_cast<llvm::CallBase>(value)) {
-      // (An intrinsic computes; a function may return a structure's words.)
-      result = !llvm::isa<llvm::IntrinsicInst>(call);
+      // (An intrinsic computes; a function may return a structure's words. A
+      // bound passed to a callee, RFC 0056 §6, is no pointer to its block.)
+      const llvm::Function *callee = call->getCalledFunction();
+      result = !llvm::isa<llvm::IntrinsicInst>(call) &&
+               (callee == nullptr || callee->getName() != BoundMarker);
     } else if (auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
       llvm::SmallVector<const llvm::Value *, 4> objects;
       llvm::getUnderlyingObjects(load->getPointerOperand(), objects, nullptr,
@@ -1141,7 +1219,9 @@ private:
       return exemption(cast->getOperand(0), at, seen);
     if (const auto *gep = llvm::dyn_cast<llvm::GEPOperator>(value)) {
       // (Stepped within its block, a pointer marks the block it came from.)
-      if (!gep->isInBounds())
+      // (Safe code's arithmetic wraps, RFC 0051, and is compared with the
+      // bounds where it is stored.)
+      if (!gep->isInBounds() && !storesInside(at))
         return Exemption::None;
       return exemption(gep->getPointerOperand(), at, seen);
     }
@@ -1455,7 +1535,7 @@ private:
     llvm::Value *address = value->getType()->isPointerTy()
                                ? builder.CreatePtrToInt(value, module.i64)
                                : builder.CreateZExtOrTrunc(value, module.i64);
-    builder.CreateCall(markFunction(module.module), {address});
+    builder.CreateCall(markFunction(module.module, MarkName), {address});
     ++made;
     if (const llvm::MDNode *member = at.getMetadata(MemberKind);
         member != nullptr && ledger() != nullptr)
@@ -1467,29 +1547,9 @@ private:
 
 } // namespace
 
-llvm::FunctionCallee markFunction(llvm::Module &ir) {
-  llvm::LLVMContext &context = ir.getContext();
-  llvm::FunctionCallee callee = ir.getOrInsertFunction(
-      MarkName, llvm::FunctionType::get(llvm::Type::getVoidTy(context),
-                                        {llvm::Type::getInt64Ty(context)},
-                                        /*isVarArg=*/false));
-  if (auto *function = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
-    function->setDoesNotThrow();
-    function->setDoesNotFreeMemory();
-    function->setWillReturn();
-    function->setNoSync();
-    function->setMemoryEffects(markEffects());
-    function->addFnAttr(llvm::Attribute::NoMerge);
-  }
-  return callee;
-}
-
-void expandMarks(llvm::Module &ir) {
-  for (const llvm::StringRef name : {EarlyMarkName, HolderName})
-    if (llvm::Function *used = ir.getFunction(name);
-        used != nullptr && used->use_empty())
-      used->eraseFromParent();
-  llvm::Function *marker = ir.getFunction(MarkName);
+/// The calls of `name`, made inline.
+static void expandMarks(llvm::Module &ir, llvm::StringRef name) {
+  llvm::Function *marker = ir.getFunction(name);
   if (marker == nullptr)
     return;
   llvm::LLVMContext &context = ir.getContext();
@@ -1503,6 +1563,7 @@ void expandMarks(llvm::Module &ir) {
     if (auto *call = llvm::dyn_cast<llvm::CallInst>(user))
       calls.push_back(call);
   //   if (p - heap.base < heap.marked) marks[(p - heap.base) >> 4] = 1;
+  // (A link's: 4 there, where nothing is.)
   for (llvm::CallInst *call : calls) {
     llvm::IRBuilder<> builder(call);
     llvm::Value *address = call->getArgOperand(0);
@@ -1520,11 +1581,28 @@ void expandMarks(llvm::Module &ir) {
         inside.CreateLoad(i64, inside.CreateConstGEP1_64(i8, heap, HeapMarks));
     llvm::Value *byte = inside.CreateIntToPtr(
         inside.CreateAdd(marks, inside.CreateLShr(offset, 4)), ptr);
-    inside.CreateStore(llvm::ConstantInt::get(i8, 1), byte);
+    if (name == LinkMarkName) {
+      llvm::Value *before = inside.CreateLoad(i8, byte);
+      inside.CreateStore(inside.CreateSelect(inside.CreateIsNull(before),
+                                             llvm::ConstantInt::get(i8, 4),
+                                             before),
+                         byte);
+    } else {
+      inside.CreateStore(llvm::ConstantInt::get(i8, 1), byte);
+    }
     call->eraseFromParent();
   }
   if (marker->use_empty())
     marker->eraseFromParent();
+}
+
+void expandMarks(llvm::Module &ir) {
+  for (const llvm::StringRef name : {EarlyMarkName, HolderName})
+    if (llvm::Function *used = ir.getFunction(name);
+        used != nullptr && used->use_empty())
+      used->eraseFromParent();
+  for (const llvm::StringRef name : {MarkName, LinkMarkName})
+    expandMarks(ir, name);
 }
 
 void widenScopes(llvm::Function &function) {
@@ -1543,6 +1621,25 @@ void widenScopes(llvm::Function &function) {
                      [](const llvm::MDNode *each) { return !isFact(each); }))
       addScope(instruction, own);
   }
+}
+
+void staysInBlock(llvm::StoreInst &store) {
+  if (!scopesOf(store).empty())
+    return;
+  llvm::MDBuilder builder(store.getContext());
+  llvm::MDNode *domain = builder.createAnonymousAliasScopeDomain(ScopeDomain);
+  llvm::MDNode *inside =
+      llvm::MDNode::get(store.getContext(),
+                        builder.createAnonymousAliasScope(domain, InsideFact));
+  addScope(store, inside);
+  // (And the mark recorded beside it, amendment 20.)
+  for (llvm::Instruction *before = store.getPrevNode(); before != nullptr;
+       before = before->getPrevNode())
+    if (auto *call = llvm::dyn_cast<llvm::CallInst>(before);
+        call != nullptr && isEarlyMark(*call) &&
+        call->getArgOperand(0) == store.getValueOperand() &&
+        scopesOf(*call).empty())
+      addScope(*call, inside);
 }
 
 void markReferences(ModuleContext &module, llvm::Function &function) {

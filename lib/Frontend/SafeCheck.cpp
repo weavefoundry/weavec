@@ -16,6 +16,7 @@
 
 #include "weavec/Frontend/SafeCheck.h"
 
+#include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
@@ -559,6 +560,12 @@ core::LibraryMatch rowOf(const clang::CallExpr &call) {
       .value_or(core::LibraryMatch{});
 }
 
+bool asksObjectSize(const clang::CallExpr &call) {
+  const unsigned id = call.getBuiltinCallee();
+  return id == clang::Builtin::BI__builtin_object_size ||
+         id == clang::Builtin::BI__builtin_dynamic_object_size;
+}
+
 bool resultPointsInto(const clang::CallExpr &call, unsigned index) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
   if (callee == nullptr || index >= call.getNumArgs())
@@ -755,6 +762,58 @@ const clang::Expr *resultArgument(const clang::CallExpr &call) {
     if (resultPointsInto(call, i))
       return call.getArg(i);
   return nullptr;
+}
+
+/// Whether every member of `record`, at any depth, is a plain number or
+/// pointer where its type's alignment puts it.
+static bool plainMembers(const clang::ASTContext &ast,
+                         const clang::RecordDecl &record) {
+  if (record.hasAttr<clang::PackedAttr>() || record.hasFlexibleArrayMember())
+    return false;
+  if (const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(&record);
+      cxx != nullptr && cxx->getNumBases() != 0)
+    return false;
+  return llvm::all_of(record.fields(), [&](const clang::FieldDecl *field) {
+    if (field->isUnnamedBitField() || field->hasAttr<clang::PackedAttr>() ||
+        field->hasAttr<clang::NoUniqueAddressAttr>())
+      return false;
+    const clang::QualType type = ast.getBaseElementType(field->getType());
+    if (const clang::RecordDecl *inner = type->getAsRecordDecl())
+      return !inner->field_empty() && plainMembers(ast, *inner);
+    return type->isIntegralOrEnumerationType() || type->isPointerType() ||
+           type->isReferenceType() ||
+           type->isSpecificBuiltinType(clang::BuiltinType::Float) ||
+           type->isSpecificBuiltinType(clang::BuiltinType::Double);
+  });
+}
+
+/// PointerBounds::slots of a parameter of type `type`: what the C ABIs of
+/// x86-64 and AArch64 say of a struct passed by value.
+static unsigned argumentSlots(const clang::ASTContext &ast,
+                              clang::QualType type) {
+  if (type->isAnyComplexType())
+    return 0;
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  if (record == nullptr)
+    return 1;
+  const clang::RecordDecl *definition = record->getDefinition();
+  if (definition == nullptr)
+    return 0;
+  if (const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(definition);
+      cxx != nullptr && !cxx->canPassInRegisters())
+    return 1;
+  const auto bytes =
+      static_cast<std::uint64_t>(ast.getTypeSizeInChars(type).getQuantity());
+  if (bytes > 16)
+    return 1;
+  const llvm::Triple &triple = ast.getTargetInfo().getTriple();
+  const bool x86 =
+      triple.getArch() == llvm::Triple::x86_64 && !triple.isOSWindows();
+  if (definition->field_empty() || !(x86 || triple.isAArch64()) ||
+      !plainMembers(ast, *definition) ||
+      ast.getTypeAlignInChars(type).getQuantity() > 8)
+    return 0;
+  return x86 && bytes > 8 ? 2 : 1;
 }
 
 namespace {
@@ -1045,6 +1104,7 @@ public:
       PointerBounds bounds =
           boundsOf(function, parameter->getType(), parameter->getLocation());
       bounds.lifetimeBound = parameter->hasAttr<clang::LifetimeBoundAttr>();
+      bounds.slots = argumentSlots(ast, parameter->getType());
       table.parameters.push_back(bounds);
     }
     table.result =
@@ -1561,6 +1621,10 @@ public:
 
   // RecursiveASTVisitor's names.
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  bool TraverseCallExpr(clang::CallExpr *call) {
+    return asksObjectSize(*call) ||
+           clang::RecursiveASTVisitor<FunctionCheck>::TraverseCallExpr(call);
+  }
   bool VisitArraySubscriptExpr(clang::ArraySubscriptExpr *subscript) {
     const clang::Expr *base = subscript->getBase();
     if (cxx && base->getType()->isPointerType() && noElement(base))
@@ -2933,6 +2997,9 @@ private:
           origins.insert(member->getMemberDecl());
         else
           origins.insert(base.begin(), base.end());
+      } else if (e->getType()->isPointerType()) {
+        // (A pointer that is no WEAVEC_BORROWED one was not given a borrow,
+        // whatever the members beside it hold.)
       } else if (!member->isArrow() || holdsBorrowed(e->getType(), ast)) {
         addOrigins(member->getBase(), origins);
       }
@@ -4253,10 +4320,12 @@ private:
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e))
       return cast->getCastKind() != clang::CK_ArrayToPointerDecay &&
              heldWithin(cast->getSubExpr(), parameter, seen);
+    // (Of a struct in it, what the struct's own WEAVEC_BORROWED fields hold.)
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
-      return hasAnnotation(
-                 annotationsOf(member->getMemberDecl()->getType(), ast),
-                 BorrowedAnnotation) &&
+      return (e->getType()->isRecordType() ||
+              hasAnnotation(
+                  annotationsOf(member->getMemberDecl()->getType(), ast),
+                  BorrowedAnnotation)) &&
              fieldOfParameter(member) == &parameter;
     if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
       const auto *local = llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
@@ -4406,19 +4475,26 @@ private:
                       const clang::Expr *into = nullptr) {
     const Origins origins = originsOf(value);
     if (origins.empty() ||
+        // (An owner of a local struct: ownership's rules say what it may be
+        // given, `owner-source`; RFC 0043 amendment 105.)
+        (keeper != nullptr &&
+         hasAnnotation(annotationsOf(keeper->getType(), ast),
+                       OwnedAnnotation)) ||
         (into != nullptr &&
          hasAnnotation(annotationsOf(into->getType(), ast), OwnedAnnotation) &&
          ownedSomewhere(value)))
       return;
     llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
     if (const clang::ParmVarDecl *parameter =
-            into == nullptr || !value->getType()->isPointerType()
+            into == nullptr || (!value->getType()->isPointerType() &&
+                                !value->getType()->isRecordType())
                 ? nullptr
                 : fieldOfParameter(into);
         parameter != nullptr && heldWithin(value, *parameter, seen)) {
       const auto *member =
           llvm::cast<clang::MemberExpr>(into->IgnoreParenImpCasts());
-      if (hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
+      if (value->getType()->isRecordType() ||
+          hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
                         BorrowedAnnotation))
         return;
       keeper = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
@@ -4941,7 +5017,9 @@ private:
     if (!isLibrary(callee))
       return cxxTable(callee);
     FunctionBounds table;
-    table.parameters.resize(callee.getNumParams());
+    for (const clang::ParmVarDecl *parameter : callee.parameters())
+      table.parameters.push_back(
+          {.slots = argumentSlots(ast, parameter->getType())});
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
     if (method == nullptr)
       return table;
@@ -5702,6 +5780,15 @@ public:
         pointersAt(function->getReturnType(), 0, ast,
                    out->resultPointers[function->getName()]);
     }
+    // (Done where the unit's code is made too, `markTypes`; a check of the
+    // syntax makes none.)
+    if (!ast.getLangOpts().CPlusPlus) {
+      for (const clang::FunctionDecl *function : safe)
+        findElementOwners(*function);
+      if (out->survey)
+        for (const auto &[function, index] : guarded)
+          findElementOwners(*function);
+    }
     if (!safe.empty() || (out->survey && !guarded.empty()))
       checkGlobalInits(ast.getTranslationUnitDecl(), ast,
                        /*surveyed=*/safe.empty());
@@ -5710,6 +5797,7 @@ public:
     OwnerSummaries summaries;
     for (const clang::FunctionDecl *function : safe) {
       owner = ownerOf(*function, false);
+      const unsigned before = unsettled;
       FunctionCheck(
           ast, *function, *out,
           [this](clang::SourceLocation at, llvm::StringRef rule,
@@ -5728,6 +5816,7 @@ public:
           summaries, &fixes());
       // RFC 0054 §3.2: tagged unions' rules.
       checkTaggedUnions(ast, *function, typeReport(), &fixes());
+      reportChecked(*function, before);
     }
     // RFC 0047 §7: the guarded functions, as if they were safe; what the
     // ownership rules record of a function goes to a copy of the unit.
@@ -5741,6 +5830,7 @@ public:
           scratch.definedSafe.insert(function->getName());
       for (const auto &[function, index] : guarded) {
         owner = ownerOf(*function, true);
+        const unsigned before = unsettled;
         FunctionCheck(
             ast, *function, *out,
             [this](clang::SourceLocation at, llvm::StringRef rule,
@@ -5757,9 +5847,11 @@ public:
             },
             summaries, &fixes());
         checkTaggedUnions(ast, *function, typeReport(), &fixes());
+        reportChecked(*function, before);
       }
     }
     owner.reset();
+    reportObjects(ast, fixes());
     finishTypes(ast);
     finish();
   }
@@ -5767,6 +5859,7 @@ public:
 private:
   /// RFC 0054 §2.3: the marks of the unit's safe functions.
   std::unique_ptr<TypeMarks> typeMarks;
+  std::unique_ptr<UnfollowedChanges> changes;
   /// RFC 0058 §4.1: the library's structure, as its classes are defined.
   std::unique_ptr<LibraryStructure> structure;
 
@@ -5843,6 +5936,8 @@ private:
         ast.getSourceManager().isInSystemHeader(function.getLocation()))
       return;
     const bool safe = safeToMark(function);
+    if (safe && !ast.getLangOpts().CPlusPlus)
+      findElementOwners(function);
     if (!typeMarks) {
       typeMarks = std::make_unique<TypeMarks>(function.getASTContext(), *out);
       if (compiler.hasSema())
@@ -5855,9 +5950,19 @@ private:
               /*DefinitionRequired=*/true);
         };
     }
+    // RFC 0062: found in the code as it was written, marked after the rest.
+    const bool follows = safe && out->fast && !ast.getLangOpts().CPlusPlus;
+    if (follows) {
+      if (!changes)
+        changes = std::make_unique<UnfollowedChanges>(function.getASTContext(),
+                                                      *out, *typeMarks);
+      changes->find(function);
+    }
     if (safe)
       typeMarks->mark(function);
     typeMarks->limitCalls(function);
+    if (follows)
+      changes->mark(function);
   }
 
   /// After the rules: the marks again, those of the functions whose code is
@@ -5867,6 +5972,10 @@ private:
       return;
     if (!typeMarks)
       typeMarks = std::make_unique<TypeMarks>(ast, *out);
+    if (changes)
+      changes->decide();
+    else if (ast.getLangOpts().CPlusPlus && out->fast)
+      addCxxLeads(ast, *out);
     typeMarks->redo();
     for (const clang::MemberExpr *member : out->starts)
       typeMarks->compare(*member);
@@ -5874,6 +5983,9 @@ private:
     for (const clang::BinaryOperator *assign : out->unlinks)
       typeMarks->compare(*assign);
     out->unlinks.clear();
+    for (const clang::BinaryOperator *assign : out->gives)
+      typeMarks->given(*assign);
+    out->gives.clear();
     for (const clang::CallExpr *copy : out->closes)
       typeMarks->closes(*copy);
     out->closes.clear();
@@ -6004,6 +6116,13 @@ private:
   /// An error that names its rule, with the note that says what to write
   /// (at `noteAt` when given: where the error's cause is). The first error
   /// of a compile says how to read the rule's explanation (RFC 0043 §12).
+  /// RFC 0061 amendment 22: for the fixes of other files: no rule asks
+  /// `function` for what its declaration does not say; a leak alone does not.
+  void reportChecked(const clang::FunctionDecl &function, unsigned before) {
+    if (unsettled == before && function.isExternallyVisible())
+      fixes().report(fixes().factOf("checked", function));
+  }
+
   void report(clang::SourceLocation at, llvm::StringRef rule,
               llvm::StringRef message, llvm::StringRef fix,
               clang::SourceLocation noteAt = {}) {
@@ -6024,6 +6143,8 @@ private:
     }
     const std::optional<FixPlanner::Note> fixed =
         fixes().attach(at, error, owner ? owner->function : nullptr);
+    if (rule != "owner-leak" && !rule.starts_with(rule::Found))
+      ++unsettled;
     // RFC 0056 §8: a found bound is listed, once for each place, with the
     // rule that `-fweavec-safe-bounds=declared` reports there.
     if (rule.consume_front(rule::Found)) {
@@ -6130,6 +6251,8 @@ private:
   /// places, each recorded once; the errors printed, and those with a fix.
   std::optional<ErrorOwner> owner;
   std::set<std::pair<clang::SourceLocation::UIntTy, std::string>> surveyedAt;
+  /// The errors so far that ask a declaration for something (`reportChecked`).
+  unsigned unsettled = 0;
   std::set<std::pair<clang::SourceLocation::UIntTy, std::string>> foundAt;
   unsigned printed = 0;
   unsigned printedFixes = 0;

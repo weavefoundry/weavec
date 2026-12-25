@@ -1001,10 +1001,7 @@ const SafeUnit::Contract *contractOf(const ModuleContext &module,
                                                        : &found->second;
 }
 
-/// Whether a mangled name is a function's of the C++ standard library:
-/// namespace `std`'s, or a member's of one of the classes the Itanium ABI
-/// abbreviates (`std::string` before C++11's, the narrow streams).
-static bool namesStandardLibrary(llvm::StringRef name) {
+bool namesStandardLibrary(llvm::StringRef name) {
   if (!name.consume_front("_Z"))
     return false;
   if (name.consume_front("N"))

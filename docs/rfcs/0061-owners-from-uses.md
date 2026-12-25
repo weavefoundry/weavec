@@ -408,6 +408,86 @@ written by hand.
     whose owners the function leaves to a function of another file to release,
     asks for `WEAVEC_DROPS` on that function's parameter too; the first was
     withdrawn before. Test `test/Driver/safe-fix-drops.c`.
+19. **RFC 0062, and what a program in eight files taught.** Amendment 6 asked for
+    `WEAVEC_LIFETIMEBOUND` at errors that RFC 0062 took away, and is gone with
+    them. `free_values(&c->constants); chunk_init(c);`, where `free_values` is a
+    function of another file, asks for `WEAVEC_DROPS` on its parameter, as a
+    `return` after it does. A fix is blamed for an error by a name the error
+    quotes only if no fix wrote what the error is about: `Parser::chunk` was
+    withdrawn for an error about the parameter `chunk` of another function. Test
+    `test/Convert/bytecode-vm.test`.
+20. **A fix that rests on what another file shows.** `append(parent, b);
+    return b;` wants `WEAVEC_OWNED WEAVEC_ESCAPES` on `append`'s parameter
+    (RFC 0043 amendment 100), if its body keeps the block below `parent`,
+    which only the file that defines it can say. Each unit reports such facts
+    of the functions it defines in its ledger (`evidence`, level `fact`), and
+    a choice may name the facts it rests on (`rests`). The fixer writes it, as
+    likely, when a unit of the project reports all of them, with that file as
+    its evidence; where none does (the file is not in the project, or changed
+    since), it stays a choice. Test `test/Driver/safe-fix-kept.c`.
+21. **An owner's result that is none.** In the same program, the function that
+    returns `b` was given `WEAVEC_OWNED` on its result in the round before,
+    when `append` did not take the block yet. The error of the `return` (given
+    up again) names the function now, so that the annotation is judged as any
+    owner is (§6) and taken out.
+22. **A release after a call of another file's function.** `free(bytes);`
+    before a `return` is likely if nothing may keep the block (§3), and a
+    function that only a prototype shows may: its declaration says so
+    (`WEAVEC_ESCAPES`, `WEAVEC_OWNED`) only once `weavec fix` has written it.
+    A unit reports the fact `checked` of a function in which the rules have
+    nothing to say but leaks; the release rests on it for each such function
+    that the block was given to. It is written last, when no other fix is
+    left: until then, what the function needs may not be on its declaration.
+23. **Null after a call that took the block, for one that fills it again.**
+    `archive_close(a); … archive_open(&a, …);`: `a = NULL;` after the first,
+    if nothing reads `a` between.
+24. **A member released with its struct.** `free(w);` where `w->out.data` may
+    own a block since a known place, and nothing else was given it:
+    `buffer_free(&w->out);` before it, where a function of the program
+    releases what such a member owns (`WEAVEC_DROPS`), or `free(w->name);`.
+25. **A member moved out before a call that initializes its struct.** `*bytes
+    = w->out.data; buffer_init(&w->out);`: `w->out.data = NULL;` between, if
+    the file that defines `buffer_init` reports that it reads nothing there
+    (the fact `initializes`: RFC 0043 amendment 25).
+26. **`WEAVEC_WHEN` on one more member.** Where the file that wrote
+    `WEAVEC_TAGGED_BY` does not read a member, one that reads it under a test
+    of the tag writes its `WEAVEC_WHEN`.
+27. **Whether a struct's members were initialized.** `free(st->table);
+    st->table = next(p);` is likely only if `st->table` holds null or a
+    block. It does in a function that read it before; now also where every
+    unit makes the objects of the struct's type zeroed or with a value
+    (`calloc`, `= {0}`, `memset`, an assignment of the whole): a unit reports
+    `zeroed` for such an object's type and those of its members, and `raw` for
+    another object, and one `raw` leaves the choice.
+28. **An owner assigned inside a condition.** `if (!(st->name = next(p)))
+    return -1;`: `free(st->name); st->name = NULL;` before the statement: null
+    where a test before the assignment ends the statement.
+29. **An owner given beside what holds it.** `parse(&ps, ps.doc->root)` is
+    `call-alias`: `parse` could release the tree through `ps`. Where its body,
+    and those it gives `ps->doc` to, never name `root`, it is taken out for
+    the call: `struct block *root = ps.doc->root; ps.doc->root = NULL;
+    parse(&ps, root); ps.doc->root = root;`. A function of another file is
+    asked by the fact `untouched` (of its parameter and member); since its
+    declaration does not say it, `if (ps.doc->root) abort();` stands before
+    the owner is put back.
+30. **A call that puts a block over what a member holds.** `set_name(r, s);`,
+    where `set_name` assigns `r->name` with no look at it:
+    `free(r->name); r->name = NULL;` before the call, likely where a block is
+    known to have been put there, or by the facts of 27.
+
+    Tests of 22 to 30: `test/Driver/safe-fix-other-files.c`,
+    `test/Driver/safe-fix-inside.c`, and the programs in `test/Convert/`.
+
+31. **A function that fills what it empties.** `ensure(p, n)` grows `p->buffer`
+    and, where it cannot, frees it and leaves null in it. That was read as a
+    function that empties the member, so that the fixer wrote `if (p.buffer)
+    abort();` before each call that prints: a program that stops on its first
+    character. A function that also puts a block in the member does not empty
+    it, and no such stop is written before a statement that reads the member or
+    calls what empties it. And a stop, a release or a clearing after which the
+    rules ask for the same text again, right behind it, ended nothing: it is
+    withdrawn (`again` in the log) and not written eleven times over. Test
+    `test/Driver/safe-fix-buffer.c`.
 
 ## Measured gates
 

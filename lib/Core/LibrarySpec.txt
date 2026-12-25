@@ -144,7 +144,10 @@
 #                    malloc, 1 new, 2 new[], and 4 nothrow), calloc_typed
 #                    (count, size, record), realloc_typed (section 3: the
 #                    block, size, record and the site of the row's wrapper,
-#                    in place of the wrapper); and a release by safe code
+#                    in place of the wrapper), strdup_typed (the string,
+#                    record) and strndup_typed (the string, the count,
+#                    record), whose F, 8, says that the blocks are `char`s,
+#                    which Clang does not infer; and a release by safe code
 #                    becomes give (the block, its size or all ones, the
 #                    form F, the site) in place of the row's wrapper.
 #   chk(A: c0, c1, ...)
@@ -353,8 +356,9 @@ canonicalize_file_name (r:str:null-ok) -> ptr:owned;
 realpath (r:str:null-ok, w:null-ok) -> ptr:of(a1) wrapper(realpath) \
     chk(__realpath_chk:0,1,size);
 
-strdup (r:str) -> ptr:owned;
-strndup (r:bytes(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> ptr:owned;
+strdup (r:str) -> ptr:owned typed(strdup_typed, 8);
+strndup (r:bytes(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> ptr:owned \
+    typed(strndup_typed, 8);
 
 wcsdup (r:str) -> ptr:owned wide;
 

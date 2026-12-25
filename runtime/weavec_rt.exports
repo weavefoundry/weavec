@@ -7,6 +7,7 @@
 
 # The entry points of weavec_rt.h.
 __weavec_rt_accept
+__weavec_rt_add_leads
 __weavec_rt_alloc
 __weavec_rt_alloc_typed
 __weavec_rt_alloca_poison
@@ -65,11 +66,13 @@ __weavec_rt_gmtime_r
 __weavec_rt_guard
 __weavec_rt_guard_jump
 __weavec_rt_heap
+__weavec_rt_held
 __weavec_rt_if_indextoname
 __weavec_rt_inet_ntop
 __weavec_rt_inet_pton
 __weavec_rt_jump
 __weavec_rt_landed
+__weavec_rt_leads
 __weavec_rt_libcpp_verbose_abort
 __weavec_rt_library_assertion
 __weavec_rt_limit_fail
@@ -112,10 +115,12 @@ __weavec_rt_strcasecmp
 __weavec_rt_strcat
 __weavec_rt_strcmp
 __weavec_rt_strcpy
+__weavec_rt_strdup_typed
 __weavec_rt_string_entry
 __weavec_rt_strlen
 __weavec_rt_strncasecmp
 __weavec_rt_strncmp
+__weavec_rt_strndup_typed
 __weavec_rt_strtod
 __weavec_rt_strtof
 __weavec_rt_strtoimax

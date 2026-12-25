@@ -1067,6 +1067,15 @@ building it and from what the gates found. They override the body.
     pointer. What the pointers of the stored struct can point to is asked as
     a plain pointer's pointee is. Test
     `test/Safe/cxx-switching-structs.cpp`.
+23. **`strdup` and `strndup` are typed (§2).** Clang infers no type for a call
+    that names no size, so each copy of a string came from the shared arena
+    and went back through the quarantine: three of four releases of a
+    key-value store. Their rows now say that their blocks are of `char`
+    (`typed(strdup_typed, 8)`), and the runtime copies the string into a block
+    of the unit's pool of `char`, which is the one that its
+    `malloc(length + 1)` takes from. `asprintf`, `getline` and `wcsdup` stay
+    untyped. Tests `test/Guards/ir-pools-strings.c`, `rt_test`
+    `typed-strings`.
 
 ## Measured gates
 

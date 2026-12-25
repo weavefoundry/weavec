@@ -227,6 +227,30 @@ void list_drop(struct list *l, int value) {
 }
 ```
 
+A local array whose elements the function frees owns them, also with no annotation:
+
+```c accepted
+int longest(const char *WEAVEC_NULL_TERMINATED const *WEAVEC_COUNTED_BY(n) words, int n) {
+  char **copies = malloc((size_t)n * sizeof *copies);
+  int best = 0, made = 0;
+  if (!copies)
+    return -1;
+  for (int i = 0; i < n; i++) {
+    char *copy = strdup(words[i]);
+    if (!copy)
+      break;
+    copies[made++] = copy;
+  }
+  for (int i = 0; i < made; i++)
+    if ((int)strlen(copies[i]) > best)
+      best = (int)strlen(copies[i]);
+  for (int i = 0; i < made; i++)
+    free(copies[i]);
+  free(copies);
+  return best;
+}
+```
+
 <!-- since 0.26.0 -->
 
 In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, and a node in the middle of a list is taken out through a pointer to the link.
@@ -285,7 +309,7 @@ int map_set(struct map *m, const char *WEAVEC_NULL_TERMINATED key,
 In version %VERSION%, the caller cannot change what the entry owns, which is [owner-path](/reference/rules/owner-path/). There, the function that replaces a value does its own search.
 <!-- /since -->
 
-Without the mark, or when the parameter is a pointer to `const`, the caller can only read the entry.
+With the mark, the compiler knows that a change of the map ends the entry, and rejects a use of `e` after it. Without it, the caller can still change the entry, but such a use is found only when the program runs. See [What a call may free](#what-a-call-may-free).
 
 ## Pointers a function keeps
 
@@ -305,6 +329,27 @@ struct node *second(struct node *n WEAVEC_LIFETIMEBOUND) {
 ```
 
 An argument that is kept must not point into the stack. A guarded caller that passes the address of a local is stopped with `stack-escape`. In a safe caller, the compiler puts the local on the heap instead.
+
+A function that takes a block and stores it below another argument can say both. The caller can then go on using the block, until something changes what it was added to:
+
+```c accepted
+#include <stdlib.h>
+
+struct item { int type; struct item *WEAVEC_OWNED next; };
+
+void append(struct item *list, struct item *WEAVEC_OWNED WEAVEC_ESCAPES n);
+
+struct item *add(struct item *list WEAVEC_LIFETIMEBOUND, int type) {
+  struct item *n = calloc(1, sizeof *n);
+  if (!n)
+    return NULL;
+  append(list, n);
+  n->type = type;
+  return n;
+}
+```
+
+The file that defines `append` is checked for it: the block must be below another parameter on every path, whatever the function returns. In one file, the compiler sees this without the annotation.
 
 A struct that lives on the stack and holds a borrowed pointer, such as a cursor over some text, marks the field `WEAVEC_BORROWED`:
 
@@ -353,7 +398,7 @@ In version %VERSION%, loading the stale reference stops the program in both buil
 
 If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
 
-A reference can be read, but not used to take away or replace what an object owns ([`owner-path`](/reference/rules/owner-path/)). You may give a block to an owner that is empty through one, so a queue can keep a `tail`:
+You may change what an object owns through a reference, so a queue can keep a `tail`:
 
 <!-- since 0.26.0 -->
 
@@ -440,6 +485,34 @@ void list_remove(struct list *l, struct node *n) {
 - To move a node to the front, as an LRU cache does, take it out and then prepend it in the same way as above.
 - A `static void detach(struct list *l, struct node *n)` may take the node out and do nothing more. The node is then its caller's, to free or to attach again. If other files call the function, let it return the node as `struct node *WEAVEC_OWNED`.
 
+<!-- /since -->
+
+## What a call may free
+
+The rules follow what a function does to the pointers it is given. If `logout(r->app)` came before the last line here, that line would be a [`stale-borrow`](/reference/rules/stale-borrow/) error. A change can also arrive through another pointer to the same object, a global, or a context that a callback was given:
+
+```c accepted
+struct user { int id; };
+struct app { struct user *WEAVEC_OWNED current; };
+struct request { struct app *app; };
+void logout(struct app *app); // frees the user
+
+void handle(struct request *r, struct app *app) {
+  const struct user *was = r->app->current;
+  if (!was)
+    return;
+  logout(app);
+  printf("bye %d\n", was->id); // prints 0 if 'r->app' is 'app'
+}
+```
+
+This compiles, and it is safe: `was` can only read its own block. The fast build clears the block when it is freed, and does not reuse it while a function further up still has a pointer to it, so the program prints 0. The checked build stops there with `heap-use-after-free`.
+
+The program is still wrong, as it would be in Java if `logout` had emptied the user. Test with the checked build to find such places, and copy what you need before the call.
+
+<!-- since 0.26.0 -->
+
+In version %VERSION%, a change through `r->app` is an [`owner-path`](/reference/rules/owner-path/) error, and a change through another pointer to the same object could let the fast build reuse the block.
 <!-- /since -->
 
 ## Blocks that live until the program ends

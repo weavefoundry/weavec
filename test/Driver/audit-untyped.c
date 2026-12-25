@@ -13,7 +13,7 @@
 // UNTYPED-NEXT: {{^}}  a.c:[[#@LINE+16]]: job_name (no typed form){{$}}
 // UNTYPED-NOT: job_
 #include <stdlib.h>
-#include <string.h>
+#include <stdio.h>
 #include <weavec.h>
 
 struct job {
@@ -26,6 +26,9 @@ struct job *WEAVEC_OWNED job_new(void) { return malloc(sizeof(struct job)); }
 
 #ifdef UNTYPED
 char *WEAVEC_OWNED job_name(const char *WEAVEC_NULL_TERMINATED name) {
-  return strdup(name);
+  char *copy = aligned_alloc(16, 32);
+  if (copy)
+    snprintf(copy, 32, "%s", name);
+  return copy;
 }
 #endif

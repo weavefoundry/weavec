@@ -326,7 +326,48 @@ struct __weavec_rt_type {
   uint64_t cache;
   const struct __weavec_rt_layout *layout;
   uint64_t type;
+  /* RFC 0062 section 2: the types that its blocks hold, a bit each. */
+  uint64_t holds;
 };
+/* RFC 0062 section 4: the types that the calling thread's functions borrow
+ * by a path that no rule follows while what they called runs, which sets and
+ * restores them: `types`, whatever releases them, and `globals`, if it may
+ * have found them through a global. A typed release of a block that holds one
+ * waits for a sweep. */
+struct __weavec_rt_held_t {
+  uint64_t types;
+  uint64_t globals;
+  /* RFC 0056 amendment 51: grows whenever the thread ends or resizes a block,
+   * and after what may show it that another thread did. A bound found before
+   * is not one now. */
+  uint64_t ended;
+};
+WEAVEC_RT_API extern __thread struct __weavec_rt_held_t __weavec_rt_held;
+/* What each struct leads to, by the number of its type's bit, for the units
+ * that do not define it: the types of the blocks that it owns; all that it
+ * and they hold; and all that is changed through what they refer to. Each
+ * unit adds its own as the program starts. */
+struct __weavec_rt_leads_t {
+  uint64_t owned[64];
+  uint64_t below[64];
+  uint64_t beyond[64];
+};
+WEAVEC_RT_API extern struct __weavec_rt_leads_t __weavec_rt_leads;
+/* Some types, and those that the table says of some structs. */
+struct __weavec_rt_types {
+  uint64_t bits;
+  uint64_t owned;
+  uint64_t below;
+  uint64_t beyond;
+};
+struct __weavec_rt_lead {
+  uint64_t type; /* Its bit; 0: the unit's globals (`below` alone). */
+  struct __weavec_rt_types owned;
+  struct __weavec_rt_types below;
+  struct __weavec_rt_types beyond;
+};
+WEAVEC_RT_API void __weavec_rt_add_leads(const struct __weavec_rt_lead *leads,
+                                         size_t count);
 /* RFC 0055 section 7: a fast safe unit's typed allocation of `size` bytes
  * and its typed release (`size` SIZE_MAX when the release is not sized):
  * `how` is the form (WeavecRtFormMalloc, WeavecRtFormNew,
@@ -404,6 +445,11 @@ WEAVEC_RT_API void *__weavec_rt_alloc_typed(size_t size, unsigned form,
                                             struct __weavec_rt_type *type);
 WEAVEC_RT_API void *__weavec_rt_calloc_typed(size_t count, size_t size,
                                              struct __weavec_rt_type *type);
+/* `strdup` and `strndup`: a block of `type`, which is `char`. */
+WEAVEC_RT_API char *__weavec_rt_strdup_typed(const char *s,
+                                             struct __weavec_rt_type *type);
+WEAVEC_RT_API char *__weavec_rt_strndup_typed(const char *s, size_t count,
+                                              struct __weavec_rt_type *type);
 /* C++'s `operator new` and `operator new[]` (`how`: WeavecRtNewArray,
  * WeavecRtNewNothrow), which throw or return null as theirs do. */
 enum { WeavecRtNewArray = 1, WeavecRtNewNothrow = 2 };
@@ -1072,6 +1118,8 @@ __weavec_rt_extents_unregister(const struct __weavec_rt_extent *extents,
  * that object. */
 int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
                       const struct __weavec_rt_global **global);
+/* Changes whenever what the units registered does. */
+uint64_t weavecRtDefinedGeneration(void);
 /* An object the runtime records for the process: the program's arguments
  * and environment. */
 void weavecRtAddExtent(uintptr_t address, uint64_t size);
@@ -1301,6 +1349,7 @@ enum {
   WeavecRtStatBoundsNone,
   /* RFC 0058 section 10: typed releases that found a mark. */
   WeavecRtStatReferenced,
+  WeavecRtStatHeld, /* RFC 0062. */
   WeavecRtStatCount
 };
 extern unsigned long long weavecRtStats[WeavecRtStatCount];

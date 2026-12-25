@@ -133,6 +133,21 @@ struct FrameRecord {
  * glibc's small surplus of static TLS (the allocator's cache copy is
  * initial-exec), which a list of FrameRecords entries does not. */
 static __thread struct FrameRecord *frameRecords;
+
+/* RFC 0056 amendment 53: the thread's last answers about globals and the
+ * other objects the units registered, by the address and the element, after
+ * its list in the same mapping. Every element of a run has the run for its
+ * answer, until an image is unloaded. */
+enum { GlobalAnswers = 128 };
+struct GlobalAnswer {
+  const struct __weavec_rt_layout *element;
+  uint64_t generation;
+  struct __weavec_rt_bounds bounds;
+};
+enum {
+  FrameBytes = FrameRecords * sizeof(struct FrameRecord) +
+               GlobalAnswers * sizeof(struct GlobalAnswer)
+};
 static __thread uint32_t frameDepth;
 static pthread_key_t frameKey;
 static pthread_once_t frameKeyOnce = PTHREAD_ONCE_INIT;
@@ -141,7 +156,7 @@ static int frameKeyReady;
 static void dropFrameRecords(void *list) {
   frameRecords = NULL;
   frameDepth = 0;
-  (void)munmap(list, FrameRecords * sizeof(struct FrameRecord));
+  (void)munmap(list, FrameBytes);
 }
 
 static void makeFrameKey(void) {
@@ -157,12 +172,12 @@ static struct FrameRecord *ownFrameRecords(void) {
   (void)pthread_once(&frameKeyOnce, makeFrameKey);
   if (!frameKeyReady)
     return NULL;
-  list = mmap(NULL, FrameRecords * sizeof(struct FrameRecord),
-              PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  list = mmap(NULL, FrameBytes, PROT_READ | PROT_WRITE,
+              MAP_PRIVATE | MAP_ANON, -1, 0);
   if (list == MAP_FAILED)
     return NULL;
   if (pthread_setspecific(frameKey, list) != 0) {
-    (void)munmap(list, FrameRecords * sizeof(struct FrameRecord));
+    (void)munmap(list, FrameBytes);
     return NULL;
   }
   frameRecords = (struct FrameRecord *)list;
@@ -802,6 +817,18 @@ static uintptr_t accessibleFrom(uintptr_t address) {
   return address + ((uintptr_t)1 << 46);
 }
 
+/* Where the thread keeps the answer for `address`; null when it can map
+ * nothing. */
+static struct GlobalAnswer *
+globalAnswer(uintptr_t address, const struct __weavec_rt_layout *element) {
+  const uintptr_t key = (address >> 4) ^ ((uintptr_t)element >> 5);
+  struct FrameRecord *const list = ownFrameRecords();
+  if (list == NULL)
+    return NULL;
+  return (struct GlobalAnswer *)(void *)(list + FrameRecords) +
+         (key ^ (key >> 7)) % GlobalAnswers;
+}
+
 /* What section 3's table answers for `address`; `*record` says whether a
  * record held it (1), none did (0), or its block was released (2). */
 static struct __weavec_rt_bounds
@@ -879,6 +906,12 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
     uintptr_t base = 0;
     uint64_t size = 0;
     const struct __weavec_rt_global *global = NULL;
+    struct GlobalAnswer *kept = globalAnswer(address, element);
+    const uint64_t generation = weavecRtDefinedGeneration();
+    if (kept != NULL && kept->element == element && kept->generation == generation &&
+        address - kept->bounds.low < kept->bounds.high - kept->bounds.low &&
+        (address - kept->bounds.low) % element->size == 0)
+      return kept->bounds;
     if (weavecRtDefinedAt(address, &base, &size, &global)) {
       const struct __weavec_rt_layout *object =
           global != NULL && global->layout != 0
@@ -888,6 +921,11 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
       run = runIn(object, size, address - base, element);
       bounds.low = base + run.low;
       bounds.high = base + run.high;
+      if (kept != NULL && element->size != 0) {
+        kept->element = element;
+        kept->generation = generation;
+        kept->bounds = bounds;
+      }
       return bounds;
     }
     /* A mapping has no type: whole elements on the pointer's alignment. */

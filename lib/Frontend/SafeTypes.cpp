@@ -34,6 +34,7 @@
 
 #include "SafeTypes.h"
 
+#include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "weavec/Core/LibrarySpec.h"
 
@@ -792,6 +793,9 @@ std::string TypeLayouts::layoutOf(clang::QualType type) {
   layout.size =
       static_cast<std::uint64_t>(ast.getTypeSizeInChars(type).getQuantity());
   layout.display = type.getAsString(ast.getPrintingPolicy());
+  if (!ast.getLangOpts().CPlusPlus)
+    if (const TypeSet held = blockTypes(type, ast); held.below == 0)
+      layout.holds = held.bits;
   if (!notPlain(type))
     layout.flags |= 1U;
   if (completeRecord(type) == nullptr)
@@ -824,6 +828,15 @@ void TypeLayouts::site(const clang::CastExpr &cast) {
 }
 
 void TypeLayouts::site(const clang::CallExpr &call) {
+  if (const clang::FunctionDecl *callee = call.getDirectCallee();
+      callee != nullptr && callee->getIdentifier() != nullptr &&
+      callee->isExternC())
+    if (const std::optional<core::LibraryMatch> row =
+            core::LibrarySpec::shipped().lookup(callee->getName(),
+                                                call.getNumArgs());
+        row && row->entry != nullptr &&
+        (row->entry->typedFlags & core::LibraryEntry::CharBlocks) != 0)
+      (void)layoutOf(ast.CharTy);
   if (allocationCall(call)) {
     const clang::QualType type =
         clang::infer_alloc::inferPossibleType(&call, ast, nullptr);
@@ -1297,6 +1310,58 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
   rewrites.back().apply();
 }
 
+void TypeMarks::gives(clang::BinaryOperator &assign) {
+  if (!giving.try_emplace(&assign, unit.given.size()).second)
+    return;
+  clang::Expr *value = assign.getRHS();
+  rewrites.push_back({.node = nullptr,
+                      .original = value,
+                      .replacement = call(GivenMarker, value, unit.given.size(),
+                                          value->getExprLoc()),
+                      .slot = &*std::next(assign.child_begin())});
+  rewrites.back().apply();
+  unit.given.push_back(0);
+}
+
+void TypeMarks::given(const clang::BinaryOperator &assign) {
+  if (const auto at = giving.find(&assign); at != giving.end())
+    unit.given[at->second] = 1;
+}
+
+void TypeMarks::kept(clang::Stmt **slot, std::uint64_t index) {
+  auto *pointer = llvm::cast<clang::Expr>(*slot);
+  rewrites.push_back(
+      {.node = nullptr,
+       .original = pointer,
+       .replacement = call(ChangeMarker, pointer, index, pointer->getExprLoc()),
+       .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::emptied(clang::Stmt **slot, const clang::Expr &place,
+                        std::uint64_t index) {
+  auto *call = llvm::cast<clang::Expr>(*slot);
+  const clang::SourceLocation at = call->getExprLoc();
+  auto *address = clang::UnaryOperator::Create(
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      ast, const_cast<clang::Expr *>(&place), clang::UO_AddrOf,
+      ast.getPointerType(place.getType()), clang::VK_PRValue,
+      clang::OK_Ordinary, at, false, clang::FPOptionsOverride());
+  rewritten.insert(address);
+  auto *made = clang::BinaryOperator::Create(
+      ast, call, this->call(EmptyMarker, address, index, at), clang::BO_Comma,
+      address->getType(), clang::VK_PRValue, clang::OK_Ordinary, at,
+      clang::FPOptionsOverride());
+  rewritten.insert(made);
+  rewrites.push_back(
+      {.node = nullptr, .original = call, .replacement = made, .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::around(clang::CallExpr &call, std::uint64_t index) {
+  kept(&*call.child_begin(), index);
+}
+
 void TypeMarks::closes(const clang::CallExpr &copy) {
   if (const auto copied = copies.find(&copy); copied != copies.end())
     unit.movedElements[copied->second].released = true;
@@ -1410,6 +1475,15 @@ public:
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
         if (clang::MemberExpr *link = unlinkedBy(*op, ast))
           marks.unlinks(*op, *link);
+      // RFC 0058 amendment 23. (A member says itself whether it owns.)
+      if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus &&
+          op->getLHS()->getType()->isPointerType() &&
+          !llvm::isa<clang::DeclRefExpr, clang::MemberExpr>(
+              op->getLHS()->IgnoreParens()) &&
+          op->getRHS()->isNullPointerConstant(
+              ast, clang::Expr::NPC_ValueDependentIsNotNull) ==
+              clang::Expr::NPCK_NotNull)
+        marks.gives(*op);
       if (auto *member =
               llvm::dyn_cast<clang::MemberExpr>(op->getLHS()->IgnoreParens());
           member != nullptr && member->isArrow() &&
@@ -1435,7 +1509,7 @@ public:
     // (In C++ only an address that becomes a `void *`, or a local seen as
     // its base: a typed pointer converts down only by a class's rules.)
     if (op->getOpcode() == clang::UO_AddrOf && !ast.getLangOpts().CPlusPlus &&
-        !lent.contains(op))
+        !lent.contains(op) && !marks.seen(op))
       record(*op->getSubExpr());
     return true;
   }
@@ -2918,6 +2992,41 @@ std::optional<Want> tagWant(const clang::MemberExpr &member,
   return wanted;
 }
 
+/// RFC 0061 amendment 26: `chosen`, a member of the tagged union `unionField`
+/// that says no value of the tag: those that its reads in this file are under.
+/// (Another file, which reads other members, said that the union is tagged.)
+static std::optional<Want> whenWant(const clang::FieldDecl &chosen,
+                                    const clang::FieldDecl &unionField,
+                                    clang::ASTContext &ast) {
+  const Evidence evidence = gather(unionField, ast);
+  const auto values = evidence.values.find(&chosen);
+  const auto tagged = taggedUnion(unionField);
+  if (!evidence.known || !evidence.consistent || evidence.tag == nullptr ||
+      !tagged || evidence.tag->getName() != tagged->tagName ||
+      values == evidence.values.end() || values->second.empty())
+    return std::nullopt;
+  std::string list;
+  for (const auto &[text, value] : values->second)
+    list += (list.empty() ? "" : ", ") + text;
+  const clang::SourceManager &sources = ast.getSourceManager();
+  Want wanted;
+  wanted.kind = Want::Kind::Write;
+  wanted.declaration = &chosen;
+  wanted.level = "likely";
+  wanted.aspect = "tag";
+  wanted.fact = "when(" + list + ")";
+  wanted.macros = true;
+  wanted.insertions.emplace_back(
+      clang::Lexer::getLocForEndOfToken(
+          sources.getFileLoc(chosen.getSourceRange().getEnd()), 0, sources,
+          ast.getLangOpts()),
+      " WEAVEC_WHEN(" + list + ")");
+  wanted.description = "declare 'WEAVEC_WHEN(" + list + ")' on '" +
+                       chosen.getNameAsString() + "', by the tests of '" +
+                       tagged->tagName + "' its reads are under";
+  return wanted;
+}
+
 //===-- The rules (§3.2)
 //---------------------------------------------------===//
 
@@ -2982,7 +3091,12 @@ public:
         taggedUnion(*llvm::cast<clang::FieldDecl>(field->getMemberDecl()));
     const auto *chosen =
         llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
-    if (chosen != nullptr && !tagged->when.contains(chosen))
+    if (chosen != nullptr && !tagged->when.contains(chosen)) {
+      if (fixes != nullptr)
+        if (std::optional<Want> wanted = whenWant(
+                *chosen, *llvm::cast<clang::FieldDecl>(field->getMemberDecl()),
+                ast))
+          fixes->want(member->getMemberLoc(), *std::move(wanted));
       report(member->getMemberLoc(), "union-pointer",
              "'" + chosen->getNameAsString() +
                  "' has no 'WEAVEC_WHEN': no "
@@ -2990,6 +3104,7 @@ public:
                  tagged->tagName + "' is for it",
              "say the values of '" + tagged->tagName +
                  "' it is for: 'WEAVEC_WHEN(…)' after its name");
+    }
     return true;
   }
 
@@ -3206,6 +3321,15 @@ private:
         }
         value = result.Val.getInt().getZExtValue() & tagged->mask;
       }
+      // (`{.type = NIL, .as = {.number = 0}}`: no member is for that value of
+      // the tag, so nothing reads the bytes before a store of the tag clears
+      // them. An owner there would be lost.)
+      if (!chosen->getType()->isPointerType() &&
+          !chosen->getType()->isRecordType() &&
+          llvm::none_of(tagged->when, [&](const auto &each) {
+            return llvm::is_contained(each.second, value);
+          }))
+        continue;
       const auto values = tagged->when.find(chosen);
       if (values == tagged->when.end() ||
           !llvm::is_contained(values->second, value))

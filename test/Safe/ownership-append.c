@@ -96,10 +96,11 @@ int stored_element(struct inner *p, int i) {
   return z->n; // expected-error {{'z' points into what 'p->kids[...]' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
 }
 void drop(struct queue *q) {
-  free(q->tail->name); // expected-error {{'q->tail->name' is reached through the reference 'q->tail' and cannot be moved or released from here [weavec-safe:owner-path]}}
+  free(q->tail->name); // expected-error {{'q->tail->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
 }
+// RFC 0062: an owner reached through a reference is replaced like another.
 void clear(struct queue *q) {
-  q->tail->next = NULL; // expected-error {{'q->tail->next' is reached through the reference 'q->tail' and cannot be replaced from here [weavec-safe:owner-path]}}
+  q->tail->next = NULL;
 }
 void given_twice(struct queue *q) {
   struct node *n = calloc(1, sizeof *n);

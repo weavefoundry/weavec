@@ -175,7 +175,7 @@ int stale(struct list *l) {
     return 0;
   const char *name = l->head->name;
   list_remove(l, n);
-  // CHECK: ownership-both-ways.c:[[#@LINE+1]]:7: error: 'name' was taken from 'l' before the call to 'list_remove', which may release or replace what 'l' owns [weavec-safe:stale-borrow]
+  // CHECK: ownership-both-ways.c:[[#@LINE+1]]:15: error: 'name' was taken from 'l' before the call to 'list_remove', which may release or replace what 'l' owns [weavec-safe:stale-borrow]
   if (name && name[0])
     return 1;
   // CHECK: ownership-both-ways.c:[[#@LINE+1]]:10: error: 'n' is used after it was released by 'list_remove' [weavec-safe:stale-borrow]

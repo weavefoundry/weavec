@@ -26,7 +26,7 @@ void twice(struct box *b) {
 void read(struct box *b) {
   const struct item *it = b->it;
   free(b->it->name);
-  if (it->name) // expected-error {{'it->name' is 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
+  if (it->name[0]) // expected-error {{'it->name' is 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
     puts("?");
   b->it->name = NULL;
 }
@@ -344,7 +344,7 @@ void step_other(struct item *it) {
 }
 void set(struct item **to);
 void set_between(struct item *it) {
-  free(it->name); // expected-error {{'it->name' is reached through the reference 'it' and cannot be moved or released from here [weavec-safe:owner-path]}}
+  free(it->name); // expected-error {{'it->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   set(&it);
-  it->name = NULL; // expected-error {{'it->name' is reached through the reference 'it' and cannot be replaced from here [weavec-safe:owner-path]}}
+  it->name = NULL;
 }

@@ -1229,6 +1229,68 @@ building it and from what S0 and the gates found. They override the body.
     written do: no pointer of a typed object is among them. A parameter keeps
     the rule, as its count is another parameter. Test
     `test/Guards/found-bounds-generic.c`.
+51. **The last answer is kept (§6).** An interpreter reads `vm->ip` and
+    `vm->stack_top` from its struct at each instruction, and a lexer its
+    cursor at each character; each read arrives, and each arrival asked the
+    runtime. A bytecode interpreter of six files took 13 times clang's time,
+    most of it in 272 million questions. A function now keeps, for each
+    declaration it asks about in a loop or more than once, the last answer
+    and asks again only when the pointer is not to an element of that run, or
+    when a block may have ended since. What ends one:
+
+    - A release, a `realloc` that keeps its block among them. The runtime
+      counts them for the thread (`__weavec_rt_held.ended`), and the count is
+      compared with the one read when the question was asked, in a function
+      that calls something.
+    - Another thread's release. The thread that uses the block afterwards has
+      synchronized with the other, or the program has a data race: an atomic
+      operation stronger than `relaxed`, a function of the C or C++ library or
+      foreign code. The function that does it asks again, and counts it, for
+      its callers.
+    - A local whose space another one takes. A run of more than one element is
+      an array's, so a function that has none ignores this; one that has
+      asks again after the start of each local's lifetime.
+
+    A question about a string is not kept, nor one in a function that is not
+    optimized. With the marks that amendment 22 of RFC 0058 ends and the two
+    changes below, the interpreter's questions went from 272 million to 23,
+    and its time from 2.83 s to 1.00 s (clang's is 0.22). Tests
+    `test/Guards/found-bounds-kept.c`, `ir-found-bounds.c`.
+
+    A fast unit's guards are priced by the inliner as they were in C++ (RFC
+    0039, amendment 13), so that a stack's push is still inlined. And a
+    parameter that is a struct passed in two registers is now one parameter
+    (RFC 0043, amendment 17, gave up on such a function: `push(VM *vm, Value
+    value)` had no entry of its own, and its body used the shadow). The
+    checker says how many arguments a parameter is, from the C ABIs of x86-64
+    and AArch64, and says nothing where it does not know them (an over-aligned
+    or packed struct, a `long double` or a vector in it). Test
+    `test/Guards/safe-split-arguments.c`.
+52. **A byte after each literal (§3.1).** `c = *r->p++; if (c == '\0')
+    r->p--;` stopped with `bounds-conversion` in a correct program: the
+    linker lays string literals out one after another, so that a pointer one
+    past `"[abc"` is the first byte of the next literal, whose record answered
+    for it (amendment 49 rests on a pointer one past an object being in no
+    other). A mergeable constant that a unit records keeps one byte after it
+    now, which its record does not count. The linker no longer merges equal
+    literals of different units. Tests
+    `test/Guards/found-bounds-literal.c`, `found-bounds-table.c`.
+53. **Answers about globals are kept too (§3).** A question about a string
+    literal or a table searches the registered globals, which is the slowest
+    row (G3), and the answer does not change until an image is unloaded. Each
+    thread keeps the last 128 such answers, by address and element type, with
+    the number of the registry's changes. They are in the mapping that holds
+    the thread's recorded locals: the thread-local storage of a library that a
+    program loads with `dlopen` is too small for them.
+
+    Two more locals stay out of the runtime's way. One whose address the
+    compiler takes for its own comparison (RFC 0043, amendment 70) is no longer
+    recorded for it, so that a loop that frees a list pushes no record. And an
+    argument of a function with `...` is matched with its parameter again, so
+    that `char line[32]; snprintf(line, sizeof line, …)` stays on the stack;
+    since amendment 51 such a function's arguments matched nothing, and the
+    buffer was a heap block. Tests `test/Guards/ir-plain-frames.c`,
+    `found-bounds-kept.c`.
 
 ## Measured gates
 

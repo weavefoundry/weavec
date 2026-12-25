@@ -222,6 +222,12 @@ ModuleContext::ModuleContext(llvm::Module &module, const GuardOptions &options)
       i64(llvm::Type::getInt64Ty(context)),
       ptr(llvm::PointerType::getUnqual(context)) {}
 
+/// Whether the inliner prices the guards of the unit as instructions.
+static bool cheap(const GuardOptions &options) {
+  return options.cheapMarkers ||
+         (options.safe != nullptr && options.safe->fast);
+}
+
 /// The attributes that keep a marker: no unwinding, no memory but what the
 /// runtime owns (and the string a string marker scans), not `willreturn`.
 static void keep(llvm::FunctionCallee callee, llvm::MemoryEffects effects,
@@ -233,11 +239,14 @@ static void keep(llvm::FunctionCallee callee, llvm::MemoryEffects effects,
   function->setMemoryEffects(effects);
   // Two guards of different accesses stay two, each with its location.
   function->addFnAttr(llvm::Attribute::NoMerge);
+  function->setDoesNotFreeMemory();
   // In C++ the inliner prices a marker as one instruction, not as a call
   // (RFC 0039, amendment 13): priced as a call, markers keep small members
-  // (an iterator's operator*, vector::push_back) out of line. C keeps the
-  // call's price, and so v0.19.0's inlining and build time.
-  if (options.cheapMarkers)
+  // (an iterator's operator*, vector::push_back) out of line. So it does in
+  // a fast C unit (RFC 0056, amendment 51), where a stack's push is one.
+  // Guarded C keeps the call's price, and so v0.19.0's inlining and build
+  // time.
+  if (cheap(options))
     function->addFnAttr("call-inline-cost", "5");
   for (llvm::Argument &argument : function->args())
     if (argument.getType()->isPointerTy())
@@ -367,6 +376,9 @@ llvm::FunctionCallee ModuleContext::runtime(llvm::StringRef name,
     // its caller every register: every call goes through the GOT, bound at
     // load time.
     function->addFnAttr(llvm::Attribute::NonLazyBind);
+    // (What a function was told of its blocks' bounds outlives the call.)
+    if (name != "give")
+      function->setDoesNotFreeMemory();
   }
   return callee;
 }
@@ -374,11 +386,14 @@ llvm::FunctionCallee ModuleContext::runtime(llvm::StringRef name,
 /// A slow path: cold, and on AArch64 and x86-64 called with preserve_all
 /// (the runtime declares it so), so that the inline guard costs the code
 /// around it no spills and the register allocator no splits.
-static void slowPath(llvm::FunctionCallee callee, const llvm::Module &module) {
+static void slowPath(llvm::FunctionCallee callee, const llvm::Module &module,
+                     const GuardOptions &options) {
   auto *function = llvm::dyn_cast<llvm::Function>(callee.getCallee());
   if (function == nullptr)
     return;
   function->addFnAttr(llvm::Attribute::Cold);
+  if (cheap(options))
+    function->addFnAttr("call-inline-cost", "5");
   const llvm::Triple &triple(module.getTargetTriple());
   if (triple.isAArch64() || triple.getArch() == llvm::Triple::x86_64)
     function->setCallingConv(llvm::CallingConv::PreserveAll);
@@ -397,7 +412,7 @@ llvm::FunctionCallee ModuleContext::guardFunction() {
   llvm::FunctionCallee callee =
       runtime("guard", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                                {i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -405,7 +420,7 @@ llvm::FunctionCallee ModuleContext::nullFunction() {
   llvm::FunctionCallee callee =
       runtime("null", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                               {i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -413,7 +428,7 @@ llvm::FunctionCallee ModuleContext::jumpFunction() {
   llvm::FunctionCallee callee = runtime(
       "jump", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                       {i64, i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -421,7 +436,7 @@ llvm::FunctionCallee ModuleContext::guardJumpFunction() {
   llvm::FunctionCallee callee = runtime(
       "guard_jump", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                             {i64, i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -444,7 +459,7 @@ llvm::FunctionCallee ModuleContext::limitFailFunction() {
   llvm::FunctionCallee callee = runtime(
       "limit_fail", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                             {i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -452,7 +467,7 @@ llvm::FunctionCallee ModuleContext::boundsFailFunction() {
   llvm::FunctionCallee callee = runtime(
       "bounds_fail", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                              {i64, i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -461,7 +476,7 @@ llvm::FunctionCallee ModuleContext::convertFailFunction() {
       runtime("convert_fail",
               llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                       {i64, i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -482,7 +497,7 @@ llvm::FunctionCallee ModuleContext::markerBound() {
     function->setMemoryEffects(
         llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::Ref));
     function->addFnAttr(llvm::Attribute::WillReturn);
-    if (options.cheapMarkers)
+    if (cheap(options))
       function->addFnAttr("call-inline-cost", "5");
     for (llvm::Argument &argument : function->args())
       if (argument.getType()->isPointerTy())
@@ -503,7 +518,7 @@ llvm::FunctionCallee ModuleContext::foundFailFunction() {
       runtime("found_fail",
               llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                       {i64, i64, i64, i64, ptr, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -1260,6 +1275,8 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
   // RFC 0056 §2: the checker's arrival marks, before anything replaces the
   // values they name.
   guard::readArrivals(context, module);
+  // RFC 0062: before anything looks for the functions that calls name.
+  guard::expandChanges(context, module);
   // RFC 0051: nothing undefined in a safe function, before anything else
   // reads its code.
   for (llvm::Function &function : module)

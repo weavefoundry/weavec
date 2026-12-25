@@ -887,8 +887,10 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     if (!entryPoint || !expect(',', "in 'typed'"))
       return false;
     if (*entryPoint != "take" && *entryPoint != "calloc_typed" &&
-        *entryPoint != "realloc_typed" && *entryPoint != "give")
-      return fail("'typed' names take, calloc_typed, realloc_typed or give");
+        *entryPoint != "realloc_typed" && *entryPoint != "strdup_typed" &&
+        *entryPoint != "strndup_typed" && *entryPoint != "give")
+      return fail("'typed' names take, calloc_typed, realloc_typed, "
+                  "strdup_typed, strndup_typed or give");
     // RFC 0055 §7: a typed release takes the block its first argument
     // releases; an allocation gives an owner.
     if (*entryPoint == "give"

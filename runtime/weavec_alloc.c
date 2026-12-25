@@ -1875,7 +1875,13 @@ const unsigned long long *weavecRtReferencedByType(void) {
  * findings are reported once per holder type and offset after the sweep
  * (weavecRtReportWatched), when the threads run again. A word on a stack or
  * in a register may be a borrow or a dead value, and is not one. */
-enum { WatchedMark = 2, WatchedSites = 1u << 12, Findings = 64 };
+/* Amendment 23: OwnedMark, which a verify unit of C leaves for a block it
+ * gives an owner and nothing else marked, is no reference; the block is then
+ * watched as WatchedOwnedMark, and an element of an array of pointers that
+ * points to it is the owner. (An array's type does not say what its elements
+ * are; a member's does.) */
+enum { WatchedMark = 2, WatchedOwnedMark = 3, OwnedMark = 4 };
+enum { WatchedSites = 1u << 12, Findings = 64 };
 struct Watched {
   uintptr_t base;
   const struct __weavec_rt_site *site;
@@ -1893,10 +1899,19 @@ struct Finding {
 static struct Finding findings[Findings];
 static unsigned findingCount;
 
-static void watch(SlotRef ref, const struct __weavec_rt_site *site) {
+/* Whether only owners were given the block at `base`; its mark is cleared. */
+static int onlyOwned(uintptr_t base) {
+  if (!weavecRtTestsReleased || __weavec_rt_heap.marks == 0 ||
+      *marksOf(base) != OwnedMark)
+    return 0;
+  *marksOf(base) = 0;
+  return 1;
+}
+
+static void watch(SlotRef ref, int owned, const struct __weavec_rt_site *site) {
   if (__weavec_rt_heap.marks == 0)
     return;
-  *marksOf(ref.base) = WatchedMark;
+  *marksOf(ref.base) = owned ? WatchedOwnedMark : WatchedMark;
   if (watchedSites == NULL)
     watchedSites = (struct Watched *)mapInternal(WatchedSites *
                                                  sizeof(struct Watched));
@@ -1928,7 +1943,8 @@ static __attribute__((noinline)) void noteWatched(SlotRef target,
                                                   uintptr_t holder) {
   const struct __weavec_rt_layout *type = NULL;
   uint64_t offset = 0;
-  if (*marksOf(target.base) != WatchedMark)
+  const unsigned char mark = *marksOf(target.base);
+  if (mark != WatchedMark && mark != WatchedOwnedMark)
     return;
   if (inArena(holder)) {
     const SlotRef ref = slotOf(holder);
@@ -1946,7 +1962,8 @@ static __attribute__((noinline)) void noteWatched(SlotRef target,
                                                global->layout);
     offset = holder - global->address;
   }
-  if (type == NULL || !referenceAt(type, offset))
+  if (type == NULL || !referenceAt(type, offset) ||
+      (mark == WatchedOwnedMark && type->count == 0))
     return;
   {
     const unsigned i = __atomic_fetch_add(&findingCount, 1, __ATOMIC_RELAXED);
@@ -2006,6 +2023,77 @@ void weavecRtReportWatched(void) {
   }
 }
 
+/* RFC 0062 section 4. (Zero in a process with one image before its first
+ * constructor.) */
+#if defined(__APPLE__)
+__thread struct __weavec_rt_held_t __weavec_rt_held;
+#else
+__thread struct __weavec_rt_held_t __weavec_rt_held
+    __attribute__((tls_model("initial-exec")));
+#endif
+struct __weavec_rt_leads_t __weavec_rt_leads;
+static uint64_t globalsLead;
+
+/* What the units said, and what it comes to: a struct whose owner is in
+ * another counts there with all that it leads to itself. */
+static struct __weavec_rt_types leadsOwned[64];
+static struct __weavec_rt_types leadsBelow[64];
+static struct __weavec_rt_types leadsBeyond[64];
+static struct __weavec_rt_types leadsGlobals;
+static WeavecRtLock leadsLock;
+
+static void addTypes(struct __weavec_rt_types *to,
+                     const struct __weavec_rt_types *from) {
+  to->bits |= from->bits;
+  to->owned |= from->owned;
+  to->below |= from->below;
+  to->beyond |= from->beyond;
+}
+
+/* Adds to `word` what `types` are now; whether that is more. */
+static int settleTypes(uint64_t *word, const struct __weavec_rt_types *types) {
+  uint64_t bits = *word | types->bits;
+  uint64_t left;
+  for (left = types->owned; left != 0; left &= left - 1)
+    bits |= __weavec_rt_leads.owned[__builtin_ctzll(left)];
+  for (left = types->below; left != 0; left &= left - 1)
+    bits |= __weavec_rt_leads.below[__builtin_ctzll(left)];
+  for (left = types->beyond; left != 0; left &= left - 1)
+    bits |= __weavec_rt_leads.beyond[__builtin_ctzll(left)];
+  if (bits == *word)
+    return 0;
+  __atomic_store_n(word, bits, __ATOMIC_RELAXED);
+  return 1;
+}
+
+void __weavec_rt_add_leads(const struct __weavec_rt_lead *leads, size_t count) {
+  int changed;
+  size_t i;
+  take(&leadsLock);
+  for (i = 0; i < count; ++i) {
+    if (leads[i].type == 0) {
+      addTypes(&leadsGlobals, &leads[i].below);
+    } else {
+      const int at = __builtin_ctzll(leads[i].type);
+      addTypes(&leadsOwned[at], &leads[i].owned);
+      addTypes(&leadsBelow[at], &leads[i].below);
+      addTypes(&leadsBeyond[at], &leads[i].beyond);
+    }
+  }
+  do {
+    changed = 0;
+    for (i = 0; i < 64; ++i) {
+      changed |= settleTypes(&__weavec_rt_leads.owned[i], &leadsOwned[i]);
+      changed |= settleTypes(&__weavec_rt_leads.below[i], &leadsBelow[i]);
+      changed |= settleTypes(&__weavec_rt_leads.beyond[i], &leadsBeyond[i]);
+    }
+  } while (changed);
+  (void)settleTypes(&globalsLead, &leadsGlobals);
+  give(&leadsLock);
+}
+
+static int heldPool(uint32_t index);
+
 static void release(void *p, unsigned form, size_t bytes, const void *caller,
                     uint32_t stack, const struct __weavec_rt_site *site) {
   const uintptr_t address = (uintptr_t)p;
@@ -2033,23 +2121,29 @@ static void release(void *p, unsigned form, size_t bytes, const void *caller,
      * pool; any other release takes it out of the pool for good. */
     if (slotPools != NULL) {
       uint32_t *pool = poolOf(ref.region, ref.slot);
+      int held = 0;
+      const int owned = onlyOwned(ref.base);
       if (*pool != 0) {
         if (site != NULL && (site->flags & WeavecRtSiteTyped) != 0 &&
-            !referenced(ref.base, weavecRtLiveSize(word))) {
+            !(held = heldPool(*pool)) && !referenced(ref.base, weavecRtLiveSize(word))) {
           /* Section 8: under the monitor it waits for a sweep, watched. */
           if (!weavecRtTestsReleased) {
             poolRelease(ref, c, *pool, weavecRtLiveSize(word));
             return;
           }
-          watch(ref, site);
+          watch(ref, owned, site);
         } else
         /* RFC 0058 section 7: a typed block a pointer to which was stored
          * as a reference is zeroed, so that a stale reference reads an
          * empty object, and waits for a sweep to find no pointer to it;
-         * it leaves its pool. */
+         * it leaves its pool. So is one that a caller may borrow (RFC 0062
+         * section 4). */
         if (site != NULL && (site->flags & WeavecRtSiteTyped) != 0) {
           zeroObject(ref.base, weavecRtLiveSize(word));
-          weavecRtCountReferenced(ref);
+          if (held)
+            weavecRtCount(WeavecRtStatHeld);
+          else
+            weavecRtCountReferenced(ref);
         }
         *pool = 0;
       }
@@ -2194,6 +2288,7 @@ releaseSlow(void *p, unsigned form, size_t size, const void *caller,
             const struct __weavec_rt_site *site) {
   ThreadCache *self;
   uint32_t stack = 0;
+  ++__weavec_rt_held.ended;
   self = ownCache();
   /* (An entry that is on and full gives half its slots to its pool's
    * shared list first.) */
@@ -2270,6 +2365,7 @@ void *weavecRtReallocAt(void *p, size_t size,
   void *moved;
   if (p == NULL)
     return __weavec_rt_alloc(size, 0);
+  ++__weavec_rt_held.ended;
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
     uint32_t *word = &slotWords(ref.region)[ref.slot];
@@ -2355,6 +2451,8 @@ typedef struct {
   uint32_t count;
   uint64_t key;
   uint64_t *slots;
+  /* RFC 0062 section 2: what its blocks hold. */
+  uint64_t holds;
 } __attribute__((aligned(64))) Pool;
 
 static Pool *pools;
@@ -2388,9 +2486,18 @@ static void *mapInternal(size_t bytes) {
   return map;
 }
 
+/* Whether a function that is waiting for this release may have a borrow of
+ * a block of pool `index` that no rule ended. */
+static int heldPool(uint32_t index) {
+  return ((__weavec_rt_held.types |
+           (__weavec_rt_held.globals &
+            __atomic_load_n(&globalsLead, __ATOMIC_RELAXED))) &
+          pools[index - 1].holds) != 0;
+}
+
 /* The pool of `key` in class `c` (its index + 1), made on first use; 0 when
  * there is no room for one. */
-static uint32_t findPool(uint64_t key, unsigned c) {
+static uint32_t findPool(uint64_t key, uint64_t holds, unsigned c) {
   uint32_t found = 0;
   size_t at;
   take(&poolLock);
@@ -2413,6 +2520,7 @@ static uint32_t findPool(uint64_t key, unsigned c) {
           (pools[poolCount].slots = (uint64_t *)mapInternal(
                PoolSlots * sizeof(uint64_t))) != NULL) {
         pools[poolCount].key = key;
+        pools[poolCount].holds = holds;
         pools[poolCount].cls = c;
         /* RFC 0058 section 2: from the first pool on, stores mark (no
          * block was pooled before it, so none could need a mark). */
@@ -2461,7 +2569,7 @@ static uint32_t resolvePool(struct __weavec_rt_type *type, unsigned c) {
     return (uint32_t)cached;
   pool = lookPool(type->key, c);
   if (pool == 0)
-    pool = findPool(type->key, c);
+    pool = findPool(type->key, type->holds, c);
   if (pool != 0)
     __atomic_store_n(&type->cache, (uint64_t)(c + 1) << 32 | pool,
                      __ATOMIC_RELAXED);
@@ -3002,6 +3110,11 @@ poolGive(void *p, unsigned form, size_t bytes,
   self = (ThreadCache *)cacheValue();
   if ((uintptr_t)self <= (uintptr_t)CacheGone || self->depth != 0)
     return 0;
+  /* RFC 0062 section 4: nor is one that a caller may borrow. */
+  if (__builtin_expect((__weavec_rt_held.types | __weavec_rt_held.globals) != 0,
+                       0) &&
+      heldPool(index))
+    return 0;
   entry = &self->entries[index];
   count = entry->count;
   if (count == entry->capacity)
@@ -3012,6 +3125,7 @@ poolGive(void *p, unsigned form, size_t bytes,
   /* (No compare-and-swap, D4: two threads that release one block at the
    * same instant may both push it; Safe C++'s thread rules reject such a
    * program, and the slot stays memory of its type, Y2.) */
+  ++__weavec_rt_held.ended;
   storeWord(word, ClaimedWord);
   zeroObject(address, size);
   slot = &entry->slots[count];
@@ -3147,7 +3261,7 @@ static void *typedAllocate(size_t size, unsigned form,
 void *weavecRtReallocTyped(void *p, size_t size, struct __weavec_rt_type *type,
                            const struct __weavec_rt_site *site) {
   const uintptr_t address = (uintptr_t)p;
-  struct __weavec_rt_type own = {0, 0, NULL, 0};
+  struct __weavec_rt_type own = {0, 0, NULL, 0, UINT64_MAX};
   struct __weavec_rt_type *as = type;
   uint32_t recorded = 0;
   SlotRef ref;
@@ -3171,9 +3285,10 @@ void *weavecRtReallocTyped(void *p, size_t size, struct __weavec_rt_type *type,
   if (slotTypes != NULL)
     recorded = __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
   if (slotPools != NULL && *poolOf(ref.region, ref.slot) != 0) {
-    const uint64_t key = pools[*poolOf(ref.region, ref.slot) - 1].key;
-    if (type == NULL || type->key != key) {
-      own.key = key;
+    const Pool *pool = &pools[*poolOf(ref.region, ref.slot) - 1];
+    if (type == NULL || type->key != pool->key) {
+      own.key = pool->key;
+      own.holds = pool->holds;
       own.type = recorded;
       as = &own;
     }

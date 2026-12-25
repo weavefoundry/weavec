@@ -962,6 +962,11 @@ building it and from what S0 and the gates found. They override the body.
     a program can write must not be read as one. Such an arena is made of
     blocks from `malloc`, which take the type of what is put in them. Test
     `test/Guards/cast-arena.c`.
+25. **A tag with no member (§3.2).** `(Value){.type = VAL_NIL, .as = {.number =
+    0}}` was `union-pointer`, since `number` is for another tag. No member is
+    for `VAL_NIL`: nothing reads the bytes, and a store of the tag clears them.
+    A member that is neither a pointer nor a struct may be initialized there.
+    Test `test/Safe/tagged-union-empty.c`.
 
 ## Measured gates
 

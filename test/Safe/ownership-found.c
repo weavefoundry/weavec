@@ -85,8 +85,8 @@ void leaked(struct table *t, const char *key) {
 void ended(struct table *t, const char *key) {
   struct node *n = find(t, key);
   drop(t);
-  if (n) // expected-error {{weavec-safe:stale-borrow}}
-    n->count = 0;
+  if (n)
+    n->count = 0; // expected-error {{weavec-safe:stale-borrow}}
   n = calloc(1, sizeof *n);
   free(n);
 }

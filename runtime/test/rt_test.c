@@ -1889,6 +1889,100 @@ static void testMarksReferencedWaits(void) {
   shortPathsBack(saved);
 }
 
+static struct __weavec_rt_type poolHeld = {0x0058005800580053ULL, 0, NULL, 0,
+                                           0x30};
+
+static void giveHeld(void *p) {
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+}
+
+static void *takeHeld(void) {
+  return opaque(__weavec_rt_take(40, &poolHeld, WeavecRtFormMalloc));
+}
+
+/* Whether a block released now is the next of its type. */
+static int reusedNow(void) {
+  void *p = takeHeld();
+  void *q;
+  memset(p, 0x5a, 40);
+  giveHeld(p);
+  if (((unsigned char *)p)[0] != 0 || ((unsigned char *)p)[39] != 0)
+    return -1;
+  q = takeHeld();
+  giveHeld(q);
+  return q == p;
+}
+
+static void *lookElsewhere(void *result) {
+  *(int *)result = reusedNow();
+  return NULL;
+}
+
+static void testHeldTypes(void) {
+  /* RFC 0062 section 4: a typed block that holds a type the thread's callers
+   * borrow is zeroed and waits for a sweep; any other is reused at once. */
+  const ShortPaths saved = shortPathsOn();
+  const uint64_t before = __weavec_rt_held.types;
+  /* The globals lead to a struct that owns another, which other units
+   * define. */
+  static const struct __weavec_rt_lead leads[] = {
+      {0, {0, 0, 0, 0}, {0, 0, 1ULL << 40, 0}, {0, 0, 0, 0}},
+      {1ULL << 40,
+       {1ULL << 41, 1ULL << 41, 0, 0},
+       {1ULL << 40, 0, 1ULL << 41, 0},
+       {0, 0, 0, 1ULL << 41}},
+      {1ULL << 41,
+       {0x20, 0, 0, 0},
+       {(1ULL << 41) | 0x22, 0, 0, 0},
+       {0x100, 0, 0, 0}},
+  };
+  pthread_t thread;
+  int elsewhere = 0;
+  CHECK(before == 0 && __weavec_rt_held.globals == 0);
+  CHECK(reusedNow() == 1);
+  __weavec_rt_held.types = 0x40;
+  CHECK(reusedNow() == 1);
+  __weavec_rt_held.types = 0x50;
+  CHECK(reusedNow() == 0);
+  /* (Another thread's callers are others.) */
+  CHECK(pthread_create(&thread, NULL, lookElsewhere, &elsewhere) == 0);
+  CHECK(pthread_join(thread, NULL) == 0);
+  CHECK(elsewhere == 1);
+  __weavec_rt_held.types = before;
+  CHECK(reusedNow() == 1);
+  /* What a global leads to counts for those a caller holds from globals. */
+  __weavec_rt_held.globals = 0x20;
+  CHECK(reusedNow() == 1);
+  __weavec_rt_add_leads(leads, 3);
+  CHECK(__weavec_rt_leads.owned[40] == ((1ULL << 41) | 0x20));
+  CHECK(__weavec_rt_leads.below[40] == ((1ULL << 40) | (1ULL << 41) | 0x22));
+  CHECK(__weavec_rt_leads.beyond[40] == 0x100);
+  CHECK(reusedNow() == 0);
+  __weavec_rt_held.globals = 0;
+  CHECK(reusedNow() == 1);
+  shortPathsBack(saved);
+}
+
+static void testHeldRelease(void) {
+  /* The same through the checked entry, and for a block that `realloc`
+   * moves, which keeps what its pool says it holds. */
+  const ShortPaths saved = shortPathsOn();
+  void *p = opaque(__weavec_rt_alloc_typed(40, WeavecRtFormMalloc, &poolHeld));
+  void *q;
+  __weavec_rt_held.types = 0x10;
+  __weavec_rt_free_at(p, &typedRelease);
+  CHECK(takeHeld() != p);
+  __weavec_rt_held.types = 0;
+  p = takeHeld();
+  q = opaque(weavecRtReallocTyped(p, 400, NULL, &typedRelease));
+  CHECK(q != NULL && q != p);
+  __weavec_rt_held.types = 0x10;
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  __weavec_rt_held.types = 0;
+  CHECK(opaque(__weavec_rt_take(400, &poolHeld, WeavecRtFormMalloc)) != q);
+  shortPathsBack(saved);
+}
+
 static void testMarksLargeBlocks(void) {
   /* A block of more than eight granules is tested in words: a mark in any
    * granule of it, the last included, and none past its end. */
@@ -2036,6 +2130,24 @@ static void testReallocKeepsType(void) {
   r = (unsigned char *)opaque(__weavec_rt_take(40, &poolE, WeavecRtFormMalloc));
   CHECK(r == q);
   __weavec_rt_give(r, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  shortPathsBack(saved);
+}
+
+static void testTypedStrings(void) {
+  /* RFC 0045 amendment 23: the typed `strdup` and `strndup` give blocks of
+   * their pool, of the string's size and its zero. */
+  const ShortPaths saved = shortPathsOn();
+  char *p = (char *)opaque(__weavec_rt_strdup_typed("a longer string", &poolD));
+  char *q;
+  CHECK(p != NULL && strcmp(p, "a longer string") == 0);
+  CHECK(addressable(p, 16) && !addressable(p, 17));
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  q = (char *)opaque(__weavec_rt_strndup_typed("a longer string!", 15, &poolD));
+  CHECK(q == p && strcmp(q, "a longer string") == 0 && !addressable(q, 17));
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  q = (char *)opaque(__weavec_rt_strndup_typed("ab", SIZE_MAX, &poolD));
+  CHECK(q != NULL && strcmp(q, "ab") == 0 && !addressable(q, 4));
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
   shortPathsBack(saved);
 }
 
@@ -3290,8 +3402,11 @@ static const struct {
     {"entries-odd-room", testEntriesOddRoom},
     {"entries-across-threads", testEntriesAcrossThreads},
     {"realloc-keeps-type", testReallocKeepsType},
+    {"typed-strings", testTypedStrings},
     {"marks-referenced-waits", testMarksReferencedWaits},
     {"marks-large-blocks", testMarksLargeBlocks},
+    {"held-types", testHeldTypes},
+    {"held-release", testHeldRelease},
     {"marks-cleared-by-sweep", testMarksClearedBySweep},
     {"fork", testFork},
     {"fault-handler-restored", testFaultHandlerRestored},

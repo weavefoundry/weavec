@@ -575,6 +575,10 @@ void thunkLibraryAddresses(ModuleContext &module, llvm::Module &ir);
 std::optional<core::LibraryMatch>
 libraryRow(const ModuleContext &module, llvm::StringRef name,
            std::optional<unsigned> arguments = std::nullopt);
+/// Whether a mangled name is a function's of the C++ standard library:
+/// namespace `std`'s, or a member's of one of the classes the Itanium ABI
+/// abbreviates (`std::string` before C++11's, the narrow streams).
+[[nodiscard]] bool namesStandardLibrary(llvm::StringRef name);
 /// The contract `name`'s row was lowered from, or null for a row of the
 /// table.
 const SafeUnit::Contract *contractOf(const ModuleContext &module,
@@ -641,6 +645,20 @@ llvm::Value *colorRoot(llvm::Value *base, RootCache *cache = nullptr);
 /// its mark: links and copied references from the checker's annotations,
 /// and in a fast C++ unit the library's moves and its own addresses.
 void recordReferences(ModuleContext &module, llvm::Module &ir);
+/// RFC 0058 amendment 20: a mark of `pointer`'s block, made before inlining.
+void markEarly(llvm::Instruction &before, llvm::Value *pointer);
+/// RFC 0062 §4: the runtime's words for what the thread's callers borrow, and
+/// its table of what the program's structs lead to.
+inline constexpr llvm::StringLiteral HeldName = "__weavec_rt_held";
+inline constexpr llvm::StringLiteral LeadsName = "__weavec_rt_leads";
+/// The calling thread's word `field` of `__weavec_rt_held`: 0, the types that
+/// are held whatever releases them; 1, those held from what a global leads to;
+/// 2, how many times a block may have ended (RFC 0056 amendment 51).
+llvm::Value *heldWord(ModuleContext &module, llvm::IRBuilder<> &builder,
+                      unsigned field);
+constexpr unsigned EndedField = 2;
+/// Makes what the checker's `__weavec.change` marks stand for.
+void expandChanges(ModuleContext &module, llvm::Module &ir);
 /// Amendment 2: at the peephole points, before the function is inlined
 /// into the program, a library function's scope on the library code
 /// inlined into it.
@@ -648,10 +666,11 @@ void widenScopes(llvm::Function &function);
 /// §3: at the vectorizers' start (or in GuardExpand), the marks of the
 /// pointers `function` stores into memory that is not a private local.
 void markReferences(ModuleContext &module, llvm::Function &function);
-/// RFC 0058 §3: the mark's call (`__weavec.mark`, of the stored address as
-/// an i64), which `expandMarks` makes the inline mark once every guard of
-/// the module is expanded.
-llvm::FunctionCallee markFunction(llvm::Module &ir);
+/// RFC 0058 amendment 22: `store`, in a C unit, stores a pointer that was
+/// compared with the bounds of the pointers it is made from.
+void staysInBlock(llvm::StoreInst &store);
+/// RFC 0058 §3: the marks' calls (`__weavec.mark`, of the stored address as
+/// an i64) made inline, once every guard of the module is expanded.
 void expandMarks(llvm::Module &ir);
 
 /// GuardExpand on one function.
@@ -731,7 +750,7 @@ void dropTypeMarkerDeclarations(const llvm::Module &ir);
 void readArrivals(ModuleContext &module, const llvm::Module &ir);
 /// In GuardExpand: each question is the runtime's call, or the bound a
 /// caller held.
-void expandBounds(ModuleContext &module, const llvm::Module &ir);
+void expandBounds(ModuleContext &module, llvm::Module &ir);
 /// §2.2: what a checked conversion gives, `__weavec.object(p, size,
 /// extent)`, is one object of `size` bytes: its size, when `value` is one.
 [[nodiscard]] std::optional<std::uint64_t>

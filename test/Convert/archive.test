@@ -1,0 +1,2 @@
+# An archive written to and read from memory: codecs, a directory and checksums.
+# RUN: %convert %S/Inputs/archive

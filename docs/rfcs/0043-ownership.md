@@ -1979,6 +1979,149 @@ conversion agents reported (S7). They override the body.
     array of owners has to be set. What an init of another file leaves in a
     member is as null as it was: a leak is not reported where it is not. Test
     `test/Safe/ownership-initialize-parts.c`.
+97. **A local array of owners (§2).** `char **lines = malloc(…)`, whose
+    elements the function frees, had to be declared `char *WEAVEC_OWNED *lines`,
+    while a local pointer has needed nothing since amendment 34. Now a local
+    `T **` or `T *[N]` whose elements the function gives up (to a row's `owner`
+    argument or a `WEAVEC_OWNED` parameter, at once or through a local that
+    takes only that value) has that type from the start, and so do the locals
+    it is copied to and from (`grown = realloc(a, n); a = grown;`)
+    (`lib/Frontend/SafeElements.cpp`). Nothing accepted before changes: such a
+    release was `owner-source`. An array of pointers to `const`, a parameter
+    and a field are not touched: a field says what it owns, and is read by
+    other functions. An array in the frame may still hold what it released when
+    nothing names it after the loop and its address went only to calls
+    (`endsUnread`); it ends there. Test `test/Safe/ownership-local-arrays.c`.
+100. **A parameter that is taken and kept, across files (amendment 50).** What
+    a function does with the block it takes is read from its body, which
+    another file does not see: after `append(parent, b)` there, `b` was moved
+    and `return b;` was an error, though this is how every tree is built. A
+    parameter `T *WEAVEC_OWNED WEAVEC_ESCAPES` says it: the function takes the
+    block, and the block is below another argument when it returns. The
+    caller's local then borrows from every other argument that can hold the
+    block (a pointer to a struct or to an owner, not to `const`). The file
+    that defines the function is checked for it (`escape`): with every result,
+    on every path, the block is below another parameter. One that releases it
+    on some path, keeps it in a global, or takes it with some results only, is
+    an error there. The two annotations are in either order, and files that do
+    not agree on them are a `definition-mismatch`. Tests
+    `test/Safe/ownership-declared-kept.c`, `test/Driver/definitions-kept.c`,
+    `test/Driver/safe-fix-kept.c`.
+101. **Null, and what a local holds then (§4, amendment 34).** `free(text);
+    return text ? 0 : -1;`: a comparison of a pointer with null reads nothing
+    through it, and is accepted whatever became of the block. `data = b->data;
+    if (!data) data = strdup(""); b->data = NULL; return data;`: on the path
+    that made the string, `b->data` is null; so the assignment gives the local
+    the block that it borrowed on the other one, and it owns what it holds on
+    both. Tests `test/Safe/ownership-null-tests.c`,
+    `test/Safe/ownership-or-made.c`.
+102. **The nodes above a node that a function made (amendment 91).** `item =
+    add(list); parse(item); list->type = 1;`: both point below what `list`
+    was given, so that the call through `item` ended `list`. A function of the
+    file whose every result is null, what one parameter points to, or a block
+    which that leads to through owners, says so in its summary, and a local
+    given the result knows that the argument is above it. A call that changes
+    what is below `item` releases no node above. It is forgotten where either
+    local is assigned, where an owner is stored or moved, and at a call that
+    changes owners through anything else. What only a `WEAVEC_LIFETIMEBOUND`
+    says (it may return `p->parent`) does not count. Test
+    `test/Safe/ownership-above.c`.
+103. **Two arguments, by the members the callee names (amendments 44, 91).**
+    `add_thread(&m, &m.lists[i], …)` was `call-alias`: both arguments reach
+    `m`. A function of the file, and those of the file it gives the parameter
+    to, name members of it (`m->length`, `m->prog`); where they do nothing
+    else with it, and none of these members is, or leads to, what the other
+    argument reaches, the two are apart. An element of an array counts as any
+    of its elements (`&w->entries[i]` and `&w->out` are apart), and a local
+    given `&m.lists[i]` reaches that array and nothing beside it. Test
+    `test/Safe/ownership-members-named.c`.
+104. **An array of owners that another function empties (amendment 64).** `for
+    (i = 0; i < l->count; i++) free(l->items[i].name);` in `clear(l)`, then
+    `free(l->items);`: that `items` is an array was read from the uses in the
+    function that releases it. Those of the whole file count, for a member.
+    Test `test/Safe/ownership-cleared-array.c`.
+105. **A struct made to search with (§2).** `struct entry key = {.name =
+    name}; found = bsearch(&key, …);`, where `name` is a parameter that the
+    function only borrows and `struct entry` owns its name. A local struct
+    whose owners are only ever given null, literals and pointers that a
+    parameter was given, and which is used in no other way than through its
+    members that are no owners, and by its address where a function takes a
+    `const` struct, does not return a pointer into it and does not keep one,
+    owns nothing: its members are borrows that last as long as the call.
+    Nothing can release, move or keep what they hold. Test
+    `test/Safe/ownership-search-key.c`.
+106. **A copy after the tag was tested (§3; RFC 0054).** `if (v->type == TEXT)
+    return text(v->as.s); return *v;`. A tagged union holds an owner only
+    where its tag has a value that the owner's member is for, so a copy of the
+    struct where the tests just before say that it has none of them copies no
+    owner: it moves nothing, needs no way to `*v` that owns, and what takes it
+    owns nothing there. The tests are comparisons of the tag of the same
+    lvalue with constants, joined by `&&`, `||` and `!`: of an `if` that the
+    copy is in, of an `if` before it that is left where it holds, or the
+    labels of a `switch` on the tag that nothing falls into. Between them and
+    the copy stand only such tests and declarations, so nothing changed the
+    struct (`lib/Frontend/SafeTags.cpp`). Test `test/Safe/ownership-by-tag.c`.
+107. **One leak is one error (§5, amendments 24 and 50).** A function of the file
+    that loses the block it is given on one path (`if (!item) return false;` is
+    right, a list whose last node is not known is a leak) was then said to keep
+    it nowhere, so that every caller that used the node after it had an error
+    of its own, for a mistake that is not there. A path on which the block is
+    lost is the function's error, and its callers go by the others. Where some
+    ways to the end of a function or a scope lose the block and others do not,
+    the error says which: "returning while 'item' may still own its block, when
+    'child->prev' is null". It is the test on whose one side alone every way
+    loses it, and nothing is said where there is none. And what a function
+    keeps below an argument that is null (`suffix(last, n);` the first time
+    round a loop, where the callee stops) or that leads through a reference
+    (`last = a->prev;`) is a borrow as it is after `last->next = n;`: no owner
+    here ends it, and RFC 0062 (amendment 2) keeps its block. Test
+    `test/Safe/ownership-one-leak.c`.
+108. **A list built in a loop (§5, `owner-leak`).** `for (i = 0; i < n; i++) {
+    …; if (!tail) head = node; else tail->next = node; tail = node; }` is how C
+    builds a list in order, and `if (i == 0)`, `if (first)`, `if (!l.count)`
+    are the same. `head = node;` runs once, and the state at the head of the
+    loop, which joins the turns, says that `head` may own by then. The
+    assignment is accepted when (a) nothing but it assigns that owner in the
+    loop, (b) the owner owns nothing where the loop is entered, and (c) one of
+    the tests that it is under does not hold again once it ran: the tested
+    local, or member of a local or a parameter, is zero (or, for a flag, is
+    not), every change of it in the loop makes it otherwise (`tail = node;`,
+    where `head = node;` is the assignment; `i++`; `first = 0;`), and one such
+    change follows the assignment on every way to the next turn. A counter that
+    is stepped is not also set, and is at least 32 bits wide. A local whose
+    address is taken, a member of the same name that is assigned through
+    another pointer and a call that is given the struct leave the rule as it
+    was. A link of which nothing is known where the loop is entered is compared
+    with null when the program runs (amendment 49). What the rule could miss, a
+    counter of 32 bits that comes round again, is a leak and nothing else.
+    Test `test/Safe/ownership-built-list.c`.
+109. **A walker, and the node it left (amendments 34 and 38).** `while (p) {
+    n = p; p = p->next; free(n); }` is as common as `next = p->next;`, and
+    neither local was found to be an owner: `n` is read from a local, and `p`
+    is given up only to `n`. Both are, for their whole scope, if `n` is given
+    nothing but `p` (and null), the statement after each such assignment
+    moves `p` on to `p->next` or `n->next`, `n` is given up, and `p` is given
+    nothing but owners' places, what calls return as owners, null and those
+    links. Test `test/Safe/ownership-sorted.c`.
+110. **The first node, told by its place (amendment 35).** `if (cur ==
+    l->head)` says what `if (!prev)` does: the comparison with the place the
+    walk started at chooses between the two facts, in a test and in the
+    `if` that follows `n->next = cur;`. `prev = cur = l->head` starts a walk
+    in which `prev` is never null, so that where `cur` is the first node
+    `prev` is it too: only that comparison, no test of `prev`, tells the two
+    apart then. An assignment that gives the block on to `n->next` compares
+    a link of which nothing is known with null (amendment 49). Test
+    `test/Safe/ownership-sorted.c`.
+111. **Calls that change no global (§5 rule 3).** Any call of the program
+    ended what the function knew of a global list's place (`p` is read from
+    `head`), `n = make_node(v)` among them. One that the unit defines does
+    not, if neither it nor what it calls (a) changes an owner that it reached
+    but through its parameters (amendment 39), (b) calls what the unit does
+    not define and the library table does not have, or gives a library
+    function a function, or (c) gives a global pointer another value or takes
+    its address; and each argument through which it changes an owner is a
+    local that owns. Where a call did end it, the note names the call. Test
+    `test/Safe/ownership-sorted.c`.
 
 ## Measured gates
 

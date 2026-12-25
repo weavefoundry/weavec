@@ -62,7 +62,7 @@ void wrong(size_t n) {
     p = malloc(n);
   if (p == small)
     free(p); // expected-error {{'p' may point to 'small' here, which is no block of the heap [weavec-safe:owner-source]}}
-} // expected-error {{'p' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
+} // expected-error {{'p' goes out of scope while it may still own its block, when 'p == small' is false [weavec-safe:owner-leak]}}
 void left(size_t n) {
   char small[8], *p = small;
   if (n > sizeof small)

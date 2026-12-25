@@ -81,7 +81,7 @@ void after_a_call(struct node *at, struct node *n) {
   change(at);
   if (n->next)
     n->next->value = 1;
-  // CHECK: ownership-relinked.c:[[#@LINE-2]]:7: error: 'n->next' is used after it was moved into 'at->next' [weavec-safe:owner-moved]
+  // CHECK: ownership-relinked.c:[[#@LINE-1]]:5: error: 'n->next' is used after it was moved into 'at->next' [weavec-safe:owner-moved]
   n->next = NULL;
 }
 void after_a_release(struct node *at, struct node *n) {
@@ -90,7 +90,7 @@ void after_a_release(struct node *at, struct node *n) {
   at->next = NULL;
   if (n->next)
     n->next->value = 1;
-  // CHECK: ownership-relinked.c:[[#@LINE-2]]:7: error: 'n->next' is used after it was moved into 'at->next' [weavec-safe:owner-moved]
+  // CHECK: ownership-relinked.c:[[#@LINE-1]]:5: error: 'n->next' is used after it was moved into 'at->next' [weavec-safe:owner-moved]
   n->next = NULL;
 }
 #endif

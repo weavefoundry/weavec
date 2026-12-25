@@ -213,38 +213,91 @@ static llvm::Value *boundBytes(const ModuleContext &module,
   return bytes;
 }
 
+/// The first argument of the compiled function that each of `parameters` is,
+/// of `count` arguments, of which `copied` are pointers to a copy; more follow
+/// for the `...` of a `variadic` function. Empty when the two do not fit
+/// together: no argument is then checked or believed by its index.
+static llvm::SmallVector<unsigned, 8>
+placesOf(llvm::ArrayRef<PointerBounds> parameters, unsigned count,
+         bool variadic, llvm::function_ref<bool(unsigned)> copied) {
+  llvm::SmallVector<unsigned, 8> places;
+  unsigned next = 0;
+  for (const PointerBounds &parameter : parameters) {
+    if (parameter.slots == 0 || next >= count)
+      return {};
+    places.push_back(next);
+    next += copied(next) ? 1 : parameter.slots;
+  }
+  if (next > count || (next != count && !variadic))
+    places.clear();
+  return places;
+}
+
 /// A function's arguments by the table's parameter index: a hidden result
-/// pointer (`sret`) is no parameter. Empty when the ABI split or merged a
-/// parameter (a 16-byte struct passed in two registers on x86-64): no
-/// argument is then checked or believed by its index.
+/// pointer (`sret`) is no parameter. A struct that the ABI passes in two
+/// registers is its first one here. Empty when they cannot be placed.
 static llvm::SmallVector<llvm::Value *, 8>
-sourceArguments(llvm::Function &function, std::size_t count) {
-  llvm::SmallVector<llvm::Value *, 8> values;
+sourceArguments(llvm::Function &function,
+                llvm::ArrayRef<PointerBounds> parameters) {
+  llvm::SmallVector<llvm::Argument *, 8> arguments;
   for (llvm::Argument &argument : function.args())
     if (!argument.hasStructRetAttr())
-      values.push_back(&argument);
+      arguments.push_back(&argument);
   // (RFC 0056 §6: `held` is no parameter of the source.)
-  if (function.hasFnAttribute(HeldAttribute) && !values.empty())
-    values.pop_back();
-  if (values.size() != count)
-    values.clear();
+  if (function.hasFnAttribute(HeldAttribute) && !arguments.empty())
+    arguments.pop_back();
+  llvm::SmallVector<llvm::Value *, 8> values;
+  for (const unsigned place :
+       placesOf(parameters, static_cast<unsigned>(arguments.size()),
+                /*variadic=*/false, [&](unsigned index) {
+                  return arguments[index]->hasByValAttr();
+                }))
+    values.push_back(arguments[place]);
   return values;
+}
+
+/// Where a call's arguments that its source has start and end.
+static std::pair<unsigned, unsigned> sourceRange(const llvm::CallBase &call) {
+  const llvm::Function *callee = call.getCalledFunction();
+  const unsigned first =
+      call.arg_size() != 0 && call.paramHasAttr(0, llvm::Attribute::StructRet)
+          ? 1
+          : 0;
+  const bool held = callee != nullptr && callee->hasFnAttribute(HeldAttribute);
+  return {first, std::max(first, call.arg_size() - (held ? 1 : 0))};
 }
 
 /// A call's arguments by its callee's parameter index (as above).
 static llvm::SmallVector<llvm::Value *, 8>
-sourceArguments(const llvm::CallBase &call, std::size_t count) {
+sourceArguments(const llvm::CallBase &call,
+                llvm::ArrayRef<PointerBounds> parameters) {
+  const auto [first, end] = sourceRange(call);
   llvm::SmallVector<llvm::Value *, 8> values;
-  for (unsigned i = 0; i < call.arg_size(); ++i)
-    if (!call.paramHasAttr(i, llvm::Attribute::StructRet))
-      values.push_back(call.getArgOperand(i));
-  if (const llvm::Function *callee = call.getCalledFunction();
-      callee != nullptr && callee->hasFnAttribute(HeldAttribute) &&
-      !values.empty())
-    values.pop_back();
-  if (values.size() != count)
-    values.clear();
+  for (const unsigned place : placesOf(
+           parameters, end - first, call.getFunctionType()->isVarArg(),
+           [&, first = first](unsigned index) {
+             return call.paramHasAttr(first + index, llvm::Attribute::ByVal);
+           }))
+    values.push_back(call.getArgOperand(first + place));
   return values;
+}
+
+/// The parameter of the callee that the argument `index` of `call` is; none
+/// for a part of a struct.
+static std::optional<unsigned>
+sourceParameter(const llvm::CallBase &call, unsigned index,
+                llvm::ArrayRef<PointerBounds> parameters) {
+  const auto [first, end] = sourceRange(call);
+  const auto copied = [&, first = first](unsigned each) {
+    return call.paramHasAttr(first + each, llvm::Attribute::ByVal);
+  };
+  const llvm::SmallVector<unsigned, 8> places = placesOf(
+      parameters, end - first, call.getFunctionType()->isVarArg(), copied);
+  for (unsigned i = 0; i < places.size(); ++i)
+    if (first + places[i] == index &&
+        (parameters[i].slots == 1 || copied(places[i])))
+      return i;
+  return std::nullopt;
 }
 
 /// RFC 0056 §6: the parameters of `table` its body's `held` array has an
@@ -441,19 +494,19 @@ static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
         if (call->paramHasAttr(index, llvm::Attribute::StructRet))
           continue;
         const FunctionBounds *table = calleeBounds(module, *call);
-        // An argument the table cannot place may escape.
-        if (table != nullptr && !table->parameters.empty() &&
-            sourceArguments(*call, table->parameters.size()).empty())
-          return true;
-        std::size_t source = index;
-        for (unsigned i = 0; i < index; ++i)
-          if (call->paramHasAttr(i, llvm::Attribute::StructRet))
-            --source;
-        if (table != nullptr && source < table->parameters.size()) {
-          const PointerBounds &parameter = table->parameters[source];
-          if (parameter.escapes)
+        // (What a library's function reads of its `...`, it does not keep.)
+        if (index >= call->getFunctionType()->getNumParams() &&
+            call->getCalledFunction() != nullptr &&
+            libraryRow(module,
+                       libraryName(call->getCalledFunction()->getName()),
+                       call->arg_size()))
+          continue;
+        if (table != nullptr && !table->parameters.empty()) {
+          // An argument the table cannot place may escape.
+          const auto source = sourceParameter(*call, index, table->parameters);
+          if (!source || table->parameters[*source].escapes)
             return true;
-          if (parameter.lifetimeBound)
+          if (table->parameters[*source].lifetimeBound)
             derive(call);
         }
         continue;
@@ -1012,7 +1065,7 @@ static void splitEntry(ModuleContext &module, llvm::Function &function) {
       !(function.hasExternalLinkage() || function.hasLocalLinkage() ||
         inlined) ||
       !hasTypedBody(*table) ||
-      sourceArguments(function, table->parameters.size()).size() !=
+      sourceArguments(function, table->parameters).size() !=
           table->parameters.size())
     return;
   // RFC 0042 §6: a typed unit's body is external with its function, so
@@ -1071,7 +1124,7 @@ static void splitEntry(ModuleContext &module, llvm::Function &function) {
   else
     builder.CreateRet(call);
   builder.SetInsertPoint(call);
-  arguments = sourceArguments(*entry, table->parameters.size());
+  arguments = sourceArguments(*entry, table->parameters);
   for (std::size_t i = 0; i < arguments.size(); ++i) {
     const PointerBounds &parameter = table->parameters[i];
     if (parameter.escapes && arguments[i]->getType()->isPointerTy())
@@ -1386,7 +1439,7 @@ private:
     if (table == nullptr)
       return;
     const llvm::SmallVector<llvm::Value *, 8> arguments =
-        sourceArguments(function, table->parameters.size());
+        sourceArguments(function, table->parameters);
     llvm::IRBuilder<> builder(entryPoint());
     builder.SetCurrentDebugLocation(location);
     const bool body = function.hasFnAttribute(BodyAttribute);
@@ -1558,7 +1611,7 @@ private:
         return true;
       // A count no argument can be paired with gives no bounds.
       if (callee == nullptr ||
-          sourceArguments(*call, callee->parameters.size()).size() !=
+          sourceArguments(*call, callee->parameters).size() !=
               callee->parameters.size())
         return false;
       return callee->result.kind == PointerBounds::Kind::Counted ||
@@ -1772,7 +1825,7 @@ private:
     llvm::Value *bytes = nullptr;
     const FunctionBounds *callee = calleeBounds(module, *call);
     const llvm::SmallVector<llvm::Value *, 8> arguments =
-        callee != nullptr ? sourceArguments(*call, callee->parameters.size())
+        callee != nullptr ? sourceArguments(*call, callee->parameters)
                           : llvm::SmallVector<llvm::Value *, 8>{};
     const bool trusted = call->getCalledFunction() != nullptr &&
                          typedCallee(*call->getCalledFunction());
@@ -2349,7 +2402,7 @@ private:
     if (call.isMustTailCall() && !slots.empty())
       return;
     const llvm::SmallVector<llvm::Value *, 8> arguments =
-        sourceArguments(call, bounds->parameters.size());
+        sourceArguments(call, bounds->parameters);
     if (arguments.empty() && !bounds->parameters.empty())
       return;
     for (std::size_t i = 0; i < arguments.size(); ++i) {
@@ -2486,7 +2539,7 @@ private:
       return std::nullopt;
     const llvm::SmallVector<unsigned, 4> slots = heldParameters(*table);
     const llvm::SmallVector<llvm::Value *, 8> arguments =
-        sourceArguments(function, table->parameters.size());
+        sourceArguments(function, table->parameters);
     for (unsigned slot = 0; slot < slots.size(); ++slot) {
       if (slots[slot] >= arguments.size() || arguments[slots[slot]] != value)
         continue;
@@ -2718,10 +2771,18 @@ private:
     if (llvm::isa<llvm::ConstantPointerNull>(value) ||
         llvm::isa<llvm::UndefValue>(value))
       return;
+    // (RFC 0058 amendment 22: what is stored is in the block it is made from.)
+    auto *store = llvm::dyn_cast<llvm::StoreInst>(&before);
+    if (store != nullptr &&
+        (store->getValueOperand() != value || module.options.safe->cxx))
+      store = nullptr;
     // RFC 0048 §3: a string position has its current byte.
     if (const auto *one = llvm::dyn_cast<llvm::ConstantInt>(bytes);
-        one != nullptr && one->getZExtValue() <= 1 && stringLike(value))
+        one != nullptr && one->getZExtValue() <= 1 && stringLike(value)) {
+      if (store != nullptr)
+        staysInBlock(*store);
       return;
+    }
     // RFC 0048 §2.1: a reference parameter or `this` is an object of its
     // type, as is what typed memory gave (a pointer loaded or a project
     // function's result), converted to a pointer to it.
@@ -2746,6 +2807,8 @@ private:
           0, row);
       return;
     }
+    if (store != nullptr)
+      staysInBlock(*store);
     const Bounds bounds = boundsOf(value);
     llvm::Value *condition = outside(before, value, bytes, bounds);
     if (condition == nullptr)
@@ -2947,7 +3010,7 @@ private:
       return;
     }
     const llvm::SmallVector<llvm::Value *, 8> arguments =
-        sourceArguments(function, table->parameters.size());
+        sourceArguments(function, table->parameters);
     llvm::IRBuilder<> builder(&ret);
     builder.SetCurrentDebugLocation(ret.getDebugLoc());
     if (llvm::Value *bytes = bytesOf(result, value, builder, arguments))
@@ -2962,7 +3025,7 @@ private:
     if (table == nullptr || !llvm::isa<llvm::Argument>(value))
       return nullptr;
     const llvm::SmallVector<llvm::Value *, 8> arguments =
-        sourceArguments(function, table->parameters.size());
+        sourceArguments(function, table->parameters);
     for (std::size_t i = 0; i < arguments.size(); ++i)
       if (arguments[i] == value)
         return &table->parameters[i];
@@ -3093,7 +3156,7 @@ private:
     if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value)) {
       const FunctionBounds *callee = calleeBounds(module, *call);
       if (callee != nullptr && believedSingle(callee->result) &&
-          sourceArguments(*call, callee->parameters.size()).size() ==
+          sourceArguments(*call, callee->parameters).size() ==
               callee->parameters.size())
         return callee->result.pointeeSize;
     }
@@ -3277,7 +3340,7 @@ private:
           if (callee == nullptr)
             continue;
           const llvm::SmallVector<llvm::Value *, 8> arguments =
-              sourceArguments(*call, callee->parameters.size());
+              sourceArguments(*call, callee->parameters);
           for (std::size_t i = 0; i < arguments.size(); ++i)
             if (arguments[i] == value &&
                 (callee->parameters[i].bounded() ||
@@ -3923,7 +3986,7 @@ private:
       if (bounds == nullptr || !(bounds->safe || bounds->declaredTyped))
         continue;
       const llvm::SmallVector<llvm::Value *, 8> arguments =
-          sourceArguments(*call, bounds->parameters.size());
+          sourceArguments(*call, bounds->parameters);
       for (unsigned i = 0; i < call->arg_size(); ++i) {
         llvm::Value *argument = call->getArgOperand(i);
         // (A declared bound is checked where it is: an end may be one.)
