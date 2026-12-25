@@ -408,6 +408,14 @@ written by hand.
     whose owners the function leaves to a function of another file to release,
     asks for `WEAVEC_DROPS` on that function's parameter too; the first was
     withdrawn before. Test `test/Driver/safe-fix-drops.c`.
+19. **RFC 0062, and what a program in eight files taught.** Amendment 6 asked for
+    `WEAVEC_LIFETIMEBOUND` at errors that RFC 0062 took away, and is gone with
+    them. `free_values(&c->constants); chunk_init(c);`, where `free_values` is a
+    function of another file, asks for `WEAVEC_DROPS` on its parameter, as a
+    `return` after it does. A fix is blamed for an error by a name the error
+    quotes only if no fix wrote what the error is about: `Parser::chunk` was
+    withdrawn for an error about the parameter `chunk` of another function. Test
+    `test/Convert/bytecode-vm.test`.
 
 ## Measured gates
 
