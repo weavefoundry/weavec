@@ -388,6 +388,32 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 ```
 
 Test the owner, `q->head`, and not `q->tail` or a count. The rules know which owners are empty from the tests of those owners, and do not know what your other fields say about them. `weavec fix` writes the test for you.
+
+A function may take a node and link it in. The caller can go on using the node, which is now a borrow from the list:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int value; };
+struct list { struct node *WEAVEC_OWNED head; };
+
+static void push(struct list *l, struct node *WEAVEC_OWNED n) {
+  n->next = l->head;
+  l->head = n;
+}
+
+int list_add(struct list *l, int value) {
+  struct node *n = calloc(1, sizeof *n);
+  if (!n)
+    return -1;
+  push(l, n);
+  n->value = value;
+  return 0;
+}
+```
+
+- `push` needs no test of `n->next`. The compiler adds one, and the program stops with [`owner-leak`](/reference/reports/#owner-leak) if the node came with others behind it. This goes for every link from one node to another of its kind, as in `last->next = n;`.
+- The caller's `n` is usable because the body of `push` is in the same file and shows where the node went. If `push` is in another file, use the node before you hand it over, or have `push` return it.
+- If `push` can fail and release the node, test its result first: `if (push(l, n) < 0) return -1;`.
+
 <!-- /since -->
 
 ## Structs that hold owners

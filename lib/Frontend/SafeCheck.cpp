@@ -618,6 +618,17 @@ static const clang::Expr *arrayOf(const clang::Expr *e, clang::QualType type) {
   }
 }
 
+bool ownerLink(const clang::Decl &member, const clang::ASTContext &ast) {
+  const auto *field = llvm::dyn_cast<clang::FieldDecl>(&member);
+  if (field == nullptr || !field->getType()->isPointerType())
+    return false;
+  const clang::RecordDecl *next =
+      field->getType()->getPointeeType()->getAsRecordDecl();
+  return next != nullptr &&
+         next->getCanonicalDecl() == field->getParent()->getCanonicalDecl() &&
+         hasAnnotation(annotationsOf(field->getType(), ast), OwnedAnnotation);
+}
+
 bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
   const unsigned id = callee == nullptr ? 0 : callee->getBuiltinID();
@@ -5565,6 +5576,9 @@ private:
     if (!typeMarks)
       typeMarks = std::make_unique<TypeMarks>(ast, *out);
     typeMarks->redo();
+    for (const clang::MemberExpr *member : out->starts)
+      typeMarks->compare(*member);
+    out->starts.clear();
     // (C++: the walk before the rules found the functions and the sites.)
     if (typeMarks->walked) {
       for (clang::FunctionDecl *function : typeMarks->found)

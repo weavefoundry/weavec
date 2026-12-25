@@ -1744,7 +1744,6 @@ So can an owner, for a function that takes what is there and puts another block 
 struct node { struct node *WEAVEC_OWNED next; };
 struct list { struct node *WEAVEC_OWNED head; };
 static void push(struct node *WEAVEC_OWNED *head, struct node *WEAVEC_OWNED n) {
-  if (n->next) abort();
   n->next = *head;
   *head = n;
 }

@@ -1193,6 +1193,32 @@ void TypeMarks::moved(clang::Stmt **slot) {
   rewrites.back().apply();
 }
 
+void TypeMarks::starts(clang::MemberExpr &member) {
+  const auto *field = llvm::dyn_cast<clang::FieldDecl>(member.getMemberDecl());
+  const std::uint64_t index = unit.startedLinks.size();
+  if (field == nullptr || !links.try_emplace(&member, index).second)
+    return;
+  clang::Stmt **slot = &*member.child_begin();
+  auto *expression = llvm::cast<clang::Expr>(*slot);
+  unit.startedLinks.push_back(
+      {.member = field->getName().str(),
+       .offset = static_cast<std::uint64_t>(
+           ast.toCharUnitsFromBits(
+                  static_cast<std::int64_t>(ast.getFieldOffset(field)))
+               .getQuantity())});
+  rewrites.push_back({.node = nullptr,
+                      .original = expression,
+                      .replacement = call(StartsMarker, expression, index,
+                                          member.getExprLoc()),
+                      .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::compare(const clang::MemberExpr &member) {
+  if (const auto link = links.find(&member); link != links.end())
+    unit.startedLinks[link->second].compared = true;
+}
+
 /// `__builtin_is_constant_evaluated() ? plain : marked`: a mark is a call
 /// of a function that is not `constexpr`, and the body it is in may be one
 /// the compiler evaluates (a `constexpr` function's, a lambda's), which it
@@ -1292,6 +1318,12 @@ public:
   bool VisitBinaryOperator(clang::BinaryOperator *op) {
     if (op->isAssignmentOp()) {
       writes.insert(op->getLHS()->IgnoreParens());
+      if (auto *member =
+              llvm::dyn_cast<clang::MemberExpr>(op->getLHS()->IgnoreParens());
+          member != nullptr && member->isArrow() &&
+          op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus &&
+          ownerLink(*member->getMemberDecl(), ast))
+        marks.starts(*member);
       markTagStore(*op->getLHS());
     }
     return true;

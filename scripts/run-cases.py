@@ -74,7 +74,7 @@ KINDS = (
     "unreachable", "missing-return", "division-by-zero", "division-overflow",
     "stack-exhaustion",
     # RFC 0054: one of several types, checked where it is chosen.
-    "bad-cast", "union-member",
+    "bad-cast", "union-member", "owner-leak",
     # RFC 0057 section 6: a foreign function wrote past what its contract gives.
     "foreign-overflow",
     # RFC 0058 section 8: verify found a reference stored with no mark.

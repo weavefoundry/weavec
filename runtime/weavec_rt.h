@@ -383,6 +383,10 @@ struct __weavec_rt_member {
 WEAVEC_RT_API void __weavec_rt_union_fail(uint64_t tag,
                                           const struct __weavec_rt_member *member,
                                           const struct __weavec_rt_site *site);
+/* RFC 0043 amendment 49: `n->next = l->head`, where `n->next` still owns
+ * `block` (`owner-leak`). */
+WEAVEC_RT_API void __weavec_rt_link_fail(const void *block, const char *member,
+                                         const struct __weavec_rt_site *site);
 /* RFC 0054 section 1.2: a local of a safe function whose address leaves
  * it (`size` bytes: an array of `layout`'s type), recorded for its scope:
  * push gives the depth to pop back to. */

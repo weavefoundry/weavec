@@ -261,6 +261,11 @@ const clang::Expr *resultArgument(const clang::CallExpr &call);
 /// `index` points into (null: it stores none).
 const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 
+/// RFC 0043 amendment 49: whether `member` is a link: it owns a struct of the
+/// kind it is in (`next`, `left`).
+[[nodiscard]] bool ownerLink(const clang::Decl &member,
+                             const clang::ASTContext &ast);
+
 /// RFC 0043 amendment 29: whether `call` is a `memmove` of whole elements
 /// within one array that holds owners (`memmove(&a[i], &a[i + 1], (n - i - 1)
 /// * sizeof *a)`), which moves them.
@@ -286,6 +291,9 @@ struct OwnerSummary {
   /// The parameters whose struct it initializes, whatever its owners held
   /// (RFC 0043 amendment 25).
   std::set<unsigned> initializes;
+  /// The links in the block of a parameter that is an owner which it assigns
+  /// without having looked at them, by their path (amendment 49).
+  std::map<unsigned, std::set<std::vector<std::uintptr_t>>> starts;
   /// For a negative, a zero (false, null) and a positive result: whether the
   /// function returns one, and the owners below each parameter that are null
   /// when it does, by their path (RFC 0043 amendment 26).
@@ -294,6 +302,11 @@ struct OwnerSummary {
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> nulls;
     /// Those it has not touched, which are null if they were (amendment 37).
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> untouched;
+    /// For a parameter that is an owner: the parameters and globals its block
+    /// is below then (none: it was null); `lost`, that it may not be
+    /// (amendment 50).
+    std::map<unsigned, std::set<const clang::VarDecl *>> kept;
+    std::set<unsigned> lost;
   };
   std::array<Outcome, 3> outcomes;
   /// The owners below what it gives each function as an owner (a parameter,

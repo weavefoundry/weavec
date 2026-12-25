@@ -104,12 +104,12 @@ void rest(struct items *WEAVEC_DROPS l) {
   l->n = 0;
 }
 
-// Through a pointer to the link.
+// Through a pointer to the link. (To compare it is no use: amendment 60.)
+void look(const struct node *n);
 void link(struct list *l) {
   struct node *WEAVEC_OWNED *link = &l->head;
   struct node *WEAVEC_OWNED n = l->head;
-  if (*link) // expected-error {{'*link' is 'l->head', which was moved into 'n' [weavec-safe:owner-moved]}}
-    puts("?");
+  look(*link); // expected-error {{'*link' is 'l->head', which was moved into 'n' [weavec-safe:owner-moved]}}
   l->head = n;
 }
 void walk(struct list *l) {

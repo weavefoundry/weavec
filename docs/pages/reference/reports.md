@@ -218,6 +218,18 @@ weavec: union-member at value.c:3:57: 'real' read while 'kind' is 0
 
 A safe function used a member of a [tagged union](/guides/safe-c/variants/) while its tag said another member was stored.
 
+<!-- since 0.26.0 -->
+
+### `owner-leak`
+
+```text
+weavec: owner-leak at queue.c:14:11: 'next' is assigned over while it owns a block
+```
+
+A safe function assigned a link from one node to another, such as `n->next = l->head;` or `last->next = n;`, but the link still owned a node, which nothing would release any more. Take that node out first, or release it. The next line is the block that would be lost.
+
+<!-- /since -->
+
 ### `overlapping-copy`
 
 ```text

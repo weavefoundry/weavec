@@ -1001,6 +1001,22 @@ int weavecRtBoundRecord(uintptr_t address) {
   return 0;
 }
 
+/*===-- Links of a node a function was given (RFC 0043 amendment 49) ------===*/
+
+static __attribute__((noinline)) void
+linkFail(const void *block, const char *member,
+         const struct __weavec_rt_site *site) {
+  char message[320];
+  (void)snprintf(message, sizeof message,
+                 "'%s' is assigned over while it owns a block", member);
+  weavecRtFailTyped("owner-leak", message, (uintptr_t)block, site);
+}
+
+void __weavec_rt_link_fail(const void *block, const char *member,
+                           const struct __weavec_rt_site *site) {
+  linkFail(block, member, site);
+}
+
 /*===-- Tagged unions (RFC 0054 section 3) --------------------------------===*/
 
 static __attribute__((noinline)) void

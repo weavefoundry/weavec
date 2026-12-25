@@ -1233,6 +1233,8 @@ void dropUnsafeBoundsChecks(const ModuleContext &module,
                                     : branch->getSuccessor(0);
       if (other == handler)
         continue;
+      // (The list holds blocks of the function.)
+      // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
       handler->removePredecessor(predecessor);
       // The block owns the branch it is inserted in.
       // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks)

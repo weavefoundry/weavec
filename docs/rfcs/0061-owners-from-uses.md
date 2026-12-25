@@ -106,6 +106,11 @@ what is left.
 A result is not proposed when the function also stores what it returns in a
 place that is not a local (a `search` that adds a missing node and returns
 it): the block's owner is that place.
+Nor when the function only finds what it returns: it follows pointers from its
+parameters or a global, changes nothing in memory and calls nothing that could
+(`get_item(array, i)`), or gives back the pointer to `const` it was given. The
+block has its owner where it was found, and the error at the caller that
+releases it is the one to think about.
 
 One block is often in several places: a list's `head` and `tail`, a node's
 `next` and `prev`, `first = last = made`. One of them owns it, and the others
@@ -127,7 +132,9 @@ function owns.
 A function given to a pointer whose type says nothing of its owners
 (`list_new(free)`, with `void (*destroy)(void *data)`) is the evidence for that
 type: `WEAVEC_OWNED` goes on its parameter or its result, in the member, the
-parameter or the typedef that the type is written in. The calls through the
+parameter or the typedef that the type is written in; and where a pointer to a
+function that says nothing is given to one that does (`all.free =
+hooks->free_fn;`), in the declaration of the one given. The calls through the
 pointer then want their arguments to be owners, as any call does. A new block
 given to a parameter that keeps it (`WEAVEC_ESCAPES`) makes the parameter an
 owner; one given to a parameter that does not is lost by the caller, and gets no

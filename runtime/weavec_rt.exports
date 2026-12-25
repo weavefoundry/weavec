@@ -73,6 +73,7 @@ __weavec_rt_landed
 __weavec_rt_libcpp_verbose_abort
 __weavec_rt_library_assertion
 __weavec_rt_limit_fail
+__weavec_rt_link_fail
 __weavec_rt_localtime_r
 __weavec_rt_lstat
 __weavec_rt_missing_return

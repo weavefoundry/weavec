@@ -71,3 +71,35 @@ void reserve(size_t to) {
   if (to > size)
     text = grow(text, to);
 }
+
+// What a function only finds has its owner where it was found, whatever a
+// caller does with it.
+struct tree { struct node *WEAVEC_OWNED first; };
+// FIXED: {{^}}static struct node *find(const struct tree *t, int value) {
+static struct node *find(const struct tree *t, int value) {
+  struct node *n = t->first;
+  while (n && n->value != value)
+    n = n->next;
+  return n;
+}
+// FIXED: {{^}}struct node *find_or_first(const struct tree *t, int value) {
+struct node *find_or_first(const struct tree *t, int value) {
+  struct node *found = find(t, value);
+  return found ? found : t->first;
+}
+void forget(struct tree *t, int value) {
+  // LEFT-DAG: 'find_or_first(t, value)' is released by 'free' and is not an owner
+  free(find_or_first(t, value));
+}
+
+// Nor is a text it was lent one of its caller's.
+// FIXED: {{^}}static void *without_const(const char *{{.*}}) { return (void *)
+static void *without_const(const char *text) { return (void *)text; }
+void name_entry(struct entry *e, const char *name, int copy) {
+  char *made = copy ? strdup(name) : NULL;
+  if (!copy)
+    // LEFT-DAG: 'made' is assigned over while it may still own its block
+    made = without_const(name);
+  free(e->name);
+  e->name = made;
+}

@@ -1683,6 +1683,37 @@ conversion agents reported (S7). They override the body.
     after a loop that gives its blocks to a function of the program, not only
     to `free`, unless the slot is in a global, which that function may see.
     Test `test/Safe/ownership-stolen.c`.
+49. **Links the function knows nothing of (§5, `owner-leak`).** `void
+    push(struct list *l, struct node *WEAVEC_OWNED n) { n->next = l->head;
+    l->head = n; }` is how C prepends, and `last->next = n;`, `item->child =
+    n;` how it appends and hangs one node under another. Nothing in such a
+    function says whether the link owns a block already, and it nearly always
+    does not: a node on its own has no next one. The error asked for `if
+    (n->next) abort();` before it, which is what the compiler now does by
+    itself: a plain assignment through a pointer (`p->m = …`) to a *link*, a
+    member that owns a struct of the kind it is in, is accepted where the
+    function does not know the member's state, and the member is compared with
+    null before the store (`__weavec.starts`, one load and one comparison). A
+    program whose link still owns a block stops with `owner-leak` in place of
+    losing it: safe code clears what it moves, so a link that is not null owns
+    one. Where the function knows that it does (it put a block there, tested
+    the member, or has the node from a function of the file that does not
+    leave it null) and in `n->next = n->next->next;` the error stays, and so it
+    does for a caller in the file that gives an owner parameter a node whose
+    link it knows to own one. What else a struct owns (`n->name = strdup(s);`,
+    `l->head = n;`) is assigned over as before: there the forgotten `free` is
+    the common mistake, and it is found when the code compiles. Tests
+    `test/Safe/ownership-links.c`, `test/Guards/link-owner.c`.
+50. **Used after a function linked it in (amendment 24).** After `l->head = n;`
+    the local `n` points into the list. After `push(l, n);` it does too, when
+    the body of `push` is in the file and shows that on every path the block is
+    below another parameter or a global when it returns, and that nothing has
+    released it since it was put there. The local borrows what that argument
+    points to, and a call that may change it (`clear(l)`) ends the borrow. A
+    function that keeps the block with some results and not with others (`if
+    (push(l, n) < 0) return NULL; n->v = 1;`) gives the borrow where a test of
+    its result has shown one of the former, as amendment 26 does for the
+    owners it leaves null. Test `test/Safe/ownership-links.c`.
 51. **The address of an owner in a struct (RFC 0042 amendment 31).** A call
     given `&l->head` for a `T *WEAVEC_OWNED *` parameter takes the owner over
     and leaves another block or none there, as with `&local`: borrows into
@@ -1696,6 +1727,14 @@ conversion agents reported (S7). They override the body.
     node *n = *head; if (n) { *head = n->next; n->next = NULL; } return n;`
     leaves the list empty where it returns null, as the form with two returns
     does. Test `test/Safe/ownership-slots.c`.
+60. **A link looked at after it was stored (§5 rule 1).** To take a node out of
+    a list linked both ways, C writes `p->next = n->next; if (n->next)
+    n->next->prev = p;`. The block of `n->next` has moved to `p->next`, and the
+    member still points to it. Until something else happens to an owner (a
+    call, a store, a move, a release), a member whose block was just stored in
+    another place may be compared, tested, and followed to a member that is no
+    owner. Its value may not be kept, and no owner is reached through it: use
+    its new place for that. Test `test/Safe/ownership-relinked.c`.
 
 ## Measured gates
 
