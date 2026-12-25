@@ -2806,7 +2806,8 @@ static void testBoundDefined(void) {
   someExtents[1].address =
       (int64_t)((intptr_t)extentWords - (intptr_t)&someExtents[1]);
   someExtents[1].size = sizeof extentWords;
-  CHECK(boundIs(extentText + 4, &byteLayout, extentText + 4, 1));
+  CHECK(boundIs(extentText + 4, &byteLayout, extentText + 4,
+                strlen(extentText) - 3));
   __weavec_rt_extents_register(someExtents, 2);
   CHECK(boundIs(extentText + 4, &byteLayout, extentText, sizeof extentText));
   CHECK(boundIs(extentText + sizeof extentText, &byteLayout, extentText,
@@ -2995,6 +2996,28 @@ static void testBoundForeignString(void) {
   CHECK(boundIs(base + 7, &byteLayout, base + 7, page + 3));
   CHECK(boundIs(base + 8, &packetLayout.head, base + 8, 8));
   CHECK(munmap(base, 2 * page) == 0);
+}
+
+static void testBoundMappings(void) {
+  /* What the program maps: whole, cut by an unmap in the middle, and one
+   * range where pages were mapped again inside what it reserved. */
+  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  char *base = (char *)__weavec_rt_mmap(NULL, 5 * page, PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0,
+                                        &trapSite);
+  makeBoundLayouts();
+  CHECK(base != MAP_FAILED);
+  CHECK(boundIs(base + 7, &byteLayout, base, 5 * page));
+  CHECK(boundIs(base + 9, &packetLayout.head, base + 1, 5 * page - 8));
+  CHECK(__weavec_rt_mmap(base + page, page, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0,
+                         &trapSite) == base + page);
+  CHECK(boundIs(base + page, &byteLayout, base, 5 * page));
+  CHECK(__weavec_rt_munmap(base + 2 * page, page, &trapSite) == 0);
+  CHECK(boundIs(base + 7, &byteLayout, base, 2 * page));
+  CHECK(boundIs(base + 3 * page, &byteLayout, base + 3 * page, 2 * page));
+  CHECK(__weavec_rt_munmap(base, 2 * page, &trapSite) == 0);
+  CHECK(__weavec_rt_munmap(base + 3 * page, 2 * page, &trapSite) == 0);
 }
 
 static void testBoundReports(void) {
@@ -3291,6 +3314,7 @@ static const struct {
     {"bound-shared-frames", testBoundSharedFrames},
     {"bound-empty-element", testBoundEmptyElement},
     {"bound-foreign-string", testBoundForeignString},
+    {"bound-mappings", testBoundMappings},
     {"bound-reports", testBoundReports},
     {"foreign-watch", testForeignWatch},
     {"foreign-watch-nested", testForeignWatchNested},

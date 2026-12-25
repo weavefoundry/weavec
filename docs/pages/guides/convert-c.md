@@ -224,7 +224,7 @@ Start with the files that the rest of the program is built on and that call litt
 
 **Functions that edit a string in place.** Give them a counted buffer. A `WEAVEC_NULL_TERMINATED` string is read only.
 
-**An error that makes no sense.** A few correct patterns [are rejected today](/guides/safe-c/#correct-code-that-is-rejected-today). The list has a way around each.
+**An error that makes no sense.** Print its rule's page with `weavec explain <rule>`: it says what the rule protects, and how to write the code it accepts. If the code is right and there is no reasonable way to write it, [report it](/reference/troubleshooting/#report-a-problem).
 
 **An `init` function that sets each field to null.** It is `owner-leak`, because the struct might already own something. Write `= {0}` where the struct is defined, or have the function return the struct.
 

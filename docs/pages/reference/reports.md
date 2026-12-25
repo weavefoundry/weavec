@@ -59,9 +59,7 @@ An index is outside an array whose size its type declares. Inner bounds count to
 weavec: intra-object-overflow at f.c:10:5: write of 12 bytes at 0x7ffeeba5ebe4
 ```
 
-A library call wrote past the field or the object it was given, into something else that the program may use. `strcpy`, `sprintf` and their relatives are held to the field, unless it is the last one in its struct. `memcpy` and `memset` are held to the whole struct, since code often copies several fields at once.
-
-A field of a global struct is [not checked this way yet](https://github.com/weavefoundry/weavec/issues/98).
+A library call wrote past the field or the object it was given, into something else that the program may use. `strcpy`, `sprintf` and their relatives are held to the field, unless it is the last one in its struct. `memcpy` and `memset` are held to the whole struct, since code often copies several fields at once. In safe code they are held to the field too.
 
 ### `container-overflow`
 

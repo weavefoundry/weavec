@@ -201,8 +201,10 @@ static llvm::StringRef untypedReason(const llvm::CallBase &call) {
   const core::LibraryEntry &entry = *match->entry;
   // (RFC 0055 §3: a `realloc` is typed; `reallocf` and `reallocarray` have
   // no typed form.)
+  // A release's typed form is the redirection's (GuardLibrary.cpp), and it
+  // allocates nothing.
   if (entry.typed)
-    return "no type";
+    return entry.typed->name == "give" ? "" : "no type";
   return entry.owned ? "no typed form" : llvm::StringRef();
 }
 
@@ -213,19 +215,29 @@ static void noteLibrary(const ModuleContext &module, llvm::StringRef kind,
                         llvm::StringRef reason) {
   if (!module.options.ledger)
     return;
+  // (A safe function's body, under the name the program gives it.)
+  name.consume_back(".weavec.safe");
   LedgerLibrary entry{.kind = kind.str(),
                       .function = llvm::demangle(name),
                       .file = {},
                       .line = 0,
                       .reason = reason.str()};
   if (location) {
-    const ModuleContext::Position at = module.positionOf(location);
+    const ModuleContext::Position at = module.namedPosition(location);
     entry.file = at.file;
     entry.line = at.line;
   } else if (const llvm::DISubprogram *program = function.getSubprogram()) {
-    entry.file = program->getFilename().str();
+    entry.file = fileName(program->getFile(), program->getUnit());
     entry.line = program->getLine();
   }
+  // (An entry its body was inlined into makes the body's calls again.)
+  if (llvm::any_of(
+          module.options.ledger->library, [&](const LedgerLibrary &each) {
+            return each.kind == entry.kind && each.function == entry.function &&
+                   each.file == entry.file && each.line == entry.line &&
+                   each.reason == entry.reason;
+          }))
+    return;
   module.options.ledger->library.push_back(std::move(entry));
 }
 

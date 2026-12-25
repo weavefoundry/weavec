@@ -154,7 +154,10 @@ int runExplain(llvm::ArrayRef<const char *> operands) {
     return 0;
   }
   const std::vector<Page> pages = readPages(text);
-  if (operands.empty()) {
+  const auto asksHelp = [](llvm::StringRef operand) {
+    return operand == "--help" || operand == "-h";
+  };
+  if (operands.empty() || asksHelp(operands[0])) {
     llvm::outs()
         << "The rules of Safe C and Safe C++ ('safe-cxx' introduces the C++ "
            "ones, 'fix' the fixes errors carry); 'weavec explain <rule>' "

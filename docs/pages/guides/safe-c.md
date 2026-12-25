@@ -101,14 +101,6 @@ weavec explain owner-leak
 
 The rules look at one function at a time and never try to prove your algorithm right. If one rejects code you believe is correct, the error says how to write it so that it passes. The exceptions are mistakes in the compiler, [listed below](#correct-code-that-is-rejected-today).
 
-## Correct code that is rejected today
-
-This is a mistake in the compiler, with a way around it:
-
-| What is rejected                                                                                                                  | Until it is fixed |
-| --------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `printf("%p", (void *)p)`, where `p` points to something `const` ([issue 116](https://github.com/weavefoundry/weavec/issues/116)) | `(const void *)p` |
-
 ## When code cannot be safe
 
 Some things are not allowed in a safe function: inline assembly, `setjmp`, making a pointer from an integer, and reading `va_arg`. Move that piece into a small helper marked `WEAVEC_GUARDED`, and call the helper:

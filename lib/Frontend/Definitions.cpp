@@ -172,6 +172,9 @@ public:
       : ast(ast), sources(ast.getSourceManager()), names(ast),
         policy(ast.getPrintingPolicy()) {
     policy.SuppressTagKeyword = false;
+    // (C spells it `_Bool`, or `bool` where <stdbool.h> is included and
+    // Clang had a diagnostic to print.)
+    policy.Bool = true;
     // (A unit may name a header by another path.)
     policy.AnonymousTagNameStyle =
         llvm::to_underlying(clang::PrintingPolicy::AnonymousTagMode::Plain);
@@ -583,7 +586,9 @@ private:
             type.getLocalQualifiers().getAsString(policy);
         !qualifiers.empty())
       text = text.ends_with('*') ? text + qualifiers : qualifiers + " " + text;
-    for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
+    // (In the source's order: the outermost sugar is the last one written.)
+    const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
+    for (const TypeAnnotation &annotation : llvm::reverse(annotations)) {
       text += (text.ends_with('*') ? "WEAVEC_" : " WEAVEC_") +
               annotation.name.drop_front(7).upper();
       if (!annotation.argument.empty())
@@ -971,6 +976,23 @@ static void readInput(const std::string &path, const Wanted &wanted,
   llvm::consumeError(std::move(error));
 }
 
+/// The function's name in its description, `<result> <name>(<parameters>)`:
+/// what comes before the parameters, whose types and annotations have
+/// parentheses of their own, as the result's may.
+static llvm::StringRef functionName(llvm::StringRef description) {
+  std::size_t at = description.rfind(')');
+  if (at == llvm::StringRef::npos)
+    return description;
+  for (unsigned depth = 1; depth != 0 && at != 0;) {
+    --at;
+    if (description[at] == ')')
+      ++depth;
+    else if (description[at] == '(')
+      --depth;
+  }
+  return description.take_front(at).rsplit(' ').second;
+}
+
 /// The comparison of what each input's read found.
 static DefinitionsCompared compareRecords(std::vector<Records> &each,
                                           bool compare,
@@ -1343,9 +1365,7 @@ static void compareEntry(
   if (entry.kind == 'F') {
     // A function is named by its qualified name, not its symbol.
     const llvm::StringRef description = entry.text(entry.description);
-    const std::size_t open = description.find('(');
-    if (open != llvm::StringRef::npos)
-      shown = description.take_front(open).rsplit(' ').second;
+    shown = functionName(description);
   }
   LinkError error;
   error.rule = "definition-mismatch";

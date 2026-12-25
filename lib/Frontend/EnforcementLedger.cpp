@@ -460,6 +460,8 @@ bool readLedger(const std::string &path, std::vector<LedgerUnit> &units,
       unit.cxx = command->getBoolean("cxx").value_or(false);
       readList(*command, "arguments", readString, unit.command);
     }
+    if (const llvm::json::Object *config = object->getObject("config"))
+      unit.safeFile = config->getBoolean("safeFile").value_or(false);
     readList(*object, "files", readFile, unit.files);
     readList(*object, "system", readSystemFile, unit.system);
     readList(*object, "errors", readError, unit.errors);
@@ -653,6 +655,8 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
                             {.K = "zeroInit", .V = unit.zeroInit}};
   if (!unit.safe.empty())
     config["safe"] = unit.safe;
+  if (ledger.safeFile)
+    config["safeFile"] = true;
   llvm::json::Object document{
       {.K = "schema", .V = "weavec-ledger"},
       {.K = "version", .V = EnforcementLedgerVersion},

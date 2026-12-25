@@ -129,11 +129,11 @@ $ ./put
 weavec: pointer-out-of-bounds at put.c:9:71: write of 1 bytes at 0x7a7100000040
 ...
 weavec: 0x7a7100000040 is 0 bytes after the 64-byte bounds of the pointer at 0x7a7100000000
-weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap object of type 'char' at 0x7a7100000000; it was allocated (not recorded: WEAVEC_RT_HEAP_STACKS=0)
+weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap object of type 'char' at 0x7a7100000000; it was allocated (not recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its stack)
 ...
 ```
 
-Memory that WeaveC did not allocate or define, such as a file you mapped, has no record there. A pointer into it counts as a pointer to one element, so declare its bound. The exception is a string, such as what `strerror` returns: it reaches to its zero byte.
+Memory that WeaveC did not allocate, map or define, such as a buffer that a library hands to a callback, has no record there. A pointer into it counts as a pointer to one element, so declare its bound. The exception is a string, such as what `strerror` returns: it reaches to its zero byte.
 
 For a heap block, the bound is the whole object, and not what the program means by it. A read of `b->data[b->length]` is inside the 64 bytes, so it goes ahead. `WEAVEC_COUNTED_BY(length)` would stop it. It would also save the lookup, which takes longer than a comparison.
 

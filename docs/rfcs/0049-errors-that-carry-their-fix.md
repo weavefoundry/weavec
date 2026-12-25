@@ -1206,6 +1206,12 @@ building it and from what the gates found. They override the body.
     function WEAVEC_GUARDED" is gone from the notes of Safe C++'s rules but
     the coroutine's, which has no other way. The loop over a range that is
     no variable is named as it is written (`the loop over 'holder.rows'`).
+22. **What a return gives, read further (E7, §3.2).** `return d ? d + 1 : "";`
+    with `d = strrchr(p, '.')` is how C returns a part of a string, and its
+    error carried advice and no fix. Both arms of a conditional are read now,
+    a string literal and a null say nothing of either kind, and a library
+    function's result is what its row says it points into (`ptr:of(aN)`).
+    Test `test/Safe/fix-lifetime.c`.
 
 ## Measured gates
 

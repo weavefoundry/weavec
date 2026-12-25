@@ -18,7 +18,6 @@
 #include <string.h>
 #include <weavec.h>
 
-// REMARK-DAG: remark: the bound of 't' is found when 'words' runs
 __attribute__((noinline)) static int words(const char *WEAVEC_NULL_TERMINATED t) {
   int n = 0;
   for (;;) {

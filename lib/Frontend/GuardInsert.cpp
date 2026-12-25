@@ -192,11 +192,8 @@ static void collect(llvm::Instruction &instruction,
   }
 }
 
-/// Whether `pointer` names a stack or global object, at a constant offset,
-/// with `width` bytes inside it; the object, or null.
-static const llvm::Value *namedObject(const llvm::Value *pointer,
-                                      std::uint64_t width,
-                                      const llvm::DataLayout &layout) {
+const llvm::Value *namedObject(const llvm::Value *pointer, std::uint64_t width,
+                               const llvm::DataLayout &layout) {
   llvm::APInt offset(layout.getIndexTypeSizeInBits(pointer->getType()), 0);
   const llvm::Value *base = strippedBase(pointer, width, offset, layout);
   if (base != nullptr && offset.getSignificantBits() <= 63 &&
