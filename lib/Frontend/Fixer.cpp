@@ -278,11 +278,11 @@ struct Fixer {
           found->second.push_back(&fix);
     std::map<std::string, RuleFix> merged;
     for (auto &[key, fixes] : proposed) {
-      // An owner is taken over: that it is kept says less.
-      if (const llvm::StringRef escapes = "|escapes";
-          llvm::StringRef(key).ends_with(escapes) &&
-          proposed.contains(
-              llvm::StringRef(key).drop_back(escapes.size()).str() + "|owned"))
+      // An owner is taken over: that it is kept, or that a result is borrowed
+      // from it, says less.
+      if (const auto [declaration, aspect] = llvm::StringRef(key).rsplit('|');
+          (aspect == "escapes" || aspect == "lifetimebound") &&
+          proposed.contains(declaration.str() + "|owned"))
         continue;
       std::map<std::string, const RuleFix *> facts;
       for (const RuleFix *fix : fixes)

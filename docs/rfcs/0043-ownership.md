@@ -1430,6 +1430,10 @@ conversion agents reported (S7). They override the body.
     n--; a[i] = a[n];`). And the value assigned does not read the slot, or
     give a call what the slot is reached from (`free(a[i]); a[i] =
     strdup(a[i]);` was accepted). Test `test/Safe/ownership-elements.c`.
+30. **An assignment's value is the owner it was given (§3).** `head = tail =
+    n;`, where `tail` is a borrow, was `owner-source`, as if `head` took the
+    borrow. It takes `n`, and `tail` follows the block to `head`. Test
+    `test/Safe/ownership-chained.c`.
 
 ## Measured gates
 
