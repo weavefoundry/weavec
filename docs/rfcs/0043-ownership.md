@@ -1485,9 +1485,7 @@ conversion agents reported (S7). They override the body.
     place is assigned (`n->next = cur; l->head = n;`) is accepted where the
     next statement assigns the place a plain value: no call and no path comes
     between the two owners of one block. A local that is given up before its
-    place is assigned (`while (n) { next = n->next; free(n); n = next; }
-    l->head = NULL;`) is not one of these; it takes `WEAVEC_OWNED`, which
-    `weavec fix` writes. An owner local also stops being taken for a place
+    place is assigned is an owner from the start (amendment 38). An owner local also stops being taken for a place
     that a store through a pointer may have changed, unless its address was
     taken. Test `test/Safe/ownership-plain.c`.
 35. **The node before (§2).** `prev` and `cur` walk a list, and `if (prev)
@@ -1528,6 +1526,34 @@ conversion agents reported (S7). They override the body.
     nothing. A parameter that the function copies is not known to be
     untouched. A local that only counts up from a constant is not negative
     where it is returned. Test `test/Safe/ownership-out.c`.
+
+38. **What a local does says whether it owns (§2).** §2 let a local be an
+    owner without an annotation where its first value is a call that returns
+    one, and asked for `WEAVEC_OWNED` where it takes a block out of a place:
+    `n = l->head; while (n) { next = n->next; free(n); n = next; } l->head =
+    NULL;` needed two. Nothing outside the function reads a local's
+    annotation, and the function says what it would: a pointer local whose
+    address nothing takes, that is read from an owner's place, and that the
+    function releases, gives to an owner's parameter, stores in an owner
+    (another such local too) or returns as one, is an owner, for its whole
+    scope, as if it were written. Before, each such program was an error,
+    `owner-source` at the release, so that nothing that compiled changes. A
+    program that forgets to clear the place gets the error at the place
+    (`owner-slot`), with the fix there. A local that gives its block to a
+    place and has it back later (`l->head = n; … l->head = n->next;
+    free(n);`) borrows the block of that place in between, as in amendment
+    34, and so does one that is copied from it (`n = next;`). `weavec fix`
+    writes the annotation on no local. Two rules follow what such loops do.
+    What is known of the owners below a block goes with it when it moves
+    (`l->head = n; n->name = strdup(s);`: the name was null and still is). And
+    a loop over an array may take each element out into a local, with no
+    store of null, where the array is released next: the loop's body names
+    the array once, calls only what releases a block, and has no `return`,
+    `goto` or `break`. The amendment also closes a hole: a local found null
+    said that the place it took its block from held null, and after a loop's
+    `n = next;` that is not so, so that a function that freed a list and left
+    its head pointing to it was accepted. The two paths' places must agree
+    now. Test `test/Safe/ownership-inferred.c`.
 
 ## Measured gates
 

@@ -200,16 +200,16 @@ void called(struct list *l) {
 
 // Another element.
 void element(struct table *t, int i) {
-  struct node *n = t->slots[i];
+  struct node *n = t->slots[i]; // expected-error {{'t->slots[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   i++;
   t->slots[i] = NULL;
-  node_free(n); // expected-error {{'n' is given up while 't->slots[i]' still owns its block [weavec-safe:owner-moved]}}
+  node_free(n);
 }
 void size(struct table *t, int h) {
-  struct node *n = t->slots[h & t->mask];
+  struct node *n = t->slots[h & t->mask]; // expected-error {{weavec-safe:owner-slot}}
   t->mask = 1;
   t->slots[h & t->mask] = NULL;
-  node_free(n); // expected-error {{weavec-safe:owner-moved}}
+  node_free(n);
 }
 void widen(struct table *t);
 void resized(struct table *t, int h) {
@@ -251,15 +251,24 @@ void reversed(struct list *l, int v) {
   node_free(cur); // expected-error 1+ {{weavec-safe:}}
 }
 
-// Two owners of one block.
+// Two owners of one block, while a call may look.
 void shared(struct list *l) {
-  struct node *WEAVEC_OWNED n = malloc(sizeof *n);
+  struct node *n = malloc(sizeof *n);
+  if (!n)
+    return;
+  struct node *cur = l->head;
+  n->next = cur;
+  use(l); // expected-error {{'l' is passed to 'use' while 'l->head' was moved out of it and not assigned [weavec-safe:owner-moved]}}
+  l->head = n; // expected-error {{'l->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
+}
+void counted(struct list *l) {
+  struct node *n = malloc(sizeof *n);
   struct node *cur = l->head;
   if (!n)
     return;
-  n->next = cur; // expected-error {{'n->next' is an owner and 'cur' is a borrow, not an owner [weavec-safe:owner-source]}}
+  n->next = cur;
   l->n++;
-  l->head = n; // expected-error {{'l->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
+  l->head = n;
 }
 
 // Two names of one element, or of one global.
@@ -301,7 +310,7 @@ void leaves_one(struct list *l, int v) {
     prev->next = n;
   else
     node_free(n);
-}
+} // expected-error {{'cur' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
 #endif
 
 static void list_free(struct list *WEAVEC_DROPS l) {

@@ -9,7 +9,7 @@
 // CHECK: struct node *WEAVEC_OWNED next;
 // CHECK: struct node *WEAVEC_OWNED head, *tail;
 // CHECK: struct node *WEAVEC_OWNED upto(int count) {
-// CHECK-NEXT: struct node *WEAVEC_OWNED first = NULL, *last = NULL;
+// CHECK-NEXT: struct node *first = NULL, *last = NULL;
 // CHECK: struct node *WEAVEC_OWNED reverse(struct node *WEAVEC_OWNED all) {
 // CHECK: struct tree *WEAVEC_OWNED left, *WEAVEC_OWNED right;
 // What is left: the rules do not know that an empty tail means an empty head.
