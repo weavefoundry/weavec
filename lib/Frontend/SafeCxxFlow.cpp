@@ -10110,10 +10110,6 @@ private:
         noteStored(value);
         continue;
       }
-      if (each.out) {
-        storesGiven(flow, call, callable, *each.into, value);
-        continue;
-      }
       if (each.into == nullptr) {
         Value self;
         self.add({.root = {.kind = RootKind::This, .field = each.member},
@@ -10124,6 +10120,10 @@ private:
                             ? std::string("this object")
                             : "'this->" + each.member->getNameAsString() + "'",
                         /*viewTarget=*/true, into);
+        continue;
+      }
+      if (each.out) {
+        storesGiven(flow, call, callable, *each.into, value);
         continue;
       }
       // (Into a local, or what a reference local names; `[q = &p]` and
