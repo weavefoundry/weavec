@@ -360,7 +360,12 @@ public:
   /// (what is assigned through it is added to a container), `caches` (a
   /// part of a view that keeps a position in the range), `flattens` (a view
   /// of the elements of a range's elements), `apart` (a pointer whose object
-  /// stays where it is when the pointer is moved: RFC 0052, amendment 17).
+  /// stays where it is when the pointer is moved: RFC 0052, amendment 17),
+  /// `nullable` (an object that converts to `false`, or equals `nullptr`,
+  /// holds nothing: RFC 0053, amendment 51), `deferred` (a tag that makes a
+  /// guard without taking its lock: RFC 0046, amendment 33), `consumes` (an
+  /// iterator whose elements are moved from where it is read: RFC 0052,
+  /// amendment 21).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
@@ -387,7 +392,9 @@ public:
   /// `makes` (its result's parts are made from its arguments, one for one),
   /// `reads` (it changes nothing it is given), `moves` (it moves the
   /// elements of a range within it), `writes` (it assigns the elements of
-  /// every range it is given), `fills` (those of the last alone).
+  /// every range it is given), `fills` (those of the last alone), `reaches`
+  /// (it returns a place in what it is given, or a number, and runs no code
+  /// of the elements' class: RFC 0053, amendment 55).
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
 

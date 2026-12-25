@@ -907,6 +907,51 @@ building it and from what S0 and the gates found. They override the body.
       holds a borrow of nothing but literals and globals.
     A parameter that the library's template forwards (`T &&`) is what
     something is made from, and takes nothing.
+21. **Elements moved from, and views in temporaries (§5).** `std::move(v[0])`
+    given to what takes it ended no borrow of `v[0]`'s characters, since
+    only a name's object was tracked as moved. It ends the borrows into the
+    element's owner (all elements': the flow does not tell them apart), or,
+    for a class whose move only hands a pointer on (`std::unique_ptr`),
+    those of the pointer itself. The table's `consumes` marks an iterator
+    whose reading moves (`std::move_iterator`): its `*`, and a call given
+    one, do the same. And `std::swap(view, *std::make_unique<std::string_view>(s))`
+    gave `view` a borrow of the temporary, not of what the temporary's view
+    points to; what a temporary holds is read from what it is made from.
+    Test `test/Safe/cxx-moved-elements.cpp`.
+22. **Lambdas that keep what their parameter refers to (§5.1, RFC 0048 §4).**
+    `[&](User &e) { out.push_back(&e); }` was `escape` (the parameter does
+    not say `WEAVEC_ESCAPES`), and with a `std::reference_wrapper`
+    `call-alias` (the lambda reaches, through what `out` holds, the vector
+    whose elements it is given). The parameter needs no annotation if the
+    lambda stores it in a variable captured by reference, by its name, and
+    the function only calls the lambda, or gives it to a function of the
+    standard library that runs it and keeps it in nothing it returns: the
+    flow then makes the variable a borrow of what each call gives. A lambda
+    given to anything else, stored, or returned is `escape` as before. Where
+    a function of the program's own template, or a lambda, keeps what it is
+    given without saying so, its body is read, so that the caller's local is
+    placed (RFC 0048 §5.1). And a lambda that only adds to a captured
+    container, or counts its elements, changes the container, not what its
+    elements point to. Test `test/Safe/cxx-lambda-parameters.cpp`.
+23. **Lambdas that store in what they are given (§5.1).** `names[0] = s` and
+    `for (auto &each : names) each = s` in a lambda that captured `names`,
+    and `[&](std::string_view &each) { each = s; }` given to an algorithm or
+    called with `names[0]`, stored a borrow of `s` in `names` unseen: only a
+    store in a captured variable by its name was followed. The place a store
+    names is now followed through library accessors, iterators and reference
+    locals to the captured variable or the lambda's parameter; a store in a
+    parameter's referent is one in the argument a direct call gives for it,
+    or in everything that could hold it that a function which runs the
+    lambda is given. Test `test/Safe/cxx-lambda-stores-out.cpp`.
+24. **Local arrays of views and pointers (§6).** `std::string_view names[2];
+    { std::string s = "x"; names[0] = s; } return names[0][0];` was
+    accepted, though the same with a `std::array` was not: no rule read what
+    an array's elements hold. A local array of views, pointers or objects
+    that hold them is now followed as a `std::array` is, one set of borrows
+    for all its elements. And an algorithm of `std::ranges` that writes a
+    range (`std::ranges::fill(names, s)`) stores in its elements what it is
+    given; only one given iterators did. Test
+    `test/Safe/cxx-arrays-of-views.cpp`.
 
 ## Measured gates
 

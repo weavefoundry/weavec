@@ -41,6 +41,8 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -109,6 +111,10 @@ struct Taken {
   bool all = false;
 };
 
+/// What calls of the unit's member functions do, read from their bodies
+/// (`SafeCxxFlow.cpp`).
+struct CalleeFacts;
+
 class CxxKinds {
 public:
   explicit CxxKinds(const clang::ASTContext &ast) : ast(ast) {}
@@ -127,6 +133,10 @@ public:
   llvm::DenseMap<const clang::LambdaExpr *, NamedLambda> namedLambdas;
   /// `-mllvm -weavec-thread-rules=0`: RFC 0046's rules are off.
   bool threadRules = true;
+  /// RFC 0053, amendment 51: whether the rules check a function of the
+  /// program, and what they read from the bodies of member functions.
+  std::function<bool(const clang::FunctionDecl &)> checked;
+  std::shared_ptr<CalleeFacts> callees;
   /// §8: the lambdas called with, or passed beside, what a lock guards that
   /// hides what it holds, whose reference parameters may name it.
   llvm::DenseSet<const clang::CXXRecordDecl *> givenHidden;
@@ -670,8 +680,10 @@ public:
   [[nodiscard]] static bool memberIs(const clang::CXXMethodDecl &method,
                                      clang::QualType object,
                                      llvm::StringRef clause) {
-    if (method.getIdentifier() == nullptr)
+    if (method.getIdentifier() == nullptr &&
+        method.getOverloadedOperator() != clang::OO_Subscript)
       return false;
+    const std::string name = method.getNameAsString();
     if (!object.isNull() && object->isPointerType())
       object = object->getPointeeType();
     const clang::CXXRecordDecl *of =
@@ -679,8 +691,8 @@ public:
                         : object.getNonReferenceType()->getAsCXXRecordDecl();
     const auto listed = [&](const clang::CXXRecordDecl *record) {
       return record != nullptr && isLibrary(*record) &&
-             core::LibrarySpec::shipped().classMember(
-                 qualifiedName(*record), clause.str(), method.getName());
+             core::LibrarySpec::shipped().classMember(qualifiedName(*record),
+                                                      clause.str(), name);
     };
     return listed(of) || listed(method.getParent());
   }
@@ -1598,6 +1610,103 @@ public:
     return held(programs, record, [&] { return computeRunsProgram(*record); });
   }
 
+  /// RFC 0053, amendment 55: copying, moving or destroying an object of
+  /// `type` runs a function the program wrote: the class's, a base's or a
+  /// member's. (Its other constructors do not run.)
+  [[nodiscard]] bool copyRunsProgram(clang::QualType type, unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || record->isLambda())
+      return false;
+    if (depth > 16)
+      return true;
+    const auto runs = [&](clang::QualType each) {
+      return copyRunsProgram(each, depth + 1);
+    };
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return specialization != nullptr &&
+             llvm::any_of(typeArguments(*specialization), runs);
+    }
+    const auto wrote = [](const clang::FunctionDecl *special) {
+      return special != nullptr && special->isUserProvided();
+    };
+    return wrote(record->getDestructor()) ||
+           llvm::any_of(record->ctors(),
+                        [&](const clang::CXXConstructorDecl *made) {
+                          return made->isCopyOrMoveConstructor() && wrote(made);
+                        }) ||
+           llvm::any_of(record->methods(),
+                        [&](const clang::CXXMethodDecl *method) {
+                          return (method->isCopyAssignmentOperator() ||
+                                  method->isMoveAssignmentOperator()) &&
+                                 wrote(method);
+                        }) ||
+           llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return runs(base.getType());
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return runs(field->getType());
+           });
+  }
+
+  /// RFC 0053, amendment 54: a member function of an object of `type`, an
+  /// iterator or a view of the library, runs nothing of the program: its
+  /// class says which elements it leads to, not what it holds, unless one
+  /// of its type arguments is a callable it may call.
+  [[nodiscard]] bool onlySteps(clang::QualType type) {
+    type = type.getNonReferenceType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    return record != nullptr && isLibrary(*record) &&
+           record->hasAttr<clang::PointerAttr>() &&
+           type.isTriviallyCopyableType(ast) && pureView(type) &&
+           !tableIs(type, "inserts") && !callsProgram(*record);
+  }
+
+  /// Copying, moving or destroying what a pointer of `type`, or an iterator
+  /// whose class names one (libc++'s `__wrap_iter<T *>`), points to runs code
+  /// of the program.
+  [[nodiscard]] bool leadsToProgram(clang::QualType type) {
+    type = type.getNonReferenceType();
+    if (type->isPointerType())
+      return runsProgram(type->getPointeeType());
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(record);
+    return specialization != nullptr && isLibrary(*record) &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return argument->isPointerType() &&
+                                 runsProgram(argument->getPointeeType());
+                        });
+  }
+
+  /// A type argument of the library class `record`, or of one of them, is a
+  /// callable that is not the library's (a map's comparator).
+  [[nodiscard]] bool callsProgram(const clang::CXXRecordDecl &record,
+                                  unsigned depth = 0) {
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+    return specialization != nullptr &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          const clang::CXXRecordDecl *named =
+                              argument->getAsCXXRecordDecl();
+                          if (named == nullptr || !isLibrary(*named))
+                            return anyCallable(argument) ||
+                                   argument->isFunctionPointerType() ||
+                                   argument->isFunctionType();
+                          return depth > 8 || erased(argument) ||
+                                 callsProgram(*named, depth + 1);
+                        });
+  }
+
   [[nodiscard]] bool computeRunsProgram(const clang::CXXRecordDecl &record) {
     if (isLibrary(record)) {
       const auto *specialization =
@@ -1767,7 +1876,10 @@ public:
   }
 
   /// A local of this type has a set of borrows the rules follow.
+  /// An array holds what its elements do.
   [[nodiscard]] bool tracked(clang::QualType type) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
     return view(type) || erased(type) ||
            borrowing(type.getNonReferenceType()->getAsCXXRecordDecl()) ||
            polymorphicHolder(type);
@@ -1776,7 +1888,7 @@ public:
   /// RFC 0053 §6 (D5): a polymorphic class of the program that is not
   /// final, or a library template of one (a smart pointer to a base):
   /// followed by the flow, with the loans of what it was made from and
-  /// none by default.
+  /// none by default. So is a class with a member of such a type.
   [[nodiscard]] bool polymorphicHolder(clang::QualType type,
                                        unsigned depth = 0) {
     type = type.getNonReferenceType();
@@ -1788,7 +1900,7 @@ public:
     if (record == nullptr || depth > 4)
       return false;
     if (!isLibrary(*record))
-      return derivable(*record);
+      return derivable(*record) || holdsPolymorphic(*record);
     const auto *specialization =
         llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
     return specialization != nullptr &&
@@ -1796,6 +1908,44 @@ public:
                         [&](clang::QualType argument) {
                           return polymorphicHolder(argument, depth + 1);
                         });
+  }
+
+  /// RFC 0053, amendment 57: a class of the program with a member, or a
+  /// base's, that is or owns a polymorphic object (a tree with a vector of
+  /// `std::unique_ptr<Node>`). (A base itself is of just its class.)
+  [[nodiscard]] bool holdsPolymorphic(const clang::CXXRecordDecl &record) {
+    if (record.isLambda() || !record.hasDefinition())
+      return false;
+    if (const auto [found, first] =
+            polymorphicParts.try_emplace(&record, false);
+        !first)
+      return found->second;
+    const auto holds = [&](clang::QualType part) {
+      while (const clang::ArrayType *array = ast.getAsArrayType(part))
+        part = array->getElementType();
+      return !part->isPointerType() && !part->isReferenceType() &&
+             polymorphicHolder(part);
+    };
+    const bool answer =
+        llvm::any_of(record.bases(),
+                     [&](const clang::CXXBaseSpecifier &base) {
+                       const clang::CXXRecordDecl *of =
+                           base.getType()->getAsCXXRecordDecl();
+                       return of != nullptr && of->hasDefinition() &&
+                              !isLibrary(*of) &&
+                              holdsPolymorphic(*of->getDefinition());
+                     }) ||
+        llvm::any_of(record.fields(), [&](const clang::FieldDecl *field) {
+          return holds(field->getType());
+        });
+    polymorphicParts[&record] = answer;
+    return answer;
+  }
+
+  /// A class of the program followed only for such members.
+  [[nodiscard]] static bool
+  polymorphicParent(const clang::CXXRecordDecl *record) {
+    return record != nullptr && !isLibrary(*record) && !derivable(*record);
   }
 
   /// A view that points elsewhere (`std::string_view`, an iterator, a
@@ -2296,6 +2446,7 @@ private:
   }
 
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfOwners;
+  llvm::DenseMap<const clang::CXXRecordDecl *, bool> polymorphicParts;
   Held mutables;
   Held programs;
   Held endings;

@@ -329,7 +329,7 @@ struct Fixer {
   void everywhere(RuleFix &fix) {
     const llvm::StringRef fact = fix.fact;
     const llvm::StringRef kind = fact.rtrim('*');
-    if (fix.edits.empty() || !fix.declaration.starts_with("|") ||
+    if (fix.edits.empty() || !fix.declaration.starts_with('|') ||
         (kind != "owned" && kind != "escapes" && kind != "drops"))
       return;
     const std::string macro = "WEAVEC_" + kind.upper();
@@ -417,7 +417,9 @@ struct Fixer {
   /// last `#include` (before `limit`) outside every conditional but an
   /// include guard; without one, after the guard's `#define` or `#pragma
   /// once`, or at the start. An include inside a platform's `#if` is
-  /// never the place (yaml-cpp's `dragonbox.h` has only such includes).
+  /// never the place (yaml-cpp's `dragonbox.h` has only such includes), but
+  /// for the mark, after an `#if` that includes weavec.h itself (`#if
+  /// __has_include(<weavec.h>)`).
   static unsigned includeAt(const std::string &text,
                             std::size_t limit = std::string::npos) {
     unsigned depth = 0;
@@ -425,6 +427,7 @@ struct Fixer {
     unsigned after = 0;
     unsigned guard = 0;
     bool first = true;
+    bool within = false;
     std::size_t at = 0;
     while (at < text.size()) {
       std::size_t end = text.find('\n', at);
@@ -442,8 +445,13 @@ struct Fixer {
         ++depth;
       } else if (line.starts_with("endif") && depth > 0) {
         --depth;
+        if (depth == guarded && std::exchange(within, false) && end <= limit)
+          after = static_cast<unsigned>(end);
       } else if (end > limit) {
         continue;
+      } else if (depth > guarded && line.starts_with("include") &&
+                 line.contains("weavec.h")) {
+        within = true;
       } else if (line.starts_with("include") && depth == guarded) {
         after = static_cast<unsigned>(end);
       } else if (guard == 0 &&

@@ -267,6 +267,56 @@ to owned ones after `c2rust`; Clang's `-Wunsafe-buffer-usage` fix-its; the
 Clang Static Analyzer's `ownership_returns` and `ownership_takes`, which are
 written by hand.
 
+## Implementation amendments
+
+1. **No fix makes a local an owner (§2).** The rules read it from what the
+   function does (RFC 0043 amendments 34 and 38): a local that takes a block
+   out of a place and releases it or gives it away is an owner as it is
+   written. What §2 says of a local's sources still decides which place the
+   fix writes on.
+2. **A test of what goes with an owner.** `if (q->tail) q->tail->next = m;
+   else q->head = m;` is how C appends to a list. The rules do not know that
+   `q->head` is null where `q->tail` is, and nothing says it, so that the
+   store is `owner-leak`. The likely fix asks the owner itself, `if
+   (q->head)`: where the two disagree, the program stops at the null `tail`
+   in place of losing a list. It is written where the assignment stands in the
+   branch in which a condition finds another member of the same struct (or
+   another variable) null, a pointer of the owner's type or a count that is
+   zero (`!q->count`, `q->count > 0`).
+3. **An owner that a function returns with (§1).** Where no declaration is to
+   blame, the fix is the statement that releases it, before the `return` or at
+   the end of the scope: with the one function declared before that takes only
+   that type (`node_free(n);`), or that releases what the struct holds
+   (`request_free(&r);`), and otherwise with `free`. A value that is returned
+   and reads the block goes to a local first (`int result = (int)strlen(copy);
+   free(copy); return result;`). The fix is likely where nothing can need the
+   block later: it is a choice where it is stored in a place that does not own
+   it, or is given to a function that keeps it or whose body is not in this
+   file, and none is offered where the function releases its parameter on
+   another path, as a counter of references does. Where a loop starts with the
+   block (`for (T *e = l->head; e; …)`), the place is cleared after the loop,
+   or, for a slot that the function does not name, first in its body. Where an
+   assignment, or a call that starts a struct, overwrites an owner, the release
+   goes before it: a choice while a local still borrows from the block. Test
+   `test/Driver/safe-fix-release.c`.
+4. **A member that was moved out before (§1).** `node_free` releases a node
+   whose `next` may still own the rest of the list. Where every call in the file
+   gives it a node whose `next` is null, by the flow of the function that calls,
+   the fix is `if (n->next) abort();` before the release, which the rules read
+   as proof, and which stops the program if a later caller forgets.
+5. **An owner that a call emptied (§1).** `while (q.count) msg_free(pop(&q));`
+   leaves `q.head` null, which no rule sees. Where an owner may still hold its
+   block at a return, a scope's end, a release or an assignment, and since a
+   block was last put there a function of the file was given what it is in that
+   empties it, the fix is `if (q.head) abort();` before that. A function empties
+   a member if it, or one it calls, assigns null to it, or goes along it (`q->head
+   = n->next`) in a loop, its own or the caller's. Nothing is written inside that
+   loop, where the rest may still be there, nor where the last call may have put
+   a block there. The function that empties it is `WEAVEC_DROPS` instead where
+   its own flow shows it. A real leak gets the release of amendment 3, and never
+   with a function that frees one node of a list that may have more. Test
+   `test/Driver/safe-fix-stop.c`.
+
 ## Measured gates
 
 - **G1** The vector: 7 errors before, none after, with 12 edits. The guide's
@@ -303,37 +353,3 @@ None.
 ## Future work
 
 - `WEAVEC_LIFETIMEBOUND` from uses in C, as E7 and E8 give it in C++.
-
-## Implementation amendments
-
-3. **An owner that a function returns with (§1).** Where no declaration is to
-   blame, the fix is the statement that releases it, before the `return` or at
-   the end of the scope: with the one function declared before that takes only
-   that type (`node_free(n);`), or that releases what the struct holds
-   (`request_free(&r);`), and otherwise with `free`. A value that is returned
-   and reads the block goes to a local first (`int result = (int)strlen(copy);
-   free(copy); return result;`). The fix is likely where nothing can need the
-   block later: it is a choice where it is stored in a place that does not own
-   it, or is given to a function that keeps it or whose body is not in this
-   file, and none is offered where the function releases its parameter on
-   another path, as a counter of references does. Where a loop starts with the
-   block (`for (T *e = l->head; e; …)`), the place is cleared after the loop,
-   or, for a slot that the function does not name, first in its body. Test
-   `test/Driver/safe-fix-release.c`.
-4. **A member that was moved out before (§1).** `node_free` releases a node
-   whose `next` may still own the rest of the list. Where every call in the file
-   gives it a node whose `next` is null, by the flow of the function that calls,
-   the fix is `if (n->next) abort();` before the release, which the rules read
-   as proof, and which stops the program if a later caller forgets.
-5. **An owner that a call emptied (§1).** `while (q.count) msg_free(pop(&q));`
-   leaves `q.head` null, which no rule sees. Where an owner may still hold its
-   block at a return, a scope's end, a release or an assignment, and since a
-   block was last put there a function of the file was given what it is in that
-   empties it, the fix is `if (q.head) abort();` before that. A function empties
-   a member if it, or one it calls, assigns null to it, or goes along it (`q->head
-   = n->next`) in a loop, its own or the caller's. Nothing is written inside that
-   loop, where the rest may still be there, nor where the last call may have put
-   a block there. The function that empties it is `WEAVEC_DROPS` instead where
-   its own flow shows it. A real leak gets the release of amendment 3, and never
-   with a function that frees one node of a list that may have more. Test
-   `test/Driver/safe-fix-stop.c`.

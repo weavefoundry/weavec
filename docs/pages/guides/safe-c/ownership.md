@@ -149,7 +149,7 @@ struct items {
 struct item *WEAVEC_OWNED items_pop(struct items *v) {
   if (v->length == 0)
     return NULL;
-  struct item *WEAVEC_OWNED item = v->data[--v->length];
+  struct item *item = v->data[--v->length];
   v->data[v->length] = NULL;
   return item;
 }
@@ -163,7 +163,7 @@ void items_clear(struct items *v) {
 }
 ```
 
-A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, set the place it came from to null, or to what comes next. The local owns the block from then on. Declare the local `WEAVEC_OWNED` if you free it before you clear its place, and then clear the place in the next statement. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
+A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, set the place it came from to null, or to what comes next. The local owns the block from then on. You can also free it first, and clear its place in the next statement. A local that frees or gives away what it took is an owner, and you never have to say so. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
 
 An array of structs works the same way. Free what each struct owns, then the array:
 

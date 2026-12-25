@@ -105,7 +105,7 @@ void refersInto() {
   Bus bus;
   Name n{bus.name()};
   bus.add([] {});
-  use(n); // expected-error {{'n' points into 'bus', which 'add' may have changed [weavec-safe:stale-borrow]}}
+  use(n); // expected-error {{'n' points into 'bus.names', which 'add' may have changed [weavec-safe:stale-borrow]}}
 }
 Service outlives() {
   Bus bus;

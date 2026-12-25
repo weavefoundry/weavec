@@ -1,6 +1,6 @@
 // Which callables hold a lock, what holds one past it, and a lock taken where
 // it is held already (RFC 0046, amendments 23 to 27).
-// RUN: %weavec_cxx -std=c++23 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cxx -std=c++23 %cxx_threads -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <algorithm>
 #include <condition_variable>
 #include <functional>

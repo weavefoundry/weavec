@@ -20,7 +20,7 @@ A borrow is a reference, a pointer, an iterator, a `std::string_view`, a `std::s
 
 - **destroyed**, at the end of its scope or, for a temporary, of its statement;
 - **moved** or **assigned**;
-- **changed**, by calling a member function on it that is not `const`, or by passing it to a function that takes it by a reference that is not `const`.
+- **changed**, by calling a member function on it that is not `const`, or by passing it to a function that takes it by a reference that is not `const`. If the compiler sees the body of a member function of your class, only the members it changes count.
 
 Using it after that is [`stale-borrow`](/reference/rules/stale-borrow/):
 
@@ -109,6 +109,20 @@ parse(std::string_view line WEAVEC_LIFETIMEBOUND) {
   if (!line.starts_with("get "))
     return ParseError{"unknown command: " + std::string(line)};
   return Get{line.substr(4)};
+}
+```
+
+A `std::unique_ptr` to a base class does not show what a derived class borrows. If you make the derived object from a parameter, mark the parameter. An object you were given by value you may return as it is, or in another object. Your caller made it, and knows what it holds:
+
+```cpp accepted
+struct Node { virtual ~Node() = default; };
+struct Negate : Node {
+  explicit Negate(std::unique_ptr<Node> n) : inner(std::move(n)) {}
+  std::unique_ptr<Node> inner;
+};
+
+std::unique_ptr<Node> negate(std::unique_ptr<Node> n) {
+  return std::make_unique<Negate>(std::move(n));
 }
 ```
 

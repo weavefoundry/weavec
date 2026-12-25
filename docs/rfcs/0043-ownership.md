@@ -1485,9 +1485,7 @@ conversion agents reported (S7). They override the body.
     place is assigned (`n->next = cur; l->head = n;`) is accepted where the
     next statement assigns the place a plain value: no call and no path comes
     between the two owners of one block. A local that is given up before its
-    place is assigned (`while (n) { next = n->next; free(n); n = next; }
-    l->head = NULL;`) is not one of these; it takes `WEAVEC_OWNED`, which
-    `weavec fix` writes. An owner local also stops being taken for a place
+    place is assigned is an owner from the start (amendment 38). An owner local also stops being taken for a place
     that a store through a pointer may have changed, unless its address was
     taken. Test `test/Safe/ownership-plain.c`.
 35. **The node before (§2).** `prev` and `cur` walk a list, and `if (prev)
@@ -1528,6 +1526,58 @@ conversion agents reported (S7). They override the body.
     nothing. A parameter that the function copies is not known to be
     untouched. A local that only counts up from a constant is not negative
     where it is returned. Test `test/Safe/ownership-out.c`.
+
+38. **What a local does says whether it owns (§2).** §2 let a local be an
+    owner without an annotation where its first value is a call that returns
+    one, and asked for `WEAVEC_OWNED` where it takes a block out of a place:
+    `n = l->head; while (n) { next = n->next; free(n); n = next; } l->head =
+    NULL;` needed two. Nothing outside the function reads a local's
+    annotation, and the function says what it would: a pointer local whose
+    address nothing takes, that is read from an owner's place, and that the
+    function releases, gives to an owner's parameter, stores in an owner
+    (another such local too) or returns as one, is an owner, for its whole
+    scope, as if it were written. Before, each such program was an error,
+    `owner-source` at the release, so that nothing that compiled changes. A
+    program that forgets to clear the place gets the error at the place
+    (`owner-slot`), with the fix there. A local that gives its block to a
+    place and has it back later (`l->head = n; … l->head = n->next;
+    free(n);`) borrows the block of that place in between, as in amendment
+    34, and so does one that is copied from it (`n = next;`). `weavec fix`
+    writes the annotation on no local. Two rules follow what such loops do.
+    What is known of the owners below a block goes with it when it moves
+    (`l->head = n; n->name = strdup(s);`: the name was null and still is). And
+    a loop over an array may take each element out into a local, with no
+    store of null, where the array is released next: the loop's body names
+    the array once, calls only what releases a block, and has no `return`,
+    `goto` or `break`. The amendment also closes a hole: a local found null
+    said that the place it took its block from held null, and after a loop's
+    `n = next;` that is not so, so that a function that freed a list and left
+    its head pointing to it was accepted. The two paths' places must agree
+    now. A global, or an element of an array, must be assigned in the next
+    statement once its block is taken (`owner-slot`), because any call may
+    read it. A loop that only releases blocks may come in between now, so
+    that a global list is freed as any other. What runs before the
+    assignment is looked at wherever it stands: `if (take(vm.objects))
+    look();`, with `vm.objects = NULL;` after the `if`, was accepted, and
+    `look` read the released block. Tests `test/Safe/ownership-inferred.c`,
+    `ownership-global-slot.c`. A local whose address a call was given
+    (`queue_init(&q);`) is followed as a global is: until the next call.
+
+39. **A function that changes no owner (§5 rule 3).** A call given a pointer to
+    what is not `const` was taken to change every owner below it, and C often
+    omits a `const`, or cannot write one: a `visit` that marks the nodes of a
+    graph changes them, and none of their owners. `visit(t->deps[i])` was
+    `owner-path`, with nothing to write that says otherwise. For a safe
+    function of the same file the rules now read the body: the owners it
+    assigns, moves or releases and the structs with owners it copies,
+    anywhere in it; what it gives to other functions of the file, to a fixed
+    point; and, of each, the parameters that lead there through its locals. A
+    parameter that leads to none is as one that points to `const`. What the
+    reading cannot follow (a function of another file or a function pointer
+    that is given such a pointer, a global's owner, a pointer whose address is
+    taken) changes every one. Amendments 23 to 26 read a callee's body the same
+    way. Test `test/Safe/ownership-changes.c`.
+
 40. **Loops that shift an array (§3, `owner-slot`).** `for (j = n; j > i; j--)
     a[j] = a[j - 1]; a[i] = x;` was an error, as the next statement does not
     assign `a[j - 1]`: the next turn does. A loop is a shift if it assigns one
@@ -1544,6 +1594,7 @@ conversion agents reported (S7). They override the body.
     and the slot is then an error as before. Its fix clears the element in
     the loop, and is likely where the loop reads no other element. Tests
     `test/Safe/ownership-shift.c`, `test/Driver/safe-fix-shift.c`.
+
 41. **Loops that start with a slot (§3, `owner-slot`, `owner-moved`).**
     `for (T *e = m->slots[i], *next; e; e = next)` moves the slot's block into
     `e` where no statement can follow, so it was always an error. If the
