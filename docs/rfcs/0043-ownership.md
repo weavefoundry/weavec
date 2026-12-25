@@ -1646,6 +1646,14 @@ conversion agents reported (S7). They override the body.
     one on a path that did not reach that statement makes the function forget
     which element it was. Tests `test/Safe/ownership-embedded.c`,
     `ownership-inferred.c`, `ownership-plain.c`.
+47. **Released before the place is assigned (amendment 34).** `n = t->child[i];
+    … free(n); t->child[i] = NULL;` releases the block through the local that
+    borrows it. The local takes the block at the call, as it would take it at
+    the assignment, if the next statement is that assignment: nothing can read
+    the place in between. And `free(t);` releases the array `t->child` with
+    the struct it is in: after a loop over it that releases each element it
+    counts as `free(a);` does (amendment 40). Test
+    `test/Safe/ownership-release-first.c`.
 45. **What a call returns, given to another (§5 rule 3, `owner-path`).**
     `set(find(t, 1), "x")` was not followed: `find`'s result, below what `t`
     owns, was given to a function that may change it, and a borrow of the old
