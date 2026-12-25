@@ -293,6 +293,13 @@ static const clang::MemberExpr *unionAccess(const clang::MemberExpr &member) {
   return tagged && tagged->problem.empty() ? base : nullptr;
 }
 
+bool programDefines(const clang::FunctionDecl &function,
+                    const clang::ASTContext &ast) {
+  const clang::FunctionDecl *definition = nullptr;
+  return function.isDefined(definition) &&
+         !ast.getSourceManager().isInSystemHeader(definition->getLocation());
+}
+
 bool wholeObjects(const clang::Expr &size, clang::QualType type,
                   const clang::ASTContext &ast) {
   if (type->isIncompleteType())
@@ -316,6 +323,49 @@ bool permutesWhole(const clang::CallExpr &call, const core::LibraryMatch &match,
                      : -1;
   return at >= 0 && static_cast<unsigned>(at) < call.getNumArgs() &&
          wholeObjects(*call.getArg(static_cast<unsigned>(at)), type, ast);
+}
+
+VoidAccess voidAccess(const clang::CallExpr &call, unsigned argument,
+                      const clang::ASTContext &ast) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  if (callee == nullptr || callee->getIdentifier() == nullptr ||
+      llvm::isa<clang::CXXMethodDecl>(callee) || programDefines(*callee, ast) ||
+      argument >= call.getNumArgs() ||
+      !call.getArg(argument)
+           ->IgnoreParenImpCasts()
+           ->getType()
+           ->isVoidPointerType())
+    return VoidAccess::None;
+  const auto match = core::LibrarySpec::shipped().lookup(
+      callee->getName().str(), call.getNumArgs());
+  const int row = match ? match->rowArgument(argument) : -1;
+  if (row < 0 || match->entry == nullptr ||
+      static_cast<std::size_t>(row) >= match->entry->params.size())
+    return VoidAccess::None;
+  using Param = core::LibraryParam;
+  const Param &param = match->entry->params[static_cast<std::size_t>(row)];
+  if (param.type != Param::Type::Pointer ||
+      param.effect != Param::Effect::Borrow || param.scan ||
+      match->entry->wide || !(param.bytes || param.string))
+    return VoidAccess::None;
+  if (param.access == Param::Access::Read)
+    return VoidAccess::Read;
+  if (param.access != Param::Access::Write &&
+      param.access != Param::Access::ReadWrite)
+    return VoidAccess::None;
+  core::LibTerm::Values values;
+  values.argument = [&](unsigned i) -> std::optional<std::int64_t> {
+    const int at = match->callArgument(i);
+    clang::Expr::EvalResult result;
+    if (at >= 0 && static_cast<unsigned>(at) < call.getNumArgs())
+      if (const clang::Expr *value = call.getArg(static_cast<unsigned>(at));
+          !value->isValueDependent() && value->EvaluateAsInt(result, ast))
+        return result.Val.getInt().tryExtValue();
+    return std::nullopt;
+  };
+  return match->entry->fills && match->entry->fills->evaluate(values) == 0
+             ? VoidAccess::Read
+             : VoidAccess::Write;
 }
 
 //===-- Checked conversions (§2.1)
@@ -640,7 +690,8 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
            .stride = static_cast<std::uint32_t>(
                ast.getTypeSizeInChars(each).getQuantity()),
            .elements = 0,
-           .flags = flags | inside | (pointer ? 2U : 0U)});
+           .flags = flags | inside | (pointer ? 2U : 0U) |
+                    (each->isBooleanType() ? 16U : 0U)});
       trailing();
       continue;
     }
@@ -668,7 +719,9 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
                          return attribute->getAnnotation() == LinkAnnotation;
                        }) ||
           hasAnnotation(annotationsOf(element, ast), OwnedAnnotation);
-      const std::uint32_t pointerFlags = flags | inside | 2U | (link ? 8U : 0U);
+      const std::uint32_t pointerFlags = flags | inside | 2U |
+                                         (link ? 8U : 0U) |
+                                         (element->isBooleanType() ? 16U : 0U);
       if (stride == 0)
         // (An array of one, or of none, is an array: RFC 0056 §3's
         // trailing members.)
@@ -707,6 +760,20 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
     }
     trailing();
   }
+}
+
+std::string TypeLayouts::layoutOfBytes(bool written) {
+  // (No type is spelled so.)
+  std::string key = written ? "void (written)" : "void (read)";
+  if (!unit.layouts.contains(key)) {
+    SafeUnit::TypeLayout layout;
+    layout.identity = llvm::xxh3_64bits(key);
+    layout.size = 1;
+    layout.display = "void";
+    layout.flags = 1U | 2U | (written ? 8U : 4U);
+    unit.layouts[key] = std::move(layout);
+  }
+  return key;
 }
 
 std::string TypeLayouts::layoutOf(clang::QualType type) {
@@ -994,12 +1061,14 @@ static std::string arrivalDeclared(const clang::Expr &expression,
   return FixPlanner::placeOf(*from, ast.getSourceManager()).text();
 }
 
-void TypeMarks::arrive(clang::Stmt **slot) {
+void TypeMarks::arrive(clang::Stmt **slot, VoidAccess bytes) {
   auto *expression = llvm::cast<clang::Expr>(*slot);
   if (!arrived.insert(expression).second)
     return;
   const std::string layout =
-      layouts.layoutOf(expression->getType()->getPointeeType());
+      bytes != VoidAccess::None
+          ? layouts.layoutOfBytes(bytes == VoidAccess::Write)
+          : layouts.layoutOf(expression->getType()->getPointeeType());
   if (layout.empty())
     return;
   const std::string text = arrivalText(*expression, ast);
@@ -1577,6 +1646,8 @@ public:
         address != nullptr && address->getOpcode() == clang::UO_AddrOf)
       addressed.insert(wholeOf(address->getSubExpr()->IgnoreParens()));
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
+      markVoids(*call);
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
       if (const clang::FunctionDecl *callee = call->getDirectCallee();
           callee != nullptr && (callee->getBuiltinID() != 0 ||
                                 marks.ast.getSourceManager().isInSystemHeader(
@@ -1593,7 +1664,7 @@ public:
       if (expression == nullptr || marks.seen(expression))
         continue;
       if (!tailCalls.contains(expression) && arrives(*expression)) {
-        marks.arrive(&child);
+        marks.arrive(&child, voidArguments.lookup(expression));
         continue;
       }
       // (An array indexed where it is named is compared with its own
@@ -1668,6 +1739,32 @@ private:
       if (row == nullptr || !row->getType()->isArrayType())
         return element;
       element = row;
+    }
+  }
+
+  /// The `void *` arguments the call's row accesses: a parameter's, a
+  /// member's and a function's result, whose bytes only the records bound. (A
+  /// local's value keeps the guard it has.)
+  void markVoids(const clang::CallExpr &call) {
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const VoidAccess access = voidAccess(call, i, marks.ast);
+      const clang::Expr *argument = call.getArg(i)->IgnoreParenImpCasts();
+      if (access == VoidAccess::None)
+        continue;
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(argument);
+          named != nullptr && !llvm::isa<clang::ParmVarDecl>(named->getDecl()))
+        continue;
+      for (const clang::Expr *at = call.getArg(i);;) {
+        voidArguments[at] = access;
+        const clang::Expr *inner = at;
+        if (const auto *paren = llvm::dyn_cast<clang::ParenExpr>(at))
+          inner = paren->getSubExpr();
+        else if (const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(at))
+          inner = cast->getSubExpr();
+        if (inner == at)
+          break;
+        at = inner;
+      }
     }
   }
 
@@ -1836,6 +1933,7 @@ private:
   /// array they are in, and the rows a library call is passed.
   llvm::SmallPtrSet<const clang::Expr *, 8> addressed;
   llvm::SmallPtrSet<const clang::Expr *, 4> libraryRows;
+  llvm::DenseMap<const clang::Expr *, VoidAccess> voidArguments;
 };
 
 } // namespace

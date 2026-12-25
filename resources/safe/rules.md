@@ -1069,6 +1069,18 @@ An argument reaches at least as far as the parameter says it does.
 
 A pointer with no declared bound has its bound found when the call runs, and compared with what the parameter asks for. So `memcpy(out, in, n)` compiles, and stops if `n` is more than either block holds.
 
+That includes a `void *` whose bytes a library call reads, clears, or writes where a function has just returned it, as in `strcpy(xmalloc(n), s)`. A `void *` parameter or member that the call writes through needs its size declared, because the bytes could land on a pointer:
+
+```c rejected
+void put(void *to, const char *from, size_t n) { memcpy(to, from, n); }
+```
+
+```c accepted
+void put(void *WEAVEC_SIZED_BY(n) to, const char *from, size_t n) {
+  memcpy(to, from, n);
+}
+```
+
 With declared bounds only, under `-fweavec-safe-bounds=declared`, both sides need an annotation:
 
 ```c rejected declared
