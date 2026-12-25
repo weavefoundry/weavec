@@ -3660,7 +3660,7 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
                    each.fix.aspect == "tag" || each.fix.aspect == "order" ||
                    each.fix.aspect == "slot" || each.fix.aspect == "format" ||
                    each.fix.aspect == "argument" || each.fix.aspect == "cell" ||
-                   each.fix.aspect == "test"
+                   each.fix.aspect == "test" || each.fix.aspect == "table"
                ? each.what
                : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;

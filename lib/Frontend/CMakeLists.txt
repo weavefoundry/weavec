@@ -41,6 +41,7 @@ weavec_add_library(
           Fixer.cpp
           # RFC 0043: ownership's rules.
           SafeOwnership.cpp
+          SafeConst.cpp
           # RFC 0044: Safe C++.
           SafeCxx.cpp
           SafeCxxFlow.cpp

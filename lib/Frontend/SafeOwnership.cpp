@@ -4318,19 +4318,46 @@ private:
     found->second.ended = false;
   }
 
+  /// The type a call's parameter would have with `const`, for a call through
+  /// a function pointer, whose type says it.
+  [[nodiscard]] std::string constOf(const clang::CallExpr &call,
+                                    unsigned index) const {
+    const clang::QualType type = parameterType(call, index);
+    if (call.getDirectCallee() != nullptr || type.isNull() ||
+        !type->isPointerType())
+      return "'const'";
+    return cat("'const ", shownType(type->getPointeeType(), ast),
+               " *' in the type of '", calleeName(call),
+               "' and in the functions it is given");
+  }
+
   void reportStale(const BorrowState &borrow, const std::string &name,
                    const clang::Expr *at) {
     const std::string owner = text(borrow.endedAt);
     const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(borrow.endedBy);
     std::string message;
     std::string note;
+    std::optional<Want> wanted;
     if (borrow.how == How::Call && call != nullptr) {
       message = "'" + name + "' was taken from '" + owner +
                 "' before the call to '" + calleeName(*call) +
                 "', which may release or replace what '" + owner + "' owns";
-      note = "take '" + name +
-             "' again after the call, or declare the parameter 'const' if '" +
-             calleeName(*call) + "' changes no owner";
+      // The arguments through which the call may have done it.
+      llvm::SmallVector<unsigned, 2> changing;
+      for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+        const clang::QualType type = parameterType(*call, i);
+        if (!type.isNull() && type->isPointerType() &&
+            !type->getPointeeType().isConstQualified() &&
+            owns(type->getPointeeType()))
+          changing.push_back(i);
+      }
+      if (changing.size() == 1 && fixes != nullptr && emit)
+        wanted = constWant(*call, changing.front(), ast);
+      note = cat("take '", name,
+                 "' again after the call, or declare the parameter ",
+                 changing.size() == 1 ? constOf(*call, changing.front())
+                                      : std::string("'const'"),
+                 " if '", calleeName(*call), "' changes no owner");
     } else {
       message = "'" + name + "' points into what '" + owner +
                 "' owned before " +
@@ -4341,7 +4368,7 @@ private:
              "' again afterwards, or use it before";
     }
     error(at->getExprLoc(), rule::StaleBorrow, message,
-          locationOf(borrow.endedBy), note);
+          locationOf(borrow.endedBy), note, std::move(wanted));
   }
 
   //===--------------------------------------------------------------------===//
@@ -4902,7 +4929,8 @@ private:
 
   /// A call that may change the owners below `arm` is given it by a function
   /// that only borrows them.
-  bool checkConst(const clang::Expr &arm, const clang::CallExpr &call) {
+  bool checkConst(const clang::Expr &arm, const clang::CallExpr &call,
+                  unsigned index) {
     if (!throughConst(&arm))
       return true;
     error(arm.getExprLoc(), rule::OwnerPath,
@@ -4911,8 +4939,13 @@ private:
               "' may change the owners below what it points to",
           {},
           "take the parameter without 'const' if the function changes its "
-          "owners, or declare the parameter of '" +
-              calleeName(call) + "' 'const' if it changes none");
+          "owners, or declare the parameter " +
+              (call.getDirectCallee() != nullptr
+                   ? cat("of '", calleeName(call), "' 'const'")
+                   : constOf(call, index)) +
+              " if it changes none",
+          fixes != nullptr && emit ? constWant(call, index, ast)
+                                   : std::nullopt);
     return false;
   }
 
@@ -7689,7 +7722,8 @@ private:
   void ownerSource(const Value &value, const clang::Expr *source,
                    const std::string &destination,
                    std::vector<const clang::Decl *> into) {
-    if (lost(source) || (here != nullptr && movedBefore(*here, value, source)))
+    if (lost(source) ||
+        (here != nullptr && movedBefore(*here, value, source, destination)))
       return;
     const std::string from = text(source);
     std::string why;
@@ -7763,11 +7797,18 @@ private:
     case Value::Kind::OwnedCall: {
       next.fresh = freshResult(source);
       next.since = value.call;
+      llvm::SmallVector<const clang::CallExpr *, 2> calls;
+      ownedCalls(source, calls);
+      next.mixed = llvm::any_of(calls, [&](const clang::CallExpr *each) {
+        return familyOf(each) != familyOf(value.call);
+      });
       break;
+    }
     case Value::Kind::Load:
       if (value.place.owner) {
         if (value.place.named) {
           next.since = stateOf(flow, value.place.place).since;
+          next.mixed = stateOf(flow, value.place.place).mixed;
           next.took = by;
           next.from = value.place.place;
         }
@@ -7797,18 +7838,11 @@ private:
     }
   }
 
-      llvm::SmallVector<const clang::CallExpr *, 2> calls;
-      ownedCalls(source, calls);
-      next.mixed = llvm::any_of(calls, [&](const clang::CallExpr *each) {
-        return familyOf(each) != familyOf(value.call);
-      });
   /// Whether all owners in the block an owned value gives are null.
-    }
   [[nodiscard]] bool freshResult(const clang::Expr *source) {
     llvm::SmallVector<const clang::CallExpr *, 2> calls;
     ownedCalls(source, calls);
     return !calls.empty() &&
-          next.mixed = stateOf(flow, value.place.place).mixed;
            llvm::all_of(calls, [&](const clang::CallExpr *call) {
              return freshAllocation(*call) || summaryOf(*call).fresh;
            });
@@ -8297,6 +8331,17 @@ private:
     return std::nullopt;
   }
 
+  /// The fix for a call that may change what is below argument `index`, `at`,
+  /// a reference.
+  [[nodiscard]] std::optional<Want> changedWant(const clang::Expr *at,
+                                                const clang::CallExpr &call,
+                                                unsigned index) const {
+    if (std::optional<Want> lent = lentWant(at))
+      return lent;
+    return fixes != nullptr && emit ? constWant(call, index, ast)
+                                    : std::nullopt;
+  }
+
   /// The owners in what the function returns: those null on this path.
   void summarize(const std::function<bool(const Place &)> &null,
                  clang::QualType type) {
@@ -8430,9 +8475,10 @@ private:
   }
 
   /// An owner that was moved into a place, and is a borrow of it, is given
-  /// up again: `l->head = n; free(n);`.
+  /// up again: `l->head = n; free(n);`; to `destination`, if a place takes it.
   bool movedBefore(const Flow &flow, const Value &value,
-                   const clang::Expr *source) {
+                   const clang::Expr *source,
+                   const std::string &destination = {}) {
     if (value.kind != Value::Kind::Load || !value.place.place.path.empty() ||
         !lent(value.place.place.root))
       return false;
@@ -8463,7 +8509,13 @@ private:
               described(state.how, state.cause),
           locationOf(state.cause),
           "moved here: that place owns the block now, and '" + text(source) +
-              "' only points to it");
+              "' only points to it" +
+              // (The end of a list, which the last link owns.)
+              (state.how == How::Stored && destination.starts_with('\'')
+                   ? "; if " + destination +
+                         " is a second way to the block, declare it without "
+                         "WEAVEC_OWNED"
+                   : std::string()));
     return true;
   }
 
@@ -9871,6 +9923,8 @@ private:
         if (takeNow(flow, argument.value, &call))
           argument.value = classify(expression);
         const Value &value = argument.value;
+        if (argument.effect != Effect::Consume)
+          checkFamily(flow, value, call, stripCasts(expression));
         noteGiven(flow, call, i, value);
         checkStarted(flow, call, i, value);
         if (value.kind == Value::Kind::Null ||
@@ -9923,9 +9977,7 @@ private:
       case Effect::Replace:
       case Effect::Update: {
         const Located target = pointeeOf(expression);
-        if (argument.effect != Effect::Consume)
-          checkFamily(flow, value, call, stripCasts(expression));
-        if (!target.known || !target.owner || !checkConst(*expression, call))
+        if (!target.known || !target.owner || !checkConst(*expression, call, i))
           break;
         if (target.named) {
           // (Amendment 37: a function of the file that only sets it.)
@@ -9996,7 +10048,7 @@ private:
             const auto finds = [&](unsigned index) {
               return !resultPointsInto(*direct, index);
             };
-            if (!checkConst(arm, call))
+            if (!checkConst(arm, call, i))
               return;
             if (isReference(classify(&arm)) ||
                 (direct != nullptr &&
@@ -10009,12 +10061,12 @@ private:
                     linksBack(arm.getType())
                         ? throughItsLink(arm.getType())
                         : "pass the pointer that owns it (a parameter or an "
-                          "owner), declare the parameter 'const' if '" +
-                              calleeName(call) +
+                          "owner), declare the parameter " +
+                              constOf(call, i) + " if '" + calleeName(call) +
                               "' changes no owner, or mark the parameter of "
                               "the function that finds it "
                               "WEAVEC_LIFETIMEBOUND",
-                    lentWant(&arm));
+                    changedWant(&arm, call, i));
           });
           endReach(flow, argument, expression, call);
           forget(flow, nullptr,
@@ -11321,6 +11373,22 @@ private:
                    ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
                clang::Expr::NPCK_NotNull;
       };
+      // Amendment 54: `p == MAP_FAILED`, a number made a pointer: no block is
+      // there. (It is not null, and one that is another may be.)
+      const auto isNumber = [&](const clang::Expr *side) {
+        const auto *cast =
+            llvm::dyn_cast<clang::CastExpr>(side->IgnoreParenImpCasts());
+        return cast != nullptr &&
+               cast->getCastKind() == clang::CK_IntegralToPointer &&
+               cast->getSubExpr()->isIntegerConstantExpr(ast);
+      };
+      if (const bool right = isNumber(binary->getRHS());
+          (right || isNumber(binary->getLHS())) && !isNull(binary->getRHS()) &&
+          !isNull(binary->getLHS())) {
+        if ((binary->getOpcode() == clang::BO_EQ) == truth)
+          holdsNone(flow, right ? binary->getLHS() : binary->getRHS());
+        return;
+      }
       const clang::Expr *other = nullptr;
       if (isNull(binary->getRHS()))
         other = binary->getLHS();
@@ -11336,6 +11404,20 @@ private:
       return;
     if (const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(e))
       refinePlace(flow, cast->getSubExpr(), truth);
+  }
+
+  /// The owner that `value` loads holds what is no block's address.
+  void holdsNone(Flow &flow, const clang::Expr *value) const {
+    const Value loaded = classify(value);
+    if (loaded.kind != Value::Kind::Load || !loaded.place.named ||
+        !loaded.place.owner)
+      return;
+    OwnerState state = stateOf(flow, loaded.place.place);
+    if ((state.bits & (StateMoved | StatePending)) != 0)
+      return;
+    state.bits = 0;
+    flow.owners[loaded.place.place] = state;
+    eraseBelow(flow, loaded.place.place);
   }
 
   void refinePlace(Flow &flow, const clang::Expr *lvalue, bool nonNull) {
@@ -11373,22 +11455,6 @@ private:
           borrow != flow.borrows.end())
         borrow->second.partly = false;
     // A parameter the body never assigns stays as the test found it.
-      // Amendment 54: `p == MAP_FAILED`, a number made a pointer: no block is
-      // there. (It is not null, and one that is another may be.)
-      const auto isNumber = [&](const clang::Expr *side) {
-        const auto *cast =
-            llvm::dyn_cast<clang::CastExpr>(side->IgnoreParenImpCasts());
-        return cast != nullptr &&
-               cast->getCastKind() == clang::CK_IntegralToPointer &&
-               cast->getSubExpr()->isIntegerConstantExpr(ast);
-      };
-      if (const bool right = isNumber(binary->getRHS());
-          (right || isNumber(binary->getLHS())) && !isNull(binary->getRHS()) &&
-          !isNull(binary->getLHS())) {
-        if ((binary->getOpcode() == clang::BO_EQ) == truth)
-          holdsNone(flow, right ? binary->getLHS() : binary->getRHS());
-        return;
-      }
     if (!located.owner && located.place.path.empty() &&
         llvm::isa<clang::ParmVarDecl>(located.place.root) &&
         !reassigned.contains(located.place.root) &&
@@ -11406,20 +11472,6 @@ private:
         // A test the state already decides the other way: the edge is
         // never taken.
         if ((nonNull && state.bits == StateNull) ||
-  /// The owner that `value` loads holds what is no block's address.
-  void holdsNone(Flow &flow, const clang::Expr *value) const {
-    const Value loaded = classify(value);
-    if (loaded.kind != Value::Kind::Load || !loaded.place.named ||
-        !loaded.place.owner)
-      return;
-    OwnerState state = stateOf(flow, loaded.place.place);
-    if ((state.bits & (StateMoved | StatePending)) != 0)
-      return;
-    state.bits = 0;
-    flow.owners[loaded.place.place] = state;
-    eraseBelow(flow, loaded.place.place);
-  }
-
             (!nonNull && state.bits == StateHolds))
           infeasible = true;
         state.bits = nonNull ? StateHolds : StateNull;

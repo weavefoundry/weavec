@@ -2197,7 +2197,7 @@ If that owner still holds a block, the block is leaked, and the compiler does no
 
 To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. `weavec fix` writes that where the function's body shows it. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
-A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`.
+A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`. A call through a function pointer runs any function, so the pointer's type says it: `int (*run)(const struct entry *e)` in a table of commands that only read. `weavec fix` writes that `const`, in the table and in its functions, where it sees all of them.
 
 Callers rely on that `const`. A function that takes `const struct list *` does not give the list, or a node it finds there, to a function that may change owners, with or without a cast:
 
