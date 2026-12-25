@@ -344,10 +344,11 @@ std::optional<TagTest> tagTest(const clang::Expr &condition,
       width == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << width) - 1;
   // (A value that the member's type does not have equals nothing: not read.)
   const auto fits = [&](std::int64_t value) {
-    const std::uint64_t kept = static_cast<std::uint64_t>(value) & full;
+    const auto whole = static_cast<std::uint64_t>(value);
+    const std::uint64_t kept = whole & full;
     if (!test.member->getType()->isSignedIntegerOrEnumerationType() ||
         width == 64)
-      return kept == static_cast<std::uint64_t>(value);
+      return kept == whole;
     return llvm::SignExtend64(kept, static_cast<unsigned>(width)) == value;
   };
   // (Nor bits above it, which a negative value has.)
@@ -355,8 +356,9 @@ std::optional<TagTest> tagTest(const clang::Expr &condition,
            : !fits(against))
     return std::nullopt;
   test.bits = bits ? static_cast<std::uint64_t>(*bits) & full : full;
-  test.value = static_cast<std::uint64_t>(against) & full;
-  if (bits && test.value != static_cast<std::uint64_t>(against))
+  const auto whole = static_cast<std::uint64_t>(against);
+  test.value = whole & full;
+  if (bits && test.value != whole)
     return std::nullopt;
   return test;
 }

@@ -493,6 +493,13 @@ written by hand.
     NULL;` behind the step, where `a` is the next node: the list lost its
     tail. It now reads the link first: `struct node *next = a->next; a->next =
     NULL; a = next;`. Test `test/Safe/fix-step.c`.
+33. **A release goes with every owner it rests on (§6).** `struct out o = {
+    buffer, n, 1 };` in a function whose parameter `buffer` was written an
+    owner: the next round wrote `free(o.buffer);`, and when the parameter was
+    withdrawn, for a caller that gives it an array, the release stayed, and
+    freed the array. A release the fixer writes names, beside the variable,
+    its member and each owner given to it; it is taken out with any of them.
+    Test `test/Driver/safe-fix-lent.c`.
 
 ## Measured gates
 

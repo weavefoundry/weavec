@@ -1,0 +1,107 @@
+//===- SafePaths.h - Paths that a repeated test keeps apart -----*- C++ -*-===//
+//
+// Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
+// See LICENSE for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// RFC 0043 amendment 123. See SafePaths.cpp.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef WEAVEC_LIB_FRONTEND_SAFEPATHS_H
+#define WEAVEC_LIB_FRONTEND_SAFEPATHS_H
+
+#include "clang/Analysis/CFG.h"
+
+#include "llvm/ADT/FoldingSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace clang {
+class ASTContext;
+class Expr;
+class FieldDecl;
+class Stmt;
+class VarDecl;
+} // namespace clang
+
+namespace weavec::frontend {
+
+/// What the tests and the assignments on a path say: the answers of the tests
+/// that the function makes again, and the numbers that its flags hold.
+struct PathFacts {
+  std::map<unsigned, bool> tests;
+  std::map<const clang::VarDecl *, std::int64_t> flags;
+  bool operator==(const PathFacts &) const = default;
+};
+
+/// The tests of a function that tell its paths apart.
+class PathTests {
+public:
+  /// `addressed`: whether something else may assign a variable.
+  /// `leavesMemory`: whether a call changes no memory that a test may read.
+  PathTests(const clang::ASTContext &ast,
+            std::function<bool(const clang::VarDecl *)> addressed,
+            std::function<bool(const clang::Expr &)> leavesMemory)
+      : ast(ast), addressed(std::move(addressed)),
+        leavesMemory(std::move(leavesMemory)) {}
+
+  /// Reads the branches of `graph`; whether two of them may depend on each
+  /// other.
+  bool find(const clang::CFG &graph);
+
+  /// The branch on `condition` went the way `truth`: false if the path cannot.
+  bool decide(PathFacts &facts, const clang::Expr &condition, bool truth) const;
+
+  /// `statement`, one of the graph's, ran.
+  void change(PathFacts &facts, const clang::Stmt &statement) const;
+
+  /// `variable` ended, or was given another value.
+  void forget(PathFacts &facts, const clang::VarDecl *variable) const;
+
+private:
+  /// `left <op> right`, or `left` alone (no `right`) against 0.
+  struct Shape {
+    const clang::Expr *left = nullptr;
+    const clang::Expr *right = nullptr;
+    int op = 0;
+    bool negated = false;
+  };
+  struct Test {
+    llvm::SmallPtrSet<const clang::VarDecl *, 2> variables;
+    llvm::SmallPtrSet<const clang::FieldDecl *, 2> fields;
+    /// It reads memory in another way than by a member.
+    bool memory = false;
+    unsigned uses = 0;
+  };
+
+  [[nodiscard]] static Shape shapeOf(const clang::Expr &condition,
+                                     const clang::ASTContext &ast);
+  [[nodiscard]] llvm::FoldingSetNodeID identityOf(const Shape &shape) const;
+  /// What `expression` reads; false if it does more than read.
+  bool reads(const clang::Stmt &expression, Test &out) const;
+  [[nodiscard]] const clang::VarDecl *flagOf(const clang::Expr &value) const;
+  [[nodiscard]] std::optional<std::int64_t>
+  valueOf(const PathFacts &facts, const clang::Expr *value) const;
+  void stored(PathFacts &facts, const clang::Expr &target,
+              const clang::Expr *value) const;
+
+  const clang::ASTContext &ast;
+  std::function<bool(const clang::VarDecl *)> addressed;
+  std::function<bool(const clang::Expr &)> leavesMemory;
+  std::map<llvm::FoldingSetNodeID, unsigned> indices;
+  std::vector<Test> known;
+  llvm::SmallPtrSet<const clang::VarDecl *, 4> flags;
+};
+
+} // namespace weavec::frontend
+
+#endif // WEAVEC_LIB_FRONTEND_SAFEPATHS_H

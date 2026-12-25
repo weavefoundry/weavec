@@ -217,7 +217,9 @@ Start with the files that the rest of the program is built on and that call litt
 
 **Inline assembly, `setjmp`, or a pointer from an integer.** Move it to a small `WEAVEC_GUARDED` function.
 
-**Ownership that depends on a flag, or a release through a back pointer.** Also a `WEAVEC_GUARDED` function. Keep it small, because the rest of the file trusts it.
+**Ownership that depends on a flag.** A flag in a local needs nothing: the compiler [follows it](/guides/safe-c/ownership/#a-flag-that-says-who-owns). A flag in a struct (`bool owned;` beside a pointer) is the tag of a [tagged union](/guides/safe-c/variants/) with an owner in one member and a reference in the other.
+
+**A release through a back pointer.** Move it to a small `WEAVEC_GUARDED` function, because the rest of the file trusts it.
 
 **Functions that edit a string in place.** Give them a counted buffer. A `WEAVEC_NULL_TERMINATED` string is read only.
 

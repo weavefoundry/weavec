@@ -63,6 +63,6 @@ struct tree *WEAVEC_OWNED cycle(struct tree *WEAVEC_OWNED y) {
   x->right = y; // expected-error {{'y' is moved into 'x->right' while 'y->left->right' was moved out of it and not assigned [weavec-safe:owner-moved]}}
   update(y); // expected-error {{was moved out of it and not assigned [weavec-safe:owner-moved]}}
   y->left = t;
-  return x; // expected-error {{'x' was taken from 'y' before the call to 'update',}} // expected-error {{'x' is given up while 'y->left' still owns its block [weavec-safe:owner-moved]}}
+  return x;
 }
 #endif

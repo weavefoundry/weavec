@@ -71,6 +71,36 @@ int item_check(const char *WEAVEC_NULL_TERMINATED name) {
 
 The compiler starts every local at zero, so `goto fail` works too: at the label, each owner is null or holds its block, and freeing null does nothing.
 
+<!-- since 0.26.0 -->
+
+### A flag that says who owns
+
+A block that is owned on some paths only needs a flag, or a test that is made again where it is freed. The compiler follows the paths apart:
+
+```c accepted
+int shout(const char *text) {
+  char small[64];
+  char *buffer = small;
+  bool heap = false;
+  size_t size = strlen(text) + 1;
+  if (size > sizeof small) {
+    buffer = malloc(size);
+    if (!buffer)
+      return -1;
+    heap = true;
+  }
+  memcpy(buffer, text, size);
+  puts(buffer);
+  if (heap)
+    free(buffer);
+  return 0;
+}
+```
+
+The flag is a local variable whose address is not taken. A test of a member, such as `if (n == list->head)`, says the same when it is made again, until something changes a member of that name or a function is called that may.
+
+<!-- /since -->
+
 ## Replace what a field owns
 
 Make the new value first. If that fails, the struct is as it was. Then free the old one:

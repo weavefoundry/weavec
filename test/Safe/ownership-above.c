@@ -66,7 +66,7 @@ void below(struct node *root) {
   if (!b)
     return;
   parse(a);
-  // CHECK: :[[#@LINE+1]]:3: error: 'b' was taken from 'a' before the call to 'parse', {{.*}} [weavec-safe:stale-borrow]
+  // CHECK: :[[#@LINE+1]]:3: error: 'b' may point into what 'a' owned before the call to 'parse', which may release or replace it [weavec-safe:stale-borrow]
   b->type = 1;
 }
 void through_a_reference(struct node *root) {
@@ -75,7 +75,7 @@ void through_a_reference(struct node *root) {
   if (!b)
     return;
   parse(b);
-  // CHECK: :[[#@LINE+1]]:3: error: 'a' was taken from 'b' before the call to 'parse', {{.*}} [weavec-safe:stale-borrow]
+  // CHECK: :[[#@LINE+1]]:3: error: 'a' may point into what 'b' owned before the call to 'parse', {{.*}} [weavec-safe:stale-borrow]
   a->type = 1;
 }
 void through_two(struct node *root) {
@@ -84,7 +84,7 @@ void through_two(struct node *root) {
   if (!b)
     return;
   parse(b);
-  // CHECK: :[[#@LINE+1]]:3: error: 'a' was taken from 'b' before the call to 'parse', {{.*}} [weavec-safe:stale-borrow]
+  // CHECK: :[[#@LINE+1]]:3: error: 'a' may point into what 'b' owned before the call to 'parse', {{.*}} [weavec-safe:stale-borrow]
   a->type = 1;
 }
 // The local that was above is below it now.

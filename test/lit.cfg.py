@@ -14,6 +14,7 @@ substitutions:
 
 import os
 import platform
+import shutil
 import subprocess
 
 import lit.formats
@@ -63,6 +64,11 @@ config.environment["PATH"] = path
 for var in ("ASAN_OPTIONS", "UBSAN_OPTIONS", "MSAN_OPTIONS", "TSAN_OPTIONS"):
     if var in os.environ:
         config.environment[var] = os.environ[var]
+
+# What `weavec` remembers of a project (RFC 0059): nothing of an earlier run.
+cache = os.path.join(config.test_exec_root, "Cache")
+shutil.rmtree(cache, ignore_errors=True)
+config.environment["WEAVEC_CACHE_DIR"] = cache
 
 # Features -----------------------------------------------------------------
 

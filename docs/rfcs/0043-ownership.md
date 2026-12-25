@@ -2195,6 +2195,55 @@ conversion agents reported (S7). They override the body.
     and cleared after `*at = r;`. `r->next = at->next; at->next = r;` is an
     insertion, as before. Tests `test/Safe/ownership-replace.c`,
     `test/Guards/replaced-node.c`.
+121. **A test of a copy (amendments 34 and 49).** `c = a->child; if (c == NULL)
+    a->child = i;` was `owner-leak` where the compiler cannot compare the place
+    with null as the program runs: a member of a tagged union, or a `char *`.
+    A local read from an owner's place holds what it does until something is
+    stored in memory or a call may do so; until then a null test of the one is
+    a test of the other. Test `test/Safe/ownership-copied-test.c`.
+122. **A constant with no owners.** A copy of a `const` struct whose initializer
+    gives no owner a block (`static const struct s empty = {NULL, 0};`) moves
+    nothing out of it. Test `test/Safe/ownership-copied-test.c`.
+123. **Paths that a test keeps apart.** `if (n > sizeof small) { buf =
+    malloc(n); heap = true; } … if (heap) free(buf);` was two errors: the flow
+    joined the paths, and nothing said that `heap` and the block go together.
+    In C this is how a program writes what Rust's drop flags do. Where the
+    joined paths leave an error, the function is looked at again with its paths
+    kept apart by
+    - the numbers that its flags hold: local integers whose address is not taken,
+      which the function assigns constants and compares;
+    - the answers of the tests that it makes more than once: a comparison, or a
+      value, of locals, members and constants, up to `!` and the order of the
+      operands. An answer lasts until something the test reads may have
+      changed: a local is assigned, a member of that name is, whatever object
+      it is in, or a call may have.
+124. **Below a local, by what was read and what is declared (amendment 102).**
+    `inner = outer->child; change(inner); change(outer);` was refused: the
+    call through `inner` ended `outer`. A local given what is read below
+    another through owners knows that the other is above it, and so does one
+    given the result of a function of another file that marks one parameter
+    `WEAVEC_LIFETIMEBOUND`: `cfg = add(root); net = add(cfg); add(net);
+    add(cfg);`. This changes the last sentence but one of amendment 102. A
+    function that says so and returns `p->parent` makes a change that no rule
+    follows: RFC 0062 keeps the block that the caller borrows. The error for
+    a local that is above, or beside, what was changed no longer says that it
+    was taken from it. Test `test/Safe/ownership-reborrowed.c`.
+125. **What was no owner leaks nothing (§3).** `struct out o = { buffer, n, 1
+    };`, where `buffer` is only borrowed and the member owns, is
+    `owner-source`; that `o.buffer` is not released was a second error, whose
+    fix released a block of the caller's once the first was fixed another
+    way. A place given what is no block is not known to leak. Test
+    `test/Driver/safe-fix-lent.c`.
+
+    A branch that contradicts them is not on the path. The second reading is
+    taken if it leaves fewer errors, and if the checks that the compiler adds
+    (amendments 49 and 70) are the same on each path. A function with more than
+    24 combinations at one place keeps the first. What callers are told of a
+    function is what its joined paths say. A node may then be taken out of a
+    list in the order that suits the program: `if (n != p->child) n->prev->next =
+    n->next; if (n->next) n->next->prev = n->prev; if (n == p->child) p->child =
+    n->next;`. Tests `test/Safe/ownership-flags.c`,
+    `ownership-flags-errors.c`, `test/Guards/flags.c`.
 
 ## Measured gates
 

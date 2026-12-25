@@ -3069,16 +3069,15 @@ static std::optional<Want> whenWant(const clang::FieldDecl &chosen,
   return wanted;
 }
 
-//===-- The rules (§3.2)
-//---------------------------------------------------===//
-
-namespace {
+//===-- The rules (§3.2) ---------------------------------------------===//
 
 /// A tagged union in a message: by its name, if it has one.
-std::string named(const clang::FieldDecl &field) {
+static std::string named(const clang::FieldDecl &field) {
   return field.isAnonymousStructOrUnion() ? "the union"
                                           : "'" + field.getNameAsString() + "'";
 }
+
+namespace {
 
 class UnionRules final : public clang::RecursiveASTVisitor<UnionRules> {
 public:

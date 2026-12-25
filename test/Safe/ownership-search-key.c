@@ -57,7 +57,6 @@ void given(char *name) {
   // CHECK: :[[#@LINE+1]]:31: error: {{.*}} is an owner and 'name' is borrowed for this call [weavec-safe:owner-source]
   struct entry key = {.name = name};
   take(&key);
-  // CHECK: :[[#@LINE+1]]:1: error: 'key.name' goes out of scope while it may still own its block [weavec-safe:owner-leak]
 }
 // Its block is one that the function made.
 int made(const char *name) {
