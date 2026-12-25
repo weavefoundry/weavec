@@ -61,3 +61,11 @@ void loop(Holder &holder) {
 thread_local std::vector<int> Scratch;
 void scratch() { Scratch.push_back(1); }
 // CHECK: 'Scratch' is a global
+struct Lines {
+  std::vector<std::string> lines;
+  std::string name;
+};
+void both(std::vector<std::string> &lines, Lines &log);
+void whole(Lines &log) { both(log.lines, log); }
+// CHECK: 'log' holds 'log.lines', which 'both' may change through 'log.lines'
+// CHECK: note: leave out 'log.lines', which 'both' reaches through 'log'; or let 'both' take only the other members it uses, not all of 'log'

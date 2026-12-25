@@ -1221,6 +1221,14 @@ building it and from what S0 and the gates found. They override the body.
     use(&q)`) is checked where it is stored too; it was not, and `use` then
     asked about whatever the pointer had reached. Tests
     `test/Guards/positions.c`, `positions-inside.c`.
+50. **A generic container's bytes (§5, §10).** `qsort(v->data, v->length,
+    v->elem_size, compare)` writes bytes through a `void *` member. That was
+    `call-args`, as its declaration should say how many there are. It cannot:
+    the count is a product, and no annotation names one. What is behind the
+    member is now asked when the call runs, and counts as amendment 46's bytes
+    written do: no pointer of a typed object is among them. A parameter keeps
+    the rule, as its count is another parameter. Test
+    `test/Guards/found-bounds-generic.c`.
 
 ## Measured gates
 

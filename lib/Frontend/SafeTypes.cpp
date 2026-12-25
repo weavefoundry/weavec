@@ -930,20 +930,21 @@ clang::FunctionDecl *TypeMarks::marker(llvm::StringRef name) {
   const clang::QualType pointer = ast.VoidPtrTy;
   clang::FunctionProtoType::ExtProtoInfo info;
   info.ExceptionSpec.Type = clang::EST_BasicNoexcept;
-  const clang::QualType type =
-      ast.getFunctionType(pointer, {pointer, ast.LongTy}, info);
+  llvm::SmallVector<clang::QualType, 3> types = {pointer, ast.LongTy};
+  if (name == UnlinksMarker)
+    types.push_back(pointer);
+  const clang::QualType type = ast.getFunctionType(pointer, types, info);
   clang::TranslationUnitDecl *unitDecl = ast.getTranslationUnitDecl();
   declared = clang::FunctionDecl::Create(
       ast, unitDecl, {}, {},
       clang::DeclarationName(&ast.Idents.get(
           (llvm::Twine("__weavec_marker_") + name.drop_front(9)).str())),
       type, ast.getTrivialTypeSourceInfo(type), clang::SC_Extern);
-  llvm::SmallVector<clang::ParmVarDecl *, 2> parameters;
-  for (const clang::QualType each : {pointer, ast.LongTy.withConst()})
+  llvm::SmallVector<clang::ParmVarDecl *, 3> parameters;
+  for (const clang::QualType each : types)
     parameters.push_back(clang::ParmVarDecl::Create(
-        ast, declared, {}, {}, nullptr, each.getUnqualifiedType(),
-        ast.getTrivialTypeSourceInfo(each.getUnqualifiedType()), clang::SC_None,
-        nullptr));
+        ast, declared, {}, {}, nullptr, each,
+        ast.getTrivialTypeSourceInfo(each), clang::SC_None, nullptr));
   declared->setParams(parameters);
   declared->addAttr(clang::AsmLabelAttr::CreateImplicit(ast, name));
   declared->addAttr(clang::NoThrowAttr::CreateImplicit(ast));
@@ -953,7 +954,8 @@ clang::FunctionDecl *TypeMarks::marker(llvm::StringRef name) {
 
 /// `marker((void *)pointer, index)`, of the pointer's own type.
 clang::Expr *TypeMarks::call(llvm::StringRef name, clang::Expr *pointer,
-                             std::uint64_t index, clang::SourceLocation at) {
+                             std::uint64_t index, clang::SourceLocation at,
+                             clang::Expr *place) {
   clang::FunctionDecl *function = marker(name);
   auto *reference = clang::DeclRefExpr::Create(
       ast, clang::NestedNameSpecifierLoc(), {}, function, false, at,
@@ -969,8 +971,20 @@ clang::Expr *TypeMarks::call(llvm::StringRef name, clang::Expr *pointer,
       ast,
       llvm::APInt(static_cast<unsigned>(ast.getTypeSize(ast.LongTy)), index),
       ast.LongTy, at);
-  auto *made = clang::CallExpr::Create(ast, callee, {argument, count},
-                                       ast.VoidPtrTy, clang::VK_PRValue, at,
+  llvm::SmallVector<clang::Expr *, 3> arguments = {argument, count};
+  if (place != nullptr) {
+    auto *address = clang::UnaryOperator::Create(
+        ast, place, clang::UO_AddrOf, ast.getPointerType(place->getType()),
+        clang::VK_PRValue, clang::OK_Ordinary, at, false,
+        clang::FPOptionsOverride());
+    arguments.push_back(clang::ImplicitCastExpr::Create(
+        ast, ast.VoidPtrTy, clang::CK_BitCast, address, nullptr,
+        clang::VK_PRValue, clang::FPOptionsOverride()));
+    rewritten.insert(address);
+    rewritten.insert(arguments.back());
+  }
+  auto *made = clang::CallExpr::Create(ast, callee, arguments, ast.VoidPtrTy,
+                                       clang::VK_PRValue, at,
                                        clang::FPOptionsOverride());
   auto *back = clang::ImplicitCastExpr::Create(
       ast, pointer->getType(), clang::CK_BitCast, made, nullptr,
@@ -1219,6 +1233,66 @@ void TypeMarks::compare(const clang::MemberExpr &member) {
     unit.startedLinks[link->second].compared = true;
 }
 
+void TypeMarks::unlinks(clang::BinaryOperator &assign,
+                        clang::MemberExpr &link) {
+  if (assign.getLHS()->HasSideEffects(ast) ||
+      !unlinked.try_emplace(&assign, unit.unlinked.size()).second)
+    return;
+  const auto written = [&](const clang::Expr &expression) {
+    std::string text;
+    llvm::raw_string_ostream stream(text);
+    expression.printPretty(stream, nullptr, ast.getPrintingPolicy());
+    return text.size() > 100 ? text.substr(0, 97) + "..." : text;
+  };
+  clang::Stmt **slot = &*link.child_begin();
+  auto *expression = llvm::cast<clang::Expr>(*slot);
+  const std::uint64_t index = unit.unlinked.size();
+  unit.unlinked.push_back(
+      {.place = written(*assign.getLHS()->IgnoreParens()),
+       .node = written(*expression->IgnoreParenImpCasts())});
+  if (llvm::isa<clang::DeclRefExpr>(assign.getRHS()->IgnoreParenCasts())) {
+    // `next = n->next; … l->head = next;`: `l->head = (mark(n), next);`.
+    slot = &*std::next(assign.child_begin());
+    auto *node =
+        llvm::cast<clang::DeclRefExpr>(expression->IgnoreParenImpCasts());
+    const clang::SourceLocation at = assign.getRHS()->getExprLoc();
+    auto *named = clang::DeclRefExpr::Create(
+        ast, clang::NestedNameSpecifierLoc(), {}, node->getDecl(), false, at,
+        node->getType(), clang::VK_LValue);
+    auto *value = clang::ImplicitCastExpr::Create(
+        ast, node->getType(), clang::CK_LValueToRValue, named, nullptr,
+        clang::VK_PRValue, clang::FPOptionsOverride());
+    clang::Expr *compared =
+        call(UnlinksMarker, value, index, at, assign.getLHS());
+    auto *both = clang::BinaryOperator::Create(
+        ast, compared, assign.getRHS(), clang::BO_Comma,
+        assign.getRHS()->getType(), clang::VK_PRValue, clang::OK_Ordinary, at,
+        clang::FPOptionsOverride());
+    for (const clang::Expr *made : {static_cast<const clang::Expr *>(named),
+                                    static_cast<const clang::Expr *>(value),
+                                    static_cast<const clang::Expr *>(compared),
+                                    static_cast<const clang::Expr *>(both)})
+      rewritten.insert(made);
+    rewrites.push_back({.node = nullptr,
+                        .original = assign.getRHS(),
+                        .replacement = both,
+                        .slot = slot});
+    rewrites.back().apply();
+    return;
+  }
+  rewrites.push_back({.node = nullptr,
+                      .original = expression,
+                      .replacement = call(UnlinksMarker, expression, index,
+                                          link.getExprLoc(), assign.getLHS()),
+                      .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::compare(const clang::BinaryOperator &assign) {
+  if (const auto taken = unlinked.find(&assign); taken != unlinked.end())
+    unit.unlinked[taken->second].compared = true;
+}
+
 /// `__builtin_is_constant_evaluated() ? plain : marked`: a mark is a call
 /// of a function that is not `constexpr`, and the body it is in may be one
 /// the compiler evaluates (a `constexpr` function's, a lambda's), which it
@@ -1318,6 +1392,10 @@ public:
   bool VisitBinaryOperator(clang::BinaryOperator *op) {
     if (op->isAssignmentOp()) {
       writes.insert(op->getLHS()->IgnoreParens());
+      // (Before the marks below: the text of the left side is the program's.)
+      if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
+        if (clang::MemberExpr *link = unlinkedBy(*op, ast))
+          marks.unlinks(*op, *link);
       if (auto *member =
               llvm::dyn_cast<clang::MemberExpr>(op->getLHS()->IgnoreParens());
           member != nullptr && member->isArrow() &&

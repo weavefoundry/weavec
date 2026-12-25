@@ -543,7 +543,10 @@ libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments) {
     return std::nullopt;
   std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(callee.getName().str(), arguments);
-  if (match && isProgramsOwn(callee))
+  // (A template of the C++ library is not the C function of its name:
+  // `std::bind`.)
+  if (match &&
+      (isProgramsOwn(callee) || callee.getPrimaryTemplate() != nullptr))
     return std::nullopt;
   return match;
 }
@@ -618,6 +621,40 @@ static const clang::Expr *arrayOf(const clang::Expr *e, clang::QualType type) {
   }
 }
 
+clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
+                              const clang::ASTContext &ast) {
+  // (IgnoreParenCasts gives a pointer to `const` for one.)
+  clang::Expr *value = assign.getRHS();
+  while (true) {
+    if (auto *parens = llvm::dyn_cast<clang::ParenExpr>(value))
+      value = parens->getSubExpr();
+    else if (auto *cast = llvm::dyn_cast<clang::CastExpr>(value))
+      value = cast->getSubExpr();
+    else
+      break;
+  }
+  // (`struct node *next = n->next; … l->head = next;`)
+  if (auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
+    if (auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+        local != nullptr && local->hasLocalStorage() &&
+        !llvm::isa<clang::ParmVarDecl>(local) && local->hasInit())
+      value = local->getInit()->IgnoreParenImpCasts();
+  auto *link = llvm::dyn_cast<clang::MemberExpr>(value);
+  if (assign.getOpcode() != clang::BO_Assign || link == nullptr ||
+      !link->isArrow() || !ownerLink(*link->getMemberDecl(), ast) ||
+      !assign.getLHS()->getType()->isPointerType() ||
+      !clang::ASTContext::hasSameUnqualifiedType(
+          assign.getLHS()->getType()->getPointeeType(),
+          link->getBase()->getType()->getPointeeType()))
+    return nullptr;
+  const auto *node = llvm::dyn_cast<clang::DeclRefExpr>(
+      link->getBase()->IgnoreParenImpCasts());
+  const auto *variable = node == nullptr
+                             ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(node->getDecl());
+  return variable != nullptr && variable->hasLocalStorage() ? link : nullptr;
+}
+
 bool ownerLink(const clang::Decl &member, const clang::ASTContext &ast) {
   const auto *field = llvm::dyn_cast<clang::FieldDecl>(&member);
   if (field == nullptr || !field->getType()->isPointerType())
@@ -629,34 +666,36 @@ bool ownerLink(const clang::Decl &member, const clang::ASTContext &ast) {
          hasAnnotation(annotationsOf(field->getType(), ast), OwnedAnnotation);
 }
 
-bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
+/// The type of the elements that `call` moves, if it is a `memmove` of whole
+/// elements within one array; null if not.
+static clang::QualType elementsMoved(const clang::CallExpr &call,
+                                     const clang::ASTContext &ast) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
   const unsigned id = callee == nullptr ? 0 : callee->getBuiltinID();
   if (ast.getLangOpts().CPlusPlus || call.getNumArgs() < 3 ||
       (id != clang::Builtin::BImemmove &&
        id != clang::Builtin::BI__builtin_memmove &&
        id != clang::Builtin::BI__builtin___memmove_chk))
-    return false;
+    return {};
   const clang::Expr *to = call.getArg(0)->IgnoreParenImpCasts();
   if (!to->getType()->isPointerType() && !to->getType()->isArrayType())
-    return false;
+    return {};
   const clang::QualType type =
       to->getType()->isPointerType()
           ? to->getType()->getPointeeType()
           : ast.getAsArrayType(to->getType())->getElementType();
-  if (type->isVoidType() || type->isIncompleteType() ||
-      type->isFunctionType() || !holdsOwners(type, ast))
-    return false;
+  if (type->isVoidType() || type->isIncompleteType() || type->isFunctionType())
+    return {};
   const clang::Expr *array = arrayOf(to, type);
   const clang::Expr *from = arrayOf(call.getArg(1), type);
   if (array == nullptr || from == nullptr)
-    return false;
+    return {};
   llvm::FoldingSetNodeID a;
   llvm::FoldingSetNodeID b;
   array->Profile(a, ast, /*Canonical=*/true);
   from->Profile(b, ast, /*Canonical=*/true);
   if (a != b || array->HasSideEffects(ast))
-    return false;
+    return {};
   // Whole elements: `n * sizeof *a`.
   const auto whole = [&](const clang::Expr *size, const auto &self) -> bool {
     size = size->IgnoreParenImpCasts();
@@ -674,7 +713,16 @@ bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
     return product->isAdditiveOp() && self(product->getLHS(), self) &&
            self(product->getRHS(), self);
   };
-  return whole(call.getArg(2), whole);
+  return whole(call.getArg(2), whole) ? type : clang::QualType();
+}
+
+bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  const clang::QualType type = elementsMoved(call, ast);
+  return !type.isNull() && holdsOwners(type, ast);
+}
+
+bool movesWithin(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  return !elementsMoved(call, ast).isNull();
 }
 
 bool isPositionType(clang::QualType pointee) {
@@ -2814,7 +2862,8 @@ private:
             !hasAnnotation(annotationsOf(parameter->getType(), ast),
                            EscapesAnnotation) &&
             !hasAnnotation(annotationsOf(parameter->getType(), ast),
-                           OwnedAnnotation))
+                           OwnedAnnotation) &&
+            !takenOut(*parameter))
           origins.insert(parameter);
         // (One given another value is a borrow of that, too.)
         if (const auto found = localOrigins.find(parameter);
@@ -3772,10 +3821,13 @@ private:
   }
 
   /// Whether `call` is a library call that only reorders the elements of the
-  /// array `argument` (`qsort(s->names, …)`): it stores no other pointers
-  /// into the field, and keeps no address of it.
+  /// array `argument` (`qsort(s->names, …)`, `memmove(&s->names[0],
+  /// &s->names[1], …)`): it stores no other pointers into the field, and keeps
+  /// no address of it.
   bool reorders(const clang::CallExpr &call,
                 const clang::Expr &argument) const {
+    if (movesWithin(call, ast))
+      return true;
     const clang::FunctionDecl *callee = call.getDirectCallee();
     const clang::Expr *array = argument.IgnoreParenCasts();
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
@@ -4080,6 +4132,79 @@ private:
     }
     return false;
   }
+
+  static void eachPart(const clang::Stmt *statement,
+                       llvm::function_ref<void(const clang::Stmt *)> visit) {
+    if (statement == nullptr)
+      return;
+    visit(statement);
+    for (const clang::Stmt *child : statement->children())
+      eachPart(child, visit);
+  }
+
+  /// RFC 0043 amendment 70: a parameter that the function takes out of the
+  /// place that owns it (`l->head = n->next;`), and gives to another owner:
+  /// from there on it is this function's, as ownership checks.
+  bool takenOut(const clang::ParmVarDecl &parameter) const {
+    if (cxx || !parameter.getType()->isPointerType() || !function.hasBody())
+      return false;
+    const TakenOut found = takenOutOf(parameter, function);
+    return found.taken && found.given;
+  }
+  struct TakenOut {
+    bool taken = false;
+    bool given = false;
+  };
+  TakenOut takenOutOf(const clang::ParmVarDecl &parameter,
+                      const clang::FunctionDecl &in) const {
+    if (const auto [known, added] = takenOuts.try_emplace(&parameter); !added)
+      return known->second;
+    const auto owner = [&](clang::QualType type) {
+      return hasAnnotation(annotationsOf(type, ast), OwnedAnnotation);
+    };
+    const auto names = [&](const clang::Expr *value) {
+      const auto *named =
+          llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+      return named != nullptr && named->getDecl() == &parameter;
+    };
+    bool taken = false;
+    bool given = false;
+    eachPart(in.getBody(), [&](const clang::Stmt *each) {
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+          owner(assign->getLHS()->getType())) {
+        const clang::MemberExpr *link = unlinkedBy(*assign, ast);
+        if (link != nullptr && names(link->getBase())) {
+          taken = true;
+          eachPart(assign->getLHS(), [&](const clang::Stmt *part) {
+            if (const auto *expression = llvm::dyn_cast<clang::Expr>(part))
+              given = given || names(expression);
+          });
+        }
+        given = given || names(assign->getRHS());
+      }
+      // (`detach(l, n); attach(l, n);`: ownership knows what each does.)
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+          call != nullptr && call->getDirectCallee() != nullptr) {
+        const clang::FunctionDecl *callee = call->getDirectCallee();
+        const clang::FunctionDecl *body = callee->getDefinition();
+        for (unsigned i = 0;
+             i < std::min(call->getNumArgs(), callee->getNumParams()); ++i) {
+          if (!names(call->getArg(i)))
+            continue;
+          given = given || owner(callee->getParamDecl(i)->getType());
+          taken = taken || (body != nullptr && !body->isExternallyVisible() &&
+                            takenOutOf(*body->getParamDecl(i), *body).taken);
+        }
+      }
+      if (const auto *ret = llvm::dyn_cast<clang::ReturnStmt>(each);
+          ret != nullptr && ret->getRetValue() != nullptr)
+        given =
+            given || (owner(in.getReturnType()) && names(ret->getRetValue()));
+    });
+    return takenOuts[&parameter] = {.taken = taken, .given = given};
+  }
+  mutable llvm::DenseMap<const clang::ParmVarDecl *, TakenOut> takenOuts;
 
   /// RFC 0043 amendment 32: a local that is given a new block somewhere, and
   /// that an owner takes: whether it holds the block or a borrow there is
@@ -4516,7 +4641,9 @@ private:
   /// are written and a function has just returned them (`strcpy(xmalloc(n),
   /// s)`). Bytes written through a parameter or a member may be a pointer of
   /// the object it points to: its declaration says how many there are, and
-  /// the callers are then held to objects without pointers.
+  /// the callers are then held to objects without pointers. (Of a member that
+  /// is `void *`, the count is often a product, which none can declare: what is
+  /// there is asked when the call runs. RFC 0056 amendment 50.)
   bool bytesFound(const clang::CallExpr &call, int argument) const {
     if (argument < 0)
       return false;
@@ -4527,7 +4654,7 @@ private:
     case VoidAccess::Read:
       return true;
     case VoidAccess::Write:
-      return llvm::isa<clang::CallExpr>(
+      return llvm::isa<clang::CallExpr, clang::MemberExpr>(
           call.getArg(index)->IgnoreParenImpCasts());
     }
     return false;
@@ -5579,6 +5706,9 @@ private:
     for (const clang::MemberExpr *member : out->starts)
       typeMarks->compare(*member);
     out->starts.clear();
+    for (const clang::BinaryOperator *assign : out->unlinks)
+      typeMarks->compare(*assign);
+    out->unlinks.clear();
     // (C++: the walk before the rules found the functions and the sites.)
     if (typeMarks->walked) {
       for (clang::FunctionDecl *function : typeMarks->found)

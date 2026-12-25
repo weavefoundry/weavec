@@ -74,8 +74,12 @@ class Table {
   void touch(Rec &r) {
     ++r.n;
     all.push_back(r);
+    byKey.erase("");
   }
-  void add(const Rec &r) { all.push_back(r); }
+  void add(const Rec &r) {
+    all.push_back(r);
+    byKey.erase("");
+  }
   void addName(std::string_view s) { all.push_back(Rec{std::string(s)}); }
 
 public:

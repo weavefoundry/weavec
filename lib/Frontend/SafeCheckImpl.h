@@ -272,6 +272,11 @@ const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 
 /// RFC 0043 amendment 49: whether `member` is a link: it owns a struct of the
 /// kind it is in (`next`, `left`).
+/// Amendment 70: `n->next` of `P = n->next`, for a local or a parameter `n`
+/// and a link `next` of its struct, where P is a pointer to that struct too:
+/// null for any other assignment.
+[[nodiscard]] clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
+                                            const clang::ASTContext &ast);
 [[nodiscard]] bool ownerLink(const clang::Decl &member,
                              const clang::ASTContext &ast);
 
@@ -280,6 +285,11 @@ const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 /// * sizeof *a)`), which moves them.
 [[nodiscard]] bool movesElements(const clang::CallExpr &call,
                                  const clang::ASTContext &ast);
+
+/// Whether `call` is a `memmove` of whole elements within one array, whatever
+/// they are: the array holds afterwards what it held before.
+[[nodiscard]] bool movesWithin(const clang::CallExpr &call,
+                               const clang::ASTContext &ast);
 
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.
@@ -303,6 +313,21 @@ struct OwnerSummary {
   /// The links in the block of a parameter that is an owner which it assigns
   /// without having looked at them, by their path (amendment 49).
   std::map<unsigned, std::set<std::vector<std::uintptr_t>>> starts;
+  /// The parameters whose block it takes out of the place that owns it
+  /// (amendment 70), and what it does with the block then.
+  struct Unlink {
+    enum class End : std::uint8_t {
+      Left,     ///< Nothing: its caller owns the block (amendment 72).
+      Returned, ///< It returns it.
+      Gone,     ///< It releases it, or gives it to another place.
+    };
+    End end = End::Left;
+    /// On some path it takes nothing out.
+    bool stays = false;
+    /// The state of the owners in a block it leaves, by their path.
+    std::map<std::vector<std::uintptr_t>, unsigned> owners;
+  };
+  std::map<unsigned, Unlink> unlinks;
   /// For a negative, a zero (false, null) and a positive result: whether the
   /// function returns one, and the owners below each parameter that are null
   /// when it does, by their path (RFC 0043 amendment 26).
@@ -315,6 +340,11 @@ struct OwnerSummary {
     /// is below then (none: it was null); `lost`, that it may not be
     /// (amendment 50).
     std::map<unsigned, std::set<const clang::VarDecl *>> kept;
+    /// And the states of the parameter itself, and whether what its block
+    /// owns is null, or as it was (amendment 75).
+    std::map<unsigned, unsigned> owned;
+    std::set<unsigned> changed;
+    std::set<unsigned> filled;
     std::set<unsigned> lost;
   };
   std::array<Outcome, 3> outcomes;
@@ -356,6 +386,15 @@ struct OwnerSummaries {
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   std::map<const clang::FunctionDecl *, OwnerChanges> changes;
   unsigned depth = 0;
+  /// How the functions of the file are used, found when first asked for.
+  struct Uses {
+    /// Those that something else than a call names (amendment 72).
+    std::set<const clang::FunctionDecl *> addressTaken;
+    /// Those of which a caller goes on to give up the variable it gave as
+    /// argument `i` (amendment 75): `if (add(l, n) != 0) free(n);`.
+    std::set<std::pair<const clang::FunctionDecl *, unsigned>> givenUpAfter;
+  };
+  std::optional<Uses> uses;
 };
 
 /// RFC 0043 amendment 23: the functions a global's initializer gives to
