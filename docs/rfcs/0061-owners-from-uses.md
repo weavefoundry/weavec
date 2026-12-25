@@ -107,6 +107,23 @@ A result is not proposed when the function also stores what it returns in a
 place that is not a local (a `search` that adds a missing node and returns
 it): the block's owner is that place.
 
+One block is often in several places: a list's `head` and `tail`, a node's
+`next` and `prev`, `first = last = made`. One of them owns it, and the others
+are references. Two members, globals or locals are such rivals if a function
+stores one value in both, on one path, or links two objects both ways
+(`a->next = b; b->prev = a;`). Of rivals, the owner is one that is annotated
+already, else the one whose block is released, given to an owner or (a local's)
+returned, else the one that a loop goes along (`p = p->next`) or starts from, or that has its first
+element taken off (`l->head = first->next`).
+The others get no fix. Where that does not tell, the fix is a choice that names
+them. Two members of one type that are given a block each (`left`, `right`) are
+no rivals, and both own.
+
+A local that takes a new block from another local (`first = made`) and is
+returned or released is the owner that keeps it. A parameter that is taken over
+is not `WEAVEC_LIFETIMEBOUND` either: a result is not borrowed from what the
+function owns.
+
 A function given to a pointer whose type says nothing of its owners
 (`list_new(free)`, with `void (*destroy)(void *data)`) is the evidence for that
 type: `WEAVEC_OWNED` goes on its parameter or its result, in the member, the
@@ -196,6 +213,16 @@ A function that releases its parameter on one path only (a reference count)
 loses its owner this way; one that releases it on every path keeps it, and
 the errors that are left are where the program has no owner to give.
 
+What was written because of an owner goes with it: `*p = NULL;` after `T
+*WEAVEC_OWNED e = *p;` cuts the list when `e` is a borrow again. Each such
+fix records the declarations it was written for (`because` in the ledger),
+and is taken out with any of them. If the rules still want it, they ask for
+it in the next round.
+
+A second release by a caller, after a call that took the owner (`if (push(v,
+s) != 0) { free(s); … }`), is taken out (likely): the function that took it
+releases it, whatever it returns.
+
 ### 7. Gates
 
 - **G1** The vector above, the guide's `names.c`, a linked list, a hash map
@@ -240,15 +267,23 @@ to owned ones after `c2rust`; Clang's `-Wunsafe-buffer-usage` fix-its; the
 Clang Static Analyzer's `ownership_returns` and `ownership_takes`, which are
 written by hand.
 
+## Implementation amendments
+
+1. **No fix makes a local an owner (§2).** The rules read it from what the
+   function does (RFC 0043 amendments 34 and 38): a local that takes a block
+   out of a place and releases it or gives it away is an owner as it is
+   written. What §2 says of a local's sources still decides which place the
+   fix writes on.
+
 ## Measured gates
 
 - **G1** The vector: 7 errors before, none after, with 12 edits. The guide's
   `names.c`: 5 before; the one after is its leak. The tree: 3 before, none
   after. The list: 4 before, 1 after: `node_free` releases a node and says
   nothing of its `next`. The hash map: 10 before, 3 after, of two causes that
-  the rules have no form for: one local that is found in the map or made
+  the rules had no form for: one local that is found in the map or made
   (`e = find(…); if (!e) e = malloc(…);`), and an entry taken out through
-  `e = *at`.
+  `e = *at` (RFC 0043 amendments 31 and 32 give them one).
 - **G2** Errors that `weavec check` prints, before and after `weavec fix`:
 
   | | Before | After | `WEAVEC_OWNED` written | Withdrawn |

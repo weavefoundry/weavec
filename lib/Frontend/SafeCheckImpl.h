@@ -168,6 +168,11 @@ struct Want {
   std::string description = {};
   // NOLINTEND(readability-redundant-member-init)
   bool macros = false;
+  /// Write: the owners it was written for. Without one of them, it is taken
+  /// out again.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<const clang::Decl *> because = {};
 };
 
 class FixPlanner;
@@ -243,6 +248,12 @@ const clang::Expr *resultArgument(const clang::CallExpr &call);
 /// `index` points into (null: it stores none).
 const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 
+/// RFC 0043 amendment 29: whether `call` is a `memmove` of whole elements
+/// within one array that holds owners (`memmove(&a[i], &a[i + 1], (n - i - 1)
+/// * sizeof *a)`), which moves them.
+[[nodiscard]] bool movesElements(const clang::CallExpr &call,
+                                 const clang::ASTContext &ast);
+
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.
 struct OwnerSummary {
@@ -268,6 +279,8 @@ struct OwnerSummary {
   struct Outcome {
     bool seen = false;
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> nulls;
+    /// Those it has not touched, which are null if they were (amendment 37).
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> untouched;
   };
   std::array<Outcome, 3> outcomes;
 };

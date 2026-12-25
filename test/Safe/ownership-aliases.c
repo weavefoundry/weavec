@@ -238,6 +238,7 @@ int follows_a_loop(int count) {
   }
   return v + first->v; // expected-error {{'first' points into what 'list' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
 }
+void node_free(struct node *WEAVEC_OWNED n);
 // Not one it does not name, nor one it gives away. (An owner stored in an
 // element is the array's: what points to its block still does.)
 void lost(struct node *WEAVEC_COUNTED_BY(k) into, size_t k, struct node *WEAVEC_OWNED n) {

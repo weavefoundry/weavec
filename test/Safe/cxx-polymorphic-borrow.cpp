@@ -99,18 +99,18 @@ struct Holder {
   std::size_t own() {
     const Shape &b = *shape;
     drop();
-    return b.name.size(); // expected-error {{'b' points into 'this object', which 'drop' may have changed [weavec-safe:stale-borrow]}}
+    return b.name.size(); // expected-error {{'b' points into 'shape', which 'drop' may have changed [weavec-safe:stale-borrow]}}
   }
 };
 std::size_t reference(Holder h) {
   const Shape &b = h.get();
   h.drop();
-  return b.name.size(); // expected-error {{'b' points into 'h', which 'drop' may have changed [weavec-safe:stale-borrow]}}
+  return b.name.size(); // expected-error {{'b' points into 'h.shape', which 'drop' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t pointer(Holder h) {
   const Shape *b = h.peek();
   h.drop();
-  return b->name.size(); // expected-error {{'b' points into 'h', which 'drop' may have changed [weavec-safe:stale-borrow]}}
+  return b->name.size(); // expected-error {{'b' points into 'h.shape', which 'drop' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t twice(Holder h) {
   const std::size_t first = h.get().name.size();

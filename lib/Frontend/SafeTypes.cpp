@@ -1163,6 +1163,18 @@ void TypeMarks::extent(clang::Stmt **slot, std::uint64_t bytes) {
   rewrites.back().apply();
 }
 
+void TypeMarks::moved(clang::Stmt **slot) {
+  auto *expression = llvm::cast<clang::Expr>(*slot);
+  if (!arrived.insert(expression).second)
+    return;
+  rewrites.push_back({.node = nullptr,
+                      .original = expression,
+                      .replacement = call(MovedMarker, expression, 0,
+                                          expression->getExprLoc()),
+                      .slot = slot});
+  rewrites.back().apply();
+}
+
 /// `__builtin_is_constant_evaluated() ? plain : marked`: a mark is a call
 /// of a function that is not `constexpr`, and the body it is in may be one
 /// the compiler evaluates (a `constexpr` function's, a lambda's), which it
@@ -1314,6 +1326,8 @@ public:
   /// from (without virtual functions: those are checked by their vtable),
   /// bound to a reference or given as a pointer, may be converted down.
   bool VisitCallExpr(clang::CallExpr *call) {
+    if (movesElements(*call, ast))
+      marks.moved(&*std::next(call->child_begin()));
     lends(*call);
     recordsPassed(*call);
     // (In C every address taken is recorded where it is taken.)

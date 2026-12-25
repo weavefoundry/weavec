@@ -20,7 +20,7 @@ A borrow is a reference, a pointer, an iterator, a `std::string_view`, a `std::s
 
 - **destroyed**, at the end of its scope or, for a temporary, of its statement;
 - **moved** or **assigned**;
-- **changed**, by calling a member function on it that is not `const`, or by passing it to a function that takes it by a reference that is not `const`.
+- **changed**, by calling a member function on it that is not `const`, or by passing it to a function that takes it by a reference that is not `const`. If the compiler sees the body of a member function of your class, only the members it changes count.
 
 Using it after that is [`stale-borrow`](/reference/rules/stale-borrow/):
 

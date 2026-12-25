@@ -569,6 +569,104 @@ bool resultPointsInto(const clang::CallExpr &call, unsigned index) {
          row.rowArgument(index) == static_cast<int>(*row.entry->resultOf);
 }
 
+/// Whether a `type` is an owner, or holds one in its own bytes.
+static bool holdsOwners(clang::QualType type, const clang::ASTContext &ast,
+                        unsigned depth = 0) {
+  if (type->isPointerType())
+    return hasAnnotation(annotationsOf(type, ast), OwnedAnnotation);
+  if (const auto *array = ast.getAsArrayType(type))
+    return holdsOwners(array->getElementType(), ast, depth + 1);
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  return depth <= 8 && record != nullptr &&
+         record->getDefinition() != nullptr &&
+         llvm::any_of(record->getDefinition()->fields(),
+                      [&](const clang::FieldDecl *field) {
+                        return holdsOwners(field->getType(), ast, depth + 1);
+                      });
+}
+
+/// The array that `e`, a pointer to a `type`, points into: `a` for `&a[i]`,
+/// `a + i` and `a`. Null when something else converts to one.
+static const clang::Expr *arrayOf(const clang::Expr *e, clang::QualType type) {
+  while (true) {
+    e = e->IgnoreParenImpCasts();
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+      const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+          address->getSubExpr()->IgnoreParens());
+      if (element == nullptr)
+        return nullptr;
+      e = element->getBase();
+      continue;
+    }
+    if (const auto *sum = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (!sum->isAdditiveOp() || !sum->getType()->isPointerType())
+        return nullptr;
+      e = sum->getLHS()->getType()->isPointerType() ? sum->getLHS()
+                                                    : sum->getRHS();
+      continue;
+    }
+    const clang::QualType given = e->getType();
+    clang::QualType element;
+    if (given->isPointerType())
+      element = given->getPointeeType();
+    else if (given->isArrayType())
+      element = clang::QualType(given->getArrayElementTypeNoTypeQual(), 0);
+    return !element.isNull() && !llvm::isa<clang::ExplicitCastExpr>(e) &&
+                   clang::ASTContext::hasSameUnqualifiedType(element, type)
+               ? e
+               : nullptr;
+  }
+}
+
+bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  const unsigned id = callee == nullptr ? 0 : callee->getBuiltinID();
+  if (ast.getLangOpts().CPlusPlus || call.getNumArgs() < 3 ||
+      (id != clang::Builtin::BImemmove &&
+       id != clang::Builtin::BI__builtin_memmove &&
+       id != clang::Builtin::BI__builtin___memmove_chk))
+    return false;
+  const clang::Expr *to = call.getArg(0)->IgnoreParenImpCasts();
+  if (!to->getType()->isPointerType() && !to->getType()->isArrayType())
+    return false;
+  const clang::QualType type =
+      to->getType()->isPointerType()
+          ? to->getType()->getPointeeType()
+          : ast.getAsArrayType(to->getType())->getElementType();
+  if (type->isVoidType() || type->isIncompleteType() ||
+      type->isFunctionType() || !holdsOwners(type, ast))
+    return false;
+  const clang::Expr *array = arrayOf(to, type);
+  const clang::Expr *from = arrayOf(call.getArg(1), type);
+  if (array == nullptr || from == nullptr)
+    return false;
+  llvm::FoldingSetNodeID a;
+  llvm::FoldingSetNodeID b;
+  array->Profile(a, ast, /*Canonical=*/true);
+  from->Profile(b, ast, /*Canonical=*/true);
+  if (a != b || array->HasSideEffects(ast))
+    return false;
+  // Whole elements: `n * sizeof *a`.
+  const auto whole = [&](const clang::Expr *size, const auto &self) -> bool {
+    size = size->IgnoreParenImpCasts();
+    clang::Expr::EvalResult value;
+    if (size->EvaluateAsInt(value, ast))
+      return value.Val.getInt().getZExtValue() %
+                 static_cast<std::uint64_t>(
+                     ast.getTypeSizeInChars(type).getQuantity()) ==
+             0;
+    const auto *product = llvm::dyn_cast<clang::BinaryOperator>(size);
+    if (product == nullptr)
+      return false;
+    if (product->getOpcode() == clang::BO_Mul)
+      return self(product->getLHS(), self) || self(product->getRHS(), self);
+    return product->isAdditiveOp() && self(product->getLHS(), self) &&
+           self(product->getRHS(), self);
+  };
+  return whole(call.getArg(2), whole);
+}
+
 const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index) {
   const core::LibraryMatch row = rowOf(call);
   if (row.entry == nullptr)
@@ -1650,7 +1748,10 @@ public:
               : nullptr;
       if (bounds != nullptr)
         callArgument(*argument, *parameter, *callee, *bounds);
-      if (bounds != nullptr && bounds->escapes) {
+      if (bounds != nullptr && bounds->escapes &&
+          !(hasAnnotation(annotationsOf(parameter->getType(), ast),
+                          OwnedAnnotation) &&
+            ownedSomewhere(argument))) {
         const Origins origins = originsOf(argument);
         if (!origins.empty())
           want(argument->getExprLoc(), {.kind = Want::Kind::Escapes,
@@ -3662,7 +3763,7 @@ private:
                                  stated[0].name != NullTerminatedAnnotation)))
         return false;
     }
-    return ast.hasSameType(field, place);
+    return clang::ASTContext::hasSameType(field, place);
   }
 
   /// RFC 0042 amendment 29: the field whose address is argument `index` of a
@@ -3719,8 +3820,8 @@ private:
     if (const clang::ArrayType *array = ast.getAsArrayType(field))
       field = array->getElementType();
     if (!field->isPointerType() || field->getPointeeType()->isPointerType() ||
-        !ast.hasSameUnqualifiedType(field->getPointeeType(),
-                                    place->getPointeeType()))
+        !clang::ASTContext::hasSameUnqualifiedType(field->getPointeeType(),
+                                                   place->getPointeeType()))
       return false;
     const auto facts = annotationsOf(field, ast);
     return !hasAnnotation(facts, OwnedAnnotation) &&
@@ -3913,13 +4014,44 @@ private:
     return false;
   }
 
+  /// RFC 0043 amendment 32: a local that is given a new block somewhere, and
+  /// that an owner takes: whether it holds the block or a borrow there is
+  /// ownership's to say.
+  bool ownedSomewhere(const clang::Expr *value) const {
+    const auto *reference =
+        llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+    const auto *local =
+        reference == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+    if (local == nullptr || !isLocalPointer(*local))
+      return false;
+    const auto found = valuesOf.find(local);
+    return found != valuesOf.end() &&
+           llvm::any_of(found->second, [&](const clang::Expr *each) {
+             const auto *call =
+                 llvm::dyn_cast<clang::CallExpr>(each->IgnoreParenCasts());
+             if (call == nullptr || call->getDirectCallee() == nullptr)
+               return false;
+             const core::LibraryMatch row = rowOf(*call);
+             return (row.entry != nullptr && row.entry->owned) ||
+                    hasAnnotation(
+                        annotationsOf(call->getDirectCallee()->getReturnType(),
+                                      ast),
+                        OwnedAnnotation);
+           });
+  }
+
   /// `keeper`: the plain field of a local struct it is stored in; `into`:
   /// where it is stored, if that is known.
   void storesBorrowed(const clang::Expr *value, clang::SourceLocation at,
                       const clang::FieldDecl *keeper = nullptr,
                       const clang::Expr *into = nullptr) {
     const Origins origins = originsOf(value);
-    if (origins.empty())
+    if (origins.empty() ||
+        (into != nullptr &&
+         hasAnnotation(annotationsOf(into->getType(), ast), OwnedAnnotation) &&
+         ownedSomewhere(value)))
       return;
     llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
     if (const clang::ParmVarDecl *parameter =

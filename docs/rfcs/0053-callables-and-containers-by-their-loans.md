@@ -890,7 +890,78 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     `call-alias`: the first `a` might be called, and change the second. One
     that holds no borrow and no callable, passed by value or as `const`, can
     change no more than the copy. Test `test/Safe/cxx-loans-elements.cpp`.
-42. **An object that points into itself (§5; RFC 0044 §7).** The rule asked
+50. **What a `const` owner's containers give is only read (RFC 0046, D4).** `(*o)->find(key)`
+    in a `const` member function, where `o` leads through a `const
+    std::unique_ptr`, calls the overload of `find` that is not `const`, and
+    was `owner-path`. A member function the table or its `const` twin says
+    only gives access changes nothing itself, so what matters is what is
+    done with the iterator, reference or pointer it returned. The flow
+    follows it as it follows a lambda's reference to its capture (RFC 0052,
+    amendment 19): through locals, copies, steps, comparisons, conversions to the
+    `const` form, range-based `for`, the table's `reads` functions and the
+    algorithms of the library given only such iterators. A use it cannot
+    follow is a write. The other choice was a certain fix that writes
+    `std::as_const`; a rule that reads the uses needs no change to correct
+    code, so the fix is only in the error's note, for a use that writes or
+    is not followed. Test `test/Safe/cxx-const-owner-reads.cpp`.
+51. **A member function is read for what it changes (§5, RFC 0052 §4).**
+    `auto &a = pool<A>(); auto &b = pool<B>();` was `stale-borrow`: any
+    member function that is not `const` could change all of the object. A
+    call of a member function whose body the unit has, that is checked
+    itself, not virtual (or `final`), not a coroutine and not the library's,
+    now ends what its body ends: the flow runs over the body once, with
+    `*this` as its root, and records each change (a member, how deep, and
+    what kind: an insertion that moves pointers ends less than a `clear`)
+    and the part of the object each `return` names. The caller applies the
+    changes at its object, in place of a change of all of it, and gives the
+    result those loans in place of the whole object's. Nothing else a call
+    may do is read from the body: its arguments, its callables, globals and
+    the views in the object are judged by types as before. Functions that
+    call each other are read again until nothing more is found (at most 16
+    rounds, 24 calls deep); past that the call is judged by types. A first
+    assignment under `if (!slot)`, to a class the table marks `nullable`,
+    ends no borrow, since there was nothing to borrow from: that is how a
+    pool is made on first use. This is the second fact, after RFC 0043's
+    owners in a result, that a function's check takes from another's body; a
+    body in another unit gives none, so moving a body out of a header can
+    make a caller an error, never the reverse. The declarations stay enough
+    for soundness. The survey (RFC 0047 §7) reads the bodies of functions
+    that are not safe yet in the same way. Tests
+    `test/Safe/cxx-member-effects.cpp`, `cxx-member-effects-through.cpp`,
+    `test/Driver/safe-fix-mark.cpp`.
+52. **What a class template's own type is taken by (RFC 0044 §7).** A
+    callable a function takes by value is one it keeps, but not where a
+    template deduced it (`F f`, which is called). A member function's
+    parameter of its class's own type (`bool push(T value)` of a `Queue<T>`)
+    is an element, and was taken for the second: the error said to take it by
+    value. It is kept. Test `test/Safe/fix-sends.cpp`.
+53. **What an algorithm stores, and what a comparison runs (§1, §5).**
+    `std::ranges::find_if(rooms_, [&](const auto &room) { return room->name
+    == name; })` was `escape` when the elements could hold a borrow: `rooms_`
+    is given to a reference parameter that is not `const`, beside a lambda
+    that borrows `name`. An algorithm of the standard library assigns no
+    element itself but where the table says so (`fills`, `writes`); what a
+    lambda it runs stores is read from the lambda (RFC 0052, amendment 23).
+    And `found == handlers.end()`, for a container of `std::function`s, was
+    taken to run the handlers: a comparison of library objects that hold
+    callables runs none. Test `test/Safe/cxx-loans-algorithms.cpp`.
+54. **A step runs nothing of the program (D6, §5).** `for (const auto &p :
+    people) if (p.name.size() > best.size()) best = p.name;`, with `best` a
+    `std::string_view`, was `stale-borrow` when the elements' class had a
+    constructor or destructor the program wrote: the iterator's `++` was
+    read as a call that may destroy an element, since the class is one of
+    its type arguments, and `end()` of a global container as one that may
+    change any global. An iterator, a `std::span` or another trivially
+    copyable view of the library names the elements it leads to and holds
+    none, so its member functions run no code of theirs; nor does an
+    operator of two of them, nor a member function of a container that
+    changes nothing, is given a number at most and returns a place or a
+    number (`begin`, `size`, `at`). A callable of the program among the type
+    arguments (a map's comparator) may still run. An algorithm that writes,
+    fills or moves elements runs their class's code also when it is given
+    pointers to them, or iterators whose class names a pointer (libc++'s).
+    Test `test/Safe/cxx-steps.cpp`.
+59. **An object that points into itself (§5; RFC 0044 §7).** The rule asked
     this only of `this`: `void f(C &c) { c.view = c.text; }` was accepted, and
     a `C` returned by value then had a view of the characters its original
     kept in itself, in a frame that returned. A view stored in what a
@@ -909,7 +980,7 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     (RFC 0058). The end of such a container is in the object itself, so a
     local of a class that keeps such iterators lives in typed memory
     (RFC 0048 §5). Test `test/Safe/cxx-own-parts.cpp`.
-43. **What an adaptor makes (amendment 34).** The members of a view were read
+60. **What an adaptor makes (amendment 34).** The members of a view were read
     for what its result may borrow, and those of a cache are a library's own:
     libc++'s `v | std::views::filter(f)` pointed into the elements before its
     first `begin()`, and into the adaptor's own object when that held a

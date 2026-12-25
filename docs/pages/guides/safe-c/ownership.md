@@ -112,7 +112,7 @@ int bytes_grow(struct bytes *b) {
 }
 ```
 
-`p = realloc(p, size)` is rejected, because it leaks the block when it fails.
+`p = realloc(p, size)` is rejected, because it leaks the block when it fails, unless the next statement ends the program then (`if (!p) abort();`).
 
 A pointer into the old block is no good after it has grown:
 
@@ -149,7 +149,7 @@ struct items {
 struct item *WEAVEC_OWNED items_pop(struct items *v) {
   if (v->length == 0)
     return NULL;
-  struct item *WEAVEC_OWNED item = v->data[--v->length];
+  struct item *item = v->data[--v->length];
   v->data[v->length] = NULL;
   return item;
 }
@@ -163,7 +163,7 @@ void items_clear(struct items *v) {
 }
 ```
 
-A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, declare the local `WEAVEC_OWNED`, and set the place it came from to null in the next statement. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
+A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, set the place it came from to null, or to what comes next. The local owns the block from then on. You can also free it first, and clear its place in the next statement. A local that frees or gives away what it took is an owner, and you never have to say so. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
 
 An array of structs works the same way. Free what each struct owns, then the array:
 
@@ -204,6 +204,33 @@ void list_remove(struct node *WEAVEC_OWNED *head, int value) {
 ```
 
 Call it with the address of an owner: `list_remove(&list->head, 3)`. The owner may hold a block before the call and after it. The function answers for what it finds there: it cannot store over a block that it has not freed or moved.
+
+The same edit with the node before it, `prev`, works too. A local that is loaded from a field, like `cur`, only borrows until the place that held it is assigned. From then on the block is the local's, with no annotation:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int value; };
+struct list { struct node *WEAVEC_OWNED head; };
+
+void list_drop(struct list *l, int value) {
+  struct node *prev = NULL, *cur = l->head;
+  while (cur && cur->value != value) {
+    prev = cur;
+    cur = cur->next;
+  }
+  if (!cur)
+    return;
+  if (prev)
+    prev->next = cur->next;
+  else
+    l->head = cur->next;
+  free(cur);   // cur owns the block now, whichever place gave it up
+}
+```
+
+<!-- since 0.26.0 -->
+
+In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, and a node in the middle of a list is taken out through a pointer to the link.
+<!-- /since -->
 
 ### Find and replace
 

@@ -675,7 +675,7 @@ value:
   the function's parameters, which the caller accounts for by widening,
   and not from a borrow of `*this` or of one of its members: an object
   that points into itself breaks when it is moved, and is `escape`
-  (RFC 0053, amendment 42). A
+  (RFC 0053, amendment 59). A
   view is not stored in a global, a `static` or a `thread_local`, and is
   not converted to a base class that is not a view.
 - **Erased.** An object of an erased type (§2) made from a view is a view

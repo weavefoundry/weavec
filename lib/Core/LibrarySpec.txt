@@ -195,14 +195,15 @@
 # CLASSES
 #   entry    ::= 'class' NAME { '::' NAME } ':' cclause { ',' cclause } ';'
 #              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
-#   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills'
+#   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
 #              | 'lock' | 'reenters' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #              | 'cut' | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
-#              | 'caches' | 'flattens' | 'adds' '(' MEMBER { ',' MEMBER } ')'
+#              | 'caches' | 'flattens' | 'nullable' | 'deferred' | 'consumes'
+#              | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
@@ -249,11 +250,19 @@
 #   algorithm of std::ranges that does not modify its range).
 #   RFC 0052, amendment 17. apart: a pointer that owns an object which
 #   stays where it is when the pointer is moved (std::unique_ptr).
+#   nullable (RFC 0053, amendment 51): an object that converts to false, or
+#   equals nullptr, holds nothing (std::unique_ptr, std::optional).
+#   consumes (RFC 0052, amendment 21): an iterator that gives its elements
+#   to be moved from (std::move_iterator).
+#   deferred (RFC 0046, amendment 33): a tag with which a guard is made
+#   without taking its lock, which it takes later by locks(...), or by a
+#   function NAME : locks (std::lock).
 #   moves(...): the member functions of a container that add elements or
 #   move them to other storage and destroy none, so that what a pointer in
-#   the container owns stays where it is. takes(...): those that make what
-#   they are given an element, always (push_back; not a map's insert, which
-#   destroys what it is given when the key is there). function NAME :
+#   the container owns stays where it is (operator[] too).
+#   takes(...): those that make what they are given an element, always
+#   (push_back; not a map's insert, which destroys what it is given when the
+#   key is there). function NAME :
 #   moves: the function moves the elements of a range within it
 #   (std::sort); writes: it assigns or destroys what the elements of every
 #   range it is given own (std::remove, std::fill); fills: of the last range
@@ -1857,10 +1866,10 @@ class std::unordered_multiset : resets(clear), moves(insert, emplace, emplace_hi
 class std::stack : moves(push, emplace), takes(push, emplace);
 class std::queue : moves(push, emplace), takes(push, emplace);
 class std::priority_queue : moves(push, emplace), takes(push, emplace);
-class std::unique_ptr : apart, resets(reset);
-class std::shared_ptr : apart, shared, resets(reset);
+class std::unique_ptr : apart, nullable, resets(reset);
+class std::shared_ptr : apart, nullable, shared, resets(reset);
 class std::weak_ptr : resets(reset);
-class std::optional : resets(reset), makes(emplace);
+class std::optional : nullable, resets(reset), makes(emplace);
 
 #============================================================================
 # C++ classes whose members take or return a pointer with a count (RFC 0047
@@ -2015,6 +2024,10 @@ function std::count : reads;
 function std::count_if : reads;
 function std::equal : reads;
 function std::equal_range : reads;
+function std::distance : reads;
+function std::next : reads;
+function std::prev : reads;
+function std::advance : reads;
 function std::find : reads;
 function std::find_end : reads;
 function std::find_first_of : reads;
@@ -2053,6 +2066,7 @@ function std::tie : reads;
 function std::back_inserter : reads;
 function std::front_inserter : reads;
 function std::inserter : reads;
+class std::move_iterator : consumes;
 class std::back_insert_iterator : inserts;
 class std::front_insert_iterator : inserts;
 class std::insert_iterator : inserts;
@@ -2131,6 +2145,8 @@ class std::shared_mutex : lock;
 class std::shared_timed_mutex : lock;
 class std::lock_guard : guard;
 class std::scoped_lock : guard;
+class std::defer_lock_t : deferred;
+function std::lock : locks;
 class std::unique_lock : guard, resets(unlock, release), locks(lock);
 class std::shared_lock : guard(shared), resets(unlock, release), locks(lock);
 class std::atomic : shareable;

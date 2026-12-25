@@ -1,4 +1,4 @@
-// RFC 0053 amendment 42: a view is not stored in the object it points into,
+// RFC 0053 amendment 59: a view is not stored in the object it points into,
 // which leaves the view behind when it is moved or returned; an iterator of a
 // list or a tree of the same object is, as its element moves with it.
 // RUN: %weavec_cxx -std=c++23 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s

@@ -278,11 +278,11 @@ struct Fixer {
           found->second.push_back(&fix);
     std::map<std::string, RuleFix> merged;
     for (auto &[key, fixes] : proposed) {
-      // An owner is taken over: that it is kept says less.
-      if (const llvm::StringRef escapes = "|escapes";
-          llvm::StringRef(key).ends_with(escapes) &&
-          proposed.contains(
-              llvm::StringRef(key).drop_back(escapes.size()).str() + "|owned"))
+      // An owner is taken over: that it is kept, or that a result is borrowed
+      // from it, says less.
+      if (const auto [declaration, aspect] = llvm::StringRef(key).rsplit('|');
+          (aspect == "escapes" || aspect == "lifetimebound") &&
+          proposed.contains(declaration.str() + "|owned"))
         continue;
       std::map<std::string, const RuleFix *> facts;
       for (const RuleFix *fix : fixes)
@@ -329,7 +329,7 @@ struct Fixer {
   void everywhere(RuleFix &fix) {
     const llvm::StringRef fact = fix.fact;
     const llvm::StringRef kind = fact.rtrim('*');
-    if (fix.edits.empty() || !fix.declaration.starts_with("|") ||
+    if (fix.edits.empty() || !fix.declaration.starts_with('|') ||
         (kind != "owned" && kind != "escapes" && kind != "drops"))
       return;
     const std::string macro = "WEAVEC_" + kind.upper();
@@ -417,7 +417,9 @@ struct Fixer {
   /// last `#include` (before `limit`) outside every conditional but an
   /// include guard; without one, after the guard's `#define` or `#pragma
   /// once`, or at the start. An include inside a platform's `#if` is
-  /// never the place (yaml-cpp's `dragonbox.h` has only such includes).
+  /// never the place (yaml-cpp's `dragonbox.h` has only such includes), but
+  /// for the mark, after an `#if` that includes weavec.h itself (`#if
+  /// __has_include(<weavec.h>)`).
   static unsigned includeAt(const std::string &text,
                             std::size_t limit = std::string::npos) {
     unsigned depth = 0;
@@ -425,6 +427,7 @@ struct Fixer {
     unsigned after = 0;
     unsigned guard = 0;
     bool first = true;
+    bool within = false;
     std::size_t at = 0;
     while (at < text.size()) {
       std::size_t end = text.find('\n', at);
@@ -442,8 +445,13 @@ struct Fixer {
         ++depth;
       } else if (line.starts_with("endif") && depth > 0) {
         --depth;
+        if (depth == guarded && std::exchange(within, false) && end <= limit)
+          after = static_cast<unsigned>(end);
       } else if (end > limit) {
         continue;
+      } else if (depth > guarded && line.starts_with("include") &&
+                 line.contains("weavec.h")) {
+        within = true;
       } else if (line.starts_with("include") && depth == guarded) {
         after = static_cast<unsigned>(end);
       } else if (guard == 0 &&
@@ -665,6 +673,26 @@ struct Fixer {
     return llvm::StringRef(fix.aspect).starts_with("owned");
   }
 
+  /// Takes out what was written for the owner `key` states: a slot that is
+  /// assigned null because a local took its block is not to be when the local
+  /// only borrows it. The rules may ask for it again.
+  std::set<std::string> takeOutFor(const std::string &key) {
+    std::set<std::string> changed;
+    const auto found = applied.find(key);
+    if (found == applied.end() || !makesOwner(found->second))
+      return changed;
+    const std::string declaration = found->second.declaration;
+    std::vector<std::string> gone;
+    for (const auto &[each, fix] : applied)
+      if (llvm::is_contained(fix.because, declaration))
+        gone.push_back(each);
+    for (const std::string &each : gone) {
+      changed.merge(takeOut(each));
+      applied.erase(each);
+    }
+    return changed;
+  }
+
   /// Takes out the includes the fixer added to `files` where no fix of its is
   /// left.
   void dropIncludes(const std::set<std::string> &files, unsigned last) {
@@ -691,7 +719,9 @@ struct Fixer {
       const auto keptUnits = units;
       const auto keptTexts = texts;
       const auto keptInserted = inserted;
-      const std::set<std::string> changed = takeOut(key);
+      const auto keptApplied = applied;
+      std::set<std::string> changed = takeOutFor(key);
+      changed.merge(takeOut(key));
       dropIncludes(changed, round);
       if (!save(changed) || !rerun(changed))
         return false;
@@ -704,6 +734,7 @@ struct Fixer {
       units = keptUnits;
       texts = keptTexts;
       inserted = keptInserted;
+      applied = keptApplied;
       broken.clear();
       if (!save(changed))
         return false;
@@ -1119,6 +1150,7 @@ int runFix(llvm::ArrayRef<const char *> operands,
     for (const std::string &key : blame) {
       fixer.withdrawn[key] =
           fixer.applied.contains(key) ? fixer.applied[key].fact : "";
+      back.merge(fixer.takeOutFor(key));
       fixer.applied.erase(key);
       back.merge(fixer.takeOut(key));
     }

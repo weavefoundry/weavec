@@ -2051,7 +2051,7 @@ private:
   /// Whether `gep` steps from its string position by what a library call
   /// says of that very string (`s + strcspn(s, ",")`): not past its
   /// terminator, by the call's row.
-  bool stepsWithin(const llvm::GetElementPtrInst &gep) const {
+  static bool stepsWithin(const llvm::GetElementPtrInst &gep) {
     const auto *call =
         gep.getNumIndices() == 1 && gep.getSourceElementType()->isIntegerTy(8)
             ? llvm::dyn_cast<llvm::CallInst>(gep.getOperand(1))

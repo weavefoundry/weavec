@@ -1110,16 +1110,18 @@ bool LibrarySpecParser::parseClass(bool function) {
     if (function) {
       if (clause != "spawns" && clause != "fresh" && clause != "makes" &&
           clause != "reads" && clause != "moves" && clause != "writes" &&
-          clause != "fills")
+          clause != "fills" && clause != "locks")
         return fail("expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
-                    "'writes' or 'fills'");
+                    "'writes', 'fills' or 'locks'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "reenters" ||
                clause == "shareable" || clause == "unsynchronized" ||
                clause == "spawns" || clause == "checked" ||
                clause == "inserts" || clause == "caches" ||
-               clause == "flattens" || clause == "apart" || clause == "cut") {
+               clause == "flattens" || clause == "apart" ||
+               clause == "nullable" || clause == "deferred" ||
+               clause == "consumes" || clause == "cut") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1183,6 +1185,7 @@ bool LibrarySpecParser::parseClass(bool function) {
       return fail(
           "expected 'erased', 'shared', 'thread', 'lock', 'reenters', 'guard', "
           "'shareable', 'checked', 'inserts', 'caches', 'flattens', 'apart', "
+          "'nullable', 'deferred', 'consumes', 'cut', "
           "'resets(...)', 'joins(...)', 'detaches(...)', 'locks(...)', "
           "'makes(...)', 'moves(...)', 'takes(...)', 'counts(...)', "
           "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)' or "
