@@ -1156,6 +1156,26 @@ They override the body.
     own locals, nor a block it owns) and nothing else may have written it (its
     address is only given for a pointer to `const`); any other is still an
     origin itself, and is not returned.
+26. **Variadic arguments passed on (§3, `variadic`; the Safe C trial).** No
+    function that formats a message, appends formatted text or dies with one
+    could be safe, nor call one its file defines. In C and C++ a safe
+    function now starts a `va_list` when a `format(printf, N, N + 1)`
+    attribute names its format parameter, and passes it to a `v` function of
+    the table whose wrapper checks the strings (RFC 0035 amendment 7), or to
+    a function with `format(printf, M, 0)`, with that parameter, which it
+    does not change, as the format. The attribute makes Clang check the
+    arguments of every call against the format, an error in safe code (RFC
+    0051), so the types the library reads are those passed; the strings
+    among them are checked when they are read. A caller is therefore
+    accepted where the callee has a format attribute, defined in the file or
+    not. A dataflow over the CFG holds each list to C23 7.16: started once,
+    read once (a call leaves it without a value), ended on every path that
+    returns, and only by the function that started it. `va_arg` stays
+    rejected on a list the function starts, as is any other use of one (its
+    address, a lambda, a call that does not say how it reads it), and
+    `vsyslog`, whose arguments no wrapper checks (`SafeVariadic.cpp`; tests
+    `test/Safe/variadic-format.c`, `cxx-variadic-format.cpp`,
+    `test/Guards/variadic-format.c`).
 27. **A function of the program is not the library's by its name (§2).** The
     table's rows are found by name, so a program's own `stat(int, void *)`,
     a callback, was refused as POSIX's `stat`, which writes bytes. A function

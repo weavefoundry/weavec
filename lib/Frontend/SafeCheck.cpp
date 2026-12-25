@@ -615,7 +615,7 @@ public:
     bounds.kind = PointerBounds::Kind::Single;
     const clang::QualType pointee = type->getPointeeType();
     // RFC 0042 §5: the table gives a single pointer's size.
-    bounds.pointeeSize = sizeOf(pointee);
+    bounds.pointeeSize = objectSize(pointee);
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
       const llvm::StringRef name = annotation.name;
       if (name == EscapesAnnotation) {
@@ -900,6 +900,19 @@ public:
     return table;
   }
 
+  /// The bytes a pointer to one object of `type` has: `sizeOf`, and 0 for a
+  /// struct whose objects the C library cuts short (`struct dirent`; the
+  /// table's `cut`), so that its accesses are checked and not the whole.
+  [[nodiscard]] std::uint64_t objectSize(clang::QualType type) const {
+    if (const auto *record = type->getAsRecordDecl();
+        record != nullptr && record->getIdentifier() != nullptr &&
+        ast.getSourceManager().isInSystemHeader(record->getLocation()) &&
+        core::LibrarySpec::shipped().classIs(record->getQualifiedNameAsString(),
+                                             "cut"))
+      return 0;
+    return sizeOf(type);
+  }
+
   /// The bytes of a complete object type; 0 for `void`, an incomplete or a
   /// variably modified type, or a function.
   [[nodiscard]] std::uint64_t sizeOf(clang::QualType type) const {
@@ -1046,6 +1059,9 @@ public:
     if (!known ||
         (bounds.kind == FieldBounds::Kind::Counted && bounds.elementSize == 0))
       return;
+    if (bounds.kind == FieldBounds::Kind::Single)
+      bounds.elementSize =
+          static_cast<std::int64_t>(objectSize(type->getPointeeType()));
     // A pointee completed later: its size is the end of the unit's.
     if (bounds.kind == FieldBounds::Kind::Single && bounds.elementSize == 0 &&
         type->getPointeeType()->isIncompleteType() &&
@@ -1312,6 +1328,7 @@ public:
     TraverseStmt(function.getBody());
     // RFC 0051 §4: what the function may not assert, in both languages.
     checkUndefined(ast, function, report, fixes);
+    checkVariadic(ast, function, report);
   }
 
   /// RFC 0041, amendment 24: the borrowed parameters the function's results
@@ -1602,13 +1619,14 @@ public:
     // foreign rules' (SafeForeign.cpp): what its call passes through `...`
     // decides.
     if (prototype != nullptr && prototype->isVariadic() &&
-        callee->isDefined() &&
+        callee->isDefined() && !readsByFormat(*callee) &&
         !libraryRowOf(*callee, call->getNumArgs()).has_value())
       report(call->getExprLoc(), rule::Variadic,
              "'" + callee->getName().str() +
                  "' is variadic and the library table does not describe it",
-             "call a variant that takes its arguments by type, or call it "
-             "from a WEAVEC_GUARDED helper function");
+             "give it a format attribute if it reads a printf format, call a "
+             "variant that takes its arguments by type, or call it from a "
+             "WEAVEC_GUARDED helper function");
     const FunctionBounds *table = unit.find(callee->getName());
     for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
          ++i) {
@@ -2442,9 +2460,10 @@ private:
       const clang::FunctionDecl *callee = call->getDirectCallee();
       if (callee == nullptr)
         return std::nullopt;
-      const auto match = callee->isDefined() || callee->getDeclName().isEmpty()
-                             ? std::nullopt
-                             : libraryRowOf(*callee, call->getNumArgs());
+      const auto match =
+          programDefines(*callee, ast) || callee->getDeclName().isEmpty()
+              ? std::nullopt
+              : libraryRowOf(*callee, call->getNumArgs());
       for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
            ++i)
         if (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>() ||
@@ -2944,7 +2963,7 @@ private:
     const clang::FunctionDecl *callee =
         call != nullptr ? call->getDirectCallee() : nullptr;
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
-        callee->isDefined() ||
+        programDefines(*callee, ast) ||
         (!isLibrary(*callee) && callee->getBuiltinID() == 0))
       return false;
     const auto match = libraryRowOf(*callee, call->getNumArgs());
@@ -3437,7 +3456,7 @@ private:
     const clang::FunctionDecl *callee = call.getDirectCallee();
     const clang::Expr *array = argument.IgnoreParenCasts();
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
-        callee->isDefined() || !array->getType()->isArrayType())
+        programDefines(*callee, ast) || !array->getType()->isArrayType())
       return false;
     const auto match = libraryRowOf(*callee, call.getNumArgs());
     return match &&
@@ -3752,15 +3771,17 @@ private:
   /// runs, and the unit lists it (§8) with what the want said before this
   /// call proposes. Whether that is so.
   bool found(clang::SourceLocation at, const clang::Expr *pointer,
-             llvm::StringRef rule, const std::string &need) {
+             llvm::StringRef rule, const std::string &need,
+             bool bytes = false) {
     if (!unit.foundBounds)
       return false;
     const clang::QualType type =
         pointer->IgnoreParenImpCasts()->getType().getCanonicalType();
     const clang::QualType pointee =
         type->isPointerType() ? type->getPointeeType() : clang::QualType();
-    if (pointee.isNull() || pointee->isVoidType() ||
-        pointee->isIncompleteType() || pointee->isFunctionType())
+    if (pointee.isNull() || (pointee->isVoidType() && !bytes) ||
+        (pointee->isIncompleteType() && !pointee->isVoidType()) ||
+        pointee->isFunctionType())
       return false;
     report(at, (rule::Found + rule).str(),
            "the bound of '" + text(pointer) + "', which " + need +
@@ -3793,6 +3814,9 @@ private:
       return reference->getDecl()->getName().str();
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(bare))
       return member->getMemberDecl()->getName().str();
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(bare);
+        call != nullptr && call->getDirectCallee() != nullptr)
+      return call->getDirectCallee()->getNameAsString() + "(...)";
     return "this pointer";
   }
 
@@ -4031,6 +4055,28 @@ private:
     return left ? left : right;
   }
 
+  /// RFC 0056 amendment 46: whether the bound of a `void *` the call is
+  /// given is found: where its bytes are read (or cleared), and where they
+  /// are written and a function has just returned them (`strcpy(xmalloc(n),
+  /// s)`). Bytes written through a parameter or a member may be a pointer of
+  /// the object it points to: its declaration says how many there are, and
+  /// the callers are then held to objects without pointers.
+  bool bytesFound(const clang::CallExpr &call, int argument) const {
+    if (argument < 0)
+      return false;
+    const auto index = static_cast<unsigned>(argument);
+    switch (voidAccess(call, index, ast)) {
+    case VoidAccess::None:
+      return false;
+    case VoidAccess::Read:
+      return true;
+    case VoidAccess::Write:
+      return llvm::isa<clang::CallExpr>(
+          call.getArg(index)->IgnoreParenImpCasts());
+    }
+    return false;
+  }
+
   /// `call-args`: a C library function that accesses, through a pointer to
   /// one object, more bytes than it is known to have.
   void libraryAccess(const clang::CallExpr &call,
@@ -4085,9 +4131,10 @@ private:
                                       .expression = argument,
                                       .keeper = nullptr,
                                       .subjects = {}});
-        found(argument->getExprLoc(), argument, rule::CallArgs,
-              "'" + match->entry->name + "' reads as a string");
-        continue;
+        if (found(argument->getExprLoc(), argument, rule::CallArgs,
+                  "'" + match->entry->name + "' reads as a string",
+                  bytesFound(call, match->callArgument(i))))
+          continue;
       }
       if (param.type != core::LibraryParam::Type::Pointer ||
           param.access == core::LibraryParam::Access::None || !param.bytes ||
@@ -4118,8 +4165,17 @@ private:
                                     .subjects = {}});
       if (!knownObject(argument) &&
           found(argument->getExprLoc(), argument, rule::CallArgs,
-                "'" + match->entry->name + "' accesses"))
+                "'" + match->entry->name + "' accesses",
+                bytesFound(call, match->callArgument(i))))
         continue;
+      if (size == 0) {
+        report(argument->getExprLoc(), rule::CallArgs,
+               "'" + match->entry->name + "' accesses bytes through '" +
+                   text(argument) + "', and nothing says how many it has",
+               "give its declaration a size ('void *WEAVEC_SIZED_BY(n)'), or "
+               "a type that is not 'void'");
+        continue;
+      }
       report(argument->getExprLoc(), rule::CallArgs,
              "'" + text(argument) + "' points to one object, and '" +
                  match->entry->name + "' may access more than its " +
@@ -4546,13 +4602,6 @@ private:
     case clang::Builtin::BI__builtin_frame_address:
     case clang::Builtin::BI__builtin_return_address:
       forbidden(call.getExprLoc(), "'" + callee.getName().str() + "'");
-      break;
-    case clang::Builtin::BI__builtin_va_start:
-    case clang::Builtin::BI__builtin_c23_va_start:
-      report(call.getExprLoc(), rule::Variadic,
-             "a safe function cannot read its variadic arguments",
-             "take the arguments by type (an array with its count), or "
-             "read them in a WEAVEC_GUARDED helper function");
       break;
     default:
       break;

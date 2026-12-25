@@ -317,9 +317,8 @@ static std::string functionsDiffer(clang::QualType taken,
       named == nullptr ? nullptr
                        : llvm::dyn_cast<clang::FunctionDecl>(named->getDecl());
   core::LibraryMatch row;
-  if (function != nullptr && function->getIdentifier() != nullptr)
-    row = core::LibrarySpec::shipped()
-              .lookup(function->getName().str(), from->getNumParams())
+  if (function != nullptr)
+    row = libraryRowOf(*function, from->getNumParams())
               .value_or(core::LibraryMatch{});
   for (unsigned i = 0; i < to->getNumParams(); ++i) {
     const int at = row.entry == nullptr ? -1 : row.rowArgument(i);
