@@ -2134,7 +2134,7 @@ private:
     // (A class with a member that owns a polymorphic object is no iterator.)
     const bool parts = CxxKinds::pointerLike(variable.getType()) &&
                        onlyPolymorphic(type) &&
-                       kinds.polymorphicParent(type->getAsCXXRecordDecl());
+                       CxxKinds::polymorphicParent(type->getAsCXXRecordDecl());
     return !kinds.tracked(type) || parts || CxxKinds::tableIs(type, "checked");
   }
 
@@ -2853,7 +2853,7 @@ private:
   }
 
   /// `std::begin(range)` of a class of the program calls its `begin()`.
-  [[nodiscard]] bool rangeOfProgram(const Call &call) {
+  [[nodiscard]] static bool rangeOfProgram(const Call &call) {
     return standardFunction(call, "reaches") &&
            llvm::any_of(call.arguments, [](const Call::Argument &argument) {
              const clang::CXXRecordDecl *record = argument.expression->getType()
@@ -3172,7 +3172,7 @@ private:
     };
     for (const Call::Argument &other : call.arguments)
       if (&other != &argument && !place(other) &&
-          !(runs && lambdaOf(other.expression) != nullptr))
+          (!runs || lambdaOf(other.expression) == nullptr))
         lent.add(outStored(flow, assigns, other, into, target));
     // (`w.swap(v)`; `reader.next(token)`.)
     if (call.object != nullptr && call.method != nullptr &&
@@ -3340,30 +3340,29 @@ private:
                : type)
               .getUnqualifiedType()
               .getAsString(ast.getPrintingPolicy());
+      std::string advice = shared ? moveInstead(object) : std::string();
+      if (shared && advice.empty())
+        advice = "put what changes in a 'weavec::cell<" +
+                 (changed.size() <= 40 ? changed : std::string("...")) +
+                 ">' (weavec/cell.h), whose write() checks when it runs; or "
+                 "replace the whole object";
+      else if (!shared)
+        advice =
+            (aliasable ? "declare '" + record->getNameAsString() +
+                             "' WEAVEC_ALIASED if its objects are changed "
+                             "through pointers other objects keep; or own "
+                       : std::string("hold it by a 'std::shared_ptr' and put "
+                                     "what changes in a 'weavec::cell<...>' "
+                                     "(weavec/cell.h); or own ")) +
+            "it, keep its key and look it up in what owns it, take it as "
+            "a parameter, or make the member a reference";
       error(at, rule::OwnerPath,
             what +
                 (shared ? " is reached through a 'std::shared_ptr', and "
                         : " is reached through a pointer kept in memory, "
                           "and ") +
                 called(by) + " may change what it owns",
-            at,
-            shared && !moveInstead(object).empty() ? moveInstead(object)
-            : shared
-                ? "put what changes in a 'weavec::cell<" +
-                      (changed.size() <= 40 ? changed : std::string("...")) +
-                      ">' (weavec/cell.h), whose write() checks when it "
-                      "runs; or replace the whole object"
-                : (aliasable
-                       ? "declare '" + record->getNameAsString() +
-                             "' WEAVEC_ALIASED if its objects are changed "
-                             "through pointers other objects keep; or own "
-                       : std::string(
-                             "hold it by a 'std::shared_ptr' and put what "
-                             "changes in a 'weavec::cell<...>' "
-                             "(weavec/cell.h); or own ")) +
-                      "it, keep its key and look it up in what owns it, "
-                      "take it as a parameter, or make the member a "
-                      "reference");
+            at, advice);
       return;
     }
     // Amendment 19: what a reference member names is not `*this`'s, and a
@@ -4365,8 +4364,8 @@ private:
         pointer = false;
         if (const auto *method =
                 llvm::dyn_cast<clang::CXXMethodDecl>(member->getMemberDecl()))
-          return calledConst(*method, parents.getParentIgnoreParens(member), at,
-                             pointer, depth, numbers);
+          return calledConst(*method, parents.getParentIgnoreParens(member),
+                             depth, numbers);
         if (const auto *field =
                 llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
             field != nullptr && field->isMutable() &&
@@ -4603,9 +4602,8 @@ private:
   /// A member function called on the object: `const`, or an accessor whose
   /// result names a part of it, followed on.
   [[nodiscard]] bool calledConst(const clang::CXXMethodDecl &method,
-                                 const clang::Stmt *call,
-                                 const clang::Expr *object, bool pointer,
-                                 unsigned depth, bool numbers) {
+                                 const clang::Stmt *call, unsigned depth,
+                                 bool numbers) {
     if (method.isConst() || method.isStatic())
       return true;
     const auto *member = llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(call);
@@ -7110,7 +7108,8 @@ private:
     while (const auto *temporary =
                llvm::dyn_cast_or_null<clang::MaterializeTemporaryExpr>(made))
       made = strip(temporary->getSubExpr());
-    if (!llvm::isa_and_nonnull<clang::CallExpr>(made) || !made->isPRValue())
+    if (made == nullptr || !llvm::isa<clang::CallExpr>(made) ||
+        !made->isPRValue())
       return std::nullopt;
     const Call call = describe(*made);
     if (call.callee == nullptr || !isStandard(*call.callee) ||
@@ -9588,6 +9587,15 @@ private:
           continue;
         // (A `std::future` is no callable, and shares what made it holds.)
         const bool callable = CxxKinds::anyCallable(type);
+        const char *advice = "return a copy that owns its data, or a type that "
+                             "shows the borrow";
+        if (callable)
+          advice = "capture by value what the callable needs ('[name]', "
+                   "'[value = member_]', a 'std::shared_ptr'), so that it owns "
+                   "what it uses";
+        else if (CxxKinds::future(type))
+          advice = "make it from an object of this function's own (a local "
+                   "'std::packaged_task' or 'std::promise')";
         error(statement.getReturnLoc(), rule::Escape,
               callable
                   ? "the callable that is returned captures " +
@@ -9598,15 +9606,7 @@ private:
                         nameOf(loan.root) + (loan.root.beyond ? " holds" : "") +
                         ", and its type " + typeName(type.getCanonicalType()) +
                         " does not show it",
-              statement.getReturnLoc(),
-              callable ? "capture by value what the callable needs ('[name]', "
-                         "'[value = member_]', a 'std::shared_ptr'), so that "
-                         "it owns what it uses"
-              : CxxKinds::future(type)
-                  ? "make it from an object of this function's own (a local "
-                    "'std::packaged_task' or 'std::promise')"
-                  : "return a copy that owns its data, or a type that shows "
-                    "the borrow");
+              statement.getReturnLoc(), advice);
         return;
       }
     // RFC 0053 §8: a function that marks a parameter `lifetimebound`
