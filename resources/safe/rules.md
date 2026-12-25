@@ -3345,7 +3345,7 @@ In C, that is a call that starts a thread, such as `pthread_create`. Safe C does
 - Coroutines, `goto`, GNU statement expressions and `setjmp`.
 - The C functions that start threads. Use `std::jthread`.
 - Algorithms with a parallel execution policy, and OpenMP.
-- A guard made with `std::try_to_lock` or `std::adopt_lock`, or from another guard, and `try_lock`.
+- A guard made with `std::adopt_lock` or from another guard.
 
 ```cpp rejected
 int count_down(int n) {
@@ -3695,6 +3695,25 @@ public:
 ```
 
 The same goes for a lambda with a name, if the lock is held at each place where it is called or passed.
+
+### Trying to lock
+
+After `std::try_to_lock`, `try_lock()` or a wait with a timeout, the guard may not hold the lock. Test it. The members can be used where the test says that it does.
+
+```cpp accepted
+class Queue {
+  std::mutex mu_;
+  std::vector<std::string> items_;
+public:
+  bool try_push(std::string item) {
+    const std::unique_lock lock(mu_, std::try_to_lock);
+    if (!lock)
+      return false;
+    items_.push_back(std::move(item));
+    return true;
+  }
+};
+```
 
 ### Helpers that expect the lock
 

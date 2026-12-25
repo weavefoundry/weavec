@@ -655,6 +655,15 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.classMember("std::unique_lock", "resets", "unlock"));
   EXPECT_TRUE(table.classMember("std::unique_lock", "locks", "lock"));
   EXPECT_FALSE(table.classMember("std::unique_lock", "locks", "try_lock"));
+  for (const char *name : {"std::unique_lock", "std::shared_lock"})
+    for (const char *member :
+         {"owns_lock", "try_lock", "try_lock_for", "try_lock_until"})
+      EXPECT_TRUE(table.classMember(name, "holds", member)) << name << member;
+  EXPECT_FALSE(table.classMember("std::unique_lock", "holds", "lock"));
+  for (const char *name : {"std::defer_lock_t", "std::try_to_lock_t",
+                           "std::chrono::duration", "std::chrono::time_point"})
+    EXPECT_TRUE(table.classIs(name, "deferred")) << name;
+  EXPECT_FALSE(table.classIs("std::adopt_lock_t", "deferred"));
   EXPECT_TRUE(table.classMember("std::future", "joins", "get"));
   EXPECT_TRUE(table.classIs("std::enable_shared_from_this", "shareable"));
   EXPECT_TRUE(table.classIs("std::execution::parallel_policy", "spawns"));

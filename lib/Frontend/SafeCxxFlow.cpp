@@ -9410,8 +9410,8 @@ private:
               "followed by the rules",
               argument->getExprLoc(),
               "construct the guard from the lock alone ('std::unique_lock "
-              "lock(mu_);'), or with 'std::defer_lock' to take the lock "
-              "later");
+              "lock(mu_);'), with 'std::defer_lock' to take the lock later, "
+              "or with 'std::try_to_lock' and a test ('if (lock)')");
         return;
       }
       if (std::optional<HeldGuard> guard = guardOn(argument)) {
@@ -9605,6 +9605,99 @@ private:
       }
   }
 
+  /// RFC 0046, amendment 37: the guards that hold their locks where
+  /// `condition` is `truth`: `if (lock)`, `if (!lock.try_lock()) return;`.
+  void holdsWhen(Flow &flow, const clang::Expr *condition, bool truth) {
+    if (condition == nullptr || guardLocks.empty())
+      return;
+    condition = condition->IgnoreParenImpCasts();
+    if (const auto *full = llvm::dyn_cast<clang::ExprWithCleanups>(condition))
+      return holdsWhen(flow, full->getSubExpr(), truth);
+    if (const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(condition);
+        negated != nullptr && negated->getOpcode() == clang::UO_LNot)
+      return holdsWhen(flow, negated->getSubExpr(), !truth);
+    if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(condition);
+        both != nullptr &&
+        both->getOpcode() == (truth ? clang::BO_LAnd : clang::BO_LOr)) {
+      holdsWhen(flow, both->getLHS(), truth);
+      return holdsWhen(flow, both->getRHS(), truth);
+    }
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(condition))
+      return holdsWhen(flow, cast->getSubExpr(), truth);
+    const auto *call = llvm::dyn_cast<clang::CXXMemberCallExpr>(condition);
+    if (call == nullptr || call->getMethodDecl() == nullptr || !truth)
+      return;
+    const clang::Expr *object = call->getImplicitObjectArgument();
+    const clang::VarDecl *guard =
+        CxxKinds::guardClass(object->getType()) ? guardNamed(object) : nullptr;
+    if (guard == nullptr ||
+        !(llvm::isa<clang::CXXConversionDecl>(call->getMethodDecl()) ||
+          listed(*call->getMethodDecl(), object->getType(), "holds")))
+      return;
+    if (const auto made = guardLocks.find(guard->getCanonicalDecl());
+        made != guardLocks.end())
+      for (const HeldGuard &held : made->second)
+        if (!llvm::is_contained(flow.guards, held))
+          flow.guards.push_back(held);
+  }
+
+  /// The condition `block` branches on: of `a && b`, the operand it evaluated.
+  [[nodiscard]] static const clang::Expr *
+  branchOn(const clang::CFGBlock &block) {
+    if (const clang::Expr *last = block.getLastCondition())
+      return last;
+    // (A call that may throw ends its block, and the branch has its own.)
+    const clang::Expr *condition = nullptr;
+    if (const auto *either =
+            llvm::dyn_cast<clang::BinaryOperator>(block.getTerminatorStmt()))
+      condition = either->getLHS();
+    else
+      condition = llvm::dyn_cast_or_null<clang::Expr>(
+          block.getTerminatorCondition(/*StripParens=*/true));
+    while (condition != nullptr) {
+      const auto *either =
+          llvm::dyn_cast<clang::BinaryOperator>(condition->IgnoreParens());
+      if (either == nullptr || !either->isLogicalOp())
+        break;
+      condition = either->getRHS();
+    }
+    return condition;
+  }
+
+  /// What `block` leaves for its successor `index`.
+  [[nodiscard]] Flow leaving(const clang::CFGBlock &block, unsigned index,
+                             const Flow &out) {
+    Flow flow = out;
+    if (block.succ_size() == 2 &&
+        llvm::isa_and_nonnull<clang::IfStmt, clang::WhileStmt, clang::ForStmt,
+                              clang::DoStmt, clang::ConditionalOperator,
+                              clang::BinaryOperator>(block.getTerminatorStmt()))
+      holdsWhen(flow, branchOn(block), index == 0);
+    return flow;
+  }
+
+  /// A guard of this function on `object`'s lock `lock` that is alive at
+  /// `use`, where it may not hold it.
+  [[nodiscard]] const clang::VarDecl *
+  guardBeside(const clang::VarDecl *object, const clang::FieldDecl *lock,
+              const clang::Stmt &use) const {
+    for (const clang::Stmt *at = &use; at != nullptr;
+         at = parents.getParent(at))
+      for (const clang::Stmt *child : at->children())
+        if (const auto *declared =
+                llvm::dyn_cast_or_null<clang::DeclStmt>(child))
+          for (const clang::Decl *each : declared->decls())
+            if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each))
+              if (const auto made =
+                      guardLocks.find(variable->getCanonicalDecl());
+                  made != guardLocks.end() &&
+                  llvm::any_of(made->second, [&](const HeldGuard &guard) {
+                    return guard.object == object && guard.lock == lock;
+                  }))
+                return variable;
+    return nullptr;
+  }
+
   /// §6: a guard that ends, or gives its lock away for a while, ends the
   /// borrows taken under it.
   void unlock(Flow &flow, const clang::VarDecl *guard, clang::SourceLocation at,
@@ -9680,6 +9773,17 @@ private:
     const llvm::SmallVector<HeldGuard, 2> held =
         info->lock == nullptr ? llvm::SmallVector<HeldGuard, 2>()
                               : heldOn(flow, *object, info->lock);
+    if (const clang::VarDecl *guard =
+            held.empty() && info->lock != nullptr
+                ? guardBeside(*object, info->lock, member)
+                : nullptr) {
+      const std::string own = guard->getNameAsString();
+      report(member.getMemberLoc(), rule::LockHeld,
+             name + " is used without a lock on " + lock, guard->getLocation(),
+             "'" + own + "' may not hold it there: 'if (" + own +
+                 ")' tests whether it does, '" + own + ".lock();' takes it");
+      return;
+    }
     if (held.empty()) {
       report(member.getMemberLoc(), rule::LockHeld,
              info->lock == nullptr
@@ -9777,7 +9881,7 @@ private:
             // The guard takes its lock again; borrows taken before stay
             // ended.
             relock(flow, guard, call.at);
-          } else {
+          } else if (!listed(*call.method, type, "holds")) {
             error(call.at, rule::NotModeled,
                   "'" + call.method->getNameAsString() +
                       "' on a guard is not followed by the rules",
@@ -14873,10 +14977,15 @@ private:
       work.erase(work.begin());
       Flow out = in[block->getBlockID()];
       transferBlock(*block, out);
-      for (const clang::CFGBlock::AdjacentBlock &adjacent : block->succs())
-        if (const clang::CFGBlock *next = adjacent.getReachableBlock();
-            next != nullptr && join(in[next->getBlockID()], out))
+      unsigned index = 0;
+      for (const clang::CFGBlock::AdjacentBlock &adjacent : block->succs()) {
+        const clang::CFGBlock *next = adjacent.getReachableBlock();
+        const unsigned way = index++;
+        if (next != nullptr &&
+            join(in[next->getBlockID()],
+                 guardLocks.empty() ? out : leaving(*block, way, out)))
           work.insert(rank[next->getBlockID()]);
+      }
     }
     if (observed != nullptr)
       return true;

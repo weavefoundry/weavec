@@ -1439,6 +1439,18 @@ building it and from what the gates found. They override the body.
     `task->get_future()` holds what the task captured, as `task.get_future()`
     does, and no place in the pointer: a function may return the future of a
     task it made with `std::make_unique`. Test `test/Safe/cxx-futures.cpp`.
+37. **Guards that may hold their lock (§5, amendment 33).** A guard made with
+    `std::try_to_lock` or with a time to wait, and `try_lock()`,
+    `try_lock_for()` and `try_lock_until()`, were `not-modeled`. Such a guard
+    holds nothing until a branch says that it does: on the way a condition is
+    true, or its negation false, for `if (lock)`, `lock.owns_lock()` and the
+    three functions themselves, also as an operand of `&&`, `||` and `?:` and
+    in a loop's condition. A use elsewhere is `lock-held`, whose note names the
+    guard and the test. The table marks the tags and the times `deferred`, and
+    the functions `holds(…)`. Only the condition itself counts: a `bool` that
+    keeps the answer does not, since the guard may be released before it is
+    looked at. `std::adopt_lock` and a guard made from another stay
+    `not-modeled`. (`test/Safe/cxx-try-lock.cpp`)
 
 ## Measured gates
 

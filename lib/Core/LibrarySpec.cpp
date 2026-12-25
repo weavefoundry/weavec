@@ -1171,7 +1171,7 @@ bool LibrarySpecParser::parseClass(bool function) {
     } else if (clause == "resets" || clause == "joins" ||
                clause == "detaches" || clause == "locks" || clause == "makes" ||
                clause == "moves" || clause == "takes" || clause == "strings" ||
-               clause == "adds" || clause == "rehashes") {
+               clause == "adds" || clause == "rehashes" || clause == "holds") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {
@@ -1195,8 +1195,8 @@ bool LibrarySpecParser::parseClass(bool function) {
           "'nullable', 'deferred', 'consumes', 'cut', "
           "'resets(...)', 'joins(...)', 'detaches(...)', 'locks(...)', "
           "'makes(...)', 'moves(...)', 'takes(...)', 'counts(...)', "
-          "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)' or "
-          "'rehashes(...)'");
+          "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)', "
+          "'rehashes(...)' or 'holds(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

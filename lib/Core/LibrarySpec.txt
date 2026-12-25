@@ -266,7 +266,10 @@
 #   to be moved from (std::move_iterator).
 #   deferred (RFC 0046, amendment 33): a tag with which a guard is made
 #   without taking its lock, which it takes later by locks(...), or by a
-#   function NAME : locks (std::lock).
+#   function NAME : locks (std::lock); and one, or a time, with which it may
+#   take it or not. holds(...) (RFC 0046, amendment 37): the member functions
+#   of a guard that return whether it holds its lock, which some try to take
+#   first; its conversion to bool does too.
 #   moves(...): the member functions of a container that add elements or
 #   move them to other storage and destroy none, so that what a pointer in
 #   the container owns stays where it is (operator[] too).
@@ -2173,9 +2176,14 @@ class std::shared_timed_mutex : lock;
 class std::lock_guard : guard;
 class std::scoped_lock : guard;
 class std::defer_lock_t : deferred;
+class std::try_to_lock_t : deferred;
+class std::chrono::duration : deferred;
+class std::chrono::time_point : deferred;
 function std::lock : locks;
-class std::unique_lock : guard, resets(unlock, release), locks(lock);
-class std::shared_lock : guard(shared), resets(unlock, release), locks(lock);
+class std::unique_lock : guard, resets(unlock, release), locks(lock), \
+    holds(owns_lock, try_lock, try_lock_for, try_lock_until);
+class std::shared_lock : guard(shared), resets(unlock, release), locks(lock), \
+    holds(owns_lock, try_lock, try_lock_for, try_lock_until);
 class std::atomic : shareable;
 class std::atomic_ref : shareable;
 class std::atomic_flag : shareable;
