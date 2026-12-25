@@ -62,7 +62,7 @@ How far a pointer reaches. Use them on parameters, results, fields and globals. 
 | -------------------------------- | --------------------------------------------------------- |
 | `T *WEAVEC_COUNTED_BY(n) p`      | `n` elements                                              |
 | `void *WEAVEC_SIZED_BY(n) p`     | `n` bytes                                                 |
-| `T *WEAVEC_ENDED_BY(end) p`      | The elements before `end`                                 |
+| `T *WEAVEC_ENDED_BY(end) p`      | The elements before `end`, which is an end as well        |
 | `char *WEAVEC_NULL_TERMINATED p` | A string, with its zero byte                              |
 | `T *WEAVEC_COUNTED_BY(0) p`      | No element. It is an end, to compare with and not to read |
 

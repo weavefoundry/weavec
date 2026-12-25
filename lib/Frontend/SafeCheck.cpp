@@ -1051,8 +1051,9 @@ public:
   /// RFC 0042 §5: gives each pointer field of `record` the
   /// implicit `weavec.field` annotation, and each field that counts one a
   /// `weavec.count`. A bound that names something else than a sibling
-  /// integer field or a constant, and `WEAVEC_ENDED_BY`, give none: the
-  /// field's loads keep their guards.
+  /// integer field or a constant gives none: the field's loads keep their
+  /// guards. `WEAVEC_ENDED_BY` makes a position of the field and of the one
+  /// it names (RFC 0056 amendment 49).
   void annotateFields(clang::RecordDecl &record, bool fast) {
     if (record.isInvalidDecl() || record.isDependentType() ||
         record.getDefinition() != &record)
@@ -1077,6 +1078,19 @@ public:
       return;
     for (clang::FieldDecl *field : record.fields())
       annotateField(record, field, cxx);
+  }
+
+  /// Whether another field of `record` is `WEAVEC_ENDED_BY(field)`.
+  bool endsAnother(const clang::RecordDecl &record,
+                   const clang::FieldDecl &field) const {
+    return llvm::any_of(record.fields(), [&](const clang::FieldDecl *other) {
+      return llvm::any_of(annotationsOf(other->getType(), ast),
+                          [&](const TypeAnnotation &each) {
+                            return each.name == EndedByAnnotation &&
+                                   field.getName() ==
+                                       llvm::StringRef(each.argument);
+                          });
+    });
   }
 
   /// One field of `annotateFields`: `field` of `record`, whose bound its
@@ -1187,7 +1201,8 @@ public:
       bounds.flags &= ~FieldBounds::Position;
     else if (type->isPointerType() &&
              (bounds.flags & FieldBounds::Owner) == 0 &&
-             isPositionType(type->getPointeeType()))
+             (isPositionType(type->getPointeeType()) ||
+              endsAnother(record, *field)))
       bounds.flags |= FieldBounds::Position;
     // A pointee completed later: its size is the end of the unit's.
     if (bounds.kind == FieldBounds::Kind::Single && bounds.elementSize == 0 &&

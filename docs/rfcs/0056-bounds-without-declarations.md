@@ -1192,7 +1192,12 @@ building it and from what S0 and the gates found. They override the body.
     A pointer to a struct or to a pointer is believed as before: links are
     most of what a program loads, and a cursor over an array of structs is
     rare. Its end is declared: `struct token *WEAVEC_ENDED_BY(end) cur;`
-    makes a member of any type a position, and `WEAVEC_COUNTED_BY(0)` an end.
+    makes a position of a member of any type, and of the member it names;
+    `WEAVEC_COUNTED_BY(0)` is an end alone. The report of an end that is
+    stored undeclared names both. `weavec fix --bounds` writes the first where
+    a function compares `cur < end`, in a loop or not, as certain: a cursor
+    over structs that declares nothing stops, and the annotation on a member
+    is no bound that a use could break (`test/Driver/found-cursor.c`).
 
     In C++ a reference is never an end: `f(*p)` through a position is checked
     where the reference is made.
