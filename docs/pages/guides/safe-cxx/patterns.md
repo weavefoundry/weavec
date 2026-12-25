@@ -192,76 +192,49 @@ private:
 
 ## An LRU cache
 
-The map owns the entries. The order is a list of links between them that own nothing, so they can be changed through plain pointers. If a link owned something, such as a string, you could not change it through a pointer kept in a member: that is [`owner-path`](/reference/rules/owner-path/).
+The list owns the entries, in the order they were used, and the map finds an entry's place in it. An iterator of a `std::list`, a `std::map` or a `std::set` can be kept in the same object as the container: each element has its own block, which stays where it is while others come and go, and when the cache moves.
 
 ```cpp accepted
-struct Link {                              // owns nothing
-  int key = 0;
-  Link *newer = nullptr;
-  Link *older = nullptr;
-};
-struct Entry {
-  std::string value;
-  Link link;
-};
-
-struct Order {
-  Link *newest = nullptr;
-  Link *oldest = nullptr;
-  void unlink(Link *link) {
-    if (link->newer != nullptr)
-      link->newer->older = link->older;
-    else
-      newest = link->older;
-    if (link->older != nullptr)
-      link->older->newer = link->newer;
-    else
-      oldest = link->newer;
-    link->newer = nullptr;
-    link->older = nullptr;
-  }
-  void push(Link *WEAVEC_ESCAPES link) { // keeps the link
-    link->older = newest;
-    if (newest != nullptr) newest->newer = link; else oldest = link;
-    newest = link;
-  }
-};
+#include <list>
 
 class Cache {
 public:
   explicit Cache(std::size_t capacity) : capacity_(capacity) {}
   const std::string *get(int key) {
-    const auto found = entries_.find(key);
-    if (found == entries_.end())
+    const auto found = places_.find(key);
+    if (found == places_.end())
       return nullptr;
-    Entry &entry = *found->second;
-    order_.unlink(&entry.link);
-    order_.push(&entry.link);
-    return &entry.value;
+    entries_.splice(entries_.begin(), entries_, found->second);
+    return &found->second->second;
   }
   void put(int key, std::string value) {
-    if (const auto found = entries_.find(key); found != entries_.end()) {
-      Entry &entry = *found->second;
-      entry.value = std::move(value);
-      order_.unlink(&entry.link);
-      order_.push(&entry.link);
+    if (const auto found = places_.find(key); found != places_.end()) {
+      found->second->second = std::move(value);
+      entries_.splice(entries_.begin(), entries_, found->second);
       return;
     }
-    if (entries_.size() == capacity_ && order_.oldest != nullptr) {
-      const int evicted = order_.oldest->key;
-      order_.unlink(order_.oldest);
-      entries_.erase(evicted);
+    if (entries_.size() == capacity_) {
+      places_.erase(entries_.back().first);
+      entries_.pop_back();
     }
-    auto entry = std::make_unique<Entry>();
-    entry->value = std::move(value);
-    entry->link.key = key;
-    const auto placed = entries_.emplace(key, std::move(entry)).first;
-    order_.push(&placed->second->link);    // taken from the owner
+    entries_.emplace_front(key, std::move(value));
+    places_[key] = entries_.begin();
   }
 private:
+  using Entries = std::list<std::pair<int, std::string>>; // newest first
   std::size_t capacity_;
-  std::unordered_map<int, std::unique_ptr<Entry>> entries_;
-  Order order_;
+  Entries entries_;
+  std::unordered_map<int, Entries::iterator> places_;
+};
+```
+
+A `std::vector` moves its elements when it grows, and a `std::string` can hold its characters in itself, so an iterator or a view of one is not kept beside it. Keep an index, or an offset and a length:
+
+```cpp rejected escape
+struct Line {
+  std::string text;
+  std::string_view word;
+  void first() { word = std::string_view(text).substr(0, text.find(' ')); }
 };
 ```
 

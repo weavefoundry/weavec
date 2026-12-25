@@ -2726,8 +2726,15 @@ private:
     const bool assigns = call.callee != nullptr && isLibrary(*call.callee) &&
                          !forwards(*argument.parameter);
     Value lent;
+    // (`words.emplace(words.begin(), view)`: the place says where the element
+    // goes, and is given to nothing.)
+    const auto place = [&](const Call::Argument &other) {
+      return call.object != nullptr && call.method != nullptr &&
+             positionOf(objectType(call)->getAsCXXRecordDecl(),
+                        other.expression->getType().getNonReferenceType());
+    };
     for (const Call::Argument &other : call.arguments)
-      if (&other != &argument)
+      if (&other != &argument && !place(other))
         lent.add(outStored(flow, assigns, other, into, target));
     // (`w.swap(v)`; `reader.next(token)`.)
     if (call.object != nullptr && call.method != nullptr &&
@@ -2760,9 +2767,13 @@ private:
       return;
     }
     keepWithin(flow, target, lent);
-    if (outside(target) && !onlyPolymorphic(into))
-      storedOutside(target, lent, call.at, spell(given, ast),
-                    /*viewTarget=*/false);
+    if (!outside(target) || onlyPolymorphic(into))
+      return;
+    // (A pointer kept in memory is a reference.)
+    const std::string where = spell(given, ast);
+    if (into->isPointerType() || !viewOrErased(into) ||
+        !pointsIntoItself(target, lent, into, call.at, where))
+      storedOutside(target, lent, call.at, where, /*viewTarget=*/false);
   }
 
   /// Amendment 20: an algorithm of the standard library that assigns the
@@ -3246,7 +3257,7 @@ private:
                                kinds.tracked(each->getType());
                       });
     const auto *found = llvm::find_if(value.loans, [&](const Loan &loan) {
-      return ofThread(loan) && !(plain && loan.depth == 0 && threadsOwn(type));
+      return ofThread(loan) && (!plain || loan.depth != 0 || !threadsOwn(type));
     });
     if (found == value.loans.end())
       return false;
@@ -3365,9 +3376,8 @@ private:
       }
       // In the function's own view member, any parameter it borrowed; in
       // what another object keeps, one that could be a temporary.
-      const bool lent = parameter != nullptr &&
-                        parameter->getType()->isReferenceType() &&
-                        !kinds.tracked(parameter->getType()->getPointeeType());
+      const bool lent =
+          parameter != nullptr && parameter->getType()->isReferenceType();
       if (viewTarget && lent && !loan.root.beyond && ownLocal(*parameter) &&
           intoParameter(parameter) &&
           !hasAnnotation(annotationsOf(parameter->getType(), ast),
@@ -3394,18 +3404,50 @@ private:
               "in the constructor");
         return;
       }
-      if (viewTarget && toThis && loan.root.kind == RootKind::This &&
-          !loan.root.beyond && loan.root.field != nullptr) {
-        error(at, rule::Escape,
-              where + " would point into " + nameOf(loan.root) +
-                  ", a part of the same object",
-              at,
-              "an object that points into itself breaks when it is moved: "
-              "keep an index or an offset and a length instead of a view, "
-              "or capture by value");
-        return;
-      }
     }
+  }
+
+  /// §7, RFC 0053 amendment 42: a view stored in the object it points into,
+  /// which leaves it behind when it is moved or returned. (An iterator of a
+  /// list or a tree is in an element's own block, which goes along; one the
+  /// object keeps when the element is released is a reference, RFC 0058.)
+  /// `type` is the type of what the view is stored in. (A local that points
+  /// into itself holds the borrow, which ends where the local changes or
+  /// moves, and is not returned.)
+  bool pointsIntoItself(const Value &target, const Value &source,
+                        clang::QualType type, clang::SourceLocation at,
+                        const std::string &where) {
+    for (const Loan &loan : source.loans) {
+      if (loan.root.beyond ||
+          (localRoot(loan.root) &&
+           !llvm::isa_and_nonnull<clang::ParmVarDecl>(loan.root.variable())) ||
+          (loan.root.field == nullptr && loan.depth == 0) ||
+          llvm::none_of(target.loans, [&](const Loan &into) {
+            return into.root.kind == loan.root.kind &&
+                   into.root.base == loan.root.base && !into.root.beyond;
+          }))
+        continue;
+      if (loan.depth == 1) {
+        CxxKinds::Iterators iterators;
+        if (loan.root.field != nullptr)
+          kinds.nodeIterators(loan.root.field->getType(), iterators);
+        else if (const clang::VarDecl *variable = loan.root.variable())
+          kinds.nodeIterators(variable->getType().getNonReferenceType(),
+                              iterators);
+        if (!iterators.empty() && kinds.keepsOnly(type, iterators))
+          continue;
+      }
+      error(at, rule::Escape,
+            where + " would point into " + nameOf(loan.root) +
+                ", a part of the same object",
+            at,
+            "an object that points into itself breaks when it is moved: "
+            "keep an index or an offset and a length instead of a view, "
+            "or capture by value; an iterator of a 'std::list', a "
+            "'std::map' or a 'std::set' member can be kept");
+      return true;
+    }
+    return false;
   }
 
   /// A lambda stores a borrow in a variable it captured, which is there
@@ -7500,9 +7542,15 @@ private:
                  (argument.expression->getType()->isPointerType() ||
                   kinds.tracked(argument.expression->getType()));
         });
+    const bool itself =
+        call.object != nullptr && changing(call) && !keptReported &&
+        !keptByCallee && kinds.tracked(objectType(call)) &&
+        (viewOrErased(objectType(call)) || onlyPolymorphic(objectType(call))) &&
+        pointsIntoItself(target, taken, objectType(call), call.at,
+                         spell(call.object, ast));
     if (call.object != nullptr && view == nullptr && changing(call) &&
-        !keptReported && !keptByCallee && kinds.tracked(objectType(call)) &&
-        outside(target)) {
+        !keptReported && !keptByCallee && !itself &&
+        kinds.tracked(objectType(call)) && outside(target)) {
       if (global(call.object) && !taken.loans.empty())
         error(call.at, rule::Escape,
               "a borrow is stored in the global " + spell(call.object, ast) +
@@ -7612,8 +7660,15 @@ private:
           switchingStore(stored(flow, argument), given->getExprLoc(),
                          "what " + called(call.callee) + " keeps",
                          given->getType()->getPointeeType());
+        const Value source = stored(flow, argument);
+        if (call.object != nullptr && !given->getType()->isPointerType() &&
+            hasAnnotation(annotationsOf(argument.parameter->getType(), ast),
+                          EscapesAnnotation) &&
+            pointsIntoItself(target, source, objectType(call), call.at,
+                             spell(call.object, ast)))
+          continue;
         storedOutside(
-            {}, stored(flow, argument), given->getExprLoc(),
+            {}, source, given->getExprLoc(),
             "what " + called(call.callee) + " keeps",
             /*viewTarget=*/!given->getType()->isPointerType(),
             given->getType()->isPointerType()
@@ -7755,7 +7810,9 @@ private:
     const clang::QualType container = insertedInto(through.getType());
     if (!container.isNull() && kinds.tracked(container)) {
       keepWithin(flow, into, source);
-      if (outside(into))
+      if (!pointsIntoItself(into, source, container, call.at,
+                            spell(&through, ast)) &&
+          outside(into))
         storedOutside(into, source, call.at, spell(&through, ast),
                       /*viewTarget=*/viewOrErased(container));
     }
@@ -8575,9 +8632,12 @@ private:
     Value target;
     target.loans.push_back(
         {.root = {.kind = RootKind::This, .field = field}, .depth = 0});
-    storedOutside(target, value, initializer.getSourceLocation(),
-                  "'" + field->getNameAsString() + "'",
-                  /*viewTarget=*/!type->isPointerType() && viewOrErased(type));
+    const bool views = !type->isPointerType() && viewOrErased(type);
+    const std::string name = "'" + field->getNameAsString() + "'";
+    if (!views || !pointsIntoItself(target, value, type,
+                                    initializer.getSourceLocation(), name))
+      storedOutside(target, value, initializer.getSourceLocation(), name,
+                    /*viewTarget=*/views);
     if (type->isPointerType())
       switchingStore(value, initializer.getSourceLocation(),
                      "'" + field->getNameAsString() + "'",

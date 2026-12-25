@@ -890,6 +890,25 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     `call-alias`: the first `a` might be called, and change the second. One
     that holds no borrow and no callable, passed by value or as `const`, can
     change no more than the copy. Test `test/Safe/cxx-loans-elements.cpp`.
+42. **An object that points into itself (§5; RFC 0044 §7).** The rule asked
+    this only of `this`: `void f(C &c) { c.view = c.text; }` was accepted, and
+    a `C` returned by value then had a view of the characters its original
+    kept in itself, in a frame that returned. A view stored in what a
+    parameter names, or in a parameter taken by value, is `escape` too when it
+    points into the same object, however it is stored (assigned, added to a
+    container, passed to a function of the program that may store it). In a
+    local the borrow is followed, and ends with a move. A view of one
+    parameter stored in another (`c.view = d.text`) is reported whatever else
+    the class of `d` holds.
+
+    An iterator of a `std::list`, a `std::map` or a `std::set` that is a
+    member of the same object may be stored there (the textbook LRU cache): an
+    element has a block of its own, which goes along when the object moves.
+    The table says which containers (a class that `adds` with `insert` or
+    `push_front`). Once the element is released the iterator is a reference
+    (RFC 0058). The end of such a container is in the object itself, so a
+    local of a class that keeps such iterators lives in typed memory
+    (RFC 0048 §5). Test `test/Safe/cxx-own-parts.cpp`.
 
 ## Measured gates
 
