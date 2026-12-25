@@ -1560,7 +1560,23 @@ conversion agents reported (S7). They override the body.
     assignment is looked at wherever it stands: `if (take(vm.objects))
     look();`, with `vm.objects = NULL;` after the `if`, was accepted, and
     `look` read the released block. Tests `test/Safe/ownership-inferred.c`,
-    `ownership-global-slot.c`.
+    `ownership-global-slot.c`. A local whose address a call was given
+    (`queue_init(&q);`) is followed as a global is: until the next call.
+
+39. **A function that changes no owner (§5 rule 3).** A call given a pointer to
+    what is not `const` was taken to change every owner below it, and C often
+    omits a `const`, or cannot write one: a `visit` that marks the nodes of a
+    graph changes them, and none of their owners. `visit(t->deps[i])` was
+    `owner-path`, with nothing to write that says otherwise. For a safe
+    function of the same file the rules now read the body: the owners it
+    assigns, moves or releases and the structs with owners it copies,
+    anywhere in it; what it gives to other functions of the file, to a fixed
+    point; and, of each, the parameters that lead there through its locals. A
+    parameter that leads to none is as one that points to `const`. What the
+    reading cannot follow (a function of another file or a function pointer
+    that is given such a pointer, a global's owner, a pointer whose address is
+    taken) changes every one. Amendments 23 to 26 read a callee's body the same
+    way. Test `test/Safe/ownership-changes.c`.
 
 ## Measured gates
 

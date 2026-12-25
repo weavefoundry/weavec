@@ -284,10 +284,28 @@ struct OwnerSummary {
   };
   std::array<Outcome, 3> outcomes;
 };
+/// RFC 0043 amendment 39: the parameters below which a function of the unit
+/// may move, release or replace an owner, itself or through what it calls.
+struct OwnerChanges {
+  std::set<unsigned> parameters;
+  /// Below any of them: it changes an owner that is reached some other way.
+  bool all = false;
+  /// What it gives to other functions of the unit: the parameters that lead
+  /// to the argument.
+  struct Given {
+    const clang::FunctionDecl *callee = nullptr;
+    unsigned parameter = 0;
+    std::set<unsigned> roots;
+    bool all = false;
+  };
+  std::vector<Given> given;
+  std::set<const clang::FunctionDecl *> callees;
+};
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
+  std::map<const clang::FunctionDecl *, OwnerChanges> changes;
   unsigned depth = 0;
 };
 

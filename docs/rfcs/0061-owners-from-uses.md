@@ -274,6 +274,15 @@ written by hand.
    out of a place and releases it or gives it away is an owner as it is
    written. What §2 says of a local's sources still decides which place the
    fix writes on.
+2. **A test of what goes with an owner.** `if (q->tail) q->tail->next = m;
+   else q->head = m;` is how C appends to a list. The rules do not know that
+   `q->head` is null where `q->tail` is, and nothing says it, so that the
+   store is `owner-leak`. The likely fix asks the owner itself, `if
+   (q->head)`: where the two disagree, the program stops at the null `tail`
+   in place of losing a list. It is written where the assignment stands in the
+   branch in which a condition finds another member of the same struct (or
+   another variable) null, a pointer of the owner's type or a count that is
+   zero (`!q->count`, `q->count > 0`).
 
 ## Measured gates
 

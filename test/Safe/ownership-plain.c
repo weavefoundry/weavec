@@ -151,6 +151,29 @@ int del_global(int v) {
   free(cur);
   return 1;
 }
+// A list of the function's own, which other functions fill.
+static int push(struct list *l, int v) {
+  struct node *n = malloc(sizeof *n);
+  if (!n)
+    return 0;
+  n->v = v;
+  n->next = l->head;
+  l->head = n;
+  return 1;
+}
+int drain(void) {
+  struct list l = {0};
+  int sum = 0;
+  if (!push(&l, 1) || !push(&l, 2))
+    sum = -1;
+  while (l.head) {
+    struct node *n = l.head;
+    l.head = n->next;
+    sum += n->v;
+    free(n);
+  }
+  return sum;
+}
 void free_all(struct node *WEAVEC_OWNED head) {
   while (head) {
     struct node *n = head;
@@ -294,6 +317,28 @@ void between(void) {
   called_global();
   stack = NULL;
   node_free(n); // expected-error {{'n' is given up while 'stack' still owns its block [weavec-safe:owner-moved]}}
+}
+
+// A call changes a list whose address it is given, and another name of it is
+// the same list.
+void call_between(void) {
+  struct list l = {0};
+  push(&l, 1);
+  struct node *n = l.head;
+  push(&l, 2);
+  l.head = NULL; // expected-error {{'l.head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
+  node_free(n); // expected-error 1+ {{weavec-safe:}}
+}
+void two_names(void) {
+  struct list l = {0};
+  push(&l, 1);
+  struct list *p = &l;
+  struct node *n = l.head;
+  struct node *m = p->head;
+  p->head = NULL;
+  l.head = NULL;
+  node_free(m);
+  node_free(n); // expected-error 1+ {{weavec-safe:}}
 }
 
 void leaves_one(struct list *l, int v) {
