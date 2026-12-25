@@ -2375,8 +2375,8 @@ class Kept final : public clang::RecursiveASTVisitor<Kept> {
 public:
   Kept(clang::ASTContext &ast, const clang::FunctionDecl &function, bool safe,
        const RuleReport *report, FixPlanner *fixes)
-      : ast(ast), function(function), safe(safe), report(report), fixes(fixes) {
-  }
+      : ast(ast), function(function), safe(safe), report(report), fixes(fixes),
+        early(report == nullptr) {}
 
   /// The parameters whose addresses the function keeps, nothing else.
   std::set<const clang::ParmVarDecl *> keptParameters() {
@@ -2523,6 +2523,10 @@ private:
   /// RFC 0049: the fix planner, and the member of the object the value
   /// being kept is stored in (D5).
   FixPlanner *fixes;
+  /// The function's locals are being marked before its code is made, when the
+  /// templates it calls may not have their bodies yet: what they may keep
+  /// counts as kept.
+  bool early;
   const clang::FieldDecl *keeper = nullptr;
   LocalValues assigned;
   std::set<std::pair<Origin, unsigned>> reported;
@@ -2537,6 +2541,10 @@ private:
     std::set<const clang::FunctionDecl *> read;
     /// What `returnedBy` found.
     std::map<const clang::FunctionDecl *, std::set<Origin>> returned;
+    /// What `makes` found.
+    std::map<const clang::FunctionDecl *,
+             std::vector<const clang::CXXConstructorDecl *>>
+        made;
     bool running = false;
     bool grew = false;
   };
@@ -2695,6 +2703,7 @@ private:
       }
       Kept within(ast, definition, safe, nullptr, nullptr);
       within.bodies = bodies;
+      within.early = early;
       const std::size_t before = found.size();
       found.merge(within.keptParameters());
       bodies->grew |= found.size() != before;
@@ -2725,6 +2734,103 @@ private:
     const unsigned index = parameter.getFunctionScopeIndex();
     return index < definition->getNumParams() &&
            keptBy(*definition).contains(definition->getParamDecl(index));
+  }
+
+  /// RFC 0053, amendment 92: the constructors of the program's classes that a
+  /// template of the library runs, itself or by what it calls of the library's:
+  /// `std::make_shared<Task>(pool)`, `tasks.emplace_back(pool)`.
+  const std::vector<const clang::CXXConstructorDecl *> &
+  makes(const clang::FunctionDecl &callee) {
+    const auto [found, inserted] = bodies->made.try_emplace(&callee);
+    if (!inserted)
+      return found->second;
+    std::vector<const clang::CXXConstructorDecl *> made;
+    if (early) {
+      const auto add = [&](clang::QualType type, unsigned depth,
+                           const auto &self) -> void {
+        const clang::CXXRecordDecl *record =
+            type.getNonReferenceType()->getAsCXXRecordDecl();
+        if (record == nullptr || !record->hasDefinition() || depth > 6)
+          return;
+        if (!isLibrary(*record))
+          llvm::append_range(made, record->getDefinition()->ctors());
+        else if (const auto *of =
+                     llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+                         record))
+          for (const clang::QualType argument : CxxKinds::typeArguments(*of))
+            self(argument, depth + 1, self);
+      };
+      add(callee.getReturnType(), 0, add);
+      if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee))
+        add(ast.getCanonicalTagType(method->getParent()), 0, add);
+      if (const auto *arguments = callee.getTemplateSpecializationArgs())
+        for (const clang::TemplateArgument &argument : arguments->asArray())
+          if (argument.getKind() == clang::TemplateArgument::Type)
+            add(argument.getAsType(), 0, add);
+      return bodies->made[&callee] = std::move(made);
+    }
+    llvm::SmallPtrSet<const clang::FunctionDecl *, 32> seen;
+    llvm::SmallVector<const clang::FunctionDecl *, 32> all{&callee};
+    const auto runs = [&](const clang::FunctionDecl *each) {
+      if (each != nullptr && isLibrary(*each))
+        all.push_back(each);
+    };
+    const auto visit = [&](const clang::Stmt *statement,
+                           const auto &self) -> void {
+      if (statement == nullptr)
+        return;
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
+        runs(call->getDirectCallee());
+      } else if (const auto *construct =
+                     llvm::dyn_cast<clang::CXXConstructExpr>(statement)) {
+        const clang::CXXConstructorDecl *constructor =
+            construct->getConstructor();
+        runs(constructor);
+        if (!isLibrary(*constructor) && !constructor->getParent()->isLambda() &&
+            constructor->getNumParams() != 0 &&
+            !constructor->isCopyOrMoveConstructor() &&
+            !llvm::is_contained(made, constructor))
+          made.push_back(constructor);
+      }
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    while (!all.empty() && seen.size() < 512) {
+      const clang::FunctionDecl *definition = nullptr;
+      if (!all.pop_back_val()->hasBody(definition) ||
+          definition->isDependentContext() || !seen.insert(definition).second)
+        continue;
+      if (const auto *constructor =
+              llvm::dyn_cast<clang::CXXConstructorDecl>(definition))
+        for (const clang::CXXCtorInitializer *each : constructor->inits())
+          visit(initial(*each), visit);
+      visit(definition->getBody(), visit);
+    }
+    return bodies->made[&callee] = std::move(made);
+  }
+
+  /// `callee`, a template of the library, gives an argument of type `given` to
+  /// a constructor of the program that keeps its address.
+  bool madeKeeps(const clang::FunctionDecl &callee,
+                 const clang::ParmVarDecl &parameter, clang::QualType given) {
+    if (!isLibrary(callee) || !parameter.getType()->isReferenceType() ||
+        callee.getPrimaryTemplate() == nullptr)
+      return false;
+    const bool pointer = given->isPointerType();
+    const auto takes = [&](const clang::ParmVarDecl *each) {
+      const clang::QualType type = each->getType();
+      return (pointer ? type->isPointerType() : type->isReferenceType()) &&
+             CxxKinds::related(pointer ? given->getPointeeType() : given,
+                               type->getPointeeType());
+    };
+    // (Copied: a body that is read finds more.)
+    const std::vector<const clang::CXXConstructorDecl *> made = makes(callee);
+    return llvm::any_of(made, [&](const clang::CXXConstructorDecl *each) {
+      return llvm::any_of(
+          each->parameters(), [&](const clang::ParmVarDecl *to) {
+            return takes(to) && (keeps(to->getType()) || bodyKeeps(*each, *to));
+          });
+    });
   }
 
   /// §4: a view's member (a `WEAVEC_BORROWED` pointer) holds a borrow the
@@ -2915,6 +3021,10 @@ private:
     } else if (bodyKeeps(callee, parameter)) {
       keep(type->isPointerType() ? valueOrigins(&argument)
                                  : objectOrigins(&argument),
+           at, what);
+    } else if (madeKeeps(callee, parameter, given)) {
+      keep(given->isPointerType() ? valueOrigins(&argument)
+                                  : objectOrigins(&argument),
            at, what);
     }
   }

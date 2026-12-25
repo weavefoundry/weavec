@@ -9936,6 +9936,19 @@ private:
     return nullptr;
   }
 
+  /// A member that needs no lock if it is `const`, for a note.
+  [[nodiscard]] std::string constNote(const clang::FieldDecl &field) {
+    const clang::QualType type = field.getType();
+    if (type.isConstQualified() || type->isReferenceType() ||
+        !kinds.frozen(type) || kinds.holdsThread(type))
+      return {};
+    const std::string name = field.getNameAsString();
+    return "; or, if only constructors set it, declare it '" +
+           (type->isPointerType() ? shownType(type, ast) + "const "
+                                  : "const " + shownType(type, ast) + " ") +
+           name + "', which needs no lock";
+  }
+
   /// §6, the rule: a locked member used where no guard on its object's lock
   /// is held.
   void lockedUse(const Flow &flow, const clang::MemberExpr &member) {
@@ -10003,7 +10016,7 @@ private:
                        "caller's guard instead: 'std::unique_lock<" +
                        info->lock->getType().getUnqualifiedType().getAsString(
                            ast.getPrintingPolicy()) +
-                       "> &lock'");
+                       "> &lock'" + constNote(*field));
       return;
     }
     if (llvm::any_of(held,
@@ -10496,7 +10509,9 @@ private:
       return false;
     if (!capture.capturesVariable() || init == nullptr)
       return true;
-    const clang::QualType type = capture.getCapturedVar()->getType();
+    // (`[s]` of a reference copies what it names.)
+    const clang::QualType type =
+        capture.getCapturedVar()->getType().getNonReferenceType();
     if (type->isPointerType() || kinds.view(type))
       return false;
     return kinds.sendable(type) ||
@@ -10741,6 +10756,24 @@ private:
     kinds.want(at, std::move(wanted));
   }
 
+  /// What to capture in place of a borrow of `type`; or, of a shared object
+  /// with a member that is a reference, which member that is.
+  [[nodiscard]] std::string borrowNote(clang::QualType type) {
+    const clang::CXXRecordDecl *record = subject(type)->getAsCXXRecordDecl();
+    if (record != nullptr && record->hasDefinition() && !isLibrary(*record))
+      for (const clang::FieldDecl *field : record->getDefinition()->fields())
+        if (const clang::QualType member = field->getType();
+            member->isReferenceType()) {
+          const std::string name = field->getNameAsString();
+          return "'" + name + "' of '" + record->getNameAsString() +
+                 "' is a reference, so that a callable with one borrows what "
+                 "it names; keep a '" +
+                 shownType(member->getPointeeType(), ast) + " *const " + name +
+                 "', or a 'std::shared_ptr'";
+        }
+    return "capture what owns its data, or a 'std::shared_ptr'";
+  }
+
   /// §8: the captures of a lambda given to a WEAVEC_SENDS parameter, or
   /// stored in `member`, are copies of sendable type.
   void sendsClosure(Flow &flow, const clang::LambdaExpr &written,
@@ -10774,7 +10807,8 @@ private:
       }
       if (!capture.capturesVariable() || expression == nullptr)
         continue;
-      const clang::QualType type = capture.getCapturedVar()->getType();
+      const clang::QualType type =
+          capture.getCapturedVar()->getType().getNonReferenceType();
       if (!sentCapture(flow, capture, expression)) {
         crossCopy(flow, expression, type, at,
                   "'" + capture.getCapturedVar()->getNameAsString() + "'",
@@ -10783,7 +10817,7 @@ private:
           error(at, rule::ThreadSend,
                 "'" + capture.getCapturedVar()->getNameAsString() +
                     "' is a borrow, copied into a callable " + where,
-                at, "capture what owns its data, or a 'std::shared_ptr'");
+                at, borrowNote(type));
         return;
       }
     }
@@ -14788,6 +14822,13 @@ private:
           advice = "capture by value what the callable needs ('[name]', "
                    "'[value = member_]', a 'std::shared_ptr'), so that it owns "
                    "what it uses";
+        else if (const auto *given = llvm::dyn_cast_or_null<clang::ParmVarDecl>(
+                     loan.root.variable());
+                 given != nullptr && loan.root.beyond &&
+                 CxxKinds::anyLambda(typeOf(*given).getNonReferenceType()))
+          // (The template is right, and the lambda that it was given is not.)
+          advice = "capture by value, in the lambda that is given for it, what "
+                   "that needs ('[name]', a 'std::shared_ptr')";
         else if (CxxKinds::future(type))
           advice = "make it from an object of this function's own (a local "
                    "'std::packaged_task' or 'std::promise')";

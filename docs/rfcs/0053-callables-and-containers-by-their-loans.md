@@ -1421,6 +1421,17 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     object that has no place for one (a registrar on a bus). Where the unit has
     the function's body, only what it stores outside `*this` counts; otherwise
     the types say what could be. (`test/Safe/cxx-registrars.cpp`)
+92. **What the library's templates give to a constructor (RFC 0048 §4).** The
+    parameter of a constructor that keeps an address says so
+    (`WEAVEC_ESCAPES`), and a local given to the constructor lives in typed
+    memory. One given to it by `std::make_shared<Task>(pool)` or
+    `tasks.emplace_back(pool)` did not, and the program stopped with
+    `stack-escape`. The library templates that are called are read for the
+    constructors of the program that they run: an argument of the type of a
+    parameter that keeps is kept. Where the function's code is made before
+    those templates have their bodies, the constructors of the classes in the
+    callee's type stand for them, which can only place a local more.
+    (`test/Safe/cxx-kept-forwarded.cpp`, `test/Guards/kept-forwarded.cpp`)
 
 ## Measured gates
 

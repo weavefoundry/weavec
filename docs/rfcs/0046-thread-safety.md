@@ -1461,6 +1461,13 @@ building it and from what the gates found. They override the body.
     sendable as that base's argument, which a class with a callable in a locked
     member is not; it is asked for itself alone.
     (`test/Safe/cxx-shared-members.cpp`)
+39. **Copies of references are sent (§8).** `[s]` of a `const std::string &s`
+    copies the string, and the closure handed to a `WEAVEC_SENDS` parameter was
+    said to hold a borrow. What is asked is the type of the copy. The notes help
+    with what is left: a member that only constructors set needs no lock when it
+    is `const` (`ThreadPool *const pool_`), and a shared object with a reference
+    member, which is a borrow, may keep a pointer instead.
+    (`test/Safe/cxx-sent-copies.cpp`)
 
 ## Measured gates
 
