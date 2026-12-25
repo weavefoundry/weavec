@@ -3078,6 +3078,17 @@ private:
     return value;
   }
 
+  /// Whether a lambda captured something that can hold a borrow.
+  [[nodiscard]] bool capturesView(const clang::CXXRecordDecl &closure) {
+    return llvm::any_of(
+        closure.captures(), [&](const clang::LambdaCapture &capture) {
+          if (!capture.capturesVariable())
+            return true;
+          const clang::QualType type = capture.getCapturedVar()->getType();
+          return kinds.tracked(type.getNonReferenceType());
+        });
+  }
+
   /// A parameter written `T &&` in the template its function is made from.
   [[nodiscard]] static bool forwards(const clang::ParmVarDecl &parameter) {
     const auto *callee =
@@ -3111,6 +3122,10 @@ private:
     // (A range whose elements an algorithm of `std::ranges` assigns is one.)
     if (!kinds.tracked(into) || into->isFunctionType() ||
         (takesRange(*argument.parameter) && !standardFunction(call, "writes")))
+      return;
+    // (No function assigns a lambda; its body stores in what it captured.)
+    if (const clang::CXXRecordDecl *closure = into->getAsCXXRecordDecl();
+        closure != nullptr && closure->isLambda() && !capturesView(*closure))
       return;
     // (A row of the table says what its function keeps: `vfprintf` nothing,
     // in the stream.)

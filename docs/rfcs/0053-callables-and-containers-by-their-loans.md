@@ -995,6 +995,14 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     reference to such an object is a plain reference: an insertion that
     leaves the elements of a `std::map` in place leaves it. Test
     `test/Safe/cxx-polymorphic-members.cpp`.
+58. **A lambda that holds no borrow (RFC 0052, amendment 20).** A function
+    may assign what it is given by a reference that is not `const`, and a
+    lambda given so to a member function of a view (`cache.get(key, load)`,
+    for `F &&load`) was taken to hold a borrow of the object afterwards, and
+    was `call-alias` or, in a loop, `stale-borrow`. No function assigns a
+    lambda that captured something: only its own body stores in its
+    captures. One none of whose captures can hold a borrow holds none. Test
+    `test/Safe/cxx-loans-plain-lambda.cpp`.
 
 ## Measured gates
 
