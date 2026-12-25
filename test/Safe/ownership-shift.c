@@ -1,4 +1,4 @@
-// RFC 0043 amendment 39: a loop that shifts the elements of an array by one
+// RFC 0043 amendment 40: a loop that shifts the elements of an array by one
 // assigns in each turn the element it moved from in the turn before. Only the
 // last one is left there twice, and the statement after the loop assigns it.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s

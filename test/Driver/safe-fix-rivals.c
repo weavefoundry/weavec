@@ -14,5 +14,4 @@
 // CHECK: struct tree *WEAVEC_OWNED left, *WEAVEC_OWNED right;
 // What is left: the rules do not know that an empty tail means an empty head.
 // LEFT: error: 'q->head' is assigned over while it may still own its block
-// LEFT: error: returning while 'q.head' may still own its block
-// LEFT: 2 errors from
+// LEFT: 1 error from

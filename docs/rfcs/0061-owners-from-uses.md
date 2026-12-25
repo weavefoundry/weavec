@@ -303,3 +303,25 @@ None.
 ## Future work
 
 - `WEAVEC_LIFETIMEBOUND` from uses in C, as E7 and E8 give it in C++.
+
+## Implementation amendments
+
+3. **An owner that a function returns with (§1).** Where no declaration is to
+   blame, the fix is the statement that releases it, before the `return` or at
+   the end of the scope: with the one function declared before that takes only
+   that type (`node_free(n);`), or that releases what the struct holds
+   (`request_free(&r);`), and otherwise with `free`. A value that is returned
+   and reads the block goes to a local first (`int result = (int)strlen(copy);
+   free(copy); return result;`). The fix is likely where nothing can need the
+   block later: it is a choice where it is stored in a place that does not own
+   it, or is given to a function that keeps it or whose body is not in this
+   file, and none is offered where the function releases its parameter on
+   another path, as a counter of references does. Where a loop starts with the
+   block (`for (T *e = l->head; e; …)`), the place is cleared after the loop,
+   or, for a slot that the function does not name, first in its body. Test
+   `test/Driver/safe-fix-release.c`.
+4. **A member that was moved out before (§1).** `node_free` releases a node
+   whose `next` may still own the rest of the list. Where every call in the file
+   stands right after `x->next = NULL;` for the node it gives, the fix is `if
+   (n->next) abort();` before the release, which the rules read as proof, and
+   which stops the program if a later caller forgets.

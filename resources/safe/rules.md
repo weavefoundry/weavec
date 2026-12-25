@@ -1887,7 +1887,7 @@ int check(int c) {
 }
 ```
 
-Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count.
+Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count. `weavec fix` writes the release before a `return` and at the end of a scope, unless something may still need the block.
 
 A function that fills in a struct may leave nothing in it when it fails. A caller in the same file knows this from the result that it tests:
 
@@ -2342,6 +2342,22 @@ void remove_at(struct bag *b, size_t i) {
   for (size_t j = i; j + 1 < b->len; j++)
     b->items[j] = b->items[j + 1];
   b->items[--b->len] = NULL;
+}
+```
+
+A loop that starts with the slot's block assigns the slot first in its body:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct map { struct node *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) slots; size_t n; };
+void clear(struct map *m) {
+  for (size_t i = 0; i < m->n; i++)
+    for (struct node *WEAVEC_OWNED e = m->slots[i], *WEAVEC_OWNED next; e; e = next) {
+      m->slots[i] = NULL;
+      next = e->next;
+      e->next = NULL;
+      free(e);
+    }
 }
 ```
 

@@ -240,7 +240,8 @@ struct OwnerState {
 
   bool operator==(const OwnerState &other) const {
     return bits == other.bits && fresh == other.fresh &&
-           pending == other.pending && left == other.left &&
+           pending == other.pending && took == other.took &&
+           from == other.from && left == other.left &&
            nullWith == other.nullWith && keptWith == other.keptWith;
   }
 };
@@ -522,6 +523,11 @@ static bool join(Flow &into, const Flow &from,
       mine.since = theirs.since;
     if (mine.copied == nullptr)
       mine.copied = theirs.copied;
+    // (Null at the end of a loop that walked on says nothing of its start.)
+    if (mine.took != theirs.took || mine.from != theirs.from) {
+      mine.took = nullptr;
+      mine.from.reset();
+    }
     if (mine.left != theirs.left || mine.nullWith != theirs.nullWith ||
         mine.keptWith != theirs.keptWith) {
       mine.left = nullptr;
@@ -656,6 +662,10 @@ public:
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         &function, const_cast<clang::Stmt *>(body), &ast, options);
     graph = cfg.get();
+    // (`T *a = p, *b;` is two statements there, which stand in it here.)
+    if (graph != nullptr)
+      for (const auto &[single, written] : graph->synthetic_stmts())
+        parents.setParent(single, written);
     const bool settled = graph != nullptr && solve();
     if (summary != nullptr)
       summary->settled = settled;
@@ -1116,6 +1126,482 @@ private:
           droppable(definition->getParamDecl(i)->getType()) &&
           !callee.keeps.contains(i))
         wanted.declaration = definition->getParamDecl(i);
+    return wanted;
+  }
+
+  /// The one function declared before this that takes a pointer to `type` and
+  /// no more, returns nothing, and whose parameter is as `takes` says; null if
+  /// there is none, or `others` says that there are more.
+  [[nodiscard]] const clang::FunctionDecl *
+  releaserOf(clang::QualType type,
+             llvm::function_ref<bool(const clang::FunctionDecl &)> takes,
+             bool &others) const {
+    const clang::FunctionDecl *found = nullptr;
+    others = false;
+    for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
+      const auto *candidate = llvm::dyn_cast<clang::FunctionDecl>(each);
+      if (candidate == nullptr || candidate->getIdentifier() == nullptr ||
+          candidate->getNumParams() != 1 || candidate->isVariadic() ||
+          !candidate->getReturnType()->isVoidType() ||
+          candidate->getCanonicalDecl() == function.getCanonicalDecl() ||
+          sources.isInSystemHeader(candidate->getLocation()) ||
+          !sources.isBeforeInTranslationUnit(candidate->getLocation(),
+                                             function.getLocation()))
+        continue;
+      const clang::QualType parameter = candidate->getParamDecl(0)->getType();
+      if (!parameter->isPointerType() ||
+          parameter->getPointeeType().isConstQualified() ||
+          !clang::ASTContext::hasSameUnqualifiedType(
+              parameter->getPointeeType(), type) ||
+          !takes(*candidate))
+        continue;
+      if (found != nullptr &&
+          found->getCanonicalDecl() != candidate->getCanonicalDecl())
+        others = true;
+      found = candidate;
+    }
+    return others ? nullptr : found;
+  }
+
+  /// The statement that releases what `place`, a local or a member of one,
+  /// owns; empty if there is no telling.
+  [[nodiscard]] std::string releaseOf(const OwnerState &state,
+                                      const Place &place) {
+    if ((state.bits & (StateMoved | StatePending)) != 0 ||
+        llvm::any_of(place.path, [](std::uintptr_t step) {
+          return step == StepDeref || step == StepIndex;
+        }))
+      return "";
+    bool others = false;
+    // (A struct's own function, for all of its owners.)
+    const clang::QualType whole = place.root->getType();
+    if (!place.path.empty())
+      if (const clang::FunctionDecl *drops = releaserOf(
+              whole,
+              [&](const clang::FunctionDecl &each) {
+                const clang::QualType type = each.getParamDecl(0)->getType();
+                if (isOwnerType(type))
+                  return false;
+                if (isDrops(type))
+                  return true;
+                const OwnerSummary &callee = summaryOf(&each);
+                return callee.settled && !callee.keeps.contains(0);
+              },
+              others))
+        return cat(drops->getName(), "(&", place.root->getName(), ");");
+    const clang::QualType type = declaredType(place);
+    if (type.isNull() || !type->isPointerType())
+      return "";
+    const clang::QualType pointee = type->getPointeeType();
+    const std::string name = text(place);
+    if (const clang::FunctionDecl *releases = releaserOf(
+            pointee,
+            [&](const clang::FunctionDecl &each) {
+              return isOwnerType(each.getParamDecl(0)->getType());
+            },
+            others))
+      return cat((state.bits & StateNull) != 0 ? cat("if (", name, ") ") : "",
+                 releases->getName(), "(", name, ");");
+    // What `free` leaves behind, or did not make, is not for it.
+    const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
+    if (pointee->isIncompleteType() || pointee->isFunctionType() ||
+        (call != nullptr && call->getDirectCallee() != nullptr &&
+         rowOf(*call).entry != nullptr && !freed(*call)) ||
+        (others && holdsOwners(pointee)))
+      return "";
+    llvm::SmallVector<Place, 8> below;
+    ownerFields(pointee, Place{}, below, Members::Any);
+    if (isOwnerType(pointee) || (!below.empty() && !state.fresh))
+      return "";
+    return cat("free(", name, ");");
+  }
+
+  /// Whether what a library call returns is a block for `free`.
+  [[nodiscard]] bool freed(const clang::CallExpr &call) const {
+    const core::LibraryMatch row = rowOf(call);
+    return row.entry != nullptr && row.entry->owned;
+  }
+
+  /// The local whose text is nowhere in the function: `result`.
+  [[nodiscard]] std::string unusedName(const std::string &wanted) const {
+    std::set<std::string> taken;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        taken.insert(reference->getDecl()->getNameAsString());
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
+        for (const clang::Decl *one : declared->decls())
+          if (const auto *local = llvm::dyn_cast<clang::NamedDecl>(one))
+            taken.insert(local->getNameAsString());
+    });
+    for (const clang::ParmVarDecl *parameter : function.parameters())
+      taken.insert(parameter->getNameAsString());
+    std::string name = wanted;
+    for (unsigned n = 2; taken.contains(name); ++n)
+      name = wanted + std::to_string(n);
+    return name;
+  }
+
+  /// The text before `where` on its line; whether it is only space.
+  [[nodiscard]] std::string indentation(clang::SourceLocation where,
+                                        bool &first) const {
+    const unsigned column = sources.getSpellingColumnNumber(where);
+    const llvm::StringRef line = clang::Lexer::getSourceText(
+        clang::CharSourceRange::getCharRange(
+            where.getLocWithOffset(1 - static_cast<int>(column)), where),
+        sources, ast.getLangOpts());
+    first = line.trim().empty();
+    return line.str();
+  }
+
+  /// Writes `text`, after `before` if that is any, in front of `statement`,
+  /// with braces where the two would not be among others.
+  [[nodiscard]] bool insertBefore(Want &wanted, const clang::Stmt &statement,
+                                  const std::string &before,
+                                  const std::string &text) const {
+    const clang::Stmt *parent = parents.getParent(&statement);
+    while (llvm::isa_and_nonnull<clang::SwitchCase, clang::LabelStmt>(parent))
+      parent = parents.getParent(parent);
+    const clang::SourceLocation begin = statement.getBeginLoc();
+    // (A declaration does not follow a label, nor stand twice in a `switch`.)
+    if (llvm::isa_and_nonnull<clang::CompoundStmt>(parent) &&
+        (before.empty() ||
+         (!llvm::isa_and_nonnull<clang::SwitchStmt, clang::SwitchCase,
+                                 clang::LabelStmt>(parents.getParent(parent)) &&
+          parent == parents.getParent(&statement)))) {
+      bool first = false;
+      const std::string indent = indentation(begin, first);
+      wanted.insertions.emplace(wanted.insertions.begin(), begin,
+                                first && before.empty()
+                                    ? cat(text, "\n", indent)
+                                    : cat(before, text, " "));
+      return true;
+    }
+    const std::optional<clang::Token> semicolon = clang::Lexer::findNextToken(
+        statement.getEndLoc(), sources, ast.getLangOpts());
+    if (!semicolon || semicolon->isNot(clang::tok::semi))
+      return false;
+    wanted.insertions.emplace(wanted.insertions.begin(), begin,
+                              cat("{ ", before, text, " "));
+    wanted.insertions.emplace_back(semicolon->getLocation().getLocWithOffset(1),
+                                   " }");
+    return true;
+  }
+
+  /// RFC 0061 amendment 3: `free(e)` in a function that only this file calls,
+  /// each time right after `x->next = NULL;` for the `x` it is given:
+  /// `e->next`, which `field` is, was moved out, and a test says so.
+  [[nodiscard]] std::optional<Want> stopWant(const Place &field,
+                                             const clang::Stmt *by) const {
+    const auto *parameter =
+        llvm::dyn_cast_or_null<clang::ParmVarDecl>(field.root);
+    const auto *release = llvm::dyn_cast_or_null<clang::Expr>(by);
+    if (fixes == nullptr || !emit || parameter == nullptr ||
+        release == nullptr || release->getBeginLoc().isMacroID() ||
+        release->getEndLoc().isMacroID() || function.isExternallyVisible() ||
+        field.path.size() != 2 || field.path.front() != StepDeref ||
+        !llvm::isa_and_nonnull<clang::CompoundStmt>(parents.getParent(by)))
+      return std::nullopt;
+    const unsigned index = parameter->getFunctionScopeIndex();
+    unsigned named = 0;
+    unsigned cleared = 0;
+    // Whether `statement` is `text = NULL;`, or sets another member.
+    const auto sets = [&](const clang::Stmt *statement, const std::string &to,
+                          bool &null) {
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+      if (assign == nullptr || assign->getOpcode() != clang::BO_Assign ||
+          !llvm::isa<clang::MemberExpr>(assign->getLHS()->IgnoreParens()) ||
+          assign->getRHS()->HasSideEffects(ast))
+        return false;
+      null = text(assign->getLHS()) == to &&
+             assign->getRHS()->isNullPointerConstant(
+                 ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+                 clang::Expr::NPCK_NotNull;
+      return null || text(assign->getLHS()) != to;
+    };
+    for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
+      const auto *caller = llvm::dyn_cast<clang::FunctionDecl>(each);
+      if (const auto *global = llvm::dyn_cast<clang::VarDecl>(each);
+          global != nullptr && global->getInit() != nullptr)
+        forEachStatement(global->getInit(), [&](const clang::Stmt *inner) {
+          named += refersTo(inner) ? 1U : 0U;
+        });
+      if (caller == nullptr || !caller->isThisDeclarationADefinition() ||
+          caller->getBody() == nullptr)
+        continue;
+      forEachStatement(caller->getBody(), [&](const clang::Stmt *inner) {
+        named += refersTo(inner) ? 1U : 0U;
+        const auto *block = llvm::dyn_cast<clang::CompoundStmt>(inner);
+        if (block == nullptr)
+          return;
+        for (const auto *it = block->body_begin(); it != block->body_end();
+             ++it) {
+          const auto *call = llvm::dyn_cast<clang::CallExpr>(*it);
+          if (call == nullptr || call->getDirectCallee() == nullptr ||
+              call->getDirectCallee()->getCanonicalDecl() !=
+                  function.getCanonicalDecl() ||
+              call->getNumArgs() <= index)
+            continue;
+          const auto *given = llvm::dyn_cast<clang::DeclRefExpr>(
+              call->getArg(index)->IgnoreParenImpCasts());
+          if (given == nullptr)
+            continue;
+          const std::string to =
+              cat(text(given), "->", fieldOf(field.path.back())->getName());
+          bool null = false;
+          for (const auto *before = it; !null &&
+                                        before != block->body_begin() &&
+                                        sets(*std::prev(before), to, null);)
+            --before;
+          cleared += null ? 1U : 0U;
+        }
+      });
+    }
+    if (named == 0 || cleared != named)
+      return std::nullopt;
+    const std::string stop = cat("if (", text(field), ") abort();");
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.level = "likely";
+    wanted.aspect = "slot";
+    wanted.fact = stop;
+    wanted.because = {parameter, fieldOf(field.path.back())};
+    if (!insertBefore(wanted, *release, "", stop))
+      return std::nullopt;
+    wanted.description =
+        cat("write '", stop, "' before it: every call clears it first");
+    return wanted;
+  }
+
+  /// Whether `statement` names this function.
+  [[nodiscard]] bool refersTo(const clang::Stmt *statement) const {
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(statement);
+    return reference != nullptr && reference->getDecl()->getCanonicalDecl() ==
+                                       function.getCanonicalDecl();
+  }
+
+  /// RFC 0061 amendment 3: the owner `place` is released where the function
+  /// returns
+  /// (`at` a `return`), or where its block of statements ends.
+  [[nodiscard]] std::optional<Want> releaseWant(const OwnerState &state,
+                                                const Place &place,
+                                                const clang::Stmt *at) {
+    const auto *ret = llvm::dyn_cast_or_null<clang::ReturnStmt>(at);
+    const auto *block = llvm::dyn_cast_or_null<clang::CompoundStmt>(at);
+    if (fixes == nullptr || !emit || state.copied != nullptr ||
+        (ret == nullptr && block == nullptr) || at->getBeginLoc().isMacroID() ||
+        at->getEndLoc().isMacroID() || countedDown(state, *place.root))
+      return std::nullopt;
+    const std::string release = releaseOf(state, place);
+    if (release.empty())
+      return std::nullopt;
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.level = keptBy(*place.root) ? "choice" : "likely";
+    wanted.aspect = "slot";
+    wanted.fact = cat("released ", text(place));
+    wanted.because = {place.root};
+    if (block != nullptr) {
+      bool first = false;
+      const clang::SourceLocation end = block->getRBracLoc();
+      const std::string indent = indentation(end, first);
+      wanted.insertions.emplace_back(
+          end, first ? cat("  ", release, "\n", indent) : cat(release, " "));
+      wanted.description = cat("write '", release, "' at the end");
+      return wanted;
+    }
+    // What is returned must not need the block: a value that does goes to a
+    // local first.
+    const clang::Expr *value = ret->getRetValue();
+    std::string before;
+    if (value != nullptr) {
+      bool reads = value->HasSideEffects(ast);
+      forEachStatement(value, [&](const clang::Stmt *each) {
+        const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
+        const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each);
+        const auto *member = llvm::dyn_cast<clang::MemberExpr>(each);
+        reads = reads || llvm::isa<clang::ArraySubscriptExpr>(each) ||
+                (unary != nullptr && unary->getOpcode() == clang::UO_Deref) ||
+                (member != nullptr && member->isArrow()) ||
+                (reference != nullptr && reference->getDecl() == place.root);
+      });
+      const clang::QualType type = function.getReturnType();
+      const Value given = classify(value);
+      if (type->isPointerType()) {
+        if (given.kind != Value::Kind::Null &&
+            (reads || given.kind != Value::Kind::Load || !given.place.owner ||
+             given.place.place.root == place.root))
+          return std::nullopt;
+      } else if (!type->isArithmeticType() && !type->isEnumeralType()) {
+        return std::nullopt;
+      } else if (reads) {
+        const clang::SourceLocation from = value->getBeginLoc();
+        if (from.isMacroID() || value->getEndLoc().isMacroID())
+          return std::nullopt;
+        const std::string result = unusedName("result");
+        before = cat(
+            type.getUnqualifiedType().getAsString(ast.getPrintingPolicy()), " ",
+            result, " = ",
+            clang::Lexer::getSourceText(
+                clang::CharSourceRange::getTokenRange(from, value->getEndLoc()),
+                sources, ast.getLangOpts()),
+            "; ");
+        wanted.removal =
+            clang::CharSourceRange::getTokenRange(from, value->getEndLoc());
+        wanted.insertions.emplace_back(from, result);
+      }
+    }
+    if (!insertBefore(wanted, *ret, before, release))
+      return std::nullopt;
+    wanted.description = cat("write '", release, "' before the 'return'");
+    return wanted;
+  }
+
+  /// `if (--s->references == 0) free(s);`: whether the function releases the
+  /// block it was given on another path, so that this one may leave it to
+  /// others; or whether it took the block from a place, where they may still
+  /// find it.
+  [[nodiscard]] bool countedDown(const OwnerState &state,
+                                 const clang::VarDecl &variable) {
+    if (!llvm::isa<clang::ParmVarDecl>(variable))
+      return state.from.has_value();
+    bool released = false;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+      if (call == nullptr)
+        return;
+      for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+        if (variableOf(call->getArg(i)->IgnoreParenCasts()) != &variable)
+          continue;
+        const Effect effect = effectOf(*call, i);
+        const OwnerSummary &callee = summaryOf(*call);
+        const auto ends = callee.releases.find(i);
+        released = released || effect == Effect::Release ||
+                   (effect == Effect::Consume &&
+                    (ends == callee.releases.end() || ends->second));
+      }
+    });
+    return released;
+  }
+
+  /// Whether something may keep the block `variable` points to, so that it is
+  /// needed after the function returns: a call that it is given to, by what
+  /// the callee says or does, or a place that it is stored in. (Not every
+  /// callee says what it keeps while there are fixes to write.)
+  [[nodiscard]] bool keptBy(const clang::VarDecl &variable) const {
+    llvm::SmallPtrSet<const clang::VarDecl *, 8> seen;
+    return keptIn(*function.getBody(), parents, variable, seen);
+  }
+  [[nodiscard]] bool
+  keptIn(const clang::Stmt &body, const clang::ParentMap &above,
+         const clang::VarDecl &variable,
+         llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
+    // (Far enough: a chain of calls that long is not followed.)
+    if (!seen.insert(&variable).second)
+      return false;
+    if (seen.size() > 32)
+      return true;
+    bool kept = false;
+    forEachStatement(&body, [&](const clang::Stmt *each) {
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(each);
+      if (named != nullptr && named->getDecl() == &variable)
+        kept = kept || keepsValue(body, above, *named, variable, seen);
+    });
+    return kept;
+  }
+  /// Whether what `value`, a use of `variable`, goes to may keep it.
+  [[nodiscard]] bool
+  keepsValue(const clang::Stmt &body, const clang::ParentMap &above,
+             const clang::Expr &value, const clang::VarDecl &variable,
+             llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
+    const clang::Expr *at = &value;
+    while (const clang::Stmt *parent = above.getParent(at)) {
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(parent)) {
+        for (unsigned i = 0; i < call->getNumArgs(); ++i)
+          if (call->getArg(i) == at)
+            return keepsArgument(*call, i, seen);
+        return false;
+      }
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(parent)) {
+        for (const clang::Decl *each : declared->decls())
+          if (const auto *local = llvm::dyn_cast<clang::VarDecl>(each);
+              local != nullptr && local->getInit() == at)
+            return !local->hasLocalStorage() ||
+                   keptIn(body, above, *local, seen);
+        return true;
+      }
+      const auto *expression = llvm::dyn_cast<clang::Expr>(parent);
+      if (expression == nullptr)
+        return false;
+      if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(parent)) {
+        if (binary->isComparisonOp() || binary->isLogicalOp())
+          return false;
+        if (binary->getOpcode() == clang::BO_Assign) {
+          // (An owner takes it: where it does not, the block is still here.)
+          if (binary->getLHS() == at ||
+              isOwnerType(binary->getLHS()->getType()))
+            return false;
+          const clang::VarDecl *local = variableOf(binary->getLHS());
+          return local == nullptr || !local->hasLocalStorage() ||
+                 keptIn(body, above, *local, seen);
+        }
+      }
+      // What is read through it is not it.
+      if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(parent);
+          cast != nullptr && cast->getCastKind() == clang::CK_LValueToRValue &&
+          !(at == &value || variableOf(at) == &variable))
+        return false;
+      if (!expression->getType()->isPointerType() && !expression->isLValue())
+        return false;
+      at = expression;
+    }
+    return false;
+  }
+  [[nodiscard]] bool
+  keepsArgument(const clang::CallExpr &call, unsigned i,
+                llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
+    const clang::QualType type = parameterType(call, i);
+    if (!type.isNull() && type->isPointerType() &&
+        hasAnnotation(annotationsOf(type, ast), EscapesAnnotation))
+      return true;
+    if (const core::LibraryMatch row = rowOf(call); row.entry != nullptr) {
+      const int parameter = row.rowArgument(i);
+      return parameter >= 0 &&
+             static_cast<std::size_t>(parameter) < row.entry->params.size() &&
+             row.entry->params[static_cast<std::size_t>(parameter)].kept;
+    }
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    const clang::FunctionDecl *definition =
+        callee == nullptr ? nullptr : callee->getDefinition();
+    if (definition == nullptr || definition->getBody() == nullptr ||
+        i >= definition->getNumParams())
+      return true;
+    // (One that owns it took it away.)
+    const clang::ParmVarDecl *parameter = definition->getParamDecl(i);
+    if (isOwnerType(parameter->getType()))
+      return false;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    const clang::ParentMap above(
+        const_cast<clang::Stmt *>(definition->getBody()));
+    return keptIn(*definition->getBody(), above, *parameter, seen);
+  }
+
+  /// `leakWant`, or else a test before `by`, which releases the struct.
+  [[nodiscard]] Want stoppedWant(const OwnerState &state, const Place &field,
+                                 const clang::Stmt *by) {
+    Want wanted = leakWant(state, field);
+    if (wanted.kind == Want::Kind::Drops && wanted.declaration == nullptr)
+      if (std::optional<Want> stop = stopWant(field, by))
+        wanted.otherwise = std::make_shared<const Want>(*std::move(stop));
+    return wanted;
+  }
+
+  /// `leakWant`, or else a release at `at`.
+  [[nodiscard]] Want lostWant(const OwnerState &state, const Place &place,
+                              const clang::Stmt *at) {
+    Want wanted = leakWant(state, place);
+    if (wanted.kind == Want::Kind::Drops && wanted.declaration == nullptr)
+      if (std::optional<Want> release = releaseWant(state, place, at))
+        wanted.otherwise = std::make_shared<const Want>(*std::move(release));
     return wanted;
   }
 
@@ -1945,9 +2431,12 @@ private:
         ++named[reference->getDecl()];
       if (const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
           !relevant && expression != nullptr)
-        // A struct with owners used as a whole: copying it moves them.
-        relevant = expression->getType()->isRecordType() &&
-                   holdsOwners(expression->getType());
+        // A struct with owners used as a whole: copying it moves them; an
+        // array of owners, whose elements are stored to.
+        relevant = isOwnerType(expression->getType()) ||
+                   ((expression->getType()->isRecordType() ||
+                     expression->getType()->isArrayType()) &&
+                    holdsOwners(expression->getType()));
       if (!relevant) {
         if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(statement)) {
           relevant = isOwnerType(member->getMemberDecl()->getType());
@@ -3571,7 +4060,7 @@ private:
                   ");', or, if it was moved out before, stop when it is not "
                   "null: 'if (",
                   inner, ") abort();'"),
-              leakWant(state, field));
+              stoppedWant(state, field, by));
       }
     } else {
       checkWhole(flow, located.place, expr, [&] {
@@ -3866,6 +4355,51 @@ private:
     return reads;
   }
 
+  /// `for (T *e = slot; e; …)`: the loop that `by`, its start, moves `slot`
+  /// into a local for, and whose condition is that the local is not null:
+  /// the loop's body runs unless the slot held null.
+  [[nodiscard]] const clang::ForStmt *startOf(const clang::Expr *slot,
+                                              const clang::Stmt *by) const {
+    const clang::Stmt *start = by;
+    while (llvm::isa_and_nonnull<clang::Expr, clang::DeclStmt>(
+        parents.getParent(start)))
+      start = parents.getParent(start);
+    const auto *loop =
+        llvm::dyn_cast_or_null<clang::ForStmt>(parents.getParent(start));
+    if (loop == nullptr || loop->getInit() != start ||
+        loop->getCond() == nullptr)
+      return nullptr;
+    const auto holds = [&](const clang::Expr *value) {
+      return value != nullptr &&
+             value->IgnoreParenCasts() == slot->IgnoreParenCasts();
+    };
+    const clang::VarDecl *holder = nullptr;
+    if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(start)) {
+      for (const clang::Decl *each : declared->decls())
+        if (const auto *local = llvm::dyn_cast<clang::VarDecl>(each);
+            local != nullptr && holds(local->getInit()))
+          holder = local;
+    } else if (const auto *assign =
+                   llvm::dyn_cast<clang::BinaryOperator>(start);
+               assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+               holds(assign->getRHS())) {
+      holder = takenBy(assign);
+    }
+    const clang::Expr *condition = loop->getCond()->IgnoreParenImpCasts();
+    if (const auto *compared = llvm::dyn_cast<clang::BinaryOperator>(condition);
+        compared != nullptr && compared->getOpcode() == clang::BO_NE) {
+      if (classify(compared->getRHS()).kind == Value::Kind::Null)
+        condition = compared->getLHS()->IgnoreParenImpCasts();
+      else if (classify(compared->getLHS()).kind == Value::Kind::Null)
+        condition = compared->getRHS()->IgnoreParenImpCasts();
+    }
+    const auto *tested = llvm::dyn_cast<clang::DeclRefExpr>(condition);
+    return holder != nullptr && tested != nullptr &&
+                   tested->getDecl() == holder && !addressed.contains(holder)
+               ? loop
+               : nullptr;
+  }
+
   /// Whether the statements after `by`, which moved the owners out of
   /// `slot`, assign them before anything can see the slot: the next one, or
   /// one after others that keep away from it. A struct's owners may each
@@ -3881,16 +4415,36 @@ private:
           assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
           sameSlot(slot, assign->getLHS()))
         return true;
-    const auto [compound, statement] = statementOf(by);
+    auto [compound, statement] = statementOf(by);
+    const clang::ForStmt *loop = startOf(slot, by);
+    // (`T *a = v[i], *b = v[i];`: what the same declaration goes on with.)
+    if (const auto *all =
+            llvm::dyn_cast_or_null<clang::DeclStmt>(parents.getParent(by));
+        all != nullptr && llvm::isa<clang::DeclStmt>(by)) {
+      const auto *own = llvm::find(
+          all->decls(), llvm::cast<clang::DeclStmt>(by)->getSingleDecl());
+      for (const clang::Decl *next :
+           llvm::make_range(std::next(own), all->decl_end()))
+        if (const auto *local = llvm::dyn_cast<clang::VarDecl>(next);
+            local != nullptr && local->getInit() != nullptr &&
+            !keepsAway(local->getInit(), slot))
+          return false;
+    }
+    if (loop != nullptr)
+      compound = llvm::dyn_cast<clang::CompoundStmt>(loop->getBody());
     if (compound == nullptr)
       return false;
     llvm::SmallVector<Place, 8> left;
     if (slot->getType()->isRecordType())
       ownerFields(slot->getType(), Place{}, left, Members::Any);
-    const auto *it = llvm::find(compound->body(), statement);
-    if (it == compound->body_end())
-      return false;
-    for (++it; it != compound->body_end(); ++it) {
+    const auto *it = compound->body_begin();
+    if (loop == nullptr) {
+      it = llvm::find(compound->body(), statement);
+      if (it == compound->body_end())
+        return false;
+      ++it;
+    }
+    for (; it != compound->body_end(); ++it) {
       const clang::Stmt *next = *it;
       if (const auto *expression = llvm::dyn_cast<clang::Expr>(next))
         next = expression->IgnoreParenImpCasts();
@@ -4097,6 +4651,35 @@ private:
     return false;
   }
 
+  /// `cleared` as the first statement of the loop's body.
+  [[nodiscard]] std::optional<Want>
+  clearedIn(const clang::ForStmt &loop, const std::string &cleared) const {
+    const clang::Stmt *body = loop.getBody();
+    if (body->getBeginLoc().isMacroID() || body->getEndLoc().isMacroID())
+      return std::nullopt;
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.level = "certain";
+    wanted.aspect = "slot";
+    wanted.fact = cleared;
+    wanted.description = cat("write '", cleared, "' first in the loop");
+    const auto *block = llvm::dyn_cast<clang::CompoundStmt>(body);
+    if (block == nullptr) {
+      if (!insertBefore(wanted, *body, "", cleared))
+        return std::nullopt;
+      return wanted;
+    }
+    bool first = false;
+    const std::string indent =
+        block->body_empty()
+            ? ""
+            : indentation((*block->body_begin())->getBeginLoc(), first);
+    wanted.insertions.emplace_back(block->getLBracLoc().getLocWithOffset(1),
+                                   first ? cat("\n", indent, cleared)
+                                         : cat(" ", cleared));
+    return wanted;
+  }
+
   /// `owner-slot`: an owner the function does not name is moved out of only
   /// where the statements that follow assign the same place, before anything
   /// else can read it.
@@ -4123,6 +4706,14 @@ private:
     }
     if (name == "the value" || fixes == nullptr)
       return;
+    if (const clang::ForStmt *loop = startOf(slot, by)) {
+      if (std::optional<Want> wanted =
+              clearedIn(*loop, cat(name, " = ", value, ";"))) {
+        wanted->because = {declarationOf(slot)};
+        fixes->want(slot->getExprLoc(), *std::move(wanted));
+      }
+      return;
+    }
     if (std::optional<Want> wanted =
             assignedWant(name, by, value, declarationOf(slot))) {
       const Later later = readLater(name, placeOf(slot).place.root, by);
@@ -4230,13 +4821,35 @@ private:
     for (const std::uintptr_t step : place.path)
       if (step != StepDeref && step != StepIndex)
         owner = fieldOf(step);
-    std::optional<Want> wanted = assignedWant(name, cause, "NULL", owner);
+    // (Where a loop starts with it, the loop is the statement.)
+    const clang::Stmt *after = cause;
+    while (llvm::isa_and_nonnull<clang::Expr, clang::DeclStmt>(
+        parents.getParent(after)))
+      after = parents.getParent(after);
+    const auto *loop =
+        llvm::dyn_cast_or_null<clang::ForStmt>(parents.getParent(after));
+    if (loop == nullptr || loop->getInit() != after ||
+        names(loop->getBody(), name))
+      loop = nullptr;
+    std::optional<Want> wanted =
+        assignedWant(name, loop != nullptr ? loop : cause, "NULL", owner);
     if (!wanted)
       return std::nullopt;
     if (const Later later = readLater(name, spelled->root, cause);
         !later.reads.empty() || later.called)
       return readElsewhere(later, name, cause, *std::move(wanted));
     return wanted;
+  }
+
+  /// Whether `statement` reads or assigns what `name` spells.
+  [[nodiscard]] bool names(const clang::Stmt *statement,
+                           const std::string &name) const {
+    bool found = false;
+    forEachStatement(statement, [&](const clang::Stmt *each) {
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(each);
+      found = found || (member != nullptr && text(member) == name);
+    });
+    return found;
   }
 
   /// What reads a place after a statement, before another assigns it.
@@ -4460,7 +5073,7 @@ private:
     // among others.
     const clang::Stmt *only = by;
     const clang::Stmt *parent = parents.getParent(only);
-    while (llvm::isa_and_nonnull<clang::Expr>(parent)) {
+    while (llvm::isa_and_nonnull<clang::Expr, clang::DeclStmt>(parent)) {
       only = parent;
       parent = parents.getParent(only);
     }
@@ -4475,11 +5088,16 @@ private:
       return false;
     };
     if ((!among && !bodyOf()) ||
-        !llvm::isa<clang::Expr, clang::DeclStmt>(only) ||
+        !llvm::isa<clang::Expr, clang::DeclStmt, clang::ForStmt>(only) ||
         only->getBeginLoc().isMacroID() || only->getEndLoc().isMacroID())
       return std::nullopt;
     clang::SourceLocation end = only->getEndLoc();
-    if (!llvm::isa<clang::DeclStmt>(only)) {
+    const auto *loop = llvm::dyn_cast<clang::ForStmt>(only);
+    if (loop != nullptr &&
+        !llvm::isa<clang::CompoundStmt, clang::Expr>(loop->getBody()))
+      return std::nullopt;
+    if (!llvm::isa<clang::DeclStmt>(only) &&
+        (loop == nullptr || llvm::isa<clang::Expr>(loop->getBody()))) {
       const std::optional<clang::Token> semicolon =
           clang::Lexer::findNextToken(end, sources, ast.getLangOpts());
       if (!semicolon || semicolon->isNot(clang::tok::semi))
@@ -4503,7 +5121,8 @@ private:
       wanted.insertions.emplace_back(end.getLocWithOffset(1),
                                      cat(" ", assigned, " }"));
     }
-    wanted.description = cat("write '", assigned, "' next");
+    wanted.description = cat("write '", assigned, "' ",
+                             loop != nullptr ? "after the loop" : "next");
     wanted.because = takers(by);
     wanted.because.push_back(owner);
     return wanted;
@@ -4544,7 +5163,7 @@ private:
   }
 
   //===--------------------------------------------------------------------===//
-  // Loops that shift the elements of an array by one (amendment 39)
+  // Loops that shift the elements of an array by one (amendment 40)
   //===--------------------------------------------------------------------===//
 
   /// An index: constants and variables (or members) added up.
@@ -5304,18 +5923,7 @@ private:
         return std::nullopt;
       end = semicolon->getLocation();
     }
-    std::set<std::string> taken;
-    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
-      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each))
-        taken.insert(reference->getDecl()->getNameAsString());
-      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
-        for (const clang::Decl *one : declared->decls())
-          if (const auto *local = llvm::dyn_cast<clang::NamedDecl>(one))
-            taken.insert(local->getNameAsString());
-    });
-    std::string grown = "grown";
-    for (unsigned n = 2; taken.contains(grown); ++n)
-      grown = "grown" + std::to_string(n);
+    const std::string grown = unusedName("grown");
     const auto source = [&](clang::SourceLocation from,
                             clang::SourceLocation to) {
       return clang::Lexer::getSourceText(
@@ -5540,8 +6148,10 @@ private:
   /// not safe, that another definition may replace, or that is being looked
   /// at.
   const OwnerSummary &summaryOf(const clang::CallExpr &call) {
+    return summaryOf(call.getDirectCallee());
+  }
+  const OwnerSummary &summaryOf(const clang::FunctionDecl *callee) {
     static const OwnerSummary Nothing;
-    const clang::FunctionDecl *callee = call.getDirectCallee();
     const clang::FunctionDecl *definition =
         callee != nullptr ? callee->getDefinition() : nullptr;
     if (definition == nullptr || definition->getIdentifier() == nullptr ||
@@ -7843,7 +8453,7 @@ private:
                       "' owns a block since here; release it, return it as a "
                       "'WEAVEC_OWNED' result, or store it in an owner before "
                       "this",
-            leakWant(state, place));
+            lostWant(state, place, trigger));
     }
     for (auto it = flow.owners.begin(); it != flow.owners.end();)
       if (it->first.root == &variable)
@@ -7863,7 +8473,8 @@ private:
   /// At an edge into the exit: the parameters (§3, `owner-leak` and
   /// `owner-moved`).
   void exitChecks(const Flow &flow, clang::SourceLocation at,
-                  const clang::Expr *value) {
+                  const clang::ReturnStmt *ret) {
+    const clang::Expr *value = ret == nullptr ? nullptr : ret->getRetValue();
     if (summary != nullptr)
       summarizeOutcome(flow, value);
     if (summary != nullptr)
@@ -7896,7 +8507,9 @@ private:
               "release '" + name +
                   "', return it as a 'WEAVEC_OWNED' result, or store it in an "
                   "owner before this",
-              leakWant(state, place));
+              lostWant(state, place,
+                       ret != nullptr ? static_cast<const clang::Stmt *>(ret)
+                                      : function.getBody()));
       }
       // A WEAVEC_DROPS parameter's owners are all null when it returns.
       if (!isDrops(parameter->getType()))
@@ -8166,19 +8779,19 @@ private:
       if (!flow.reached)
         continue;
       clang::SourceLocation at;
-      const clang::Expr *value = nullptr;
+      const clang::ReturnStmt *last = nullptr;
       for (const clang::CFGElement &element : *block)
         if (const auto statement = element.getAs<clang::CFGStmt>())
           if (const auto *ret =
                   llvm::dyn_cast<clang::ReturnStmt>(statement->getStmt())) {
             at = ret->getBeginLoc();
-            value = ret->getRetValue();
+            last = ret;
           }
       if (at.isInvalid())
         if (const auto *compound =
                 llvm::dyn_cast<clang::CompoundStmt>(function.getBody()))
           at = compound->getRBracLoc();
-      exitChecks(flow, at, value);
+      exitChecks(flow, at, last);
     }
     return true;
   }

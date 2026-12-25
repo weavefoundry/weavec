@@ -3470,9 +3470,11 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
   }
   std::vector<Planned> planned;
   if (taken &&
-      impl->sources.getFileLoc(taken->at) == impl->sources.getFileLoc(at))
+      impl->sources.getFileLoc(taken->at) == impl->sources.getFileLoc(at)) {
     planned = impl->wanted(taken->want, function, error.subjects);
-  else
+    if (planned.empty() && taken->want.otherwise != nullptr)
+      planned = impl->wanted(*taken->want.otherwise, function, error.subjects);
+  } else
     planned = impl->fromMessage(error, function, error.subjects);
   if (planned.empty())
     return std::nullopt;

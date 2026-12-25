@@ -1,4 +1,4 @@
-// RFC 0043 amendment 39: where a shifting loop leaves the last element there
+// RFC 0043 amendment 40: where a shifting loop leaves the last element there
 // twice, `weavec fix` clears each that it moved from; the program is the same.
 // RUN: rm -rf %t && mkdir -p %t && cp %s %t/f.c
 // RUN: cd %t && %weavec fix f.c | FileCheck %s --check-prefix=FIX
