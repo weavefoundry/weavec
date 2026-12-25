@@ -316,6 +316,17 @@ written by hand.
    its own flow shows it. A real leak gets the release of amendment 3, and never
    with a function that frees one node of a list that may have more. Test
    `test/Driver/safe-fix-stop.c`.
+6. **What a function finds below its parameter.** `struct row *r =
+   table_row(t);` is a reference, and the errors about it (`owner-path`: it is
+   released through, assigned through, or given to a function that changes what
+   it owns) want `WEAVEC_LIFETIMEBOUND` on `t`. The fix is likely where the flow
+   of `table_row` shows that each pointer it returns, other than null, is below
+   `t`, itself or through another function of the file. It is no part of the
+   language that a safe function infers: such a result is a borrow, which ends
+   when what `t` owns changes, and a reference is not. The survey reads what
+   functions return as a safe unit does (RFC 0041, amendment 24), so that
+   `return entry ? entry->value : otherwise;` is no error in it alone. Test
+   `test/Driver/safe-fix-found.c`.
 7. **Where null is stored.** For `last = a[n - 1]; a[0] = last;` null goes into
    `a[n - 1]` after the second statement, not after the read: with one element
    both are the same one, and `root = a[0]`, read before, would lose it. An

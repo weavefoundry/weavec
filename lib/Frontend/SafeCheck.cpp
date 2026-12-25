@@ -5942,7 +5942,9 @@ private:
               llvm::dyn_cast<clang::FunctionDecl>(declaration);
           function != nullptr && function->doesThisDeclarationHaveABody() &&
           (isSafe(*function, sources) ||
+           // (Surveyed, as if it were safe.)
            (out->survey && !exempt(*function) &&
+            !hasAnnotateAttr(*function, UnsafeAnnotation) &&
             !sources.isInSystemHeader(function->getLocation()))) &&
           (function->getReturnType()->isPointerType() ||
            function->getReturnType()->isRecordType()) &&

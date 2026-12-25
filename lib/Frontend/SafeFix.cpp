@@ -2892,7 +2892,7 @@ struct FixPlanner::Impl {
       subject(want.declaration);
       if (const auto *parameter =
               llvm::dyn_cast_or_null<clang::ParmVarDecl>(want.declaration))
-        return lifetime(parameter);
+        return lifetime(parameter, /*known=*/want.into);
       return {};
     case Want::Kind::Owned:
       return owned(want, function, subjects);
@@ -3294,8 +3294,10 @@ struct FixPlanner::Impl {
   }
 
   /// E7: a function that returns one parameter (a position in it, or
-  /// null) on every return; `parameter` is that one, if it is.
-  std::vector<Planned> lifetime(const clang::ParmVarDecl *parameter) {
+  /// null) on every return; `parameter` is that one, if it is, or if it is
+  /// `known` to be.
+  std::vector<Planned> lifetime(const clang::ParmVarDecl *parameter,
+                                bool known = false) {
     const auto *function =
         llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
     const clang::FunctionDecl *definition = nullptr;
@@ -3325,15 +3327,17 @@ struct FixPlanner::Impl {
       for (const clang::Stmt *child : statement->children())
         self(child, self);
     };
-    visit(definition->getBody(), visit);
-    if (!every || !any)
+    if (!known)
+      visit(definition->getBody(), visit);
+    if (!known && (!every || !any))
       return {};
     std::vector<Planned> planned;
     if (auto each =
             plan(own, {.kind = "lifetimebound", .name = "", .parameter = -1},
                  "likely", "lifetimebound",
                  "every return of '" + function->getNameAsString() +
-                     "' gives '" + own->getName().str() + "'"))
+                     (known ? "' is below '" : "' gives '") +
+                     own->getName().str() + "'"))
       planned.push_back(std::move(*each));
     return planned;
   }
