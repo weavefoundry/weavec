@@ -171,7 +171,41 @@ struct node *WEAVEC_OWNED heap_pop(struct heap *h) {
   return top;
 }
 
+// The root goes out and the last element, which may be the root, takes its
+// place.
+struct node *WEAVEC_OWNED heap_replace(struct heap *h) {
+  if (h->n == 0)
+    return NULL;
+  struct node *root = h->a[0];
+  struct node *last = h->a[h->n - 1];
+  h->a[0] = last;
+  h->a[h->n - 1] = NULL;
+  if (root->next || last->next)
+    abort();
+  h->n--;
+  return root;
+}
+
 #ifndef RUN
+void node_free(struct node *WEAVEC_OWNED n);
+// Released, the root may have been the last.
+int heap_drop(struct heap *h) {
+  struct node *root = h->a[0];
+  struct node *last = h->a[h->n - 1];
+  h->a[0] = last;
+  h->a[h->n - 1] = NULL;
+  node_free(root);
+  return last->next != NULL; // expected-error {{weavec-safe:stale-borrow}}
+}
+// Both taken: one element would be released twice.
+void heap_both(struct heap *h, struct node *WEAVEC_OWNED x) {
+  struct node *root = h->a[0];
+  struct node *last = h->a[h->n - 1];
+  h->a[0] = x;
+  h->a[h->n - 1] = NULL;
+  node_free(root);
+  node_free(last); // expected-error 1+ {{weavec-safe:}}
+}
 // A local is lent the block on one path only: on the other the place is full.
 void lent_on_one(struct list *l, struct node *WEAVEC_OWNED x, int c) {
   struct node *n = l->head;
@@ -187,7 +221,19 @@ void null_on_one(struct list *l, struct node *WEAVEC_OWNED x) {
   if (!n)
     l->head = x; // expected-error {{'l->head' is assigned over while it may still own its block}}
   else
-    free(x);
+    node_free(x);
+}
+// A borrow of an element lives on while the elements beside it move.
+int beside(struct heap *h, int i) {
+  struct node *kept = h->a[i];
+  for (int j = h->n; j > i + 1; j--)
+    h->a[j] = h->a[j - 1];
+  h->a[i + 1] = NULL;
+  int used = kept->next != NULL;
+  struct node *gone = h->a[i];
+  h->a[i] = NULL;
+  node_free(gone);
+  return used + (kept->next != NULL); // expected-error {{'kept' points into what}}
 }
 struct node *WEAVEC_OWNED heap_pop_kept(struct heap *h) {
   struct node *top = h->a[0];

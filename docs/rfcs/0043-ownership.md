@@ -1619,6 +1619,33 @@ conversion agents reported (S7). They override the body.
     says that the queue is empty where `pop` returns null: `while ((n =
     pop(q))) node_free(n);` leaves an empty queue. Test
     `test/Safe/ownership-outcomes.c`.
+43. **What a local without an annotation says (amendments 34 and 38).** Of `m =
+    q->head; if (!m) return NULL;` only the local was known to be null. While
+    `q->head` still holds what `m` was read from, it is null too, and a caller
+    learns that `pop` found the queue empty. An assignment above the read
+    (`t->right = remove(t->right, k);`, in another branch) no longer counts as
+    the one that takes the block out of the place, so that `r = t->right;
+    free(t); return r;` is accepted in the same function. The elements of an
+    array of pointers may move beside a borrow of one, as those of an array
+    of structs may. Two holes were closed. A local that was lent the block on
+    one path only (`n = l->head; if (c) n = NULL; l->head = x;`) took it on
+    both, and the block of the other path was leaked. And a function that
+    names no owner but returns one was not checked, so that `return q->head;`
+    was accepted where the function returns an owner. Tests
+    `test/Safe/ownership-inferred.c`, `ownership-returned.c`.
+44. **The first member, and the last element.** `return &c->base;`, where
+    `base` is the first member of what the owner `c` points to, returns the
+    block, as `return (struct shape *)c;` did: a constructor in C's style of
+    inheritance. It is read so where an owner may be taken (a result, a local,
+    a store into an owner, an argument that is taken). And `root = a[0]; last =
+    a[n - 1]; a[0] = last; a[n - 1] = NULL;`, the pop of a priority queue, is
+    accepted: with one element left both locals are one block, so `last` points
+    below what `root` owns from then on, and ends with it. The index of an
+    element that a local borrows (amendment 34) has to stay as it is only until
+    the statement that gives the block up. A change after it is no error, and
+    one on a path that did not reach that statement makes the function forget
+    which element it was. Tests `test/Safe/ownership-embedded.c`,
+    `ownership-inferred.c`, `ownership-plain.c`.
 
 ## Measured gates
 

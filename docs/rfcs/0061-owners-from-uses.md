@@ -295,7 +295,9 @@ written by hand.
    file, and none is offered where the function releases its parameter on
    another path, as a counter of references does. Where a loop starts with the
    block (`for (T *e = l->head; e; …)`), the place is cleared after the loop,
-   or, for a slot that the function does not name, first in its body. Test
+   or, for a slot that the function does not name, first in its body. Where an
+   assignment, or a call that starts a struct, overwrites an owner, the release
+   goes before it: a choice while a local still borrows from the block. Test
    `test/Driver/safe-fix-release.c`.
 4. **A member that was moved out before (§1).** `node_free` releases a node
    whose `next` may still own the rest of the list. Where every call in the file
@@ -314,6 +316,12 @@ written by hand.
    its own flow shows it. A real leak gets the release of amendment 3, and never
    with a function that frees one node of a list that may have more. Test
    `test/Driver/safe-fix-stop.c`.
+7. **Where null is stored.** For `last = a[n - 1]; a[0] = last;` null goes into
+   `a[n - 1]` after the second statement, not after the read: with one element
+   both are the same one, and `root = a[0]`, read before, would lose it. An
+   element of a local array that a call through a pointer takes is cleared
+   with certainty where the function reads the array no more. Tests
+   `test/Safe/fix-heap-swap.c`, `fix-embedded.c`.
 
 ## Measured gates
 

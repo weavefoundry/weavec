@@ -217,9 +217,9 @@ WEAVEC_SAFE struct view view_twice(TEXT text WEAVEC_LIFETIMEBOUND) {
 WEAVEC_SAFE struct view view_local(int which) {
   char b[4] = "abc";
   if (which == 0)
-    return view_of(b);            // expected-error {{the address of 'b' cannot be returned}}
+    return view_of(b);            // expected-error {{the address of local 'b' cannot be returned: it is gone when 'view_local' returns}}
   if (which == 1)
-    return which ? view_of("x") : view_of(b); // expected-error {{the address of 'b' cannot be returned}}
+    return which ? view_of("x") : view_of(b); // expected-error {{the address of local 'b' cannot be returned: it is gone when 'view_local' returns}}
   struct view v = view_of(b);
   return v;                       // expected-error {{'v' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be returned}}
 }

@@ -12,6 +12,7 @@
 
 // CHECK: char *WEAVEC_OWNED path;
 // CHECK: struct entry *WEAVEC_OWNED v;
+// CHECK-NOT: {{free\(copy\)}}
 struct entry {
   char *path;
   long size;
@@ -34,10 +35,6 @@ static int add(struct list *l, const char *path, long size) {
   if (!copy)
     return -1;
   l->v[l->n++] = (struct entry){copy, size};
-  // CHECK: (struct entry){copy, size};
-  // CHECK-NEXT: //
-  // CHECK-NEXT: //
-  // CHECK-NEXT: return 0;
   return 0;
 }
 

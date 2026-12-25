@@ -7,7 +7,7 @@
 // RUN: %weavec_cc -O2 -fweavec-safe %t/f.c -o %t/f && %t/f | FileCheck %s --check-prefix=OUT
 // FIX: errors before, 0 after
 // RUN: %weavec_cc -O2 %s -o %t/before && %t/before | FileCheck %s --check-prefix=OUT
-// OUT: {{^}}3 98 2 1 1 5 x{{$}}
+// OUT: {{^}}3 98 2 1 1 5 x 5{{$}}
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +102,19 @@ static void show(int count) {
   }
 }
 
+// CHECK-LABEL: static int again(
+static int again(void) {
+  char *text = strdup("one");
+  // CHECK: {{^}}  free(text);
+  // CHECK-NEXT: {{^}}  text = strdup("three");
+  text = strdup("three");
+  if (!text)
+    abort();
+  int length = (int)strlen(text);
+  free(text);
+  return length;
+}
+
 // Not where something may still need the block: a counter says when it does, a
 // place keeps it, and a function of another file may keep it.
 // RUN: not %weavec check --limit=0 %s -- -DCHOICES 2>&1 | FileCheck %s --check-prefix=CHOICE
@@ -129,6 +142,18 @@ void give(void) {
   other(s);
   // CHOICE: [[@LINE+2]]:1: error: 's' goes out of scope while it may still own its block
   // CHOICE: note: choice: write 'if (s) put(s);' at the end
+}
+void renew(int again) {
+  char *text = strdup("a");
+  if (!text)
+    abort();
+  const char *first = text;
+  // CHOICE: [[@LINE+3]]:5: error: 'text' is assigned over while it may still own its block
+  // CHOICE: note: choice: write 'free(text);' before this
+  if (again)
+    text = strdup("b");
+  printf("%c", *first);
+  free(text);
 }
 #endif
 
@@ -161,6 +186,6 @@ int main(void) {
   }
   printf("%d ", length + 1);
   show(1);
-  printf("\n");
+  printf(" %d\n", again());
   return 0;
 }
