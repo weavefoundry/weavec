@@ -1183,7 +1183,7 @@ Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/), [RFC 0048](/rfcs/00
 
 ## variadic
 
-A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C does not call a variadic function that the file defines either.
+A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C calls a variadic function that the file defines only if a `format` attribute describes its arguments.
 
 ```c rejected
 int total(int count, ...) { return count; }
@@ -1200,6 +1200,36 @@ int total(const int *WEAVEC_COUNTED_BY(count) values, int count) {
 int call(void) {
   const int values[] = {1, 2};
   return total(values, 2);
+}
+```
+
+### Passing them on
+
+A function that formats a message may pass its arguments on, if a `format` attribute says that they are read by its own format. Then the compiler checks the arguments of each call, and the program checks the strings among them.
+
+```c accepted
+#include <stdarg.h>
+__attribute__((format(printf, 1, 2)))
+void message(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  va_end(args);
+}
+void done(int files) { message("%d files\n", files); }
+```
+
+Pass the list to a `v` function of `<stdio.h>`, or to your own function with `format(printf, 1, 0)`. Such a call uses the list up. To format twice, copy it with `va_copy` before the first use. End each list with `va_end` on every path.
+
+```c rejected
+#include <stdarg.h>
+__attribute__((format(printf, 1, 2)))
+void twice(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  vfprintf(stdout, format, args);
+  va_end(args);
 }
 ```
 
@@ -1230,7 +1260,7 @@ If a system header or a contract declares the function, the error is [`foreign-c
 
 ### In C++
 
-A safe function may call a variadic function, but it does not read the arguments of one. Use a parameter pack, a `std::initializer_list` or a `std::span`.
+A safe function may call a variadic function, and pass its own arguments on as above, but it does not read them. Use a parameter pack, a `std::initializer_list` or a `std::span`.
 
 ```cpp rejected
 int sum(int count, ...) {

@@ -159,14 +159,14 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 133 | errno is read after a handler's SIG_ERR | rule | as row 128 | `test/Safe/signal-handler.cpp` |
 | 134 | An asynchronous handler raises a signal | rule | as row 128 | `test/Safe/signal-handler.cpp` |
 | 135 | signal is used in a multi-threaded program | rule | as row 128; SIG_IGN and SIG_DFL register no code | `test/Safe/signal-handler.cpp` |
-| 136 | Variadic arguments are read without a proper va_list | rule | variadic: a safe function reads none | `test/Safe/calls.c` |
-| 137 | va_arg is used on a va_list another function used | rule | variadic | `test/Safe/calls.c` |
+| 136 | Variadic arguments are read without a proper va_list | rule | variadic: a safe function reads none, and passes them on with its own format | `test/Safe/variadic-format.c` |
+| 137 | va_arg is used on a va_list another function used | rule | variadic | `test/Safe/variadic-format.c` |
 | 138 | A va_ macro is suppressed or va_copy defined | rule | variadic | `test/Safe/calls.c` |
-| 139 | va_start and va_end are unpaired | rule | variadic | `test/Safe/calls.c` |
+| 139 | va_start and va_end are unpaired | rule | variadic | `test/Safe/variadic-format.c` |
 | 140 | va_arg reads a missing or mistyped argument | rule | variadic | `test/Safe/calls.c` |
 | 141 | va_arg's type is not an object type | rule | variadic | `test/Safe/calls.c` |
 | 142 | An integer null pointer constant is read as a pointer by va_arg | rule | variadic | `test/Safe/calls.c` |
-| 143 | A va_list is initialized twice without va_end | rule | variadic | `test/Safe/calls.c` |
+| 143 | A va_list is initialized twice without va_end | rule | variadic | `test/Safe/variadic-format.c` |
 | 144 | va_start gets unbalanced or unknown tokens | translation | Clang rejects them | `test/Safe/undefined-translation.c` |
 | 145 | A generic function's macro is suppressed | translation | Clang compiles the function it names | `test/Safe/undefined-translation.c` |
 | 146 | offsetof's type defines a new type | translation | Clang rejects or accepts it as an extension; offsetof is a constant | `test/Safe/undefined-translation.c` |
@@ -197,7 +197,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 171 | A %c, %s or %[ target is too small | stops | the scanned arguments are guarded after the call (RFC 0038 §2) | `test/Guards/scanf.c` |
 | 172 | A wide %c, %s or %[ input is invalid | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
 | 173 | A scanned %p was not printed by this execution | rule | int-to-pointer: a pointer is not made from a value in a safe function; %p's target is guarded | `test/Safe/casts.c` |
-| 174 | A v*printf function gets an uninitialized va_list | rule | variadic | `test/Safe/calls.c` |
+| 174 | A v*printf function gets an uninitialized va_list | rule | variadic | `test/Safe/variadic-format.c` |
 | 175 | fgets's array is used after a read error | defined | its bytes are the zeroed or earlier ones | `test/Guards/ir-defined.c` |
 | 176 | fgets is given n of zero or less | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
 | 177 | A binary stream's position is used after ungetc at zero | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |

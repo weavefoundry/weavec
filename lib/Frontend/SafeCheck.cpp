@@ -1232,6 +1232,7 @@ public:
     TraverseStmt(function.getBody());
     // RFC 0051 §4: what the function may not assert, in both languages.
     checkUndefined(ast, function, report, fixes);
+    checkVariadic(ast, function, report);
   }
 
   /// RFC 0047 §1.2: whether the function indexes or steps a pointer, passes
@@ -1490,15 +1491,16 @@ public:
     // foreign rules' (SafeForeign.cpp): what its call passes through `...`
     // decides.
     if (prototype != nullptr && prototype->isVariadic() &&
-        callee->isDefined() &&
+        callee->isDefined() && !readsByFormat(*callee) &&
         !core::LibrarySpec::shipped()
              .lookup(callee->getName().str(), call->getNumArgs())
              .has_value())
       report(call->getExprLoc(), rule::Variadic,
              "'" + callee->getName().str() +
                  "' is variadic and the library table does not describe it",
-             "call a variant that takes its arguments by type, or call it "
-             "from a WEAVEC_GUARDED helper function");
+             "give it a format attribute if it reads a printf format, call a "
+             "variant that takes its arguments by type, or call it from a "
+             "WEAVEC_GUARDED helper function");
     const FunctionBounds *table = unit.find(callee->getName());
     for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
          ++i) {
@@ -4025,13 +4027,6 @@ private:
     case clang::Builtin::BI__builtin_frame_address:
     case clang::Builtin::BI__builtin_return_address:
       forbidden(call.getExprLoc(), "'" + callee.getName().str() + "'");
-      break;
-    case clang::Builtin::BI__builtin_va_start:
-    case clang::Builtin::BI__builtin_c23_va_start:
-      report(call.getExprLoc(), rule::Variadic,
-             "a safe function cannot read its variadic arguments",
-             "take the arguments by type (an array with its count), or "
-             "read them in a WEAVEC_GUARDED helper function");
       break;
     default:
       break;
