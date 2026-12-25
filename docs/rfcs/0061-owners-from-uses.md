@@ -373,6 +373,30 @@ written by hand.
     withdrawn, as every likely one.) Tests `test/Safe/ownership-table.c`,
     `test/Driver/safe-fix-const.c`.
 
+12. **An element that is none any more.** Null after an owner was moved from
+    an element to another owner is a choice, as something may read the element
+    as a reference. It is likely where the function shows that the element is
+    past the end now: it lowers or assigns a count beside the array (`y->n =
+    T - 1`, `l->n--`), or releases the struct the array is in afterwards. And
+    `return s->items[--s->n];` has a fix: the element in a local, `taken`,
+    null (or `(struct T){0}`) in its place, and `return taken;`.
+13. **A call that takes a block, among other tests.** In `if (!k || !v ||
+    !put(s, k, v)) { free(k); free(v); return -1; }` the releases are right
+    where the call was not made, and a second release where it failed, once
+    `put` takes both whatever it returns (amendment 6). The fix gives the call
+    an `if` of its own after the other tests, with the same block without
+    those releases. Where the owner is null on every path without the call
+    (`if (!k || !put(s, k)) { free(k); … }`), its release is removed.
+14. **An owner through `?:`.** `x = c ? a : b;`, `T *x = c ? a : b;` and
+    `return c ? a : b;` are written with an `if` (certain), as the note of
+    `owner-source` asks.
+15. **A member that may own a block already.** `s->name = strdup(t);` in a
+    function that is given `s`: `free(s->name);` before it, for a member whose
+    block holds no struct (a link may have another owner by then). It is
+    likely where the function read a member of the struct before, which was
+    therefore initialized, and a choice otherwise. Tests of 12 to 15:
+    `test/Driver/safe-fix-elements.c`.
+
 ## Measured gates
 
 - **G1** The vector: 7 errors before, none after, with 12 edits. The guide's

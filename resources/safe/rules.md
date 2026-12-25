@@ -2456,7 +2456,7 @@ void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
 }
 ```
 
-**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead.
+**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead. For `return s->items[--s->n];`, the fix takes the element into a local first, clears the element, and returns the local.
 
 A loop that shifts the elements by one assigns each element that it moved from in its next turn. Assign the last one in the statement after the loop:
 
