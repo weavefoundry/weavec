@@ -225,7 +225,16 @@ std::string shownType(clang::QualType type, const clang::ASTContext &ast) {
   };
   llvm::SmallVector<llvm::StringRef, 8> words;
   llvm::SplitString(text, words, " <>,:*&()[]");
-  if (llvm::any_of(words, reserved) ||
+  // (And one the library wrote in its own namespace, `unique_ptr<T>`, is
+  // written out.)
+  const auto *alias = type->getAs<clang::TypedefType>();
+  const clang::NamedDecl *named =
+      alias != nullptr ? static_cast<const clang::NamedDecl *>(alias->getDecl())
+                       : type->getAsTagDecl();
+  const bool unqualified =
+      named != nullptr && isStandard(*named) &&
+      !llvm::StringRef(text).split('<').first.contains("::");
+  if (llvm::any_of(words, reserved) || unqualified ||
       llvm::StringRef(text).starts_with("typename "))
     text = type.getCanonicalType().getUnqualifiedType().getAsString(
         ast.getPrintingPolicy());
@@ -4632,8 +4641,9 @@ private:
   }
 
   /// A pointer type spelled as a member typedef of a library class (a
-  /// container's `iterator` that happens to be a pointer): arithmetic on it
-  /// is the iterator's, and its accesses keep their guards.
+  /// container's `iterator` that happens to be a pointer), or as an argument of
+  /// one (what an element is, `const T &`): arithmetic on it is the
+  /// iterator's, and its accesses keep their guards.
   bool libraryIterator(clang::QualType type) const {
     for (unsigned depth = 0; depth < 16 && !type.isNull(); ++depth) {
       if (const auto *alias =
@@ -4643,6 +4653,13 @@ private:
             llvm::isa<clang::CXXRecordDecl>(declaration->getDeclContext()))
           return true;
       }
+      if (const auto *argument =
+              llvm::dyn_cast<clang::SubstTemplateTypeParmType>(
+                  type.getTypePtr()))
+        if (const clang::Decl *of = argument->getAssociatedDecl();
+            of != nullptr && isLibrary(*of) &&
+            llvm::isa<clang::CXXRecordDecl, clang::ClassTemplateDecl>(of))
+          return true;
       const clang::QualType next = type.getSingleStepDesugaredType(ast);
       if (next == type)
         break;
@@ -5670,6 +5687,8 @@ private:
                                         "%0 [weavec-safe:%1]"))
         << message << rule;
     note(fixed, noteAt.isValid() ? noteAt : at, fix);
+    if (owner)
+      noteInstance(owner->function);
     ++printed;
     if (!error.fixes.empty())
       ++printedFixes;
@@ -5774,6 +5793,29 @@ private:
       builder << clang::FixItHint::CreateInsertion(place, inserted);
     for (const clang::CharSourceRange &removed : fixed->removals)
       builder << clang::FixItHint::CreateRemoval(removed);
+  }
+
+  /// An error in an instance of a template may be the arguments' (a lambda
+  /// that captures by reference, given to a pool): the note says which
+  /// instance, and where it is made.
+  void noteInstance(const clang::FunctionDecl *function) {
+    while (function != nullptr && !function->isTemplateInstantiation())
+      function = llvm::dyn_cast_or_null<clang::FunctionDecl>(
+          function->getParentFunctionOrMethod());
+    if (function == nullptr || function->getPrimaryTemplate() == nullptr ||
+        function->getPointOfInstantiation().isInvalid())
+      return;
+    std::string name;
+    llvm::raw_string_ostream stream(name);
+    function->getNameForDiagnostic(stream,
+                                   compiler.getASTContext().getPrintingPolicy(),
+                                   /*Qualified=*/true);
+    clang::DiagnosticsEngine &diagnostics = compiler.getDiagnostics();
+    diagnostics.Report(
+        function->getPointOfInstantiation(),
+        diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
+                                    "in '%0', which this makes"))
+        << name;
   }
 
   /// RFC 0049 §1: a function as the owner of the errors in its code.

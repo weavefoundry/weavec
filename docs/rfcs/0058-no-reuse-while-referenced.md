@@ -1076,6 +1076,14 @@ building it and from what S0 and the gates found. They override the body.
     (`std::pair<const User *, int>`), a local of that class stays in memory
     until the marks are made (`HolderAnnotation`, `keepHolders`).
     Tests `test/Guards/refs-inlined.c`, `refs-inlined.cpp`.
+21. **A vector's growth in libc++ 23 marks** (§4.2). That libc++ keeps a
+    vector's and its split buffer's pointers in a class of layouts, which it
+    swaps by reference one at a time (`__vector/layout.h`): the ends it
+    stores are computed, so they are no address moved, and the buffer a
+    growth releases goes through the quarantine, not back to its pool
+    (`refs-moves.cpp`: 400 of 8200 typed releases). It is safe, and slower
+    where vectors grow. Not in an SDK of Apple's yet; the exemption to add is
+    a swap between two objects that the library alone names.
 
 ## Measured gates
 

@@ -63,7 +63,9 @@ static std::uint64_t textBase(const std::string &module) {
 static constexpr const char *Nowhere = "??:0:0";
 
 /// The frames of `address` in `module`, innermost first: each a function
-/// and a location, `??` when unknown.
+/// and a location, `??` when unknown. (Clang's trap messages are frames of a
+/// function of their own, whose name is a text of any number of lines, where
+/// the protocol has one for each name.)
 static std::vector<std::pair<std::string, std::string>>
 frames(LLVMSymbolizer &symbolizer, const std::string &module,
        std::uint64_t address) {
@@ -75,6 +77,8 @@ frames(LLVMSymbolizer &symbolizer, const std::string &module,
     for (std::uint32_t i = 0; i < inlined->getNumberOfFrames(); ++i) {
       const llvm::DILineInfo &frame = inlined->getFrame(i);
       std::string function = frame.FunctionName;
+      if (llvm::StringRef(function).starts_with("__clang_trap_msg"))
+        continue;
       if (function == llvm::DILineInfo::BadString)
         function = "??";
       std::string where = frame.FileName == llvm::DILineInfo::BadString
