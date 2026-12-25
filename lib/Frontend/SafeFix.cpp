@@ -133,6 +133,8 @@ struct FixPlanner::Impl {
   clang::ASTContext &ast;
   const clang::SourceManager &sources;
   const clang::Preprocessor *preprocessor;
+  /// What the unit reports for the fixes of others.
+  std::set<std::string> reported;
   struct Pending {
     clang::SourceLocation at;
     Want want;
@@ -3056,6 +3058,19 @@ struct FixPlanner::Impl {
     }
     case Want::Kind::Escapes: {
       subject(want.declaration);
+      // RFC 0043 amendment 100: an owner that the callee keeps below another
+      // argument, which the unit that defines it says.
+      if (!want.rests.empty()) {
+        if (auto each = plan(want.declaration,
+                             {.kind = "escapes", .name = "", .parameter = -1},
+                             "choice", "kept", "")) {
+          each->what = "declare it '" + each->what + "'" + want.description;
+          each->fix.text = each->what;
+          each->fix.rests = want.rests;
+          planned.push_back(std::move(*each));
+        }
+        return planned;
+      }
       subject(want.keeper);
       const auto *parameter =
           llvm::dyn_cast_or_null<clang::ParmVarDecl>(want.declaration);
@@ -3257,6 +3272,7 @@ struct FixPlanner::Impl {
     for (const clang::Decl *each : want.because)
       if (each != nullptr)
         planned.fix.because.push_back(key(each));
+    planned.fix.rests = want.rests;
     if (!planned.removals.empty()) {
       const clang::SourceLocation begin = planned.removals.front().getBegin();
       planned.fix.edits.push_back({.file = path(begin),
@@ -3799,7 +3815,22 @@ void FixPlanner::evidence(const std::vector<std::string> &wants,
     consider(definition);
 }
 
+std::string FixPlanner::factOf(llvm::StringRef kind,
+                               const clang::Decl &declaration) const {
+  return kind.str() + " " + impl->key(&declaration);
+}
+
+void FixPlanner::report(std::string fact) {
+  impl->reported.insert(std::move(fact));
+}
+
 void FixPlanner::places(std::vector<RuleFix> &out) {
+  for (const std::string &fact : impl->reported) {
+    RuleFix each;
+    each.level = "fact";
+    each.fact = fact;
+    out.push_back(std::move(each));
+  }
   impl->places(out);
 }
 

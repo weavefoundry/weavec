@@ -2992,6 +2992,41 @@ std::optional<Want> tagWant(const clang::MemberExpr &member,
   return wanted;
 }
 
+/// RFC 0061 amendment 26: `chosen`, a member of the tagged union `unionField`
+/// that says no value of the tag: those that its reads in this file are under.
+/// (Another file, which reads other members, said that the union is tagged.)
+static std::optional<Want> whenWant(const clang::FieldDecl &chosen,
+                                    const clang::FieldDecl &unionField,
+                                    clang::ASTContext &ast) {
+  const Evidence evidence = gather(unionField, ast);
+  const auto values = evidence.values.find(&chosen);
+  const auto tagged = taggedUnion(unionField);
+  if (!evidence.known || !evidence.consistent || evidence.tag == nullptr ||
+      !tagged || evidence.tag->getName() != tagged->tagName ||
+      values == evidence.values.end() || values->second.empty())
+    return std::nullopt;
+  std::string list;
+  for (const auto &[text, value] : values->second)
+    list += (list.empty() ? "" : ", ") + text;
+  const clang::SourceManager &sources = ast.getSourceManager();
+  Want wanted;
+  wanted.kind = Want::Kind::Write;
+  wanted.declaration = &chosen;
+  wanted.level = "likely";
+  wanted.aspect = "tag";
+  wanted.fact = "when(" + list + ")";
+  wanted.macros = true;
+  wanted.insertions.emplace_back(
+      clang::Lexer::getLocForEndOfToken(
+          sources.getFileLoc(chosen.getSourceRange().getEnd()), 0, sources,
+          ast.getLangOpts()),
+      " WEAVEC_WHEN(" + list + ")");
+  wanted.description = "declare 'WEAVEC_WHEN(" + list + ")' on '" +
+                       chosen.getNameAsString() + "', by the tests of '" +
+                       tagged->tagName + "' its reads are under";
+  return wanted;
+}
+
 //===-- The rules (§3.2)
 //---------------------------------------------------===//
 
@@ -3056,7 +3091,12 @@ public:
         taggedUnion(*llvm::cast<clang::FieldDecl>(field->getMemberDecl()));
     const auto *chosen =
         llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
-    if (chosen != nullptr && !tagged->when.contains(chosen))
+    if (chosen != nullptr && !tagged->when.contains(chosen)) {
+      if (fixes != nullptr)
+        if (std::optional<Want> wanted = whenWant(
+                *chosen, *llvm::cast<clang::FieldDecl>(field->getMemberDecl()),
+                ast))
+          fixes->want(member->getMemberLoc(), *std::move(wanted));
       report(member->getMemberLoc(), "union-pointer",
              "'" + chosen->getNameAsString() +
                  "' has no 'WEAVEC_WHEN': no "
@@ -3064,6 +3104,7 @@ public:
                  tagged->tagName + "' is for it",
              "say the values of '" + tagged->tagName +
                  "' it is for: 'WEAVEC_WHEN(…)' after its name");
+    }
     return true;
   }
 

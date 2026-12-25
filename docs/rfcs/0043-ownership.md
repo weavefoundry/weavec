@@ -1992,6 +1992,75 @@ conversion agents reported (S7). They override the body.
     other functions. An array in the frame may still hold what it released when
     nothing names it after the loop and its address went only to calls
     (`endsUnread`); it ends there. Test `test/Safe/ownership-local-arrays.c`.
+100. **A parameter that is taken and kept, across files (amendment 50).** What
+    a function does with the block it takes is read from its body, which
+    another file does not see: after `append(parent, b)` there, `b` was moved
+    and `return b;` was an error, though this is how every tree is built. A
+    parameter `T *WEAVEC_OWNED WEAVEC_ESCAPES` says it: the function takes the
+    block, and the block is below another argument when it returns. The
+    caller's local then borrows from every other argument that can hold the
+    block (a pointer to a struct or to an owner, not to `const`). The file
+    that defines the function is checked for it (`escape`): with every result,
+    on every path, the block is below another parameter. One that releases it
+    on some path, keeps it in a global, or takes it with some results only, is
+    an error there. The two annotations are in either order, and files that do
+    not agree on them are a `definition-mismatch`. Tests
+    `test/Safe/ownership-declared-kept.c`, `test/Driver/definitions-kept.c`,
+    `test/Driver/safe-fix-kept.c`.
+101. **Null, and what a local holds then (§4, amendment 34).** `free(text);
+    return text ? 0 : -1;`: a comparison of a pointer with null reads nothing
+    through it, and is accepted whatever became of the block. `data = b->data;
+    if (!data) data = strdup(""); b->data = NULL; return data;`: on the path
+    that made the string, `b->data` is null; so the assignment gives the local
+    the block that it borrowed on the other one, and it owns what it holds on
+    both. Tests `test/Safe/ownership-null-tests.c`,
+    `test/Safe/ownership-or-made.c`.
+102. **The nodes above a node that a function made (amendment 91).** `item =
+    add(list); parse(item); list->type = 1;`: both point below what `list`
+    was given, so that the call through `item` ended `list`. A function of the
+    file whose every result is null, what one parameter points to, or a block
+    which that leads to through owners, says so in its summary, and a local
+    given the result knows that the argument is above it. A call that changes
+    what is below `item` releases no node above. It is forgotten where either
+    local is assigned, where an owner is stored or moved, and at a call that
+    changes owners through anything else. What only a `WEAVEC_LIFETIMEBOUND`
+    says (it may return `p->parent`) does not count. Test
+    `test/Safe/ownership-above.c`.
+103. **Two arguments, by the members the callee names (amendments 44, 91).**
+    `add_thread(&m, &m.lists[i], …)` was `call-alias`: both arguments reach
+    `m`. A function of the file, and those of the file it gives the parameter
+    to, name members of it (`m->length`, `m->prog`); where they do nothing
+    else with it, and none of these members is, or leads to, what the other
+    argument reaches, the two are apart. An element of an array counts as any
+    of its elements (`&w->entries[i]` and `&w->out` are apart), and a local
+    given `&m.lists[i]` reaches that array and nothing beside it. Test
+    `test/Safe/ownership-members-named.c`.
+104. **An array of owners that another function empties (amendment 64).** `for
+    (i = 0; i < l->count; i++) free(l->items[i].name);` in `clear(l)`, then
+    `free(l->items);`: that `items` is an array was read from the uses in the
+    function that releases it. Those of the whole file count, for a member.
+    Test `test/Safe/ownership-cleared-array.c`.
+105. **A struct made to search with (§2).** `struct entry key = {.name =
+    name}; found = bsearch(&key, …);`, where `name` is a parameter that the
+    function only borrows and `struct entry` owns its name. A local struct
+    whose owners are only ever given null, literals and pointers that a
+    parameter was given, and which is used in no other way than through its
+    members that are no owners, and by its address where a function takes a
+    `const` struct, does not return a pointer into it and does not keep one,
+    owns nothing: its members are borrows that last as long as the call.
+    Nothing can release, move or keep what they hold. Test
+    `test/Safe/ownership-search-key.c`.
+106. **A copy after the tag was tested (§3; RFC 0054).** `if (v->type == TEXT)
+    return text(v->as.s); return *v;`. A tagged union holds an owner only
+    where its tag has a value that the owner's member is for, so a copy of the
+    struct where the tests just before say that it has none of them copies no
+    owner: it moves nothing, needs no way to `*v` that owns, and what takes it
+    owns nothing there. The tests are comparisons of the tag of the same
+    lvalue with constants, joined by `&&`, `||` and `!`: of an `if` that the
+    copy is in, of an `if` before it that is left where it holds, or the
+    labels of a `switch` on the tag that nothing falls into. Between them and
+    the copy stand only such tests and declarations, so nothing changed the
+    struct (`lib/Frontend/SafeTags.cpp`). Test `test/Safe/ownership-by-tag.c`.
 
 ## Measured gates
 

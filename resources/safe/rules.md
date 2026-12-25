@@ -628,6 +628,7 @@ Say what the function does with it:
 | Keeps the pointer | `T *WEAVEC_ESCAPES p` |
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
+| Takes over the block and always stores it below another argument | `T *WEAVEC_OWNED WEAVEC_ESCAPES p` |
 | Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
 | Copies a `WEAVEC_BORROWED` field into another field of the same struct | `WEAVEC_BORROWED` on both fields |
 | Puts it in a local array of pointers | Nothing: `cols[n++] = p` stays in the function |

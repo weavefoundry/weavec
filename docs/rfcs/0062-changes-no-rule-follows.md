@@ -228,7 +228,11 @@ A later call matters only if it may read an owner of that type: through what
 its parameters lead to, but for what an owner it is given owns, or in a global
 that it or its callees name. A recursive `tree_free` has none, and stores
 nothing. An owner moved out of a struct as a whole (`*a = *b;`) names no
-pointer: a call before `*b` is assigned is `owner-slot`.
+pointer: a call before `*b` is assigned is `owner-slot`. A local struct whose
+address was only lent to calls that are over (`set_text(&s, "a"); push(l, s);
+print(l);`) is read by nobody else, and needs nothing;
+one whose address, or that of a member, was kept is such a place
+(`test/Safe/ownership-lent-struct.c`).
 
 ### 6. `owner-path`
 

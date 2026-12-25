@@ -153,6 +153,11 @@
  * also after the `&` of a reference parameter, and after a member
  * function's parameter list for `this` (RFC 0048): a caller's local whose
  * address it is given lives in typed memory for its scope.
+ *
+ * With WEAVEC_OWNED, in C (`void append(struct node *parent, struct node
+ * *WEAVEC_OWNED WEAVEC_ESCAPES n)`): the function takes the block, and
+ * always leaves it below another argument, so that the caller may go on
+ * using it until something changes that one.
  */
 #define WEAVEC_ESCAPES WEAVEC_TYPE_ANNOTATE_("weavec.escapes")
 /**

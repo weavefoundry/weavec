@@ -26,7 +26,7 @@ void twice(struct box *b) {
 void read(struct box *b) {
   const struct item *it = b->it;
   free(b->it->name);
-  if (it->name) // expected-error {{'it->name' is 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
+  if (it->name[0]) // expected-error {{'it->name' is 'b->it->name', which was released by 'free' [weavec-safe:owner-moved]}}
     puts("?");
   b->it->name = NULL;
 }

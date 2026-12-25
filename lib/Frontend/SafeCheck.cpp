@@ -2987,6 +2987,9 @@ private:
           origins.insert(member->getMemberDecl());
         else
           origins.insert(base.begin(), base.end());
+      } else if (e->getType()->isPointerType()) {
+        // (A pointer that is no WEAVEC_BORROWED one was not given a borrow,
+        // whatever the members beside it hold.)
       } else if (!member->isArrow() || holdsBorrowed(e->getType(), ast)) {
         addOrigins(member->getBase(), origins);
       }
@@ -4462,6 +4465,11 @@ private:
                       const clang::Expr *into = nullptr) {
     const Origins origins = originsOf(value);
     if (origins.empty() ||
+        // (An owner of a local struct: ownership's rules say what it may be
+        // given, `owner-source`; RFC 0043 amendment 105.)
+        (keeper != nullptr &&
+         hasAnnotation(annotationsOf(keeper->getType(), ast),
+                       OwnedAnnotation)) ||
         (into != nullptr &&
          hasAnnotation(annotationsOf(into->getType(), ast), OwnedAnnotation) &&
          ownedSomewhere(value)))
@@ -5781,6 +5789,7 @@ public:
     OwnerSummaries summaries;
     for (const clang::FunctionDecl *function : safe) {
       owner = ownerOf(*function, false);
+      const unsigned before = unsettled;
       FunctionCheck(
           ast, *function, *out,
           [this](clang::SourceLocation at, llvm::StringRef rule,
@@ -5799,6 +5808,7 @@ public:
           summaries, &fixes());
       // RFC 0054 §3.2: tagged unions' rules.
       checkTaggedUnions(ast, *function, typeReport(), &fixes());
+      reportChecked(*function, before);
     }
     // RFC 0047 §7: the guarded functions, as if they were safe; what the
     // ownership rules record of a function goes to a copy of the unit.
@@ -5812,6 +5822,7 @@ public:
           scratch.definedSafe.insert(function->getName());
       for (const auto &[function, index] : guarded) {
         owner = ownerOf(*function, true);
+        const unsigned before = unsettled;
         FunctionCheck(
             ast, *function, *out,
             [this](clang::SourceLocation at, llvm::StringRef rule,
@@ -5828,9 +5839,11 @@ public:
             },
             summaries, &fixes());
         checkTaggedUnions(ast, *function, typeReport(), &fixes());
+        reportChecked(*function, before);
       }
     }
     owner.reset();
+    reportObjects(ast, fixes());
     finishTypes(ast);
     finish();
   }
@@ -6095,6 +6108,13 @@ private:
   /// An error that names its rule, with the note that says what to write
   /// (at `noteAt` when given: where the error's cause is). The first error
   /// of a compile says how to read the rule's explanation (RFC 0043 §12).
+  /// RFC 0061 amendment 22: for the fixes of other files: no rule asks
+  /// `function` for what its declaration does not say; a leak alone does not.
+  void reportChecked(const clang::FunctionDecl &function, unsigned before) {
+    if (unsettled == before && function.isExternallyVisible())
+      fixes().report(fixes().factOf("checked", function));
+  }
+
   void report(clang::SourceLocation at, llvm::StringRef rule,
               llvm::StringRef message, llvm::StringRef fix,
               clang::SourceLocation noteAt = {}) {
@@ -6115,6 +6135,8 @@ private:
     }
     const std::optional<FixPlanner::Note> fixed =
         fixes().attach(at, error, owner ? owner->function : nullptr);
+    if (rule != "owner-leak" && !rule.starts_with(rule::Found))
+      ++unsettled;
     // RFC 0056 §8: a found bound is listed, once for each place, with the
     // rule that `-fweavec-safe-bounds=declared` reports there.
     if (rule.consume_front(rule::Found)) {
@@ -6221,6 +6243,8 @@ private:
   /// places, each recorded once; the errors printed, and those with a fix.
   std::optional<ErrorOwner> owner;
   std::set<std::pair<clang::SourceLocation::UIntTy, std::string>> surveyedAt;
+  /// The errors so far that ask a declaration for something (`reportChecked`).
+  unsigned unsettled = 0;
   std::set<std::pair<clang::SourceLocation::UIntTy, std::string>> foundAt;
   unsigned printed = 0;
   unsigned printedFixes = 0;

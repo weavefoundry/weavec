@@ -502,7 +502,7 @@ int borrowAcross(void) {
   struct node *first = head;
   r += node_add(&head, 2);
   if (first)
-    r += first->v; // expected-error@-1 {{'first' points into what 'head' owned before it was replaced [weavec-safe:stale-borrow]}}
+    r += first->v; // expected-error {{'first' points into what 'head' owned before it was replaced [weavec-safe:stale-borrow]}}
   node_drop(head);
   return r;
 }

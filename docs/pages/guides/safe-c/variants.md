@@ -82,6 +82,28 @@ void set_number(struct value *v, double number) {
 
 Steps 2 and 3 belong in one function. The compiler looks at one function at a time, so it does not know that a `value_new(TEXT)` you called has already set the tag. Set it again before the member: that is an assignment, and no more.
 
+Copying a struct whose union owns something moves the owner, so a `const` struct cannot be copied that way. Test the tag right before the copy, and make a new block for the kinds that own one:
+
+```c accepted
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+
+struct value value_copy(const struct value *v) {
+  if (v->kind == TEXT) {
+    struct value copy = {.kind = TEXT};
+    copy.as.text = strdup(v->as.text);
+    return copy;
+  }
+  return *v;  // a number: it owns nothing
+}
+```
+
 Copy the whole struct and not the union alone, and do not take the address of a member. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`.
 
 A union with no tag can still be read as any member that holds no pointer, as you would to see the bits of a `float`.

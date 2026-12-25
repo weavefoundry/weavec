@@ -330,6 +330,27 @@ struct node *second(struct node *n WEAVEC_LIFETIMEBOUND) {
 
 An argument that is kept must not point into the stack. A guarded caller that passes the address of a local is stopped with `stack-escape`. In a safe caller, the compiler puts the local on the heap instead.
 
+A function that takes a block and stores it below another argument can say both. The caller can then go on using the block, until something changes what it was added to:
+
+```c accepted
+#include <stdlib.h>
+
+struct item { int type; struct item *WEAVEC_OWNED next; };
+
+void append(struct item *list, struct item *WEAVEC_OWNED WEAVEC_ESCAPES n);
+
+struct item *add(struct item *list WEAVEC_LIFETIMEBOUND, int type) {
+  struct item *n = calloc(1, sizeof *n);
+  if (!n)
+    return NULL;
+  append(list, n);
+  n->type = type;
+  return n;
+}
+```
+
+The file that defines `append` is checked for it: the block must be below another parameter on every path, whatever the function returns. In one file, the compiler sees this without the annotation.
+
 A struct that lives on the stack and holds a borrowed pointer, such as a cursor over some text, marks the field `WEAVEC_BORROWED`:
 
 ```c accepted

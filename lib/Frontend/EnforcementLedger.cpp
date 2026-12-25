@@ -146,6 +146,8 @@ llvm::json::Value fixJson(const RuleFix &fix) {
                             {.K = "edits", .V = editsJson(fix.edits)}};
   if (!fix.because.empty())
     object["because"] = llvm::json::Array(fix.because);
+  if (!fix.rests.empty())
+    object["rests"] = llvm::json::Array(fix.rests);
   return object;
 }
 
@@ -230,6 +232,9 @@ bool readFix(const llvm::json::Value &value, RuleFix &fix) {
   if (const llvm::json::Array *because = object->getArray("because"))
     for (const llvm::json::Value &each : *because)
       fix.because.push_back(each.getAsString().value_or("").str());
+  if (const llvm::json::Array *rests = object->getArray("rests"))
+    for (const llvm::json::Value &each : *rests)
+      fix.rests.push_back(each.getAsString().value_or("").str());
   readEdits(*object, fix.edits);
   return true;
 }

@@ -1266,6 +1266,15 @@ building it and from what S0 and the gates found. They override the body.
     and AArch64, and says nothing where it does not know them (an over-aligned
     or packed struct, a `long double` or a vector in it). Test
     `test/Guards/safe-split-arguments.c`.
+52. **A byte after each literal (§3.1).** `c = *r->p++; if (c == '\0')
+    r->p--;` stopped with `bounds-conversion` in a correct program: the
+    linker lays string literals out one after another, so that a pointer one
+    past `"[abc"` is the first byte of the next literal, whose record answered
+    for it (amendment 49 rests on a pointer one past an object being in no
+    other). A mergeable constant that a unit records keeps one byte after it
+    now, which its record does not count. The linker no longer merges equal
+    literals of different units. Tests
+    `test/Guards/found-bounds-literal.c`, `found-bounds-table.c`.
 53. **Answers about globals are kept too (§3).** A question about a string
     literal or a table searches the registered globals, which is the slowest
     row (G3), and the answer does not change until an image is unloaded. Each
