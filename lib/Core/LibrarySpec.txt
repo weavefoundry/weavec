@@ -125,9 +125,10 @@
 #   fills(t)         (RFC 0051 amendment 18) every byte the call writes into
 #                    its first written argument is t: a fill with zero of a
 #                    whole object is not bytes that could forge a pointer.
-#   permutes         (RFC 0051 amendment 18) the call only reorders the
-#                    elements of its first written argument: what it writes
-#                    was the object's own, and forges nothing.
+#   permutes(t)      (RFC 0051 amendment 18) the call only reorders the
+#                    elements of its first written argument, t bytes each:
+#                    what it writes was the object's own, and forges nothing
+#                    when the elements are whole objects.
 #   exits, unwinds   (RFC 0039 section 3) the call ends the process, or
 #                    unwinds the stack (a throw): the stack's shadow is not
 #                    cleared before it, as it is before any other call that
@@ -425,7 +426,7 @@ strtok_r (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) chk(__strto
 strsep (rw, r:str) -> ptr:of(a0);
 # GNU: the message is in buf or in static storage. XSI: an int result.
 # RFC 0046 section 1: strerror's result is a buffer every caller shares.
-strerror (int) -> ptr unshared;
+strerror (int) -> ptr:str unshared;
 strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> ptr:of(a1);
 strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> int;
 explicit_bzero (w:bytes(a1):null-if-zero(a1), int) -> void fills(0) \
@@ -576,22 +577,22 @@ strtold (r:str, w:null-ok:bytes(8):into(a0)) -> int wrapper(strtold);
 # wrapper writes them through one of its own.
 # An array field's limit too (RFC 0037 amendment 16).
 gcvt (other, int, w) -> ptr:of(a2) wrapper(gcvt, limit);
-getenv (r:str:null-ok) -> ptr;
+getenv (r:str:null-ok) -> ptr:str;
 # RFC 0046 section 1: one generator every caller shares.
 rand () -> int unshared;
-secure_getenv (r:str) -> ptr;
+secure_getenv (r:str) -> ptr:str;
 setenv (r:str:null-ok, r:str, int) -> int unshared;
 unsetenv (r:str:null-ok) -> int unshared;
 # The string itself becomes part of the environment.
 # The string becomes part of the environment.
 putenv (r:str:null-ok:kept) -> int unshared;
 system (r:str:null-ok) -> int;
-qsort (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn) -> void permutes;
+qsort (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn) -> void permutes(a2);
 # glibc (and C2y): compar(a, b, arg). BSD and macOS: compar(thunk, a, b).
 qsort_r (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn, none:null-ok) -> \
-    void permutes;
+    void permutes(a2);
 qsort_r (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, none:null-ok, fn) -> \
-    void permutes;
+    void permutes(a2);
 bsearch (none:null-ok, r:bytes(a2*a3):null-if-zero(a2*a3), int, int, fn) -> \
     ptr:of(a1);
 mblen (r:bytes(min(a1,strlen(a0)+1)):null-ok, int) -> int;
@@ -748,8 +749,8 @@ time (w:null-ok) -> int;
 mktime (rw) -> int;
 timegm (rw) -> int;
 # asctime and ctime share one buffer, gmtime and localtime one struct tm.
-asctime (r) -> ptr unshared;
-ctime (r) -> ptr unshared;
+asctime (r) -> ptr:str unshared;
+ctime (r) -> ptr:str unshared;
 gmtime (r) -> ptr unshared;
 localtime (r) -> ptr unshared;
 asctime_r (r, w:bytes(26)) -> ptr:of(a1);
@@ -803,7 +804,7 @@ setgroups (int, r:bytes(a0*4):null-if-zero(a0)) -> int;
 initgroups (r:str, int) -> int;
 
 # The previous result's storage is freed by glibc when the locale changes.
-setlocale (int, r:str:null-ok) -> ptr unshared;
+setlocale (int, r:str:null-ok) -> ptr:str unshared;
 # The base locale is reused for the result, or freed, on success only.
 newlocale (int, r:str:null-ok, none:null-ok:realloc) -> ptr;
 

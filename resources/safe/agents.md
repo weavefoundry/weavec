@@ -36,7 +36,7 @@ Write modern C++ (C++20 or later) in which values own things and references are 
 Write C11 or later, `#include <weavec.h>`, and declare what the compiler cannot see. Each annotation goes after the `*`:
 
 - `WEAVEC_COUNTED_BY(n)`: the pointer reaches `n` elements, where `n` is another parameter, a field beside it, or a constant. `WEAVEC_SIZED_BY(n)` counts bytes.
-- `WEAVEC_NULL_TERMINATED`: a string, read with `*p`, `p++`, `strlen` and the C library. To index it, take its `strlen` first.
+- `WEAVEC_NULL_TERMINATED`: a string, for reading. A buffer you write is not one: give it its size, or no annotation.
 - `WEAVEC_OWNED`: whoever has the pointer must release it once. Put it on a field, a result or a parameter that takes the block. `malloc` returns an owner and `free` takes one, and so does a function you write that says `WEAVEC_OWNED`.
 - `WEAVEC_DROPS`: the function releases what the struct it is given owns, and leaves it empty. Put it on the parameter of a destructor of a struct that is not itself on the heap: `void words_free(struct words *WEAVEC_DROPS list)`.
 - `WEAVEC_ESCAPES`: the function keeps the pointer it is given, for longer than the call.
@@ -46,7 +46,17 @@ Write C11 or later, `#include <weavec.h>`, and declare what the compiler cannot 
 
 When you convert a file that is not annotated yet, run `weavec fix <file>` first. It writes the owners, and the errors that stay are the ones to think about.
 
-Free a list by taking each owner out before its node goes: `while (n) { struct node *WEAVEC_OWNED next = n->next; free(n); n = next; }`. Store a new block in a field only after the old one was freed, moved out or known to be null.
+Shapes that the rules accept:
+
+- **Append to a list.** Own the head and the links, and keep the tail a plain pointer that is moved after the store: `end->next = node_new(); end = end->next;`.
+- **Pop a list that is a field or a global.** Take the whole list out, then put the rest back: `struct node *WEAVEC_OWNED top = stack; stack = NULL; if (top) { stack = top->next; top->next = NULL; free(top); }`.
+- **Free a list.** Take each owner out before its node goes: `while (n) { struct node *WEAVEC_OWNED next = n->next; free(n); n = next; }`.
+- **Replace what a field owns.** Free the old block, or move it out, before you store the new one.
+- **Return a second value.** An `int *` or a `struct result *` out parameter is fine. For a pointer that lives in a struct, pass a local's address and store the local.
+- **Only look at something.** Take `const struct entry *`. A function (or a function pointer in a table) that takes it without `const` may change it, and ends the borrows into it.
+- **Stop the program.** Mark a function that never returns `_Noreturn`, or the compiler thinks that the code after it runs.
+- **Take a format.** Say `__attribute__((format(printf, 1, 2)))`, and its callers' arguments are checked.
+
 
 Change a counted pointer and its count in adjacent statements. After `free(s->data)`, assign `s->data` before you return. Arithmetic on integers wraps, shifts are defined, and a division by zero stops the program.
 

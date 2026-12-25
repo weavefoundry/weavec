@@ -929,6 +929,39 @@ building it and from what S0 and the gates found. They override the body.
     `test/cases/sum/cast-grown*.c` (`nested` stops at the second copy,
     `scalars` past a `long` array member beside a pointer, which the
     layout records as a part for this) and `rt_test` `type-at-run`.
+23. **`void *` to a pointer to pointers (§2.1; the Safe C trials).** A
+    comparator of strings (`*(const char *const *)a`) and an allocation's
+    wrapper (`l->items = xrealloc(l->items, …)`) were `pointer-cast`
+    errors, while the same conversion to a struct of one pointer was
+    checked. It is checked now, as (a) is: a layout's pointer parts carry
+    the identity of the pointer, which is what it points to, without the
+    qualifiers at any level (`char **` read as `const char *const *`; a
+    unit's C may write such an element as `char *`, which `const` never
+    stopped in C). `long *` elements read as `char *` are `bad-cast`, as is
+    memory of a pointer inside a union. C++ takes only a target of `const`
+    pointers.
+    - `qsort` over elements that hold pointers is accepted in C too, and the
+      row says the elements' size (`permutes(a2)`), which must be the
+      object's, or a constant multiple: C++ accepted `qsort(v, 2 * n, 4,
+      f)`, which swaps halves of pointers. An array member of pointers may
+      be given to such a call (`field-address`).
+    - A block of a type with a flexible array member was read as an array of
+      the type when its size divided (`struct { size_t n; struct item v[]; }`
+      with items of 16 bytes), so that a comparator's correct conversion of
+      `v[i]` was `bad-cast`. Past the member's offset it is the member's
+      elements; a part inside one that is no pointer, and an object past the
+      first of a type whose last member has one element, have no record and
+      are believed.
+    Tests: `test/Safe/sorted-pointers.c`, `cxx-sorted-pointers.cpp`,
+    `test/Guards/sorted-pointers.c`.
+24. **A plain struct in an array of bytes (§2.1).** An arena is a block or a
+    global of `unsigned char` whose pieces a function returns as `void *`.
+    `int *` made from a piece passed as a view of plain bytes, and `struct
+    point *`, which holds no pointer either, was `bad-cast`. Any type without
+    a pointer or a `bool` is accepted there. One with a pointer is not: bytes
+    a program can write must not be read as one. Such an arena is made of
+    blocks from `malloc`, which take the type of what is put in them. Test
+    `test/Guards/cast-arena.c`.
 
 ## Measured gates
 

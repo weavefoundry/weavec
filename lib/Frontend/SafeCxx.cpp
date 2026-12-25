@@ -548,6 +548,8 @@ public:
     const clang::QualType from = cast->getSubExpr()->getType();
     switch (cast->getCastKind()) {
     case clang::CK_IntegralToPointer:
+      if (onlyCompared(*cast, ast))
+        return true;
       error(cast->getExprLoc(), rule::IntToPointer,
             "an integer cannot become a pointer in a safe function",
             "keep the pointer itself rather than its address as an integer");

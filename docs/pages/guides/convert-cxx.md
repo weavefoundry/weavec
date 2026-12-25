@@ -143,10 +143,10 @@ The fixer edits every declaration, runs the rules again on each file that includ
 
 ## Decide what is left
 
-On a real project some errors remain. The audit sorts them for you:
+On a real project some errors remain. `weavec fix` ends with an audit command that sorts them for you:
 
 ```sh
-weavec audit weavec-fix/ledger
+weavec audit <directory>/ledger
 ```
 
 ```text

@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 /*===-- Deciding (section 2.3) ---------------------------------------------===*/
 
@@ -749,6 +750,84 @@ void weavecRtAddExtent(uintptr_t address, uint64_t size) {
   weavecRtUnlock(&unitLock);
 }
 
+/* What the program mapped (RFC 0056 amendment 43), in no order. */
+typedef struct {
+  uintptr_t low;
+  uintptr_t high;
+} Mapping;
+static Mapping *mappings;
+static size_t mappingCount;
+static size_t mappingRoom;
+static WeavecRtLock mappingLock;
+
+static void addMapping(uintptr_t low, uintptr_t high) {
+  if (low < high && growTable((void **)&mappings, &mappingRoom, mappingCount,
+                              sizeof(Mapping))) {
+    mappings[mappingCount].low = low;
+    mappings[mappingCount].high = high;
+    __atomic_store_n(&mappingCount, mappingCount + 1, __ATOMIC_RELAXED);
+  }
+}
+
+/* Takes `[low, high)` out of the mappings; what is left of one on either
+ * side of it stays one. */
+static void cutMappings(uintptr_t low, uintptr_t high) {
+  size_t i = 0;
+  while (i < mappingCount) {
+    const Mapping old = mappings[i];
+    if (old.high <= low || old.low >= high) {
+      ++i;
+      continue;
+    }
+    /* (The last one takes its place, and is looked at next; the pieces go
+     * to the end, and are outside the range.) */
+    mappings[i] = mappings[mappingCount - 1];
+    __atomic_store_n(&mappingCount, mappingCount - 1, __ATOMIC_RELAXED);
+    addMapping(old.low, low);
+    addMapping(high, old.high);
+  }
+}
+
+void weavecRtAddMapping(uintptr_t low, uint64_t size) {
+  const uintptr_t high = low + size;
+  size_t i;
+  weavecRtLock(&mappingLock);
+  /* (Pages mapped inside a range the program reserved stay part of it.) */
+  for (i = 0; i < mappingCount; ++i)
+    if (mappings[i].low <= low && high <= mappings[i].high)
+      break;
+  if (i == mappingCount) {
+    cutMappings(low, high);
+    addMapping(low, high);
+  }
+  weavecRtUnlock(&mappingLock);
+}
+
+void weavecRtDropMapping(uintptr_t low, uint64_t size) {
+  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  weavecRtLock(&mappingLock);
+  cutMappings(low, (low + size + page - 1) & ~(page - 1));
+  weavecRtUnlock(&mappingLock);
+}
+
+int weavecRtMappingAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
+  int found = 0;
+  size_t i;
+  if (__atomic_load_n(&mappingCount, __ATOMIC_RELAXED) == 0)
+    return 0;
+  weavecRtLock(&mappingLock);
+  for (i = 0; i < mappingCount; ++i)
+    /* One past the end is its end, unless another starts there. */
+    if (address >= mappings[i].low && address <= mappings[i].high &&
+        (!found || address != mappings[i].high)) {
+      *base = mappings[i].low;
+      *size = mappings[i].high - mappings[i].low;
+      found = 1;
+    }
+  weavecRtUnlock(&mappingLock);
+  return found;
+}
+
 /* The index: every registered global and extent, sorted by address, made
  * again when a unit comes or goes. A reader takes the current one without
  * a lock; one that was replaced stays mapped. */
@@ -888,6 +967,12 @@ int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
   return 0;
 }
 
+/* The lowest address of the process's arguments, which the kernel puts at
+ * the top of the main thread's stack: the arrays of argv and of the
+ * environment, and above them their strings. No frame is above it, and it
+ * lives as long as the process. */
+static uintptr_t argumentsLow;
+
 /* The program's arguments and environment, as the process got them: the
  * two arrays and each string. */
 static void recordStrings(char **strings, size_t limit) {
@@ -905,14 +990,17 @@ static void recordStrings(char **strings, size_t limit) {
 /* (Both pass a constructor what `main` gets.) */
 __attribute__((constructor)) static void recordArguments(int argc, char **argv,
                                                          char **envp) {
-  if (argc > 0 && argc < (1 << 20) && argv != NULL)
+  if (argc > 0 && argc < (1 << 20) && argv != NULL) {
     recordStrings(argv, (size_t)argc);
+    argumentsLow = (uintptr_t)argv;
+  }
   recordStrings(envp, (size_t)1 << 16);
 }
 #else
 extern char **environ;
 __attribute__((constructor)) static void recordArguments(void) {
   recordStrings(environ, (size_t)1 << 16);
+  argumentsLow = (uintptr_t)environ;
 }
 #endif
 
@@ -1147,10 +1235,17 @@ void __weavec_rt_convert_string(uintptr_t address, uintptr_t hi,
                  hi > address ? hi - address : 0, site);
 }
 
-/* (RFC 0048 section 7: the thread's stack read once, not at each call.) */
+/* (RFC 0048 section 7: the thread's stack read once, not at each call.) The
+ * arguments and the environment lie on the main thread's stack and outlive
+ * every frame: glibc gives a top rounded up to a page, so that they are
+ * below it or not by where the kernel put them. */
 void __weavec_rt_escape_check(uintptr_t address,
                               const struct __weavec_rt_site *site) {
-  if (address >= weavecRtStackBottom() && address < weavecRtStackTop())
+  const uintptr_t bottom = weavecRtStackBottom();
+  uintptr_t top = weavecRtStackTop();
+  if (argumentsLow > bottom && argumentsLow < top)
+    top = argumentsLow;
+  if (address >= bottom && address < top)
     weavecRtFail("stack-escape", address, 0, site);
 }
 

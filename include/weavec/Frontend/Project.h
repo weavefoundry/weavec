@@ -110,6 +110,11 @@ bool runCompilers(const std::string &executable,
 /// As many jobs as the machine runs at once.
 [[nodiscard]] unsigned defaultJobs();
 
+/// The directory `name` of WeaveC's cache ($WEAVEC_CACHE_DIR, or `weavec` in
+/// the user's cache directory), made if it is not there; empty if nothing can
+/// be written there.
+[[nodiscard]] std::string cacheDirectory(llvm::StringRef name);
+
 } // namespace weavec::frontend
 
 #endif // WEAVEC_FRONTEND_PROJECT_H

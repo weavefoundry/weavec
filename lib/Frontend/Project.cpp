@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -610,6 +611,22 @@ bool findProject(const ProjectQuery &query, Project &project,
 
 unsigned defaultJobs() {
   return std::max(1U, std::thread::hardware_concurrency());
+}
+
+std::string cacheDirectory(llvm::StringRef name) {
+  llvm::SmallString<256> directory;
+  if (const char *given = std::getenv("WEAVEC_CACHE_DIR"))
+    directory = given;
+  else if (llvm::sys::path::cache_directory(directory))
+    llvm::sys::path::append(directory, "weavec");
+  if (directory.empty())
+    return "";
+  llvm::sys::path::append(directory, name);
+  std::ignore = llvm::sys::fs::make_absolute(directory);
+  if (llvm::sys::fs::create_directories(directory) ||
+      llvm::sys::fs::access(directory, llvm::sys::fs::AccessMode::Write))
+    return "";
+  return directory.str().str();
 }
 
 bool runCompilers(const std::string &executable,

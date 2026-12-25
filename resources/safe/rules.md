@@ -229,7 +229,7 @@ Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/).
 
 ## int-to-pointer
 
-An integer does not become a pointer. The one exception is a constant null.
+An integer does not become a pointer. The exceptions are a constant null, and an integer that is only compared with a pointer, as in `mmap(…) == MAP_FAILED`.
 
 ```c rejected
 int *at(unsigned long address) { return (int *)address; }
@@ -273,6 +273,20 @@ double radius(struct shape *s) {
   return ((struct circle *)s)->radius;
 }
 ```
+
+From `void *` to a pointer to pointers, as a comparator does with the elements of an array of strings:
+
+```c accepted
+static int by_text(const void *a, const void *b) {
+  // checked: is a 'char *' there?
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+void sort(const char **WEAVEC_COUNTED_BY(n) names, size_t n) {
+  qsort(names, n, sizeof *names, by_text);
+}
+```
+
+In C++ the pointers are `const`: `*static_cast<const char *const *>(a)`.
 
 Two more are checked: `container_of`, written `(struct d *)((char *)m - offsetof(struct d, f))`, and `void *` to a plain type such as `int *`, whose object must hold no pointer.
 
@@ -392,7 +406,7 @@ void clear(struct item *it) {
 }
 ```
 
-Copy whole objects with `*d = *s`, and clear them with `memset(p, 0, n * sizeof *p)`.
+Copy whole objects with `*d = *s`, clear them with `memset(p, 0, n * sizeof *p)`, and sort them with `qsort(p, n, sizeof *p, compare)`.
 
 ### Objects with a `bool`
 
@@ -1547,13 +1561,15 @@ A string ends at its zero byte. You can index it and move through it as you like
 ```c accepted
 char at(const char *WEAVEC_NULL_TERMINATED s, size_t i) { return s[i]; }
 
-const char *WEAVEC_NULL_TERMINATED skip(const char *WEAVEC_NULL_TERMINATED WEAVEC_LIFETIMEBOUND s) {
+const char *WEAVEC_NULL_TERMINATED skip(const char *WEAVEC_NULL_TERMINATED s WEAVEC_LIFETIMEBOUND) {
   s += strspn(s, " ");
   return s;
 }
 ```
 
-It is an error in two places. Under `-fweavec-safe-bounds=declared` no bound is found, so get the length first: after `size_t n = strlen(s);`, `s` has that length until you assign it again. And in C++, a pointer that `c_str()` returned points inside the library's object, where no bound is found: index the `std::string` or make a `std::string_view`.
+After `size_t n = strlen(s);` nothing has to be found: `s` has that length until you change it, and so does a pointer you step from it, such as `const char *end = s + n;`. A step to where a library call stopped in the same string, such as `s += strcspn(s, ",")`, needs nothing either.
+
+It is an error in two places. Under `-fweavec-safe-bounds=declared` no bound is found, so an index needs one of those. And in C++, a pointer that `c_str()` returned points inside the library's object, where no bound is found: index the `std::string` or make a `std::string_view`.
 
 ```cpp rejected
 #include <string>
@@ -1593,7 +1609,7 @@ The same. The `data()` of a `std::string` is counted, so you can write through i
 
 ## field-address
 
-The address of a pointer field does not leave the function, as an argument, a result or a stored value. Through it, someone could change the pointer without its count, or without its owner knowing.
+The address of a pointer field that owns its block or has a count does not leave the function, as an argument, a result or a stored value. Through it, someone could change the pointer without its count, or without its owner knowing.
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; };
@@ -1601,6 +1617,19 @@ struct node *WEAVEC_OWNED *link(struct node *n) { return &n->next; }
 ```
 
 Pass the struct that holds the field. Or read the field into a local, pass that, and assign the field afterwards.
+
+A field that is neither can be passed for a call to fill in, if the parameter is declared as the field is:
+
+```c accepted
+struct entry { const char *error; int size; };
+static int parse(const char *WEAVEC_NULL_TERMINATED text, const char **error) {
+  *error = *text == '-' ? "negative" : NULL;
+  return atoi(text);
+}
+void fill(struct entry *e, const char *WEAVEC_NULL_TERMINATED text) {
+  e->size = parse(text, &e->error);
+}
+```
 
 ### In C++
 
@@ -2998,6 +3027,25 @@ sign.c:5:1: error: non-void function does not return a value in all control path
 `weavec explain undefined` goes through every item in the standards' lists of undefined behavior.
 
 Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
+
+## exempt
+
+`weavec check --deny-exempt` reports each part of the project that the rules do not cover. The compiler has no such error: these parts compile.
+
+```text
+src/platform.c:14: error: 'read_registers' is exempt from the rules (WEAVEC_GUARDED) [weavec-safe:exempt]
+```
+
+It reports:
+
+- A function marked `WEAVEC_GUARDED` or `WEAVEC_UNSAFE`. Write it as safe code. If only some of it cannot be safe, move that part to a function of its own.
+- A function that nothing marks as safe. Compile the file with `-fweavec-safe`, or write `WEAVEC_SAFE_FILE` after its includes.
+- A file built with `-fno-weavec`.
+- A `WEAVEC_FOREIGN` contract. Nothing compares it with the library it describes, so somebody has to have read both. Put your contracts in one header, or compile the library with WeaveC, which needs none.
+
+Allow what has to stay by its file or directory, so that the check rejects the next one: `weavec check --allow-exempt=src/platform`.
+
+Design: [RFC 0059](/rfcs/0059-check-the-project/).
 
 ## definition-mismatch
 

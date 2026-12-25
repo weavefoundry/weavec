@@ -697,6 +697,11 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
   if (weavec.enabled && weavec.safe)
     promoteSafeWarnings(compiler->getDiagnostics(),
                         !compiler->getLangOpts().CPlusPlus);
+  // RFC 0059 amendment 14: which functions end the program.
+  if (weavec.check)
+    (void)compiler->getDiagnostics().setSeverityForGroup(
+        clang::diag::Flavor::WarningOrError, "missing-noreturn",
+        clang::diag::Severity::Warning);
   // RFC 0048 §1: a cc1 line that did not choose a safe unit's mode.
   weavec.defaultSafeChecks(compiler->getCodeGenOpts().OptimizationLevel > 0);
 
@@ -797,6 +802,7 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
     target.unchecked = safe->unchecked;
     target.defines = safe->definedGlobals;
     target.files = std::move(safe->files);
+    target.safeFile = safe->safeSource;
     if (weavec.check) {
       target.diagnostics = collector.settle(target.errors);
       target.definitions = std::move(safe->definitionRecord);

@@ -17,6 +17,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "weavec/Config/Version.h"
 #include "weavec/Frontend/Command.h"
 #include "weavec/Frontend/EnforcementLedger.h"
 #include "weavec/Frontend/Project.h"
@@ -419,16 +420,28 @@ struct Fixer {
     });
   }
 
-  /// Whether a directive of the file includes weavec.h.
-  static bool includesWeaveC(const std::string &text) {
+  /// Whether a directive of the file includes weavec.h, itself or, to
+  /// `depth`, by a header beside the file.
+  static bool includesWeaveC(const std::string &file, llvm::StringRef text,
+                             unsigned depth = 4) {
     for (llvm::StringRef line : llvm::split(text, '\n')) {
       line = line.trim();
       if (!line.consume_front("#"))
         continue;
       line = line.ltrim();
-      if (line.consume_front("include") &&
-          (line.ltrim().starts_with("<weavec.h>") ||
-           line.ltrim().starts_with("\"weavec.h\"")))
+      if (!line.consume_front("include"))
+        continue;
+      line = line.ltrim();
+      if (line.starts_with("<weavec.h>") || line.starts_with("\"weavec.h\""))
+        return true;
+      if (depth == 0 || !line.consume_front("\""))
+        continue;
+      llvm::SmallString<256> header(llvm::sys::path::parent_path(file));
+      llvm::sys::path::append(header,
+                              line.take_until([](char c) { return c == '"'; }));
+      if (auto read = llvm::MemoryBuffer::getFile(header);
+          read &&
+          includesWeaveC(header.str().str(), (*read)->getBuffer(), depth - 1))
         return true;
     }
     return false;
@@ -461,7 +474,7 @@ struct Fixer {
                a.second.removed == b.second.removed;
       };
       edits.erase(std::ranges::unique(edits, same).begin(), edits.end());
-      if (include.contains(file) && !includesWeaveC(texts[file]))
+      if (include.contains(file) && !includesWeaveC(file, texts[file]))
         edits.push_back({includeAt(texts[file], edits.front().first),
                          {.offset = 0,
                           .text = "#include <weavec.h>\n",
@@ -694,10 +707,10 @@ struct Fixer {
     for (const std::string &file : ready()) {
       if (!load(file) || !unchanged(file) || marks(texts[file]))
         continue;
-      const std::string text =
-          std::string(includesWeaveC(texts[file]) ? ""
-                                                  : "#include <weavec.h>\n") +
-          "WEAVEC_SAFE_FILE\n";
+      const std::string text = std::string(includesWeaveC(file, texts[file])
+                                               ? ""
+                                               : "#include <weavec.h>\n") +
+                               "WEAVEC_SAFE_FILE\n";
       insert(file, {{includeAt(texts[file]),
                      {.offset = 0, .text = text, .key = "mark"}}});
       marked.push_back(file);
@@ -869,11 +882,16 @@ int runFix(llvm::ArrayRef<const char *> operands,
     work = llvm::sys::path::parent_path(first);
     llvm::sys::path::append(work, "weavec-fix");
   } else if (!project.database.empty()) {
-    work = llvm::sys::path::parent_path(project.database);
-    llvm::sys::path::append(work, "weavec-fix");
-  } else {
+    // RFC 0059 amendment 13: a project's in the cache, by its database, with
+    // nothing left among its files.
+    work = cacheDirectory("fix-" WEAVEC_VERSION_STRING "/" +
+                          llvm::utohexstr(llvm::xxh3_64bits(project.database),
+                                          /*LowerCase=*/true));
+  }
+  if (work.empty()) {
     std::ignore = llvm::sys::fs::createUniqueDirectory("weavec-fix", work);
   }
+  const bool own = paths.empty();
   // Absolute: the compiles run in their own directories.
   std::ignore = llvm::sys::fs::make_absolute(work);
   std::ignore = llvm::sys::fs::create_directories(work);
@@ -925,6 +943,11 @@ int runFix(llvm::ArrayRef<const char *> operands,
   // rules last left them (one ledger the audit reads) and the log.
   const std::string log = fixer.work + "/weavec-fix.json";
   const auto leave = [&](int status) {
+    // A project's compiles are read, and in nobody's way.
+    if (own)
+      for (unsigned run = 1; run <= fixer.run; ++run)
+        std::ignore = llvm::sys::fs::remove_directories(fixer.work + "/run-" +
+                                                        std::to_string(run));
     llvm::json::Array latest;
     for (auto &[key, unit] : fixer.units)
       latest.push_back(unit.raw);
@@ -1121,16 +1144,22 @@ int runFix(llvm::ArrayRef<const char *> operands,
       llvm::outs() << ": " << choice << " with a choice or a withdrawn fix, "
                    << none << " with no fix";
     llvm::outs() << '\n';
+    // The number is no measure of the work: say so where it looks like harm.
+    if (after.size() > before)
+      llvm::outs() << "weavec: fix: there are more errors because the rules "
+                      "now know who owns what, and follow it into the code "
+                      "that uses it\n";
   }
   llvm::outs() << "weavec: fix: ";
+  const std::string audit =
+      "'weavec audit " + shownPath(fixer.work) + "/ledger'";
   if (after.empty() && !fixer.bounds)
     llvm::outs() << "nothing is left; ";
-  else if (paths.empty())
-    llvm::outs() << "'weavec " << (fixer.bounds ? "audit" : "check")
-                 << "' prints what is left; ";
+  else if (paths.empty() && !fixer.bounds)
+    llvm::outs() << "'weavec check' prints what is left, and " << audit
+                 << " sorts it by the decision it needs; ";
   else
-    llvm::outs() << "'weavec audit " << shownPath(fixer.work)
-                 << "/ledger' prints what is left; ";
+    llvm::outs() << audit << " prints what is left; ";
   llvm::outs() << shownPath(log) << " is the log\n";
   return leave(0);
 }

@@ -34,9 +34,9 @@ void show(const std::string &text, long n) {
 // A format that nothing can compare with its arguments; one a function takes
 // is compared where that function is called.
 void later(const char *format, long n) {
-  std::printf(format, n); // expected-error {{format string is not a string literal}}
+  std::printf(format, n); // expected-error {{adding the 'format(printf, 1, 2)' attribute to the declaration of 'later'}}
 }
-// CHECK: [-Werror,-Wformat-nonliteral]
+// CHECK: [-Werror,-Wmissing-format-attribute]
 __attribute__((format(printf, 1, 0))) void forward(const char *format, long);
 void chosen(bool hex, long n) {
   const char *const format = hex ? "%lx\n" : "%ld\n";
