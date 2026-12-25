@@ -1971,6 +1971,14 @@ conversion agents reported (S7). They override the body.
     and so the call was given a list whose head had moved. Where a call takes
     the block of a local out of its place and leaves it to the caller, the local
     borrows until then. Test `test/Safe/ownership-unlinked-first.c`.
+96. **What an init function sets (amendment 25).** `chunk_init(c)` was no
+    start of a struct where one of its members is set by another init
+    (`array_init(&c->constants);`), by a function it hands the struct to
+    (`reset(vm);`), or not at all, as a buffer is left (`char line[256];`), and
+    each owner that it cleared was reported. Such members now count as set; an
+    array of owners has to be set. What an init of another file leaves in a
+    member is as null as it was: a leak is not reported where it is not. Test
+    `test/Safe/ownership-initialize-parts.c`.
 
 ## Measured gates
 

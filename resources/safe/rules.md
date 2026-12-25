@@ -1749,11 +1749,12 @@ The same. The `data()` of a `std::string` is counted, so you can write through i
 
 ## field-address
 
-The address of a pointer field does not leave the function as a result or a stored value, and as an argument only for a parameter that is declared as the field is. The address of a field with a count does not leave at all. Through it, someone could change the pointer without its count, or without its owner knowing.
+The address of a pointer field is not stored in memory, and is an argument only for a parameter that is declared as the field is. The address of a field with a count does not leave at all. Through it, someone could change the pointer without its count, or without its owner knowing.
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; };
-struct node *WEAVEC_OWNED *link(struct node *n) { return &n->next; }
+struct walk { struct node *WEAVEC_OWNED *link; };
+void start(struct walk *w, struct node *WEAVEC_ESCAPES n) { w->link = &n->next; }
 ```
 
 Pass the struct that holds the field. Or read the field into a local, pass that, and assign the field afterwards.
@@ -1781,6 +1782,19 @@ static void push(struct node *WEAVEC_OWNED *head, struct node *WEAVEC_OWNED n) {
   *head = n;
 }
 void add(struct list *l, struct node *WEAVEC_OWNED n) { push(&l->head, n); }
+```
+
+A function may return the address of an owner, as a lookup in a hash table does with the link that it found. Its caller then releases or replaces what is there. A declaration in a header says `WEAVEC_LIFETIMEBOUND` after the name of the parameter that the result points into:
+
+```c accepted
+struct node { int key; struct node *WEAVEC_OWNED next; };
+struct list { struct node *WEAVEC_OWNED head; };
+struct node *WEAVEC_OWNED *find(struct list *l WEAVEC_LIFETIMEBOUND, int key) {
+  struct node *WEAVEC_OWNED *link = &l->head;
+  while (*link && (*link)->key != key)
+    link = &(*link)->next;
+  return link;
+}
 ```
 
 ### In C++

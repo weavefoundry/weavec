@@ -8535,12 +8535,32 @@ private:
     }
   }
 
-  /// Amendment 25: finds the parameters whose whole struct the function
-  /// sets: cleared or assigned as one, or each member assigned.
-  void findInitialized(const clang::Stmt *body) {
-    llvm::DenseMap<const clang::ParmVarDecl *,
-                   llvm::SmallPtrSet<const clang::FieldDecl *, 8>>
-        set;
+  /// Visits the statements that `body` runs whatever path it takes. (`if
+  /// (!q->tail) q->head = n;` is no start.)
+  static void
+  forEachAlways(const clang::Stmt *body,
+                llvm::function_ref<void(const clang::Stmt *)> visit) {
+    if (body == nullptr)
+      return;
+    visit(body);
+    if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(body)) {
+      forEachAlways(branch->getCond(), visit);
+      return;
+    }
+    if (llvm::isa<clang::SwitchStmt, clang::WhileStmt,
+                  clang::AbstractConditionalOperator>(body))
+      return;
+    for (const clang::Stmt *child : body->children())
+      forEachAlways(child, visit);
+  }
+
+  using FieldSet = llvm::SmallPtrSet<const clang::FieldDecl *, 8>;
+  /// Amendment 25: the members of the struct a parameter points to that `body`
+  /// sets: cleared or assigned as one, each assigned, or started by a call
+  /// that is given its address or the parameter (amendment 96).
+  void findSet(const clang::Stmt *body,
+               llvm::DenseMap<const clang::ParmVarDecl *, FieldSet> &set,
+               unsigned depth = 0) const {
     const auto parameterOfPointer =
         [&](const clang::Expr *pointer) -> const clang::ParmVarDecl * {
       const auto *reference =
@@ -8561,51 +8581,10 @@ private:
       for (const clang::FieldDecl *field : record->fields())
         set[&parameter].insert(field);
     };
-    // (Whatever path is taken: `if (!q->tail) q->head = n;` is no start.)
-    const auto always = [&](const clang::Stmt *statement) {
-      const clang::Stmt *at = statement;
-      while (at != body) {
-        const clang::Stmt *parent = parents.getParent(at);
-        if (parent == nullptr)
-          return false;
-        if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(parent);
-            branch != nullptr && branch->getCond() != at)
-          return false;
-        if (llvm::isa<clang::SwitchStmt, clang::WhileStmt,
-                      clang::AbstractConditionalOperator>(parent))
-          return false;
-        at = parent;
-      }
-      return true;
-    };
-    forEachStatement(body, [&](const clang::Stmt *statement) {
-      if (!llvm::isa<clang::CallExpr, clang::BinaryOperator>(statement) ||
-          !always(statement))
-        return;
-      const auto *call = llvm::dyn_cast<clang::CallExpr>(statement);
-      if (call != nullptr && isFill(*call) && call->getNumArgs() > 0) {
-        const clang::Expr *given = call->getArg(0)->IgnoreParenCasts();
-        if (const clang::ParmVarDecl *parameter = parameterOfPointer(given))
-          whole(*parameter);
-        // `memset(s->name, 0, sizeof s->name)`: an array member.
-        if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(given))
-          if (const clang::ParmVarDecl *parameter =
-                  parameterOfPointer(member->getBase()))
-            if (const auto *field =
-                    llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl()))
-              set[parameter].insert(field);
-        return;
-      }
-      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
-      if (assign == nullptr || assign->getOpcode() != clang::BO_Assign)
-        return;
-      const clang::Expr *target = assign->getLHS()->IgnoreParens();
-      if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(target);
-          unary != nullptr && unary->getOpcode() == clang::UO_Deref)
-        if (const clang::ParmVarDecl *parameter =
-                parameterOfPointer(unary->getSubExpr()))
-          whole(*parameter);
-      // (`s->at.x = 0;` and `s->slots[i] = 0;` set a part of a member.)
+    // The member of a parameter's struct that `target` is, or is a part of.
+    // (`s->at.x = 0;` and `s->slots[i] = 0;` set a part of one.)
+    const auto part = [&](const clang::Expr *target) {
+      target = target->IgnoreParens();
       while (true) {
         if (const auto *subscript =
                 llvm::dyn_cast<clang::ArraySubscriptExpr>(target)) {
@@ -8626,7 +8605,65 @@ private:
         }
         target = member->getBase()->IgnoreParenImpCasts();
       }
+    };
+    const auto called = [&](const clang::CallExpr &call) {
+      if (isFill(call) && call.getNumArgs() > 0) {
+        const clang::Expr *given = call.getArg(0)->IgnoreParenCasts();
+        if (const clang::ParmVarDecl *parameter = parameterOfPointer(given))
+          whole(*parameter);
+        // `memset(s->name, 0, sizeof s->name)`: an array member.
+        else if (llvm::isa<clang::MemberExpr>(given))
+          part(given);
+        return;
+      }
+      const clang::FunctionDecl *callee = call.getDirectCallee();
+      const clang::FunctionDecl *definition = definitionOf(callee);
+      for (unsigned i = 0; callee != nullptr && i < call.getNumArgs() &&
+                           i < callee->getNumParams();
+           ++i) {
+        const clang::Expr *given = call.getArg(i)->IgnoreParenCasts();
+        const clang::QualType type = callee->getParamDecl(i)->getType();
+        if (!type->isPointerType() || type->getPointeeType().isConstQualified())
+          continue;
+        // (`array_init(&t->names);`)
+        if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(given);
+            address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+          part(address->getSubExpr());
+        // (`reset(vm);`)
+        const clang::ParmVarDecl *parameter = parameterOfPointer(given);
+        if (parameter == nullptr || definition == nullptr || depth > 2 ||
+            i >= definition->getNumParams())
+          continue;
+        llvm::DenseMap<const clang::ParmVarDecl *, FieldSet> inside;
+        findSet(definition->getBody(), inside, depth + 1);
+        for (const clang::FieldDecl *field :
+             inside.lookup(definition->getParamDecl(i)))
+          set[parameter].insert(field);
+      }
+    };
+    forEachAlways(body, [&](const clang::Stmt *statement) {
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
+        called(*call);
+        return;
+      }
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+      if (assign == nullptr || assign->getOpcode() != clang::BO_Assign)
+        return;
+      const clang::Expr *target = assign->getLHS()->IgnoreParens();
+      if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(target);
+          unary != nullptr && unary->getOpcode() == clang::UO_Deref)
+        if (const clang::ParmVarDecl *parameter =
+                parameterOfPointer(unary->getSubExpr()))
+          whole(*parameter);
+      part(target);
     });
+  }
+
+  /// Amendment 25: finds the parameters whose whole struct the function
+  /// sets. (An array that holds no owner may stay as it is.)
+  void findInitialized(const clang::Stmt *body) {
+    llvm::DenseMap<const clang::ParmVarDecl *, FieldSet> set;
+    findSet(body, set);
     for (const auto &[parameter, fields] : set)
       if (!reassigned.contains(parameter) && !addressed.contains(parameter) &&
           llvm::all_of(parameter->getType()
@@ -8635,6 +8672,8 @@ private:
                            ->fields(),
                        [&, &fields = fields](const clang::FieldDecl *field) {
                          return field->isUnnamedBitField() ||
+                                (field->getType()->isConstantArrayType() &&
+                                 !holdsOwners(field->getType())) ||
                                 fields.contains(field);
                        }))
         initialized.insert(parameter);
@@ -12457,6 +12496,23 @@ private:
                      .emptied = emptied};
   }
 
+  /// Amendment 96: whether `known`, an owner in a struct that this function
+  /// initializes, is as a function of another file, which was given its struct,
+  /// left it: as null as it was, if that one starts a struct too.
+  [[nodiscard]] bool
+  startedElsewhere(const clang::ParmVarDecl &parameter,
+                   std::map<Place, OwnerState>::const_iterator known,
+                   const Flow &flow) const {
+    if (!initialized.contains(&parameter) || known == flow.owners.end() ||
+        (known->second.bits & (StateMoved | StatePending)) != 0)
+      return false;
+    const auto *call =
+        llvm::dyn_cast_or_null<clang::CallExpr>(known->second.since);
+    return call != nullptr && call->getDirectCallee() != nullptr &&
+           definitionOf(call->getDirectCallee()) == nullptr &&
+           rowOf(*call).entry == nullptr && !returnsOwner(*call);
+  }
+
   /// The results with which `call` leaves the owner at `path` below its
   /// argument null (one it never returns is one of them). With `empty`, the
   /// owner was null before the call.
@@ -12891,7 +12947,8 @@ private:
                 (followed.contains(parameter) &&
                  (known == taken.owners.end() ||
                   (known->second.untold &&
-                   (known->second.bits & (StateMoved | StatePending)) == 0))))
+                   (known->second.bits & (StateMoved | StatePending)) == 0))) ||
+                startedElsewhere(*parameter, known, taken))
               untouched.insert(path);
             if (null)
               nulls.insert(std::move(path));
