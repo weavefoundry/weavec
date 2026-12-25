@@ -1474,7 +1474,8 @@ building it and from what the gates found. They override the body.
     address 42. In safe code a format is a literal, a choice between
     literals, or a parameter its function's `format` attribute names, whose
     callers are compared instead. (Of a function's own parameter Clang says it
-    as `-Wmissing-format-attribute`, with the attribute to write.)
+    as `-Wmissing-format-attribute`, which RFC 0041 amendment 29 reports as
+    the rule `variadic`, with the attribute to write.)
 23. **C's `bool` is spelled in one way in a record (§5.1).** Clang prints it
     `_Bool` in C until the unit has made it consider a diagnostic, and then
     as `<stdbool.h>` has it, so two units with one header disagreed on each

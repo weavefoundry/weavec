@@ -53,3 +53,24 @@ int sum(int count, ...) {
   print();
   va_end(args);
 }
+// RFC 0041 amendment 29: the format that nothing compares, of a member, a
+// template and a lambda.
+struct Sink {
+  void line(const char *text, ...) {
+    va_list args;
+    va_start(args, text);
+    std::vprintf(text, args); // expected-error {{'text' is a format, and nothing compares it with the arguments that the callers of 'line' give [weavec-safe:variadic]}}
+    va_end(args);
+  }
+};
+template <typename T> void one(const char *text, T value) {
+  std::printf(text, value); // expected-error {{the callers of 'one' give [weavec-safe:variadic]}}
+}
+void numbers(Sink &sink) {
+  sink.line("%d\n", 1);
+  one("%d\n", 1);
+  const auto print = [](const char *text, int value) {
+    std::printf(text, value); // expected-error {{the callers of this lambda give [weavec-safe:variadic]}}
+  };
+  print("%d\n", 1);
+}

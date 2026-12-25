@@ -46,6 +46,8 @@
 namespace clang {
 class ASTConsumer;
 class CompilerInstance;
+class DiagnosticsEngine;
+class FunctionDecl;
 } // namespace clang
 
 namespace weavec::core {
@@ -363,6 +365,18 @@ struct SafeUnit {
   std::map<unsigned, unsigned> safeFiles;
   /// Whether the unit's own source is one.
   bool safeSource = false;
+  /// RFC 0041 amendment 29: a function that reads arguments by a format its
+  /// callers give, and has no attribute that says so: what Clang said, where
+  /// (a location of the unit's).
+  struct MissingFormat {
+    const clang::FunctionDecl *function = nullptr;
+    unsigned at = 0;
+    /// `format(printf, 2, 3)`, and its numbers.
+    std::string attribute;
+    unsigned format = 0;
+    unsigned first = 0;
+  };
+  std::vector<MissingFormat> missingFormats;
   /// RFC 0042 §10: each function the unit defines outside system headers,
   /// its tier (`safe`, `guarded`, `unsafe`; RFC 0043 amendment 17:
   /// `unsettled`), file and line.
@@ -561,6 +575,12 @@ createSafeChecker(clang::CompilerInstance &compiler,
 /// WEAVEC_SAFE_FILE expands to, on the compiler's preprocessor.
 void addSafeFilePragma(const clang::CompilerInstance &compiler,
                        std::shared_ptr<SafeUnit> unit);
+
+/// RFC 0041 amendment 29: from here on, what Clang says of a function that
+/// takes a format and does not declare it goes to `unit`, for the rule
+/// `variadic` to report with its fix.
+void collectMissingFormats(clang::DiagnosticsEngine &diagnostics,
+                           SafeUnit &unit);
 
 } // namespace weavec::frontend
 

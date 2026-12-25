@@ -159,6 +159,24 @@ static bool signalFlag(clang::QualType type, const clang::ASTContext &ast) {
       }
       break;
     }
+  // `std::atomic`, by the member that says it takes no lock (which libc++
+  // declares in a base of it).
+  const auto lockFree = [](const clang::CXXRecordDecl *from,
+                           const auto &self) -> bool {
+    from = from != nullptr ? from->getDefinition() : nullptr;
+    return from != nullptr &&
+           (llvm::any_of(from->decls(),
+                         [](const clang::Decl *member) {
+                           const auto *named =
+                               llvm::dyn_cast<clang::VarDecl>(member);
+                           return named != nullptr &&
+                                  named->getName() == "is_always_lock_free";
+                         }) ||
+            llvm::any_of(
+                from->bases(), [&](const clang::CXXBaseSpecifier &base) {
+                  return self(base.getType()->getAsCXXRecordDecl(), self);
+                }));
+  };
   clang::QualType held;
   if (const auto *atomic = type->getAs<clang::AtomicType>())
     held = atomic->getValueType();
@@ -166,13 +184,7 @@ static bool signalFlag(clang::QualType type, const clang::ASTContext &ast) {
                llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
                    type->getAsCXXRecordDecl());
            record != nullptr && record->isInStdNamespace() &&
-           llvm::any_of(record->decls(),
-                        [](const clang::Decl *member) {
-                          const auto *named =
-                              llvm::dyn_cast<clang::VarDecl>(member);
-                          return named != nullptr &&
-                                 named->getName() == "is_always_lock_free";
-                        }) &&
+           lockFree(record, lockFree) &&
            record->getTemplateArgs().size() == 1 &&
            record->getTemplateArgs()[0].getKind() ==
                clang::TemplateArgument::Type)
@@ -327,15 +339,30 @@ static bool plainAction(const clang::VarDecl &action,
         llvm::isa<clang::UnaryExprOrTypeTraitExpr>(statement))
       return true;
     if (const auto *assigned = llvm::dyn_cast<clang::BinaryOperator>(statement);
-        assigned != nullptr && assigned->isAssignmentOp() &&
-        isAction(assigned->getLHS())) {
+        assigned != nullptr && assigned->isAssignmentOp()) {
+      const clang::Expr *target = assigned->getLHS()->IgnoreParenImpCasts();
+      // (`*(&action.sa_mask) = 0`: Darwin's `sigemptyset`.)
+      if (const auto *pointee = llvm::dyn_cast<clang::UnaryOperator>(target);
+          pointee != nullptr && pointee->getOpcode() == clang::UO_Deref)
+        if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+                pointee->getSubExpr()->IgnoreParenImpCasts());
+            address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+          target = address->getSubExpr();
+      if (!isAction(target))
+        return self(assigned->getLHS(), self) && self(assigned->getRHS(), self);
       const clang::QualType type = assigned->getLHS()->getType();
       if (type->isRecordType() || (type->isFunctionPointerType() &&
                                    !plainHandler(assigned->getRHS(), ast)))
         return false;
       return self(assigned->getRHS(), self);
     }
-    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement);
+    const auto *called = llvm::dyn_cast<clang::CallExpr>(statement);
+    // (`memset(&action, …)` is made with one where it is fortified; it
+    // evaluates nothing.)
+    if (called != nullptr &&
+        called->getBuiltinCallee() == clang::Builtin::BI__builtin_object_size)
+      return true;
+    if (const auto *call = called;
         call != nullptr && call->getDirectCallee() != nullptr &&
         libraryRowOf(*call->getDirectCallee(), call->getNumArgs()))
       return llvm::all_of(call->arguments(), [&](const clang::Expr *argument) {
