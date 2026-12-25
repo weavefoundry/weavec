@@ -1099,6 +1099,24 @@ building it and from what S0 and the gates found. They override the body.
     steps no reference. The mark recorded before inlining (amendment 20) is
     also found to have its store when the comparison is between the two; both
     were made. Test `test/Guards/ir-refs.c`.
+23. **An owner that no member names is a link, in Safe C** (§4.1).
+    `items[n++] = p`, with `items` a local array of owners, and `*link = p`,
+    with `link` the address of one, marked `p`'s block: only the annotation of
+    a member said that a place is an owner. The rules know it of every place
+    they follow, and tell the code generator, by a mark around the value
+    (`__weavec.given`), that this store is an owner's. A bound that a call
+    passes beside its argument (RFC 0056 §5) is not a reference either, and
+    is not marked.
+
+    The monitor had the same gap from the other side. The type of an array of
+    pointers does not say whether it is one of owners, so that
+    `for (…) free(a[i]); free(a);` reported `unmarked-reference` when a sweep
+    came between, although nothing was wrong. Under `verify`, a store of an
+    owner in a unit of C now leaves a note of its own in the map (4, where no
+    mark is). It is no reference; a block released with it is watched, and an
+    element of an array of pointers that points to it is taken for the owner.
+    A member is still judged by its declaration. Tests
+    `test/Guards/ir-refs.c`, `refs-owned-array.c`.
 
 ## Measured gates
 

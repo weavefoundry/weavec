@@ -6830,6 +6830,48 @@ private:
                              : nullptr;
   }
 
+  /// Amendment 97: whether `array` is a local array that `block` declares and
+  /// that nothing after its statement `loop` names: what its elements still
+  /// hold ends with it. It is only indexed, or lent to a call: no pointer to
+  /// it is left.
+  [[nodiscard]] bool endsUnread(const clang::CompoundStmt &block,
+                                clang::CompoundStmt::const_body_iterator loop,
+                                const clang::Expr *array) const {
+    const auto *named =
+        llvm::dyn_cast<clang::DeclRefExpr>(array->IgnoreParenImpCasts());
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    if (variable == nullptr || !variable->hasLocalStorage() ||
+        !variable->getType()->isConstantArrayType() ||
+        llvm::none_of(block.body(), [&](const clang::Stmt *each) {
+          const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each);
+          return declared != nullptr &&
+                 llvm::is_contained(declared->decls(), variable);
+        }))
+      return false;
+    bool unread = true;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      if (llvm::isa<clang::GotoStmt, clang::IndirectGotoStmt>(each))
+        unread = false;
+      const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(each);
+      if (use == nullptr || use->getDecl() != variable)
+        return;
+      const clang::Stmt *above = parents.getParentIgnoreParenImpCasts(
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          const_cast<clang::DeclRefExpr *>(use));
+      unread = unread &&
+               llvm::isa_and_nonnull<clang::ArraySubscriptExpr, clang::CallExpr,
+                                     clang::UnaryExprOrTypeTraitExpr>(above);
+    });
+    for (++loop; unread && loop != block.body_end(); ++loop)
+      forEachStatement(*loop, [&](const clang::Stmt *each) {
+        const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(each);
+        unread = unread && (use == nullptr || use->getDecl() != variable);
+      });
+    return unread;
+  }
+
   /// Whether what follows `loop` releases `array` before anything reads
   /// `slot` again.
   [[nodiscard]] bool releasedAfter(const clang::Stmt *loop,
@@ -6840,6 +6882,8 @@ private:
     if (outer == nullptr)
       return false;
     const auto *next = llvm::find(outer->body(), loop);
+    if (endsUnread(*outer, next, array))
+      return true;
     for (++next; next != outer->body_end(); ++next) {
       if (const clang::Expr *released = releasedBy(*next))
         return sameSlot(array, released) ||
@@ -13078,6 +13122,11 @@ private:
       return;
     }
     if (destination.owner) {
+      // (RFC 0058 amendment 23: the store is a link's.)
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(by);
+          emit && summary == nullptr && assign != nullptr &&
+          !destination.place.path.empty())
+        unit.gives.push_back(assign);
       storeOwner(flow, destination, target, source, by, /*drop=*/true);
       if (destination.place.path.empty())
         loosen(flow, destination.place);

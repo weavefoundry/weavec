@@ -159,6 +159,12 @@ inline constexpr llvm::StringLiteral StartsMarker = "__weavec.starts";
 /// the rules find that this takes `n` out of `l->head` (SafeUnit::unlinked),
 /// GuardInsert compares the two first (`owner-leak`).
 inline constexpr llvm::StringLiteral UnlinksMarker = "__weavec.unlinks";
+/// RFC 0058 amendment 23: `ptr __weavec.given(ptr value, i64 index)`, which
+/// the checker puts around `p` in `a[i] = p` and `*link = p`: where the rules
+/// find that the place is an owner (SafeUnit::given), the store is a link's.
+inline constexpr llvm::StringLiteral GivenMarker = "__weavec.given";
+/// The metadata of such a store, until its fact is recorded.
+inline constexpr llvm::StringLiteral GivenMetadata = "weavec.given";
 /// RFC 0062: `ptr __weavec.change(ptr value, i64 index)`, which the checker
 /// puts on the called function of a call, or on the pointer it releases, and
 /// on a pointer that is read out of an owner's place: `SafeUnit::unfollowed`
@@ -588,6 +594,10 @@ struct SafeUnit {
   std::vector<MovedElements> movedElements;
   std::vector<const clang::CallExpr *> closes;
   std::vector<const clang::BinaryOperator *> unlinks;
+  /// RFC 0058 amendment 23: for each `__weavec.given` mark, whether the place
+  /// is an owner; `gives`, the assignments that the rules found to be such.
+  std::vector<std::uint8_t> given;
+  std::vector<const clang::BinaryOperator *> gives;
   /// RFC 0062: what a `__weavec.change` mark names. Nothing held nor
   /// `kept`: the mark is taken out.
   struct Unfollowed {

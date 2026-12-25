@@ -2133,6 +2133,24 @@ static void testReallocKeepsType(void) {
   shortPathsBack(saved);
 }
 
+static void testTypedStrings(void) {
+  /* RFC 0045 amendment 23: the typed `strdup` and `strndup` give blocks of
+   * their pool, of the string's size and its zero. */
+  const ShortPaths saved = shortPathsOn();
+  char *p = (char *)opaque(__weavec_rt_strdup_typed("a longer string", &poolD));
+  char *q;
+  CHECK(p != NULL && strcmp(p, "a longer string") == 0);
+  CHECK(addressable(p, 16) && !addressable(p, 17));
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  q = (char *)opaque(__weavec_rt_strndup_typed("a longer string!", 15, &poolD));
+  CHECK(q == p && strcmp(q, "a longer string") == 0 && !addressable(q, 17));
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  q = (char *)opaque(__weavec_rt_strndup_typed("ab", SIZE_MAX, &poolD));
+  CHECK(q != NULL && strcmp(q, "ab") == 0 && !addressable(q, 4));
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  shortPathsBack(saved);
+}
+
 /* RFC 0055 section 4, G8: blocks one thread takes and another gives back
  * move through the pool's shared list; none is handed out twice. */
 enum { Crossing = 4096 };
@@ -3384,6 +3402,7 @@ static const struct {
     {"entries-odd-room", testEntriesOddRoom},
     {"entries-across-threads", testEntriesAcrossThreads},
     {"realloc-keeps-type", testReallocKeepsType},
+    {"typed-strings", testTypedStrings},
     {"marks-referenced-waits", testMarksReferencedWaits},
     {"marks-large-blocks", testMarksLargeBlocks},
     {"held-types", testHeldTypes},

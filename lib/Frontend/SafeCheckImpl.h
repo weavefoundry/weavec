@@ -417,6 +417,11 @@ struct OwnerSummaries {
 void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
                        const RuleReport &report, FixPlanner *fixes);
 
+/// RFC 0043 amendment 97 (SafeElements.cpp): the local arrays whose elements
+/// `function` releases are arrays of owners; their types say so from here on
+/// (a second call finds nothing new).
+void findElementOwners(clang::FunctionDecl &function);
+
 /// RFC 0043: ownership's rules (§3) for one safe function's body.
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
                     SafeUnit &unit, const RuleReport &report,

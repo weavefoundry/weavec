@@ -5762,6 +5762,17 @@ public:
         pointersAt(function->getReturnType(), 0, ast,
                    out->resultPointers[function->getName()]);
     }
+    // (Done where the unit's code is made too, `markTypes`; a check of the
+    // syntax makes none.)
+    if (!ast.getLangOpts().CPlusPlus) {
+      for (const clang::FunctionDecl *function : safe)
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+        findElementOwners(const_cast<clang::FunctionDecl &>(*function));
+      if (out->survey)
+        for (const auto &[function, index] : guarded)
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          findElementOwners(const_cast<clang::FunctionDecl &>(*function));
+    }
     if (!safe.empty() || (out->survey && !guarded.empty()))
       checkGlobalInits(ast.getTranslationUnitDecl(), ast,
                        /*surveyed=*/safe.empty());
@@ -5904,6 +5915,8 @@ private:
         ast.getSourceManager().isInSystemHeader(function.getLocation()))
       return;
     const bool safe = safeToMark(function);
+    if (safe && !ast.getLangOpts().CPlusPlus)
+      findElementOwners(function);
     if (!typeMarks) {
       typeMarks = std::make_unique<TypeMarks>(function.getASTContext(), *out);
       if (compiler.hasSema())
@@ -5949,6 +5962,9 @@ private:
     for (const clang::BinaryOperator *assign : out->unlinks)
       typeMarks->compare(*assign);
     out->unlinks.clear();
+    for (const clang::BinaryOperator *assign : out->gives)
+      typeMarks->given(*assign);
+    out->gives.clear();
     for (const clang::CallExpr *copy : out->closes)
       typeMarks->closes(*copy);
     out->closes.clear();

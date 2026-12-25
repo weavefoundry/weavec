@@ -1266,6 +1266,22 @@ building it and from what S0 and the gates found. They override the body.
     and AArch64, and says nothing where it does not know them (an over-aligned
     or packed struct, a `long double` or a vector in it). Test
     `test/Guards/safe-split-arguments.c`.
+53. **Answers about globals are kept too (§3).** A question about a string
+    literal or a table searches the registered globals, which is the slowest
+    row (G3), and the answer does not change until an image is unloaded. Each
+    thread keeps the last 128 such answers, by address and element type, with
+    the number of the registry's changes. They are in the mapping that holds
+    the thread's recorded locals: the thread-local storage of a library that a
+    program loads with `dlopen` is too small for them.
+
+    Two more locals stay out of the runtime's way. One whose address the
+    compiler takes for its own comparison (RFC 0043, amendment 70) is no longer
+    recorded for it, so that a loop that frees a list pushes no record. And an
+    argument of a function with `...` is matched with its parameter again, so
+    that `char line[32]; snprintf(line, sizeof line, …)` stays on the stack;
+    since amendment 51 such a function's arguments matched nothing, and the
+    buffer was a heap block. Tests `test/Guards/ir-plain-frames.c`,
+    `found-bounds-kept.c`.
 
 ## Measured gates
 

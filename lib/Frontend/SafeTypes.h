@@ -234,6 +234,10 @@ public:
   void compare(const clang::MemberExpr &member);
   /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
   void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
+  /// RFC 0058 amendment 23: `assign`'s value is marked; `given`, once the
+  /// rules find that its place is an owner.
+  void gives(clang::BinaryOperator &assign);
+  void given(const clang::BinaryOperator &assign);
   void compare(const clang::BinaryOperator &assign);
   /// RFC 0062: `*slot` is a pointer: `mark(pointer)`.
   void kept(clang::Stmt **slot, std::uint64_t index);
@@ -271,6 +275,8 @@ private:
   llvm::DenseMap<const clang::MemberExpr *, std::size_t> links;
   /// The same of `SafeUnit::unlinked`.
   llvm::DenseMap<const clang::BinaryOperator *, std::size_t> unlinked;
+  /// The index in SafeUnit::given of an assignment's mark.
+  llvm::DenseMap<const clang::BinaryOperator *, std::size_t> giving;
   /// The same of `SafeUnit::movedElements`.
   llvm::DenseMap<const clang::CallExpr *, std::size_t> copies;
   clang::FunctionDecl *marker(llvm::StringRef name);

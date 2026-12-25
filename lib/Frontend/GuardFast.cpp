@@ -187,6 +187,13 @@ bool arrayNew(const llvm::CallBase &call) {
          (row->typedFlags & 3U) == 2;
 }
 
+/// Whether `call`'s row says that it gives blocks of `char` (`strdup`).
+static bool charBlocks(const llvm::CallBase &call) {
+  const core::LibraryEntry *row = typedRow(call);
+  return row != nullptr &&
+         (row->typedFlags & core::LibraryEntry::CharBlocks) != 0;
+}
+
 /// Why an allocation a fast unit's code makes is not typed: a row that
 /// gives an owner without a typed form.
 static llvm::StringRef untypedReason(const llvm::CallBase &call) {
@@ -263,31 +270,34 @@ static void markAllocations(ModuleContext &module, llvm::Module &ir) {
       for (llvm::Instruction &instruction : block)
         if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
             call != nullptr &&
-            call->hasMetadata(llvm::LLVMContext::MD_alloc_token))
+            (call->hasMetadata(llvm::LLVMContext::MD_alloc_token) ||
+             charBlocks(*call)))
           calls.push_back(call);
   for (llvm::CallBase *call : calls) {
     const llvm::MDNode *token =
         call->getMetadata(llvm::LLVMContext::MD_alloc_token);
     call->setMetadata(llvm::LLVMContext::MD_alloc_token, nullptr);
     const core::LibraryEntry *row = typedRow(*call);
-    const auto *name =
-        token->getNumOperands() != 0
-            ? llvm::dyn_cast<llvm::MDString>(token->getOperand(0))
-            : nullptr;
+    llvm::StringRef type;
+    if (charBlocks(*call))
+      type = "char";
+    else if (token->getNumOperands() != 0)
+      if (const auto *name =
+              llvm::dyn_cast<llvm::MDString>(token->getOperand(0)))
+        type = name->getString();
     // A type the name does not tell from another of the unit's stays
     // untyped: its block never goes back to a pool.
-    if (row == nullptr || name == nullptr ||
-        !typeIdentified(module, name->getString()))
+    if (row == nullptr || !typeIdentified(module, type))
       continue;
     // An array `new`, which may put a cookie before its elements, apart.
     const bool array = arrayNew(*call);
     // RFC 0054 §1.2: with the type's layout, which the block records,
     // unless a cookie comes before its elements.
-    llvm::GlobalVariable *record = typeRecord(
-        module, typeKey(module, name->getString(), array),
-        array && module.options.safe->cookieTypes.contains(name->getString())
-            ? llvm::StringRef()
-            : name->getString());
+    llvm::GlobalVariable *record =
+        typeRecord(module, typeKey(module, type, array),
+                   array && module.options.safe->cookieTypes.contains(type)
+                       ? llvm::StringRef()
+                       : type);
     llvm::CallBase *marked = llvm::CallBase::addOperandBundle(
         call, module.context.getOrInsertBundleTag(TypeBundle)->getValue(),
         llvm::OperandBundleDef(TypeBundle.str(),
@@ -329,8 +339,11 @@ void typeAllocations(ModuleContext &module, llvm::Function &function) {
     const llvm::StringRef name = row->typed->name;
     llvm::Value *flags = llvm::ConstantInt::get(module.i32, row->typedFlags);
     llvm::SmallVector<llvm::Value *, 3> arguments;
-    if (name == "calloc_typed")
-      arguments = {call->getArgOperand(0), call->getArgOperand(1), record};
+    if (name == "calloc_typed" ||
+        (row->typedFlags & core::LibraryEntry::CharBlocks) != 0) {
+      arguments.append(call->arg_begin(), call->arg_end());
+      arguments.push_back(record);
+    }
     // RFC 0055 §3: a `realloc` its row's wrapper did not take (one in an
     // unsafe region), with its site.
     else if (name == "realloc_typed")

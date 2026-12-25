@@ -828,6 +828,15 @@ void TypeLayouts::site(const clang::CastExpr &cast) {
 }
 
 void TypeLayouts::site(const clang::CallExpr &call) {
+  if (const clang::FunctionDecl *callee = call.getDirectCallee();
+      callee != nullptr && callee->getIdentifier() != nullptr &&
+      callee->isExternC())
+    if (const std::optional<core::LibraryMatch> row =
+            core::LibrarySpec::shipped().lookup(callee->getName(),
+                                                call.getNumArgs());
+        row && row->entry != nullptr &&
+        (row->entry->typedFlags & core::LibraryEntry::CharBlocks) != 0)
+      (void)layoutOf(ast.CharTy);
   if (allocationCall(call)) {
     const clang::QualType type =
         clang::infer_alloc::inferPossibleType(&call, ast, nullptr);
@@ -1301,6 +1310,24 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
   rewrites.back().apply();
 }
 
+void TypeMarks::gives(clang::BinaryOperator &assign) {
+  if (!giving.try_emplace(&assign, unit.given.size()).second)
+    return;
+  clang::Expr *value = assign.getRHS();
+  rewrites.push_back({.node = nullptr,
+                      .original = value,
+                      .replacement = call(GivenMarker, value, unit.given.size(),
+                                          value->getExprLoc()),
+                      .slot = &*std::next(assign.child_begin())});
+  rewrites.back().apply();
+  unit.given.push_back(0);
+}
+
+void TypeMarks::given(const clang::BinaryOperator &assign) {
+  if (const auto at = giving.find(&assign); at != giving.end())
+    unit.given[at->second] = 1;
+}
+
 void TypeMarks::kept(clang::Stmt **slot, std::uint64_t index) {
   auto *pointer = llvm::cast<clang::Expr>(*slot);
   rewrites.push_back(
@@ -1448,6 +1475,15 @@ public:
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
         if (clang::MemberExpr *link = unlinkedBy(*op, ast))
           marks.unlinks(*op, *link);
+      // RFC 0058 amendment 23. (A member says itself whether it owns.)
+      if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus &&
+          op->getLHS()->getType()->isPointerType() &&
+          !llvm::isa<clang::DeclRefExpr, clang::MemberExpr>(
+              op->getLHS()->IgnoreParens()) &&
+          op->getRHS()->isNullPointerConstant(
+              ast, clang::Expr::NPC_ValueDependentIsNotNull) ==
+              clang::Expr::NPCK_NotNull)
+        marks.gives(*op);
       if (auto *member =
               llvm::dyn_cast<clang::MemberExpr>(op->getLHS()->IgnoreParens());
           member != nullptr && member->isArrow() &&
@@ -1473,7 +1509,7 @@ public:
     // (In C++ only an address that becomes a `void *`, or a local seen as
     // its base: a typed pointer converts down only by a class's rules.)
     if (op->getOpcode() == clang::UO_AddrOf && !ast.getLangOpts().CPlusPlus &&
-        !lent.contains(op))
+        !lent.contains(op) && !marks.seen(op))
       record(*op->getSubExpr());
     return true;
   }

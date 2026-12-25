@@ -267,6 +267,16 @@ its structs that they lead to any type.
 - **Count borrows in the block**, as `Rc` does. Each borrow would pay, and C's
   borrows have no end the compiler can hook but their last use.
 
+## Implementation amendments
+
+1. **What a call only borrows did not move (§5).** An owner that is read out
+   from below a pointer to `const` is marked before it is given away, since no
+   caller expects it. `show(b->items[i])` was taken for such a move, because an
+   element's type has no `const` of its own there, and a tree that was printed
+   once had all its nodes released through the quarantine. An argument whose
+   parameter is not an owner, by the function's declaration or the table's row,
+   is not given away. Test `test/Guards/ir-refs.c`.
+
 ## Gates
 
 - **G1** The programs of the summary, and one for each clause of (K1) to (K4),

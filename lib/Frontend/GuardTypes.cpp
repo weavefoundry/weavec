@@ -190,6 +190,7 @@ public:
     std::vector<llvm::CallInst *> moves;
     std::vector<llvm::CallInst *> starts;
     std::vector<llvm::CallInst *> unlinks;
+    std::vector<llvm::CallInst *> gives;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -205,6 +206,8 @@ public:
           starts.push_back(call);
         else if (isMarker(callee, UnlinksMarker))
           unlinks.push_back(call);
+        else if (isMarker(callee, GivenMarker))
+          gives.push_back(call);
       }
     for (llvm::CallInst *call : moves)
       move(*call);
@@ -212,6 +215,8 @@ public:
       start(*call);
     for (llvm::CallInst *call : unlinks)
       unlink(*call);
+    for (llvm::CallInst *call : gives)
+      give(*call);
     if (!typeChecks) {
       for (const auto &calls : {casts, members, tags})
         for (llvm::CallInst *call : calls)
@@ -336,6 +341,19 @@ private:
                module.text(taken.node));
     }
     eraseMarker(call, node);
+  }
+
+  /// RFC 0058 amendment 23: `a[i] = p`, where the place is an owner:
+  /// recordReferences reads it.
+  void give(llvm::CallInst &call) {
+    if (const auto index = indexOf(call, unit.given.size());
+        index && unit.given[*index] != 0)
+      for (llvm::User *user : call.users())
+        if (auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+            store != nullptr && store->getValueOperand() == &call)
+          store->setMetadata(GivenMetadata,
+                             llvm::MDNode::get(module.context, {}));
+    eraseMarker(call, call.getArgOperand(0));
   }
 
   /// Stops the program at `call` if `wrong`: `place` owns `held`.
@@ -644,8 +662,9 @@ void expandTypeMarkers(ModuleContext &module, llvm::Function &function) {
 }
 
 void dropTypeMarkerDeclarations(const llvm::Module &ir) {
-  for (const llvm::StringRef name : {CastMarker, MemberMarker, TagMarker,
-                                     MovedMarker, StartsMarker, UnlinksMarker})
+  for (const llvm::StringRef name :
+       {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker,
+        UnlinksMarker, GivenMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())

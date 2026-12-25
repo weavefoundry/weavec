@@ -445,6 +445,11 @@ WEAVEC_RT_API void *__weavec_rt_alloc_typed(size_t size, unsigned form,
                                             struct __weavec_rt_type *type);
 WEAVEC_RT_API void *__weavec_rt_calloc_typed(size_t count, size_t size,
                                              struct __weavec_rt_type *type);
+/* `strdup` and `strndup`: a block of `type`, which is `char`. */
+WEAVEC_RT_API char *__weavec_rt_strdup_typed(const char *s,
+                                             struct __weavec_rt_type *type);
+WEAVEC_RT_API char *__weavec_rt_strndup_typed(const char *s, size_t count,
+                                              struct __weavec_rt_type *type);
 /* C++'s `operator new` and `operator new[]` (`how`: WeavecRtNewArray,
  * WeavecRtNewNothrow), which throw or return null as theirs do. */
 enum { WeavecRtNewArray = 1, WeavecRtNewNothrow = 2 };
@@ -1113,6 +1118,8 @@ __weavec_rt_extents_unregister(const struct __weavec_rt_extent *extents,
  * that object. */
 int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
                       const struct __weavec_rt_global **global);
+/* Changes whenever what the units registered does. */
+uint64_t weavecRtDefinedGeneration(void);
 /* An object the runtime records for the process: the program's arguments
  * and environment. */
 void weavecRtAddExtent(uintptr_t address, uint64_t size);

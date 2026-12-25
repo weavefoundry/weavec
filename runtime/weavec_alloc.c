@@ -1875,7 +1875,13 @@ const unsigned long long *weavecRtReferencedByType(void) {
  * findings are reported once per holder type and offset after the sweep
  * (weavecRtReportWatched), when the threads run again. A word on a stack or
  * in a register may be a borrow or a dead value, and is not one. */
-enum { WatchedMark = 2, WatchedSites = 1u << 12, Findings = 64 };
+/* Amendment 23: OwnedMark, which a verify unit of C leaves for a block it
+ * gives an owner and nothing else marked, is no reference; the block is then
+ * watched as WatchedOwnedMark, and an element of an array of pointers that
+ * points to it is the owner. (An array's type does not say what its elements
+ * are; a member's does.) */
+enum { WatchedMark = 2, WatchedOwnedMark = 3, OwnedMark = 4 };
+enum { WatchedSites = 1u << 12, Findings = 64 };
 struct Watched {
   uintptr_t base;
   const struct __weavec_rt_site *site;
@@ -1893,10 +1899,19 @@ struct Finding {
 static struct Finding findings[Findings];
 static unsigned findingCount;
 
-static void watch(SlotRef ref, const struct __weavec_rt_site *site) {
+/* Whether only owners were given the block at `base`; its mark is cleared. */
+static int onlyOwned(uintptr_t base) {
+  if (!weavecRtTestsReleased || __weavec_rt_heap.marks == 0 ||
+      *marksOf(base) != OwnedMark)
+    return 0;
+  *marksOf(base) = 0;
+  return 1;
+}
+
+static void watch(SlotRef ref, int owned, const struct __weavec_rt_site *site) {
   if (__weavec_rt_heap.marks == 0)
     return;
-  *marksOf(ref.base) = WatchedMark;
+  *marksOf(ref.base) = owned ? WatchedOwnedMark : WatchedMark;
   if (watchedSites == NULL)
     watchedSites = (struct Watched *)mapInternal(WatchedSites *
                                                  sizeof(struct Watched));
@@ -1928,7 +1943,8 @@ static __attribute__((noinline)) void noteWatched(SlotRef target,
                                                   uintptr_t holder) {
   const struct __weavec_rt_layout *type = NULL;
   uint64_t offset = 0;
-  if (*marksOf(target.base) != WatchedMark)
+  const unsigned char mark = *marksOf(target.base);
+  if (mark != WatchedMark && mark != WatchedOwnedMark)
     return;
   if (inArena(holder)) {
     const SlotRef ref = slotOf(holder);
@@ -1946,7 +1962,8 @@ static __attribute__((noinline)) void noteWatched(SlotRef target,
                                                global->layout);
     offset = holder - global->address;
   }
-  if (type == NULL || !referenceAt(type, offset))
+  if (type == NULL || !referenceAt(type, offset) ||
+      (mark == WatchedOwnedMark && type->count == 0))
     return;
   {
     const unsigned i = __atomic_fetch_add(&findingCount, 1, __ATOMIC_RELAXED);
@@ -2105,6 +2122,7 @@ static void release(void *p, unsigned form, size_t bytes, const void *caller,
     if (slotPools != NULL) {
       uint32_t *pool = poolOf(ref.region, ref.slot);
       int held = 0;
+      const int owned = onlyOwned(ref.base);
       if (*pool != 0) {
         if (site != NULL && (site->flags & WeavecRtSiteTyped) != 0 &&
             !(held = heldPool(*pool)) && !referenced(ref.base, weavecRtLiveSize(word))) {
@@ -2113,7 +2131,7 @@ static void release(void *p, unsigned form, size_t bytes, const void *caller,
             poolRelease(ref, c, *pool, weavecRtLiveSize(word));
             return;
           }
-          watch(ref, site);
+          watch(ref, owned, site);
         } else
         /* RFC 0058 section 7: a typed block a pointer to which was stored
          * as a reference is zeroed, so that a stale reference reads an

@@ -632,6 +632,7 @@ void __weavec_rt_globals_unregister(const struct __weavec_rt_global *globals,
   size_t i;
   (void)frames;
   (void)m;
+  ++__weavec_rt_held.ended;
   weavecRtLock(&unitLock);
   for (i = 0; i < unitCount; ++i)
     if (units[i].globals == globals) {
@@ -933,6 +934,10 @@ static const DefinedIndex *definedNow(void) {
   __atomic_store_n(&definedIndex, index, __ATOMIC_RELEASE);
   weavecRtUnlock(&unitLock);
   return index;
+}
+
+uint64_t weavecRtDefinedGeneration(void) {
+  return __atomic_load_n(&definedGeneration, __ATOMIC_ACQUIRE);
 }
 
 int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,

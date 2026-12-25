@@ -1979,6 +1979,19 @@ conversion agents reported (S7). They override the body.
     array of owners has to be set. What an init of another file leaves in a
     member is as null as it was: a leak is not reported where it is not. Test
     `test/Safe/ownership-initialize-parts.c`.
+97. **A local array of owners (§2).** `char **lines = malloc(…)`, whose
+    elements the function frees, had to be declared `char *WEAVEC_OWNED *lines`,
+    while a local pointer has needed nothing since amendment 34. Now a local
+    `T **` or `T *[N]` whose elements the function gives up (to a row's `owner`
+    argument or a `WEAVEC_OWNED` parameter, at once or through a local that
+    takes only that value) has that type from the start, and so do the locals
+    it is copied to and from (`grown = realloc(a, n); a = grown;`)
+    (`lib/Frontend/SafeElements.cpp`). Nothing accepted before changes: such a
+    release was `owner-source`. An array of pointers to `const`, a parameter
+    and a field are not touched: a field says what it owns, and is read by
+    other functions. An array in the frame may still hold what it released when
+    nothing names it after the loop and its address went only to calls
+    (`endsUnread`); it ends there. Test `test/Safe/ownership-local-arrays.c`.
 
 ## Measured gates
 

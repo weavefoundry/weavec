@@ -109,10 +109,45 @@ __attribute__((noinline)) void set(struct cursor *c, const char *WEAVEC_ESCAPES 
   c->at = p + n;
 }
 
+struct item {
+  struct item *WEAVEC_OWNED next;
+  int v;
+};
+struct list {
+  struct item *WEAVEC_OWNED first;
+};
+struct bag {
+  struct item *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) items;
+  size_t n;
+};
+void show(const struct item *n);
+
 // Guarded code's arithmetic is compared with nothing.
 // CHECK-LABEL: define {{.*}} @far(
 // CHECK: store i8 1, ptr
 // CHECK: ret void
 WEAVEC_GUARDED __attribute__((noinline)) void far(struct cursor *c, long n) {
   c->at = (const char *)((unsigned long)c->at + n);
+}
+
+// Amendment 23: a store into a place that the rules know to be an owner,
+// though no member says so, is a link's.
+// CHECK-LABEL: define {{.*}} @append.weavec.safe(
+// CHECK-NOT: store i8 1
+// CHECK: ret void
+__attribute__((noinline)) void append(struct list *l, struct item *WEAVEC_OWNED n) {
+  struct item *WEAVEC_OWNED *link = &l->first;
+  while (*link)
+    link = &(*link)->next;
+  *link = n;
+}
+
+// And an owner that a call borrows from below a pointer to const moved
+// nowhere (RFC 0062 §5).
+// CHECK-LABEL: define {{.*}} @each.weavec.safe(
+// CHECK-NOT: store i8 1
+// CHECK: ret void
+__attribute__((noinline)) void each(const struct bag *b) {
+  for (size_t i = 0; i < b->n; i++)
+    show(b->items[i]);
 }

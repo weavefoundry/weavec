@@ -214,12 +214,12 @@ static llvm::Value *boundBytes(const ModuleContext &module,
 }
 
 /// The first argument of the compiled function that each of `parameters` is,
-/// of `count` arguments, of which `copied` are pointers to a copy. Empty when
-/// the two do not fit together: no argument is then checked or believed by
-/// its index.
+/// of `count` arguments, of which `copied` are pointers to a copy; more follow
+/// for the `...` of a `variadic` function. Empty when the two do not fit
+/// together: no argument is then checked or believed by its index.
 static llvm::SmallVector<unsigned, 8>
 placesOf(llvm::ArrayRef<PointerBounds> parameters, unsigned count,
-         llvm::function_ref<bool(unsigned)> copied) {
+         bool variadic, llvm::function_ref<bool(unsigned)> copied) {
   llvm::SmallVector<unsigned, 8> places;
   unsigned next = 0;
   for (const PointerBounds &parameter : parameters) {
@@ -228,7 +228,7 @@ placesOf(llvm::ArrayRef<PointerBounds> parameters, unsigned count,
     places.push_back(next);
     next += copied(next) ? 1 : parameter.slots;
   }
-  if (next != count)
+  if (next > count || (next != count && !variadic))
     places.clear();
   return places;
 }
@@ -247,9 +247,11 @@ sourceArguments(llvm::Function &function,
   if (function.hasFnAttribute(HeldAttribute) && !arguments.empty())
     arguments.pop_back();
   llvm::SmallVector<llvm::Value *, 8> values;
-  for (const unsigned place : placesOf(
-           parameters, static_cast<unsigned>(arguments.size()),
-           [&](unsigned index) { return arguments[index]->hasByValAttr(); }))
+  for (const unsigned place :
+       placesOf(parameters, static_cast<unsigned>(arguments.size()),
+                /*variadic=*/false, [&](unsigned index) {
+                  return arguments[index]->hasByValAttr();
+                }))
     values.push_back(arguments[place]);
   return values;
 }
@@ -271,10 +273,11 @@ sourceArguments(const llvm::CallBase &call,
                 llvm::ArrayRef<PointerBounds> parameters) {
   const auto [first, end] = sourceRange(call);
   llvm::SmallVector<llvm::Value *, 8> values;
-  for (const unsigned place :
-       placesOf(parameters, end - first, [&, first = first](unsigned index) {
-         return call.paramHasAttr(first + index, llvm::Attribute::ByVal);
-       }))
+  for (const unsigned place : placesOf(
+           parameters, end - first, call.getFunctionType()->isVarArg(),
+           [&, first = first](unsigned index) {
+             return call.paramHasAttr(first + index, llvm::Attribute::ByVal);
+           }))
     values.push_back(call.getArgOperand(first + place));
   return values;
 }
@@ -288,8 +291,8 @@ sourceParameter(const llvm::CallBase &call, unsigned index,
   const auto copied = [&, first = first](unsigned each) {
     return call.paramHasAttr(first + each, llvm::Attribute::ByVal);
   };
-  const llvm::SmallVector<unsigned, 8> places =
-      placesOf(parameters, end - first, copied);
+  const llvm::SmallVector<unsigned, 8> places = placesOf(
+      parameters, end - first, call.getFunctionType()->isVarArg(), copied);
   for (unsigned i = 0; i < places.size(); ++i)
     if (first + places[i] == index &&
         (parameters[i].slots == 1 || copied(places[i])))
@@ -491,6 +494,13 @@ static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
         if (call->paramHasAttr(index, llvm::Attribute::StructRet))
           continue;
         const FunctionBounds *table = calleeBounds(module, *call);
+        // (What a library's function reads of its `...`, it does not keep.)
+        if (index >= call->getFunctionType()->getNumParams() &&
+            call->getCalledFunction() != nullptr &&
+            libraryRow(module,
+                       libraryName(call->getCalledFunction()->getName()),
+                       call->arg_size()))
+          continue;
         if (table != nullptr && !table->parameters.empty()) {
           // An argument the table cannot place may escape.
           const auto source = sourceParameter(*call, index, table->parameters);

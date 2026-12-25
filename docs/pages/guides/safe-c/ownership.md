@@ -227,6 +227,30 @@ void list_drop(struct list *l, int value) {
 }
 ```
 
+A local array whose elements the function frees owns them, also with no annotation:
+
+```c accepted
+int longest(const char *WEAVEC_NULL_TERMINATED const *WEAVEC_COUNTED_BY(n) words, int n) {
+  char **copies = malloc((size_t)n * sizeof *copies);
+  int best = 0, made = 0;
+  if (!copies)
+    return -1;
+  for (int i = 0; i < n; i++) {
+    char *copy = strdup(words[i]);
+    if (!copy)
+      break;
+    copies[made++] = copy;
+  }
+  for (int i = 0; i < made; i++)
+    if ((int)strlen(copies[i]) > best)
+      best = (int)strlen(copies[i]);
+  for (int i = 0; i < made; i++)
+    free(copies[i]);
+  free(copies);
+  return best;
+}
+```
+
 <!-- since 0.26.0 -->
 
 In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, and a node in the middle of a list is taken out through a pointer to the link.

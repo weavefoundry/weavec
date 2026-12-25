@@ -272,11 +272,13 @@ struct LibraryEntry {
   std::optional<LibFormat> format;
   std::optional<LibWrapper> wrapper;
   /// RFC 0045 §2, RFC 0055 §7: `typed(N, F)`, the runtime's typed entry
-  /// point `__weavec_rt_N` (`take`, `calloc_typed`, `realloc_typed`, and
-  /// `give` for a release) and its
-  /// flags.
+  /// point `__weavec_rt_N` (`take`, `calloc_typed`, `realloc_typed`,
+  /// `strdup_typed`, `strndup_typed`, and `give` for a release) and its flags;
+  /// CharBlocks: the row's blocks are of `char`, which Clang infers for no
+  /// call without a size.
   std::optional<LibWrapper> typed;
   unsigned typedFlags = 0;
+  static constexpr unsigned CharBlocks = 8;
   /// RFC 0039 §3: `exits`, the call ends the process; `unwinds`, it unwinds
   /// the stack (a throw). Nothing is cleared of the stack's shadow before
   /// either.

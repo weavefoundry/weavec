@@ -669,10 +669,8 @@ void markReferences(ModuleContext &module, llvm::Function &function);
 /// RFC 0058 amendment 22: `store`, in a C unit, stores a pointer that was
 /// compared with the bounds of the pointers it is made from.
 void staysInBlock(llvm::StoreInst &store);
-/// RFC 0058 §3: the mark's call (`__weavec.mark`, of the stored address as
-/// an i64), which `expandMarks` makes the inline mark once every guard of
-/// the module is expanded.
-llvm::FunctionCallee markFunction(llvm::Module &ir);
+/// RFC 0058 §3: the marks' calls (`__weavec.mark`, of the stored address as
+/// an i64) made inline, once every guard of the module is expanded.
 void expandMarks(llvm::Module &ir);
 
 /// GuardExpand on one function.

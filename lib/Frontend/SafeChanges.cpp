@@ -296,6 +296,8 @@ private:
     /// §5: the values it reads from places that may own, and the calls that
     /// are statements and are given one, with its place.
     std::vector<const clang::Expr *> given;
+    /// Of those, the arguments that a call only borrows.
+    std::set<const clang::Expr *> lent;
     std::map<const clang::CallExpr *, const clang::Expr *> emptied;
   };
 
@@ -395,6 +397,7 @@ private:
   void collect(Body &body);
   void order(Body &body);
   void givenUp(Body &body) const;
+  [[nodiscard]] bool borrows(const clang::CallExpr &call, unsigned index) const;
   using Held = SafeUnit::Unfollowed;
   Held heldDuring(const Body &body, const clang::CallExpr &call);
   void reachable();
@@ -1525,6 +1528,26 @@ void UnfollowedChanges::Impl::find(clang::FunctionDecl &function) {
   order(body);
 }
 
+/// Whether `call` only borrows its argument `index`, by its declaration.
+bool UnfollowedChanges::Impl::borrows(const clang::CallExpr &call,
+                                      unsigned index) const {
+  const core::LibraryMatch row = rowOf(call);
+  if (row.entry != nullptr) {
+    const int at = row.rowArgument(index);
+    const core::LibraryParam *param =
+        at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+    return param != nullptr && !param->owner &&
+           param->effect == core::LibraryParam::Effect::Borrow;
+  }
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  return callee != nullptr && index < callee->getNumParams() &&
+         llvm::none_of(
+             callee->redecls(),
+             [&](const auto *each) {
+               return isOwner(each->getParamDecl(index)->getType());
+             });
+}
+
 /// §5: what may give up a place's block.
 void UnfollowedChanges::Impl::givenUp(Body &body) const {
   const auto owns = [&](const clang::Expr &value) {
@@ -1538,6 +1561,10 @@ void UnfollowedChanges::Impl::givenUp(Body &body) const {
       body.given.push_back(&value);
   });
   visitAll(body.function->getBody(), [&](const clang::Stmt &each) {
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&each))
+      for (unsigned i = 0; i < call->getNumArgs(); ++i)
+        if (borrows(*call, i))
+          body.lent.insert(call->getArg(i));
     const auto statement = [&](const clang::Stmt *one) {
       const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(one);
       if (call == nullptr || !call->getType()->isVoidType())
@@ -1727,7 +1754,8 @@ void UnfollowedChanges::Impl::decide() {
     // (An owner moved out from below a pointer to const.)
     for (const clang::Expr *value : body.given)
       if (const auto index = placed.find({.value = value, .left = true});
-          index != placed.end() && isOwner(placeRead(value)->getType()) &&
+          index != placed.end() && !body.lent.contains(value) &&
+          isOwner(placeRead(value)->getType()) &&
           !placeRead(value)->getType().isConstQualified() &&
           unexpected(body, originOf(body, value)))
         unit.unfollowed[index->second].kept = true;
