@@ -1072,10 +1072,10 @@ bool LibrarySpecParser::parseClass(bool function) {
                     "'writes' or 'fills'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
-               clause == "lock" || clause == "shareable" ||
-               clause == "unsynchronized" || clause == "spawns" ||
-               clause == "checked" || clause == "inserts" ||
-               clause == "apart") {
+               clause == "lock" || clause == "reenters" ||
+               clause == "shareable" || clause == "unsynchronized" ||
+               clause == "spawns" || clause == "checked" ||
+               clause == "inserts" || clause == "apart") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1129,11 +1129,12 @@ bool LibrarySpecParser::parseClass(bool function) {
       if (!expect(')', "after the member functions"))
         return false;
     } else {
-      return fail("expected 'erased', 'shared', 'thread', 'lock', 'guard', "
-                  "'shareable', 'checked', 'inserts', 'apart', 'resets(...)', "
-                  "'joins(...)', 'detaches(...)', 'locks(...)', 'makes(...)', "
-                  "'moves(...)', 'takes(...)', 'counts(...)', 'counted(...)', "
-                  "'ended(...)' or 'strings(...)'");
+      return fail(
+          "expected 'erased', 'shared', 'thread', 'lock', 'reenters', 'guard', "
+          "'shareable', 'checked', 'inserts', 'apart', 'resets(...)', "
+          "'joins(...)', 'detaches(...)', 'locks(...)', 'makes(...)', "
+          "'moves(...)', 'takes(...)', 'counts(...)', 'counted(...)', "
+          "'ended(...)' or 'strings(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

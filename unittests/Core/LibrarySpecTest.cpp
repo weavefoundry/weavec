@@ -589,6 +589,9 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.functionIs("std::remove", "writes"));
   EXPECT_TRUE(table.functionIs("std::copy", "fills"));
   EXPECT_TRUE(table.functionIs("std::find", "reads"));
+  EXPECT_TRUE(table.classIs("std::recursive_mutex", "lock"));
+  EXPECT_TRUE(table.classIs("std::recursive_mutex", "reenters"));
+  EXPECT_FALSE(table.classIs("std::mutex", "reenters"));
   for (const char *name : {"std::mutex", "std::timed_mutex",
                            "std::shared_mutex", "std::shared_timed_mutex"})
     EXPECT_TRUE(table.classIs(name, "lock")) << name;

@@ -397,7 +397,7 @@ entry    ::= 'function' NAME { '::' NAME } ':' 'spawns' ';'
 | --- | --- |
 | `std::thread`, `std::jthread` | `thread, joins(join), detaches(detach)`, beside `erased` |
 | `std::async` | `function std::async : spawns;` |
-| `std::mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex` | `lock` |
+| `std::mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex`, `std::recursive_mutex`, `std::recursive_timed_mutex` (amendment 25) | `lock` |
 | `std::lock_guard`, `std::scoped_lock`, `std::unique_lock` | `guard`, and `resets(unlock, release)` for the last |
 | `std::shared_lock` | `guard(shared), resets(unlock, release)` |
 | `std::atomic`, `std::atomic_flag`, `std::condition_variable`, `std::condition_variable_any`, `std::once_flag`, `std::stop_source`, `std::stop_token`, `std::latch`, `std::barrier`, `std::counting_semaphore` | `shareable` |
@@ -1345,6 +1345,15 @@ building it and from what the gates found. They override the body.
     with it only reads. The rule looked at the parameter alone, which is not
     `const` for an object behind a `std::unique_ptr`. `std::get_if` ends no
     borrow, as `std::get` does not.
+25. **Recursive locks (§6).** `std::recursive_mutex` and
+    `std::recursive_timed_mutex` are locks (`lock, reenters` in the table).
+    A thread that holds one can lock it again, where a second lock of a
+    `std::mutex` never returns: a callback of the program, called under the
+    lock, may change the members it guards through another
+    `std::shared_ptr` to the object. So a call that runs the program's code
+    ends the borrows into what a recursive lock guards, as it does those into
+    a global (RFC 0053 §7). Copy what is needed before the call, loop by
+    index, or use a `std::mutex`.
 
 ## Measured gates
 

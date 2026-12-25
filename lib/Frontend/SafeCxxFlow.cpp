@@ -500,6 +500,19 @@ private:
                " again after the call, or copy what is needed before it";
         break;
       }
+      if (end.root.kind == RootKind::Guard) {
+        message =
+            (loop ? "the loop over '" + *loop + "' continues after"
+                  : name + " points into what " + owner + " guards, and") +
+            " the call to " + called(end.by) +
+            (loop ? ", which may lock again what " + owner +
+                        " locks and change it"
+                  : " may lock it again and change it");
+        note = "called here; copy what is needed before the call, or guard it "
+               "with a 'std::mutex', which the thread that holds it cannot "
+               "lock again";
+        break;
+      }
       message = loop ? "the loop over '" + *loop +
                            "' continues after the "
                            "call to " +
@@ -6487,6 +6500,17 @@ private:
     Value globals;
     globals.loans.push_back({.root = {.kind = RootKind::Global}, .depth = 0});
     invalidate(flow, globals, Ends::Into, End::Why::Called, at, by);
+    // RFC 0046, amendment 25: it may lock a `std::recursive_mutex` this
+    // thread holds, and change what it guards.
+    for (const HeldGuard &held : flow.guards)
+      if (held.lock != nullptr &&
+          CxxKinds::tableIs(held.lock->getType(), "reenters")) {
+        Value guarded;
+        guarded.loans.push_back(
+            {.root = {.kind = RootKind::Guard, .base = held.guard},
+             .depth = 0});
+        invalidate(flow, guarded, Ends::Into, End::Why::Called, at, by);
+      }
   }
 
   [[nodiscard]] static std::optional<Place>

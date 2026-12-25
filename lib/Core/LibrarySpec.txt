@@ -198,7 +198,7 @@
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
-#              | 'lock' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
+#              | 'lock' | 'reenters' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #              | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
@@ -212,7 +212,8 @@
 #   not std::__1::function).
 #   RFC 0046. thread: an object of the class runs its callable on another
 #   thread, which joins(...) waits for and detaches(...) lets go. lock: a
-#   mutex. guard: an object that holds a lock from its construction until
+#   mutex; reenters: one that the thread that holds it may take again.
+#   guard: an object that holds a lock from its construction until
 #   it is destroyed or reset; guard(shared) holds it to read; locks(...),
 #   the member functions that take it again after a reset. shareable:
 #   two threads may use one object of the class at once (an atomic, a
@@ -2086,6 +2087,8 @@ function std::ranges::transform : reads;
 function std::ranges::upper_bound : reads;
 class std::mutex : lock;
 class std::timed_mutex : lock;
+class std::recursive_mutex : lock, reenters;
+class std::recursive_timed_mutex : lock, reenters;
 class std::shared_mutex : lock;
 class std::shared_timed_mutex : lock;
 class std::lock_guard : guard;
