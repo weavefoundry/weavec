@@ -752,6 +752,9 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
   safe->survey = weavec.survey;
   safe->check = weavec.check;
   safe->defined = weavec.safe;
+  // RFC 0041 amendment 29: advice of Clang's that is a rule of safe code.
+  if (weavec.safe || weavec.survey)
+    collectMissingFormats(compiler->getDiagnostics(), *safe);
   // RFC 0049 §5: the declarations other units want facts about.
   if (!weavec.fixWants.empty())
     if (auto wants = llvm::MemoryBuffer::getFile(weavec.fixWants))

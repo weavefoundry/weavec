@@ -1120,7 +1120,7 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "spawns" || clause == "checked" ||
                clause == "inserts" || clause == "apart" ||
                clause == "nullable" || clause == "deferred" ||
-               clause == "consumes") {
+               clause == "consumes" || clause == "cut") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1177,8 +1177,7 @@ bool LibrarySpecParser::parseClass(bool function) {
       return fail(
           "expected 'erased', 'shared', 'thread', 'lock', 'reenters', 'guard', "
           "'shareable', 'checked', 'inserts', 'apart', 'nullable', "
-          "'deferred', 'consumes', "
-          "'resets(...)', "
+          "'deferred', 'consumes', 'cut', 'resets(...)', "
           "'joins(...)', 'detaches(...)', 'locks(...)', 'makes(...)', "
           "'moves(...)', 'takes(...)', 'counts(...)', 'counted(...)', "
           "'ended(...)' or 'strings(...)'");

@@ -270,7 +270,11 @@ enum {
    * view its bytes. */
   WeavecRtLayoutPlain = 1,
   /* A scalar type (the target of a conversion to `int *`). */
-  WeavecRtLayoutScalar = 2
+  WeavecRtLayoutScalar = 2,
+  /* RFC 0056 amendment 46: bytes of no type, which a library call reads (or
+   * clears), or writes, through a `void *`. */
+  WeavecRtLayoutBytesRead = 4,
+  WeavecRtLayoutBytesWritten = 8
 };
 /* A part inside a union; a pointer (or `bool`) of the type's own bytes,
  * which a view of the bytes as a scalar must not cover: its identity is
@@ -284,7 +288,9 @@ enum {
   WeavecRtPartTrailing = 4,
   /* RFC 0058 section 8: a pointer the checker calls a link (an owner's
    * member, a member of a library owner's structure). */
-  WeavecRtPartLink = 8
+  WeavecRtPartLink = 8,
+  /* A pointer part that is a `bool`: one byte, not the eight of a pointer. */
+  WeavecRtPartBool = 16
 };
 struct __weavec_rt_part {
   uint64_t identity;
@@ -1143,8 +1149,8 @@ enum { WeavecRtReportFrames = 32 };
 /* The calling thread's number (T<n>; the main thread is T0) and stack. */
 unsigned weavecRtThread(void);
 void weavecRtOwnStack(uintptr_t *low, uintptr_t *high);
-/* Whether the page holding `at` is mapped. */
-int weavecRtMapped(uintptr_t at);
+/* Whether the byte at `at` can be read. */
+int weavecRtReadable(uintptr_t at);
 /* RFC 0056 amendment 43: what the program maps and unmaps, `size` bytes at
  * `low`, and the mapping that holds `address`. */
 void weavecRtAddMapping(uintptr_t low, uint64_t size);

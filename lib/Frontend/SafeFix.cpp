@@ -36,6 +36,7 @@
 #include "clang/AST/Stmt.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Analysis/CFG.h"
+#include "clang/Basic/CharInfo.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Lex/Preprocessor.h"
@@ -76,10 +77,16 @@ struct Fact {
   int parameter = -1;
   /// `owned`: of the pointers behind this many others or arrays.
   unsigned depth = 0;
+  /// `owned`: of this parameter (-1: the result) of the functions that the
+  /// declaration points to.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::optional<int> signature = {};
 
   [[nodiscard]] std::string str() const {
     return (name.empty() ? kind : kind + "(" + name + ")") +
-           std::string(depth, '*');
+           std::string(depth, '*') +
+           (signature ? "#" + std::to_string(*signature) : "");
   }
   bool operator<(const Fact &other) const { return str() < other.str(); }
 };
@@ -244,7 +251,76 @@ struct FixPlanner::Impl {
                    llvm::dyn_cast<clang::NamedDecl>(declaration)) {
       name = named(each);
     }
-    return path(declaration->getLocation()) + "|" + name;
+    return (shared(declaration) ? std::string()
+                                : path(declaration->getLocation())) +
+           "|" + name;
+  }
+
+  /// A C function or global (or its parameter) that other units may declare
+  /// too, each in a file of its own: the same one in all of them.
+  bool shared(const clang::Decl *declaration) const {
+    if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(declaration))
+      declaration =
+          llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
+    if (const auto *function =
+            llvm::dyn_cast_or_null<clang::FunctionDecl>(declaration))
+      return function->isExternallyVisible() &&
+             (!ast.getLangOpts().CPlusPlus || function->isExternC());
+    const auto *variable = llvm::dyn_cast_or_null<clang::VarDecl>(declaration);
+    return variable != nullptr && variable->hasGlobalStorage() &&
+           variable->isExternallyVisible() &&
+           (!ast.getLangOpts().CPlusPlus || variable->isExternC());
+  }
+
+  /// RFC 0061 §2: where an annotation goes in each of the unit's declarations
+  /// of what other units may declare too (`@`, in the text to insert):
+  /// `place`, behind as many pointers as there are `*`.
+  void places(std::vector<RuleFix> &out) {
+    const auto put = [&](const clang::Decl *declared, clang::TypeLoc type) {
+      for (unsigned depth = 0; depth < 3; ++depth) {
+        const auto at = sigil(type, depth);
+        Insertions insertions;
+        if (!at || !after(*at, "@", insertions))
+          break;
+        RuleFix place;
+        place.declaration = key(declared);
+        place.aspect = "place" + std::string(depth, '*');
+        for (const auto &[where, text] : insertions)
+          place.edits.push_back({.file = path(where),
+                                 .offset = sources.getFileOffset(where),
+                                 .text = text,
+                                 .needsInclude = !defined(where)});
+        out.push_back(std::move(place));
+      }
+    };
+    const std::function<void(const clang::DeclContext *)> visit =
+        [&](const clang::DeclContext *context) {
+          for (const clang::Decl *each : context->decls()) {
+            if (const auto *linkage =
+                    llvm::dyn_cast<clang::LinkageSpecDecl>(each)) {
+              visit(linkage);
+              continue;
+            }
+            if (!shared(each) || each->isImplicit() ||
+                !each->getLocation().isFileID() ||
+                sources.isInSystemHeader(each->getLocation()))
+              continue;
+            if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each)) {
+              if (variable->getTypeSourceInfo() != nullptr)
+                put(each, variable->getTypeSourceInfo()->getTypeLoc());
+              continue;
+            }
+            const auto *function = llvm::cast<clang::FunctionDecl>(each);
+            const clang::FunctionTypeLoc type = function->getFunctionTypeLoc();
+            if (type.isNull())
+              continue;
+            put(function, type.getReturnLoc());
+            for (const clang::ParmVarDecl *parameter : function->parameters())
+              if (parameter->getTypeSourceInfo() != nullptr)
+                put(parameter, parameter->getTypeSourceInfo()->getTypeLoc());
+          }
+        };
+    visit(ast.getTranslationUnitDecl());
   }
 
   /// A name a note gives a declaration: `Class::member`, `f`'s `p`.
@@ -1381,6 +1457,70 @@ struct FixPlanner::Impl {
     return std::nullopt;
   }
 
+  /// The function type that a pointer's type as written ends in; null if it is
+  /// written elsewhere, in the typedef `alias`.
+  static clang::FunctionProtoTypeLoc
+  signatureOf(clang::TypeLoc type,
+              const clang::TypedefNameDecl **alias = nullptr) {
+    while (!type.isNull()) {
+      if (auto function = type.getAs<clang::FunctionProtoTypeLoc>())
+        return function;
+      if (auto named = type.getAs<clang::TypedefTypeLoc>()) {
+        if (alias != nullptr)
+          *alias = named.getDecl();
+        return {};
+      }
+      if (auto pointer = type.getAs<clang::PointerTypeLoc>())
+        type = pointer.getPointeeLoc();
+      else if (auto array = type.getAs<clang::ArrayTypeLoc>())
+        type = array.getElementLoc();
+      else
+        type = type.getNextTypeLoc();
+    }
+    return {};
+  }
+
+  /// RFC 0061 §2: what the functions that a declaration points to take over or
+  /// return is said where their type is written: in the declaration, or in a
+  /// typedef.
+  std::vector<Planned> ownedSignature(const Want &want,
+                                      std::vector<std::string> &subjects) {
+    const clang::Decl *target = want.declaration;
+    for (unsigned depth = 0; target != nullptr && depth < 8; ++depth) {
+      clang::TypeLoc type;
+      if (const auto *alias = llvm::dyn_cast<clang::TypedefNameDecl>(target);
+          alias != nullptr && alias->getTypeSourceInfo() != nullptr)
+        type = alias->getTypeSourceInfo()->getTypeLoc();
+      else if (const auto *function =
+                   llvm::dyn_cast<clang::FunctionDecl>(target);
+               function != nullptr && !function->getFunctionTypeLoc().isNull())
+        type = function->getFunctionTypeLoc().getReturnLoc();
+      else if (const auto *value =
+                   llvm::dyn_cast<clang::DeclaratorDecl>(target);
+               value != nullptr && value->getTypeSourceInfo() != nullptr)
+        type = value->getTypeSourceInfo()->getTypeLoc();
+      const clang::TypedefNameDecl *alias = nullptr;
+      if (!signatureOf(type, &alias).isNull())
+        break;
+      target = alias;
+    }
+    std::vector<Planned> planned;
+    if (target == nullptr || isLibrary(*pattern(target)))
+      return planned;
+    subjects.push_back(key(target));
+    const Fact fact{.kind = "owned",
+                    .name = "",
+                    .parameter = -1,
+                    .depth = want.depth,
+                    .signature = want.signature};
+    if (auto each = plan(target, fact, "likely", fact.str(),
+                         *want.signature < 0
+                             ? "a function it is given returns an owner"
+                             : "a function it is given takes the block over"))
+      planned.push_back(std::move(*each));
+    return planned;
+  }
+
   /// An insertion after the token at `at`: ` text` before a space or after
   /// a name (`leading`), `text ` otherwise.
   bool after(clang::SourceLocation at, const std::string &text, Insertions &out,
@@ -1427,6 +1567,20 @@ struct FixPlanner::Impl {
     const auto put = [&](clang::TypeLoc type, const std::string &argument) {
       if (!fact.name.empty() && argument.empty())
         return false;
+      if (fact.signature) {
+        const clang::FunctionProtoTypeLoc function = signatureOf(type);
+        if (function.isNull())
+          return false;
+        if (*fact.signature < 0) {
+          type = function.getReturnLoc();
+        } else {
+          const clang::ParmVarDecl *own =
+              function.getParam(static_cast<unsigned>(*fact.signature));
+          if (own == nullptr || own->getTypeSourceInfo() == nullptr)
+            return false;
+          type = own->getTypeSourceInfo()->getTypeLoc();
+        }
+      }
       const auto at = sigil(type, fact.depth);
       // (A name need not mean in a macro what it does where it is used.)
       return at &&
@@ -1478,6 +1632,9 @@ struct FixPlanner::Impl {
       }
       return true;
     }
+    if (const auto *alias = llvm::dyn_cast<clang::TypedefNameDecl>(target))
+      return fact.signature && alias->getTypeSourceInfo() != nullptr &&
+             put(alias->getTypeSourceInfo()->getTypeLoc(), fact.name);
     const auto *declarator = llvm::dyn_cast<clang::DeclaratorDecl>(target);
     if (declarator == nullptr || declarator->getTypeSourceInfo() == nullptr)
       return false;
@@ -1489,6 +1646,13 @@ struct FixPlanner::Impl {
       out.emplace_back(at, "const ");
       return true;
     }
+    // (A global says it wherever it is declared.)
+    if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(target);
+        variable != nullptr && fact.kind == "owned")
+      return llvm::all_of(variable->redecls(), [&](const clang::VarDecl *each) {
+        return each->getTypeSourceInfo() != nullptr &&
+               put(each->getTypeSourceInfo()->getTypeLoc(), fact.name);
+      });
     return put(declarator->getTypeSourceInfo()->getTypeLoc(), fact.name);
   }
 
@@ -1536,12 +1700,14 @@ struct FixPlanner::Impl {
         .str();
   }
 
-  std::string spelled(const clang::Decl *target, const Insertions &insertions) {
+  std::string spelled(const clang::Decl *target, const Insertions &insertions,
+                      bool whole = false) {
     if (insertions.empty())
       return "";
     const clang::SourceLocation begin =
         sources.getExpansionLoc(target->getBeginLoc());
-    clang::SourceLocation end = sources.getExpansionLoc(target->getLocation());
+    clang::SourceLocation end = sources.getExpansionLoc(
+        whole ? target->getEndLoc() : target->getLocation());
     end = clang::Lexer::getLocForEndOfToken(end, 0, sources, ast.getLangOpts());
     const clang::SourceLocation inserted = insertions.front().first;
     // An unnamed parameter's location is what follows its type.
@@ -1602,7 +1768,8 @@ struct FixPlanner::Impl {
         planned.insertions.empty())
       return std::nullopt;
     planned.at = planned.insertions.front().first;
-    planned.what = spelled(target, planned.insertions);
+    planned.what =
+        spelled(target, planned.insertions, fact.signature.has_value());
     if (planned.what.empty())
       planned.what = macroOf(fact, fact.name) + " on '" + nameOf(target) + "'";
     planned.fix.level = level.str();
@@ -1612,12 +1779,50 @@ struct FixPlanner::Impl {
     planned.fix.fact = fact.str();
     planned.fix.text = planned.what;
     planned.fix.evidence = why;
-    for (const auto &[at, text] : planned.insertions)
-      planned.fix.edits.push_back({.file = path(at),
-                                   .offset = sources.getFileOffset(at),
-                                   .text = text,
-                                   .needsInclude = !defined(at)});
+    for (const auto &[at, text] : planned.insertions) {
+      FixEdit edit{.file = path(at),
+                   .offset = sources.getFileOffset(at),
+                   .text = text,
+                   .needsInclude = !defined(at)};
+      // An owner is taken over, which says more than that it is kept.
+      if (fact.kind == "owned" && !fact.signature)
+        if (const llvm::StringRef kept = keptAt(at); !kept.empty()) {
+          edit.removed = kept.str();
+          edit.text =
+              (kept.starts_with(" ") ? " " : "") + macroOf(fact, fact.name);
+          planned.removals.push_back(clang::CharSourceRange::getCharRange(
+              at, at.getLocWithOffset(static_cast<int>(kept.size()))));
+        }
+      planned.fix.edits.push_back(std::move(edit));
+    }
+    if (!planned.removals.empty()) {
+      const std::string both = "WEAVEC_OWNED WEAVEC_ESCAPES";
+      if (const auto found = planned.what.find(both);
+          found != std::string::npos)
+        planned.what.replace(found, both.size(), "WEAVEC_OWNED");
+      planned.fix.text = planned.what;
+      for (auto &[at, text] : planned.insertions)
+        if (!keptAt(at).empty())
+          text = keptAt(at).starts_with(" ") ? " WEAVEC_OWNED" : "WEAVEC_OWNED";
+    }
     return planned;
+  }
+
+  /// `WEAVEC_ESCAPES`, and the space before it, where it is written at `at`.
+  llvm::StringRef keptAt(clang::SourceLocation at) const {
+    bool invalid = false;
+    const llvm::StringRef buffer =
+        sources.getBufferData(sources.getFileID(at), &invalid);
+    if (invalid)
+      return {};
+    const llvm::StringRef rest = buffer.drop_front(sources.getFileOffset(at));
+    llvm::StringRef after = rest;
+    after.consume_front(" ");
+    if (!after.consume_front("WEAVEC_ESCAPES") ||
+        (!after.empty() && clang::isAsciiIdentifierContinue(
+                               static_cast<unsigned char>(after.front()))))
+      return {};
+    return rest.drop_back(after.size());
   }
 
   /// A choice (never written): what it says, on what.
@@ -1749,7 +1954,8 @@ struct FixPlanner::Impl {
     // In C, a field of a local struct.
     if (!ast.getLangOpts().CPlusPlus)
       return member->getType()->isPointerType()
-                 ? "'" + nameOf(member) + "' is a field of a local struct"
+                 ? "a struct keeps a borrowed pointer in '" + nameOf(member) +
+                       "'"
                  : "";
     const auto *record =
         llvm::dyn_cast<clang::CXXRecordDecl>(pattern(member)->getDeclContext());
@@ -2135,6 +2341,8 @@ struct FixPlanner::Impl {
   std::vector<Planned> owned(const Want &want,
                              const clang::FunctionDecl *function,
                              std::vector<std::string> &subjects) {
+    if (want.signature)
+      return ownedSignature(want, subjects);
     Owners reached;
     if (const auto *result =
             llvm::dyn_cast_or_null<clang::FunctionDecl>(want.declaration);
@@ -2186,7 +2394,8 @@ struct FixPlanner::Impl {
       if (want.depth != 0 && want.declaration == nullptr)
         why = "what it points to goes to an owner here";
       else if (parameter != nullptr && want.declaration != nullptr)
-        why = "it is given the address of an owner here";
+        why = owner.depth == 0 ? "it is given a block that nothing else owns"
+                               : "it is given the address of an owner here";
       else if (want.declaration != nullptr)
         why = "it returns a block that nothing else owns";
       else if (stored)
@@ -2927,7 +3136,7 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
       text = "fix (" + each.fix.level + "): " +
              (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
                       each.fix.aspect == "tag" || each.fix.aspect == "order" ||
-                      each.fix.aspect == "slot"
+                      each.fix.aspect == "slot" || each.fix.aspect == "format"
                   ? each.what
                   : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;
@@ -2995,6 +3204,10 @@ void FixPlanner::evidence(const std::vector<std::string> &wants,
     consider(declaration);
   for (const clang::FunctionDecl *definition : impl->definitions)
     consider(definition);
+}
+
+void FixPlanner::places(std::vector<RuleFix> &out) {
+  impl->places(out);
 }
 
 void FixPlanner::files(std::vector<ReadFile> &out) const {

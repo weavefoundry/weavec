@@ -1350,6 +1350,66 @@ conversion agents reported (S7). They override the body.
     one, and no cast is there.) The fix is `WEAVEC_OWNED` on the declaration that lacks it, that many
     pointers down. Tests: `test/Safe/owner-elements.c`,
     `test/Safe/fix-owner-elements.c`, `test/Safe/owner-functions.c`.
+24. **An owner stored in a place points into it (§3, §5).** `l->head = n;
+    n->value = v;`, `v->data = g; g[i] = 0;`: C code stores a block and goes
+    on using the local. It was `owner-moved`, though the block is where it
+    was and the function knows its owner. From the store on, the local is a
+    borrow of the place it was stored in, as `n = l->head` would make it: it
+    reads and writes through it, steps it, and gives it to a parameter that
+    borrows. It ends with that place's block (`stale-borrow`), and may not be
+    given up a second time (`owner-moved`). A local given to a call, returned
+    or released is gone as before, and so is one that is stored on one path
+    and given away on another. A local whose address is taken is not followed.
+    Test `test/Safe/ownership-stored.c`.
+25. **A function that initializes a struct (§3, `owner-leak`).** `void
+    stack_init(struct stack *s) { s->data = NULL; s->len = s->cap = 0; }` was
+    an error, since `s->data` might own a block; every C library has such
+    functions. A function initializes the struct a parameter points to if it
+    clears it (`memset`, `*s = (struct stack){0}`) or assigns each of its
+    members, and an owner in it that the function has not read yet is then
+    set without a question. What the struct held is the caller's to know: a
+    caller in the same file is told if it may own a block (`owner-leak`, at
+    the call), and a function that only hands its parameter on initializes it
+    too. A caller in another file is not told: the block is leaked, which is
+    no error of memory. A function that assigns some members and not all of
+    them is held to the rule as before (`p->name = strdup(n);`). Test
+    `test/Safe/ownership-initialize.c`.
+26. **What a call leaves, by its result (§3, `owner-leak`).** After `if
+    (parse(&r, text) != 0) return 1;`, `r` was said to leak what it may own,
+    though `parse` leaves nothing in it when it fails. A safe function's
+    summary (amendment 19) now says, for a negative, a zero (or false, or
+    null) and a positive result, which owners below each pointer parameter
+    are null when it returns one. The caller in the same file knows what is
+    null whatever the call returned, and a test of the result (`f(&r)`,
+    `!f(&r)`, a comparison with a constant, or of a local the result was put
+    in) says it for the rest. Where the function returns a condition
+    (`return s->data ? 0 : -1;`) the condition says which owners are null. A
+    parameter that is assigned or whose address is taken has none of this,
+    nor has a function that is not in the file or that recurses into itself.
+    Test `test/Safe/ownership-outcome.c`.
+27. **A block given through a reference (`owner-path`).** `l->tail->next = n;`
+    was rejected, as an owner is replaced only from the pointer that owns it.
+    The rule is there so that a caller knows which of its borrows a call may
+    end, and a store ends none: what the owner held is then owned by nothing
+    and released by nothing, a leak, not a use after free. A block may
+    therefore be stored in an owner reached through a reference (not null, and
+    not a move out of it, a release or a `realloc`, which stay errors). As
+    for every owner the function does not name exactly, a block it held is not
+    reported. For the same reason a store in an element (`a[i] = p;`), or in
+    any owner the function does not name exactly, ends no borrow (§5 rule 2):
+    a borrow of the block that was there still points to it. A move out of
+    such an owner ends them as before, except one to another element of the
+    same array (`a[i + 1] = a[i];`), whose block stays the array's. Test
+    `test/Safe/ownership-append.c`.
+28. **Views through a pointer (amendment 21).** A local struct whose address
+    was in a local pointer (`struct lexer *p = &l;`) was not followed at all:
+    `free(text); return *p->at;` was accepted. It is now followed wherever its
+    address goes, and what a local pointer reaches is what it points to: that
+    struct, or, where it may be one of several or an element of an array, each
+    of them, in which a store adds and replaces nothing. A call given the
+    address of a struct with more than one `WEAVEC_BORROWED` field may copy
+    one to another (RFC 0041 amendment 30), so each then holds what all did.
+    Tests `test/Safe/borrowed-through.c`, `borrowed-within.c`.
 
 ## Measured gates
 

@@ -201,7 +201,7 @@
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
 #              | 'lock' | 'reenters' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
-#              | 'nullable' | 'deferred' | 'consumes'
+#              | 'nullable' | 'deferred' | 'consumes' | 'cut'
 #              | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
@@ -231,6 +231,9 @@
 #   spawns: a library function that runs a callable on another thread
 #   (std::async); fresh: one whose result shares its object with no other
 #   handle (std::make_shared).
+#   cut: a struct of the C library whose objects may end before its last
+#   member does (struct dirent, only as long as its name; RFC 0042 amendment
+#   27), so that a pointer to one does not have the type's bytes.
 #   function NAME : makes: the function makes the parts of its result from
 #   its arguments, one for one, or by the constructor they are given to
 #   (std::make_pair, std::make_unique); reads: a function template that
@@ -665,6 +668,28 @@ readlink (r:str, w:bytes(a2):null-if-zero(a2), int) -> int \
     chk(__readlink_chk:0,1,2,size);
 readlinkat (int, r:str, w:bytes(a3):null-if-zero(a3), int) -> int \
     chk(__readlinkat_chk:0,1,2,3,size);
+# <sys/xattr.h>: glibc's, then macOS's, which takes a position and options
+# and answers a null buffer with the size, whatever size it is given.
+getxattr (r:str, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+getxattr (r:str, r:str, w:bytes(a3):null-ok, int, int, int) -> int;
+lgetxattr (r:str, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+fgetxattr (int, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+fgetxattr (int, r:str, w:bytes(a3):null-ok, int, int, int) -> int;
+setxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+setxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int, int) -> int;
+lsetxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+fsetxattr (int, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+fsetxattr (int, r:str, r:bytes(a3):null-if-zero(a3), int, int, int) -> int;
+listxattr (r:str, w:bytes(a2):null-if-zero(a2), int) -> int;
+listxattr (r:str, w:bytes(a2):null-ok, int, int) -> int;
+llistxattr (r:str, w:bytes(a2):null-if-zero(a2), int) -> int;
+flistxattr (int, w:bytes(a2):null-if-zero(a2), int) -> int;
+flistxattr (int, w:bytes(a2):null-ok, int, int) -> int;
+removexattr (r:str, r:str) -> int;
+removexattr (r:str, r:str, int) -> int;
+lremovexattr (r:str, r:str) -> int;
+fremovexattr (int, r:str) -> int;
+fremovexattr (int, r:str, int) -> int;
 symlink (r:str, r:str) -> int;
 symlinkat (r:str, int, r:str) -> int;
 link (r:str, r:str) -> int;
@@ -2125,6 +2150,10 @@ class std::barrier : shareable;
 class std::counting_semaphore : shareable;
 # weavec/cell.h (RFC 0060): `const` functions count the uses.
 class weavec::cell : unsynchronized;
+
+# <dirent.h>: an entry is only as long as its name.
+class dirent : cut;
+class dirent64 : cut;
 # Written when the object is made; shared_from_this() only reads it.
 class std::enable_shared_from_this : shareable;
 # An argument of these classes makes an algorithm run its callable on

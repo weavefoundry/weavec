@@ -1077,6 +1077,15 @@ bytes at <address>` (the destination is not named); its object line is
     tagged union's member, the library and foreign code are as before, and so
     is keeping the address in a variable, a field or a result. Test
     `test/Safe/field-address.c`.
+28. **A struct cut short (§5, §6).** `readdir`'s entry is only as long as
+    its name, and the C library's last one in its buffer ends before 280
+    bytes: the check of the whole object at the call, a store and a call's
+    argument stopped every directory loop of a checked build. The library
+    table says which structs may be cut (`class dirent : cut;`). A pointer to
+    one is one to an object of unknown size, as to an incomplete type: it is
+    not validated as a whole, nor believed, so its accesses keep their
+    guards, in both builds (`objectSize` in `SafeCheck.cpp`; test
+    `test/Guards/short-entry.c`).
 29. **A field's address that is only read, or takes a string's end (§3).**
     `execvp(c->argv[0], c->argv)`, with `argv` an array member, and
     `strtod(p->at, &p->at)` were `field-address`. A parameter `T *const *`

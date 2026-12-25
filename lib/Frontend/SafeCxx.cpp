@@ -434,14 +434,6 @@ public:
             "not see created",
             "use the object through the name or the owner that made it");
       return true;
-    case clang::Builtin::BI__builtin_va_start:
-    case clang::Builtin::BI__builtin_c23_va_start:
-      error(call->getExprLoc(), rule::Variadic,
-            "a safe function cannot read its variadic arguments",
-            "take a parameter pack, a 'std::initializer_list' or a "
-            "'std::span'",
-            /*expanded=*/true);
-      return true;
     default:
       break;
     }

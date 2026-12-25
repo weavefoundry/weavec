@@ -78,6 +78,9 @@ void literal_used_after(struct item *it, char *WEAVEC_OWNED name) {
   free(name); // expected-error {{'name' is used after it was moved into '*it' [weavec-safe:owner-moved]}}
 }
 void literal_over(struct item *it, char *WEAVEC_OWNED name) {
+  it->v += 1;
+  if (it->name)
+    it->name[0] = 0;
   *it = (struct item){name, 1}; // expected-error {{'it->name' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
 }
 void rewrapped(struct item *it) {

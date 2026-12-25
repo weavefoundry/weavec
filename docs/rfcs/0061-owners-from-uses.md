@@ -107,6 +107,23 @@ A result is not proposed when the function also stores what it returns in a
 place that is not a local (a `search` that adds a missing node and returns
 it): the block's owner is that place.
 
+A function given to a pointer whose type says nothing of its owners
+(`list_new(free)`, with `void (*destroy)(void *data)`) is the evidence for that
+type: `WEAVEC_OWNED` goes on its parameter or its result, in the member, the
+parameter or the typedef that the type is written in. The calls through the
+pointer then want their arguments to be owners, as any call does. A new block
+given to a parameter that keeps it (`WEAVEC_ESCAPES`) makes the parameter an
+owner; one given to a parameter that does not is lost by the caller, and gets no
+fix. `WEAVEC_OWNED` takes the place of a `WEAVEC_ESCAPES` that is there, and of
+one proposed at the same time: a block that is taken over is also kept.
+
+A function or a global of C is one thing in every unit, so the annotation goes
+on each of its declarations: the header's, the definition's, and an `extern`
+that another file writes for itself. Under a survey each unit lists where an
+annotation goes in its own (`place`, in the ledger's `evidence`), and the fixer
+writes them all as one fix. The same is done for `WEAVEC_ESCAPES` and
+`WEAVEC_DROPS`.
+
 None is proposed for what points to `const` and is stored in an owner: that
 is a text the caller lends, and the program needs a copy. Nor for a library
 function, an address, a literal or a pointer inside a block, nor for a member
@@ -130,6 +147,10 @@ parameter.
 `free(s->name);` leaves `s->name` pointing to a dead block. The fix writes
 `s->name = NULL;` on the next line, with braces if the statement is the whole
 body of a loop or a branch.
+
+The place is written as the statement that moved it writes it. Where the
+statement does not say which place it is, nothing is written: a cursor
+(`e->name`) is not what it started from (`head->name`).
 
 It is certain when the block is released there, by the library or by a
 function of this unit that releases what it is given on every path, and when
@@ -158,7 +179,9 @@ or given away is cleared as a certain fix too: nothing reads it again.
 Under a survey (`weavec check`, `weavec fix`) the functions that are not safe
 yet are checked as if they were, and so are read as safe by their callers:
 what a function leaves in the owners it returns (RFC 0043 amendment 19) is
-known of each function of the unit.
+known of each function of the unit. The initializers of its globals are read as
+a safe file's too, so that a file is not marked `WEAVEC_SAFE_FILE` and then found
+to have errors in its tables.
 
 ### 6. When an owner is taken back
 

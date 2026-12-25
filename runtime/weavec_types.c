@@ -229,6 +229,11 @@ static const struct FrameRecord *recordAt(uintptr_t address) {
 
 enum Answer { No, Yes, Believed };
 
+/* The bytes of one element of a pointer part. */
+static uint64_t partWidth(const struct __weavec_rt_part *part) {
+  return (part->flags & WeavecRtPartBool) != 0 ? 1 : 8;
+}
+
 /* Whether a pointer of `object`'s own bytes overlaps [offset, end). */
 static int coversPointer(const struct __weavec_rt_layout *object,
                          uint64_t offset, uint64_t end) {
@@ -240,7 +245,7 @@ static int coversPointer(const struct __weavec_rt_layout *object,
       continue;
     for (e = 0; e < (part->stride == 0 ? 1 : part->elements); ++e) {
       const uint64_t at = part->offset + (uint64_t)e * part->stride;
-      if (at < end && at + 8 > offset)
+      if (at < end && at + partWidth(part) > offset)
         return 1;
     }
   }
@@ -532,6 +537,59 @@ static int partOf(const struct __weavec_rt_part *part,
   return part->identity != 0 && part->identity == element->identity;
 }
 
+/* RFC 0056 amendment 46: the bytes around `offset` a library call may read
+ * through a `void *`: the object's; or write: those of them that are of no
+ * pointer (or `bool`), which bytes would forge. What a flexible array member
+ * of records holds is not described. */
+static struct Run bytesIn(const struct __weavec_rt_layout *object,
+                          uint64_t extent, uint64_t offset, int written) {
+  struct Run run = {0, extent, 1};
+  uint64_t start = 0;
+  uint64_t within = offset;
+  uint32_t i;
+  if (!written || object == NULL || object->size == 0 ||
+      extent < object->size || (object->flags & WeavecRtLayoutPlain) != 0)
+    return run;
+  run.whole = 0;
+  {
+    const struct __weavec_rt_part *trailing = trailingOf(object);
+    if (trailing != NULL && trailing->elements <= 1 && extent > object->size &&
+        offset >= trailing->offset) {
+      run.low = trailing->offset;
+      if ((trailing->flags & WeavecRtPartPointer) != 0)
+        run.low = run.high = offset;
+      return run;
+    }
+  }
+  if (extent % object->size == 0) {
+    within = offset % object->size;
+    /* (One past the last: the run that ends there.) */
+    if (offset == extent && within == 0)
+      within = object->size;
+    start = offset - within;
+  } else if (offset >= object->size) {
+    run.low = object->size;
+    return run;
+  }
+  run.low = start;
+  run.high = start + object->size;
+  for (i = 0; i < object->count; ++i) {
+    const struct __weavec_rt_part *part = &object->parts[i];
+    uint32_t e;
+    if ((part->flags & WeavecRtPartPointer) == 0)
+      continue;
+    for (e = 0; e < (part->stride == 0 ? 1 : part->elements); ++e) {
+      const uint64_t at = start + part->offset + (uint64_t)e * part->stride;
+      const uint64_t past = at + partWidth(part);
+      if (past <= offset && past > run.low)
+        run.low = past;
+      else if (past > offset && at < run.high)
+        run.high = at > offset ? at : offset;
+    }
+  }
+  return run;
+}
+
 /* The run around `offset` in an object of `extent` bytes whose record is
  * `object` (null: no type), for elements of `element`: section 3's table.
  * An empty run at `offset` when no object of the type can be there. */
@@ -550,6 +608,10 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
   uint32_t i;
   if (size == 0 || offset > extent)
     return run;
+  if ((element->flags &
+       (WeavecRtLayoutBytesRead | WeavecRtLayoutBytesWritten)) != 0)
+    return bytesIn(object, extent, offset,
+                   (element->flags & WeavecRtLayoutBytesWritten) != 0);
   /* A block with no type: whole elements, on the pointer's alignment. */
   if (object == NULL || object->size == 0 || extent < object->size) {
     run = wholeElements(0, extent, offset, size);
@@ -720,6 +782,26 @@ static void resolveQuestion(struct __weavec_rt_question *question,
   __atomic_store_n(&question->flags, flags, __ATOMIC_RELAXED);
 }
 
+/* RFC 0056 amendment 46: a `void *` to memory with no record (a mapping, a
+ * local of another thread's) says nothing of one object: its bytes end where
+ * the shadow says that none may be accessed, as its guard would have it. The
+ * search stops after 1 MiB, past which a mapping is believed. */
+static uintptr_t accessibleFrom(uintptr_t address) {
+  const uintptr_t first = address & ~(uintptr_t)15;
+  uintptr_t granule = first;
+  for (; granule - first < ((uintptr_t)1 << 20) && weavecRtShadowReady() &&
+         weavecRtInWindow(granule);
+       granule += 16) {
+    const unsigned char shadow = *weavecRtShadowOf(granule);
+    if (weavecRtShadowFull(shadow))
+      continue;
+    if (!weavecRtShadowPoison(shadow))
+      granule += weavecRtShadowBytes(shadow);
+    return granule > address ? granule : address;
+  }
+  return address + ((uintptr_t)1 << 46);
+}
+
 /* What section 3's table answers for `address`; `*record` says whether a
  * record held it (1), none did (0), or its block was released (2). */
 static struct __weavec_rt_bounds
@@ -818,17 +900,20 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
   }
   /* D3: no record is one object. */
   *record = 0;
+  if ((element->flags &
+       (WeavecRtLayoutBytesRead | WeavecRtLayoutBytesWritten)) != 0)
+    bounds.high = accessibleFrom(address);
   return bounds;
 }
 
 /* Amendment 41: one past the zero byte that ends the string at `address`, in
  * memory with no record (`strerror`, `setlocale`: the C library's own data),
  * or one past its first byte when what is there does not end in one before
- * memory that is poisoned or not mapped. */
+ * memory that is poisoned or that cannot be read. */
 static uintptr_t stringEnd(uintptr_t address) {
   const uintptr_t page = 4096;
   uintptr_t at = address;
-  if (!__weavec_rt_range_ok(address, 1) || !weavecRtMapped(address))
+  if (!__weavec_rt_range_ok(address, 1) || !weavecRtReadable(address))
     return address + 1;
   for (;;) {
     const size_t room = (size_t)(page - (at & (page - 1)));
@@ -837,7 +922,7 @@ static uintptr_t stringEnd(uintptr_t address) {
     if (length < room)
       return __weavec_rt_range_ok(address, at + 1 - address) ? at + 1
                                                              : address + 1;
-    if (!__weavec_rt_range_ok(at, 1) || !weavecRtMapped(at))
+    if (!__weavec_rt_range_ok(at, 1) || !weavecRtReadable(at))
       return address + 1;
   }
 }
@@ -848,7 +933,10 @@ findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
            int string, int *record, int *whole, uint32_t *wholeType) {
   struct __weavec_rt_bounds bounds =
       boundOf(address, element, record, whole, wholeType);
-  if (*record == 0 && element->size == 1 && plainScalar(element)) {
+  /* (Bytes of no type are no string: accessibleFrom has answered.) */
+  if (*record == 0 && element->size == 1 && plainScalar(element) &&
+      (element->flags &
+       (WeavecRtLayoutBytesRead | WeavecRtLayoutBytesWritten)) == 0) {
     /* (Every global of a unit that WeaveC compiled has a record; a local
      * that is one `char` has none, and is in no other thread's hands: one
      * whose address is kept is on the heap.) */

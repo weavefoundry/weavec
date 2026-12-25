@@ -612,6 +612,8 @@ Say what the function does with it:
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
 | Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
+| Copies a `WEAVEC_BORROWED` field into another field of the same struct | `WEAVEC_BORROWED` on both fields |
+| Puts it in a local array of pointers | Nothing: `cols[n++] = p` stays in the function |
 
 What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
 
@@ -620,6 +622,14 @@ static const char *last;
 void remember(const char *WEAVEC_NULL_TERMINATED path) {
   last = strrchr(path, '.');
 }
+```
+
+A struct may move a borrowed pointer among its own fields, as a lexer does with its place and its token:
+
+```c accepted
+struct token { const char *WEAVEC_BORROWED start; size_t length; };
+struct lexer { const char *WEAVEC_BORROWED at; struct token token; };
+void begin(struct lexer *l) { l->token.start = l->at; }
 ```
 
 A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into:
@@ -1089,6 +1099,18 @@ An argument reaches at least as far as the parameter says it does.
 
 A pointer with no declared bound has its bound found when the call runs, and compared with what the parameter asks for. So `memcpy(out, in, n)` compiles, and stops if `n` is more than either block holds.
 
+That includes a `void *` whose bytes a library call reads, clears, or writes where a function has just returned it, as in `strcpy(xmalloc(n), s)`. A `void *` parameter or member that the call writes through needs its size declared, because the bytes could land on a pointer:
+
+```c rejected
+void put(void *to, const char *from, size_t n) { memcpy(to, from, n); }
+```
+
+```c accepted
+void put(void *WEAVEC_SIZED_BY(n) to, const char *from, size_t n) {
+  memcpy(to, from, n);
+}
+```
+
 With declared bounds only, under `-fweavec-safe-bounds=declared`, both sides need an annotation:
 
 ```c rejected declared
@@ -1203,7 +1225,7 @@ Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/), [RFC 0048](/rfcs/00
 
 ## variadic
 
-A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C does not call a variadic function that the file defines either.
+A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C calls a variadic function that the file defines only if a `format` attribute describes its arguments.
 
 ```c rejected
 int total(int count, ...) { return count; }
@@ -1220,6 +1242,50 @@ int total(const int *WEAVEC_COUNTED_BY(count) values, int count) {
 int call(void) {
   const int values[] = {1, 2};
   return total(values, 2);
+}
+```
+
+### Passing them on
+
+A function that formats a message may pass its arguments on, if a `format` attribute says that they are read by its own format. Then the compiler checks the arguments of each call, and the program checks the strings among them.
+
+```c accepted
+#include <stdarg.h>
+__attribute__((format(printf, 1, 2)))
+void message(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  va_end(args);
+}
+void done(int files) { message("%d files\n", files); }
+```
+
+Without the attribute, nothing compares the format with what a caller gives:
+
+```c rejected
+#include <stdarg.h>
+void message(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  va_end(args);
+}
+```
+
+`weavec fix` writes it. If your function has a format but no `...`, GCC does not accept the attribute, so choose: pass a string literal to `printf` instead, or keep to Clang and add the attribute.
+
+Pass the list to a `v` function of `<stdio.h>`, or to your own function with `format(printf, 1, 0)`. Such a call uses the list up. To format twice, copy it with `va_copy` before the first use. End each list with `va_end` on every path.
+
+```c rejected
+#include <stdarg.h>
+__attribute__((format(printf, 1, 2)))
+void twice(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  vfprintf(stdout, format, args);
+  va_end(args);
 }
 ```
 
@@ -1250,7 +1316,7 @@ If a system header or a contract declares the function, the error is [`foreign-c
 
 ### In C++
 
-A safe function may call a variadic function, but it does not read the arguments of one. Use a parameter pack, a `std::initializer_list` or a `std::span`.
+A safe function may call a variadic function, and pass its own arguments on as above, but it does not read them. Use a parameter pack, a `std::initializer_list` or a `std::span`.
 
 ```cpp rejected
 int sum(int count, ...) {
@@ -1703,7 +1769,23 @@ int last(struct item *WEAVEC_OWNED it) {
 }
 ```
 
-Passing an owner to a `WEAVEC_OWNED` parameter gives it away. So does returning it, or storing it in another owner. Assign it, as in `p = NULL`, and you can use it again.
+Passing an owner to a `WEAVEC_OWNED` parameter gives it away. So does returning it. Assign it, as in `p = NULL`, and you can use it again.
+
+Storing it in another owner moves the block there. You can go on using the local, which now points to what that place owns, but not free it or store it again:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+int push(struct list *l, int v) {
+  struct node *n = calloc(1, sizeof *n);
+  if (n == NULL)
+    return -1;
+  n->next = l->head;
+  l->head = n;
+  n->v = v;
+  return 0;
+}
+```
 
 ### Fields
 
@@ -1790,6 +1872,34 @@ int check(int c) {
 
 Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count.
 
+A function that fills in a struct may leave nothing in it when it fails. A caller in the same file knows this from the result that it tests:
+
+```c accepted
+struct doc { char *WEAVEC_OWNED title; char *WEAVEC_OWNED body; };
+static int doc_open(struct doc *d, const char *WEAVEC_NULL_TERMINATED title) {
+  *d = (struct doc){0};
+  d->title = strdup(title);
+  d->body = strdup("");
+  if (d->title != NULL && d->body != NULL)
+    return 0;
+  free(d->title);
+  free(d->body);
+  *d = (struct doc){0};
+  return -1;
+}
+int title_length(const char *WEAVEC_NULL_TERMINATED title) {
+  struct doc d;
+  if (doc_open(&d, title) != 0)
+    return -1;
+  int n = (int)strlen(d.title);
+  free(d.title);
+  free(d.body);
+  return n;
+}
+```
+
+From another file, release the struct on both paths. What it does not own is null, so that does nothing.
+
 A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
 
 ### Taking a block out of a field
@@ -1820,7 +1930,18 @@ struct node *WEAVEC_OWNED take(struct list *l) {
 
 ### Starting a struct
 
-A function that sets the fields of someone else's struct to null is rejected, since they might own something already. Define the struct with `= {0}`, or return it by value:
+A function may start the struct it is given, by clearing it or by setting every member:
+
+```c accepted
+struct stack { int *WEAVEC_OWNED data; size_t len, cap; };
+void stack_init(struct stack *s) {
+  s->data = NULL;
+  s->len = 0;
+  s->cap = 0;
+}
+```
+
+A function that sets only some members is rejected if one of them is an owner, since it might own something already. So is a call that starts a struct again while it still owns a block. Or define the struct with `= {0}`, or return it by value:
 
 ```c accepted
 struct vec {
@@ -1970,7 +2091,28 @@ void drop_next(struct node *n) {
 }
 ```
 
-Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
+You may give a block to an owner that you reach this way, as when a list keeps its last node:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct queue { struct node *WEAVEC_OWNED head; struct node *tail; };
+int push(struct queue *q, int v) {
+  struct node *n = calloc(1, sizeof *n);
+  if (n == NULL)
+    return -1;
+  n->v = v;
+  if (q->head == NULL)
+    q->head = n;
+  else
+    q->tail->next = n;
+  q->tail = n;
+  return 0;
+}
+```
+
+If that owner still holds a block, the block is leaked, and the compiler does not see it.
+
+To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
 A pointer to `const` does not change owners either.
 
@@ -3119,7 +3261,7 @@ In a file compiled with `-fweavec-safe`, these warnings of Clang's are errors:
 | --- | --- |
 | `-Wreturn-type` | A path returns no value |
 | `-Winvalid-noreturn` | A `noreturn` function returns |
-| `-Wformat`, `-Wformat-security`, `-Wformat-nonliteral` | A format does not match its arguments, or is not a literal, so nothing can compare them. A function that takes a format says `__attribute__((format(printf, 1, 2)))` |
+| `-Wformat`, `-Wformat-security`, `-Wformat-nonliteral` | A format does not match its arguments, or is not a literal, so nothing can compare them. A function that takes a format says `__attribute__((format(printf, 1, 2)))`; without it the error is [`variadic`](#variadic) |
 | `-Wunsequenced` | One expression changes an object twice, in no fixed order |
 | `-Wdeprecated-non-prototype` | In C, a call of a function declared without parameters |
 

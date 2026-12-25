@@ -2758,6 +2758,13 @@ private:
       return;
     if (!kinds.tracked(into) || into->isFunctionType())
       return;
+    // (A row of the table says what its function keeps: `vfprintf` nothing,
+    // in the stream.)
+    if (into->isRecordType() && call.callee != nullptr &&
+        call.method == nullptr &&
+        libraryRowOf(*call.callee, static_cast<unsigned>(call.arguments.size()))
+            .has_value())
+      return;
     const clang::Expr *given = addressed(argument.expression);
     const Value target = given->getType()->isPointerType() &&
                                  given == argument.expression &&
