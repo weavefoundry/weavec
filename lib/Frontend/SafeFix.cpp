@@ -2258,6 +2258,22 @@ struct FixPlanner::Impl {
             if (const auto slot = slotOf(start))
               all[*slot].walked = true;
         }
+      // So does what takes its first element off: `h = l->head; l->head =
+      // h->next;`.
+      for (const Store &store : stores) {
+        const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+            store.assign->getRHS()->IgnoreParenCasts());
+        const clang::VarDecl *first =
+            member == nullptr ? nullptr : variableOf(member->getBase());
+        if (first == nullptr ||
+            llvm::none_of(values[first], [&](const clang::Expr *given) {
+              return slotOf(given) == store.to;
+            }))
+          continue;
+        all[store.to].walked = true;
+        if (const auto link = slotOf(member))
+          all[*link].walked = true;
+      }
       const clang::ParentMap &map = parents(function);
       const auto text = [&](const clang::Expr *e) {
         return clang::Lexer::getSourceText(

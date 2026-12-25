@@ -52,7 +52,7 @@ Shapes that the rules accept:
 - **Take a node out of a list.** Write it as plain C: `n = l->head; l->head = n->next; free(n);`, or `if (prev) prev->next = cur->next; else l->head = cur->next; free(cur);`. The local owns the block once the place that held it is assigned, so assign that place before you free the node.
 - **Free a list.** Take each owner out before its node goes: `while (n) { struct node *WEAVEC_OWNED next = n->next; free(n); n = next; }`.
 - **Replace what a field owns.** Free the old block, or move it out, before you store the new one.
-- **Return a second value.** An `int *` or a `struct result *` out parameter is fine. For a pointer that lives in a struct, pass a local's address and store the local.
+- **Return a second value.** An `int *` or a `struct result *` out parameter is fine. So is a new block: `int read_name(FILE *f, char *WEAVEC_OWNED *out)`, which returns `-1` before it stores into `*out` or `0` after. For a pointer that lives in a struct, pass a local's address and store the local.
 - **Only look at something.** Take `const struct entry *`. A function (or a function pointer in a table) that takes it without `const` may change it, and ends the borrows into it.
 - **Stop the program.** Mark a function that never returns `_Noreturn`, or the compiler thinks that the code after it runs.
 - **Take a format.** Say `__attribute__((format(printf, 1, 2)))`, and its callers' arguments are checked.

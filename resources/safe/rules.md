@@ -2023,7 +2023,7 @@ void vec_free(struct vec *WEAVEC_DROPS v) {
 
 ### Replacing a value
 
-Release the old block before you store the new one. `p = realloc(p, n)` loses the block when `realloc` fails, so assign the result to another local, test it, and then assign `p`.
+Release the old block before you store the new one. `p = realloc(p, n)` loses the block when `realloc` fails, so assign the result to another local, test it, and then assign `p`. If the next statement ends the program when `p` is null (`if (!p) abort();`), nothing is lost and there is no error.
 
 ## owner-source
 
