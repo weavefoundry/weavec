@@ -246,6 +246,62 @@ static int coversPointer(const struct __weavec_rt_layout *object,
   return 0;
 }
 
+/* A pointer, or a `bool`: a scalar that is not plain. Two pointer types
+ * are one element for a bound (`const char *` over an array of `char *`):
+ * the rules of conversions say which pointer may be read as which. */
+static int pointerLike(const struct __weavec_rt_layout *layout) {
+  return (layout->flags & WeavecRtLayoutScalar) != 0 &&
+         (layout->flags & WeavecRtLayoutPlain) == 0;
+}
+
+/* The type's last member when it is an array (`T data[]`, `T data[1]`,
+ * `T data[n]`), as its unit marked it; null when it has none. */
+static const struct __weavec_rt_part *
+trailingOf(const struct __weavec_rt_layout *object) {
+  uint32_t i;
+  for (i = object->count; i-- > 0;)
+    if ((object->parts[i].flags & WeavecRtPartTrailing) != 0)
+      return &object->parts[i];
+  return NULL;
+}
+
+/* Whether the first `end` bytes of `object` hold no pointer and no union
+ * (which may hold one): a header that its data may read back through a
+ * negative index (sds's `s[-1]`) without forging a pointer. */
+static int plainHeader(const struct __weavec_rt_layout *object, uint64_t end) {
+  uint32_t i;
+  for (i = 0; i < object->count; ++i)
+    if ((object->parts[i].flags &
+         (WeavecRtPartPointer | WeavecRtPartUnion)) != 0 &&
+        object->parts[i].offset < end)
+      return 0;
+  return 1;
+}
+
+/* Whether a block of `object`'s type may be one object and its trailing
+ * elements rather than an array of the type (runIn's `flexible`): a last
+ * member of one element or none, unless it is one element and the header
+ * holds a pointer (B-A2). The short path's answer of the whole block is
+ * then not always the general path's, so the question does not remember
+ * the type. */
+static int mayExtend(const struct __weavec_rt_layout *object) {
+  const struct __weavec_rt_part *trailing;
+  if (object == NULL)
+    return 0;
+  trailing = trailingOf(object);
+  return trailing != NULL && trailing->elements <= 1 &&
+         !(trailing->elements == 1 && !plainHeader(object, trailing->offset));
+}
+
+/* Whether `part` is an object of `target`, or an array of them: a pointer
+ * only by what it points to (amendment 23), and nothing in a union. */
+static int isPart(const struct __weavec_rt_part *part,
+                  const struct __weavec_rt_layout *target) {
+  return part->identity != 0 && part->identity == target->identity &&
+         (part->flags & WeavecRtPartUnion) == 0 &&
+         ((part->flags & WeavecRtPartPointer) == 0 || pointerLike(target));
+}
+
 /* Whether an object of `target` is `offset` bytes into an object of
  * `object`, which holds `extent` bytes from that object's start (an array
  * of it, when larger); when it is, `*run` may be set to the bytes from there
@@ -256,9 +312,21 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
                                uint64_t *run) {
   const uint64_t start = offset;
   uint64_t limit = extent;
+  const struct __weavec_rt_part *trailing = trailingOf(object);
   uint32_t i;
   if (target->size != 0 && offset + target->size > extent)
     return No;
+  /* Amendment 23: past the start of a flexible array member the block holds
+   * the member's elements, however its size divides; a part inside one has
+   * no record, and one that is a pointer has none. */
+  if (trailing != NULL && trailing->elements == 0 && extent > object->size &&
+      offset >= trailing->offset && (object->flags & WeavecRtLayoutPlain) == 0) {
+    if (trailing->stride == 0 || !isPart(trailing, target) ||
+        (offset - trailing->offset) % trailing->stride != 0)
+      return (trailing->flags & WeavecRtPartPointer) != 0 ? No : Believed;
+    *run = (extent - offset) / trailing->stride * trailing->stride;
+    return Yes;
+  }
   /* A block holds an array of its type, when its size is a multiple of the
    * type's; the bytes after a first object of another size (data a program
    * keeps after a header, `s + 1`) have no record. */
@@ -287,9 +355,7 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
   for (i = 0; i < object->count; ++i) {
     const struct __weavec_rt_part *part = &object->parts[i];
     uint64_t at;
-    if (part->identity != target->identity || part->identity == 0 ||
-        (part->flags & (WeavecRtPartUnion | WeavecRtPartPointer)) != 0 ||
-        offset < part->offset)
+    if (!isPart(part, target) || offset < part->offset)
       continue;
     at = offset - part->offset;
     if (part->stride == 0 ? at == 0
@@ -310,7 +376,9 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
       (target->flags & WeavecRtLayoutPlain) != 0 &&
       !coversPointer(object, offset, offset + target->size))
     return Yes;
-  return No;
+  /* A last member of one element may run on (`T data[1]`): the block is one
+   * object and more of its elements, or an array of the type. */
+  return start >= object->size && mayExtend(object) ? Believed : No;
 }
 
 /* The answer for `address`. `*run` is left as one object of `target`, or
@@ -409,14 +477,6 @@ void __weavec_rt_cast_fail(const void *address,
 
 /*===-- Found bounds (RFC 0056 section 3) ----------------------------------===*/
 
-/* A pointer, or a `bool`: a scalar that is not plain. Two pointer types
- * are one element for a bound (`const char *` over an array of `char *`):
- * the rules of conversions say which pointer may be read as which. */
-static int pointerLike(const struct __weavec_rt_layout *layout) {
-  return (layout->flags & WeavecRtLayoutScalar) != 0 &&
-         (layout->flags & WeavecRtLayoutPlain) == 0;
-}
-
 static int plainScalar(const struct __weavec_rt_layout *layout) {
   return (layout->flags & WeavecRtLayoutScalar) != 0 &&
          (layout->flags & WeavecRtLayoutPlain) != 0;
@@ -450,45 +510,6 @@ static int partOf(const struct __weavec_rt_part *part,
     return pointerLike(element) &&
            (part->stride == 0 || part->stride == element->size);
   return part->identity != 0 && part->identity == element->identity;
-}
-
-/* The type's last member when it is an array (`T data[]`, `T data[1]`,
- * `T data[n]`), as its unit marked it; null when it has none. */
-static const struct __weavec_rt_part *
-trailingOf(const struct __weavec_rt_layout *object) {
-  uint32_t i;
-  for (i = object->count; i-- > 0;)
-    if ((object->parts[i].flags & WeavecRtPartTrailing) != 0)
-      return &object->parts[i];
-  return NULL;
-}
-
-/* Whether the first `end` bytes of `object` hold no pointer and no union
- * (which may hold one): a header that its data may read back through a
- * negative index (sds's `s[-1]`) without forging a pointer. */
-static int plainHeader(const struct __weavec_rt_layout *object, uint64_t end) {
-  uint32_t i;
-  for (i = 0; i < object->count; ++i)
-    if ((object->parts[i].flags &
-         (WeavecRtPartPointer | WeavecRtPartUnion)) != 0 &&
-        object->parts[i].offset < end)
-      return 0;
-  return 1;
-}
-
-/* Whether a block of `object`'s type may be one object and its trailing
- * elements rather than an array of the type (runIn's `flexible`): a last
- * member of one element or none, unless it is one element and the header
- * holds a pointer (B-A2). The short path's answer of the whole block is
- * then not always the general path's, so the question does not remember
- * the type. */
-static int mayExtend(const struct __weavec_rt_layout *object) {
-  const struct __weavec_rt_part *trailing;
-  if (object == NULL)
-    return 0;
-  trailing = trailingOf(object);
-  return trailing != NULL && trailing->elements <= 1 &&
-         !(trailing->elements == 1 && !plainHeader(object, trailing->offset));
 }
 
 /* The run around `offset` in an object of `extent` bytes whose record is

@@ -819,15 +819,12 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     entry.wide = true;
     return true;
   }
-  if (clause == "spawns" || clause == "unshared" || clause == "handler" ||
-      clause == "permutes") {
+  if (clause == "spawns" || clause == "unshared" || clause == "handler") {
     bool *chosen = &entry.handler;
     if (clause == "spawns")
       chosen = &entry.spawns;
     else if (clause == "unshared")
       chosen = &entry.unshared;
-    else if (clause == "permutes")
-      chosen = &entry.permutes;
     bool &flag = *chosen;
     if (flag)
       return fail("duplicate clause '" + clause + "'");
@@ -926,6 +923,12 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
       return fail("duplicate clause 'fills'");
     entry.fills = parenthesisedTerm("fills");
     return entry.fills.has_value();
+  }
+  if (clause == "permutes") {
+    if (entry.permutes)
+      return fail("duplicate clause 'permutes'");
+    entry.permutes = parenthesisedTerm("permutes");
+    return entry.permutes.has_value();
   }
   if (clause == "chk") {
     if (!expect('(', "after 'chk'"))
@@ -1036,6 +1039,8 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
       return fail("'into(a" + std::to_string(*param.into) +
                   ")' needs a written parameter and names a pointer one");
   if (entry.fills && !validateTerm(entry, *entry.fills, "'fills'"))
+    return false;
+  if (entry.permutes && !validateTerm(entry, *entry.permutes, "'permutes'"))
     return false;
   if ((entry.fills || entry.permutes) &&
       std::ranges::none_of(entry.params, [](const LibraryParam &param) {

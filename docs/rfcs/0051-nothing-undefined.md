@@ -1427,8 +1427,9 @@ building it and from what the gates found. They override the body.
       clauses of the library table say which calls zero and which reorder
       (`fills(t)`, every byte the call writes into its first written
       argument is `t`: `memset`'s `fills(a1)`, `memset_s`'s `fills(a2)`,
-      `bzero`'s and `explicit_bzero`'s `fills(0)`; `permutes`, `qsort`'s
-      and `qsort_r`'s), so that no argument is taken for a fill value by
+      `bzero`'s and `explicit_bzero`'s `fills(0)`; `permutes(a2)`,
+      `qsort`'s and `qsort_r`'s, with the elements' size since RFC 0054
+      amendment 23), so that no argument is taken for a fill value by
       its place. What a library writes as its own object, of a constant
       size (`strtod`'s end, `localtime_r`'s `tm`) or none (a `FILE`), is
       accepted; pointers of the library's making written into an array the

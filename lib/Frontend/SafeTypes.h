@@ -101,6 +101,17 @@ struct Conversion {
   /// (c): the subtraction of the field's offset.
   const clang::BinaryOperator *arithmetic = nullptr;
 };
+/// Whether `size` counts whole objects of `type`: a multiple of its size, or
+/// `n * sizeof(T)` for a T of that size.
+[[nodiscard]] bool wholeObjects(const clang::Expr &size, clang::QualType type,
+                                const clang::ASTContext &ast);
+/// Whether a call only reorders elements (the table's `permutes`) that are
+/// whole objects of `type`: two halves of an object changed places would
+/// forge a pointer.
+[[nodiscard]] bool permutesWhole(const clang::CallExpr &call,
+                                 const core::LibraryMatch &match,
+                                 clang::QualType type,
+                                 const clang::ASTContext &ast);
 [[nodiscard]] std::optional<Conversion>
 checkedConversion(const clang::CastExpr &cast, const clang::ASTContext &ast);
 /// §2.1: `D *` to the type of `D`'s first member (C), which needs no check.
@@ -137,6 +148,8 @@ private:
   [[nodiscard]] std::string keyOf(clang::QualType type) const;
   std::string shape(clang::QualType type, unsigned depth);
   std::uint64_t identityOf(clang::QualType type);
+  /// A pointer's, by what it points to; 0 for what is no plain pointer.
+  std::uint64_t pointerIdentity(clang::QualType type);
   void flatten(clang::QualType type, std::uint64_t offset, std::uint32_t stride,
                std::uint32_t elements, std::uint32_t flags, unsigned depth,
                SafeUnit::TypeLayout &out);

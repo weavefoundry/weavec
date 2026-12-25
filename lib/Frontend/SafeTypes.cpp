@@ -293,6 +293,31 @@ static const clang::MemberExpr *unionAccess(const clang::MemberExpr &member) {
   return tagged && tagged->problem.empty() ? base : nullptr;
 }
 
+bool wholeObjects(const clang::Expr &size, clang::QualType type,
+                  const clang::ASTContext &ast) {
+  if (type->isIncompleteType())
+    return false;
+  const std::int64_t bytes = ast.getTypeSizeInChars(type).getQuantity();
+  clang::Expr::EvalResult value;
+  if (size.EvaluateAsInt(value, ast))
+    return bytes != 0 && value.Val.getInt().getExtValue() % bytes == 0;
+  const auto *op =
+      llvm::dyn_cast<clang::BinaryOperator>(size.IgnoreParenImpCasts());
+  return op != nullptr && op->getOpcode() == clang::BO_Mul &&
+         (wholeObjects(*op->getLHS(), type, ast) ||
+          wholeObjects(*op->getRHS(), type, ast));
+}
+
+bool permutesWhole(const clang::CallExpr &call, const core::LibraryMatch &match,
+                   clang::QualType type, const clang::ASTContext &ast) {
+  const std::optional<core::LibTerm> &size = match.entry->permutes;
+  const int at = size && size->kind == core::LibTerm::Kind::Argument
+                     ? match.callArgument(size->arg)
+                     : -1;
+  return at >= 0 && static_cast<unsigned>(at) < call.getNumArgs() &&
+         wholeObjects(*call.getArg(static_cast<unsigned>(at)), type, ast);
+}
+
 //===-- Checked conversions (§2.1)
 //-----------------------------------------===//
 
@@ -374,6 +399,13 @@ std::optional<Conversion> checkedConversion(const clang::CastExpr &cast,
     if (allocationCall(*sub))
       return std::nullopt;
     if (completeRecord(to) != nullptr) {
+      out.form = Conversion::Form::Void;
+      return out;
+    }
+    // Amendment 23: a pointer (a comparator's `const char *const *`), which
+    // the record has by what it points to. C++ reads such memory and does
+    // not write it: `const` is a barrier there.
+    if (to->isPointerType() && (!cxx || to.isConstQualified())) {
       out.form = Conversion::Form::Void;
       return out;
     }
@@ -514,7 +546,22 @@ std::string TypeLayouts::shape(clang::QualType type, unsigned depth) {
   return out;
 }
 
+/// A pointer type without the qualifiers of what it points to, at every
+/// level: `const char *const *` and `char **` are one element of an array.
+static clang::QualType barePointer(clang::QualType type,
+                                   const clang::ASTContext &ast) {
+  type = type.getCanonicalType().getUnqualifiedType();
+  return type->isPointerType() && !type->isFunctionPointerType()
+             ? ast.getPointerType(barePointer(type->getPointeeType(), ast))
+             : type;
+}
+
+std::uint64_t TypeLayouts::pointerIdentity(clang::QualType type) {
+  return type->isPointerType() ? identityOf(type) : 0;
+}
+
 std::uint64_t TypeLayouts::identityOf(clang::QualType type) {
+  type = barePointer(type, ast);
   const clang::Type *canonical =
       type.getCanonicalType().getUnqualifiedType().getTypePtr();
   if (const auto found = identities.find(canonical); found != identities.end())
@@ -587,12 +634,13 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
       const bool pointer = each->isAnyPointerType() || each->isBooleanType() ||
                            each->isMemberPointerType() ||
                            each->isBlockPointerType();
-      out.parts.push_back({.identity = pointer ? 0 : identityOf(each),
-                           .offset = static_cast<std::uint32_t>(at),
-                           .stride = static_cast<std::uint32_t>(
-                               ast.getTypeSizeInChars(each).getQuantity()),
-                           .elements = 0,
-                           .flags = flags | inside | (pointer ? 2U : 0U)});
+      out.parts.push_back(
+          {.identity = pointer ? pointerIdentity(each) : identityOf(each),
+           .offset = static_cast<std::uint32_t>(at),
+           .stride = static_cast<std::uint32_t>(
+               ast.getTypeSizeInChars(each).getQuantity()),
+           .elements = 0,
+           .flags = flags | inside | (pointer ? 2U : 0U)});
       trailing();
       continue;
     }
@@ -624,13 +672,13 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
       if (stride == 0)
         // (An array of one, or of none, is an array: RFC 0056 §3's
         // trailing members.)
-        out.parts.push_back({.identity = 0,
+        out.parts.push_back({.identity = pointerIdentity(element),
                              .offset = static_cast<std::uint32_t>(at),
                              .stride = element != fieldType ? width : 0,
                              .elements = count,
                              .flags = pointerFlags});
       else
-        out.parts.push_back({.identity = 0,
+        out.parts.push_back({.identity = pointerIdentity(element),
                              .offset = static_cast<std::uint32_t>(at),
                              .stride = stride,
                              .elements = elements,

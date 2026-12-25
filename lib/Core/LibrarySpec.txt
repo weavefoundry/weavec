@@ -125,9 +125,10 @@
 #   fills(t)         (RFC 0051 amendment 18) every byte the call writes into
 #                    its first written argument is t: a fill with zero of a
 #                    whole object is not bytes that could forge a pointer.
-#   permutes         (RFC 0051 amendment 18) the call only reorders the
-#                    elements of its first written argument: what it writes
-#                    was the object's own, and forges nothing.
+#   permutes(t)      (RFC 0051 amendment 18) the call only reorders the
+#                    elements of its first written argument, t bytes each:
+#                    what it writes was the object's own, and forges nothing
+#                    when the elements are whole objects.
 #   exits, unwinds   (RFC 0039 section 3) the call ends the process, or
 #                    unwinds the stack (a throw): the stack's shadow is not
 #                    cleared before it, as it is before any other call that
@@ -572,12 +573,12 @@ unsetenv (r:str:null-ok) -> int unshared;
 # The string becomes part of the environment.
 putenv (r:str:null-ok:kept) -> int unshared;
 system (r:str:null-ok) -> int;
-qsort (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn) -> void permutes;
+qsort (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn) -> void permutes(a2);
 # glibc (and C2y): compar(a, b, arg). BSD and macOS: compar(thunk, a, b).
 qsort_r (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn, none:null-ok) -> \
-    void permutes;
+    void permutes(a2);
 qsort_r (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, none:null-ok, fn) -> \
-    void permutes;
+    void permutes(a2);
 bsearch (none:null-ok, r:bytes(a2*a3):null-if-zero(a2*a3), int, int, fn) -> \
     ptr:of(a1);
 mblen (r:bytes(min(a1,strlen(a0)+1)):null-ok, int) -> int;

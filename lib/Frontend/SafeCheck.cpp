@@ -1459,7 +1459,8 @@ public:
 
   bool VisitCallExpr(clang::CallExpr *call) {
     for (const clang::Expr *argument : call->arguments())
-      leavesWithFieldAddress(*argument);
+      if (!reorders(*call, *argument))
+        leavesWithFieldAddress(*argument);
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr)
       return true;
@@ -3011,6 +3012,24 @@ private:
     return false;
   }
 
+  /// Whether `call` is a library call that only reorders the elements of the
+  /// array `argument` (`qsort(s->names, …)`): it stores no other pointers
+  /// into the field, and keeps no address of it.
+  bool reorders(const clang::CallExpr &call,
+                const clang::Expr &argument) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    const clang::Expr *array = argument.IgnoreParenCasts();
+    if (callee == nullptr || callee->getIdentifier() == nullptr ||
+        callee->isDefined() || !array->getType()->isArrayType())
+      return false;
+    const auto match = core::LibrarySpec::shipped().lookup(
+        callee->getName().str(), call.getNumArgs());
+    return match &&
+           permutesWhole(
+               call, *match,
+               array->getType()->getAsArrayTypeUnsafe()->getElementType(), ast);
+  }
+
   /// `field-address`: the address of a pointer field stays in the function,
   /// where each access through it is known to be the field's.
   void leavesWithFieldAddress(const clang::Expr &expression) {
@@ -3020,23 +3039,6 @@ private:
            "the address of a pointer field cannot leave a safe function",
            "pass the struct that holds the field, or read the field into a "
            "local, pass that, and assign the field back");
-  }
-
-  /// Whether `size` copies or fills whole objects of `type`: a multiple of
-  /// its size, or `n * sizeof(T)` for a T of that size.
-  bool wholeObjects(const clang::Expr *size, clang::QualType type) const {
-    if (type->isIncompleteType())
-      return false;
-    const std::int64_t bytes = ast.getTypeSizeInChars(type).getQuantity();
-    clang::Expr::EvalResult value;
-    if (size->EvaluateAsInt(value, ast))
-      return bytes != 0 && value.Val.getInt().getExtValue() % bytes == 0;
-    const clang::Expr *e = size->IgnoreParenImpCasts();
-    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e);
-        op != nullptr && op->getOpcode() == clang::BO_Mul)
-      return wholeObjects(op->getLHS(), type) ||
-             wholeObjects(op->getRHS(), type);
-    return false;
   }
 
   /// RFC 0042 §3, `pointer-cast` tightened: memory
@@ -3941,15 +3943,16 @@ private:
     // pointer is half written.
     // The size: memcpy's, memmove's and memset's third argument (their
     // fortified forms add the object's size after it), bzero's second.
-    const bool whole =
-        wholeObjects(call->getArg(std::min(2U, call->getNumArgs() - 1)), from);
+    const bool whole = wholeObjects(
+        *call->getArg(std::min(2U, call->getNumArgs() - 1)), from, ast);
     if (builtin == clang::Builtin::BImemset ||
         builtin == clang::Builtin::BI__builtin_memset ||
         builtin == clang::Builtin::BI__builtin___memset_chk) {
       clang::Expr::EvalResult value;
       return call->getNumArgs() > 1 &&
              call->getArg(1)->EvaluateAsInt(value, ast) &&
-             value.Val.getInt().isZero() && wholeObjects(call->getArg(2), from);
+             value.Val.getInt().isZero() &&
+             wholeObjects(*call->getArg(2), from, ast);
     }
     if (builtin == clang::Builtin::BIbzero ||
         builtin == clang::Builtin::BI__builtin_bzero)
@@ -3970,6 +3973,9 @@ private:
       return false;
     const core::LibraryParam &parameter =
         match->entry->params[static_cast<std::size_t>(row)];
+    // Whole elements reordered (`qsort`) are the pointers they were.
+    if (permutesWhole(*call, *match, from, ast))
+      return true;
     if (parameter.effect != core::LibraryParam::Effect::Borrow ||
         parameter.access == core::LibraryParam::Access::None ||
         parameter.access == core::LibraryParam::Access::Read)

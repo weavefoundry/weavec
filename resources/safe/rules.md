@@ -274,6 +274,20 @@ double radius(struct shape *s) {
 }
 ```
 
+From `void *` to a pointer to pointers, as a comparator does with the elements of an array of strings:
+
+```c accepted
+static int by_text(const void *a, const void *b) {
+  // checked: is a 'char *' there?
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+void sort(const char **WEAVEC_COUNTED_BY(n) names, size_t n) {
+  qsort(names, n, sizeof *names, by_text);
+}
+```
+
+In C++ the pointers are `const`: `*static_cast<const char *const *>(a)`.
+
 Two more are checked: `container_of`, written `(struct d *)((char *)m - offsetof(struct d, f))`, and `void *` to a plain type such as `int *`, whose object must hold no pointer.
 
 Going the other way, from a struct to its first member, needs no check.
@@ -392,7 +406,7 @@ void clear(struct item *it) {
 }
 ```
 
-Copy whole objects with `*d = *s`, and clear them with `memset(p, 0, n * sizeof *p)`.
+Copy whole objects with `*d = *s`, clear them with `memset(p, 0, n * sizeof *p)`, and sort them with `qsort(p, n, sizeof *p, compare)`.
 
 ### Objects with a `bool`
 

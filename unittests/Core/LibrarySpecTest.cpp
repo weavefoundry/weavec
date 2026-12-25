@@ -137,7 +137,7 @@ static std::string renderClauses(const LibraryEntry &entry) {
   if (entry.fills)
     clauses.push_back("fills=" + entry.fills->str());
   if (entry.permutes)
-    clauses.emplace_back("permutes");
+    clauses.push_back("permutes=" + entry.permutes->str());
   if (entry.typed)
     clauses.push_back("typed=" + entry.typed->name + "/" +
                       std::to_string(entry.typedFlags));
@@ -312,7 +312,7 @@ TEST(LibrarySpecTest, ParserErrorsNameTheLineAndTheProblem) {
       {"f (w:bytes(a1), int) -> void wrapper(f,limit,limit);",
        "after the wrapper name"},
       {"f (int, int) -> void fills(0);", "'fills' needs a written argument"},
-      {"f (r:bytes(a1), int) -> void permutes;",
+      {"f (r:bytes(a1), int) -> void permutes(a1);",
        "'permutes' needs a written argument"},
       {"f (w:bytes(a1), int) -> void fills(a3);",
        "argument a3 of 'fills' is past the row's parameters"},
@@ -1004,12 +1004,12 @@ static constexpr auto StdlibExpectations = std::to_array<Expectation>({
     {"putenv", "R str nullable kept", "int", "unshared"},
     {"system", "R str nullable", "int", ""},
     {"qsort", "RW bytes=a1*a2 nullable-if=a1*a2, int, int, fn", "void",
-     "permutes"},
+     "permutes=a2"},
     {"qsort_r", "RW bytes=a1*a2 nullable-if=a1*a2, int, int, fn, none nullable",
-     "void", "permutes"},
+     "void", "permutes=a2"},
     {"qsort_r#2",
      "RW bytes=a1*a2 nullable-if=a1*a2, int, int, none nullable, fn", "void",
-     "permutes"},
+     "permutes=a2"},
     {"bsearch", "none nullable, R bytes=a2*a3 nullable-if=a2*a3, int, int, fn",
      "ptr of=a1", ""},
     {"mblen", "R bytes=min(a1,strlen(a0)+1) nullable, int", "int", ""},

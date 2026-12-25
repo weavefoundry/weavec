@@ -273,8 +273,9 @@ enum {
   WeavecRtLayoutScalar = 2
 };
 /* A part inside a union; a pointer (or `bool`) of the type's own bytes,
- * whose identity is 0: what a view of the bytes as a scalar must not
- * cover. */
+ * which a view of the bytes as a scalar must not cover: its identity is
+ * what it points to (RFC 0054 amendment 23), and 0 for a `bool`, a
+ * reference or a pointer to a member. */
 enum {
   WeavecRtPartUnion = 1,
   WeavecRtPartPointer = 2,
