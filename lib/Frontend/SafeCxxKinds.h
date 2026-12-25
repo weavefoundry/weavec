@@ -1553,6 +1553,39 @@ public:
     return held(programs, record, [&] { return computeRunsProgram(*record); });
   }
 
+  /// RFC 0053, amendment 54: a member function of an object of `type`, an
+  /// iterator or a view of the library, runs nothing of the program: its
+  /// class says which elements it leads to, not what it holds, unless one
+  /// of its type arguments is a callable it may call.
+  [[nodiscard]] bool onlySteps(clang::QualType type) {
+    type = type.getNonReferenceType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    return record != nullptr && isLibrary(*record) &&
+           record->hasAttr<clang::PointerAttr>() &&
+           type.isTriviallyCopyableType(ast) && pureView(type) &&
+           !tableIs(type, "inserts") && !callsProgram(*record);
+  }
+
+  /// A type argument of the library class `record`, or of one of them, is a
+  /// callable that is not the library's (a map's comparator).
+  [[nodiscard]] bool callsProgram(const clang::CXXRecordDecl &record,
+                                  unsigned depth = 0) {
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+    return specialization != nullptr &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          const clang::CXXRecordDecl *named =
+                              argument->getAsCXXRecordDecl();
+                          if (named == nullptr || !isLibrary(*named))
+                            return anyCallable(argument) ||
+                                   argument->isFunctionPointerType() ||
+                                   argument->isFunctionType();
+                          return depth > 8 || erased(argument) ||
+                                 callsProgram(*named, depth + 1);
+                        });
+  }
+
   [[nodiscard]] bool computeRunsProgram(const clang::CXXRecordDecl &record) {
     if (isLibrary(record)) {
       const auto *specialization =

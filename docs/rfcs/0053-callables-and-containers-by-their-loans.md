@@ -886,6 +886,20 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     And `found == handlers.end()`, for a container of `std::function`s, was
     taken to run the handlers: a comparison of library objects that hold
     callables runs none. Test `test/Safe/cxx-loans-algorithms.cpp`.
+54. **A step runs nothing of the program (D6, §5).** `for (const auto &p :
+    people) if (p.name.size() > best.size()) best = p.name;`, with `best` a
+    `std::string_view`, was `stale-borrow` when the elements' class had a
+    constructor or destructor the program wrote: the iterator's `++` was
+    read as a call that may destroy an element, since the class is one of
+    its type arguments, and `end()` of a global container as one that may
+    change any global. An iterator, a `std::span` or another trivially
+    copyable view of the library names the elements it leads to and holds
+    none, so its member functions run no code of theirs; nor does an
+    operator of two of them, nor a member function of a container that
+    changes nothing, is given a number at most and returns a place or a
+    number (`begin`, `size`, `at`). A callable of the program among the type
+    arguments (a map's comparator) may still run. Test
+    `test/Safe/cxx-steps.cpp`.
 
 ## Measured gates
 

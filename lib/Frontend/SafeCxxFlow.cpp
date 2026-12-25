@@ -2503,6 +2503,38 @@ private:
            !kinds.accessor(*call.method);
   }
 
+  /// RFC 0053, amendment 54: `call`, of a function of the library, makes,
+  /// copies, compares and destroys no element, whatever class the elements
+  /// have: a step, a comparison or an access of an iterator or a view, or a
+  /// member function of a container that is given a number at most and
+  /// returns a place in it, or a number (`begin`, `size`, `at`).
+  [[nodiscard]] bool onlyReaches(const Call &call) {
+    const auto plain = [&](clang::QualType type) {
+      type = type.getNonReferenceType();
+      return type->isArithmeticType() || kinds.onlySteps(type);
+    };
+    const bool given =
+        llvm::all_of(call.arguments, [&](const Call::Argument &argument) {
+          return plain(argument.expression->getType());
+        });
+    if (!given)
+      return false;
+    if (call.object == nullptr)
+      return call.callee->isOverloadedOperator();
+    const clang::QualType object = objectType(call);
+    if (kinds.onlySteps(object))
+      return true;
+    const clang::CXXRecordDecl *record = object->getAsCXXRecordDecl();
+    const clang::QualType result = call.method->getReturnType();
+    return !changing(call) &&
+           !llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(
+               call.method) &&
+           record != nullptr && isLibrary(*record) &&
+           !kinds.callsProgram(*record) &&
+           (result->isReferenceType() || result->isPointerType() ||
+            plain(result));
+  }
+
   [[nodiscard]] static clang::QualType objectType(const Call &call) {
     const clang::QualType type = call.object->getType();
     return type->isPointerType() ? type->getPointeeType() : type;
@@ -7365,7 +7397,8 @@ private:
     if (call.object != nullptr && call.method != nullptr &&
         isLibrary(*call.method) &&
         ((assigns && referencesIn(objectType(call))) ||
-         (changing(call) && kinds.runsProgram(objectType(call)))))
+         (changing(call) && kinds.runsProgram(objectType(call)) &&
+          !kinds.onlySteps(objectType(call)))))
       referred = deepen(flow, viewOf(flow, target));
     alias(flow, call, call.object != nullptr ? &target : nullptr, targetChanges,
           starts);
@@ -7635,11 +7668,12 @@ private:
         call.callee == nullptr
             ? !constructs
             : !isLibrary(*call.callee) || givenCallable ||
-                  (call.object != nullptr &&
-                   kinds.runsProgram(objectType(call))) ||
-                  llvm::any_of(call.arguments, [&](const Call::Argument &a) {
-                    return kinds.runsProgram(a.expression->getType());
-                  });
+                  (!onlyReaches(call) &&
+                   ((call.object != nullptr &&
+                     kinds.runsProgram(objectType(call))) ||
+                    llvm::any_of(call.arguments, [&](const Call::Argument &a) {
+                      return kinds.runsProgram(a.expression->getType());
+                    })));
     if (program)
       changesGlobals(flow, call.at, call.callee);
     if (constructs)
