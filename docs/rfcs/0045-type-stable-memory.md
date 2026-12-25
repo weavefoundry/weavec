@@ -1041,6 +1041,14 @@ building it and from what the gates found. They override the body.
     rule is by name, so a type in a namespace whose name a local type
     shares is not typed either (`test/Guards/typed-local-types.c`,
     `.cpp`).
+20. **Storage said as bytes (§7).** Before C++20, libstdc++'s
+    `std::variant` of a class with a destructor keeps its alternatives in
+    aligned bytes, in which the structural test of storage that changes type
+    found no alternative: `name = std::get_if<std::string>(&value)` was
+    accepted in a member, and a later number in `value` was then read as a
+    string's pointer. A member of the union that is a library template's
+    object of bytes holds what the template's arguments name. Test
+    `test/Safe/cxx-switching-bytes.cpp`.
 
 ## Measured gates
 

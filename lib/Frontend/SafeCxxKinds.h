@@ -742,6 +742,21 @@ public:
            });
   }
 
+  /// A library class template of a `pointee` whose object says its storage
+  /// as bytes: libstdc++'s `std::variant` of a class with a destructor,
+  /// before C++20.
+  [[nodiscard]] bool saysBytes(clang::QualType type, clang::QualType pointee) {
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+    return specialization != nullptr && isLibrary(*specialization) &&
+           (contains(type, ast.UnsignedCharTy) || contains(type, ast.CharTy)) &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return contains(argument, pointee);
+                        });
+  }
+
   /// RFC 0045 §7: a `pointee` inside an object of `type` may be in storage
   /// that changes type in place: a union, in the object or in what it
   /// holds (a library template's arguments, a container's elements), with
@@ -771,7 +786,7 @@ public:
             (of != nullptr && of->hasDefinition() && of->isEmpty()))
           continue;
         ++members;
-        holds |= contains(member, pointee);
+        holds |= contains(member, pointee) || saysBytes(member, pointee);
       }
       if (members >= 2 && holds)
         return true;
@@ -1001,15 +1016,7 @@ public:
                !record->lookup(&ast.Idents.get("allocator_type")).empty()) {
       counts = false;
     } else if (counts && isLibrary(*record)) {
-      const auto *specialization =
-          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
-      if (erased(type) ||
-          (specialization != nullptr &&
-           llvm::any_of(typeArguments(*specialization),
-                        [&](clang::QualType argument) {
-                          return contains(argument, pointee);
-                        }) &&
-           (contains(type, ast.UnsignedCharTy) || contains(type, ast.CharTy))))
+      if (erased(type) || saysBytes(type, pointee))
         return true;
     }
     return llvm::any_of(record->bases(),
