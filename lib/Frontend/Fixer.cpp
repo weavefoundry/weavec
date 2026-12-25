@@ -751,6 +751,19 @@ struct Fixer {
       seen.insert(id);
       if (seen.count(id) <= before.count(id))
         continue;
+      const auto isSubject = [&](const RuleFix &fix) {
+        return llvm::is_contained(error->subjects, fix.declaration) ||
+               // (A statement written about a local.)
+               (fix.aspect == "slot" &&
+                llvm::any_of(fix.because, [&](const std::string &each) {
+                  return llvm::is_contained(error->subjects, each);
+                }));
+      };
+      // (Which says more than a name that it quotes, which another
+      // declaration may have too: RFC 0061 amendment 19.)
+      const bool said = llvm::any_of(applied, [&](const auto &each) {
+        return each.second.level == "likely" && isSubject(each.second);
+      });
       for (const auto &[fixKey, fix] : applied) {
         if (fix.level != "likely" || makesOwner(fix) != owners)
           continue;
@@ -758,13 +771,7 @@ struct Fixer {
         if (const std::size_t scope = name.rfind("::");
             scope != std::string::npos)
           name = name.substr(scope + 2);
-        const bool subject =
-            llvm::is_contained(error->subjects, fix.declaration) ||
-            // (A statement written about a local.)
-            (fix.aspect == "slot" &&
-             llvm::any_of(fix.because, [&](const std::string &each) {
-               return llvm::is_contained(error->subjects, each);
-             }));
+        const bool subject = isSubject(fix);
         // A member made a view's: the errors of the rules for views name
         // the member or its class, not the declaration (RFC 0049,
         // unresolved question 3).
@@ -773,7 +780,7 @@ struct Fixer {
                 ? ""
                 : fix.name.substr(0, fix.name.rfind("::"));
         const bool quoted =
-            fix.aspect == "borrowed" &&
+            !said && fix.aspect == "borrowed" &&
             (error->message.find("'" + name + "'") != std::string::npos ||
              (!owner.empty() &&
               error->message.find("'" + owner + "'") != std::string::npos));

@@ -1,7 +1,8 @@
-// RFC 0043 amendment 45, RFC 0061 amendment 6: what a function finds below its
-// parameter is a reference until the parameter is WEAVEC_LIFETIMEBOUND, given to
-// a call at once or kept in a local first; then a call that is given it may
-// change what the structure owns, which ends the borrows from there.
+// RFC 0043 amendment 45, RFC 0062: what a function finds below its parameter is
+// a reference until the parameter is WEAVEC_LIFETIMEBOUND. Owners change through
+// it as through any path: what is borrowed there keeps its block when the
+// program runs. With the annotation the rules follow the change, which ends the
+// borrows from there.
 // RUN: not %weavec_cc -fweavec-safe -fsyntax-only -ferror-limit=0 %s 2>&1 | FileCheck %s
 #include <stdlib.h>
 #include <string.h>
@@ -39,25 +40,18 @@ static struct row *at(struct table *t WEAVEC_LIFETIMEBOUND, size_t i) {
 }
 
 void given(struct table *t) {
-  // CHECK: [[@LINE+3]]:9: error: 'find(t, 1)' is a reference, and 'set' may change the owners below what it points to [weavec-safe:owner-path]
-  // CHECK: note: fix (likely): declare it 'struct table *t WEAVEC_LIFETIMEBOUND'; every return of 'find' is below 't'
   if (t->n > 1)
     set(find(t, 1), "x");
 }
 void kept(struct table *t) {
   struct row *r = first(t);
   if (r) {
-    // CHECK: [[@LINE+2]]:9: error: 'r' is a reference, and 'set' may change the owners below what it points to [weavec-safe:owner-path]
-    // CHECK: note: fix (likely): declare it 'struct table *t WEAVEC_LIFETIMEBOUND'; every return of 'first' is below 't'
     set(r, "x");
-    // CHECK: [[@LINE+1]]:10: error: 'r->name' is reached through the reference 'r' and cannot be moved or released from here [weavec-safe:owner-path]
     free(r->name);
-    // CHECK: [[@LINE+1]]:8: error: 'r->name' is reached through the reference 'r' and cannot be replaced from here [weavec-safe:owner-path]
     r->name = NULL;
   }
 }
 void chosen(struct table *t, int last) {
-  // CHECK: [[@LINE+1]]:28: error: 'find(t, 1)' is a reference, and 'set' may change the owners below what it points to [weavec-safe:owner-path]
   set(last ? &t->rows[0] : find(t, 1), "x");
 }
 
@@ -88,4 +82,4 @@ size_t stale_choice(struct table *t, int last) {
   // CHECK: [[@LINE+1]]:17: error: 'name' was taken from 't' before the call to 'set', which may release or replace what 't' owns [weavec-safe:stale-borrow]
   return strlen(name);
 }
-// CHECK: 7 errors generated
+// CHECK: 2 errors generated

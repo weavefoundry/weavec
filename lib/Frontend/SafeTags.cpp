@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// RFC 0043 amendment 107: `if (v->type == TEXT) return text(v->as.s); return
+// RFC 0043 amendment 106: `if (v->type == TEXT) return text(v->as.s); return
 // *v;`. A struct whose tag has none of the values that a union's member is
 // for holds nothing in that member, so that a copy of it copies no owner.
 // The tests are read off the syntax, and only those with nothing but other

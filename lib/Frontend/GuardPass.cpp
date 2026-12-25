@@ -1260,6 +1260,8 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
   // RFC 0056 §2: the checker's arrival marks, before anything replaces the
   // values they name.
   guard::readArrivals(context, module);
+  // RFC 0062: before anything looks for the functions that calls name.
+  guard::expandChanges(context, module);
   // RFC 0051: nothing undefined in a safe function, before anything else
   // reads its code.
   for (llvm::Function &function : module)

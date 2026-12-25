@@ -2037,16 +2037,7 @@ conversion agents reported (S7). They override the body.
     owns nothing: its members are borrows that last as long as the call.
     Nothing can release, move or keep what they hold. Test
     `test/Safe/ownership-search-key.c`.
-106. **An owner changed below a global by its name (§3).** `first(&all)`,
-    where `first`, or a function of the file it calls, releases what
-    `all.head` owns: `first` is checked as if what it is given were apart from
-    the globals, so the call is `call-alias`, unless the callee names only
-    other members of what it is given, does not read through it, or takes the
-    node it is given out of the list (amendments 44 and 103). A change made in
-    another file is not seen: a global that is not `static` is changed there
-    by a function whose body this file does not have. Test
-    `test/Safe/ownership-global-named.c`.
-107. **A copy after the tag was tested (§3; RFC 0054).** `if (v->type == TEXT)
+106. **A copy after the tag was tested (§3; RFC 0054).** `if (v->type == TEXT)
     return text(v->as.s); return *v;`. A tagged union holds an owner only
     where its tag has a value that the owner's member is for, so a copy of the
     struct where the tests just before say that it has none of them copies no

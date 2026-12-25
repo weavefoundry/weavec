@@ -1784,7 +1784,8 @@ __attribute__((destructor)) static void printStats(void) {
       "conversions believed", "bounds found",
       "bounds found that the short path answers",
       "bounds found in memory with no record",
-      "typed releases referenced (to the quarantine)"};
+      "typed releases referenced (to the quarantine)",
+      "typed releases that a caller's borrow may see (to the quarantine)"};
   char text[400];
   struct Line line = {text, text + sizeof text - 2};
   int i;

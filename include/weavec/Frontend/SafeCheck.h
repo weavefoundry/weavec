@@ -51,6 +51,8 @@ class FunctionDecl;
 class BinaryOperator;
 class CallExpr;
 class MemberExpr;
+class Stmt;
+class Type;
 } // namespace clang
 
 namespace weavec::core {
@@ -157,6 +159,14 @@ inline constexpr llvm::StringLiteral StartsMarker = "__weavec.starts";
 /// the rules find that this takes `n` out of `l->head` (SafeUnit::unlinked),
 /// GuardInsert compares the two first (`owner-leak`).
 inline constexpr llvm::StringLiteral UnlinksMarker = "__weavec.unlinks";
+/// RFC 0062: `ptr __weavec.change(ptr value, i64 index)`, which the checker
+/// puts on the called function of a call, or on the pointer it releases, and
+/// on a pointer that is read out of an owner's place: `SafeUnit::unfollowed`
+/// says what each does.
+inline constexpr llvm::StringLiteral ChangeMarker = "__weavec.change";
+/// `ptr __weavec.empty(ptr place, i64 index)`, after a call that gives up the
+/// block of `place`: null is stored there if the mark is needed.
+inline constexpr llvm::StringLiteral EmptyMarker = "__weavec.empty";
 /// RFC 0056 §2: `{ptr, ptr} __weavec.bound(ptr pointer, ptr element, ptr
 /// question, i64 low, i64 high)`: the question GuardSafe places for an
 /// arrival whose bound is needed. `low` and `high` are the bound a safe
@@ -313,6 +323,48 @@ struct FunctionBounds {
   [[nodiscard]] bool sameBounds(const FunctionBounds &other) const {
     return parameters == other.parameters && result == other.result;
   }
+};
+
+/// RFC 0062 §2: some types of blocks, a bit each.
+struct TypeSet {
+  static constexpr std::uint64_t All = ~std::uint64_t{0};
+  std::uint64_t bits = 0;
+  /// And the structs, not defined in this unit, of which belong here the
+  /// types of the blocks they own; all that they and those blocks hold; all
+  /// that is changed through what they refer to.
+  std::uint64_t owned = 0;
+  std::uint64_t below = 0;
+  std::uint64_t beyond = 0;
+
+  [[nodiscard]] bool empty() const {
+    return (bits | owned | below | beyond) == 0;
+  }
+  /// Whether it says all its types.
+  [[nodiscard]] bool known() const { return (owned | below | beyond) == 0; }
+  void add(const TypeSet &other) {
+    bits |= other.bits;
+    owned |= other.owned;
+    below |= other.below;
+    beyond |= other.beyond;
+  }
+  /// What is in both, or more.
+  [[nodiscard]] TypeSet within(const TypeSet &other) const {
+    if (!other.known())
+      return *this;
+    return known() ? TypeSet{.bits = bits & other.bits} : other;
+  }
+  /// Whether a type may be in both.
+  [[nodiscard]] bool meets(const TypeSet &other) const {
+    return known() && other.known() ? (bits & other.bits) != 0
+                                    : !empty() && !other.empty();
+  }
+  bool operator==(const TypeSet &other) const = default;
+};
+
+/// RFC 0062 §4: the types that are both borrowed and may be released.
+struct HeldTypes {
+  TypeSet borrowed;
+  TypeSet released;
 };
 
 /// The unit's table (§8), filled at the end of the unit, before the guard
@@ -472,6 +524,8 @@ struct SafeUnit {
     /// The type's name, size and the offsets of its pointers, hashed.
     std::uint64_t identity = 0;
     std::uint64_t size = 0;
+    /// RFC 0062 §2: the types that a block of it holds, by value.
+    std::uint64_t holds = ~std::uint64_t{0};
     /// 1: plain (no pointer, no `bool`); 2: a scalar.
     std::uint32_t flags = 0;
     /// As a report names it (`struct circle`).
@@ -530,6 +584,41 @@ struct SafeUnit {
   std::vector<MovedElements> movedElements;
   std::vector<const clang::CallExpr *> closes;
   std::vector<const clang::BinaryOperator *> unlinks;
+  /// RFC 0062: what a `__weavec.change` mark names. Nothing held nor
+  /// `kept`: the mark is taken out.
+  struct Unfollowed {
+    /// What is held while the call runs, whatever releases it (each: what is
+    /// borrowed, as far as it is of the types that the call may release so),
+    /// and what is held if a global leads to it.
+    std::vector<HeldTypes> held;
+    TypeSet globals;
+    /// §5: the pointer's block is kept from reuse, or the place emptied.
+    bool kept = false;
+
+    void hold(const TypeSet &borrowed, const TypeSet &released);
+  };
+  std::vector<Unfollowed> unfollowed;
+  /// §4: the types that the unit's globals lead to, and what the structs that
+  /// it defines hold, own and refer to, for the units that do not.
+  TypeSet globals;
+  struct Leads {
+    std::uint64_t type = 0;
+    TypeSet owned;
+    TypeSet below;
+    TypeSet beyond;
+  };
+  std::vector<Leads> leads;
+  /// RFC 0062 §5: `cause` gave up the block of a place that still holds the
+  /// pointer, to a `pointee`, when `call` runs (null: when something is read
+  /// by a path the rules do not follow). `whole`: `cause` took it whatever it
+  /// returned, by the place's own name.
+  struct LeftPlace {
+    const clang::Stmt *cause = nullptr;
+    const clang::CallExpr *call = nullptr;
+    const clang::Type *pointee = nullptr;
+    bool whole = false;
+  };
+  std::vector<LeftPlace> left;
   /// RFC 0056 §9: `-fweavec-safe-bounds=found` (the default): a pointer
   /// with no declared bound is bounded by what the runtime's records show
   /// where a safe function indexes or steps it; `declared` (false) keeps

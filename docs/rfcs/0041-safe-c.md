@@ -1217,7 +1217,9 @@ They override the body.
     in a local since, may be stored in another `WEAVEC_BORROWED` field of the
     same struct, or of a struct in it: the struct then holds nothing that it
     did not hold before, which is what its owner's borrows follow. A pointer
-    into the struct itself (`lexer->at = lexer->text;`) is no such value.
+    into the struct itself (`lexer->at = lexer->text;`) is no such value. A
+    struct in it that holds such fields is copied within it too
+    (`parser->previous = parser->current;`).
     Test `test/Safe/borrowed-within.c`.
 31. **A returned struct that points here (amendments 24 and 25).** A struct a
     call returns points into what its `lifetimebound` parameters were given,

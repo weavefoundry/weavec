@@ -845,6 +845,20 @@ private:
     }
   }
 
+  /// What `call` calls, without the mark of a call that changes what is
+  /// borrowed (RFC 0062).
+  static const clang::Expr *calledIn(const clang::CallExpr &call) {
+    const clang::Expr *called = call.getCallee()->IgnoreParenImpCasts();
+    const auto *mark = llvm::dyn_cast<clang::CallExpr>(called);
+    const clang::FunctionDecl *marker =
+        mark != nullptr ? mark->getDirectCallee() : nullptr;
+    const auto *label =
+        marker != nullptr ? marker->getAttr<clang::AsmLabelAttr>() : nullptr;
+    return label != nullptr && label->getLabel() == ChangeMarker
+               ? mark->getArg(0)->IgnoreParenCasts()
+               : called;
+  }
+
   void usesOf(const Within &within) {
     struct Body final : clang::RecursiveASTVisitor<Body> {
       Foreign *self = nullptr;
@@ -859,8 +873,13 @@ private:
         return clang::RecursiveASTVisitor<Body>::TraverseDecl(declaration);
       }
       bool VisitCallExpr(clang::CallExpr *call) {
-        callees.insert(call->getCallee()->IgnoreParenImpCasts());
-        if (const clang::FunctionDecl *callee = call->getDirectCallee())
+        const clang::Expr *called = calledIn(*call);
+        callees.insert(called);
+        const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(called);
+        if (const auto *callee =
+                named == nullptr
+                    ? nullptr
+                    : llvm::dyn_cast<clang::FunctionDecl>(named->getDecl()))
           self->use(*within, *callee, call->getExprLoc(), Use::Call, call);
         return true;
       }

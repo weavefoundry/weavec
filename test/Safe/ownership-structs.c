@@ -244,8 +244,8 @@ void known(struct items *l, char *WEAVEC_OWNED s) {
 struct item *item_in(const struct items *l WEAVEC_LIFETIMEBOUND, size_t i);
 void through_const(const struct items *l) {
   struct item *it = item_in(l, 0);
-  free(it->name); // expected-error {{'it->name' is reached through the reference 'it' and cannot be moved or released from here [weavec-safe:owner-path]}}
-  it->name = NULL; // expected-error {{owner-path}}
+  free(it->name); // (RFC 0062: what is borrowed there is kept.)
+  it->name = NULL;
 }
 int find_ends(struct items *l) {
   struct item *it = item_in(l, 0);

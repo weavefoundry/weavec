@@ -114,9 +114,15 @@ llvm::Constant *layoutGlobal(ModuleContext &module, llvm::StringRef key) {
 /// pool's key and cache, its layout and the runtime's index of it.
 llvm::GlobalVariable *typeRecord(ModuleContext &module, std::uint64_t key,
                                  llvm::StringRef layoutKey) {
-  auto *recordType = llvm::StructType::get(
-      module.context, {module.i64, module.i64, module.ptr, module.i64});
+  auto *recordType =
+      llvm::StructType::get(module.context, {module.i64, module.i64, module.ptr,
+                                             module.i64, module.i64});
   llvm::Constant *layout = layoutGlobal(module, layoutKey);
+  // (RFC 0062 §2: a type the checker does not know may hold anything.)
+  const auto known = module.options.safe->layouts.find(layoutKey);
+  const std::uint64_t holds = known != module.options.safe->layouts.end()
+                                  ? known->second.holds
+                                  : ~std::uint64_t{0};
   auto *record = new llvm::GlobalVariable(
       module.module, recordType, /*isConstant=*/false,
       llvm::GlobalValue::PrivateLinkage,
@@ -126,7 +132,8 @@ llvm::GlobalVariable *typeRecord(ModuleContext &module, std::uint64_t key,
            llvm::ConstantInt::get(module.i64, 0),
            layout != nullptr ? layout
                              : llvm::ConstantPointerNull::get(module.ptr),
-           llvm::ConstantInt::get(module.i64, 0)}),
+           llvm::ConstantInt::get(module.i64, 0),
+           llvm::ConstantInt::get(module.i64, holds)}),
       "__weavec.type");
   record->setAlignment(llvm::Align(16));
   return record;

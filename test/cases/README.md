@@ -29,7 +29,7 @@ messages; these cases pin what must be reported and what must stop.
 | `sum/` | RFC 0054's values of one of several types: tagged unions and checked conversions, each bug with a `_ok` twin |
 | `bounds/` | RFC 0056's found bounds: code with no bounds declarations compiled with `-fweavec-safe`, one bug per kind of object a bound is found for (heap, member, global, local, string, range), each with a `_ok` twin |
 | `foreign/` | RFC 0057's foreign code by contract: a library built with `-fno-weavec` (`Inputs/lib.c`) called through contracts (`Inputs/contracts.h`): a count past the caller's bound, an in-out count, a foreign struct's member, a short result, a guarded caller, and a library that writes past its contract in the checked build (`foreign-overflow`), each with a `_ok` twin |
-| `refs/` | RFC 0058's references: a pointer kept in a member, an element, a global, a `std::vector`, a `std::map` and a `std::unordered_map`, by another thread, to a placed local and into a block `realloc` moved; the fast build reads the dead object, zeroed (or stops where the access keeps its guard), and the `-full` cases stop in the checked build |
+| `refs/` | RFC 0058's references: a pointer kept in a member, an element, a global, a `std::vector`, a `std::map` and a `std::unordered_map`, by another thread, to a placed local and into a block `realloc` moved, and a pointer that only a caller's local holds (RFC 0062); the fast build reads the dead object, zeroed (or stops where the access keeps its guard), and the `-full` cases stop in the checked build |
 
 A file under an `Inputs/` directory is never a case: it holds units,
 headers and input files that cases share.

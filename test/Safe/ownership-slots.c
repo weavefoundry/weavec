@@ -126,7 +126,7 @@ void given(struct node *WEAVEC_OWNED n) {
   push(&n->next, n);
 }
 void referred(struct list *l) {
-  // CHECK: ownership-slots.c:[[@LINE+2]]:{{[0-9]+}}: error: '&l->tail->name' is reached through the reference 'l->tail' and cannot be replaced from here [weavec-safe:owner-path]
+  // (RFC 0062: through a reference as through an owner.)
   if (l->tail)
     set(&l->tail->name, "last");
 }

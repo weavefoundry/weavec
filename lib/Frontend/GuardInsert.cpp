@@ -53,6 +53,12 @@ static void collect(llvm::Instruction &instruction,
                  bool write, llvm::StringRef operation) {
     if (pointer->getType()->getPointerAddressSpace() != 0)
       return;
+    // (The runtime's own, RFC 0062 §4.)
+    if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(
+            pointer->stripInBoundsConstantOffsets());
+        global != nullptr &&
+        (global->getName() == HeldName || global->getName() == LeadsName))
+      return;
     const llvm::TypeSize size = layout.getTypeStoreSize(type);
     if (size.isScalable() || size.getFixedValue() == 0)
       return;

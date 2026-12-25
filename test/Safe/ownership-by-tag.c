@@ -1,4 +1,4 @@
-// RFC 0043 amendment 107: a struct whose tag was just tested is copied with no
+// RFC 0043 amendment 106: a struct whose tag was just tested is copied with no
 // owner where its union's owners are for other values.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify %s
 // RUN: %weavec_cc -O2 -fweavec-safe -DRUN %s -o %t && %t
