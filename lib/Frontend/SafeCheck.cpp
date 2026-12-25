@@ -1738,7 +1738,10 @@ public:
               : nullptr;
       if (bounds != nullptr)
         callArgument(*argument, *parameter, *callee, *bounds);
-      if (bounds != nullptr && bounds->escapes) {
+      if (bounds != nullptr && bounds->escapes &&
+          !(hasAnnotation(annotationsOf(parameter->getType(), ast),
+                          OwnedAnnotation) &&
+            ownedSomewhere(argument))) {
         const Origins origins = originsOf(argument);
         if (!origins.empty())
           want(argument->getExprLoc(), {.kind = Want::Kind::Escapes,
@@ -4001,13 +4004,44 @@ private:
     return false;
   }
 
+  /// RFC 0043 amendment 32: a local that is given a new block somewhere, and
+  /// that an owner takes: whether it holds the block or a borrow there is
+  /// ownership's to say.
+  bool ownedSomewhere(const clang::Expr *value) const {
+    const auto *reference =
+        llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+    const auto *local =
+        reference == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+    if (local == nullptr || !isLocalPointer(*local))
+      return false;
+    const auto found = valuesOf.find(local);
+    return found != valuesOf.end() &&
+           llvm::any_of(found->second, [&](const clang::Expr *each) {
+             const auto *call =
+                 llvm::dyn_cast<clang::CallExpr>(each->IgnoreParenCasts());
+             if (call == nullptr || call->getDirectCallee() == nullptr)
+               return false;
+             const core::LibraryMatch row = rowOf(*call);
+             return (row.entry != nullptr && row.entry->owned) ||
+                    hasAnnotation(
+                        annotationsOf(call->getDirectCallee()->getReturnType(),
+                                      ast),
+                        OwnedAnnotation);
+           });
+  }
+
   /// `keeper`: the plain field of a local struct it is stored in; `into`:
   /// where it is stored, if that is known.
   void storesBorrowed(const clang::Expr *value, clang::SourceLocation at,
                       const clang::FieldDecl *keeper = nullptr,
                       const clang::Expr *into = nullptr) {
     const Origins origins = originsOf(value);
-    if (origins.empty())
+    if (origins.empty() ||
+        (into != nullptr &&
+         hasAnnotation(annotationsOf(into->getType(), ast), OwnedAnnotation) &&
+         ownedSomewhere(value)))
       return;
     llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
     if (const clang::ParmVarDecl *parameter =

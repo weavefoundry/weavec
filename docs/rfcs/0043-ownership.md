@@ -1434,6 +1434,35 @@ conversion agents reported (S7). They override the body.
     n;`, where `tail` is a borrow, was `owner-source`, as if `head` took the
     borrow. It takes `n`, and `tail` follows the block to `head`. Test
     `test/Safe/ownership-chained.c`.
+31. **An owner that takes its block later (`owner-slot`).** C takes a node out
+    of a list through the address of the link to it: `T *e = *p; if (…) { *p =
+    e->next; … free(e); }`. With `e` an owner, reading `*p` moved the block
+    and the next statement had to assign `*p`; with `e` a borrow, nothing
+    owned the block at the `free`. Where a later statement of the block
+    assigns the same place, reached through owners alone from a local that
+    has not changed, `T *WEAVEC_OWNED e = *p;` leaves the block with the place
+    and `e` borrows it, as an owner that was stored somewhere does (amendment
+    24). The assignment gives the block to `e`: the place no longer has it,
+    and every other borrow of it ends. Until then, giving `e` up is an error
+    (`owner-moved`: `*p` still owns the block), and whatever may change the
+    place ends the borrow, after which the assignment gives `e` nothing. Test
+    `test/Safe/ownership-unlink.c`.
+32. **A local that is found or made (§2).** `T *n = find(t, k); if (!n) n =
+    malloc(…);` was an error, as `n` started as a borrow. A local with no
+    annotation that starts as what a place holds or a call returned, and is
+    given a new block later, is a borrow until then and owns the block from
+    there on; one that starts null may be given a borrow in the same way.
+    Where the paths meet, the block must have an owner on each (it was stored
+    in the table) or be `n`'s on each. A local that starts as the address of
+    an object (`char *b = buffer;`) or a literal stays a borrow, with the
+    error it had. Test `test/Safe/ownership-found.c`.
+33. **What a pointer to an owner leads to ends with a call (§5 rule 3).** In
+    `p = &t->head; n = *p; clear(t); n->count` the borrow `n` was kept: it is
+    below an owner that the function knows by a reference alone, and a call
+    ended only the borrows of owners it could name. A call that may change
+    what its argument owns now ends every borrow below such an owner that was
+    reached from the same variable; `p` itself stays, as the place is not
+    released. Test `test/Safe/ownership-behind.c`.
 
 ## Measured gates
 

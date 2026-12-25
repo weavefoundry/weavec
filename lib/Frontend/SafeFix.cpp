@@ -2753,11 +2753,15 @@ struct FixPlanner::Impl {
 
   /// §3: the parameter through which a call of a function whose body is not
   /// in this unit may release what an object owns: the only one that points
-  /// to a struct with owners, of a function that returns nothing.
+  /// to a struct with owners, of a function that returns nothing, or an
+  /// owner of the type of one it holds (`char *text_take(struct text *t)`).
   const clang::ParmVarDecl *dropped(const clang::CallExpr &call) const {
     const clang::FunctionDecl *callee = call.getDirectCallee();
-    if (callee == nullptr || isLibrary(*callee) ||
-        !callee->getReturnType()->isVoidType())
+    if (callee == nullptr || isLibrary(*callee))
+      return nullptr;
+    const clang::QualType result = callee->getReturnType();
+    if (!result->isVoidType() &&
+        !hasAnnotation(annotationsOf(result, ast), OwnedAnnotation))
       return nullptr;
     const clang::ParmVarDecl *found = nullptr;
     for (const clang::ParmVarDecl *parameter : callee->parameters()) {
@@ -2772,7 +2776,11 @@ struct FixPlanner::Impl {
           hasAnnotation(stated, DropsAnnotation) ||
           llvm::none_of(record->fields(), [&](const clang::FieldDecl *field) {
             return hasAnnotation(annotationsOf(field->getType(), ast),
-                                 OwnedAnnotation);
+                                 OwnedAnnotation) &&
+                   (result->isVoidType() ||
+                    clang::ASTContext::hasSameUnqualifiedType(
+                        result->getPointeeType(),
+                        field->getType()->getPointeeType()));
           }))
         continue;
       if (found != nullptr)
@@ -3014,6 +3022,9 @@ struct FixPlanner::Impl {
     planned.fix.aspect = want.aspect;
     planned.fix.fact = want.fact;
     planned.fix.text = planned.what;
+    for (const clang::Decl *each : want.because)
+      if (each != nullptr)
+        planned.fix.because.push_back(key(each));
     if (!planned.removals.empty()) {
       const clang::SourceLocation begin = planned.removals.front().getBegin();
       planned.fix.edits.push_back({.file = path(begin),
