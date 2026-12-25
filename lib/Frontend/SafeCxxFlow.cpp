@@ -4958,9 +4958,9 @@ private:
           shownType(signature->getReturnType(), ast) + "(" + object;
       for (const clang::QualType parameter : signature->param_types())
         written += ", " + shownType(parameter, ast);
-      return note + ": " + called(call.callee) +
-             " takes a 'std::" + erased->getNameAsString() + "<" + written +
-             ")>', and " + runner;
+      note.append(": ").append(called(call.callee)).append(" takes a 'std::");
+      note.append(erased->getNameAsString()).append("<").append(written);
+      return note.append(")>', and ").append(runner);
     }
     note += ", and let ";
     note += member ? called(call.callee) + " call it with '*this'" : runner;

@@ -1015,9 +1015,9 @@ public:
     } else if (isLibrary(*record) &&
                !record->lookup(&ast.Idents.get("allocator_type")).empty()) {
       counts = false;
-    } else if (counts && isLibrary(*record)) {
-      if (erased(type) || saysBytes(type, pointee))
-        return true;
+    } else if (counts && isLibrary(*record) &&
+               (erased(type) || saysBytes(type, pointee))) {
+      return true;
     }
     return llvm::any_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {

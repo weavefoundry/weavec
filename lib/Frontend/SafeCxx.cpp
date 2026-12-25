@@ -2716,10 +2716,10 @@ private:
     const clang::QualType given = argument.IgnoreParenImpCasts()->getType();
     const bool held = isLibrary(callee) && given->isPointerType() &&
                       storesPointers(callee, given);
-    if (type->isReferenceType() && keeps(type))
+    if (type->isReferenceType() && keeps(type)) {
       keep(objectOrigins(&argument), at, what);
-    else if ((type->isPointerType() && (keeps(type) || generic(parameter))) ||
-             held) {
+    } else if ((type->isPointerType() && (keeps(type) || generic(parameter))) ||
+               held) {
       // (The flow follows what a constructed container holds too.)
       const llvm::SaveAndRestore<bool> follows(
           tracked, held && (followed(storedIn) ||
@@ -2727,10 +2727,11 @@ private:
       const llvm::SaveAndRestore<clang::QualType> as(
           storedAs, held ? given : clang::QualType());
       keep(valueOrigins(&argument), at, what);
-    } else if (bodyKeeps(callee, parameter))
+    } else if (bodyKeeps(callee, parameter)) {
       keep(type->isPointerType() ? valueOrigins(&argument)
                                  : objectOrigins(&argument),
            at, what);
+    }
   }
 
   /// Where a pointer value points: into a local, a parameter's referent,
