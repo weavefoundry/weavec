@@ -344,14 +344,18 @@ public:
   /// has other owners), `thread`, `lock`, `guard` (exclusive or shared),
   /// `guard(shared)`, `shareable`, `checked` (a view whose element access
   /// and slicing the library's hardening checks: RFC 0050 §2), `inserts`
-  /// (what is assigned through it is added to a container).
+  /// (what is assigned through it is added to a container), `apart` (a
+  /// pointer whose object stays where it is when the pointer is moved:
+  /// RFC 0052, amendment 17).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
   /// lists `member` under `clause`: `resets` (it leaves the object in a
   /// known state, as an assignment does), `joins`, `detaches`, `locks`,
-  /// `makes` (it constructs an element from its arguments), `strings` (it
-  /// returns a string: RFC 0047).
+  /// `makes` (it constructs an element from its arguments), `moves` (it
+  /// adds elements or moves them, and destroys none), `takes` (what it is
+  /// given is an element afterwards), `strings` (it returns a string: RFC
+  /// 0047).
   [[nodiscard]] bool classMember(std::string_view qualified,
                                  std::string_view clause,
                                  std::string_view member) const;
@@ -366,7 +370,9 @@ public:
   /// RFC 0046 §1: whether the table has `function <qualified> : <trait>;`:
   /// `spawns` (it starts a thread), `fresh` (its result shares no state),
   /// `makes` (its result's parts are made from its arguments, one for one),
-  /// `reads` (it changes nothing it is given).
+  /// `reads` (it changes nothing it is given), `moves` (it moves the
+  /// elements of a range within it), `writes` (it assigns the elements of
+  /// every range it is given), `fills` (those of the last alone).
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
 

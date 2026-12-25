@@ -852,6 +852,36 @@ building it and from what S0 and the gates found. They override the body.
     local is now followed as if it were declared by value. A structured
     binding to a member or an element that is a reference (`auto [s, n] =
     std::tie(v[0], count)`) names what the reference does.
+17. **What a pointer owns stays where it is (§4).** A `std::vector` that
+    grows moves its `std::unique_ptr`s, not the objects they own, so an
+    index of `User *` beside a `std::vector<std::unique_ptr<User>>` that
+    grows is correct, and was rejected. A loan now says at which of its
+    levels it goes through a pointer whose object lies apart (the table's
+    `apart`: `std::unique_ptr`, `std::shared_ptr`; by `*p`, `p->` and
+    `p.get()`, not by a part of the pointer, `p.get_deleter()`). A member
+    function that only adds elements or moves them to other storage (the
+    table's `moves(...)`: `push_back`, `insert`, `reserve`, a map's
+    `try_emplace`) ends the borrows of the elements and of what they hold
+    themselves, a string's characters among it, and not those that go through
+    such a pointer in an element; everything else (`erase`, `clear`,
+    `pop_back`, `resize`, an assignment, `reset`, a function of the program)
+    ends them as before. Not when moving an element runs a copy or a move the
+    program wrote, which may clone the object. A pointer, or a library object
+    that holds some, that is moved takes the borrows of what it owns with it:
+    into the local it initializes, the object it is assigned to, or the
+    sequence it is added to (the table's `takes(...)`, which a map's
+    `emplace` is not in: it destroys what it is given when the key is
+    there). `raw = u.get(); users.push_back(std::move(u));` leaves `raw` a
+    borrow of `users`. Moved anywhere else, it ends them.
+18. **What an algorithm writes (§4, D4).** `std::fill(v.begin(), v.end(), "")`,
+    `std::remove`, `std::sort` and `std::copy` into `v` were trusted to change
+    nothing, and a `std::string_view` of an element's characters stayed good.
+    The table's `writes` (every range it is given), `fills` (the last, its
+    output) and `moves` (within the range, which leaves what the elements'
+    pointers own, amendment 17) end the borrows of what the elements own,
+    not those of the elements. An algorithm the table lists as one of these
+    or as `reads` changes nothing else when no callable it is given takes an
+    element it could change; before, any callable ended every borrow.
 
 ## Measured gates
 

@@ -108,7 +108,19 @@ struct Loan {
   /// more: into what an object at the level above holds (ended when that
   /// object changes too): an element's own buffer, below a container's.
   unsigned depth = 0;
+  /// Bit N: from the object at depth N - 1 to what is at depth N the borrow
+  /// went through a pointer whose object lies apart (`std::unique_ptr`),
+  /// and stays where it is when the pointer is moved (amendment 17).
+  std::uint8_t apart = 0;
   static constexpr unsigned Deepest = 6;
+  /// Some object `below` or more levels under `level` on the borrow's way is
+  /// reached so.
+  [[nodiscard]] bool apartBelow(unsigned level, unsigned below) const {
+    for (unsigned at = level + below; at <= depth; ++at)
+      if ((apart >> at & 1U) != 0)
+        return true;
+    return false;
+  }
   bool operator==(const Loan &) const = default;
 };
 using Loans = llvm::SmallVector<Loan, 2>;
@@ -174,11 +186,14 @@ struct Value {
       if (!llvm::is_contained(through, variable))
         through.push_back(variable);
   }
-  /// Into what these objects hold.
-  [[nodiscard]] Value inside() const {
+  /// Into what these objects hold; `apart`, what these pointers own.
+  [[nodiscard]] Value inside(bool apart = false) const {
     Value value = *this;
-    for (Loan &loan : value.loans)
+    for (Loan &loan : value.loans) {
+      if (apart && loan.depth < Loan::Deepest)
+        loan.apart |= static_cast<std::uint8_t>(1U << (loan.depth + 1));
       loan.depth = std::min(loan.depth + 1, Loan::Deepest);
+    }
     Value unique;
     unique.add(value);
     return unique;
@@ -645,21 +660,6 @@ private:
     return value;
   }
 
-  /// What a borrow local holds. One the flow does not know (a parameter,
-  /// a capture of an enclosing function) stands for what it was given.
-  [[nodiscard]] static Value borrowOf(const Flow &flow,
-                                      const clang::VarDecl &variable) {
-    Value value;
-    const clang::VarDecl *canonical = variable.getCanonicalDecl();
-    const auto found = flow.borrows.find(canonical);
-    if (found != flow.borrows.end()) {
-      value.loans = found->second.loans;
-      value.reference = found->second.reference;
-      value.shared = found->second.shared;
-    } else {
-      value.loans.push_back(
-          {.root = {.kind = RootKind::Var, .base = canonical}, .depth = 0});
-      value.loans.push_back(
   /// The type of what a local holds: its own; or that of the temporary a
   /// reference is bound to, which lives as long as it does (`const auto &r =
   /// std::span(v)`, the range of `for (auto &x : std::span(v))`): such a
@@ -689,6 +689,21 @@ private:
                : type;
   }
 
+  /// What a borrow local holds. One the flow does not know (a parameter,
+  /// a capture of an enclosing function) stands for what it was given.
+  [[nodiscard]] static Value borrowOf(const Flow &flow,
+                                      const clang::VarDecl &variable) {
+    Value value;
+    const clang::VarDecl *canonical = variable.getCanonicalDecl();
+    const auto found = flow.borrows.find(canonical);
+    if (found != flow.borrows.end()) {
+      value.loans = found->second.loans;
+      value.reference = found->second.reference;
+      value.shared = found->second.shared;
+    } else {
+      value.loans.push_back(
+          {.root = {.kind = RootKind::Var, .base = canonical}, .depth = 0});
+      value.loans.push_back(
           {.root = {.kind = RootKind::Var, .base = canonical, .beyond = true},
            .depth = 1});
     }
@@ -766,6 +781,7 @@ private:
           if (loan.root.beyond) {
             loan.root.field = field;
             loan.depth = 0;
+            loan.apart = 0;
           }
           named.add(loan);
         }
@@ -1106,9 +1122,9 @@ private:
   /// that owns nothing but holds views (an optional of one, a struct of
   /// them) it does too, unless the result names one of the views it holds
   /// (`*optional`), which is in the object. Through anything else it
-  /// points into the object.
+  /// points into the object: `apart`, at what the pointer it is owns.
   [[nodiscard]] Value through(const Flow &flow, const clang::Expr *expression,
-                              bool namesView) {
+                              bool namesView, bool apart = false) {
     const clang::QualType type = expression->getType();
     if (type->isPointerType()) {
       const Value pointed = pointee(flow, expression);
@@ -1124,10 +1140,10 @@ private:
       if (kinds.tracked(target) && !kinds.holdsOwners(target) &&
           !kinds.erased(target)) {
         Value value = viewOf(flow, pointed);
-        value.add(pointed.inside());
+        value.add(pointed.inside(apart));
         return value;
       }
-      return pointed.inside();
+      return pointed.inside(apart);
     }
     if (kinds.pureView(type) && (CxxKinds::pointerClass(type) || !namesView))
       return points(flow, expression);
@@ -1145,10 +1161,10 @@ private:
     if (kinds.tracked(type) && !kinds.holdsOwners(type) &&
         !kinds.erased(type) && !kinds.view(type.getNonReferenceType())) {
       Value value = points(flow, expression);
-      value.add(object(flow, expression).inside());
+      value.add(object(flow, expression).inside(apart));
       return value;
     }
-    return object(flow, expression).inside();
+    return object(flow, expression).inside(apart);
   }
 
   [[nodiscard]] static Call describe(const clang::Expr &expression) {
@@ -1258,7 +1274,10 @@ private:
       // returns by value borrows its object only if its type could. (A
       // reference or a pointer to a base points into the object, as one to
       // any class does: `*p`, `p.get()`, `shapes[0]`.)
-      Value given = through(flow, call.object, namesView);
+      Value given =
+          through(flow, call.object, namesView,
+                  call.method != nullptr &&
+                      CxxKinds::givesApart(*call.method, pointerType(call)));
       // RFC 0052 §3: a view a member function returns by value, whose type
       // could name nothing the object owns (a token's text, of a parser that
       // owns none), points where the object's own views do.
@@ -1528,6 +1547,58 @@ private:
   /// Whether the function called is the standard library's and the table
   /// says `trait` of it: a function, or one of the library's function
   /// objects (`std::ranges::find`).
+  /// Whether the table says that a function of the standard library only
+  /// reads, moves or assigns the elements of the ranges it is given.
+  [[nodiscard]] static bool algorithm(const Call &call) {
+    return standardFunction(call, "reads") || standardFunction(call, "moves") ||
+           standardFunction(call, "writes") || standardFunction(call, "fills");
+  }
+
+  /// Amendment 18: an algorithm of the standard library assigns the elements
+  /// of the ranges it is given, by their iterators or as views of them, or
+  /// moves them (the table's `writes`, `fills`, `moves`): what they own
+  /// ends, but in a move what a pointer owns.
+  void elements(Flow &flow, const Call &call) {
+    const bool moves = standardFunction(call, "moves");
+    const bool fills = standardFunction(call, "fills");
+    if (!moves && !fills && !standardFunction(call, "writes"))
+      return;
+    for (const Call::Argument &argument : llvm::reverse(call.arguments)) {
+      const clang::QualType type = argument.expression->getType();
+      llvm::SmallVector<clang::QualType, 4> named;
+      // (What it adds to a container, `insert` follows.)
+      if (fills && inserts(type))
+        return;
+      if (CxxKinds::anyCallable(type) || type->isFunctionType() ||
+          type->isFunctionPointerType() || type->isMemberPointerType() ||
+          !(type->isPointerType() || kinds.view(type)) || inserts(type) ||
+          !kinds.pointsTo(type, named) || named.empty())
+        continue;
+      // (An output no borrow can be into, a `std::ostream_iterator`: this is
+      // the end of the range it reads.)
+      if (fills && &argument == &call.arguments[1] &&
+          clang::ASTContext::hasSameUnqualifiedType(
+              type, call.arguments[0].expression->getType()))
+        return;
+      if (llvm::none_of(named, [&](clang::QualType element) {
+            return !element.isConstQualified() && kinds.holdsOwners(element);
+          })) {
+        if (fills)
+          return;
+        continue;
+      }
+      const bool plain = moves && passesConst(call) &&
+                         llvm::all_of(named, [&](clang::QualType element) {
+                           return kinds.movesPlainly(element);
+                         });
+      invalidate(flow, fit(points(flow, argument.expression), named.front()),
+                 plain ? Ends::Itself : Ends::Into, End::Why::Called, call.at,
+                 call.callee);
+      if (fills)
+        return;
+    }
+  }
+
   [[nodiscard]] static bool standardFunction(const Call &call,
                                              llvm::StringRef trait) {
     if (call.callee == nullptr || !isStandard(*call.callee))
@@ -1667,7 +1738,26 @@ private:
   // Effects
   //===--------------------------------------------------------------------===//
 
-  enum class Ends : std::uint8_t { Into, All };
+  /// What a change of an object ends: the borrows into it; those of the
+  /// object as well; or, when it only moves its elements to other storage,
+  /// or moves the object itself, all of either but the borrows of what a
+  /// pointer in them owns (amendment 17).
+  enum class Ends : std::uint8_t { Into, All, Elements, Itself };
+
+  [[nodiscard]] static bool ended(const Loan &loan, const Loan &object,
+                                  Ends ends) {
+    switch (ends) {
+    case Ends::All:
+      return true;
+    case Ends::Into:
+      return loan.depth > object.depth;
+    case Ends::Elements:
+      return loan.depth > object.depth && !loan.apartBelow(object.depth, 2);
+    case Ends::Itself:
+      return loan.depth > object.depth && !loan.apartBelow(object.depth, 1);
+    }
+    llvm_unreachable("covered switch");
+  }
 
   static void
   invalidate(Flow &flow, const Value &objects, Ends ends, End::Why why,
@@ -1683,8 +1773,7 @@ private:
         // A change of an object ends what points into it, not what points
         // at it or beside it.
         const auto *hit = llvm::find_if(objects.loans, [&](const Loan &object) {
-          return loan.root.overlaps(object.root) &&
-                 (ends == Ends::All || loan.depth > object.depth);
+          return loan.root.overlaps(object.root) && ended(loan, object, ends);
         });
         if (hit == objects.loans.end())
           continue;
@@ -1939,9 +2028,9 @@ private:
           member->getPointeeType()->getAs<clang::FunctionProtoType>();
       return prototype == nullptr || prototype->isConst();
     }
-    const auto reads = [](clang::QualType parameter) {
+    const auto reads = [&](clang::QualType parameter) {
       return !parameter->isReferenceType() && !parameter->isPointerType()
-                 ? true
+                 ? !writable(parameter)
                  : parameter->getPointeeType().isConstQualified();
     };
     if (const auto *prototype = called->getAs<clang::FunctionProtoType>())
@@ -2072,6 +2161,13 @@ private:
 
   [[nodiscard]] static clang::QualType objectType(const Call &call) {
     const clang::QualType type = call.object->getType();
+    return type->isPointerType() ? type->getPointeeType() : type;
+  }
+
+  /// The class of a call's object as it is written, not the base of it that
+  /// declares the member function (libstdc++'s `std::shared_ptr`).
+  [[nodiscard]] static clang::QualType pointerType(const Call &call) {
+    const clang::QualType type = call.object->IgnoreParenImpCasts()->getType();
     return type->isPointerType() ? type->getPointeeType() : type;
   }
 
@@ -2588,16 +2684,36 @@ private:
 
   [[nodiscard]] static std::string spell(const clang::Expr *expression,
                                          const clang::ASTContext &ast) {
-    std::string text;
-    llvm::raw_string_ostream out(text);
-    expression->IgnoreParenImpCasts()->printPretty(out, nullptr,
-                                                   ast.getPrintingPolicy());
-    // (`operator*` of a class is printed with a space.)
-    if (llvm::StringRef(text).starts_with("* "))
-      text.erase(1, 1);
+    expression = expression->IgnoreParenImpCasts();
+    std::string text = sourceOf(*expression, ast);
     if (text.size() > 40)
       text = text.substr(0, 37) + "...";
     return "'" + text + "'";
+  }
+
+  /// `expression` printed from the AST; as the program writes it, on one
+  /// line, when that would show the arguments of the library's templates
+  /// (`std::span<remove_reference_t<...`), which differ between libraries.
+  [[nodiscard]] static std::string sourceOf(const clang::Expr &expression,
+                                            const clang::ASTContext &ast) {
+    std::string text;
+    llvm::raw_string_ostream out(text);
+    expression.printPretty(out, nullptr, ast.getPrintingPolicy());
+    // (`operator*` of a class is printed with a space.)
+    if (llvm::StringRef(text).starts_with("* "))
+      text.erase(1, 1);
+    const clang::SourceRange range = expression.getSourceRange();
+    if (!llvm::StringRef(text).contains('<') || range.isInvalid() ||
+        !range.getBegin().isFileID() || !range.getEnd().isFileID())
+      return text;
+    const llvm::StringRef source = clang::Lexer::getSourceText(
+        clang::CharSourceRange::getTokenRange(range), ast.getSourceManager(),
+        ast.getLangOpts());
+    if (source.empty() || source.contains("//") || source.contains("/*"))
+      return text;
+    llvm::SmallVector<llvm::StringRef, 8> words;
+    llvm::SplitString(source, words);
+    return llvm::join(words, " ");
   }
 
   /// RFC 0045 §7: a pointer into storage that changes type in place is not
@@ -2684,18 +2800,6 @@ private:
         error(at, rule::Escape,
               where + " would keep " + nameOf(loan.root) +
                   ", which may hold borrows of its caller's locals",
-    expression = expression->IgnoreParenImpCasts();
-    std::string text = sourceOf(*expression, ast);
-    if (text.size() > 40)
-      text = text.substr(0, 37) + "...";
-    return "'" + text + "'";
-  }
-
-  /// `expression` printed from the AST; as the program writes it, on one
-  /// line, when that would show the arguments of the library's templates
-  /// (`std::span<remove_reference_t<...`), which differ between libraries.
-  [[nodiscard]] static std::string sourceOf(const clang::Expr &expression,
-                                            const clang::ASTContext &ast) {
               parameter->getLocation(),
               "take the callable by value, which says it is kept, or "
               "declare the parameter WEAVEC_ESCAPES, so that callers pass a "
@@ -5822,7 +5926,145 @@ private:
     }
   }
 
+  /// A borrow of what a moved pointer owns, and where the pointer went.
+  struct Rehomed {
+    const clang::VarDecl *borrow = nullptr;
+    Loan loan;
+  };
+
+  /// Amendment 17: `method` of a container whose class is `type` moves its
+  /// elements to other storage, or adds some, and destroys none.
+  [[nodiscard]] bool onlyMoves(const clang::CXXMethodDecl &method,
+                               clang::QualType type) {
+    return CxxKinds::memberIs(method, type, "moves") &&
+           kinds.movesPlainly(type);
+  }
+
+  /// A pointer of type `to` made from one of type `from` owns the same.
+  [[nodiscard]] static bool takesOver(clang::QualType to,
+                                      clang::QualType from) {
+    return CxxKinds::apart(to) && CxxKinds::apart(from);
+  }
+
+  /// Where what `argument` of `call` moves is afterwards: in the local it
+  /// initializes, the object it is assigned to, or the container it is an
+  /// element of. Nothing, where the function does not see it.
+  [[nodiscard]] Value destination(const Flow &flow, const Call &call,
+                                  const clang::Expr &expression,
+                                  const Call::Argument &argument) {
+    const clang::QualType given = argument.expression->getType();
+    const auto same = [&](clang::QualType to) {
+      return CxxKinds::related(to, given) || takesOver(to, given);
+    };
+    if (llvm::isa<clang::CXXConstructExpr>(expression)) {
+      if (!same(expression.getType()))
+        return {};
+      // (Converted to another pointer's type where it is given to a
+      // container: `shapes.push_back(std::move(circle))`.)
+      const clang::Expr *made = &expression;
+      const clang::Stmt *parent = parents.getParent(made);
+      while (llvm::isa_and_nonnull<
+             clang::ImplicitCastExpr, clang::ExprWithCleanups,
+             clang::CXXBindTemporaryExpr, clang::MaterializeTemporaryExpr,
+             clang::ParenExpr>(parent)) {
+        made = llvm::cast<clang::Expr>(parent);
+        parent = parents.getParent(parent);
+      }
+      if (const auto *declaration =
+              llvm::dyn_cast_or_null<clang::DeclStmt>(parent))
+        for (const clang::Decl *each : declaration->decls())
+          if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
+              variable != nullptr && variable->getInit() == made &&
+              variable->hasLocalStorage() &&
+              !variable->getType()->isReferenceType())
+            return at(*variable);
+      const auto *outer =
+          llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(parent);
+      if (outer == nullptr)
+        return {};
+      const Call into = describe(*outer);
+      for (const Call::Argument &each : into.arguments)
+        if (each.expression == made)
+          return element(flow, into, each);
+      return {};
+    }
+    if (call.object == nullptr || call.method == nullptr)
+      return {};
+    if (call.method->getOverloadedOperator() == clang::OO_Equal)
+      return same(pointerType(call)) ? objectOf(flow, call) : Value{};
+    return element(flow, call, argument);
+  }
+
+  /// The elements of the container `call` makes `argument` one of.
+  [[nodiscard]] Value element(const Flow &flow, const Call &call,
+                              const Call::Argument &argument) {
+    if (call.method == nullptr || call.object == nullptr ||
+        !CxxKinds::memberIs(*call.method, pointerType(call), "takes"))
+      return {};
+    const auto *container =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            pointerType(call)->getAsCXXRecordDecl());
+    if (container == nullptr)
+      return {};
+    const llvm::SmallVector<clang::QualType, 4> parts =
+        CxxKinds::typeArguments(*container);
+    const clang::QualType given = argument.expression->getType();
+    if (parts.empty() ||
+        !(CxxKinds::related(parts[0], given) || takesOver(parts[0], given)))
+      return {};
+    return objectOf(flow, call).inside();
+  }
+
+  /// Amendment 17: a borrow of what a pointer in the object at `place` owns
+  /// is one of what it owns in `into`, where the object is moved to: the
+  /// loans that go through one are taken off, and added again once the call
+  /// has had its effects (`rehomed`).
+  void rehome(Flow &flow, const Place &place, const Value &into,
+              llvm::SmallVectorImpl<Rehomed> &rehomed) {
+    if (into.loans.empty())
+      return;
+    const Loan from = rootOf(place).loans.front();
+    clang::QualType moved = rootType(from.root);
+    if (moved.isNull() || moved->getAsCXXRecordDecl() == nullptr ||
+        !isLibrary(*moved->getAsCXXRecordDecl()) || !kinds.movesPlainly(moved))
+      return;
+    for (auto &[variable, borrow] : flow.borrows) {
+      if (borrow.end.why != End::Why::None)
+        continue;
+      Loans kept;
+      for (const Loan &loan : borrow.loans) {
+        const bool fits = loan.root == from.root && loan.apartBelow(0, 1) &&
+                          llvm::all_of(into.loans, [&](const Loan &to) {
+                            return to.depth + loan.depth <= Loan::Deepest;
+                          });
+        if (!fits) {
+          kept.push_back(loan);
+          continue;
+        }
+        for (const Loan &to : into.loans)
+          rehomed.push_back({.borrow = variable,
+                             .loan = {.root = to.root,
+                                      .depth = to.depth + loan.depth,
+                                      .apart = static_cast<std::uint8_t>(
+                                          to.apart | loan.apart << to.depth)}});
+      }
+      borrow.loans = std::move(kept);
+    }
+  }
+
   void call(Flow &flow, const clang::Expr *expression) {
+    llvm::SmallVector<Rehomed, 2> rehomed;
+    effects(flow, expression, rehomed);
+    for (const Rehomed &each : rehomed) {
+      const auto found = flow.borrows.find(each.borrow);
+      if (found != flow.borrows.end() &&
+          !llvm::is_contained(found->second.loans, each.loan))
+        found->second.loans.push_back(each.loan);
+    }
+  }
+
+  void effects(Flow &flow, const clang::Expr *expression,
+               llvm::SmallVectorImpl<Rehomed> &rehomed) {
     if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(expression);
         plain != nullptr && passesThrough(*plain))
       return;
@@ -5871,8 +6113,11 @@ private:
     // §5: moves.
     for (const Call::Argument &argument : call.arguments)
       if (takes(argument.parameter))
-        if (const std::optional<Place> place = movedFrom(argument.expression))
+        if (const std::optional<Place> place = movedFrom(argument.expression)) {
+          rehome(flow, *place, destination(flow, call, *expression, argument),
+                 rehomed);
           move(flow, *place, argument.expression->getExprLoc());
+        }
 
     // RFC 0052 §5.3: a callable stored in what erases its contents (a
     // `std::function`, a container of them) is kept.
@@ -5995,8 +6240,10 @@ private:
       if (!(assigns && global(call.object)))
         owners(target, call.at, spell(call.object, ast), call.method,
                call.object, objectType(call));
-      invalidate(flow, target, Ends::Into, End::Why::Changed, call.at,
-                 call.method);
+      invalidate(flow, target,
+                 onlyMoves(*call.method, pointerType(call)) ? Ends::Elements
+                                                            : Ends::Into,
+                 End::Why::Changed, call.at, call.method);
     }
     if (!referred.loans.empty())
       invalidate(flow, referred, Ends::Into, End::Why::Changed, call.at,
@@ -6087,8 +6334,11 @@ private:
       if (!argument.parameter->getType()->getPointeeType().isConstQualified())
         owners(objects, given->getExprLoc(), spell(given, ast), call.callee,
                given, argument.parameter->getType()->getPointeeType());
-      invalidate(flow, objects, Ends::Into, End::Why::Called, call.at,
-                 call.callee);
+      Ends ends = Ends::Into;
+      if (standardFunction(call, "moves") &&
+          kinds.movesPlainly(given->getType()))
+        ends = change == Change::Elements ? Ends::Itself : Ends::Elements;
+      invalidate(flow, objects, ends, End::Why::Called, call.at, call.callee);
     }
     // RFC 0052 §4.1 (D4): a view a function of the program is given may
     // change what it points to, whatever the view's own `const`; so may a
@@ -6124,8 +6374,11 @@ private:
                   });
     if (program)
       changesGlobals(flow, call.at, call.callee);
-    if (constructs ||
-        (call.callee != nullptr && isLibrary(*call.callee) && !givenCallable))
+    if (constructs)
+      return;
+    elements(flow, call);
+    if (call.callee != nullptr && isLibrary(*call.callee) &&
+        (!givenCallable || (algorithm(call) && passesConst(call))))
       return;
     // (Only what an object the view leads to may own.)
     const auto through = [&](clang::QualType view) {
