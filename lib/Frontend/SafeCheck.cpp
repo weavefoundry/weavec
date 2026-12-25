@@ -118,6 +118,8 @@ public:
       const clang::SourceLocation at = sources.getExpansionLoc(introducer.Loc);
       unit->safeFiles.try_emplace(sources.getFileID(at).getHashValue(),
                                   sources.getFileOffset(at));
+      if (sources.isInMainFile(at))
+        unit->safeSource = true;
     } else {
       clang::DiagnosticsEngine &diagnostics = preprocessor.getDiagnostics();
       diagnostics.Report(
@@ -142,6 +144,22 @@ void addSafeFilePragma(const clang::CompilerInstance &compiler,
   if (compiler.hasPreprocessor())
     compiler.getPreprocessor().AddPragmaHandler(
         new SafeFilePragma(std::move(unit)));
+}
+
+bool onlyCompared(const clang::CastExpr &cast, clang::ASTContext &ast) {
+  const clang::Expr *at = &cast;
+  while (true) {
+    const auto parents = ast.getParents(*at);
+    if (parents.size() != 1)
+      return false;
+    if (const auto *op = parents[0].get<clang::BinaryOperator>())
+      return op->isEqualityOp();
+    at = parents[0].get<clang::Expr>();
+    if (at == nullptr ||
+        !(llvm::isa<clang::ParenExpr>(at) || llvm::isa<clang::CastExpr>(at)) ||
+        !at->getType()->isPointerType())
+      return false;
+  }
 }
 
 std::vector<TypeAnnotation> annotationsOf(clang::QualType type,
@@ -286,14 +304,14 @@ static void pointersAt(clang::QualType type, std::uint64_t offset,
         ast.getTypeSizeInChars(array->getElementType()).getQuantity());
     for (std::uint64_t i = 0;
          i < array->getZExtSize() && out.size() < MaxResultPointers; ++i)
-      pointersAt(array->getElementType(), offset + i * stride, ast, out,
+      pointersAt(array->getElementType(), offset + (i * stride), ast, out,
                  depth + 1);
   } else if (const auto *record = type->getAsRecordDecl()) {
     const clang::ASTRecordLayout &layout =
         ast.getASTRecordLayout(record->getDefinition());
     for (const clang::FieldDecl *field : record->getDefinition()->fields())
       pointersAt(field->getType(),
-                 offset + layout.getFieldOffset(field->getFieldIndex()) / 8,
+                 offset + (layout.getFieldOffset(field->getFieldIndex()) / 8),
                  ast, out, depth + 1);
   }
 }
@@ -1414,6 +1432,8 @@ public:
       if (cast->getType()->isFunctionPointerType() &&
           ast.getSourceManager().isInSystemMacro(cast->getExprLoc()))
         break;
+      if (onlyCompared(*cast, ast))
+        break;
       report(cast->getExprLoc(), rule::IntToPointer,
              "an integer cannot become a pointer in a safe function",
              "keep the pointer itself rather than its address as an "
@@ -1475,8 +1495,9 @@ public:
   }
 
   bool VisitCallExpr(clang::CallExpr *call) {
-    for (const clang::Expr *argument : call->arguments())
-      if (!reorders(*call, *argument))
+    for (const auto &[index, argument] : llvm::enumerate(call->arguments()))
+      if (!reorders(*call, *argument) &&
+          !outParameter(*call, static_cast<unsigned>(index)))
         leavesWithFieldAddress(*argument);
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr)
@@ -1745,6 +1766,8 @@ private:
   /// address of a pointer field; variables assigned after their
   /// initialization; variables whose string `strlen` measures.
   llvm::DenseSet<const clang::VarDecl *> localStrings;
+  /// Those that may hold what `c_str()` gives.
+  llvm::DenseSet<const clang::VarDecl *> libraryStrings;
   llvm::DenseSet<const clang::VarDecl *> localFieldAddresses;
   llvm::DenseSet<const clang::VarDecl *> reassigned;
   llvm::DenseSet<const clang::VarDecl *> assignedOnce;
@@ -1805,6 +1828,11 @@ private:
         for (const clang::Expr *value : values) {
           if (!localStrings.contains(variable) && nullTerminated(value)) {
             localStrings.insert(variable);
+            changed = true;
+          }
+          if (cxx && !libraryStrings.contains(variable) &&
+              libraryString(value)) {
+            libraryStrings.insert(variable);
             changed = true;
           }
           if (!localFieldAddresses.contains(variable) &&
@@ -2473,6 +2501,31 @@ private:
     return false;
   }
 
+  /// Whether `expression` may be a string inside an object of the library
+  /// (`c_str()`), which no record of the program bounds.
+  bool libraryString(const clang::Expr *expression) const {
+    const clang::Expr *e = expression->IgnoreParenCasts();
+    if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
+      const auto *variable =
+          llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      return variable != nullptr && libraryStrings.contains(variable);
+    }
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e))
+      return libraryString(op->getLHS()) || libraryString(op->getRHS());
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e))
+      return op->isIncrementDecrementOp() && libraryString(op->getSubExpr());
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e))
+      return libraryString(conditional->getTrueExpr()) ||
+             libraryString(conditional->getFalseExpr());
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(e);
+    if (call == nullptr)
+      return false;
+    const auto [qualified, member] = libraryMember(*call);
+    return !qualified.empty() && core::LibrarySpec::shipped().classMember(
+                                     qualified, "strings", member);
+  }
+
   /// An integer constant that moves a string pointer forward (or not at
   /// all): `negated` for a subtraction.
   bool forwardConstant(const clang::Expr *offset, bool negated) const {
@@ -2656,6 +2709,11 @@ private:
               .expression = pointer,
               .keeper = nullptr,
               .subjects = {}});
+    // RFC 0056 amendment 40: its bound is found, as an undeclared one's is.
+    if (!libraryString(pointer) &&
+        found(at, pointer, rule::StringIndex,
+              "points into a string and is indexed or offset"))
+      return;
     report(at, rule::StringIndex,
            "'" + text(pointer) +
                "' points into a string and is indexed or moved by a "
@@ -2689,8 +2747,13 @@ private:
            "store through '" + text(base) +
                "', which points into a string: safe code only reads a "
                "string",
-           "take the buffer and its size to write it: "
-           "'char *WEAVEC_COUNTED_BY(cap) s, size_t cap'");
+           unit.foundBounds
+               ? "a pointer that is written is not declared a string: leave "
+                 "WEAVEC_NULL_TERMINATED out, and its bound is found when the "
+                 "function runs, or take its size: 'char "
+                 "*WEAVEC_COUNTED_BY(cap) s, size_t cap'"
+               : "take the buffer and its size to write it: "
+                 "'char *WEAVEC_COUNTED_BY(cap) s, size_t cap'");
   }
 
   /// RFC 0042 `call-args`: a pointer to one object
@@ -3046,6 +3109,47 @@ private:
            permutesWhole(
                call, *match,
                array->getType()->getAsArrayTypeUnsafe()->getElementType(), ast);
+  }
+
+  /// RFC 0042 amendment 27: whether argument `index` of `call` is `&s->field`
+  /// for a parameter of the program that says of the pointer exactly what the
+  /// field does, where neither names an owner or a count. What the callee
+  /// stores there is what the field may hold, by the callee's own rules
+  /// (`escape`), as it is for `&local`.
+  bool outParameter(const clang::CallExpr &call, unsigned index) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (cxx || callee == nullptr || index >= callee->getNumParams() ||
+        ast.getSourceManager().isInSystemHeader(callee->getLocation()) ||
+        llvm::any_of(callee->redecls(), [](const auto *each) {
+          return llvm::any_of(
+              each->template specific_attrs<clang::AnnotateAttr>(),
+              [](const auto *attribute) {
+                return attribute->getAnnotation() == ForeignAnnotation;
+              });
+        }))
+      return false;
+    const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+        call.getArg(index)->IgnoreParenImpCasts());
+    if (address == nullptr || address->getOpcode() != clang::UO_AddrOf)
+      return false;
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+        address->getSubExpr()->IgnoreParens());
+    const clang::QualType parameter = callee->getParamDecl(index)->getType();
+    if (member == nullptr || !parameter->isPointerType() ||
+        taggedMember(*member))
+      return false;
+    clang::QualType field = member->getMemberDecl()->getType();
+    clang::QualType place = parameter->getPointeeType();
+    for (; field->isPointerType() && place->isPointerType();
+         field = field->getPointeeType(), place = place->getPointeeType()) {
+      const auto facts = annotationsOf(field, ast);
+      const auto stated = annotationsOf(place, ast);
+      if (facts.size() != stated.size() || facts.size() > 1 ||
+          (facts.size() == 1 && (facts[0].name != NullTerminatedAnnotation ||
+                                 stated[0].name != NullTerminatedAnnotation)))
+        return false;
+    }
+    return ast.hasSameType(field, place);
   }
 
   /// `field-address`: the address of a pointer field stays in the function,

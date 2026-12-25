@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// RFC 0041 amendment 23: what a safe function, in C and C++, may do with
+// RFC 0041 amendment 24: what a safe function, in C and C++, may do with
 // variadic arguments. It reads none of them (`variadic`), since nothing says
 // how many there are or of which types. It may pass them on, all together, to
 // a function that reads them by a printf format (`vsnprintf`), when the format
@@ -38,8 +38,10 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -99,9 +101,10 @@ struct OwnFormat {
 };
 
 const clang::FormatAttr *printfFormat(const clang::FunctionDecl &function) {
+  // (The attribute's own words for how a format is read, no function's name.)
+  constexpr std::array<llvm::StringLiteral, 2> Kinds{"printf", "gnu_printf"};
   for (const auto *attribute : function.specific_attrs<clang::FormatAttr>())
-    if (const llvm::StringRef type = attribute->getType()->getName();
-        type == "printf" || type == "gnu_printf")
+    if (llvm::is_contained(Kinds, attribute->getType()->getName()))
       return attribute;
   return nullptr;
 }

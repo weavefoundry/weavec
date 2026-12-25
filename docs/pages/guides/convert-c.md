@@ -77,8 +77,10 @@ names.c:16:10: error: 'copy' owns a block and 'copy_text' does not return an own
 names.c:11:14: note: fix (likely): declare it 'static char *WEAVEC_OWNED copy_text'; it returns a block that nothing else owns
    11 | static char *copy_text(const char *text) {
       |              ^
+
+weavec: 3 more causes (--limit=0 prints all)
 ...
-weavec: 5 errors from 4 causes in 1 file (1 compile checked; ...
+weavec: 'weavec fix' can write 4 of them
 ...
 ```
 
@@ -126,7 +128,7 @@ names.c:46:9: note: 'names.data' owns a block since here; release it, return it 
    46 |     if (names_add(&names, argv[i]))
       |         ^
 
-weavec: 1 error from 1 cause in 1 file (1 compile checked; ...
+...
 weavec: 'weavec explain owner-leak' has the rule and examples
 ```
 
@@ -165,7 +167,7 @@ Nothing so far said how long `data` is. The program is safe without it, because 
 
 ```console run
 $ weavec-cc -c -fweavec-safe -Rpass=weavec-safe names.c 2>&1 | grep names_add
-names.c:33:10: remark: the bound of 'names->data' is found when 'names_add' runs; 'char *WEAVEC_OWNED *WEAVEC_COUNTED_BY(length) WEAVEC_OWNED data' compares with a count instead [-Rpass=weavec-safe]
+names.c:32:10: remark: the bound of 'names->data' is found when 'names_add' runs; 'char *WEAVEC_OWNED *WEAVEC_COUNTED_BY(length) WEAVEC_OWNED data' compares with a count instead [-Rpass=weavec-safe]
 ```
 
 Read a suggestion before you take it. This one says `length`, since that is what the loops compare with. But the block has room for `capacity` names, and `names_add` writes at `length`, so `capacity` is the right count:

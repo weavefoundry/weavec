@@ -698,15 +698,20 @@ void *__weavec_rt_mmap(void *address, size_t length, int protection,
                        const struct __weavec_rt_site *site) {
   void *mapped = mmap(address, length, protection, flags, fd, (off_t)offset);
   (void)site;
-  if (mapped != MAP_FAILED)
+  if (mapped != MAP_FAILED) {
     weavecRtShadowClear((uintptr_t)mapped, (uintptr_t)mapped + length);
+    weavecRtAddMapping((uintptr_t)mapped, length);
+  }
   return mapped;
 }
 
 int __weavec_rt_munmap(void *address, size_t length,
                        const struct __weavec_rt_site *site) {
-  const int result = munmap(address, length);
+  int result;
   (void)site;
+  /* (Before: what is unmapped may be mapped again at once.) */
+  weavecRtDropMapping((uintptr_t)address, length);
+  result = munmap(address, length);
   if (result == 0)
     weavecRtShadowClear((uintptr_t)address, (uintptr_t)address + length);
   return result;

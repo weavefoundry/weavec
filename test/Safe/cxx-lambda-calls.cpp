@@ -1,7 +1,7 @@
 // RFC 0052 §5.1 (amendment): a call of a lambda ends the borrows into what it
 // changes, not the captures it changes it through; a write of a number ends
 // none; and a view it stores in a capture holds what it is a view of.
-// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cxx -std=c++20 %cxx_threads -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <algorithm>
 #include <functional>
 #include <memory>

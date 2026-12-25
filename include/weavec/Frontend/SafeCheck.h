@@ -361,6 +361,8 @@ struct SafeUnit {
   /// RFC 0047 §6: the files that say WEAVEC_SAFE_FILE (by the hash of
   /// their FileID), and the offset where they say it.
   std::map<unsigned, unsigned> safeFiles;
+  /// Whether the unit's own source is one.
+  bool safeSource = false;
   /// RFC 0042 §10: each function the unit defines outside system headers,
   /// its tier (`safe`, `guarded`, `unsafe`; RFC 0043 amendment 17:
   /// `unsettled`), file and line.

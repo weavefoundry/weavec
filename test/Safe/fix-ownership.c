@@ -12,7 +12,7 @@ struct bag {
   struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at;
   size_t n;
 };
-// FIX: 4 edits in 1 file; 3 errors before, 0 after
+// FIX: 5 edits in 1 file; 3 errors before, 0 after
 
 void clear(struct bag *b, size_t i) {
   // FIXED: {{^}}  free(b->at[i].name);

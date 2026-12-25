@@ -1128,7 +1128,13 @@ They override the body.
     points to. The argument a constant `printf` format (of any function with
     Clang's `format` attribute) prints with `%p`, and reads in no other way,
     may be converted to `void *`: the call reads nothing through it.
-23. **Variadic arguments passed on (§3, `variadic`; the Safe C trial).** No
+23. **An integer that is only compared (§3, `int-to-pointer`).** `mmap`
+    returns `MAP_FAILED`, `signal` returns `SIG_ERR` and `sem_open`
+    `SEM_FAILED`, each `-1` made a pointer, and a program has to test for it.
+    The conversion is accepted, in C and C++, where its value is an operand
+    of `==` or `!=` and nothing else: no access is made from it. Kept in a
+    variable, it is rejected as before. Test `test/Safe/casts.c`.
+24. **Variadic arguments passed on (§3, `variadic`; the Safe C trial).** No
     function that formats a message, appends formatted text or dies with one
     could be safe, nor call one its file defines. In C and C++ a safe
     function now starts a `va_list` when a `format(printf, N, N + 1)`

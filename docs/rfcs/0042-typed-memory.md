@@ -1066,7 +1066,18 @@ bytes at <address>` (the destination is not named); its object line is
 
     Tests: `test/Safe/string-index.c`, `test/Guards/string-ends.c`,
     `LibrarySpecTest.IntegerResultsThatStopInAString`.
-27. **A struct cut short (§5, §6).** `readdir`'s entry is only as long as
+27. **`&s->field` as an out parameter (§3 `field-address`).** The rule kept
+    the address of every pointer field in its function, though `&local` could
+    leave it. `entry->size = parse(text, &entry->error)` is ordinary C, and
+    nothing is at risk where the parameter says of the pointer exactly what
+    the field does and neither names an owner or a count: the callee stores
+    what its own rules let it store in memory (a borrow it was given is
+    `escape` there), and there is no count to leave behind. Such an argument
+    of a direct call of the program is accepted. An owner, a counted field, a
+    tagged union's member, the library and foreign code are as before, and so
+    is keeping the address in a variable, a field or a result. Test
+    `test/Safe/field-address.c`.
+28. **A struct cut short (§5, §6).** `readdir`'s entry is only as long as
     its name, and the C library's last one in its buffer ends before 280
     bytes: the check of the whole object at the call, a store and a call's
     argument stopped every directory loop of a checked build. The library

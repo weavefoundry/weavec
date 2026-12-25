@@ -1,4 +1,4 @@
-// RFC 0041 amendment 23: a safe function passes its variadic arguments on,
+// RFC 0041 amendment 24: a safe function passes its variadic arguments on,
 // all together, to what reads them by the function's own printf format, which
 // its `format` attribute names; and it calls such a function, whose arguments
 // Clang checks. The list is started, read once and ended on every path.
@@ -99,7 +99,7 @@ PRINTF(1, 2) static void moved(FORMAT format, ...) {
   va_end(args);
 }
 static void given(FORMAT format, va_list args) {
-  vprintf(format, args); // expected-error {{'vprintf' reads the arguments by a format that is not this function's own [weavec-safe:variadic]}}
+  vprintf(format, args); // expected-error {{adding the 'format(printf, 1, 0)' attribute to the declaration of 'given'}}
 }
 // Read twice, read before it starts, read in a loop, not ended, ended twice.
 PRINTF(1, 2) static void twice(FORMAT format, ...) {

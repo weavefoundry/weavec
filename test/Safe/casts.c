@@ -100,3 +100,13 @@ WEAVEC_SAFE void addresses(const struct node *n, int **pp, const char *format) {
   sscanf("1", "%p", (void *)pp);     // expected-error {{[weavec-safe:pointer-bytes]}} expected-warning {{format specifies type 'void **'}}
   printf(format, (void *)pp);        // expected-error {{[weavec-safe:pointer-bytes]}}
 }
+
+// Amendment 23: an integer that is only compared makes no pointer.
+#include <signal.h>
+#include <sys/mman.h>
+WEAVEC_SAFE int compared(void *p, uintptr_t at, void (*handler)(int)) {
+  if (p == MAP_FAILED || (void *)at != p || handler == SIG_ERR)
+    return 1;
+  void *kept = MAP_FAILED; // expected-error {{[weavec-safe:int-to-pointer]}}
+  return p == (kept = (void *)at); // expected-error {{[weavec-safe:int-to-pointer]}}
+}

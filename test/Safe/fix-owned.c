@@ -6,6 +6,7 @@
 // RUN: %weavec fix %t/list.c -- | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=FIXED < %t/list.c
 // RUN: not %weavec check %t/list.c -- | FileCheck %s --check-prefix=LEFT
+// FIX: weavec: fix: 12 edits in 1 file; 4 errors before, 1 after: 0 with a choice or a withdrawn fix, 1 with no fix
 #include <stdlib.h>
 #include <string.h>
 

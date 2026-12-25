@@ -22,6 +22,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+
 #include <sys/mman.h>
 
 /*===-- The table of types ------------------------------------------------===*/
@@ -99,10 +100,10 @@ int weavecRtLinkAt(const struct __weavec_rt_layout *layout, uint64_t offset) {
         (part->flags & WeavecRtPartUnion) != 0 || offset < part->offset)
       continue;
     in = offset - part->offset;
-    if (part->stride == 0 ? in != 0
-                          : in % part->stride != 0 ||
-                                (part->elements != 0 &&
-                                 in / part->stride >= part->elements))
+    if (part->stride == 0
+            ? in != 0
+            : in % part->stride != 0 ||
+                  (part->elements != 0 && in / part->stride >= part->elements))
       continue;
     return (part->flags & WeavecRtPartLink) != 0;
   }
@@ -276,8 +277,8 @@ trailingOf(const struct __weavec_rt_layout *object) {
 static int plainHeader(const struct __weavec_rt_layout *object, uint64_t end) {
   uint32_t i;
   for (i = 0; i < object->count; ++i)
-    if ((object->parts[i].flags &
-         (WeavecRtPartPointer | WeavecRtPartUnion)) != 0 &&
+    if ((object->parts[i].flags & (WeavecRtPartPointer | WeavecRtPartUnion)) !=
+            0 &&
         object->parts[i].offset < end)
       return 0;
   return 1;
@@ -325,7 +326,8 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
    * the member's elements, however its size divides; a part inside one has
    * no record, and one that is a pointer has none. */
   if (trailing != NULL && trailing->elements == 0 && extent > object->size &&
-      offset >= trailing->offset && (object->flags & WeavecRtLayoutPlain) == 0) {
+      offset >= trailing->offset &&
+      (object->flags & WeavecRtLayoutPlain) == 0) {
     if (trailing->stride == 0 || !isPart(trailing, target) ||
         (offset - trailing->offset) % trailing->stride != 0)
       return (trailing->flags & WeavecRtPartPointer) != 0 ? No : Believed;
@@ -335,8 +337,7 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
   /* A block holds an array of its type, when its size is a multiple of the
    * type's; the bytes after a first object of another size (data a program
    * keeps after a header, `s + 1`) have no record. */
-  if (object->size != 0 && offset >= object->size &&
-      extent % object->size != 0)
+  if (object->size != 0 && offset >= object->size && extent % object->size != 0)
     return Believed;
   /* Amendment 22: the bytes the record describes, from which the objects of
    * `target` that follow one another at `start` are counted. */
@@ -349,10 +350,13 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
     return Yes;
   }
   /* Section 2.1 (d): a plain scalar views bytes where no pointer is; over a
-   * plain object, whole elements to the end. */
-  if ((target->flags & WeavecRtLayoutScalar) != 0 &&
-      (target->flags & WeavecRtLayoutPlain) != 0 &&
-      (object->flags & WeavecRtLayoutPlain) != 0) {
+   * plain object, whole elements to the end. Amendment 24: so does any plain
+   * type over an array of bytes, which a program divides among objects (an
+   * arena). */
+  if ((target->flags & WeavecRtLayoutPlain) != 0 &&
+      (object->flags & WeavecRtLayoutPlain) != 0 &&
+      ((target->flags & WeavecRtLayoutScalar) != 0 ||
+       ((object->flags & WeavecRtLayoutScalar) != 0 && object->size == 1))) {
     if (target->size != 0)
       *run = (limit - start) / target->size * target->size;
     return Yes;
@@ -363,9 +367,9 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
     if (!isPart(part, target) || offset < part->offset)
       continue;
     at = offset - part->offset;
-    if (part->stride == 0 ? at == 0
-                          : at % part->stride == 0 &&
-                                at / part->stride < part->elements) {
+    if (part->stride == 0
+            ? at == 0
+            : at % part->stride == 0 && at / part->stride < part->elements) {
       /* An array member's elements, from this one to its last, when they
        * follow one another. A record nested in each element of an array
        * member has the element's stride, with the element's other members
@@ -421,9 +425,8 @@ static enum Answer answer(uintptr_t address,
     if (global != NULL) {
       const struct __weavec_rt_layout *object =
           global->layout != 0
-              ? (const struct __weavec_rt_layout *)((const char *)&global
-                                                        ->layout +
-                                                    global->layout)
+              ? (const struct __weavec_rt_layout
+                     *)((const char *)&global->layout + global->layout)
               : NULL;
       if (object == NULL)
         return Believed;
@@ -456,6 +459,10 @@ badCast(const void *address, const struct __weavec_rt_layout *target,
   weavecRtFailTyped("bad-cast", message, (uintptr_t)address, site);
 }
 
+static struct __weavec_rt_bounds
+findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
+           int string, int *record, int *whole, uint32_t *wholeType);
+
 uint64_t __weavec_rt_cast(const void *address,
                           const struct __weavec_rt_layout *target,
                           const struct __weavec_rt_site *site) {
@@ -466,9 +473,21 @@ uint64_t __weavec_rt_cast(const void *address,
   run = target->size;
   weavecRtCount(WeavecRtStatCasts);
   result = answer((uintptr_t)address, target, &run);
-  if (result == Believed)
+  if (result == Believed) {
     weavecRtCount(WeavecRtStatBelieved);
-  else if (result == No)
+    /* RFC 0056 amendment 44: what is no block, global or local of a type is
+     * asked about as a pointer that arrives is (a mapping, a string of the C
+     * library's). */
+    if ((target->flags & WeavecRtLayoutPlain) != 0) {
+      int record = 0;
+      int whole = 0;
+      uint32_t type = 0;
+      const struct __weavec_rt_bounds bounds =
+          findBounds((uintptr_t)address, target, 0, &record, &whole, &type);
+      run = bounds.high - (uintptr_t)address;
+      return run > target->size ? run : target->size;
+    }
+  } else if (result == No)
     badCast(address, target, site);
   /* Never less than the one object the conversion gives (section 2.1). */
   return result == Yes && run > target->size ? run : target->size;
@@ -480,7 +499,8 @@ void __weavec_rt_cast_fail(const void *address,
   badCast(address, target, site);
 }
 
-/*===-- Found bounds (RFC 0056 section 3) ----------------------------------===*/
+/*===-- Found bounds (RFC 0056 section 3)
+ * ----------------------------------===*/
 
 static int plainScalar(const struct __weavec_rt_layout *layout) {
   return (layout->flags & WeavecRtLayoutScalar) != 0 &&
@@ -604,8 +624,7 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
      * older code gives one (`T data[1]`): a block larger than its type is
      * one object and its trailing elements, not an array of the type. */
     const int flexible =
-        trailing != NULL && trailing->elements <= 1 &&
-        extent > object->size &&
+        trailing != NULL && trailing->elements <= 1 && extent > object->size &&
         /* (B-A2, amendment 30: a block of whole objects whose last member
          * is one element and whose header holds a pointer is an array of
          * them, so that the elements' pointers stay out of the run.) */
@@ -638,16 +657,15 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
       /* The data after a header (or a trailing member's bytes, viewed as
        * another type): into the header only when it holds no pointer. */
       const uint64_t data = flexible ? trailing->offset : object->size;
-      return wholeElements(plainHeader(object, data) ? 0 : data, extent,
-                           offset, size);
+      return wholeElements(plainHeader(object, data) ? 0 : data, extent, offset,
+                           size);
     } else {
       limit = object->size;
     }
   }
-  if (within == 0 &&
-      (object->identity == element->identity ||
-       (pointerLike(object) && pointerLike(element) &&
-        object->size == element->size))) {
+  if (within == 0 && (object->identity == element->identity ||
+                      (pointerLike(object) && pointerLike(element) &&
+                       object->size == element->size))) {
     run.low = array ? 0 : start;
     run.high = array ? extent : limit;
     run.whole = array;
@@ -674,8 +692,7 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
       /* (Past the first object a lone scalar or pointer member is as
        * likely the data after a header: see below. A member that is a
        * record is one of the type's.) */
-      if (at != 0 ||
-          (later && (plainScalar(element) || pointerLike(element))))
+      if (at != 0 || (later && (plainScalar(element) || pointerLike(element))))
         continue;
       one.low = start + within;
       one.high = one.low + size;
@@ -696,8 +713,7 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
   }
   for (i = 0; i < object->count; ++i) {
     const struct __weavec_rt_part *part = &object->parts[i];
-    if (!partOf(part, element) || part->stride != size ||
-        part->elements == 0 ||
+    if (!partOf(part, element) || part->stride != size || part->elements == 0 ||
         within != part->offset + (uint64_t)part->elements * part->stride)
       continue;
     run.low = start + part->offset;
@@ -709,8 +725,8 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
   if (plainScalar(element) && (object->flags & WeavecRtLayoutPlain) != 0) {
     run = array ? wholeElements(0, extent, offset, size)
                 : wholeElements(start, limit, offset, size);
-    run.whole = array && run.low == 0 && run.high == extent &&
-                object->size == size;
+    run.whole =
+        array && run.low == 0 && run.high == extent && object->size == size;
     return run;
   }
   /* A block whose size is a multiple of its type's is an array of the
@@ -755,7 +771,8 @@ static void countQuestion(struct __weavec_rt_question *question) {
  * of it, once for each question. */
 static void resolveQuestion(struct __weavec_rt_question *question,
                             const struct __weavec_rt_layout *element) {
-  uint32_t flags = WeavecRtQuestionResolved;
+  uint32_t flags =
+      WeavecRtQuestionResolved | (question->flags & WeavecRtQuestionString);
   if (plainScalar(element))
     flags |= WeavecRtQuestionPlain;
   if (element->size != 0 && (element->size & (element->size - 1)) == 0 &&
@@ -865,11 +882,17 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
     if (weavecRtDefinedAt(address, &base, &size, &global)) {
       const struct __weavec_rt_layout *object =
           global != NULL && global->layout != 0
-              ? (const struct __weavec_rt_layout *)((const char *)&global
-                                                        ->layout +
-                                                    global->layout)
+              ? (const struct __weavec_rt_layout
+                     *)((const char *)&global->layout + global->layout)
               : NULL;
       run = runIn(object, size, address - base, element);
+      bounds.low = base + run.low;
+      bounds.high = base + run.high;
+      return bounds;
+    }
+    /* A mapping has no type: whole elements on the pointer's alignment. */
+    if (weavecRtMappingAt(address, &base, &size)) {
+      run = runIn(NULL, size, address - base, element);
       bounds.low = base + run.low;
       bounds.high = base + run.high;
       return bounds;
@@ -883,6 +906,49 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
   return bounds;
 }
 
+/* Amendment 41: one past the zero byte that ends the string at `address`, in
+ * memory with no record (`strerror`, `setlocale`: the C library's own data),
+ * or one past its first byte when what is there does not end in one before
+ * memory that is poisoned or not mapped. */
+static uintptr_t stringEnd(uintptr_t address) {
+  const uintptr_t page = 4096;
+  uintptr_t at = address;
+  if (!__weavec_rt_range_ok(address, 1) || !weavecRtMapped(address))
+    return address + 1;
+  for (;;) {
+    const size_t room = (size_t)(page - (at & (page - 1)));
+    const size_t length = strnlen((const char *)at, room);
+    at += length;
+    if (length < room)
+      return __weavec_rt_range_ok(address, at + 1 - address) ? at + 1
+                                                             : address + 1;
+    if (!__weavec_rt_range_ok(at, 1) || !weavecRtMapped(at))
+      return address + 1;
+  }
+}
+
+/* boundOf, with amendment 41: `string` for a pointer declared one. */
+static struct __weavec_rt_bounds
+findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
+           int string, int *record, int *whole, uint32_t *wholeType) {
+  struct __weavec_rt_bounds bounds =
+      boundOf(address, element, record, whole, wholeType);
+  /* (Bytes of no type are no string: accessibleFrom has answered.) */
+  if (*record == 0 && element->size == 1 && plainScalar(element) &&
+      (element->flags &
+       (WeavecRtLayoutBytesRead | WeavecRtLayoutBytesWritten)) == 0) {
+    /* (Every global of a unit that WeaveC compiled has a record; a local
+     * that is one `char` has none, and is in no other thread's hands: one
+     * whose address is kept is on the heap.) */
+    uintptr_t low = 0;
+    uintptr_t high = 0;
+    weavecRtOwnStack(&low, &high);
+    if (string || address < low || address >= high)
+      bounds.high = stringEnd(address);
+  }
+  return bounds;
+}
+
 struct __weavec_rt_bounds
 weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
                   struct __weavec_rt_question *question) {
@@ -893,10 +959,12 @@ weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
   if (address == 0 || element == NULL)
     return bounds;
   countQuestion(question);
-  if (question != NULL &&
-      (question->flags & WeavecRtQuestionResolved) == 0)
+  if (question != NULL && (question->flags & WeavecRtQuestionResolved) == 0)
     resolveQuestion(question, element);
-  bounds = boundOf(address, element, &record, &whole, &wholeType);
+  bounds = findBounds(address, element,
+                      question != NULL &&
+                          (question->flags & WeavecRtQuestionString) != 0,
+                      &record, &whole, &wholeType);
   if (record == 0)
     weavecRtCount(WeavecRtStatBoundsNone);
   /* Section 7: the block's type, for the short path's next answer. */
@@ -920,7 +988,8 @@ int weavecRtBoundRecord(uintptr_t address) {
   uintptr_t high = 0;
   if (block.found)
     return block.live ? 1 : 2;
-  if (weavecRtDefinedAt(address, &base, &size, &global))
+  if (weavecRtDefinedAt(address, &base, &size, &global) ||
+      weavecRtMappingAt(address, &base, &size))
     return 1;
   weavecRtOwnStack(&low, &high);
   if (address >= low && address < high) {
@@ -938,8 +1007,9 @@ static __attribute__((noinline)) void
 badMember(uint64_t tag, const struct __weavec_rt_member *member,
           const struct __weavec_rt_site *site) {
   char message[320];
-  const char *name =
-      member->member != 0 ? (const char *)&member->member + member->member : "?";
+  const char *name = member->member != 0
+                         ? (const char *)&member->member + member->member
+                         : "?";
   const char *field =
       member->tag != 0 ? (const char *)&member->tag + member->tag : "?";
   (void)snprintf(message, sizeof message, "'%s' %s while '%s' is %llu", name,

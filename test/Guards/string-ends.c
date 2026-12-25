@@ -1,6 +1,6 @@
 // RFC 0042 amendment 26: a pointer moved from a string's end is compared
-// with the whole string, before its start and past its terminator, in every
-// build; one the compiler cannot follow keeps its guard.
+// with the string's object, or with the whole string where only its length is
+// known, before the start and past the terminator, in every build.
 // RUN: %weavec_cc -O0 -fweavec-safe %s -o %t.0
 // RUN: %weavec_cc -O2 -fweavec-safe %s -o %t.2
 // RUN: %weavec_cc -O2 -fweavec-safe -fweavec-safe-checks=full %s -o %t.full
@@ -17,7 +17,7 @@
 #define STRING const char *WEAVEC_NULL_TERMINATED
 
 // The spaces skipped, then those at the end; a string of spaces is read
-// before its start if nothing stops the loop.
+// before its start if nothing stops the loop, and stops at its object's.
 __attribute__((noinline)) static size_t trimmed(STRING text, int stop) {
   while (*text == ' ')
     text++;
@@ -63,9 +63,9 @@ int words(STRING s) {
 
 int main(int argc, char **argv) {
   (void)argv;
-  char spaces[24] = "   \0   ";
+  char spaces[24] = "   ";
   if (argc == 2)
-    return (int)trimmed(spaces + 4, 0);
+    return (int)trimmed(spaces, 0);
   if (argc == 3)
     return past("abc", 2);
   return trimmed("  a b  ", 1) != 3 || trimmed("   ", 1) != 0 ||

@@ -31,6 +31,19 @@ void show(const std::string &text, long n) {
 // CHECK: [-Werror,-Wformat-security]
 // CHECK: [-Werror,-Wformat]
 
+// A format that nothing can compare with its arguments; one a function takes
+// is compared where that function is called.
+void later(const char *format, long n) {
+  std::printf(format, n); // expected-error {{adding the 'format(printf, 1, 2)' attribute to the declaration of 'later'}}
+}
+// CHECK: [-Werror,-Wmissing-format-attribute]
+__attribute__((format(printf, 1, 0))) void forward(const char *format, long);
+void chosen(bool hex, long n) {
+  const char *const format = hex ? "%lx\n" : "%ld\n";
+  std::printf(format, n);
+  std::printf(hex ? "%lx\n" : "%ld\n", n);
+}
+
 // Accepted: an exhaustive switch over an enumeration (its end stops when
 // it is reached; Clang does not warn), a format that matches.
 enum class Op { Add, Sub };

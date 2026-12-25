@@ -294,7 +294,7 @@ public:
          .name = symbol,
          .hash = llvm::xxh3_64bits(text),
          .place = placeOf(chosen->getLocation()),
-         .description = type.getAsString(policy),
+         .description = written(type),
          .users = {}});
     return true;
   }
@@ -565,19 +565,32 @@ private:
             .users = {}};
   }
 
-  /// A type as a message shows it, its WeaveC annotations by name (Clang
-  /// prints each as `[[clang::annotate_type(...)]]`).
-  std::string describe(clang::QualType type) const {
-    std::string text = type.getAsString(policy);
-    constexpr llvm::StringRef Printed = " [[clang::annotate_type(...)]]";
-    const auto annotations = annotationsOf(type, ast);
-    // (The outer pointer's are the last ones.)
-    for (std::size_t i = 0; i < annotations.size(); ++i)
-      if (const std::size_t at = llvm::StringRef(text).rfind(Printed);
-          at != llvm::StringRef::npos)
-        text.erase(at, Printed.size());
+  /// A type as the source says it, with WeaveC's macros where Clang prints
+  /// `[[clang::annotate_type(...)]]`.
+  std::string written(clang::QualType type) const {
+    const clang::QualType plain = type.getUnqualifiedType();
+    std::string text;
+    if (const auto *pointer = plain->getAs<clang::PointerType>();
+        pointer != nullptr && plain->getAs<clang::TypedefType>() == nullptr &&
+        !plain->isFunctionPointerType()) {
+      text = written(pointer->getPointeeType());
+      text += text.ends_with('*') ? "*" : " *";
+    } else {
+      text = plain.getAsString(policy);
+      const llvm::StringRef raw = " [[clang::annotate_type(...)]]";
+      for (std::size_t at = text.find(raw); at != std::string::npos;
+           at = text.find(raw))
+        text.erase(at, raw.size());
+    }
+    if (const std::string qualifiers =
+            type.getLocalQualifiers().getAsString(policy);
+        !qualifiers.empty())
+      text = text.ends_with('*') ? text + qualifiers : qualifiers + " " + text;
+    // (In the source's order: the outermost sugar is the last one written.)
+    const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
     for (const TypeAnnotation &annotation : llvm::reverse(annotations)) {
-      text += " WEAVEC_" + annotation.name.drop_front(7).upper();
+      text += (text.ends_with('*') ? "WEAVEC_" : " WEAVEC_") +
+              annotation.name.drop_front(7).upper();
       if (!annotation.argument.empty())
         text += "(" + annotation.argument + ")";
     }
@@ -585,12 +598,14 @@ private:
   }
 
   std::string describe(const clang::FunctionDecl &function) const {
-    std::string text = describe(function.getReturnType()) + " " +
+    std::string text = written(function.getReturnType()) + " " +
                        function.getQualifiedNameAsString() + "(";
     bool first = true;
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       text += (first ? "" : ", ") +
-              describe(parameter->getType().getUnqualifiedType());
+              written(parameter->getType().getUnqualifiedType());
+      if (parameter->hasAttr<clang::LifetimeBoundAttr>())
+        text += " WEAVEC_LIFETIMEBOUND";
       first = false;
     }
     if (function.isVariadic())
@@ -1366,11 +1381,15 @@ static void compareEntry(
                         .str(),
          .input = names[side->from].str()});
   }
+  const bool type = entry.kind != 'F' && entry.kind != 'G';
   error.notes.push_back(
       {.place = "",
-       .message = "a program has one definition of each name: put a type only "
-                  "one file uses in an unnamed namespace, or define it in one "
-                  "header both include",
+       .message = type ? "a program has one definition of each name: put a "
+                         "type only one file uses in an unnamed namespace, or "
+                         "define it in one header both include"
+                       : "declare it once, in a header that both files "
+                         "include, with its annotations; one that is only for "
+                         "this file is 'static'",
        .input = ""});
   errors.push_back(std::move(error));
 }

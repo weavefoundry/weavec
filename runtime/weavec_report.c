@@ -511,8 +511,7 @@ static int describeHeap(uintptr_t address) {
   return 1;
 }
 
-/* Whether the page holding `at` is mapped. */
-static int mapped(uintptr_t at) {
+int weavecRtMapped(uintptr_t at) {
   const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
   unsigned char resident;
   return mincore((void *)(at & ~(page - 1)), 1, (void *)&resident) == 0;
@@ -555,7 +554,7 @@ static int describeFrame(uintptr_t address) {
       continue;
     /* (Another thread's stack may have been unmapped since its shadow was
      * written.) */
-    if (!own && !mapped(at))
+    if (!own && !weavecRtMapped(at))
       return 0;
     if (words[0] != WeavecRtFrameMagic)
       continue;
@@ -730,13 +729,16 @@ int weavecRtFrameLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
   }
 }
 
-/* RFC 0056 section 3.1: an object a unit defines with no redzone. */
+/* RFC 0056 section 3.1: an object a unit defines with no redzone, or what
+ * the program mapped (amendment 43). */
 static int describeExtent(uintptr_t address) {
   struct Line line = {report.object, report.object + sizeof report.object - 1};
   uintptr_t base = 0;
   uint64_t size = 0;
   const struct __weavec_rt_global *global = NULL;
-  if (!weavecRtDefinedAt(address, &base, &size, &global) || global != NULL)
+  const int defined = weavecRtDefinedAt(address, &base, &size, &global);
+  if (global != NULL ||
+      (!defined && !weavecRtMappingAt(address, &base, &size)))
     return 0;
   report.memory = Destination;
   report.lo = base;
@@ -746,10 +748,11 @@ static int describeExtent(uintptr_t address) {
   putPlace(&line, address, base, base + size);
   put(&line, "the ");
   putUnsigned(&line, size, 10);
-  put(&line, "-byte object at ");
+  put(&line, defined ? "-byte object at " : "-byte mapping at ");
   putHex(&line, base);
-  put(&line, " (a constant of the program, or one of its arguments or its "
-             "environment)");
+  if (defined)
+    put(&line, " (a constant of the program, or one of its arguments or its "
+               "environment)");
   *line.at = 0;
   return 1;
 }
@@ -1292,7 +1295,7 @@ void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
       put(&found, "the pointer has no declared bound and ");
       putHex(&found, lo);
       put(&found, " has no record (memory WeaveC did not allocate or "
-                  "define): one object; declare the bound of '");
+                  "define): one object, or one string; declare the bound of '");
       put(&found, declaration != NULL ? declaration : "the pointer");
       put(&found, "'");
     } else {

@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 /*===-- Deciding (section 2.3) ---------------------------------------------===*/
 
@@ -747,6 +748,84 @@ void weavecRtAddExtent(uintptr_t address, uint64_t size) {
     __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
   }
   weavecRtUnlock(&unitLock);
+}
+
+/* What the program mapped (RFC 0056 amendment 43), in no order. */
+typedef struct {
+  uintptr_t low;
+  uintptr_t high;
+} Mapping;
+static Mapping *mappings;
+static size_t mappingCount;
+static size_t mappingRoom;
+static WeavecRtLock mappingLock;
+
+static void addMapping(uintptr_t low, uintptr_t high) {
+  if (low < high && growTable((void **)&mappings, &mappingRoom, mappingCount,
+                              sizeof(Mapping))) {
+    mappings[mappingCount].low = low;
+    mappings[mappingCount].high = high;
+    __atomic_store_n(&mappingCount, mappingCount + 1, __ATOMIC_RELAXED);
+  }
+}
+
+/* Takes `[low, high)` out of the mappings; what is left of one on either
+ * side of it stays one. */
+static void cutMappings(uintptr_t low, uintptr_t high) {
+  size_t i = 0;
+  while (i < mappingCount) {
+    const Mapping old = mappings[i];
+    if (old.high <= low || old.low >= high) {
+      ++i;
+      continue;
+    }
+    /* (The last one takes its place, and is looked at next; the pieces go
+     * to the end, and are outside the range.) */
+    mappings[i] = mappings[mappingCount - 1];
+    __atomic_store_n(&mappingCount, mappingCount - 1, __ATOMIC_RELAXED);
+    addMapping(old.low, low);
+    addMapping(high, old.high);
+  }
+}
+
+void weavecRtAddMapping(uintptr_t low, uint64_t size) {
+  const uintptr_t high = low + size;
+  size_t i;
+  weavecRtLock(&mappingLock);
+  /* (Pages mapped inside a range the program reserved stay part of it.) */
+  for (i = 0; i < mappingCount; ++i)
+    if (mappings[i].low <= low && high <= mappings[i].high)
+      break;
+  if (i == mappingCount) {
+    cutMappings(low, high);
+    addMapping(low, high);
+  }
+  weavecRtUnlock(&mappingLock);
+}
+
+void weavecRtDropMapping(uintptr_t low, uint64_t size) {
+  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  weavecRtLock(&mappingLock);
+  cutMappings(low, (low + size + page - 1) & ~(page - 1));
+  weavecRtUnlock(&mappingLock);
+}
+
+int weavecRtMappingAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
+  int found = 0;
+  size_t i;
+  if (__atomic_load_n(&mappingCount, __ATOMIC_RELAXED) == 0)
+    return 0;
+  weavecRtLock(&mappingLock);
+  for (i = 0; i < mappingCount; ++i)
+    /* One past the end is its end, unless another starts there. */
+    if (address >= mappings[i].low && address <= mappings[i].high &&
+        (!found || address != mappings[i].high)) {
+      *base = mappings[i].low;
+      *size = mappings[i].high - mappings[i].low;
+      found = 1;
+    }
+  weavecRtUnlock(&mappingLock);
+  return found;
 }
 
 /* The index: every registered global and extent, sorted by address, made

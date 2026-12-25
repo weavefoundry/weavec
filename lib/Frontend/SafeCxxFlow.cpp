@@ -1288,8 +1288,8 @@ private:
     // what they hold: `map[key]` is in the map, never in the key.)
     if (!marked && !owning && !constructs && call.object != nullptr &&
         (names || type->isPointerType()) &&
-        !(call.method != nullptr && isStandard(*call.method) &&
-          call.method->getOverloadedOperator() != clang::OO_Call))
+        (call.method == nullptr || !isStandard(*call.method) ||
+         call.method->getOverloadedOperator() == clang::OO_Call))
       for (const Call::Argument &argument : call.arguments)
         if (argument.parameter != nullptr &&
             argument.parameter->getType()->isReferenceType() &&
@@ -4605,10 +4605,10 @@ private:
       llvm::SmallVector<clang::QualType, 4> named;
       if (type->isPointerType())
         named.push_back(type->getPointeeType());
-      if (type->isPointerType() || kinds.pointsTo(type, named))
-        if (llvm::none_of(named,
-                          [&](clang::QualType of) { return kinds.hides(of); }))
-          return std::nullopt;
+      if ((type->isPointerType() || kinds.pointsTo(type, named)) &&
+          llvm::none_of(named,
+                        [&](clang::QualType of) { return kinds.hides(of); }))
+        return std::nullopt;
       if (sentPlaces(flow, type->isPointerType() ? pointee(flow, e)
                                                  : points(flow, e)))
         return std::nullopt;
@@ -4783,9 +4783,11 @@ private:
       const bool borrow = type->isPointerType() || kinds.view(type);
       if (borrow && readOnlyView(type))
         return;
-      const Value value = type->isPointerType() ? pointee(flow, target)
-                          : borrow              ? points(flow, target)
-                                                : object(flow, target);
+      Value value;
+      if (type->isPointerType())
+        value = pointee(flow, target);
+      else
+        value = borrow ? points(flow, target) : object(flow, target);
       const bool guarded = (borrow || kinds.hides(type)) &&
                            llvm::any_of(value.loans, [&](const Loan &loan) {
                              return hiddenMember(loan);

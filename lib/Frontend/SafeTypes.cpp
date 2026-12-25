@@ -56,6 +56,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/xxhash.h"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -1061,32 +1062,88 @@ static std::string arrivalDeclared(const clang::Expr &expression,
   return FixPlanner::placeOf(*from, ast.getSourceManager()).text();
 }
 
-void TypeMarks::arrive(clang::Stmt **slot, VoidAccess bytes) {
-  auto *expression = llvm::cast<clang::Expr>(*slot);
-  if (!arrived.insert(expression).second)
-    return;
+clang::Expr *TypeMarks::arrivalMark(clang::Expr *value,
+                                    const clang::Expr &origin,
+                                    VoidAccess bytes) {
   const std::string layout =
       bytes != VoidAccess::None
           ? layouts.layoutOfBytes(bytes == VoidAccess::Write)
-          : layouts.layoutOf(expression->getType()->getPointeeType());
+          : layouts.layoutOf(value->getType()->getPointeeType());
   if (layout.empty())
-    return;
-  const std::string text = arrivalText(*expression, ast);
-  const std::string declared = arrivalDeclared(*expression, ast);
+    return nullptr;
+  const std::string text = arrivalText(origin, ast);
+  const std::string declared = arrivalDeclared(origin, ast);
   const auto [entry, added] = arrivalIndex.try_emplace(
       layout + '\0' + text + '\0' + declared,
       static_cast<std::uint64_t>(unit.arrivals.size()));
   if (added)
     unit.arrivals.push_back(
         {.layout = layout, .text = text, .declared = declared});
-  clang::Expr *arrival =
-      call(ArrivalMarker, expression, entry->second, expression->getExprLoc());
+  return call(ArrivalMarker, value, entry->second, origin.getExprLoc());
+}
+
+void TypeMarks::arrive(clang::Stmt **slot, VoidAccess bytes) {
+  auto *expression = llvm::cast<clang::Expr>(*slot);
+  if (!arrived.insert(expression).second)
+    return;
+  clang::Expr *arrival = arrivalMark(expression, *expression, bytes);
+  if (arrival == nullptr)
+    return;
   // (C has no function the compiler evaluates.)
   if (ast.getLangOpts().CPlusPlus)
     arrival = unlessConstant(expression, arrival);
   rewrites.push_back({.node = nullptr,
                       .original = expression,
                       .replacement = arrival,
+                      .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::step(clang::Stmt **slot) {
+  auto *expression = llvm::cast<clang::Expr>(*slot);
+  const clang::Expr *inner = expression->IgnoreParens();
+  const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(inner);
+  const auto *compound = llvm::dyn_cast<clang::CompoundAssignOperator>(inner);
+  clang::Expr *place = unary != nullptr ? unary->getSubExpr()
+                                        : compound->getLHS()->IgnoreParens();
+  const clang::QualType type = place->getType().getUnqualifiedType();
+  const clang::SourceLocation at = inner->getExprLoc();
+  // The place is evaluated once, and the value read from it.
+  auto *where = new (ast) clang::OpaqueValueExpr(
+      at, place->getType(), clang::VK_LValue, place->getObjectKind(), place);
+  auto *read = clang::ImplicitCastExpr::Create(
+      ast, type, clang::CK_LValueToRValue, where, nullptr, clang::VK_PRValue,
+      clang::FPOptionsOverride());
+  arrived.insert(read);
+  clang::Expr *arrival = arrivalMark(read, *place);
+  if (arrival == nullptr)
+    return;
+  auto *old = new (ast) clang::OpaqueValueExpr(at, type, clang::VK_PRValue,
+                                               clang::OK_Ordinary, arrival);
+  const bool down = unary != nullptr
+                        ? unary->isDecrementOp()
+                        : compound->getOpcode() == clang::BO_SubAssign;
+  clang::Expr *by =
+      unary != nullptr
+          ? clang::IntegerLiteral::Create(
+                ast,
+                llvm::APInt(static_cast<unsigned>(ast.getTypeSize(ast.IntTy)),
+                            1),
+                ast.IntTy, at)
+          : compound->getRHS();
+  auto *moved = clang::BinaryOperator::Create(
+      ast, old, by, down ? clang::BO_Sub : clang::BO_Add, type,
+      clang::VK_PRValue, clang::OK_Ordinary, at, clang::FPOptionsOverride());
+  auto *stored = clang::BinaryOperator::Create(
+      ast, where, moved, clang::BO_Assign, type, clang::VK_PRValue,
+      clang::OK_Ordinary, at, clang::FPOptionsOverride());
+  const std::array<clang::Expr *, 3> steps{where, old, stored};
+  auto *whole = clang::PseudoObjectExpr::Create(
+      ast, expression, steps, unary != nullptr && unary->isPostfix() ? 1 : 2);
+  arrived.insert(old);
+  rewrites.push_back({.node = nullptr,
+                      .original = expression,
+                      .replacement = whole,
                       .slot = slot});
   rewrites.back().apply();
 }
@@ -1667,6 +1724,8 @@ public:
         marks.arrive(&child, voidArguments.lookup(expression));
         continue;
       }
+      if (stepsInMemory(*expression))
+        steps.push_back(&child);
       // (An array indexed where it is named is compared with its own
       // bound already, `index-out-of-bounds`, but one Clang takes as
       // flexible.)
@@ -1725,7 +1784,43 @@ public:
   }
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
 
+  /// The steps found, rewritten once what is inside them has been marked.
+  void finish() {
+    for (clang::Stmt **slot : llvm::reverse(steps))
+      marks.step(slot);
+  }
+
 private:
+  std::vector<clang::Stmt **> steps;
+
+  /// Whether `expression` moves a pointer it reads from memory (`s->p++`):
+  /// the read is no expression of its own. (A local's value is followed from
+  /// where it arrived. Safe C++ steps no pointer.)
+  bool stepsInMemory(const clang::Expr &expression) const {
+    if (marks.ast.getLangOpts().CPlusPlus ||
+        !expression.getType()->isPointerType() ||
+        expression.getType()->isFunctionPointerType() ||
+        expression.getType()->isVoidPointerType())
+      return false;
+    const clang::Expr *place = nullptr;
+    if (const auto *unary =
+            llvm::dyn_cast<clang::UnaryOperator>(expression.IgnoreParens()))
+      place = unary->isIncrementDecrementOp() ? unary->getSubExpr() : nullptr;
+    else if (const auto *compound =
+                 llvm::dyn_cast<clang::CompoundAssignOperator>(
+                     expression.IgnoreParens()))
+      place = compound->getLHS();
+    if (place == nullptr || place->getType()->isAtomicType())
+      return false;
+    const auto *reference =
+        llvm::dyn_cast<clang::DeclRefExpr>(place->IgnoreParens());
+    const auto *variable =
+        reference != nullptr
+            ? llvm::dyn_cast<clang::VarDecl>(reference->getDecl())
+            : nullptr;
+    return variable == nullptr || !variable->hasLocalStorage();
+  }
+
   /// The subscript of the outermost array `element` is an element of:
   /// `m[i]` of `m[i][j]`.
   static const clang::Expr *wholeOf(const clang::Expr *element) {
@@ -1974,6 +2069,7 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
     for (const clang::CXXCtorInitializer *initializer : constructor->inits())
       if (initializer->getInit() != nullptr)
         arrivals.TraverseStmt(initializer->getInit());
+  arrivals.finish();
 }
 
 namespace {

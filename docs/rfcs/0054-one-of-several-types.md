@@ -954,6 +954,14 @@ building it and from what S0 and the gates found. They override the body.
       are believed.
     Tests: `test/Safe/sorted-pointers.c`, `cxx-sorted-pointers.cpp`,
     `test/Guards/sorted-pointers.c`.
+24. **A plain struct in an array of bytes (§2.1).** An arena is a block or a
+    global of `unsigned char` whose pieces a function returns as `void *`.
+    `int *` made from a piece passed as a view of plain bytes, and `struct
+    point *`, which holds no pointer either, was `bad-cast`. Any type without
+    a pointer or a `bool` is accepted there. One with a pointer is not: bytes
+    a program can write must not be read as one. Such an arena is made of
+    blocks from `malloc`, which take the type of what is put in them. Test
+    `test/Guards/cast-arena.c`.
 
 ## Measured gates
 

@@ -59,6 +59,9 @@ inline constexpr unsigned SiteConvert = 64;
 /// RFC 0057 §5.1: a call of a function with a declared contract; a second
 /// record follows the site's, the place the contract is declared at.
 inline constexpr unsigned SiteContract = 128;
+/// RFC 0056 amendment 41: the flag of a question about a declared string,
+/// which with no record reaches to its zero byte.
+inline constexpr unsigned QuestionString = 4;
 
 /// The markers GuardInsert puts before accesses and GuardExpand turns into
 /// checks:

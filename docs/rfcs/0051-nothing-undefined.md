@@ -1468,8 +1468,14 @@ building it and from what the gates found. They override the body.
     printed it and did not hash it. A unit whose declaration leaves it out
     keeps a local it passes in its own frame, and reads it through the result
     after the local's scope (`test/Driver/definitions-lifetime.c`).
-
-22. **C's `bool` is spelled in one way in a record (§5.1).** Clang prints it
+22. **`-Wformat-nonliteral` is an error too (§4.4).** `-Wformat-security`
+    says only that a format with *no* arguments is no literal, so
+    `strcpy(format, "%s\n"); printf(format, 42);` was accepted and read
+    address 42. In safe code a format is a literal, a choice between
+    literals, or a parameter its function's `format` attribute names, whose
+    callers are compared instead. (Of a function's own parameter Clang says it
+    as `-Wmissing-format-attribute`, with the attribute to write.)
+23. **C's `bool` is spelled in one way in a record (§5.1).** Clang prints it
     `_Bool` in C until the unit has made it consider a diagnostic, and then
     as `<stdbool.h>` has it, so two units with one header disagreed on each
     function with a `bool`. The record writes `bool` always. The error names

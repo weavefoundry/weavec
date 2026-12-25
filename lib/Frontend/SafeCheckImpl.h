@@ -60,6 +60,11 @@ struct TypeAnnotation {
 [[nodiscard]] std::vector<TypeAnnotation>
 annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
+/// RFC 0041 amendment 23: whether an integer made a pointer (`MAP_FAILED`,
+/// `SIG_ERR`) is only compared with one, so that no access is made from it.
+[[nodiscard]] bool onlyCompared(const clang::CastExpr &cast,
+                                clang::ASTContext &ast);
+
 /// A type as an error names it: as the source writes it, without its
 /// qualifiers; or, where that is a name of the library's own
 /// (`_NonArray<T>`), what it stands for.
@@ -175,7 +180,7 @@ void checkUndefined(
                              llvm::StringRef, llvm::StringRef)> &report,
     FixPlanner *fixes);
 
-/// RFC 0041 amendment 23 (SafeVariadic.cpp): `variadic` in the body of a
+/// RFC 0041 amendment 24 (SafeVariadic.cpp): `variadic` in the body of a
 /// safe function, C or C++: variadic arguments are only passed on, with the
 /// function's own format.
 void checkVariadic(

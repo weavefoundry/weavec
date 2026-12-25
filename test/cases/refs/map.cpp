@@ -17,11 +17,10 @@ struct User {
 class Directory {
 public:
   void add(long id) {
-    auto user = std::make_unique<User>();
-    user->id = id;
-    byId[id] = user.get();
-    byName[id] = user.get();
-    guest = std::move(user);
+    guest = std::make_unique<User>();
+    guest->id = id;
+    byId[id] = guest.get();
+    byName[id] = guest.get();
   }
   void leave() { guest.reset(); }
 

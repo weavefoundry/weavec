@@ -1,8 +1,10 @@
 // RFC 0042 amendment 26: `string-index` accepts an index, a step by a
 // variable and a step back where the function has the string's length (its
 // `strlen`, with the string not changed since), and a step to where a
-// library call stopped in the same string (`strcspn`).
-// RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// library call stopped in the same string (`strcspn`). Under found bounds
+// (RFC 0056 amendment 40) the rest is checked when it runs.
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe %s
+// RUN: %weavec_cc -fsyntax-only -fweavec-safe -fweavec-safe-bounds=declared -ferror-limit=0 -Xclang -verify=expected,declared -Xclang -verify-ignore-unexpected=note %s
 #include <stddef.h>
 #include <string.h>
 #include <weavec.h>
@@ -92,5 +94,6 @@ char through_address(STRING s, STRING WEAVEC_ESCAPES t) {
   const char *p = s;
   size_t n = strlen(p);
   replace(&p, t);
+  // declared-error@+1 {{[weavec-safe:index-single]}}
   return p[n]; // expected-error {{[weavec-safe:string-index]}}
 }

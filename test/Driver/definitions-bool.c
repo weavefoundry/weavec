@@ -13,8 +13,8 @@
 // CHECK-DAG: note: here it is 'bool odd(int)' (
 // CHECK-DAG: note: here it is 'int odd(int)' (
 // CHECK-DAG: weavec-cc: error: 'copies' is declared differently in two safe units [weavec-safe:definition-mismatch]
-// CHECK-DAG: note: here it is 'int * WEAVEC_OWNED WEAVEC_COUNTED_BY(n) copies(const int * WEAVEC_COUNTED_BY(n), size_t, bool)' (
-// CHECK-DAG: note: here it is 'int * WEAVEC_OWNED copies(const int *, size_t, bool)' (
+// CHECK-DAG: note: here it is 'int *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) copies(const int *WEAVEC_COUNTED_BY(n), size_t, bool)' (
+// CHECK-DAG: note: here it is 'int *WEAVEC_OWNED copies(const int *, size_t, bool)' (
 #include <stdbool.h>
 #include <weavec.h>
 #ifndef DEFINES

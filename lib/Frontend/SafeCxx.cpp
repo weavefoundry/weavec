@@ -153,12 +153,13 @@ private:
         return false;
     }
     if (const auto *construct =
-            llvm::dyn_cast<clang::CXXConstructExpr>(statement))
-      if (!body(*construct->getConstructor()) ||
-          llvm::any_of(construct->arguments(), [&](const clang::Expr *given) {
-            return viewsTemporary(*construct, given);
-          }))
-        return false;
+            llvm::dyn_cast<clang::CXXConstructExpr>(statement);
+        construct != nullptr &&
+        (!body(*construct->getConstructor()) ||
+         llvm::any_of(construct->arguments(), [&](const clang::Expr *given) {
+           return viewsTemporary(*construct, given);
+         })))
+      return false;
     return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
       return leaves(child, inner);
     });
@@ -535,6 +536,8 @@ public:
     const clang::QualType from = cast->getSubExpr()->getType();
     switch (cast->getCastKind()) {
     case clang::CK_IntegralToPointer:
+      if (onlyCompared(*cast, ast))
+        return true;
       error(cast->getExprLoc(), rule::IntToPointer,
             "an integer cannot become a pointer in a safe function",
             "keep the pointer itself rather than its address as an integer");

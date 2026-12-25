@@ -1,4 +1,4 @@
-// RFC 0041 amendment 23: the strings a safe function passes through a
+// RFC 0041 amendment 24: the strings a safe function passes through a
 // function with a `format` attribute are checked where the library reads
 // them, wherever they are; the arguments arrive as the caller gave them.
 // RUN: %weavec_cc -O0 -fweavec-safe %s -o %t.0

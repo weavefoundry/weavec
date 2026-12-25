@@ -1,4 +1,4 @@
-// RFC 0042 amendment 27: a directory entry is only as long as its name, so a
+// RFC 0042 amendment 28: a directory entry is only as long as its name, so a
 // pointer to one is not checked for the whole struct: each access is, in the
 // last entry of the C library's buffer and in one that code that is not safe
 // made too small.

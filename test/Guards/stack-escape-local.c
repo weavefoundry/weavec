@@ -64,9 +64,9 @@ NOINLINE char *found(int x) {
   char text[8] = "abc";
   text[x % 3] = 'z';
   // FOUND: weavec: stack-escape at {{.*}}stack-escape-local.c:{{[0-9]+}}:{{[0-9]+}}: result of 'found' points to its local 'text'
-  // (A variable that may hold something else is not rejected.)
+  // (A pointer that may hold something else is no error when it compiles.)
   char *at = strchr(text, 'z');
-  if (x > 99)
+  if (x < 0)
     at = NULL;
   return at;
 }

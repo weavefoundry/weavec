@@ -213,6 +213,10 @@ public:
   /// RFC 0056 §2: marks `*slot`, a pointer its parent reads, as an arrival
   /// of the pointee's type (once; nothing for a pointee with no layout).
   void arrive(clang::Stmt **slot, VoidAccess bytes);
+  /// RFC 0056 amendment 45: `*slot` is `s->p++`, `*p -= n` or the like, a
+  /// step of a pointer in memory: the value it reads is marked as an arrival
+  /// and the step made from that.
+  void step(clang::Stmt **slot);
   /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
   /// object of `bytes`.
   void extent(clang::Stmt **slot, std::uint64_t bytes);
@@ -245,6 +249,10 @@ private:
   /// code that holds it, and the builtin that tells the two apart.
   clang::Expr *unlessConstant(clang::Expr *plain, clang::Expr *arrival);
   clang::FunctionDecl *constantEvaluated = nullptr;
+  /// The arrival's mark on `value`, a pointer `origin` holds; null for a
+  /// pointee with no layout.
+  clang::Expr *arrivalMark(clang::Expr *value, const clang::Expr &origin,
+                           VoidAccess bytes = VoidAccess::None);
   clang::Expr *call(llvm::StringRef name, clang::Expr *pointer,
                     std::uint64_t index, clang::SourceLocation at);
   llvm::StringMap<clang::FunctionDecl *> markers;
