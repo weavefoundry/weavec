@@ -1531,6 +1531,17 @@ private:
         llvm::isa<clang::ParmVarDecl>(place.root) ||
         countedDown(state, *place.root))
       return std::nullopt;
+    // (`best = t;`, where `t` points to a block of something else: the local
+    // may own none at all.)
+    if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+        assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+        assign->getRHS()->getType()->isPointerType()) {
+      const Value given = classify(assign->getRHS());
+      if (given.kind != Value::Kind::Null &&
+          given.kind != Value::Kind::OwnedCall &&
+          (given.kind != Value::Kind::Load || !given.place.owner))
+        return std::nullopt;
+    }
     unsigned named = 0;
     forEachStatement(statement, [&](const clang::Stmt *each) {
       const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each);
@@ -4219,6 +4230,14 @@ private:
     } else if ((state.bits & StateMoved) != 0) {
       const bool maybe = (state.bits & (StateHolds | StateNull)) != 0;
       const std::string spelled = located.aliased ? text(at) : name;
+      std::optional<Want> wanted = releasedAgain(state, at)
+                                       ? againWant(state, at)
+                                       : heldWant(flow, located, state, at);
+      // (No fix: a release that was written for it may be what is wrong.)
+      if (!wanted)
+        wanted = Want{.kind = Want::Kind::Subject,
+                      .declaration = located.place.root,
+                      .subjects = {}};
       error(
           at->getExprLoc(), rule::OwnerMoved,
           (spelled == name ? "'" + name + "' is used after it "
@@ -4234,8 +4253,7 @@ private:
               : std::string(state.how == How::Released ? "released" : "moved") +
                     " here; use it before this, or keep what you need from "
                     "it in a local first",
-          releasedAgain(state, at) ? againWant(state, at)
-                                   : heldWant(flow, located, state, at));
+          std::move(wanted));
     } else {
       return;
     }
@@ -6871,6 +6889,61 @@ private:
     return changes.all || changes.parameters.contains(index);
   }
 
+  /// Amendment 44: whether the callee may read through its parameter `index`
+  /// what it does not know to be changed through another one: a safe function
+  /// (its body is checked as if they were apart) that does more with it than
+  /// compare it or store it in a place.
+  [[nodiscard]] bool readsApart(const clang::CallExpr &call,
+                                unsigned index) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    // (The checks when it runs are what a guarded function has.)
+    if (callee != nullptr &&
+        llvm::any_of(callee->redecls(), [](const clang::FunctionDecl *each) {
+          return hasAnnotateAttr(*each, GuardedAnnotation);
+        }))
+      return false;
+    const clang::FunctionDecl *definition = definitionOf(call);
+    if (definition == nullptr || index >= definition->getNumParams())
+      return true;
+    const clang::ParmVarDecl *parameter = definition->getParamDecl(index);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    const clang::ParentMap above(
+        const_cast<clang::Stmt *>(definition->getBody()));
+    bool reads = false;
+    forEachStatement(definition->getBody(), [&](const clang::Stmt *each) {
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(each);
+      if (named != nullptr && named->getDecl() == parameter)
+        reads = reads || !onlyNames(above, *named);
+    });
+    return reads;
+  }
+  /// Whether the pointer that `use` names is only compared, or stored in a
+  /// place that is no local.
+  [[nodiscard]] static bool onlyNames(const clang::ParentMap &above,
+                                      const clang::Expr &use) {
+    const clang::Stmt *at = &use;
+    const clang::Stmt *parent = above.getParent(at);
+    while (llvm::isa_and_nonnull<clang::ImplicitCastExpr, clang::ParenExpr>(
+        parent)) {
+      at = parent;
+      parent = above.getParent(at);
+    }
+    if (const auto *unary =
+            llvm::dyn_cast_or_null<clang::UnaryOperator>(parent))
+      return unary->getOpcode() == clang::UO_LNot;
+    if (const auto *branch = llvm::dyn_cast_or_null<clang::IfStmt>(parent))
+      return branch->getCond() == at;
+    const auto *binary = llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
+    if (binary == nullptr)
+      return false;
+    if (binary->isComparisonOp() || binary->isLogicalOp())
+      return true;
+    return binary->getOpcode() == clang::BO_Assign && binary->getRHS() == at &&
+           llvm::isa<clang::MemberExpr, clang::ArraySubscriptExpr>(
+               binary->getLHS()->IgnoreParens()) &&
+           !llvm::isa<clang::BinaryOperator>(above.getParent(binary));
+  }
+
   /// The changes of `of`, and of every function of the unit it calls: from
   /// what each body assigns and calls, wherever it stands.
   const OwnerChanges &changesOf(const clang::FunctionDecl &of) {
@@ -7126,23 +7199,38 @@ private:
     if (!type->isPointerType() || isOwnerType(type) ||
         classify(value).kind == Value::Kind::Null)
       return;
-    const BorrowState borrow = borrowOf(flow, value);
-    bool other = borrow.ended || borrow.loose || borrow.gone;
+    bool other = false;
     std::set<unsigned> found;
-    const auto add = [&](const clang::VarDecl *root) {
-      const auto *parameter = llvm::dyn_cast_or_null<clang::ParmVarDecl>(root);
-      if (parameter == nullptr || reassigned.contains(parameter) ||
-          !parameter->getType()->isPointerType() ||
-          parameter->getType()->getPointeeType().isConstQualified())
-        other = true;
-      else
-        found.insert(parameter->getFunctionScopeIndex());
-    };
-    for (const Anchor &anchor : borrow.anchors)
-      add(anchor.place.root);
-    for (const clang::VarDecl *root : borrow.roots)
-      add(root);
-    summary->unlent = summary->unlent || other || found.empty();
+    eachArm(*value, [&](const clang::Expr &arm) {
+      if (classify(&arm).kind == Value::Kind::Null)
+        return;
+      const BorrowState borrow = borrowOf(flow, &arm);
+      const clang::VarDecl *local = variableOf(arm.IgnoreParenCasts());
+      other = other || borrow.ended || borrow.gone ||
+              (local != nullptr && borrowLocals.contains(local) &&
+               !pathLocals.contains(local));
+      bool any = false;
+      const auto add = [&](const clang::VarDecl *root) {
+        const auto *parameter =
+            llvm::dyn_cast_or_null<clang::ParmVarDecl>(root);
+        if (parameter != nullptr && !reassigned.contains(parameter) &&
+            parameter->getType()->isPointerType() &&
+            !parameter->getType()->getPointeeType().isConstQualified()) {
+          found.insert(parameter->getFunctionScopeIndex());
+          any = true;
+          return;
+        }
+        // (What it was read through is below that, too.)
+        other = other || parameter != nullptr || root == nullptr ||
+                !pathLocals.contains(root);
+      };
+      for (const Anchor &anchor : borrow.anchors)
+        add(anchor.place.root);
+      for (const clang::VarDecl *root : borrow.roots)
+        add(root);
+      other = other || !any;
+    });
+    summary->unlent = summary->unlent || other;
     summary->lends.insert(found.begin(), found.end());
   }
 
@@ -8689,7 +8777,8 @@ private:
       for (std::size_t j = 0; j < arguments.size(); ++j) {
         if (i == j || arguments[j].effect != Effect::Borrow ||
             !arguments[j].owners || arguments[j].reach.empty() ||
-            !overlaps(arguments[i].reach, arguments[j].reach))
+            !overlaps(arguments[i].reach, arguments[j].reach) ||
+            !readsApart(call, static_cast<unsigned>(j)))
           continue;
         const clang::Expr *other = call.getArg(static_cast<unsigned>(j));
         const clang::Expr *changed = call.getArg(static_cast<unsigned>(i));
@@ -8699,8 +8788,9 @@ private:
                   "' may change owners through argument " +
                   std::to_string(i + 1),
               {},
-              "pass only the pointer the callee changes, or make the other "
-              "parameter 'const'");
+              "pass only the pointer the callee changes, or, if '" +
+                  calleeName(call) + "' changes no owner through argument " +
+                  std::to_string(i + 1) + ", make that parameter 'const'");
         aliased = true;
         break;
       }

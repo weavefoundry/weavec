@@ -1646,14 +1646,6 @@ conversion agents reported (S7). They override the body.
     one on a path that did not reach that statement makes the function forget
     which element it was. Tests `test/Safe/ownership-embedded.c`,
     `ownership-inferred.c`, `ownership-plain.c`.
-47. **Released before the place is assigned (amendment 34).** `n = t->child[i];
-    … free(n); t->child[i] = NULL;` releases the block through the local that
-    borrows it. The local takes the block at the call, as it would take it at
-    the assignment, if the next statement is that assignment: nothing can read
-    the place in between. And `free(t);` releases the array `t->child` with
-    the struct it is in: after a loop over it that releases each element it
-    counts as `free(a);` does (amendment 40). Test
-    `test/Safe/ownership-release-first.c`.
 45. **What a call returns, given to another (§5 rule 3, `owner-path`).**
     `set(find(t, 1), "x")` was not followed: `find`'s result, below what `t`
     owns, was given to a function that may change it, and a borrow of the old
@@ -1664,6 +1656,25 @@ conversion agents reported (S7). They override the body.
     arm of a `?:` is read so. (A function that returns no such pointer, as one
     that gives the address of a global, is read as before.) Test
     `test/Safe/owner-path-found.c`.
+46. **Pointers that a callee only names (`call-alias`).** A callee's body is
+    checked as if its parameters were apart, so a call may not be given a
+    pointer into what it changes. Two callees need no such promise. One of this
+    file that only compares the pointer, or stores it in a member, reads nothing
+    through it: `take(l, l->tail)`, which looks for the link that holds the node
+    from the head on, is accepted. And a `WEAVEC_GUARDED` one is not checked by
+    the rules at all, but when it runs, so that a list which takes its nodes out
+    in constant time needs one guarded function and no change at its calls. What
+    the caller took from there before the call still ends with it. The note no
+    longer says that `const` on the other parameter helps. Test
+    `test/Safe/ownership-alias-names.c`.
+47. **Released before the place is assigned (amendment 34).** `n = t->child[i];
+    … free(n); t->child[i] = NULL;` releases the block through the local that
+    borrows it. The local takes the block at the call, as it would take it at
+    the assignment, if the next statement is that assignment: nothing can read
+    the place in between. And `free(t);` releases the array `t->child` with
+    the struct it is in: after a loop over it that releases each element it
+    counts as `free(a);` does (amendment 40). Test
+    `test/Safe/ownership-release-first.c`.
 
 ## Measured gates
 

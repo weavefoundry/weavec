@@ -179,6 +179,69 @@ struct Fixer {
     return ok;
   }
 
+  /// RFC 0061 amendment 8: moves the annotations that `surveys` has at the
+  /// wrong side of a name (`struct json *j WEAVEC_DROPS`), which Clang rejects,
+  /// where `weavec check` says they go; how many.
+  std::size_t placeAnnotations(const std::set<Survey> &surveys) {
+    const std::string dir = work + "/place/";
+    std::ignore = llvm::sys::fs::remove_directories(dir);
+    std::ignore = llvm::sys::fs::create_directories(dir);
+    std::vector<CompilerRun> runs;
+    for (const auto &[directory, flags, cxx] : surveys) {
+      const std::string name = dir + std::to_string(runs.size());
+      CompilerRun each{
+          .directory = directory, .arguments = {}, .log = name + ".log"};
+      if (cxx)
+        each.arguments.emplace_back("--driver-mode=g++");
+      llvm::append_range(each.arguments, flags);
+      llvm::append_range(each.arguments,
+                         std::array<std::string, 5>{
+                             "-fsyntax-only", "-ferror-limit=0",
+                             "-fweavec-check", "-fno-weavec-summary",
+                             "-fweavec-ledger=" + name + ".ledger.json"});
+      runs.push_back(std::move(each));
+    }
+    std::string error;
+    std::ignore = runCompilers(executable, runs, jobs, error);
+    std::vector<std::string> paths;
+    ledgersOf(dir, paths);
+    std::map<std::string, std::vector<std::pair<unsigned, Inserted>>> edits;
+    std::set<std::tuple<std::string, unsigned, std::string>> seen;
+    std::size_t moved = 0;
+    for (const std::string &path : paths) {
+      std::vector<LedgerUnit> list;
+      if (!readLedger(path, list, error))
+        continue;
+      for (const LedgerUnit &unit : list)
+        for (const CompileDiagnostic &each : unit.diagnostics) {
+          // (Of all that Clang proposes, only this is no guess.)
+          if (each.edits.size() != 2 ||
+              !llvm::StringRef(each.edits.front().removed)
+                   .trim()
+                   .starts_with("WEAVEC_") ||
+              !llvm::all_of(each.edits,
+                            [&](const FixEdit &edit) {
+                              return allowed(edit.file) && load(edit.file);
+                            }) ||
+              !seen.emplace(each.file, each.line, each.message).second)
+            continue;
+          ++moved;
+          for (const FixEdit &edit : each.edits)
+            edits[edit.file].emplace_back(edit.offset,
+                                          Inserted{.offset = 0,
+                                                   .text = edit.text,
+                                                   .key = "place@",
+                                                   .removed = edit.removed});
+        }
+    }
+    std::set<std::string> changed;
+    for (auto &[file, list] : edits) {
+      insert(file, std::move(list));
+      changed.insert(file);
+    }
+    return save(changed) ? moved : 0;
+  }
+
   /// The units that read one of `changed`, run again.
   bool rerun(const std::set<std::string> &changed) {
     std::set<Survey> surveys;
@@ -645,7 +708,12 @@ struct Fixer {
             scope != std::string::npos)
           name = name.substr(scope + 2);
         const bool subject =
-            llvm::is_contained(error->subjects, fix.declaration);
+            llvm::is_contained(error->subjects, fix.declaration) ||
+            // (A statement written about a local.)
+            (fix.aspect == "slot" &&
+             llvm::any_of(fix.because, [&](const std::string &each) {
+               return llvm::is_contained(error->subjects, each);
+             }));
         // A member made a view's: the errors of the rules for views name
         // the member or its class, not the declaration (RFC 0049,
         // unresolved question 3).
@@ -1003,6 +1071,15 @@ int runFix(llvm::ArrayRef<const char *> operands,
   if (!surveys.empty()) {
     if (!fixer.runAll(surveys, ""))
       return 1;
+    if (!fixer.broken.empty() && !fixer.dryRun)
+      if (const std::size_t moved = fixer.placeAnnotations(surveys);
+          moved != 0) {
+        llvm::outs() << "weavec: fix: " << counted(moved, "annotation")
+                     << " moved to the side of the name it is for\n";
+        fixer.units.clear();
+        if (!fixer.runAll(surveys, ""))
+          return 1;
+      }
     if (!fixer.broken.empty()) {
       llvm::errs() << "weavec: fix: a source does not compile: " << fixer.broken
                    << '\n';

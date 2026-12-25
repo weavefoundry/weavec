@@ -333,6 +333,12 @@ written by hand.
    element of a local array that a call through a pointer takes is cleared
    with certainty where the function reads the array no more. Tests
    `test/Safe/fix-heap-swap.c`, `fix-embedded.c`.
+8. **Annotations at the wrong side of a name.** `struct json *j WEAVEC_DROPS` is
+   an error of Clang's that `weavec check` explains (RFC 0059, amendment 15).
+   `weavec fix` moves such an annotation first, and goes on. And a statement that
+   it wrote about a local (`free(copy);`) is taken out again where an error with
+   no fix is about that local, as a likely annotation is. Test
+   `test/Driver/safe-fix-place.c`.
 
 ## Measured gates
 

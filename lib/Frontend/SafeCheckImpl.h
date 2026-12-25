@@ -74,6 +74,9 @@ annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
 [[nodiscard]] bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
                                  llvm::StringRef name);
+/// Whether an attribute on `declaration` itself says `name`.
+[[nodiscard]] bool hasAnnotateAttr(const clang::Decl &declaration,
+                                   llvm::StringRef name);
 
 /// An error of a rule, with a note: at `noteAt` when it is valid (where the
 /// error's cause is), else at the error.

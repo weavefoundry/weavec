@@ -2815,7 +2815,32 @@ void again(struct bag *b) {
 }
 ```
 
-Pass only the object and an index into it. Or make the other parameter `const`, if the function does not change it.
+Pass only the object and an index into it. Or make the parameter for the object `const`, if the function does not change it.
+
+A function in the same file that only compares the other pointer, or stores it in a member, does not read through it, and is given both:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; };
+struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
+// Goes from the head to the link that owns `n`, and takes the node out.
+struct node *WEAVEC_OWNED take(struct list *l, const struct node *n) {
+  struct node **link = &l->head;
+  while (*link && *link != n)
+    link = &(*link)->next;
+  struct node *taken = *link;
+  if (!taken)
+    return NULL;
+  *link = taken->next;
+  taken->next = NULL;
+  return taken;
+}
+void drop(struct list *l) {
+  free(take(l, l->tail));
+  l->tail = NULL;
+}
+```
+
+So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
 ### In C++
 
