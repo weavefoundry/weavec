@@ -2862,6 +2862,14 @@ private:
     return "'" + text + "'";
   }
 
+  /// The same without the quotes and `this->`, for a note's code.
+  [[nodiscard]] std::string bare(const clang::Expr *expression) const {
+    const std::string text = spell(expression, ast);
+    llvm::StringRef code = llvm::StringRef(text).drop_front().drop_back();
+    code.consume_front("this->");
+    return code.str();
+  }
+
   /// `expression` printed from the AST; as the program writes it, on one
   /// line, when that would show the arguments of the library's templates
   /// (`std::span<remove_reference_t<...`), which differ between libraries.
@@ -3583,6 +3591,15 @@ private:
             }
             if (numbers && pointer && shift == 0 && keptUnread(*call, *at))
               return true;
+            // `std::ranges::find(v, 3)`, `v | std::views::reverse`.
+            if (!pointer && callee != nullptr && isStandard(*callee))
+              if (const Call given = describe(*call);
+                  (standardFunction(given, "reads") || inViews(*callee)) &&
+                  passesConst(given))
+                return (!kinds.tracked(call->getType()) &&
+                        !call->getType()->isPointerType() &&
+                        !call->isGLValue()) ||
+                       discarded(*call) || viewRead(*call, depth, numbers);
             return passedConst(parameter, pointer);
           }
         if (at == call)
@@ -3624,8 +3641,8 @@ private:
               binary->getLHS()->IgnoreParens());
           const clang::VarDecl *into =
               kept == nullptr ? nullptr : variableOf(*kept);
-          return numbers && into != nullptr && into->hasLocalStorage() &&
-                 readThrough(*binary, *into, depth);
+          return into != nullptr && into->hasLocalStorage() &&
+                 readThrough(*binary, *into, depth, numbers);
         }
         if (binary->getOpcode() == clang::BO_Comma &&
             binary->getLHS()->IgnoreParens() == at)
@@ -3699,15 +3716,15 @@ private:
   /// number in it written) where the lambda around `at` uses it. One that is
   /// being looked at already is, as far as its other uses go.
   [[nodiscard]] bool readThrough(const clang::Stmt &at,
-                                 const clang::VarDecl &variable,
-                                 unsigned depth) {
+                                 const clang::VarDecl &variable, unsigned depth,
+                                 bool numbers) {
     if (!reading.insert(variable.getCanonicalDecl()).second)
       return true;
     const bool pointer = variable.getType()->isPointerType();
     const bool reads =
         everyUse(enclosing(at), variable, [&](const clang::DeclRefExpr &use) {
           return (pointer && reassigned(use)) ||
-                 constUse(&use, false, pointer, depth, /*numbers=*/true);
+                 constUse(&use, false, pointer, depth, numbers);
         });
     reading.erase(variable.getCanonicalDecl());
     return reads;
@@ -3766,11 +3783,217 @@ private:
     if (member == nullptr || !kinds.accessor(method))
       return false;
     const clang::QualType result = method.getReturnType();
-    if (!result->isLValueReferenceType() && !result->isPointerType())
+    if (result->isLValueReferenceType() || result->isPointerType())
+      return constUse(member, result->isPointerType(), false, depth, numbers);
+    return isLibrary(method) && viewRead(*member, depth, numbers);
+  }
+
+  /// RFC 0053, amendment 50: `view` is an iterator (or another view of the
+  /// library) that an accessor of an object that is not `const` returned,
+  /// and what it points to is only read: it is compared, stepped, converted
+  /// to one that only reads, given to an algorithm that only reads, and
+  /// what it gives is used as `const`. A local it is stored in is only used
+  /// so.
+  [[nodiscard]] bool viewRead(const clang::Expr &view, unsigned depth,
+                              bool numbers) {
+    const clang::Expr *at = &view;
+    if (!isLibraryView(at->getType()))
       return false;
-    (void)object;
-    return constUse(member, result->isPointerType() && !pointer, false, depth,
-                    numbers);
+    for (unsigned step = 0; step < 64; ++step) {
+      if (readOnlyView(at->getType()))
+        return true;
+      const clang::Stmt *up = parents.getParentIgnoreParens(at);
+      if (const auto *cast = llvm::dyn_cast_or_null<clang::CastExpr>(up)) {
+        if (cast->getCastKind() == clang::CK_ToVoid)
+          return true;
+        at = cast;
+      } else if (llvm::isa_and_nonnull<clang::MaterializeTemporaryExpr,
+                                       clang::ExprWithCleanups,
+                                       clang::CXXBindTemporaryExpr>(up)) {
+        at = llvm::cast<clang::Expr>(up);
+      } else if (const auto *conditional =
+                     llvm::dyn_cast_or_null<clang::ConditionalOperator>(up)) {
+        at = conditional;
+      } else if (const auto *made =
+                     llvm::dyn_cast_or_null<clang::CXXConstructExpr>(up)) {
+        // (A copy, or what is made of the elements it goes over.)
+        if (!isLibrary(*made->getConstructor()))
+          return false;
+        if (!kinds.tracked(made->getType()))
+          return true;
+        at = made;
+      } else if (const auto *member =
+                     llvm::dyn_cast_or_null<clang::MemberExpr>(up)) {
+        const auto *method =
+            llvm::dyn_cast<clang::CXXMethodDecl>(member->getMemberDecl());
+        const auto *invoked = llvm::dyn_cast_or_null<clang::CallExpr>(
+            parents.getParentIgnoreParens(member));
+        if (method == nullptr || invoked == nullptr || !isLibrary(*method))
+          return false;
+        // (`wrapper.get()`.)
+        if (invoked->isLValue() || invoked->getType()->isPointerType())
+          return constUse(invoked, invoked->getType()->isPointerType(), false,
+                          depth, numbers);
+        return invoked->getType()->isVoidType() ||
+               invoked->getType()->isArithmeticType();
+      } else if (const auto *invoked =
+                     llvm::dyn_cast_or_null<clang::CallExpr>(up)) {
+        const std::optional<bool> reads =
+            viewGiven(*invoked, *at, depth, numbers);
+        if (reads.has_value())
+          return *reads;
+        at = invoked;
+      } else if (const auto *declaration =
+                     llvm::dyn_cast_or_null<clang::DeclStmt>(up)) {
+        return viewDeclared(*declaration, *at, depth, numbers);
+      } else {
+        // (Discarded; not returned, captured or put in an object.)
+        return up != nullptr && !llvm::isa<clang::Expr, clang::ReturnStmt>(up);
+      }
+    }
+    return false;
+  }
+
+  /// `viewRead` where the view is given to a call: whether what it points
+  /// to is only read; nothing if the call returns such a view, to be
+  /// followed on.
+  [[nodiscard]] std::optional<bool> viewGiven(const clang::CallExpr &invoked,
+                                              const clang::Expr &at,
+                                              unsigned depth, bool numbers) {
+    if (passesThrough(invoked))
+      return std::nullopt;
+    if (numbers && keptUnread(invoked, at))
+      return true;
+    const clang::FunctionDecl *callee = invoked.getDirectCallee();
+    if (callee == nullptr || !isLibrary(*callee))
+      return false;
+    const clang::QualType result = invoked.getType();
+    const auto of = llvm::find_if(invoked.arguments(), [&](const auto *given) {
+      return given->IgnoreParens() == &at;
+    });
+    if (of == invoked.arg_end())
+      return false;
+    if (const auto *operation =
+            llvm::dyn_cast<clang::CXXOperatorCallExpr>(&invoked);
+        operation != nullptr && operation->getOperator() != clang::OO_Pipe &&
+        !functionObject(describe(invoked))) {
+      switch (operation->getOperator()) {
+      case clang::OO_Star:
+      case clang::OO_Arrow:
+      case clang::OO_Subscript:
+        if (result->isPointerType() || invoked.isGLValue())
+          return constUse(&invoked, result->isPointerType(), false, depth,
+                          numbers);
+        return result->isArithmeticType();
+      case clang::OO_Equal:
+        // (Given another place, or giving a local its own.)
+        if (of != invoked.arg_begin()) {
+          const auto *into = llvm::dyn_cast<clang::DeclRefExpr>(
+              invoked.getArg(0)->IgnoreParens());
+          const clang::VarDecl *local =
+              into == nullptr ? nullptr : variableOf(*into);
+          if (local == nullptr || !local->hasLocalStorage() ||
+              !viewsRead(invoked, *local, depth, numbers))
+            return false;
+        }
+        break;
+      case clang::OO_PlusPlus:
+      case clang::OO_MinusMinus:
+      case clang::OO_Plus:
+      case clang::OO_Minus:
+      case clang::OO_PlusEqual:
+      case clang::OO_MinusEqual:
+      case clang::OO_EqualEqual:
+      case clang::OO_ExclaimEqual:
+      case clang::OO_Less:
+      case clang::OO_Greater:
+      case clang::OO_LessEqual:
+      case clang::OO_GreaterEqual:
+      case clang::OO_Spaceship:
+        break;
+      default:
+        return false;
+      }
+    } else {
+      // (The first range an algorithm that fills another is given is read.)
+      const Call call = describe(invoked);
+      const bool first = of == invoked.arg_begin() ||
+                         (of == invoked.arg_begin() + 1 &&
+                          clang::ASTContext::hasSameUnqualifiedType(
+                              invoked.getArg(0)->getType(), at.getType()));
+      if (!passesConst(call))
+        return false;
+      if (first && standardFunction(call, "fills"))
+        return true;
+      if (!standardFunction(call, "reads") && !inViews(*callee))
+        return false;
+      if (isLibraryView(result.getNonReferenceType()))
+        return std::nullopt;
+    }
+    if (clang::ASTContext::hasSameUnqualifiedType(result.getNonReferenceType(),
+                                                  at.getType()))
+      return std::nullopt;
+    return (!kinds.tracked(result) && !result->isPointerType() &&
+            !invoked.isGLValue()) ||
+           discarded(invoked);
+  }
+
+  /// Nothing uses the result of `call`.
+  [[nodiscard]] bool discarded(const clang::Expr &call) const {
+    const clang::Stmt *up = parents.getParentIgnoreParens(&call);
+    while (llvm::isa_and_nonnull<clang::ExprWithCleanups,
+                                 clang::CXXBindTemporaryExpr>(up))
+      up = parents.getParentIgnoreParens(up);
+    return up != nullptr &&
+           !llvm::isa<clang::Expr, clang::DeclStmt, clang::ReturnStmt>(up);
+  }
+
+  /// `viewRead` where the view is what a local, or the range of a `for`,
+  /// is made with.
+  [[nodiscard]] bool viewDeclared(const clang::DeclStmt &declaration,
+                                  const clang::Expr &at, unsigned depth,
+                                  bool numbers) {
+    if (const auto *loop = llvm::dyn_cast_or_null<clang::CXXForRangeStmt>(
+            parents.getParent(&declaration));
+        loop != nullptr && loop->getRangeStmt() == &declaration)
+      return loopReads(*loop, depth, numbers);
+    return llvm::any_of(declaration.decls(), [&](const clang::Decl *declared) {
+      const auto *variable = llvm::dyn_cast<clang::VarDecl>(declared);
+      return variable != nullptr && variable->hasLocalStorage() &&
+             !llvm::isa<clang::DecompositionDecl>(variable) &&
+             variable->getInit() != nullptr &&
+             variable->getInit()->IgnoreParens() == &at &&
+             viewsRead(declaration, *variable, depth, numbers);
+    });
+  }
+
+  /// `viewRead` of every use of the local `variable` around `at`.
+  [[nodiscard]] bool viewsRead(const clang::Stmt &at,
+                               const clang::VarDecl &variable, unsigned depth,
+                               bool numbers) {
+    if (!reading.insert(variable.getCanonicalDecl()).second)
+      return true;
+    const bool reads =
+        everyUse(enclosing(at), variable, [&](const clang::DeclRefExpr &use) {
+          return viewRead(use, depth, numbers);
+        });
+    reading.erase(variable.getCanonicalDecl());
+    return reads;
+  }
+
+  /// What a range-based `for` goes over is only read through its variable.
+  [[nodiscard]] bool loopReads(const clang::CXXForRangeStmt &loop,
+                               unsigned depth, bool numbers) {
+    const clang::VarDecl &each = *loop.getLoopVariable();
+    const clang::QualType type = each.getType();
+    return !type->isReferenceType() ||
+           type->getPointeeType().isConstQualified() ||
+           readThrough(loop, each, depth, numbers);
+  }
+
+  [[nodiscard]] bool isLibraryView(clang::QualType type) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    return record != nullptr && isLibrary(*record) && kinds.pureView(type);
   }
 
   /// The same for an operator; whether to go on from the call (`at` and
@@ -3810,11 +4033,7 @@ private:
     if (const auto *loop = llvm::dyn_cast_or_null<clang::CXXForRangeStmt>(
             parents.getParent(&declaration));
         loop != nullptr && loop->getRangeStmt() == &declaration) {
-      const clang::QualType type = loop->getLoopVariable()->getType();
-      return !type->isReferenceType() ||
-             type->getPointeeType().isConstQualified() ||
-             (numbers &&
-              readThrough(declaration, *loop->getLoopVariable(), depth));
+      return loopReads(*loop, depth, numbers);
     }
     for (const clang::Decl *declared : declaration.decls()) {
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(declared);
@@ -3824,8 +4043,8 @@ private:
       const clang::QualType type = variable->getType();
       if (type->isReferenceType() || (pointer && type->isPointerType()))
         return type->getPointeeType().isConstQualified() ||
-               (numbers && type->isReferenceType() != pointer &&
-                readThrough(declaration, *variable, depth));
+               (type->isReferenceType() != pointer &&
+                readThrough(declaration, *variable, depth, numbers));
       return !pointer;
     }
     return false;
@@ -5075,7 +5294,10 @@ private:
                   " is 'const' here, and what it points to is written",
               call.at,
               "write it in a member function that is not 'const', or keep "
-              "what changes in a 'std::atomic' or behind a lock");
+              "what changes in a 'std::atomic' or behind a lock; to only read "
+              "it, take it as 'const': 'const auto &' or "
+              "'std::as_const(*" +
+                  bare(call.object) + ")'");
     }
     if (call.object != nullptr && call.method != nullptr) {
       const clang::QualType type = objectType(call);

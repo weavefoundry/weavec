@@ -2119,6 +2119,20 @@ public:
 };
 ```
 
+Reading is fine, also through a function that is not `const`, such as `find`. If the compiler does not see that a use only reads, take what the pointer holds as `const` with `const auto &` or `std::as_const(*impl_)`:
+
+```cpp accepted
+class Table {
+  std::unique_ptr<std::map<std::string, int>> rows_ =
+      std::make_unique<std::map<std::string, int>>();
+public:
+  int find(const std::string &key) const {
+    const auto row = rows_->find(key);
+    return row == rows_->end() ? 0 : row->second;
+  }
+};
+```
+
 Design: [RFC 0043](/rfcs/0043-ownership/), [RFC 0044](/rfcs/0044-safe-cxx/) and [RFC 0047](/rfcs/0047-conversion-in-place/).
 
 ## owner-slot

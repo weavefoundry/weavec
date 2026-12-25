@@ -831,6 +831,20 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     `call-alias`: the first `a` might be called, and change the second. One
     that holds no borrow and no callable, passed by value or as `const`, can
     change no more than the copy. Test `test/Safe/cxx-loans-elements.cpp`.
+50. **What a `const` owner's containers give is only read (RFC 0046, D4).** `(*o)->find(key)`
+    in a `const` member function, where `o` leads through a `const
+    std::unique_ptr`, calls the overload of `find` that is not `const`, and
+    was `owner-path`. A member function the table or its `const` twin says
+    only gives access changes nothing itself, so what matters is what is
+    done with the iterator, reference or pointer it returned. The flow
+    follows it as it follows a lambda's reference to its capture (RFC 0052,
+    amendment 19): through locals, copies, steps, comparisons, conversions to the
+    `const` form, range-based `for`, the table's `reads` functions and the
+    algorithms of the library given only such iterators. A use it cannot
+    follow is a write. The other choice was a certain fix that writes
+    `std::as_const`; a rule that reads the uses needs no change to correct
+    code, so the fix is only in the error's note, for a use that writes or
+    is not followed. Test `test/Safe/cxx-const-owner-reads.cpp`.
 
 ## Measured gates
 
