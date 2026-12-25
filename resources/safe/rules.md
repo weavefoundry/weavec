@@ -2960,6 +2960,8 @@ So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
 This applies to functions of your program. The standard library copes with such arguments, so `v.push_back(v[0])` is fine.
 
+An object and a member of it that owns something are not passed together either, as in `f(log.lines, log)`, unless the function is in the same file and its body leaves that member of the object alone.
+
 ```cpp rejected
 void append(std::vector<std::string> &to, const std::string &s);
 void repeat_first(std::vector<std::string> &v) { append(v, v[0]); }
@@ -3006,6 +3008,32 @@ void count(Value &v) {
   each_word(v, [&words](std::string &) { ++words; });
   v = words;  // changed after the call
 }
+```
+
+A callable is not given the object it lies in, since it could replace itself while it runs. Call a copy, or keep it where nothing changes: in a `const` member, or in a `static const` table.
+
+```cpp rejected
+class Shell {
+  std::map<std::string, std::function<void(Shell &)>> commands_;
+public:
+  void run(const std::string &name) {
+    if (auto it = commands_.find(name); it != commands_.end())
+      it->second(*this);
+  }
+};
+```
+
+```cpp accepted
+class Shell {
+  std::string text_;
+public:
+  void run(const std::string &name) {
+    static const std::map<std::string, std::function<void(Shell &)>> commands = {
+        {"clear", [](Shell &self) { self.text_.clear(); }}};
+    if (auto it = commands.find(name); it != commands.end())
+      it->second(*this);
+  }
+};
 ```
 
 In return, a function that takes a callable can rely on it not to touch its other parameters. So a visitor can loop over its own container and call the function it was given.
@@ -3250,6 +3278,14 @@ A `const` global may hold views, such as `std::string_view`, if they come from s
 ```cpp accepted
 struct Case { std::string_view source, expected; };
 const std::vector<Case> Cases{{"1 + 1", "2"}, {"2 * 3", "6"}};
+```
+
+It may hold callables, if they are written where it is initialized: functions, and lambdas that are not `mutable` and capture only values that never change.
+
+```cpp accepted
+const std::map<char, std::function<double(double, double)>> Operators{
+    {'+', [](double a, double b) { return a + b; }},
+    {'*', [](double a, double b) { return a * b; }}};
 ```
 
 If code outside the rules looks after a global, mark it `WEAVEC_GUARDED`. The audit lists who uses it.

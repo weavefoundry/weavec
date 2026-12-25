@@ -175,7 +175,9 @@ void repeat_first(Log &log) {
 
 `add` may change `lines` and then read `line`, which points into it. The compiler does not look inside `add`, so it rejects the call. Take the parameter by value instead, and move it in.
 
-A lambda counts too. Passing a vector together with a lambda that changes that vector is rejected.
+An object and one of its own members overlap too, if the member owns something: `f(log.lines, log)`. The exception is a function in the same file whose body leaves that member of the object alone, such as a `sort(items_)` that works only on what it is given.
+
+A lambda counts too. Passing a vector together with a lambda that changes that vector is rejected. So is calling a callable that lies in the object it is given: `task_(*this)` may replace `task_` while it runs. [Command tables](/guides/safe-cxx/patterns/#a-table-of-commands) shows what to write.
 
 ## What a call may reach
 

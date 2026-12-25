@@ -294,6 +294,41 @@ public:
   [[nodiscard]] bool frozenViews(clang::QualType type) {
     return fact(Fact::FrozenViews, type);
   }
+  /// Whether a library object of `type` made from a lambda of type `given`
+  /// can only copy it: it erases callables (a `std::function`, a pair with
+  /// one), and none of its arguments names the lambda's own type, or is a view
+  /// of a callable.
+  [[nodiscard]] bool copiesLambda(clang::QualType type, clang::QualType given) {
+    const clang::CXXRecordDecl *lambda =
+        given.getNonReferenceType()->getAsCXXRecordDecl();
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+    if (lambda == nullptr || !lambda->isLambda() || specialization == nullptr ||
+        !erased(type))
+      return false;
+    return llvm::none_of(
+        typeArguments(*specialization), [&](clang::QualType argument) {
+          argument = argument.getNonReferenceType();
+          if (argument->isPointerType())
+            argument = argument->getPointeeType();
+          const clang::CXXRecordDecl *record = argument->getAsCXXRecordDecl();
+          const auto *inner =
+              llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                  record);
+          return record != nullptr &&
+                 (record->getCanonicalDecl() == lambda->getCanonicalDecl() ||
+                  (inner != nullptr && viewClass(inner) &&
+                   llvm::any_of(typeArguments(*inner), [](clang::QualType of) {
+                     return of->isFunctionType();
+                   })));
+        });
+  }
+  /// As `frozenViews`, of one that holds callables (`std::function`) made from
+  /// lambdas that keep nothing a call could change.
+  [[nodiscard]] bool frozenCalls(clang::QualType type) {
+    return fact(Fact::FrozenCalls, type);
+  }
 
   /// The member that keeps a `const` object of `type` from being frozen: in
   /// it, in a base, or in what a library template of it holds.
@@ -1886,6 +1921,16 @@ public:
     });
   }
 
+  /// The note for a callable that captures `this` and is kept in the object's
+  /// own member: a table of commands.
+  [[nodiscard]] static std::string
+  ownTableFix(const clang::CXXRecordDecl &record) {
+    return "let the callable take the object as an argument ('[](" +
+           record.getNameAsString() +
+           " &self, ...) { ... }') and keep it in a 'static const' table, or "
+           "call a copy of it";
+  }
+
   /// The note of a kept callable's `escape` (RFC 0052 §9), which uses an
   /// object of class `object` (as written; empty if it has no one class).
   [[nodiscard]] static std::string keptFix(bool sharedClass,
@@ -2391,8 +2436,12 @@ private:
     SendableMember,
     Shareable,
     Frozen,
-    FrozenViews
+    FrozenViews,
+    FrozenCalls
   };
+  [[nodiscard]] static bool viewing(Fact which) {
+    return which == Fact::FrozenViews || which == Fact::FrozenCalls;
+  }
   /// Settled facts; one being computed is assumed to hold (a recursive
   /// type), and a result that leaned on such an assumption is kept only if
   /// it is false, which no assumption can make true.
@@ -2527,7 +2576,7 @@ private:
 
   [[nodiscard]] bool compute(Fact which, clang::QualType type) {
     const bool sends = which == Fact::Sendable || which == Fact::SendableMember;
-    const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
+    const bool freezes = which == Fact::Frozen || viewing(which);
     if (const clang::ArrayType *array = ast.getAsArrayType(type))
       return fact(which, array->getElementType());
     if (type->isFunctionType())
@@ -2536,7 +2585,7 @@ private:
       const clang::QualType pointee = type->getPointeeType();
       return which != Fact::Shareable &&
              (behind(Fact::Shareable, pointee) ||
-              (which == Fact::FrozenViews && pointee.isConstQualified() &&
+              (viewing(which) && pointee.isConstQualified() &&
                behind(which, pointee)));
     }
     if (!type->isRecordType())
@@ -2592,7 +2641,7 @@ private:
         return fact(of, argument);
       });
     };
-    const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
+    const bool freezes = which == Fact::Frozen || viewing(which);
     const bool synchronized =
         tableIs(type, "lock") || tableIs(type, "shareable");
     if (which == Fact::Shareable)
@@ -2616,7 +2665,7 @@ private:
       return behind(which, arguments.front()) && all(which);
     if (threadClass(type))
       return true;
-    if (viewClass(&record) && which != Fact::FrozenViews)
+    if (viewClass(&record) && !viewing(which))
       return false;
     if (erased(type)) {
       // A `const` path to a future waits for its result or reads it, and
@@ -2626,6 +2675,9 @@ private:
             return argument->isFunctionType();
           }))
         return all(Fact::Frozen);
+      if (which == Fact::FrozenCalls)
+        return !arguments.empty() &&
+               (arguments.front()->isFunctionType() || all(which));
       // §8: what an erased object holds is not in its type. A future names
       // its result; a callable's signature names nothing it captured.
       if (which == Fact::SendableMember)
@@ -2639,7 +2691,7 @@ private:
              all(Fact::Sendable);
     }
     // (What an owner keeps, its arguments say.)
-    if (which == Fact::FrozenViews && !holdsOwners(type) &&
+    if (viewing(which) && !holdsOwners(type) &&
         writesThrough(type, 0, {.owned = true}))
       return false;
     return all(which);
