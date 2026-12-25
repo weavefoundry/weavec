@@ -693,7 +693,8 @@ public:
   /// of what a view of type `given` points to: of a type one of the view's
   /// borrowing members names. An erased view points anywhere.
   [[nodiscard]] bool mayBorrowThrough(const clang::CXXRecordDecl *record,
-                                      clang::QualType given) {
+                                      clang::QualType given,
+                                      unsigned depth = 0) {
     llvm::SmallVector<clang::QualType, 4> named;
     Seen seen;
     if (!pointees(given, named, seen, 0))
@@ -707,7 +708,11 @@ public:
              (pointee->isPointerType() && !pointee->isFunctionPointerType() &&
               mayBorrow(record, pointee->getPointeeType())) ||
              (of != nullptr && borrowing(of) &&
-              reaches(ast.getCanonicalTagType(record), pointee));
+              reaches(ast.getCanonicalTagType(record), pointee)) ||
+             // (Or of what the elements hold: a map makes its own pairs from
+             // those of a list.)
+             (of != nullptr && depth < 4 && tracked(pointee) &&
+              mayBorrowThrough(record, pointee, depth + 1));
     });
   }
 

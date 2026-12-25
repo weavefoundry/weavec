@@ -115,4 +115,3 @@ int no(Shared &p) { return p.submit([] { return 1; }).get(); }
 // SHARED: 'task' is reached through a 'std::shared_ptr', and 'get_future' may change what it owns [weavec-safe:owner-path]
 // SHARED: note: 'std::packaged_task<int ()>' has one owner: keep it in a local, and move it into the one callable that uses it
 // SHARED: 'task' is a 'std::shared_ptr<std::packaged_task<int ()>>', which does not say what it captured, and is handed to a thread [weavec-safe:thread-send]
-// SHARED: what is returned may hold a borrow of 'task', and its type 'std::future<int>' does not show it [weavec-safe:escape]

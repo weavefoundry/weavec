@@ -124,7 +124,7 @@ void bad7(Holder &h) {
 void bad8(Holder *h) {
   auto f = [&](User &e) { h->kept.push_back(&e); }; // expected-error {{the address of 'e' is kept by 'push_back', and 'bad8' only borrows it [weavec-safe:escape]}}
   User u;
-  f(u);
+  f(u); // expected-error {{a borrow of 'u' is stored in what 'h' points to, which outlives it [weavec-safe:escape]}}
 }
 template <class F>
 void run(F f) {
