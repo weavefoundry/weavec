@@ -1751,6 +1751,36 @@ conversion agents reported (S7). They override the body.
     does not end where the owners of an entry are moved or replaced, unless a
     block that they lead to can hold such a struct: `t = *a; *a = *b; *b = t;`
     for two entries. Test `test/Safe/ownership-heap.c`.
+53. **What a `const` parameter promises (§5 rule 3, §3 `owner-path`).** A call
+    given a `const struct list *` ends no borrow into the list, as its callee
+    changes none of its owners. But C converts the pointer to one without
+    `const` with a warning, or by a cast, and `const` says nothing of the
+    nodes: `void f(const struct list *l) { clear(l->head); }` was accepted,
+    and a caller that held a node read it after its release. A function now
+    gives what it reached through a pointer to `const` only to a parameter
+    that is one too, or that changes no owner (amendment 39), and does not
+    make another pointer of it, unless it returns it: a `find` that takes the
+    list `const` and returns a node is one that the caller may change as it
+    may the list. The same hole was open for a `void *` parameter, which
+    names no owner: a call given a pointer to memory with owners through one
+    is a call that may change them, except of the library's functions that
+    read or write bytes. (A callback's context that the library passes on is
+    such a parameter.) Test `test/Safe/ownership-const.c`.
+54. **A mapping is an owner (§2, §4).** `mmap`'s result was a plain pointer
+    while `munmap` released its argument, so that no safe function could
+    release what it mapped, and a mapping that was not released was no error.
+    A row of the library table now says what releases an owned result:
+    `ptr:owned(munmap)`. Such a block goes back to that function alone, and a
+    block of the other rows to `free` and what reallocates: the other way
+    round is `owner-source`, where the function shows where the block is from
+    (one that holds a block of either, on different paths, is the program's
+    to tell apart). What the block holds is not known, so it is no fresh
+    allocation. An owner compared equal to a constant number made a pointer
+    (`MAP_FAILED`, which is `(void *)-1`) holds no block on that path; one
+    that is not equal to it may still be null. At run time `munmap` of the
+    heap's memory is `invalid-free`: the pages would be mapped again under
+    the allocator. Tests `test/Safe/ownership-mapping.c`,
+    `test/Guards/munmap-heap.c`.
 60. **A link looked at after it was stored (§5 rule 1).** To take a node out of
     a list linked both ways, C writes `p->next = n->next; if (n->next)
     n->next->prev = p;`. The block of `n->next` has moved to `p->next`, and the

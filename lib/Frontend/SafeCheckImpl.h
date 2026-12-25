@@ -223,6 +223,13 @@ void reportMissingFormat(
 [[nodiscard]] bool readsByFormat(const clang::FunctionDecl &function,
                                  const SafeUnit &unit);
 
+/// RFC 0061 amendment 11 (SafeConst.cpp): the fix for a call through a
+/// function pointer that may change the owners below argument `index`: `const`
+/// in the pointer's type and in every function it is given, where they only
+/// read it.
+[[nodiscard]] std::optional<Want>
+constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
+
 /// RFC 0051 §4.2: whether `type` holds a `bool` at any depth of its own
 /// bytes (not behind a pointer).
 [[nodiscard]] bool holdsBool(clang::QualType type, unsigned depth = 0);

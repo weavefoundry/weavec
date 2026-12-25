@@ -763,6 +763,12 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
         return fail("duplicate result flag '" + flag + "'");
       if (flag == "owned") {
         entry.owned = true;
+        if (accept('(')) {
+          auto releases = name("the function that releases the block");
+          if (!releases || !expect(')', "after 'owned(NAME'"))
+            return false;
+          entry.releasedBy = std::move(*releases);
+        }
       } else if (flag == "str") {
         entry.resultString = true;
       } else if (flag == "bytes") {

@@ -292,7 +292,7 @@ Some calls cannot be checked from their arguments alone. A row's `wrapper(NAME)`
 | `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp` | Only the bytes the call read, up to where it stopped |
 | `strtol` to `strtold`, `atoi` and the other number parsers | The bytes the library read, after the call |
 | `free`, `realloc`, `operator delete` | Nothing more: they pass the call's place on to the allocator, for its report |
-| `mmap`, `munmap` | Nothing: they clear the shadow of what they map |
+| `mmap`, `munmap` | That what is unmapped is no memory of the heap. They clear the shadow of what they map |
 
 `GuardExpand` redirects the ones that write through no pointer, late, so that the optimizer can still fold a `strcmp` of constants.
 

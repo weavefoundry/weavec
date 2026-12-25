@@ -26,8 +26,6 @@ __attribute__((noinline)) static unsigned long sum(const struct image *image, si
   return total;
 }
 
-WEAVEC_GUARDED static void unmap(unsigned char *made) { munmap(made, 5000); }
-
 int main(int argc, char **argv) {
   (void)argv;
   unsigned char *made = mmap(NULL, 5000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -38,6 +36,6 @@ int main(int argc, char **argv) {
   const struct image image = {made, 5000};
   // CHECK: 8
   printf("%lu\n", sum(&image, image.size + (argc > 1 ? 1 : 0)));
-  unmap(made);
+  munmap(made, 5000);
   return 0;
 }

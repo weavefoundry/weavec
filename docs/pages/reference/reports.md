@@ -181,7 +181,7 @@ weavec: invalid-free at inv.c:2:38: free of 0x76b880000001: inside the 8-byte he
 weavec: invalid-free at inv2.c:2:46: free of 0x7ffeebbbcf80: not heap memory
 ```
 
-The address is not the start of a live block: a pointer that was advanced since `malloc` returned it, or a local, a global, or memory from another allocator.
+The address is not the start of a live block: a pointer that was advanced since `malloc` returned it, or a local, a global, or memory from another allocator. `munmap` of memory of the heap is an `invalid-free` too.
 
 ### `alloc-release-mismatch`
 
