@@ -395,6 +395,9 @@ public:
   /// §5: what this unit's evidence says of the wanted declarations.
   void evidence(const std::vector<std::string> &wants,
                 std::vector<RuleFix> &out);
+  /// RFC 0061 §2: where an annotation goes in the unit's declarations of what
+  /// other units may declare too.
+  void places(std::vector<RuleFix> &out);
   /// §6: the project's files the unit read.
   void files(std::vector<ReadFile> &out) const;
 

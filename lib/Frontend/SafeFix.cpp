@@ -251,7 +251,76 @@ struct FixPlanner::Impl {
                    llvm::dyn_cast<clang::NamedDecl>(declaration)) {
       name = named(each);
     }
-    return path(declaration->getLocation()) + "|" + name;
+    return (shared(declaration) ? std::string()
+                                : path(declaration->getLocation())) +
+           "|" + name;
+  }
+
+  /// A C function or global (or its parameter) that other units may declare
+  /// too, each in a file of its own: the same one in all of them.
+  bool shared(const clang::Decl *declaration) const {
+    if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(declaration))
+      declaration =
+          llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
+    if (const auto *function =
+            llvm::dyn_cast_or_null<clang::FunctionDecl>(declaration))
+      return function->isExternallyVisible() &&
+             (!ast.getLangOpts().CPlusPlus || function->isExternC());
+    const auto *variable = llvm::dyn_cast_or_null<clang::VarDecl>(declaration);
+    return variable != nullptr && variable->hasGlobalStorage() &&
+           variable->isExternallyVisible() &&
+           (!ast.getLangOpts().CPlusPlus || variable->isExternC());
+  }
+
+  /// RFC 0061 §2: where an annotation goes in each of the unit's declarations
+  /// of what other units may declare too (`@`, in the text to insert):
+  /// `place`, behind as many pointers as there are `*`.
+  void places(std::vector<RuleFix> &out) {
+    const auto put = [&](const clang::Decl *declared, clang::TypeLoc type) {
+      for (unsigned depth = 0; depth < 3; ++depth) {
+        const auto at = sigil(type, depth);
+        Insertions insertions;
+        if (!at || !after(*at, "@", insertions))
+          break;
+        RuleFix place;
+        place.declaration = key(declared);
+        place.aspect = "place" + std::string(depth, '*');
+        for (const auto &[where, text] : insertions)
+          place.edits.push_back({.file = path(where),
+                                 .offset = sources.getFileOffset(where),
+                                 .text = text,
+                                 .needsInclude = !defined(where)});
+        out.push_back(std::move(place));
+      }
+    };
+    const std::function<void(const clang::DeclContext *)> visit =
+        [&](const clang::DeclContext *context) {
+          for (const clang::Decl *each : context->decls()) {
+            if (const auto *linkage =
+                    llvm::dyn_cast<clang::LinkageSpecDecl>(each)) {
+              visit(linkage);
+              continue;
+            }
+            if (!shared(each) || each->isImplicit() ||
+                !each->getLocation().isFileID() ||
+                sources.isInSystemHeader(each->getLocation()))
+              continue;
+            if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each)) {
+              if (variable->getTypeSourceInfo() != nullptr)
+                put(each, variable->getTypeSourceInfo()->getTypeLoc());
+              continue;
+            }
+            const auto *function = llvm::cast<clang::FunctionDecl>(each);
+            const clang::FunctionTypeLoc type = function->getFunctionTypeLoc();
+            if (type.isNull())
+              continue;
+            put(function, type.getReturnLoc());
+            for (const clang::ParmVarDecl *parameter : function->parameters())
+              if (parameter->getTypeSourceInfo() != nullptr)
+                put(parameter, parameter->getTypeSourceInfo()->getTypeLoc());
+          }
+        };
+    visit(ast.getTranslationUnitDecl());
   }
 
   /// A name a note gives a declaration: `Class::member`, `f`'s `p`.
@@ -3131,6 +3200,10 @@ void FixPlanner::evidence(const std::vector<std::string> &wants,
     consider(declaration);
   for (const clang::FunctionDecl *definition : impl->definitions)
     consider(definition);
+}
+
+void FixPlanner::places(std::vector<RuleFix> &out) {
+  impl->places(out);
 }
 
 void FixPlanner::files(std::vector<ReadFile> &out) const {

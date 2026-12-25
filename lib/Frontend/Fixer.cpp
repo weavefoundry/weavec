@@ -315,12 +315,50 @@ struct Fixer {
           else
             have->needsInclude = have->needsInclude || edit.needsInclude;
         }
+      everywhere(fix);
       if (!fix.edits.empty() &&
           llvm::all_of(fix.edits,
                        [&](const FixEdit &edit) { return allowed(edit.file); }))
         merged.emplace(key, std::move(fix));
     }
     return merged;
+  }
+
+  /// RFC 0061 §2: `fix` of a function or a global, on the declarations of it
+  /// that other units have in files of their own.
+  void everywhere(RuleFix &fix) {
+    const llvm::StringRef fact = fix.fact;
+    const llvm::StringRef kind = fact.rtrim('*');
+    if (fix.edits.empty() || !fix.declaration.starts_with("|") ||
+        (kind != "owned" && kind != "escapes" && kind != "drops"))
+      return;
+    const std::string macro = "WEAVEC_" + kind.upper();
+    const std::string place = "place" + fact.drop_front(kind.size()).str();
+    for (const auto &[key, unit] : units)
+      for (const RuleFix &each : unit.evidence) {
+        if (each.aspect != place || each.declaration != fix.declaration)
+          continue;
+        for (FixEdit edit : each.edits) {
+          if (!load(edit.file) || edit.offset > texts[edit.file].size())
+            continue;
+          llvm::StringRef there =
+              llvm::StringRef(texts[edit.file]).drop_front(edit.offset);
+          const bool space = there.consume_front(" ");
+          if (there.starts_with(macro) ||
+              llvm::any_of(fix.edits, [&](const FixEdit &other) {
+                return other.file == edit.file && other.offset == edit.offset;
+              }))
+            continue;
+          edit.text.replace(edit.text.find('@'), 1, macro);
+          if (kind == "owned" && there.starts_with("WEAVEC_ESCAPES")) {
+            edit.removed = space ? " WEAVEC_ESCAPES" : "WEAVEC_ESCAPES";
+            edit.text = (space ? " " : "") + macro;
+          } else if (kind == "escapes" && there.starts_with("WEAVEC_OWNED")) {
+            continue;
+          }
+          fix.edits.push_back(std::move(edit));
+        }
+      }
   }
 
   bool load(const std::string &file) {
@@ -890,8 +928,13 @@ int runFix(llvm::ArrayRef<const char *> operands,
   } else if (!project.database.empty()) {
     // RFC 0059 amendment 13: a project's in the cache, by its database, with
     // nothing left among its files.
+    // (By what is asked for too: two runs on different files of one project
+    // may go on at the same time.)
+    std::string asked = project.database;
+    for (const std::string &path : query.paths)
+      asked += "\n" + absoluteFrom(path);
     work = cacheDirectory("fix-" WEAVEC_VERSION_STRING "/" +
-                          llvm::utohexstr(llvm::xxh3_64bits(project.database),
+                          llvm::utohexstr(llvm::xxh3_64bits(asked),
                                           /*LowerCase=*/true));
   }
   if (work.empty()) {

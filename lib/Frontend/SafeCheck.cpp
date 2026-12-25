@@ -5393,6 +5393,8 @@ private:
       owner.reset();
     }
     fixes().evidence(out->wants, out->evidence);
+    if (out->survey)
+      fixes().places(out->evidence);
     if (out->survey || out->check)
       fixes().files(out->files);
     // RFC 0051 §5: what the unit's safe code believes of the names it

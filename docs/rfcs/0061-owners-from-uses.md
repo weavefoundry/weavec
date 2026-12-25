@@ -117,6 +117,13 @@ owner; one given to a parameter that does not is lost by the caller, and gets no
 fix. `WEAVEC_OWNED` takes the place of a `WEAVEC_ESCAPES` that is there, and of
 one proposed at the same time: a block that is taken over is also kept.
 
+A function or a global of C is one thing in every unit, so the annotation goes
+on each of its declarations: the header's, the definition's, and an `extern`
+that another file writes for itself. Under a survey each unit lists where an
+annotation goes in its own (`place`, in the ledger's `evidence`), and the fixer
+writes them all as one fix. The same is done for `WEAVEC_ESCAPES` and
+`WEAVEC_DROPS`.
+
 None is proposed for what points to `const` and is stored in an owner: that
 is a text the caller lends, and the program needs a copy. Nor for a library
 function, an address, a literal or a pointer inside a block, nor for a member
@@ -140,6 +147,10 @@ parameter.
 `free(s->name);` leaves `s->name` pointing to a dead block. The fix writes
 `s->name = NULL;` on the next line, with braces if the statement is the whole
 body of a loop or a branch.
+
+The place is written as the statement that moved it writes it. Where the
+statement does not say which place it is, nothing is written: a cursor
+(`e->name`) is not what it started from (`head->name`).
 
 It is certain when the block is released there, by the library or by a
 function of this unit that releases what it is given on every path, and when
