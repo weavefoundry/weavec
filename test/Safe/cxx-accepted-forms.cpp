@@ -29,6 +29,7 @@ public:
     left = 0;
   }
   void stop() { left = 0; }
+  void drop() { ready.clear(); }
 
 private:
   std::vector<std::function<void()>> ready;
@@ -46,6 +47,7 @@ void callbacks() {
   loop.on("data", [&loop](const std::string &) { loop.stop(); });
   // CHECK: error: the lambda may change 'loop', which is passed with it [weavec-safe:call-alias]
   // CHECK-NEXT: note: collect the changes in a local and apply them after the call; or give the callback a parameter 'EventLoop &' in place of the capture, and let 'each' call it with '*this'
+  loop.each([&](int) { loop.drop(); });
   loop.each([&](int) { loop.stop(); });
 }
 class App {

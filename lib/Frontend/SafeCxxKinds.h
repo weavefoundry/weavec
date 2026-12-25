@@ -1997,7 +1997,8 @@ public:
   /// operations, deleted. Returns the note. `inside`: it keeps, not a callable,
   /// views into its own parts (amendment 84).
   [[nodiscard]] std::string pin(const clang::CXXRecordDecl &record,
-                                clang::SourceLocation at, bool inside = false) {
+                                clang::SourceLocation at,
+                                bool inside = false) const {
     const std::string name = record.getNameAsString();
     if (const std::optional<Want> wanted = pinWant(record, inside);
         wanted.has_value())

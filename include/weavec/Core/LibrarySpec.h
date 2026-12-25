@@ -369,7 +369,9 @@ public:
   /// holds nothing: RFC 0053, amendment 51), `deferred` (a tag that makes a
   /// guard without taking its lock: RFC 0046, amendment 33), `consumes` (an
   /// iterator whose elements are moved from where it is read: RFC 0052,
-  /// amendment 21).
+  /// amendment 21), `values` (an object that holds, or refers to, objects of
+  /// its type arguments and is no place in another object: RFC 0053,
+  /// amendment 94).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`

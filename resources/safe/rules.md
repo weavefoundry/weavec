@@ -3251,6 +3251,24 @@ void count(Value &v) {
 }
 ```
 
+A lambda may look into the object, or change another member of the struct the object is in. Where the callee's body is in the file, it may also add to a map of the object, if what the callee does after the call still stands: a reference to an element of a `std::map` or `std::unordered_map` does, and an iterator of a `std::unordered_map`, which a range-based `for` holds, does not.
+
+```cpp accepted
+struct Pool { std::vector<int> items; int total = 0; };
+class Registry {
+  std::unordered_map<std::string, Pool> pools_;
+public:
+  Pool &pool(const std::string &name) { return pools_[name]; }  // may add one
+  template <class Fn> void each(const std::string &name, Fn &&fn) {
+    Pool &pool = pools_[name];
+    for (std::size_t i = 0; i < pool.items.size(); ++i) fn(pool.items[i]);
+  }
+};
+void sum_all(Registry &registry) {
+  registry.each("in", [&](int item) { registry.pool("sum").total += item; });
+}
+```
+
 A callable is not given the object it lies in, since it could replace itself while it runs. Call a copy, or keep it where nothing changes: in a `const` member, or in a `static const` table.
 
 ```cpp rejected

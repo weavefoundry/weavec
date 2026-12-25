@@ -102,6 +102,6 @@ int a6(Index &x) {
 int a7(Index &x) {
   std::string_view n;
   auto keep = [&n](const std::string &k) { n = k; };
-  x.each(keep); // expected-error {{the lambda keeps what 'each' gives it in 'n', and 'each' may end it before it returns [weavec-safe:escape]}} expected-error {{a borrow of 'n' is stored in 'x', which outlives it [weavec-safe:escape]}}
+  x.each(keep); // expected-error {{the lambda keeps what 'each' gives it in 'n', and 'each' may end it before it returns [weavec-safe:escape]}}
   return n.size();
 }

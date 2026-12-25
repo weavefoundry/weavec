@@ -1432,6 +1432,54 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     those templates have their bodies, the constructors of the classes in the
     callee's type stand for them, which can only place a local more.
     (`test/Safe/cxx-kept-forwarded.cpp`, `test/Guards/kept-forwarded.cpp`)
+93. **What a result points into (§5).** A reference or pointer that a member
+    function returned was a borrow of every argument whose type could hold one,
+    so `cache.get("a")` of a cache with string keys was a borrow of the
+    temporary `"a"`. Where the unit has the function's body, the result points
+    into an argument only if the body shows that it may. Three more facts are
+    read. An rvalue reference to an object with no views is given up by the
+    caller: a result that is no rvalue reference does not point into it, which
+    the callee is held to ("what is returned points into 's', which its caller
+    gives up"). A defaulted assignment returns its object. A `std::function`
+    made from a function pointer, a variable or not, holds nothing. The other
+    way around, a `const` member function that returns a reference or pointer
+    that is not to `const` (`std::unique_ptr`'s `operator->` and `get`) read its
+    object, so that a lambda with `w.v->clear()` ended no borrow, and a thread
+    with it only read `w`: what is done with the result now counts as done to
+    the object. (`test/Safe/cxx-results-apart.cpp`, `cxx-shallow-const.cpp`)
+94. **Callbacks that change something else (§1).** The loop of an entity
+    registry, `registry.each<Position>([&](auto id, auto &at) { … })`, whose
+    body asks the registry for another component or posts to a queue beside it,
+    was `call-alias`.
+    1. A lambda that uses a captured struct only by its members changes only
+       the members that it does not just read, so `world.events.push(e)`
+       leaves `world.registry` alone.
+    2. A lambda that only adds to maps with stable elements (the table's `adds`
+       and `rehashes`, and member functions whose bodies end nothing but
+       iterators) moves no element. Passed beside the object, it is accepted if
+       the body of the callee is in the unit and is as good with each call of
+       that parameter ending the iterators into the object: the body is read
+       again with those ends, and must only call the parameter, or hand it to a
+       function for which the same holds. A range-based `for` over a
+       `std::unordered_map` holds an iterator across the call, and is still an
+       error; one over a copy of the keys is not.
+    3. An object that is followed only for the polymorphic objects it owns is
+       changed as an owner is, and what a member function's body does not store
+       of a lambda it is given by reference the object does not keep.
+    4. Which locals only refer to objects, and survive what moves none, is read
+       through a struct of the program and the library's classes that hold
+       objects of their type arguments (the table's new class clause `values`:
+       `std::tuple<Position *, Weapon *>`), but not through iterators.
+
+    (`test/Safe/cxx-callback-adds.cpp`, `cxx-callback-members.cpp`)
+95. **A callback that looks into the object (§1).** Any lambda with a capture
+    into an object that the callee changes was `call-alias`, also where it named
+    the object itself: `table.each([&](Row &row) { n += table.size(); })`. Such
+    a lambda looks into the object anew when it is called, and is accepted. What
+    can be stale is a borrow it holds from before the call, by copy or, which
+    was a hole, by reference (`[&] { return *it; }`): it is an error if it
+    points into what the body of the callee changes.
+    (`test/Safe/cxx-callback-reads.cpp`, `cxx-accepted-forms.cpp`)
 
 ## Measured gates
 
