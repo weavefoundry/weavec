@@ -3,7 +3,7 @@
 // RUN: %weavec explain | FileCheck %s --check-prefix=LIST
 // RUN: %weavec explain --help | FileCheck %s --check-prefix=LIST
 // RUN: %weavec explain exempt | FileCheck %s --check-prefix=EXEMPT
-// RUN: %weavec explain owner-moved | FileCheck %s --check-prefix=SHORT
+// RUN: %weavec explain owner-source | FileCheck %s --check-prefix=SHORT
 // RUN: %weavec explain weavec-safe:escape | FileCheck %s --check-prefix=LONG
 // RUN: %weavec explain escape 1 | FileCheck %s --check-prefix=PART
 // RUN: %weavec explain escape all owner-moved | FileCheck %s --check-prefix=ALL
@@ -15,7 +15,7 @@
 // EXEMPT: {{^}}## exempt
 // EXEMPT: --allow-exempt=
 
-// SHORT: {{^}}## owner-moved
+// SHORT: {{^}}## owner-source
 // SHORT: accepted
 // SHORT-NOT: more parts
 

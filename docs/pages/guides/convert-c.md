@@ -219,6 +219,8 @@ Start with the files that the rest of the program is built on and that call litt
 
 **Ownership that depends on a flag.** A flag in a local needs nothing: the compiler [follows it](/guides/safe-c/ownership/#a-flag-that-says-who-owns). A flag in a struct (`bool owned;` beside a pointer) is the tag of a [tagged union](/guides/safe-c/variants/) with an owner in one member and a reference in the other.
 
+**A function that takes a block, or fails.** `weavec fix` writes [`WEAVEC_OWNED_IF`](/guides/safe-c/ownership/#functions-that-can-fail) where the body shows which results mean which. If it offers to remove a release after a failed call as a choice, look at the function first: it may leave the block to you.
+
 **A release through a back pointer.** Move it to a small `WEAVEC_GUARDED` function, because the rest of the file trusts it.
 
 **Functions that edit a string in place.** Give them a counted buffer. A `WEAVEC_NULL_TERMINATED` string is read only.

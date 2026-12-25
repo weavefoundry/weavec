@@ -63,6 +63,21 @@ struct TypeAnnotation {
 [[nodiscard]] std::vector<TypeAnnotation>
 annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
+/// RFC 0043 amendment 26: what a call returned, as a program tests it (a
+/// pointer that is not null is positive).
+constexpr unsigned ResultNegative = 1;
+constexpr unsigned ResultZero = 2;
+constexpr unsigned ResultPositive = 4;
+constexpr unsigned ResultAny = 7;
+/// RFC 0063 §1: the results (`Result…`) for which the condition of a
+/// `WEAVEC_OWNED_IF` holds; none if it is not one.
+[[nodiscard]] std::optional<unsigned> resultsIf(llvm::StringRef condition,
+                                                const clang::ASTContext &ast);
+/// Those with which a function takes the owner that a pointer of `type` to it
+/// gives it, or leaves one there; none if it says no condition.
+[[nodiscard]] std::optional<unsigned> ownedIf(clang::QualType type,
+                                              const clang::ASTContext &ast);
+
 /// RFC 0041 amendment 23: whether an integer made a pointer (`MAP_FAILED`,
 /// `SIG_ERR`) is only compared with one, so that no access is made from it.
 [[nodiscard]] bool onlyCompared(const clang::CastExpr &cast,
@@ -190,6 +205,11 @@ struct Want {
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::shared_ptr<const Want> otherwise = {};
+  /// Another way, for the fixer to take where this is a choice that no unit
+  /// shows.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::shared_ptr<const Want> also = {};
 };
 
 class FixPlanner;

@@ -67,6 +67,10 @@ public:
   /// `variable` ended, or was given another value.
   void forget(PathFacts &facts, const clang::VarDecl *variable) const;
 
+  /// The number that `value` is on the path, if that is known.
+  [[nodiscard]] std::optional<std::int64_t>
+  valueOf(const PathFacts &facts, const clang::Expr *value) const;
+
 private:
   /// `left <op> right`, or `left` alone (no `right`) against 0.
   struct Shape {
@@ -89,8 +93,6 @@ private:
   /// What `expression` reads; false if it does more than read.
   bool reads(const clang::Stmt &expression, Test &out) const;
   [[nodiscard]] const clang::VarDecl *flagOf(const clang::Expr &value) const;
-  [[nodiscard]] std::optional<std::int64_t>
-  valueOf(const PathFacts &facts, const clang::Expr *value) const;
   void stored(PathFacts &facts, const clang::Expr &target,
               const clang::Expr *value) const;
 

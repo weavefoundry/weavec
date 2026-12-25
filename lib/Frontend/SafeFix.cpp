@@ -1523,15 +1523,18 @@ struct FixPlanner::Impl {
     if (target == nullptr || isLibrary(*pattern(target)))
       return planned;
     subjects.push_back(key(target));
-    const Fact fact{.kind = "owned",
-                    .name = "",
+    // (RFC 0063 §5: `realloc` leaves the block where it fails.)
+    const Fact fact{.kind = want.fact.empty() ? "owned" : "owned_if",
+                    .name = want.fact,
                     .parameter = -1,
                     .depth = want.depth,
                     .signature = want.signature};
-    if (auto each = plan(target, fact, "likely", fact.str(),
-                         *want.signature < 0
-                             ? "a function it is given returns an owner"
-                             : "a function it is given takes the block over"))
+    const char *why = "a function it is given takes the block over";
+    if (*want.signature < 0)
+      why = "a function it is given returns an owner";
+    else if (!want.fact.empty())
+      why = "a function it is given takes the block over, unless it fails";
+    if (auto each = plan(target, fact, "likely", fact.str(), why))
       planned.push_back(std::move(*each));
     return planned;
   }
@@ -3714,6 +3717,9 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
     planned = impl->wanted(taken->want, function, error.subjects);
     if (planned.empty() && taken->want.otherwise != nullptr)
       planned = impl->wanted(*taken->want.otherwise, function, error.subjects);
+    if (taken->want.also != nullptr)
+      llvm::append_range(
+          planned, impl->wanted(*taken->want.also, function, error.subjects));
   } else {
     planned = impl->fromMessage(error, function, error.subjects);
   }

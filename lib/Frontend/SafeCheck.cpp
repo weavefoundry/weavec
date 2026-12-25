@@ -206,6 +206,68 @@ std::vector<TypeAnnotation> annotationsOf(clang::QualType type,
   return found;
 }
 
+std::optional<unsigned> resultsIf(llvm::StringRef condition,
+                                  const clang::ASTContext &ast) {
+  constexpr unsigned Other = ResultNegative | ResultPositive;
+  condition = condition.trim();
+  const bool negated = condition.consume_front("!");
+  condition = condition.ltrim();
+  // (`return`, and not `returned`.)
+  if (!condition.consume_front("return") ||
+      (!condition.empty() &&
+       clang::isAsciiIdentifierContinue(
+           static_cast<unsigned char>(condition.front()))))
+    return std::nullopt;
+  condition = condition.trim();
+  if (condition.empty())
+    return negated ? ResultZero : Other;
+  if (negated)
+    return std::nullopt;
+  unsigned results = 0;
+  if (condition.consume_front("=="))
+    results = ResultZero;
+  else if (condition.consume_front("!="))
+    results = Other;
+  else if (condition.consume_front("<="))
+    results = ResultNegative | ResultZero;
+  else if (condition.consume_front(">="))
+    results = ResultZero | ResultPositive;
+  else if (condition.consume_front("<"))
+    results = ResultNegative;
+  else if (condition.consume_front(">"))
+    results = ResultPositive;
+  else
+    return std::nullopt;
+  condition = condition.trim();
+  if (condition == "true")
+    return results == ResultZero || results == Other
+               ? std::optional(ResultAny & ~results)
+               : std::nullopt;
+  if (condition == "0" || condition == "NULL" || condition == "nullptr" ||
+      condition == "false")
+    return results;
+  // An enumerator that is zero (`return == LIST_OK`).
+  const auto name = ast.Idents.find(condition);
+  if (name == ast.Idents.end())
+    return std::nullopt;
+  for (const clang::NamedDecl *each :
+       ast.getTranslationUnitDecl()->lookup(name->second))
+    if (const auto *constant = llvm::dyn_cast<clang::EnumConstantDecl>(each))
+      return constant->getInitVal().isZero() ? std::optional(results)
+                                             : std::nullopt;
+  return std::nullopt;
+}
+
+std::optional<unsigned> ownedIf(clang::QualType type,
+                                const clang::ASTContext &ast) {
+  if (!type->isPointerType())
+    return std::nullopt;
+  for (const TypeAnnotation &annotation : annotationsOf(type, ast))
+    if (annotation.name == OwnedAnnotation && !annotation.argument.empty())
+      return resultsIf(annotation.argument, ast);
+  return std::nullopt;
+}
+
 /// Replaces `<name><char>` by the alias every reader knows.
 static void useAlias(std::string &text, llvm::StringRef name,
                      llvm::StringRef alias) {
@@ -711,7 +773,7 @@ Replacements::Replacements(const clang::Stmt *body,
       replaces = replaces || !after;
     }
     // (Of a tree's node, both links go on.)
-    clang::MemberExpr *const known = links.lookup(into);
+    const clang::MemberExpr *const known = links.lookup(into);
     if (!replaces || inserts ||
         (known != nullptr && variableRead(*known->getBase()) != node))
       continue;
@@ -939,6 +1001,56 @@ static unsigned argumentSlots(const clang::ASTContext &ast,
   return x86 && bytes > 8 ? 2 : 1;
 }
 
+/// RFC 0063 §1: the conditions in the `type` of a declaration. `result`:
+/// of a parameter, what its function returns; null for any other, which has
+/// none.
+static void
+checkConditions(clang::QualType type, clang::SourceLocation at,
+                const clang::ASTContext &ast,
+                llvm::function_ref<void(clang::SourceLocation, llvm::StringRef,
+                                        llvm::StringRef, llvm::StringRef)>
+                    report,
+                const clang::QualType *result = nullptr) {
+  for (unsigned depth = 0;; ++depth) {
+    if (const auto *array = ast.getAsArrayType(type)) {
+      type = array->getElementType();
+      continue;
+    }
+    if (const auto *function = type->getAs<clang::FunctionProtoType>()) {
+      const clang::QualType returned = function->getReturnType();
+      checkConditions(returned, at, ast, report);
+      for (const clang::QualType parameter : function->getParamTypes())
+        checkConditions(parameter, at, ast, report, &returned);
+      return;
+    }
+    if (!type->isPointerType())
+      return;
+    for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
+      if (annotation.name != OwnedAnnotation || annotation.argument.empty())
+        continue;
+      if (result == nullptr || depth > 1)
+        report(at, rule::BadAnnotation,
+               "WEAVEC_OWNED_IF says when a function takes or leaves a "
+               "block, and is for a parameter or what one points to",
+               "write 'WEAVEC_OWNED' here");
+      else if (!(*result)->isScalarType())
+        report(at, rule::BadAnnotation,
+               "WEAVEC_OWNED_IF is over a result that is a number or a "
+               "pointer, and the function returns '" +
+                   result->getAsString(ast.getPrintingPolicy()) + "'",
+               "return whether it succeeded, or write 'WEAVEC_OWNED'");
+      else if (!resultsIf(annotation.argument, ast))
+        report(at, rule::BadAnnotation,
+               "'" + annotation.argument +
+                   "' is not a condition of WEAVEC_OWNED_IF",
+               "compare the result with zero: 'return == 0', 'return != "
+               "NULL', 'return < 0', or 'return' alone; the other results "
+               "are not told apart");
+    }
+    type = type->getPointeeType();
+  }
+}
+
 namespace {
 
 /// The parameters' and result's bounds a declaration gives (§2).
@@ -969,6 +1081,9 @@ public:
       return bounds;
     bounds.kind = PointerBounds::Kind::Single;
     const clang::QualType pointee = type->getPointeeType();
+    bounds.ownedIf =
+        static_cast<std::uint8_t>(ownedIf(type, ast).value_or(0U) |
+                                  (ownedIf(pointee, ast).value_or(0U) << 3U));
     // RFC 0042 §5: the table gives a single pointer's size.
     bounds.pointeeSize = objectSize(pointee);
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
@@ -979,6 +1094,14 @@ public:
       }
       if (name == DropsAnnotation)
         continue;
+      if (name == BorrowedAnnotation) {
+        report(at, rule::BadAnnotation,
+               "WEAVEC_BORROWED is for a field of a struct",
+               "remove it: a parameter with no annotation is borrowed for the "
+               "call, and a result points into what a WEAVEC_LIFETIMEBOUND "
+               "parameter does");
+        continue;
+      }
       // RFC 0043 §2: an owner is a heap block: not a stack address either.
       if (name == OwnedAnnotation) {
         bounds.owned = true;
@@ -1194,6 +1317,8 @@ public:
              "remove it; Safe C changes what a struct owns only from its "
              "owner");
     for (const clang::FieldDecl *field : record.fields())
+      checkConditions(field->getType(), field->getLocation(), ast, report);
+    for (const clang::FieldDecl *field : record.fields())
       for (const TypeAnnotation &annotation :
            annotationsOf(field->getType(), ast)) {
         const llvm::StringRef name = annotation.name;
@@ -1223,6 +1348,14 @@ public:
 
   FunctionBounds tableOf(const clang::FunctionDecl &function) {
     FunctionBounds table;
+    if (!ast.getLangOpts().CPlusPlus &&
+        !ast.getSourceManager().isInSystemHeader(function.getLocation())) {
+      const clang::QualType result = function.getReturnType();
+      checkConditions(result, function.getLocation(), ast, report);
+      for (const clang::ParmVarDecl *parameter : function.parameters())
+        checkConditions(parameter->getType(), parameter->getLocation(), ast,
+                        report, &result);
+    }
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       PointerBounds bounds =
           boundsOf(function, parameter->getType(), parameter->getLocation());
@@ -2138,6 +2271,12 @@ public:
         fieldReference(variable->getInit()->getExprLoc(), *field);
     if (cxx)
       return true;
+    if (!llvm::isa<clang::ParmVarDecl>(variable))
+      checkConditions(variable->getType(), variable->getLocation(), ast,
+                      [&](clang::SourceLocation at, llvm::StringRef rule,
+                          llvm::StringRef message, llvm::StringRef fix) {
+                        report(at, rule, message.str(), fix.str());
+                      });
     if (variable->hasInit() && !variable->hasLocalStorage())
       storesBorrowed(variable->getInit(), variable->getLocation());
     if (variable->hasInit() && !variable->hasLocalStorage())
@@ -6652,6 +6791,14 @@ private:
           record != nullptr && record->isThisDeclarationADefinition() &&
           !ast.getSourceManager().isInSystemHeader(record->getLocation()))
         records.push_back(record);
+      if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(declaration);
+          variable != nullptr && !ast.getLangOpts().CPlusPlus &&
+          !ast.getSourceManager().isInSystemHeader(variable->getLocation()))
+        checkConditions(variable->getType(), variable->getLocation(), ast,
+                        [this](clang::SourceLocation at, llvm::StringRef rule,
+                               llvm::StringRef message, llvm::StringRef fix) {
+                          report(at, rule, message, fix);
+                        });
       const auto *function = llvm::dyn_cast<clang::FunctionDecl>(declaration);
       if (function == nullptr || function->getName().empty())
         continue;
@@ -6664,7 +6811,8 @@ private:
       const bool annotated =
           table.result.bounded() ||
           llvm::any_of(table.parameters, [](const PointerBounds &p) {
-            return p.bounded() || p.escapes || p.lifetimeBound;
+            return p.bounded() || p.escapes || p.lifetimeBound ||
+                   p.ownedIf != 0;
           });
       const bool definesSafe = function->doesThisDeclarationHaveABody() &&
                                isSafe(*function, ast.getSourceManager());

@@ -308,9 +308,23 @@ struct Fixer {
              if (text.starts_with("zeroed ") &&
                  !unitOf("raw " + text.substr(7).str()).empty())
                return false;
+             // RFC 0063 §5: what the callers of a function that takes a block
+             // only if it succeeds do where it fails.
+             if (llvm::StringRef parameter = text;
+                 parameter.consume_front("leaves "))
+               return leftToCallers(parameter.str());
+             if (llvm::StringRef parameter = text;
+                 parameter.consume_front("releases "))
+               return !leftToCallers(parameter.str());
              return (late || !text.starts_with("checked ")) &&
                     !unitOf(fact).empty();
            });
+  }
+  /// Whether a caller releases the block of `parameter` after the call, or none
+  /// forgets it.
+  bool leftToCallers(const std::string &parameter) const {
+    return !unitOf("left " + parameter).empty() ||
+           unitOf("forgotten " + parameter).empty();
   }
   /// The source of a unit that reports `fact`; empty if none does.
   std::string unitOf(const std::string &fact) const {
@@ -324,7 +338,10 @@ struct Fixer {
   std::string sourceOf(const RuleFix &fix) const {
     std::set<std::string> sources;
     for (const std::string &fact : fix.rests)
-      sources.insert(unitOf(fact));
+      if (const std::string source = unitOf(fact); !source.empty())
+        sources.insert(source);
+    if (sources.empty())
+      return "as the calls of the function show";
     return "as " + llvm::join(sources, ", ") + " shows";
   }
 
@@ -335,6 +352,9 @@ struct Fixer {
     std::map<std::string, std::vector<const RuleFix *>> proposed;
     const auto propose = [&](const std::vector<RuleFix> &fixes) {
       for (const RuleFix &fix : fixes) {
+        // (RFC 0063 §5: of two ways, the one that the callers show.)
+        if (fix.aspect == "if" && fix.level == "choice" && !shown(fix, late))
+          continue;
         if ((fix.level != "choice" || shown(fix, late)) &&
             !withdrawn.contains(keyOf(fix)) && !applied.contains(keyOf(fix)) &&
             (!certainOnly || fix.level == "certain"))

@@ -113,5 +113,6 @@ decision is a new RFC that supersedes the relevant section.
 | [0060](0060-shared-state-in-one-thread.md) | Shared state in one thread | Accepted |
 | [0061](0061-owners-from-uses.md) | Owners from uses | Accepted |
 | [0062](0062-changes-no-rule-follows.md) | Changes no rule follows | Accepted |
+| [0063](0063-owners-by-the-result.md) | Owners by the result | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

@@ -415,6 +415,49 @@ struct part first_word(const char *WEAVEC_NULL_TERMINATED line WEAVEC_LIFETIMEBO
 
 Using the struct after its text was freed is an error, as it is for a pointer. The struct cannot be stored in memory that outlives the call, so a lexer that keeps its tokens gives them an offset and a length in place of a pointer.
 
+<!-- since 0.26.0 -->
+
+## Functions that can fail
+
+Many functions take a block, or fill in a pointer, only if they succeed. Say with which results they do so with `WEAVEC_OWNED_IF`:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; struct item *WEAVEC_OWNED next; };
+struct list { struct item *WEAVEC_OWNED head; int count; };
+void item_free(struct item *WEAVEC_OWNED it);
+
+int list_add(struct list *l, struct item *WEAVEC_OWNED_IF(return == 0) it);
+int read_all(FILE *f, char *WEAVEC_OWNED_IF(return == 0) *out);
+
+int add_or_free(struct list *l, struct item *WEAVEC_OWNED it) {
+  if (list_add(l, it) != 0) {
+    item_free(it); // the list did not take it
+    return -1;
+  }
+  return 0;
+}
+
+int copy(FILE *from, FILE *to) {
+  char *text = NULL;
+  if (read_all(from, &text) != 0)
+    return -1; // nothing to free
+  if (text)
+    fputc(text[0], to);
+  free(text);
+  return 0;
+}
+```
+
+- The condition compares the function's result, `return`, with zero: `return == 0`, `return >= 0`, `return != NULL`, or only `return` or `!return`. An enumerator that is zero, such as `LIST_OK`, works too.
+- On a parameter, the function takes the block with those results and leaves it alone with the others. Behind a parameter's first `*`, as in `*out`, the function leaves a block there with those results and nothing with the others.
+- The caller tests the result before it uses, frees or forgets the block. The function's own body is checked as well, at each `return`.
+- A `static` function needs none of this. The compiler reads it from the body.
+- `realloc` in a table of functions is `void *WEAVEC_OWNED (*grow)(void *WEAVEC_OWNED_IF(return != NULL), size_t)`.
+
+`weavec fix` writes the condition for a parameter when the body shows it.
+
+<!-- /since -->
+
 ## Pointers that only refer
 
 A pointer field marked neither `WEAVEC_OWNED` nor `WEAVEC_BORROWED` is a _reference_: a parent pointer, a cache entry, the last element of a list. You can store one whenever you like. The rules do not follow it, so the runtime does.

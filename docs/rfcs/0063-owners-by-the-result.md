@@ -1,0 +1,203 @@
+# RFC 0063: Owners by the result
+
+- **Status**: Accepted
+- **Authors**: WeaveC authors
+- **Created**: 2026-12-25
+- **Tracking issue**: TBD
+- **Supersedes / superseded by**: Amends [RFC 0043](0043-ownership.md) §2 and
+  §3, and its amendments 26 and 75 (what a call takes or leaves by its result,
+  for a function of another file too), [RFC 0057](0057-foreign-code-by-contract.md)
+  §3.2 (a contract may say it), and
+  [RFC 0061](0061-owners-from-uses.md) (the fixer writes it). What runs is
+  unchanged.
+
+## Summary
+
+Most C functions that take or give a block do so only if they succeed:
+
+```c
+int list_add(struct list *l, struct item *it);       /* 0: the list has `it` */
+int read_file(const char *path, char **out);         /* 0: `*out` is a block */
+void *(*grow)(void *old, size_t size);               /* null: `old` is as it was */
+```
+
+Safe C has followed this since amendments 26 and 75, but only where it can read
+the function's body. A header had no way to say it: `WEAVEC_OWNED` takes the
+block whatever the function returns. This RFC adds the condition to the
+annotation:
+
+```c
+int list_add(struct list *l, struct item *WEAVEC_OWNED_IF(return == 0) it);
+int read_file(const char *path, char *WEAVEC_OWNED_IF(return == 0) *out);
+void *WEAVEC_OWNED (*grow)(void *WEAVEC_OWNED_IF(return != NULL) old, size_t);
+```
+
+The function's body is checked against it, and each caller tests the result
+before it uses, releases or leaves the block, as it does now for a `static`
+function.
+
+## Motivation
+
+A trial in which a model converted cJSON, and every multi-file program written
+to test this language, met the same two shapes.
+
+**A function that takes a block, or fails.** With `WEAVEC_OWNED`, the failing
+path must release the block inside the function, and each caller that releases
+it (`if (list_add(l, it) != 0) { item_free(it); return -1; }`, which is
+correct C) is a use after a move. The rule asks for another design and for a
+change of every caller. `weavec fix` did worse: for the hook `grow`, given
+`realloc`, it wrote `WEAVEC_OWNED` and deleted the release of the old block,
+which leaks it.
+
+**A function that fills a pointer, or fails.** `char *text = NULL; if
+(read_file(path, &text) != 0) return -1;` is `owner-leak`: the call may have
+left a block there, whatever it returned. The fix is a `free(text)` which does
+nothing.
+
+Rust says the first with `Result<(), Item>` and the second with
+`Result<String, Error>`: the type of the result says who has the block. C says
+both by the result's value and in prose. This writes the prose down.
+
+## Soundness
+
+- **Bugs caught.** In the body: a path that returns a success and still holds
+  the block (a leak), one that returns a failure after it gave the block up
+  (the caller releases it again), and one that fails with a block in `*out`
+  (nobody releases it). In a caller: a release or a use of the block where the
+  function has it, no release where the function does not, and a result that
+  nothing tests.
+- **Bugs deliberately not caught.** None that `WEAVEC_OWNED` caught.
+- **Accepted false traps.** None: nothing changes at run time. A function whose
+  result does not say who has the block by its sign, or by whether it is null,
+  cannot use it: `return == 7` is `bad-annotation`.
+- **Assumptions.** Those of RFC 0043: a function that is not safe keeps what
+  its declaration says. Where one breaks it, the block is released twice, which
+  the allocator traps, or never.
+
+## Detailed design
+
+### 1. The condition
+
+`WEAVEC_OWNED_IF(c)` is `WEAVEC_OWNED` with a condition: everything that is so
+of an owner is so of it (its pointee is typed memory, a local is not passed to
+it, `free` may release it). `c` is over the function's result, written
+`return`:
+
+- `return`, `!return`;
+- `return op 0`, where `op` is one of `==`, `!=`, `<`, `<=`, `>`, `>=`; `NULL`,
+  `nullptr` and `false`, and an enumerator of the program whose value is zero,
+  are 0 here; and `return == true`, `return != true`.
+
+The result is a number, a `bool`, an enumeration or a pointer. The checker
+reads the condition as a set of signs (negative, zero, positive; null is zero,
+any other pointer positive), as amendment 75 does.
+
+It is written after the `*` of a parameter (the function takes the block if the
+condition holds), or after the first `*` of a parameter that points to a
+pointer (`T *WEAVEC_OWNED_IF(…) *out`: the function leaves a block there if the
+condition holds). It may be in the type of a pointer to a function, and in a
+contract (`WEAVEC_FOREIGN`). Anywhere else (a field, a result, a local, a
+global) it is `bad-annotation`.
+
+### 2. The body
+
+At each `return`, for each sign that the returned value may have (as amendment
+75 finds it: a constant, a comparison, a call's result):
+
+- **A parameter that is an owner**: with the condition, it holds no block
+  (`owner-leak` if it may); without it, it holds the block it was given
+  (`owner-moved` if it may not, unless it was null).
+- **A parameter that points to an owner**: without the condition, what it points
+  to is null, or as the caller left it (`owner-leak` if it may be a block that
+  the function put there).
+
+What the block owns, where the function did not take it, is whatever the
+function left there: the caller releases it with the function that releases a
+whole one.
+
+### 3. A caller
+
+- **An owner that is given**: moved where the result says so, the caller's
+  where it does not, and either until the result is tested (amendment 75). An
+  argument that is no variable (`list_add(l, item_new())`) is an error: with a
+  failure nothing would own it.
+- **A place whose address is given**: where the result says that nothing was
+  left, null, if it was null before the call (amendment 26).
+
+A `static` function needs no annotation, as before. The annotation holds for a
+function that this file defines too, and is then checked twice: here and there.
+
+### 4. Declarations and pointers to functions
+
+The condition is part of what a declaration says of a pointer: two declarations
+of a function agree on it (`bad-annotation` in one unit, `definition-mismatch`
+at the link), and a function given to a pointer has the condition of the
+pointer's type (`owner-source`). The table's `realloc` takes its block if it
+returns one: it is given to a pointer whose parameter says `WEAVEC_OWNED_IF(return)`,
+and to one that says `WEAVEC_OWNED`, as before.
+
+### 5. The fixer
+
+A function whose body takes a parameter's block with some signs of its result,
+and leaves it with the others, may mean one of two things: the caller has the
+block again where the function fails, or nobody thought of it. Its callers say
+which:
+
+- One of them gives the block up after the call, in this file or another (the
+  fact `left`): the fix writes the condition that the returns show, on every
+  declaration.
+- None does, and one forgets the block (the fact `forgotten`): the function
+  releases it where it fails, as RFC 0061 had it.
+- No caller is seen: the condition, which changes nothing of what the program
+  does.
+
+A pointer to a function that is given `realloc` gets `WEAVEC_OWNED_IF(return)`.
+
+"Remove the release" (RFC 0061 amendment 14) is a _choice_ where the release is
+under a test of the call's result and the function's body is not in the file,
+until the file that has it shows that the function takes the block whatever it
+returns (the fact `takes`).
+
+## Annotation surface
+
+One macro, `WEAVEC_OWNED_IF(condition)`, which expands to
+`[[clang::annotate_type("weavec.owned", "condition")]]` under Clang and to
+nothing elsewhere.
+
+## Diagnostics
+
+No new rule. `owner-leak`, `owner-moved` and `bad-annotation` gain the messages
+of §1 and §2.
+
+## Drawbacks
+
+One more annotation to know. It replaces a longer way: a function that
+releases the block itself when it fails, and says so.
+
+## Alternatives
+
+- **Reading it from the body at the link.** A header alone would not say what a
+  caller must do, and a caller is checked without the other file.
+- **Naming the result's meaning on the function** (`WEAVEC_FAILS_IF(return != 0)`,
+  for all its parameters). Shorter where a function has two such parameters,
+  but the parameter is where a reader looks, and one function may take one
+  block always and another only if it succeeds.
+- **Writing the condition over named constants** (`return == LIST_OK`). An
+  enumerator that is zero is allowed; one that is not would need the exact
+  value kept apart from the other positive ones on every path.
+
+## Prior art
+
+Clang's `try_acquire_capability(true, …)` states a lock's condition by the
+result. SAL's `_When_(return == 0, _Post_…)` has this RFC's condition and its
+spelling of the result. Cyclone and Checked C have neither. Rust returns the
+value it did not take in the error.
+
+## Unresolved questions
+
+None that hold this back.
+
+## Future work
+
+Bounds by the result: `ssize_t read(…)` fills as many bytes as it returns, which
+the table says of the library's functions only.

@@ -97,6 +97,13 @@ Who frees a block. In C++, an owner is an object such as a `std::unique_ptr`, an
 
 <!-- since 0.26.0 -->
 
+| Annotation                             | Where                      | Meaning                                                                                      |
+| -------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------- |
+| `T *WEAVEC_OWNED_IF(return == 0) p`    | Parameter                  | The function takes the block with these results, and leaves it to the caller with the others |
+| `T *WEAVEC_OWNED_IF(return == 0) *out` | What a parameter points to | The function leaves a block in `*out` with these results, and nothing with the others        |
+
+The condition is `return` or `!return`, or compares `return` with `0`, `NULL`, `false` or an enumerator that is zero. See [functions that can fail](/guides/safe-c/ownership/#functions-that-can-fail).
+
 `weavec_leak(p)` is a function, not an annotation. It takes over the block that `p` owns and returns a plain pointer of the same type, for a block that [lives until the program ends](/guides/safe-c/ownership/#blocks-that-live-until-the-program-ends).
 
 <!-- /since -->

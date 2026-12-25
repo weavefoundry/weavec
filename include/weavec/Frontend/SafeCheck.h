@@ -292,6 +292,9 @@ struct PointerBounds {
   /// RFC 0043 §2: `WEAVEC_OWNED` (a parameter that takes its block, a
   /// result that gives one).
   bool owned = false;
+  /// RFC 0063: the results for which a `WEAVEC_OWNED_IF` holds, a bit each,
+  /// and, three bits on, for what the pointer points to; 0: none is said.
+  std::uint8_t ownedIf = 0;
   /// RFC 0047 §1.1: a member function's result counted by a data member of
   /// its object: the integer of `memberWidth` bytes at `memberOffset` from
   /// the first argument (`this`); -1 when the count is not a member.

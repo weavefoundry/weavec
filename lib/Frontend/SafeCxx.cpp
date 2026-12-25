@@ -2752,13 +2752,18 @@ private:
             type.getNonReferenceType()->getAsCXXRecordDecl();
         if (record == nullptr || !record->hasDefinition() || depth > 6)
           return;
-        if (!isLibrary(*record))
-          llvm::append_range(made, record->getDefinition()->ctors());
-        else if (const auto *of =
-                     llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
-                         record))
+        if (!isLibrary(*record)) {
+          // (Declaration iterators give values, which libc++'s `insert` does
+          // not take.)
+          for (const clang::CXXConstructorDecl *each :
+               record->getDefinition()->ctors())
+            made.push_back(each);
+        } else if (const auto *of =
+                       llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+                           record)) {
           for (const clang::QualType argument : CxxKinds::typeArguments(*of))
             self(argument, depth + 1, self);
+        }
       };
       add(callee.getReturnType(), 0, add);
       if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee))

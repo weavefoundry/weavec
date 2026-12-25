@@ -223,6 +223,13 @@ bool PathTests::find(const clang::CFG &graph) {
               llvm::dyn_cast<clang::BinaryOperator>(statement->getStmt());
           assign != nullptr && assign->getOpcode() == clang::BO_Assign)
         gives(flagOf(*assign->getLHS()), assign->getRHS());
+      // (`rc = 0; done: return rc;`: the caller tests it.)
+      if (const auto *ret =
+              llvm::dyn_cast<clang::ReturnStmt>(statement->getStmt());
+          ret != nullptr && ret->getRetValue() != nullptr)
+        if (const clang::VarDecl *flag =
+                flagOf(*ret->getRetValue()->IgnoreParenImpCasts()))
+          tested.insert(flag);
       if (const auto *declaration =
               llvm::dyn_cast<clang::DeclStmt>(statement->getStmt()))
         for (const clang::Decl *decl : declaration->decls())

@@ -69,7 +69,7 @@ int ignored(struct list *l) {
   if (!n)
     return -1;
   list_add(l, n);
-  return 0; // expected-error {{returning while 'n' may still own its block [weavec-safe:owner-leak]}}
+  return 0; // expected-error {{returning while 'n' may still own its block, which 'list_add' takes only with some results [weavec-safe:owner-leak]}}
 }
 int wrong(struct list *l) {
   struct node *n = calloc(1, sizeof *n);

@@ -174,6 +174,21 @@
  */
 #define WEAVEC_OWNED WEAVEC_TYPE_ANNOTATE_("weavec.owned")
 /**
+ * RFC 0063. On a parameter in place of WEAVEC_OWNED: the function takes the
+ * block if the condition over its result holds, and leaves it to the caller
+ * if not. On what a parameter points to: the function leaves a block there
+ * if it holds, and nothing if not.
+ *
+ *   int list_add(struct list *l, struct item *WEAVEC_OWNED_IF(return == 0) i);
+ *   int read_file(const char *path, char *WEAVEC_OWNED_IF(return == 0) *out);
+ *
+ * The condition is `return`, `!return`, or `return` compared with 0, NULL,
+ * true, false or an enumerator that is zero. The body is checked against it,
+ * and each caller tests the result.
+ */
+#define WEAVEC_OWNED_IF(condition)                                             \
+  WEAVEC_TYPE_ANNOTATE_("weavec.owned", #condition)
+/**
  * After the `*` of a parameter: the function releases every owner below
  * what the parameter points to and leaves them null (a destructor of a struct
  * the caller keeps, `void vec_free(struct vec *WEAVEC_DROPS v)`). After any

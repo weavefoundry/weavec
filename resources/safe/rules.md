@@ -1708,6 +1708,16 @@ int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
 
 Every declaration of a function gives it the same bounds.
 
+`WEAVEC_OWNED_IF` compares the function's result with zero, and is for a parameter or for what one points to:
+
+```c rejected
+int list_add(struct item *WEAVEC_OWNED_IF(return == 7) it);
+```
+
+```c accepted
+int list_add(struct item *WEAVEC_OWNED_IF(return == 0) it);
+```
+
 ### Tagged unions
 
 `WEAVEC_TAGGED_BY` names an integer or enumeration field of the same struct. Every member that holds a pointer has a `WEAVEC_WHEN`. Two members may share a value only if they have the same type, or hold no pointer ([`union-pointer`](#union-pointer)).
@@ -2033,6 +2043,36 @@ void forget(struct item *it) {
 }
 ```
 
+### Functions that may not take it
+
+A call that takes the block only if it succeeds leaves it to you otherwise. Say so where the function is declared, or the release after a failure is a second one:
+
+```c rejected
+struct item { char *WEAVEC_OWNED name; int v; };
+int list_add(struct item *WEAVEC_OWNED it);
+int add(struct item *WEAVEC_OWNED it) {
+  if (list_add(it) == 0)
+    return 0;
+  free(it->name);
+  free(it);
+  return -1;
+}
+```
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int v; };
+int list_add(struct item *WEAVEC_OWNED_IF(return == 0) it);
+int add(struct item *WEAVEC_OWNED it) {
+  if (list_add(it) == 0)
+    return 0;
+  free(it->name);
+  free(it);
+  return -1;
+}
+```
+
+The compiler knows this of a `static` function without being told. In the function, a `return` that says that the block was not taken is an error after the block was given away.
+
 ### `realloc`
 
 `realloc` takes the block and may fail, so test its result before you use either pointer. [`counted-pair`](#counted-pair) shows the usual form.
@@ -2128,6 +2168,25 @@ int title_length(const char *WEAVEC_NULL_TERMINATED title) {
 ```
 
 From another file, release the struct on both paths. What it does not own is null, so that does nothing.
+
+A function of another file that takes or makes one block says with which results it does. Its caller frees nothing where there is nothing, and frees what was not taken:
+
+```c accepted
+int read_line(FILE *f, char *WEAVEC_OWNED_IF(return == 0) *line);
+int queue_add(char *WEAVEC_OWNED_IF(return == 0) line);
+int queue_from(FILE *f) {
+  char *line = NULL;
+  if (read_line(f, &line) != 0)
+    return -1;
+  if (queue_add(line) != 0) {
+    free(line);
+    return -1;
+  }
+  return 0;
+}
+```
+
+The function itself is checked for it: with a result that says the block was taken, no path may still hold it.
 
 A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
 

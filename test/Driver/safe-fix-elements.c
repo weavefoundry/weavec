@@ -116,3 +116,13 @@ void name_stack(struct stack *s, const char *name) {
   // CHECK:  s->name = strdup(name);
   s->name = strdup(name);
 }
+// (It releases what it does not take.)
+bool push(struct stack *s, char *WEAVEC_OWNED item) {
+  if (s->n < 0 || s->n >= 8) {
+    free(item);
+    return false;
+  }
+  free(s->items[s->n]);
+  s->items[s->n++] = item;
+  return true;
+}
