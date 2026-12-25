@@ -2150,6 +2150,17 @@ To take a block out, start from the pointer that owns the structure, such as the
 
 A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`.
 
+Callers rely on that `const`. A function that takes `const struct list *` does not give the list, or a node it finds there, to a function that may change owners, with or without a cast:
+
+```c rejected
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+void cut_after(struct node *n);
+void shorten(const struct list *l) {
+  if (l->head) cut_after(l->head);
+}
+```
+
 ### Lists linked both ways
 
 One link owns the next node, and the link back only refers to a node. The node in the middle is owned by the one before it, so it leaves the list through that link:
@@ -2563,7 +2574,7 @@ There are three ways to fix it:
 - keep an index in its place;
 - declare the called function's parameter `const`, if it changes nothing.
 
-Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change.
+Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change. That includes a `void *`, such as the context of a callback.
 
 A local struct is followed in the same way, by its `WEAVEC_BORROWED` fields:
 

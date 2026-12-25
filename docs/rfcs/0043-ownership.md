@@ -1721,6 +1721,22 @@ conversion agents reported (S7). They override the body.
     block that they lead to can hold such a struct: `t = *a; *a = *b; *b = t;`
     for two entries. Test `test/Safe/ownership-heap.c`.
 
+53. **What a `const` parameter promises (§5 rule 3, §3 `owner-path`).** A call
+    given a `const struct list *` ends no borrow into the list, as its callee
+    changes none of its owners. But C converts the pointer to one without
+    `const` with a warning, or by a cast, and `const` says nothing of the
+    nodes: `void f(const struct list *l) { clear(l->head); }` was accepted,
+    and a caller that held a node read it after its release. A function now
+    gives what it reached through a pointer to `const` only to a parameter
+    that is one too, or that changes no owner (amendment 39), and does not
+    make another pointer of it, unless it returns it: a `find` that takes the
+    list `const` and returns a node is one that the caller may change as it
+    may the list. The same hole was open for a `void *` parameter, which
+    names no owner: a call given a pointer to memory with owners through one
+    is a call that may change them, except of the library's functions that
+    read or write bytes. (A callback's context that the library passes on is
+    such a parameter.) Test `test/Safe/ownership-const.c`.
+
 ## Measured gates
 
 Measured on darwin-arm64 (Homebrew LLVM 23.1, `dev` preset) on 2026-11-11.
