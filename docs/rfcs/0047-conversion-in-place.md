@@ -1133,6 +1133,13 @@ building it and from what the gates found. They override the body.
     `names` is of a class that locks its members (RFC 0046 §6), is a change
     under a lock whatever reaches `env`: the rule asks of the member, or a
     member it is in, what it asked of the whole object.
+23. **Arguments the callee takes as bytes (§3).** A pointer to a plain
+    struct (trivially copyable, no pointer, no `bool`) converts to a
+    pointer to another where it is an argument of a C library function whose
+    row says how many bytes are read or written there, or whose wrapper
+    reads the length: `bind`, `connect`, `accept`, `getsockname`. The call
+    compares the count with the object, so that nothing rests on the
+    parameter's type. The converted pointer is used nowhere else.
 
 ## Measured gates
 

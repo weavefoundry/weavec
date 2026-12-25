@@ -168,6 +168,11 @@ struct Want {
   std::string description = {};
   // NOLINTEND(readability-redundant-member-init)
   bool macros = false;
+  /// Write: the owners it was written for. Without one of them, it is taken
+  /// out again.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<const clang::Decl *> because = {};
 };
 
 class FixPlanner;

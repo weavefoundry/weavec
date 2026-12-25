@@ -11,7 +11,7 @@
 
 long rangeA1(std::vector<std::string> us) {
   long n = 0;
-  for (auto &s : us | std::views::take(2)) {
+  for (auto &s : us | std::views::take(2)) { // expected-error {{the loop over 'us | std::views::take(2)' continues after 'push_back' may have changed 'us' [weavec-safe:stale-borrow]}}
     us.push_back("a");
     n += s.size(); // expected-error {{'s' points into 'us', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
   }

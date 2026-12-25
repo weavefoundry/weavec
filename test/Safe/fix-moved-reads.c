@@ -23,14 +23,12 @@ void pop_global(void) {
   all = all->next;
   free(n);
 }
-// CHECK: fix-moved-reads.c:[[@LINE-6]]:7: error: 'all' is moved out and still holds the pointer [weavec-safe:owner-slot]
-// CHECK: fix-moved-reads.c:[[@LINE-4]]:9: note: fix (certain): write 'n->next' here: 'n' has the block
-// CHECK-NOT: write 'all = NULL
+// (Nothing to write: 'all' keeps its block until it is assigned.)
+// CHECK-NOT: 'all'
 // AFTER-LABEL: void pop_global(void)
 // AFTER: n = all;
-// AFTER-NEXT: all = NULL;
 // AFTER-NEXT: if (n == NULL)
-// AFTER: all = n->next;
+// AFTER: all = all->next;
 
 void pop(struct stack *s) {
   struct node *WEAVEC_OWNED n = s->top;

@@ -1154,6 +1154,16 @@ building it and from what S0 and the gates found. They override the body.
     removal of its first element, stopped as a write past one element. It is
     `p`: a library call through it, or a step from it, needs `p`'s bound.
     Test `test/Guards/found-bounds-first.c`.
+48. **A pointer made from a reference or `this` arrives (§2).** A fast
+    unit's accesses inside the object of a reference need no check, and
+    those at a computed offset or of a computed size (`std::memcpy(out, &r,
+    n)`, `reinterpret_cast<const char *>(&r)[n]`) read the shadow, which
+    says nothing when the object is a caller's local in a plain frame (RFC
+    0048 §5.2): they ran past it with no stop. `&r`, an array of `r`, and
+    `this` where it is converted are now marked as the other pointers are,
+    with the type of the object, and asked about where such an access needs
+    the bound. What a library class's member gives (`&v[0]`) is not
+    (amendment 37). `test/Guards/reference-bytes.cpp`.
 
 ## Measured gates
 

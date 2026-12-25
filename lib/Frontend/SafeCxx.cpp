@@ -425,15 +425,12 @@ public:
             "use an exception or a return value", /*expanded=*/true);
       return true;
     }
-    switch (callee->getBuiltinID()) {
-    case clang::Builtin::BI__builtin_launder:
+    if (callee->getBuiltinID() == clang::Builtin::BI__builtin_launder) {
       error(call->getExprLoc(), rule::PointerCast,
             "'std::launder' makes a pointer to an object the rules did "
             "not see created",
             "use the object through the name or the owner that made it");
       return true;
-    default:
-      break;
     }
     // RFC 0046 §9: an algorithm given a parallel execution policy runs its
     // callable on several threads at once.
@@ -560,7 +557,7 @@ public:
       if (llvm::isa<clang::ExplicitCastExpr>(cast) &&
           (to->isPointerType() || cast->isGLValue()) &&
           !byteView(from, to, cast->isGLValue()) &&
-          !checkedConversion(*cast, ast))
+          !countedArgument(*cast, from, to) && !checkedConversion(*cast, ast))
         castError(cast->getExprLoc(),
                   "a pointer is converted to a pointer to another type",
                   "use the object through its own type; 'std::variant' and "
@@ -975,6 +972,64 @@ private:
     // not hold.
     return to.isConstQualified() || (from.isTriviallyCopyableType(ast) &&
                                      !holdsPointer(from) && !holdsBool(from));
+  }
+
+  /// RFC 0047 §3: a pointer to a plain struct converted to a pointer to
+  /// another where it is passed to a C library function that is told how many
+  /// bytes are there (the table's `bytes`, or a wrapper that reads the
+  /// length): the function takes the object as that many bytes, whatever its
+  /// parameter's type says, and the call checks that the object has them
+  /// (`bind(fd, reinterpret_cast<const sockaddr *>(&address), size)`).
+  [[nodiscard]] bool countedArgument(const clang::CastExpr &cast,
+                                     clang::QualType from,
+                                     clang::QualType to) const {
+    if (!from->isPointerType() || !to->isPointerType() ||
+        dropsConst(from, to, /*glvalue=*/false))
+      return false;
+    from = from->getPointeeType();
+    to = to->getPointeeType();
+    const auto plain = [&](clang::QualType type) {
+      return type->isRecordType() && !type->isIncompleteType() &&
+             type.isTriviallyCopyableType(ast) && !holdsPointer(type) &&
+             !holdsBool(type);
+    };
+    if (!plain(from) || !plain(to))
+      return false;
+    const clang::Expr *argument = &cast;
+    const clang::CallExpr *call = nullptr;
+    while (call == nullptr) {
+      const auto parents = ast.getParents(*argument);
+      const auto *up =
+          parents.empty() ? nullptr : parents[0].get<clang::Expr>();
+      if (up == nullptr)
+        return false;
+      call = llvm::dyn_cast<clang::CallExpr>(up);
+      if (call == nullptr &&
+          !llvm::isa<clang::ImplicitCastExpr, clang::ParenExpr>(up))
+        return false;
+      if (call == nullptr)
+        argument = up;
+    }
+    const clang::FunctionDecl *callee = call->getDirectCallee();
+    if (callee == nullptr || callee->getIdentifier() == nullptr ||
+        !callee->isExternC() || !isLibrary(*callee))
+      return false;
+    const auto at = llvm::find(call->arguments(), argument);
+    if (at == call->arg_end())
+      return false;
+    const auto match = core::LibrarySpec::shipped().lookup(
+        callee->getName().str(), call->getNumArgs());
+    const int row =
+        match
+            ? match->rowArgument(static_cast<unsigned>(at - call->arg_begin()))
+            : -1;
+    if (row < 0 || static_cast<std::size_t>(row) >= match->entry->params.size())
+      return false;
+    const core::LibraryParam &parameter =
+        match->entry->params[static_cast<std::size_t>(row)];
+    return parameter.effect == core::LibraryParam::Effect::Borrow &&
+           parameter.access != core::LibraryParam::Access::None &&
+           (parameter.bytes.has_value() || match->entry->wrapper.has_value());
   }
 
   [[nodiscard]] static bool dropsConst(clang::QualType from, clang::QualType to,

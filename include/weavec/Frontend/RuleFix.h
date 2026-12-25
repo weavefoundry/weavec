@@ -62,6 +62,11 @@ struct RuleFix {
   std::string evidence;
   /// Applied together, or not at all; empty for a choice.
   std::vector<FixEdit> edits;
+  /// The declarations whose owners it was written for, as `declaration` says
+  /// them: `weavec fix` takes it out with any of theirs.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<std::string> because = {};
 };
 
 /// RFC 0059 §4: a note under an error or a warning, where it points.
