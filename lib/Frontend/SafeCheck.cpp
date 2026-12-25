@@ -618,6 +618,40 @@ static const clang::Expr *arrayOf(const clang::Expr *e, clang::QualType type) {
   }
 }
 
+clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
+                              const clang::ASTContext &ast) {
+  // (IgnoreParenCasts gives a pointer to `const` for one.)
+  clang::Expr *value = assign.getRHS();
+  while (true) {
+    if (auto *parens = llvm::dyn_cast<clang::ParenExpr>(value))
+      value = parens->getSubExpr();
+    else if (auto *cast = llvm::dyn_cast<clang::CastExpr>(value))
+      value = cast->getSubExpr();
+    else
+      break;
+  }
+  // (`struct node *next = n->next; … l->head = next;`)
+  if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
+    if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+        local != nullptr && local->hasLocalStorage() &&
+        !llvm::isa<clang::ParmVarDecl>(local) && local->hasInit())
+      value =
+          const_cast<clang::Expr *>(local->getInit())->IgnoreParenImpCasts();
+  auto *link = llvm::dyn_cast<clang::MemberExpr>(value);
+  if (assign.getOpcode() != clang::BO_Assign || link == nullptr ||
+      !link->isArrow() || !ownerLink(*link->getMemberDecl(), ast) ||
+      !assign.getLHS()->getType()->isPointerType() ||
+      !ast.hasSameUnqualifiedType(assign.getLHS()->getType()->getPointeeType(),
+                                  link->getBase()->getType()->getPointeeType()))
+    return nullptr;
+  const auto *node = llvm::dyn_cast<clang::DeclRefExpr>(
+      link->getBase()->IgnoreParenImpCasts());
+  const auto *variable = node == nullptr
+                             ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(node->getDecl());
+  return variable != nullptr && variable->hasLocalStorage() ? link : nullptr;
+}
+
 bool ownerLink(const clang::Decl &member, const clang::ASTContext &ast) {
   const auto *field = llvm::dyn_cast<clang::FieldDecl>(&member);
   if (field == nullptr || !field->getType()->isPointerType())
@@ -2814,7 +2848,8 @@ private:
             !hasAnnotation(annotationsOf(parameter->getType(), ast),
                            EscapesAnnotation) &&
             !hasAnnotation(annotationsOf(parameter->getType(), ast),
-                           OwnedAnnotation))
+                           OwnedAnnotation) &&
+            !takenOut(*parameter))
           origins.insert(parameter);
         // (One given another value is a borrow of that, too.)
         if (const auto found = localOrigins.find(parameter);
@@ -4080,6 +4115,79 @@ private:
     }
     return false;
   }
+
+  static void eachPart(const clang::Stmt *statement,
+                       llvm::function_ref<void(const clang::Stmt *)> visit) {
+    if (statement == nullptr)
+      return;
+    visit(statement);
+    for (const clang::Stmt *child : statement->children())
+      eachPart(child, visit);
+  }
+
+  /// RFC 0043 amendment 70: a parameter that the function takes out of the
+  /// place that owns it (`l->head = n->next;`), and gives to another owner:
+  /// from there on it is this function's, as ownership checks.
+  bool takenOut(const clang::ParmVarDecl &parameter) const {
+    if (cxx || !parameter.getType()->isPointerType() || !function.hasBody())
+      return false;
+    const TakenOut found = takenOutOf(parameter, function);
+    return found.taken && found.given;
+  }
+  struct TakenOut {
+    bool taken = false;
+    bool given = false;
+  };
+  TakenOut takenOutOf(const clang::ParmVarDecl &parameter,
+                      const clang::FunctionDecl &in) const {
+    if (const auto [known, added] = takenOuts.try_emplace(&parameter); !added)
+      return known->second;
+    const auto owner = [&](clang::QualType type) {
+      return hasAnnotation(annotationsOf(type, ast), OwnedAnnotation);
+    };
+    const auto names = [&](const clang::Expr *value) {
+      const auto *named =
+          llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+      return named != nullptr && named->getDecl() == &parameter;
+    };
+    bool taken = false;
+    bool given = false;
+    eachPart(in.getBody(), [&](const clang::Stmt *each) {
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+          owner(assign->getLHS()->getType())) {
+        const clang::MemberExpr *link = unlinkedBy(*assign, ast);
+        if (link != nullptr && names(link->getBase())) {
+          taken = true;
+          eachPart(assign->getLHS(), [&](const clang::Stmt *part) {
+            if (const auto *expression = llvm::dyn_cast<clang::Expr>(part))
+              given = given || names(expression);
+          });
+        }
+        given = given || names(assign->getRHS());
+      }
+      // (`detach(l, n); attach(l, n);`: ownership knows what each does.)
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+          call != nullptr && call->getDirectCallee() != nullptr) {
+        const clang::FunctionDecl *callee = call->getDirectCallee();
+        const clang::FunctionDecl *body = callee->getDefinition();
+        for (unsigned i = 0;
+             i < std::min(call->getNumArgs(), callee->getNumParams()); ++i) {
+          if (!names(call->getArg(i)))
+            continue;
+          given = given || owner(callee->getParamDecl(i)->getType());
+          taken = taken || (body != nullptr && !body->isExternallyVisible() &&
+                            takenOutOf(*body->getParamDecl(i), *body).taken);
+        }
+      }
+      if (const auto *ret = llvm::dyn_cast<clang::ReturnStmt>(each);
+          ret != nullptr && ret->getRetValue() != nullptr)
+        given =
+            given || (owner(in.getReturnType()) && names(ret->getRetValue()));
+    });
+    return takenOuts[&parameter] = {.taken = taken, .given = given};
+  }
+  mutable llvm::DenseMap<const clang::ParmVarDecl *, TakenOut> takenOuts;
 
   /// RFC 0043 amendment 32: a local that is given a new block somewhere, and
   /// that an owner takes: whether it holds the block or a borrow there is
@@ -5579,6 +5687,9 @@ private:
     for (const clang::MemberExpr *member : out->starts)
       typeMarks->compare(*member);
     out->starts.clear();
+    for (const clang::BinaryOperator *assign : out->unlinks)
+      typeMarks->compare(*assign);
+    out->unlinks.clear();
     // (C++: the walk before the rules found the functions and the sites.)
     if (typeMarks->walked) {
       for (clang::FunctionDecl *function : typeMarks->found)

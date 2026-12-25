@@ -5059,13 +5059,13 @@ private:
         // (What the body declares, or captures with an initializer. A copy of
         // a container of views is another container.)
         const clang::QualType type = typeOf(*variable);
-        if (!variable->hasLocalStorage() ||
+        const bool views = type->isReferenceType() || type->isPointerType() ||
+                           type->isArrayType() ||
+                           (kinds.tracked(type) && !kinds.holdsOwners(type));
+        if (!views || !variable->hasLocalStorage() ||
             (captured && !variable->isInitCapture() &&
              variable->getDeclContext()->getNonTransparentContext() ==
-                 &function) ||
-            !(type->isReferenceType() || type->isPointerType() ||
-              type->isArrayType() ||
-              (kinds.tracked(type) && !kinds.holdsOwners(type))))
+                 &function))
           return;
         expression = variable->getInit();
         continue;
@@ -5909,12 +5909,13 @@ private:
                    !apart(changer, mine, other, theirs))))) {
               const bool below =
                   theirs.depth > mine.depth || mine.root == theirs.root;
+              const char *how =
+                  theirs.root.field != nullptr ? " is a part of " : " holds ";
+              if (below)
+                how = " points into ";
               error(call.at, rule::CallAlias,
-                    spell(other.expression, ast) +
-                        (below                          ? " points into "
-                         : theirs.root.field != nullptr ? " is a part of "
-                                                        : " holds ") +
-                        nameOf(mine.root) + ", which " + called(call.callee) +
+                    spell(other.expression, ast) + how + nameOf(mine.root) +
+                        ", which " + called(call.callee) +
                         " may change through " + spell(changer.expression, ast),
                     call.at,
                     library && CxxKinds::anyCallable(other.place)

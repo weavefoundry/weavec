@@ -181,7 +181,7 @@ weavec: invalid-free at inv.c:2:38: free of 0x76b880000001: inside the 8-byte he
 weavec: invalid-free at inv2.c:2:46: free of 0x7ffeebbbcf80: not heap memory
 ```
 
-The address is not the start of a live block: a pointer that was advanced since `malloc` returned it, or a local, a global, or memory from another allocator.
+The address is not the start of a live block: a pointer that was advanced since `malloc` returned it, or a local, a global, or memory from another allocator. `munmap` of memory of the heap is an `invalid-free` too.
 
 ### `alloc-release-mismatch`
 
@@ -227,6 +227,12 @@ weavec: owner-leak at queue.c:14:11: 'next' is assigned over while it owns a blo
 ```
 
 A safe function assigned a link from one node to another, such as `n->next = l->head;` or `last->next = n;`, but the link still owned a node, which nothing would release any more. Take that node out first, or release it. The next line is the block that would be lost.
+
+```text
+weavec: owner-leak at queue.c:21:16: 'n' is taken out of 'l->head', which owns another block
+```
+
+`l->head = n->next;` takes `n` out of a list, but `l->head` is not `n`: the node is in another list, was taken out before, or the list's links are wrong. See [Lists linked both ways](/guides/safe-c/ownership/#lists-linked-both-ways).
 
 <!-- /since -->
 

@@ -414,6 +414,56 @@ int list_add(struct list *l, int value) {
 - The caller's `n` is usable because the body of `push` is in the same file and shows where the node went. If `push` is in another file, use the node before you hand it over, or have `push` return it.
 - If `push` can fail and release the node, test its result first: `if (push(l, n) < 0) return -1;`.
 
+### Lists linked both ways
+
+`next` owns the node after it, and `prev` and `tail` are plain pointers. A node leaves the list in constant time, as in any C program:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; struct node *prev; int key; };
+struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
+
+void list_remove(struct list *l, struct node *n) {
+  if (n->prev)
+    n->prev->next = n->next;
+  else
+    l->head = n->next;
+  if (n->next)
+    n->next->prev = n->prev;
+  else
+    l->tail = n->prev;
+  free(n);
+}
+```
+
+- That `n->prev->next` is `n` is something that only the program knows. So the compiler adds the test, and the program stops with [`owner-leak`](/reference/reports/#owner-leak) if `n` is not in this list, or its links are wrong.
+- After that assignment `n` owns its block. Free it, store it somewhere else, or return it as `struct node *WEAVEC_OWNED`. The compiler tells you if you forget.
+- To move a node to the front, as an LRU cache does, take it out and then prepend it in the same way as above.
+- A `static void detach(struct list *l, struct node *n)` may take the node out and do nothing more. The node is then its caller's, to free or to attach again. If other files call the function, let it return the node as `struct node *WEAVEC_OWNED`.
+
+<!-- /since -->
+
+## Blocks that live until the program ends
+
+A global that owns a block is `WEAVEC_OWNED`, and nothing asks you to free it before the program ends.
+
+<!-- since 0.26.0 -->
+
+If a place holds a string literal at one time and a block at another, nothing can free what it holds. When you mean the block to stay, say so with `weavec_leak`, from `weavec.h`. It takes the block over and gives you a plain pointer:
+
+```c accepted
+static const char *scheme = "file://";
+
+int set_scheme(const char *WEAVEC_NULL_TERMINATED text) {
+  char *copy = strdup(text);
+  if (!copy)
+    return -1;
+  scheme = weavec_leak(copy);
+  return 0;
+}
+```
+
+It is Rust's `Box::leak`, and as easy to search for.
+
 <!-- /since -->
 
 ## Structs that hold owners

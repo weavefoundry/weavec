@@ -1751,6 +1751,36 @@ conversion agents reported (S7). They override the body.
     does not end where the owners of an entry are moved or replaced, unless a
     block that they lead to can hold such a struct: `t = *a; *a = *b; *b = t;`
     for two entries. Test `test/Safe/ownership-heap.c`.
+53. **What a `const` parameter promises (§5 rule 3, §3 `owner-path`).** A call
+    given a `const struct list *` ends no borrow into the list, as its callee
+    changes none of its owners. But C converts the pointer to one without
+    `const` with a warning, or by a cast, and `const` says nothing of the
+    nodes: `void f(const struct list *l) { clear(l->head); }` was accepted,
+    and a caller that held a node read it after its release. A function now
+    gives what it reached through a pointer to `const` only to a parameter
+    that is one too, or that changes no owner (amendment 39), and does not
+    make another pointer of it, unless it returns it: a `find` that takes the
+    list `const` and returns a node is one that the caller may change as it
+    may the list. The same hole was open for a `void *` parameter, which
+    names no owner: a call given a pointer to memory with owners through one
+    is a call that may change them, except of the library's functions that
+    read or write bytes. (A callback's context that the library passes on is
+    such a parameter.) Test `test/Safe/ownership-const.c`.
+54. **A mapping is an owner (§2, §4).** `mmap`'s result was a plain pointer
+    while `munmap` released its argument, so that no safe function could
+    release what it mapped, and a mapping that was not released was no error.
+    A row of the library table now says what releases an owned result:
+    `ptr:owned(munmap)`. Such a block goes back to that function alone, and a
+    block of the other rows to `free` and what reallocates: the other way
+    round is `owner-source`, where the function shows where the block is from
+    (one that holds a block of either, on different paths, is the program's
+    to tell apart). What the block holds is not known, so it is no fresh
+    allocation. An owner compared equal to a constant number made a pointer
+    (`MAP_FAILED`, which is `(void *)-1`) holds no block on that path; one
+    that is not equal to it may still be null. At run time `munmap` of the
+    heap's memory is `invalid-free`: the pages would be mapped again under
+    the allocator. Tests `test/Safe/ownership-mapping.c`,
+    `test/Guards/munmap-heap.c`.
 60. **A link looked at after it was stored (§5 rule 1).** To take a node out of
     a list linked both ways, C writes `p->next = n->next; if (n->next)
     n->next->prev = p;`. The block of `n->next` has moved to `p->next`, and the
@@ -1759,6 +1789,59 @@ conversion agents reported (S7). They override the body.
     another place may be compared, tested, and followed to a member that is no
     owner. Its value may not be kept, and no owner is reached through it: use
     its new place for that. Test `test/Safe/ownership-relinked.c`.
+70. **A node taken out through the link back (§5 rule 1, `owner-leak`,
+    `owner-path`).** `if (n->prev) n->prev->next = n->next; else l->head =
+    n->next;` takes `n` out of a list in constant time. No rule could accept it:
+    that `n->prev->next` is `n` is what the program keeps true, not what a type
+    says. So the program tests it. Where a function assigns `n->next`, a link of
+    `n`, to a place `P` that owns a node of the same kind, `n` is a parameter or
+    a local that borrows, and
+
+    - `P` is reached through `n`, or the function frees, returns or stores `n`
+      later, and
+    - the function does not know what `P` owns, or where `n` is,
+
+    the compiler compares `P` with `n` first, and the program stops with
+    `owner-leak` if they differ. From there on `n` owns its block, as a local
+    does under amendment 34: it is released, returned or stored once, and a path
+    that does none is an error. Where the function knows that `P` owns another
+    node (it read `n` from another place), the assignment is the error it was.
+
+    A caller in the same file knows what the function did with the node. It may
+    pass a node that it reached through the list itself (`list_remove(l,
+    l->tail)`), which `call-alias` and `owner-path` reject otherwise. If the
+    function released the node or stored it, the caller's local that pointed to
+    it ends there, and so does every borrow that may be of what such a node
+    owns: which node went is not known. A caller in another file, and a pointer
+    kept in memory, have a reference, and read the dead block after the call,
+    cleared.
+    Tests `test/Safe/ownership-both-ways.c`, `test/Guards/unlink-owner.c`.
+71. **`weavec_leak` (§3 `owner-leak`).** C programs have blocks that nobody
+    frees: settings, tables, and places that hold a literal at one time and a
+    copy at another (most of what `weavec fix` leaves in tree 2.3.2's `color.c`).
+    A leak harms no memory, but one that is not said is what `owner-leak` is
+    for. `weavec.h` 3.7 has `weavec_leak(p)`, a function that takes `p` as
+    `WEAVEC_OWNED` and returns it as a plain pointer of the same type. The rules
+    need nothing for it. The error for a block given to a place that is no owner
+    names it. In C++, use an object with static storage. Test
+    `test/Safe/leak.c`.
+72. **A node left to the caller, and links read first (§5 rule 1,
+    `owner-leak`).** Two more forms of amendment 70.
+
+    - `detach(l, n); attach(l, n);`: a function takes a node out and leaves it.
+      If it is `static`, nothing but calls names it, and it takes the node out on
+      every path (but one where the node is null), then the node's block is its
+      caller's: the argument, a local or a parameter that borrows, owns the block
+      after the call, with the states that the function leaves the node's owners
+      in (null, moved or unknown). An argument that is no such variable is an
+      error, since nothing would own the block. In any other function, a node
+      taken out and left stays a leak, and the note says so.
+    - `struct node *prev = n->prev, *next = n->next; … l->head = next;`: a local
+      that was initialized with the link and is assigned nowhere else is the
+      link. The comparison is the same.
+
+    Tests `test/Safe/ownership-both-ways.c`, `test/Guards/unlink-owner.c`,
+    `test/Safe/ownership-relinked.c`.
 
 ## Measured gates
 

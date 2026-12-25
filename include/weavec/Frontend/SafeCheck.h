@@ -48,6 +48,7 @@ class ASTConsumer;
 class CompilerInstance;
 class DiagnosticsEngine;
 class FunctionDecl;
+class BinaryOperator;
 class MemberExpr;
 } // namespace clang
 
@@ -150,6 +151,11 @@ inline constexpr llvm::StringLiteral MovedMarker = "__weavec.moved";
 /// (SafeUnit::startedLinks), GuardInsert compares it with null first
 /// (`owner-leak`).
 inline constexpr llvm::StringLiteral StartsMarker = "__weavec.starts";
+/// RFC 0043 amendment 70: `ptr __weavec.unlinks(ptr node, i64 index, ptr
+/// place)`, which the checker puts around `n` in `l->head = n->next`: where
+/// the rules find that this takes `n` out of `l->head` (SafeUnit::unlinked),
+/// GuardInsert compares the two first (`owner-leak`).
+inline constexpr llvm::StringLiteral UnlinksMarker = "__weavec.unlinks";
 /// RFC 0056 §2: `{ptr, ptr} __weavec.bound(ptr pointer, ptr element, ptr
 /// question, i64 low, i64 high)`: the question GuardSafe places for an
 /// arrival whose bound is needed. `low` and `high` are the bound a safe
@@ -505,6 +511,15 @@ struct SafeUnit {
   };
   std::vector<StartedLink> startedLinks;
   std::vector<const clang::MemberExpr *> starts;
+  /// Amendment 70: the same for `__weavec.unlinks`: the place and the node, as
+  /// written; `unlinks`, the assignments that need the comparison.
+  struct Unlinked {
+    std::string place;
+    std::string node;
+    bool compared = false;
+  };
+  std::vector<Unlinked> unlinked;
+  std::vector<const clang::BinaryOperator *> unlinks;
   /// RFC 0056 §9: `-fweavec-safe-bounds=found` (the default): a pointer
   /// with no declared bound is bounded by what the runtime's records show
   /// where a safe function indexes or steps it; `declared` (false) keeps

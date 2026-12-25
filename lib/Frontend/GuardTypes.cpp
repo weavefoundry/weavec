@@ -168,6 +168,7 @@ public:
     std::vector<llvm::CallInst *> tags;
     std::vector<llvm::CallInst *> moves;
     std::vector<llvm::CallInst *> starts;
+    std::vector<llvm::CallInst *> unlinks;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -181,11 +182,15 @@ public:
           moves.push_back(call);
         else if (isMarker(callee, StartsMarker))
           starts.push_back(call);
+        else if (isMarker(callee, UnlinksMarker))
+          unlinks.push_back(call);
       }
     for (llvm::CallInst *call : moves)
       move(*call);
     for (llvm::CallInst *call : starts)
       start(*call);
+    for (llvm::CallInst *call : unlinks)
+      unlink(*call);
     if (!typeChecks) {
       for (const auto &calls : {casts, members, tags})
         for (llvm::CallInst *call : calls)
@@ -270,24 +275,50 @@ private:
     if (const auto index = indexOf(call, unit.startedLinks.size());
         index && unit.startedLinks[*index].compared) {
       const SafeUnit::StartedLink &link = unit.startedLinks[*index];
-      const llvm::DebugLoc location = call.getDebugLoc();
       llvm::IRBuilder<> builder(&call);
-      builder.SetCurrentDebugLocation(location);
+      builder.SetCurrentDebugLocation(call.getDebugLoc());
       llvm::Value *held = builder.CreateAlignedLoad(
           module.ptr,
           builder.CreateGEP(module.i8, node,
                             llvm::ConstantInt::get(module.i64, link.offset)),
           llvm::Align(8));
-      llvm::IRBuilder<> report(coldIf(builder.CreateIsNotNull(held), &call));
-      report.SetCurrentDebugLocation(location);
-      report.CreateCall(
-          module.runtime("link_fail",
-                         llvm::FunctionType::get(
-                             llvm::Type::getVoidTy(module.context),
-                             {module.ptr, module.ptr, module.ptr}, false)),
-          {held, module.text(link.member), module.site(location, 0)});
+      linkFail(builder.CreateIsNotNull(held), call, held, link.member, nullptr);
     }
     eraseMarker(call, node);
+  }
+
+  /// RFC 0043 amendment 70: `l->head = n->next`, which takes `n` out of the
+  /// place that owns it: `l->head`, or the program stops.
+  void unlink(llvm::CallInst &call) {
+    llvm::Value *node = call.getArgOperand(0);
+    llvm::Value *place = call.getArgOperand(2);
+    if (const auto index = indexOf(call, unit.unlinked.size());
+        index && unit.unlinked[*index].compared) {
+      const SafeUnit::Unlinked &taken = unit.unlinked[*index];
+      llvm::IRBuilder<> builder(&call);
+      builder.SetCurrentDebugLocation(call.getDebugLoc());
+      llvm::Value *held =
+          builder.CreateAlignedLoad(module.ptr, place, llvm::Align(8));
+      linkFail(builder.CreateICmpNE(held, node), call, held, taken.place,
+               module.text(taken.node));
+    }
+    eraseMarker(call, node);
+  }
+
+  /// Stops the program at `call` if `wrong`: `place` owns `held`.
+  void linkFail(llvm::Value *wrong, llvm::CallInst &call, llvm::Value *held,
+                const std::string &place, llvm::Value *node) {
+    llvm::IRBuilder<> report(coldIf(wrong, &call));
+    report.SetCurrentDebugLocation(call.getDebugLoc());
+    report.CreateCall(
+        module.runtime("link_fail",
+                       llvm::FunctionType::get(
+                           llvm::Type::getVoidTy(module.context),
+                           {module.ptr, module.ptr, module.ptr, module.ptr},
+                           false)),
+        {held, module.text(place),
+         node != nullptr ? node : llvm::ConstantPointerNull::get(module.ptr),
+         module.site(call.getDebugLoc(), 0)});
   }
 
   /// §2.2.
@@ -580,8 +611,8 @@ void expandTypeMarkers(ModuleContext &module, llvm::Function &function) {
 }
 
 void dropTypeMarkerDeclarations(const llvm::Module &ir) {
-  for (const llvm::StringRef name :
-       {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker})
+  for (const llvm::StringRef name : {CastMarker, MemberMarker, TagMarker,
+                                     MovedMarker, StartsMarker, UnlinksMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())

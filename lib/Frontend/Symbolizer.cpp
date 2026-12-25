@@ -135,6 +135,7 @@ static int answer() {
   return 0;
 }
 
+namespace {
 /// Names the frames of a saved report.
 class Rewriter {
 public:
@@ -238,6 +239,7 @@ private:
   LLVMSymbolizer symbolizer{symbolizerOptions()};
   std::map<std::string, std::uint64_t> bases;
 };
+} // namespace
 
 /// Rewrites a saved report's unnamed frames.
 static int rewrite(llvm::StringRef path) {
@@ -250,13 +252,17 @@ static int rewrite(llvm::StringRef path) {
   Rewriter names;
   const llvm::Regex frame(
       R"(^( +#[0-9]+ 0x[0-9a-f]+ in )[^ ]+ \((.+)\+0x([0-9a-f]+)\)$)");
+  // (The runtime may know a function's name: `at(int const*, int)`.)
+  const llvm::Regex named(
+      R"(^( +#[0-9]+ 0x[0-9a-f]+ in ).+ \((.+)\+0x([0-9a-f]+)\)$)");
   llvm::SmallVector<llvm::StringRef, 0> lines;
   (*buffer)->getBuffer().split(lines, '\n');
   for (std::size_t i = 0; i < lines.size(); ++i) {
     const llvm::StringRef text = lines[i];
     llvm::SmallVector<llvm::StringRef, 4> parts;
     std::uint64_t offset = 0;
-    if (frame.match(text, &parts) && !parts[3].getAsInteger(16, offset)) {
+    if ((frame.match(text, &parts) || named.match(text, &parts)) &&
+        !parts[3].getAsInteger(16, offset)) {
       if (const auto found = names.at(parts[2].str(), offset); !found.empty()) {
         for (const auto &[function, where] : found)
           if (where == Nowhere)

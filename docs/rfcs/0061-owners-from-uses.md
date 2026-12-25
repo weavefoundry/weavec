@@ -357,6 +357,22 @@ written by hand.
     that does not says that the node is taken out through the link that owns it.
     Tests `test/Driver/safe-fix-else.c`, `test/Safe/ownership-both-ways.c`.
 
+11. **`const` for the functions of a table (RFC 0043 §5 rule 3).** A call
+    through a function pointer may change every owner below what it is given,
+    unless the pointer's type takes a pointer to `const`; the errors
+    `owner-path` and `stale-borrow` at such a call now say the type to write
+    and where. Where the unit shows every function that the pointer, or one it
+    is copied to or from, is given, and each only reads what the parameter
+    points to (it loads numbers from it, and compares, passes on as a pointer
+    to `const` or to `...`, or steps the parameter by the pointers it loads),
+    `const` in all those declarations is one likely fix. A function that is
+    given the pointer, or one it loads, is read in turn. Nothing is proposed
+    where the unit shows none, or one that is defined in another file or given
+    to what the unit does not declare. (Where another unit gives the table a
+    function of its own, that unit no longer compiles, and the fix is
+    withdrawn, as every likely one.) Tests `test/Safe/ownership-table.c`,
+    `test/Driver/safe-fix-const.c`.
+
 ## Measured gates
 
 - **G1** The vector: 7 errors before, none after, with 12 edits. The guide's

@@ -94,6 +94,12 @@ Who frees a block. In C++, an owner is an object such as a `std::unique_ptr`, an
 |                     | Field, element, global or local | This pointer is responsible for the block                                                                                                        |
 | `T *WEAVEC_DROPS p` | Parameter                       | The function releases every owner inside `*p` and leaves them null, but not `p` itself. This is the destructor of a struct that the caller keeps |
 
+<!-- since 0.26.0 -->
+
+`weavec_leak(p)` is a function, not an annotation. It takes over the block that `p` owns and returns a plain pointer of the same type, for a block that [lives until the program ends](/guides/safe-c/ownership/#blocks-that-live-until-the-program-ends).
+
+<!-- /since -->
+
 ## C++ only
 
 | Annotation                             | Where                     | Meaning                                                                                                                                                       |

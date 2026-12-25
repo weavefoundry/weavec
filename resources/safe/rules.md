@@ -1964,6 +1964,21 @@ From another file, release the struct on both paths. What it does not own is nul
 
 A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
 
+A block may also live until the program ends. Say so with `weavec_leak`, which gives a plain pointer that any place may hold:
+
+```c accepted
+static const char *scheme = "file://";
+int set_scheme(const char *WEAVEC_NULL_TERMINATED text) {
+  char *copy = strdup(text);
+  if (copy == NULL)
+    return -1;
+  scheme = weavec_leak(copy);
+  return 0;
+}
+```
+
+A global that always owns its block needs none of this: declare it `WEAVEC_OWNED`. Nothing asks you to free it before the program ends.
+
 ### Taking a block out of a field
 
 A local that is loaded from a field only borrows. If the field is then overwritten and nothing takes the block, the block leaks:
@@ -2111,6 +2126,23 @@ void index_clear(struct index *x) {
 
 Here `found` holds references to entries that something else releases. If it owned them, its declaration would say `struct entry *WEAVEC_OWNED *`. A function that only reads the elements takes `struct entry *const *`, which accepts both. A local that does not say, `struct entry **p = list;`, is what it is given.
 
+A block goes back to what made it: what `malloc`, `strdup` and the like return to `free`, and a mapping to `munmap`. A mapping is an owner like any other, and holds nothing where it is equal to `MAP_FAILED`:
+
+```c accepted
+#include <sys/mman.h>
+struct file { unsigned char *WEAVEC_OWNED WEAVEC_COUNTED_BY(size) bytes; size_t size; };
+int file_map(struct file *f, int fd, size_t size) {
+  unsigned char *p = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  if (p == MAP_FAILED)
+    return -1;
+  if (f->bytes)
+    munmap(f->bytes, f->size);
+  f->bytes = p;
+  f->size = size;
+  return 0;
+}
+```
+
 A function pointer's type says what its functions take over:
 
 ```c rejected
@@ -2180,29 +2212,37 @@ If that owner still holds a block, the block is leaked, and the compiler does no
 
 To take a block out, start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned counts if the function marks the parameter it points into `WEAVEC_LIFETIMEBOUND`, and the parameter is not a pointer to `const`. `weavec fix` writes that where the function's body shows it. Otherwise, search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
 
-A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`.
+A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`. A call through a function pointer runs any function, so the pointer's type says it: `int (*run)(const struct entry *e)` in a table of commands that only read. `weavec fix` writes that `const`, in the table and in its functions, where it sees all of them.
+
+Callers rely on that `const`. A function that takes `const struct list *` does not give the list, or a node it finds there, to a function that may change owners, with or without a cast:
+
+```c rejected
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+void cut_after(struct node *n);
+void shorten(const struct list *l) {
+  if (l->head) cut_after(l->head);
+}
+```
 
 ### Lists linked both ways
 
-One link owns the next node, and the link back only refers to a node. The node in the middle is owned by the one before it, so it leaves the list through that link:
+One link owns the next node, and the link back only refers to a node. A node leaves the list through its link back. The compiler tests that the place that is assigned owned this node, and the program stops with `owner-leak` if it did not. From then on `n` owns the block:
 
 ```c accepted
 struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
 struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
-struct node *WEAVEC_OWNED take(struct list *l, const struct node *n) {
-  struct node **link = &l->head;
-  while (*link && *link != n)
-    link = &(*link)->next;
-  struct node *taken = *link;
-  if (!taken)
-    return NULL;
-  *link = taken->next;
-  taken->next = NULL;
-  if (*link)
-    (*link)->prev = taken->prev;
+struct node *WEAVEC_OWNED take(struct list *l, struct node *n) {
+  if (n->prev)
+    n->prev->next = n->next;
   else
-    l->tail = taken->prev;
-  return taken;
+    l->head = n->next;
+  if (n->next)
+    n->next->prev = n->prev;
+  else
+    l->tail = n->prev;
+  n->next = n->prev = NULL;
+  return n;
 }
 void drop_last(struct list *l) {
   if (l->tail)
@@ -2210,7 +2250,7 @@ void drop_last(struct list *l) {
 }
 ```
 
-This walks the list. To take a node out in constant time, keep all nodes in one array that the list owns. Every link is then a plain pointer into it:
+With a fixed capacity, one array may own all nodes. Every link is then a plain pointer into it:
 
 ```c accepted
 struct slot { struct slot *prev, *next; int v; };
@@ -2225,8 +2265,6 @@ void unlink_slot(struct cache *c, struct slot *s) {
   s->prev = s->next = NULL;
 }
 ```
-
-Or make `take` alone `WEAVEC_GUARDED`: it may then go to `n->prev->next`, and is checked when it runs. Nothing changes for its callers.
 
 ### Globals
 
@@ -2597,7 +2635,7 @@ There are three ways to fix it:
 - keep an index in its place;
 - declare the called function's parameter `const`, if it changes nothing.
 
-Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change.
+Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change. That includes a `void *`, such as the context of a callback.
 
 A local struct is followed in the same way, by its `WEAVEC_BORROWED` fields:
 
