@@ -6253,10 +6253,11 @@ private:
             type->getAsCXXRecordDecl());
     return depth < 4 && specialization != nullptr &&
            isLibrary(*specialization) && !kinds.holdsThread(type) &&
-           llvm::any_of(CxxKinds::typeArguments(*specialization),
-                        [&](clang::QualType argument) {
-                          return keepsCallables(argument, depth + 1);
-                        });
+           llvm::any_of(
+               CxxKinds::typeArguments(*specialization),
+               [&](clang::QualType argument) {
+                 return keepsCallables(argument, depth + 1);
+               });
   }
 
   /// A lambda, or a class with a call operator that erases

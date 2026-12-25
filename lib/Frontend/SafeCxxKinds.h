@@ -163,10 +163,11 @@ public:
             type->getAsCXXRecordDecl());
     return depth < 8 && specialization != nullptr &&
            isLibrary(*specialization) &&
-           llvm::any_of(typeArguments(*specialization),
-                        [&](clang::QualType argument) {
-                          return holdsThread(argument, depth + 1);
-                        });
+           llvm::any_of(
+               typeArguments(*specialization),
+               [&](clang::QualType argument) {
+                 return holdsThread(argument, depth + 1);
+               });
   }
 
   /// §3: the thread start `expression` is, with what it gives the thread:

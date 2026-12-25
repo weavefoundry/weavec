@@ -1,7 +1,14 @@
 // `weavec fix` reads every error of a file whose flags have -fweavec-safe,
 // however many there are: Clang's limit of 20 is not a compile that fails.
+// Nor is one the file's flags set, or -Wfatal-errors, for `weavec check` too.
 // RUN: rm -rf %t && mkdir -p %t && cp %s %t/many.c && cd %t
+// RUN: not %weavec check many.c -- -std=c17 -ferror-limit=3 -Wfatal-errors | FileCheck %s --check-prefix=ALL
 // RUN: %weavec fix many.c -- -std=c17 -fweavec-safe | FileCheck %s
+// RUN: cp %s many.c
+// RUN: %weavec fix many.c -- -std=c17 -fweavec-safe -ferror-limit=3 -Wfatal-errors | FileCheck %s
+// RUN: cp %s many.c
+// RUN: %weavec fix many.c -- -std=c17 -fweavec-safe -Xclang -ferror-limit -Xclang 3 | FileCheck %s
+// ALL: weavec: 25 errors from
 #include <stdlib.h>
 #include <weavec.h>
 
