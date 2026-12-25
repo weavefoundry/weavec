@@ -1880,8 +1880,8 @@ public:
   /// (What it returns stays where it is.)
   [[nodiscard]] const OwnFields &
   ownCallables(const clang::CXXRecordDecl &record) {
-    const auto [found, inserted] = ownFields.try_emplace(
-        llvm::cast<clang::CXXRecordDecl>(record.getCanonicalDecl()));
+    const auto [found, inserted] =
+        ownFields.try_emplace(record.getCanonicalDecl());
     if (inserted && record.hasDefinition())
       for (const clang::FieldDecl *field : record.getDefinition()->fields())
         if (ownCallable(*field))
@@ -1894,10 +1894,21 @@ public:
   /// in the unit uses: empty otherwise.
   [[nodiscard]] OwnFields wouldOwn(const clang::CXXRecordDecl &record) {
     OwnFields own;
+    if (!mayPin(record))
+      return own;
+    for (const clang::FieldDecl *field : record.getDefinition()->fields())
+      if (ownCallable(*field, /*ifPinned=*/true))
+        own.insert(field);
+    return own;
+  }
+
+  /// Nothing in the unit copies or moves an object of `record`, a class of
+  /// the program that says nothing of it.
+  [[nodiscard]] static bool mayPin(const clang::CXXRecordDecl &record) {
     const clang::CXXRecordDecl *defined = record.getDefinition();
     if (defined == nullptr || isLibrary(*defined) || pinned(defined) ||
         defined->getIdentifier() == nullptr)
-      return own;
+      return false;
     for (const clang::CXXMethodDecl *method : defined->methods()) {
       const auto *constructor =
           llvm::dyn_cast<clang::CXXConstructorDecl>(method);
@@ -1905,38 +1916,41 @@ public:
                                   : method->isCopyAssignmentOperator() ||
                                         method->isMoveAssignmentOperator()) &&
           (!method->isImplicit() || method->isUsed() || method->isReferenced()))
-        return own;
+        return false;
     }
-    for (const clang::FieldDecl *field : defined->fields())
-      if (ownCallable(*field, /*ifPinned=*/true))
-        own.insert(field);
-    return own;
+    return true;
   }
 
   /// Amendment 83: the fix of a callable that captures `this` and is kept in
   /// a member of its own object, whose class `record` can be copied: its copy
-  /// operations, deleted. Returns the note.
+  /// operations, deleted. Returns the note. `inside`: it keeps, not a callable,
+  /// views into its own parts (amendment 84).
   [[nodiscard]] std::string pin(const clang::CXXRecordDecl &record,
-                                clang::SourceLocation at) {
+                                clang::SourceLocation at, bool inside = false) {
     const std::string name = record.getNameAsString();
-    const std::string deleted[] = {name + "(const " + name + " &) = delete;",
-                                   name + " &operator=(const " + name +
-                                       " &) = delete;"};
-    if (const std::optional<Want> wanted = pinWant(record, deleted);
+    if (const std::optional<Want> wanted = pinWant(record, inside);
         wanted.has_value())
       want(at, *wanted);
-    return "a copy of the '" + name +
-           "' would hold a callable that uses this one, which may be gone: "
+    return "a copy of the '" + name + "' would hold " +
+           (inside ? "views into" : "a callable that uses") +
+           " this one, which may be gone: "
            "delete its copy operations ('" +
-           deleted[0] + " " + deleted[1] + "')";
+           deletedCopies(record) + "')";
+  }
+  [[nodiscard]] static std::string
+  deletedCopies(const clang::CXXRecordDecl &record,
+                llvm::StringRef between = " ") {
+    const std::string name = record.getNameAsString();
+    return name + "(const " + name + " &) = delete;" + between.str() + name +
+           " &operator=(const " + name + " &) = delete;";
   }
 
   /// Whether a lambda in a member function of `record` captures `this`, or one
   /// may in a function the unit does not have the body of: only such a
   /// lambda is kept in a member of its own object.
   [[nodiscard]] bool capturesSelf(const clang::CXXRecordDecl &record) {
-    const auto [found, inserted] = selfCaptures.try_emplace(
-        llvm::cast<clang::CXXRecordDecl>(record.getCanonicalDecl()), false);
+    const auto [found, inserted] =
+        selfCaptures.try_emplace(record.getCanonicalDecl(), false);
     if (!inserted || !record.hasDefinition())
       return found->second;
     const auto captures = [](const clang::Stmt *statement,
@@ -1982,8 +1996,54 @@ public:
           const auto *written = llvm::dyn_cast<clang::FunctionDecl>(declared);
           return written != nullptr && may(*written);
         });
-    return selfCaptures[llvm::cast<clang::CXXRecordDecl>(
-               record.getCanonicalDecl())] = any;
+    return selfCaptures[record.getCanonicalDecl()] = any;
+  }
+
+  /// RFC 0053, amendment 84: what `type` holds that points elsewhere are
+  /// references, pointers and views of `const` objects, not iterators, with
+  /// nothing that hides what it holds: they are as good as the objects are,
+  /// and nobody changes the objects through them.
+  [[nodiscard]] bool plainViews(clang::QualType type, unsigned depth = 0) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (depth > Deepest || holdsErased(type))
+      return false;
+    if (pointerLike(type)) {
+      const clang::QualType pointee = type->getPointeeType();
+      return !pointee.isNull() && pointee.isConstQualified() &&
+             !tracked(pointee);
+    }
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    // (An empty class, a `std::hash<std::string_view>`, holds nothing.)
+    if (record == nullptr || !tracked(type) ||
+        (record->hasDefinition() && record->isEmpty()))
+      return true;
+    if (writesThrough(type) || shared(record) || record->isPolymorphic())
+      return false;
+    if (tableIs(type, "checked"))
+      return true;
+    // (A container's type arguments speak for it; a `std::optional` of a view
+    // is read as a class of the program is, but has no pointer of its own.)
+    const bool library = isLibrary(*record);
+    if (library && !pureView(type)) {
+      const auto *made =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return made != nullptr &&
+             llvm::all_of(typeArguments(*made), [&](clang::QualType each) {
+               return plainViews(each, depth + 1);
+             });
+    }
+    return record->hasDefinition() &&
+           !(library && record->hasAttr<clang::PointerAttr>()) &&
+           llvm::all_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return plainViews(base.getType(), depth + 1);
+                        }) &&
+           llvm::all_of(record->getDefinition()->fields(),
+                        [&](const clang::FieldDecl *field) {
+                          return !(library && pointerLike(field->getType())) &&
+                                 plainViews(field->getType(), depth + 1);
+                        });
   }
 
   /// How deep below an object of `type` one with such a member may first be:
@@ -2305,9 +2365,8 @@ public:
 
   /// The `Want` of `pin`: after the last constructor, or where the public
   /// members start.
-  [[nodiscard]] std::optional<Want>
-  pinWant(const clang::CXXRecordDecl &record,
-          llvm::ArrayRef<std::string> deleted) const {
+  [[nodiscard]] std::optional<Want> pinWant(const clang::CXXRecordDecl &record,
+                                            bool inside) const {
     const clang::SourceManager &sources = ast.getSourceManager();
     const clang::LangOptions &language = ast.getLangOpts();
     const clang::CXXRecordDecl *defined = record.getDefinition();
@@ -2351,8 +2410,7 @@ public:
     std::string text;
     if (last == nullptr)
       text = line + record.getNameAsString() + "() = default;";
-    for (const std::string &each : deleted)
-      text += line + each;
+    text += line + deletedCopies(record, line);
     Want wanted;
     wanted.kind = Want::Kind::Write;
     wanted.declaration = defined;
@@ -2361,10 +2419,10 @@ public:
     wanted.fact = "deleted";
     wanted.insertions.emplace_back(
         clang::Lexer::getLocForEndOfToken(at, 0, sources, language), text);
-    wanted.description = "write '" + deleted[0] + " " + deleted[1] +
-                         "', so that no copy of a '" +
-                         record.getNameAsString() +
-                         "' keeps a callable that uses another one";
+    wanted.description =
+        "write '" + deletedCopies(record) + "', so that no copy of a '" +
+        record.getNameAsString() + "' keeps " +
+        (inside ? "views into" : "a callable that uses") + " another one";
     return wanted;
   }
 
@@ -3559,6 +3617,12 @@ private:
 bool keptInOwnMember(clang::ASTContext &ast, CxxKinds &kinds,
                      const clang::LambdaExpr &lambda,
                      const clang::FieldDecl &field, const RuleReport &report);
+
+/// RFC 0053, amendment 84: checks the default initializer of `field`, a
+/// member of `record`, for a view into another member of the object.
+void checkDefaultView(clang::ASTContext &ast, CxxKinds &kinds,
+                      const clang::CXXRecordDecl &record,
+                      const clang::FieldDecl &field, const RuleReport &report);
 
 /// RFC 0044 §5 to §9, RFC 0046: the flow rules for one safe function's
 /// body (a lambda's too, `lambda` the expression that wrote it). Whether

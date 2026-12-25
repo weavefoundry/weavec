@@ -154,9 +154,11 @@ class Doc {
   std::vector<std::string_view> words;
 
 public:
+  Doc() = default;
+  Doc(Doc &&) = default;
   void parse() {
     // CHECK: error: 'this->words' would point into 'text', a part of the same object [weavec-safe:escape]
-    // CHECK-NEXT: note: an object that points into itself breaks when it is moved: keep in 'words' where the text is ('std::size_t at, size;') and make the view when it is asked for ('std::string_view(text).substr(at, size)'), or keep a 'std::string', a copy
+    // CHECK-NEXT: note: an object that points into itself breaks when it is moved: keep in 'words' where the text is ('std::size_t at, size;') and make the view when it is asked for ('std::string_view(text).substr(at, size)'), or keep a 'std::string', a copy; or, to keep the view, let nothing copy or move a 'Doc' ('Doc(const Doc &) = delete; Doc &operator=(const Doc &) = delete;')
     words.push_back(std::string_view(text).substr(0, 3));
   }
 };

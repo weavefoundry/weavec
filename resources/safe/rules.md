@@ -801,6 +801,55 @@ Parsed parse(std::string text) {
 }
 ```
 
+If the object is never copied or moved, it may keep views of its own parts: in a class that deletes its copy operations, whose functions change no part while a view points into it. `weavec fix` writes the two deleted operations, if that is all that is missing.
+
+```cpp accepted
+class Names {
+public:
+  Names() = default;
+  Names(const Names &) = delete;
+  Names &operator=(const Names &) = delete;
+  int id(std::string_view name) {
+    if (const auto it = ids_.find(name); it != ids_.end())
+      return it->second;
+    names_.emplace_back(name);  // no element of a 'std::deque' moves
+    const int id = static_cast<int>(ids_.size());
+    ids_.emplace(names_.back(), id);
+    return id;
+  }
+  void clear() {
+    ids_.clear();  // first the views, then what they point into
+    names_.clear();
+  }
+private:
+  std::deque<std::string> names_;
+  std::unordered_map<std::string_view, int> ids_;
+};
+```
+
+What the compiler looks for:
+
+- The two members are private, the class has no friends, and the file has the body of each of its functions.
+- The views are of `const` objects: a `std::string_view`, a `std::span<const T>`, a `const T *`, or a container or a struct of them. An iterator is not one, but that of a list, a map or a set may be kept.
+- No function ends what a view points into. A `std::deque`, a list, a map and a set may grow, and so may a `std::vector` of `std::unique_ptr`, for a view of what the pointers own. A function that clears or replaces a part empties the views first (`ids_.clear()`, `rest_ = {}`).
+- No function lets others change the part, or stores a view of it outside the object. It may return one.
+
+```cpp rejected
+class Names {
+public:
+  Names() = default;
+  Names(const Names &) = delete;
+  Names &operator=(const Names &) = delete;
+  void add(std::string_view name) {
+    names_.emplace_back(name);  // moves the names that are there
+    order_.push_back(names_.back());
+  }
+private:
+  std::vector<std::string> names_;
+  std::vector<std::string_view> order_;
+};
+```
+
 #### Returning a borrow that the type does not show
 
 Callers read what a result may borrow from its type. A `std::unique_ptr<Task>` does not say that the task inside refers to `count`, so mark the parameter.

@@ -36,6 +36,7 @@
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Lex/Lexer.h"
@@ -51,6 +52,7 @@
 #include <array>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace weavec::frontend {
 
@@ -243,6 +245,10 @@ struct MemberFacts {
   struct Change {
     Loan object;
     Ends ends = Ends::Into;
+    /// The members of `*this` that hold no view there (amendment 84).
+    llvm::SmallVector<const clang::FieldDecl *, 2> empty;
+    /// Made by another member function of the class, on `*this`.
+    bool byOwn = false;
     bool operator==(const Change &) const = default;
   };
   bool known = false;
@@ -261,6 +267,12 @@ struct MemberFacts {
   /// what the views in `*this` point to.
   llvm::SmallVector<Loan, 2> storedOwn;
   bool storedViews = false;
+  /// Amendment 84: the borrows of parts of `*this`, and of what the views in
+  /// it point to, that it stores outside `*this`, and that it returns.
+  llvm::SmallVector<Loan, 2> leaves;
+  llvm::SmallVector<Loan, 2> given;
+  /// It returns, or stores so, something that hides what it holds.
+  bool hides = false;
 };
 
 using Place = std::pair<const clang::VarDecl *, const clang::FieldDecl *>;
@@ -296,6 +308,9 @@ struct Flow {
   /// A thread may have started on some path (a constructor that started
   /// one is no longer alone with its object).
   bool started = false;
+  /// RFC 0053, amendment 84: the members of `*this` that hold no view, on
+  /// every path: cleared, or not stored in yet by a constructor.
+  llvm::SmallVector<const clang::FieldDecl *, 2> empty;
 };
 
 } // namespace
@@ -318,6 +333,12 @@ struct CalleeFacts {
   /// Whether a function may call a callable in an object it is given
   /// (RFC 0053, amendment 83).
   std::map<const clang::FunctionDecl *, bool> calls;
+  /// Whether a member may keep a view into another (amendment 84), at a depth
+  /// and with what is apart on the way; and why not.
+  std::map<std::tuple<const clang::FieldDecl *, const clang::FieldDecl *,
+                      unsigned, unsigned>,
+           std::pair<bool, std::string>>
+      kept;
 };
 
 static bool join(Flow &into, const Flow &from) {
@@ -372,7 +393,12 @@ static bool join(Flow &into, const Flow &from) {
   llvm::erase_if(into.sent, [&](const clang::VarDecl *variable) {
     return !llvm::is_contained(from.sent, variable);
   });
-  return changed || into.guards.size() != guards || into.sent.size() != sent;
+  const std::size_t empty = into.empty.size();
+  llvm::erase_if(into.empty, [&](const clang::FieldDecl *field) {
+    return !llvm::is_contained(from.empty, field);
+  });
+  return changed || into.guards.size() != guards || into.sent.size() != sent ||
+         into.empty.size() != empty;
 }
 
 static const clang::Expr *strip(const clang::Expr *expression) {
@@ -473,6 +499,19 @@ public:
   void checkOwn(const clang::LambdaExpr &lambda, const clang::FieldDecl &kept) {
     emit = true;
     changesOwn(lambda, kept);
+  }
+
+  /// Checks the default initializer `body` of `field` (amendment 84).
+  void checkDefault(const clang::FieldDecl &field, const clang::Expr &init) {
+    emit = true;
+    Flow flow;
+    flow.reached = true;
+    Value target;
+    target.loans.push_back(
+        {.root = {.kind = RootKind::This, .field = &field}, .depth = 0});
+    (void)pointsIntoItself(target, held(flow, field.getType(), &init),
+                           field.getType(), field.getLocation(),
+                           "'" + field.getNameAsString() + "'");
   }
 
   /// The facts of the member function, for its callers; nothing is reported.
@@ -2485,6 +2524,7 @@ private:
              clang::SourceLocation at, const clang::NamedDecl *by,
              const clang::Expr *with = nullptr,
              llvm::function_ref<bool(const clang::VarDecl &)> only = nullptr) {
+    const bool byOwn = ofObject && ofClass(by);
     if (observed != nullptr)
       for (const Loan &loan : objects.loans) {
         const auto *given =
@@ -2498,10 +2538,17 @@ private:
                        given->getType()->isPointerType()))
           observed->changesGiven = true;
         if (loan.root.kind == RootKind::This && !loan.root.beyond)
-          if (const MemberFacts::Change change{.object = loan, .ends = ends};
+          if (const MemberFacts::Change change{.object = loan,
+                                               .ends = ends,
+                                               .empty = flow.empty,
+                                               .byOwn = byOwn};
               !llvm::is_contained(observed->changes, change))
             observed->changes.push_back(change);
       }
+    // (What changes a member may store in it.)
+    if (!flow.empty.empty() && ends != Ends::Nothing)
+      for (const Loan &loan : objects.loans)
+        fills(flow, loan.root);
     const bool change = why == End::Why::Changed || why == End::Why::Called ||
                         why == End::Why::Reached || why == End::Why::Runs;
     for (auto &[variable, borrow] : flow.borrows) {
@@ -2536,6 +2583,33 @@ private:
         break;
       }
     }
+  }
+
+  /// What the member function `call` calls changes of its object.
+  void changeObject(Flow &flow, const Value &changed, Ends ends,
+                    const Call &call) {
+    ofObject = true;
+    invalidate(flow, changed, ends, End::Why::Changed, call.at, call.method);
+    ofObject = false;
+  }
+  bool ofObject = false;
+
+  /// `by` is another member function of this function's class.
+  [[nodiscard]] bool ofClass(const clang::NamedDecl *by) const {
+    const auto *callee = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(by);
+    const auto *own = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    return callee != nullptr && own != nullptr && !callee->isStatic() &&
+           callee->getParent()->getCanonicalDecl() ==
+               own->getParent()->getCanonicalDecl();
+  }
+
+  /// Amendment 84: something may be stored in what `root` names.
+  static void fills(Flow &flow, const Root &root) {
+    if (root.kind == RootKind::This && !root.beyond)
+      llvm::erase_if(flow.empty, [&](const clang::FieldDecl *field) {
+        return (root.field == nullptr || root.field == field) &&
+               (root.except == nullptr || !root.except->contains(field));
+      });
   }
 
   /// RFC 0053, amendment 51: what the member function `call` calls does to
@@ -2592,7 +2666,9 @@ private:
           now.runs != found.runs || now.changesGiven != found.changesGiven ||
           now.stored.size() != found.stored.size() ||
           now.storedOwn.size() != found.storedOwn.size() ||
-          now.storedViews != found.storedViews;
+          now.storedViews != found.storedViews ||
+          now.leaves.size() != found.leaves.size() ||
+          now.given.size() != found.given.size() || now.hides != found.hides;
       found = std::move(now);
       if (used < mine) {
         // (Only as good as what is known of the function still being read.)
@@ -2616,9 +2692,15 @@ private:
 
   /// Amendment 64: what `source` borrows is stored where `facts` cannot
   /// follow it.
-  void noteStored(const Value &source) {
+  /// `target`: where, if that is known.
+  void noteStored(const Value &source, const Value *target = nullptr) {
     if (observed == nullptr)
       return;
+    if (target == nullptr || target->loans.empty() ||
+        llvm::any_of(target->loans, [](const Loan &loan) {
+          return loan.root.kind != RootKind::This || loan.root.beyond;
+        }))
+      noteOwn(source, observed->leaves);
     for (const Loan &loan : source.loans) {
       if (loan.root.kind == RootKind::This) {
         if (loan.root.beyond)
@@ -2634,6 +2716,13 @@ private:
                               parameter->getFunctionScopeIndex()))
         observed->stored.push_back(parameter->getFunctionScopeIndex());
     }
+  }
+
+  /// Amendment 84: what `value` has of `*this` is added to `into`.
+  static void noteOwn(const Value &value, llvm::SmallVectorImpl<Loan> &into) {
+    for (const Loan &loan : value.loans)
+      if (loan.root.kind == RootKind::This && !llvm::is_contained(into, loan))
+        into.push_back(loan);
   }
 
   /// Amendment 64: `argument` is a view that the body of the function called,
@@ -3852,7 +3941,7 @@ private:
       dropInside(value, target);
     // (`std::exchange(view, text)` assigns what it is given; what erases its
     // contents, `std::exchange(run_, nullptr)`, copies it.)
-    if (assigns && !(kinds.erased(into) && !kinds.view(into)) &&
+    if (assigns && (!kinds.erased(into) || kinds.view(into)) &&
         argument.parameter != nullptr &&
         argument.parameter->getType()->isReferenceType() &&
         expression->isGLValue() && !kinds.tracked(expression->getType()) &&
@@ -4005,7 +4094,7 @@ private:
     if (lent.loans.empty())
       return;
     if (kinds.writesThrough(into))
-      noteStored(lent);
+      noteStored(lent, &target);
     const clang::VarDecl *local = viewLocal(given);
     if (local == nullptr && into->isPointerType())
       if (const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
@@ -4976,7 +5065,7 @@ private:
                      clang::SourceLocation at, const std::string &where,
                      bool viewTarget, clang::QualType into,
                      const std::string &fix = {}, bool pointer = false) {
-    noteStored(source);
+    noteStored(source, &target);
     // RFC 0045, amendment 22: a pointer in a struct (`t = Text{&*name}`) is
     // kept as a plain one is.
     if (!viewTarget && !pointer &&
@@ -5153,13 +5242,282 @@ private:
         if (!iterators.empty() && kinds.keepsOnly(type, iterators))
           continue;
       }
+      const clang::FieldDecl *keeper = keeperIn(target);
+      std::string why;
+      if (keeper != nullptr && !source.shared && staysWith(*keeper, loan, why))
+        continue;
+      if (!emit)
+        return true;
+      const bool pins = why.empty() && keeper != nullptr && !source.shared &&
+                        loan.root.kind == RootKind::This &&
+                        !CxxKinds::pinned(thisClass());
       error(at, rule::Escape,
             where + " would point into " + nameOf(loan.root) +
                 ", a part of the same object",
-            at, besideNote(loan, type, where));
+            at,
+            pins ? kinds.pin(*thisClass(), at, /*inside=*/true)
+                 : besideNote(loan, type, where) +
+                       (why.empty() ? why : "; or, to keep the view, " + why));
       return true;
     }
     return false;
+  }
+
+  /// The one member of the object that `target` is, or is in.
+  [[nodiscard]] static const clang::FieldDecl *keeperIn(const Value &target) {
+    const clang::FieldDecl *keeper =
+        target.loans.empty() ? nullptr : target.loans.front().root.field;
+    return llvm::all_of(
+               target.loans,
+               [&](const Loan &loan) { return loan.root.field == keeper; })
+               ? keeper
+               : nullptr;
+  }
+
+  /// RFC 0053, amendment 84: a view at `loan`, in a member of `*this`, that
+  /// `keeper`, another member, keeps is good as long as the object is: nothing
+  /// copies or moves the object, no function of the class changes what the
+  /// view points into while `keeper` holds one, and none lets a view out of
+  /// `keeper`, or lets others change the member. `why`: what would have to be
+  /// different, if that is one thing the program can do; empty, with false,
+  /// if only the class's copies are left (or nothing helps).
+  [[nodiscard]] bool staysWith(const clang::FieldDecl &keeper, const Loan &loan,
+                               std::string &why) {
+    const clang::FieldDecl *owner = loan.root.field;
+    const clang::CXXRecordDecl *record = thisClass();
+    if (!emit || writtenAs != nullptr || record == nullptr ||
+        owner == nullptr || owner == &keeper ||
+        loan.root.kind != RootKind::This || loan.root.except != nullptr ||
+        owner->getParent() != keeper.getParent() ||
+        record->getCanonicalDecl() !=
+            llvm::cast<clang::CXXRecordDecl>(owner->getParent())
+                ->getCanonicalDecl())
+      return false;
+    if (kinds.callees == nullptr)
+      kinds.callees = std::make_shared<CalleeFacts>();
+    const auto key = std::make_tuple(&keeper, owner, loan.depth,
+                                     static_cast<unsigned>(loan.apart));
+    if (const auto found = kinds.callees->kept.find(key);
+        found != kinds.callees->kept.end()) {
+      why = found->second.second;
+      return found->second.first;
+    }
+    const bool copied = !CxxKinds::pinned(record);
+    if (copied && !CxxKinds::mayPin(*record))
+      why = "let nothing copy or move a '" + record->getNameAsString() +
+            "' ('" + CxxKinds::deletedCopies(*record) + "')";
+    else
+      why = whyNot(*record, keeper, *owner, loan);
+    const bool stays = !copied && why.empty();
+    if (why == NothingHelps)
+      why.clear();
+    kinds.callees->kept[key] = {stays, why};
+    return stays;
+  }
+  static constexpr llvm::StringLiteral NothingHelps = "-";
+
+  /// What of the class keeps `staysWith` from being true; empty if nothing.
+  [[nodiscard]] std::string whyNot(const clang::CXXRecordDecl &record,
+                                   const clang::FieldDecl &keeper,
+                                   const clang::FieldDecl &owner,
+                                   const Loan &loan) {
+    const std::string kept = "'" + keeper.getNameAsString() + "'";
+    const std::string owns = "'" + owner.getNameAsString() + "'";
+    if (!kinds.plainViews(keeper.getType()) ||
+        !kinds.endsPlainly(keeper.getType()) || keeper.isMutable() ||
+        owner.isMutable() || kinds.mutableOwners(owner.getType()) ||
+        CxxKinds::aliased(&record) || kinds.lockedClass(record).lock != nullptr)
+      return NothingHelps.str();
+    // (Another member through which a function could change the owner.)
+    for (const clang::FieldDecl *field : record.fields())
+      if (field != &owner && field != &keeper &&
+          kinds.tracked(field->getType()) &&
+          kinds.writesThrough(field->getType()) &&
+          (field->getType()->getAsCXXRecordDecl() == nullptr ||
+           kinds.mayBorrow(field->getType()->getAsCXXRecordDecl(),
+                           owner.getType())))
+        return NothingHelps.str();
+    if (keeper.getFieldIndex() < owner.getFieldIndex() &&
+        keeper.hasInClassInitializer() &&
+        !makesEmpty(keeper.getInClassInitializer()))
+      return "declare " + owns + " before " + kept;
+    if (owner.getAccess() != clang::AS_private ||
+        keeper.getAccess() != clang::AS_private)
+      return "make " + owns + " and " + kept + " private";
+    if (record.hasFriends())
+      return "let the class have no friends";
+    for (const clang::Decl *declared : record.decls()) {
+      const auto *generic =
+          llvm::dyn_cast<clang::FunctionTemplateDecl>(declared);
+      if (generic != nullptr)
+        declared = generic->getTemplatedDecl();
+      if (const auto *nested = llvm::dyn_cast<clang::CXXRecordDecl>(declared);
+          nested != nullptr && !nested->isImplicit() &&
+          mentions(*nested, keeper, owner))
+        return "let no class in '" + record.getNameAsString() + "' use " +
+               owns + " or " + kept;
+      const auto *written = llvm::dyn_cast<clang::FunctionDecl>(declared);
+      if (written == nullptr || written->isImplicit() || written->isDeleted() ||
+          written->isDefaulted() || written->isPureVirtual())
+        continue;
+      const std::string name = called(written);
+      const clang::FunctionDecl *defined = nullptr;
+      const clang::Stmt *text = written->getBody(defined);
+      if (generic != nullptr || text == nullptr) {
+        // (Another unit may make another function of a template.)
+        const clang::FunctionDecl *pattern =
+            generic != nullptr ? written
+                               : written->getTemplateInstantiationPattern();
+        if (pattern == nullptr || pattern->getBody(defined) == nullptr)
+          return "define " + name +
+                 " in this file, where its body shows "
+                 "that it does not change " +
+                 owns;
+        if (mentions(*defined, keeper, owner))
+          return "use " + owns + " and " + kept + " in no template: " + name;
+        continue;
+      }
+      if (reachesOthers(*defined, record, keeper, owner))
+        return "use " + owns + " and " + kept + " of no other object, as in " +
+               name;
+      const std::optional<MemberFacts> facts = factsOf(*defined);
+      if (!facts.has_value())
+        return NothingHelps.str();
+      for (const MemberFacts::Change &change : facts->changes)
+        if (!change.byOwn && loan.root.overlaps(change.object.root) &&
+            !(change.object.root.field == nullptr && lasting(loan)) &&
+            change.ends != Ends::Iterators &&
+            ended(loan, change.object, change.ends) &&
+            !llvm::is_contained(change.empty, &keeper))
+          return "empty " + kept + " before " + name + " changes " + owns;
+      if (facts->hides)
+        return NothingHelps.str();
+      const auto parts = [&](const Loan &out) {
+        // (The address of the object is nobody's way to a private member.)
+        return (out.root.field == nullptr || out.root.field == &owner ||
+                out.root.field == &keeper) &&
+               (out.root.beyond || out.root.field != nullptr || out.depth != 0);
+      };
+      const auto isOwner = [&](const Loan &out) {
+        return !out.root.beyond && out.root.field == &owner;
+      };
+      for (const Loan &out : facts->leaves) {
+        if (!parts(out))
+          continue;
+        return "let " + name + " store no view of " +
+               (isOwner(out) ? owns : kept) + " outside the object";
+      }
+      // (A caller reads from the type of a view that is returned that it
+      // may point into the object, whose own functions keep it good.)
+      const clang::QualType result = defined->getReturnType();
+      const bool writes = kinds.writesThrough(result) ||
+                          (CxxKinds::pointerLike(result) &&
+                           !result->getPointeeType().isConstQualified());
+      for (const Loan &out : facts->given) {
+        if (!parts(out))
+          continue;
+        if (isOwner(out) && writes)
+          return "let " + name + " give out no way to change " + owns;
+        if (!isOwner(out) &&
+            !(kinds.plainViews(result) && seenBorrowed(result, record)))
+          return "let " + name + " return no part of " + kept;
+      }
+    }
+    return {};
+  }
+
+  /// Whether a caller that reads a result of `type` by its type (`result`)
+  /// has it point into an object of `record`.
+  [[nodiscard]] bool seenBorrowed(clang::QualType type,
+                                  const clang::CXXRecordDecl &record) {
+    const clang::QualType object = ast.getCanonicalTagType(&record);
+    if (CxxKinds::pointerLike(type))
+      return kinds.reaches(object, type->getPointeeType());
+    const clang::CXXRecordDecl *made = type->getAsCXXRecordDecl();
+    return made != nullptr && kinds.mayBorrow(made, object);
+  }
+
+  /// The body of `declared` names one of the two members, or a member of that
+  /// name of an object whose class is not known.
+  [[nodiscard]] static bool mentions(const clang::Decl &declared,
+                                     const clang::FieldDecl &one,
+                                     const clang::FieldDecl &other) {
+    return named(declared, one, other,
+                 [](const clang::Expr *) { return true; });
+  }
+
+  /// The function `defined` names one of the two members of an object that is
+  /// not `*this`, or takes one's address as a member of any.
+  [[nodiscard]] static bool reachesOthers(const clang::FunctionDecl &defined,
+                                          const clang::CXXRecordDecl &record,
+                                          const clang::FieldDecl &one,
+                                          const clang::FieldDecl &other) {
+    return named(defined, one, other, [&](const clang::Expr *base) {
+      return base == nullptr ||
+             !llvm::isa<clang::CXXThisExpr>(base->IgnoreParenImpCasts()) ||
+             base->getType()->getPointeeType()->getAsCXXRecordDecl() ==
+                 nullptr ||
+             base->getType()
+                     ->getPointeeType()
+                     ->getAsCXXRecordDecl()
+                     ->getCanonicalDecl() != record.getCanonicalDecl();
+    });
+  }
+
+  /// Some use of one of the two members in `declared` is `wanted`, asked with
+  /// what it is a member of (null: none, or not seen).
+  [[nodiscard]] static bool
+  named(const clang::Decl &declared, const clang::FieldDecl &one,
+        const clang::FieldDecl &other,
+        llvm::function_ref<bool(const clang::Expr *)> wanted) {
+    struct Finder : clang::RecursiveASTVisitor<Finder> {
+      const clang::FieldDecl &one;
+      const clang::FieldDecl &other;
+      llvm::function_ref<bool(const clang::Expr *)> wanted;
+      bool found = false;
+      Finder(const clang::FieldDecl &one, const clang::FieldDecl &other,
+             llvm::function_ref<bool(const clang::Expr *)> wanted)
+          : one(one), other(other), wanted(wanted) {}
+      [[nodiscard]] static bool shouldVisitTemplateInstantiations() {
+        return true;
+      }
+      [[nodiscard]] static bool shouldVisitImplicitCode() { return true; }
+      [[nodiscard]] bool is(clang::DeclarationName name) const {
+        return name == one.getDeclName() || name == other.getDeclName();
+      }
+      bool VisitMemberExpr(clang::MemberExpr *member) {
+        if (llvm::isa<clang::FieldDecl>(member->getMemberDecl()) &&
+            is(member->getMemberDecl()->getDeclName()))
+          found |= wanted(member->getBase());
+        return !found;
+      }
+      bool VisitDeclRefExpr(clang::DeclRefExpr *reference) {
+        if (llvm::isa<clang::FieldDecl>(reference->getDecl()) &&
+            is(reference->getDecl()->getDeclName()))
+          found |= wanted(nullptr);
+        return !found;
+      }
+      bool VisitCXXDependentScopeMemberExpr(
+          clang::CXXDependentScopeMemberExpr *member) {
+        if (is(member->getMember()))
+          found |= wanted(nullptr);
+        return !found;
+      }
+      // (Every member of an object of the class.)
+      bool VisitDecompositionDecl(clang::DecompositionDecl *bound) {
+        const clang::CXXRecordDecl *record =
+            bound->getType().getNonReferenceType()->getAsCXXRecordDecl();
+        if (record != nullptr &&
+            record->getCanonicalDecl() ==
+                llvm::cast<clang::CXXRecordDecl>(one.getParent())
+                    ->getCanonicalDecl())
+          found |= wanted(nullptr);
+        return !found;
+      }
+    };
+    Finder finder(one, other, wanted);
+    finder.TraverseDecl(const_cast<clang::Decl *>(&declared));
+    return finder.found;
   }
 
   /// RFC 0048, amendment 21: a struct, or a container, with a pointer into
@@ -11731,7 +12089,7 @@ private:
     // (A local that writes through what it holds, `Adds to{&words_}`, may
     // store what it is given there.)
     if (call.object != nullptr && kinds.writesThrough(objectType(call)))
-      noteStored(taken);
+      noteStored(taken, &target);
     // RFC 0053 §5: an assignment of a library object of references (a
     // `std::tuple<V &>`, `std::tie`'s) changes what they refer to; a call
     // that runs a destructor the program wrote (`reset` of an optional of
@@ -11947,11 +12305,9 @@ private:
           runsOwn(call) ? factsOf(call) : std::nullopt;
       if (own.has_value()) {
         for (const MemberFacts::Change &change : own->changes)
-          invalidate(flow, placed(target, change.object), change.ends,
-                     End::Why::Changed, call.at, call.method);
+          changeObject(flow, placed(target, change.object), change.ends, call);
       } else {
-        invalidate(flow, target, Ends::Into, End::Why::Changed, call.at,
-                   call.method);
+        changeObject(flow, target, Ends::Into, call);
       }
       if (runsOwn(call) && (target.reference || target.shared) &&
           (!own.has_value() || !own->changes.empty()))
@@ -11969,22 +12325,23 @@ private:
           CxxKinds::memberIs(*call.method, pointerType(call), "rehashes");
       if (facts.has_value()) {
         for (const MemberFacts::Change &change : facts->changes)
-          invalidate(flow, placed(target, change.object), change.ends,
-                     End::Why::Changed, call.at, call.method);
+          changeObject(flow, placed(target, change.object), change.ends, call);
       } else if (rehashes ||
                  CxxKinds::memberIs(*call.method, pointerType(call), "adds")) {
         invalidate(flow, target, rehashes ? Ends::Iterators : Ends::Nothing,
                    End::Why::Changed, call.at, call.method);
       } else if (!knownEmpty(call, *expression)) {
-        invalidate(flow, target,
-                   onlyMoves(*call.method, pointerType(call)) ? Ends::Elements
-                                                              : Ends::Into,
-                   End::Why::Changed, call.at, call.method);
+        changeObject(flow, target,
+                     onlyMoves(*call.method, pointerType(call)) ? Ends::Elements
+                                                                : Ends::Into,
+                     call);
       }
     }
     if (!referred.loans.empty())
       invalidate(flow, referred, Ends::Into, End::Why::Changed, call.at,
                  call.method);
+    mayFill(flow, call, target);
+    empties(flow, call, target);
     // An iterator that adds what it is given to a container, assigned or
     // passed to an algorithm, changes the container it was made from.
     if (call.callee != nullptr && isLibrary(*call.callee)) {
@@ -13124,10 +13481,14 @@ private:
     const clang::QualType type = function.getReturnType();
     if (expression == nullptr)
       return;
+    if (observed != nullptr && !type->isVoidType() && kinds.holdsErased(type))
+      observed->hides = true;
     Value value;
     if (kinds.tracked(type)) {
       value = held(flow, type, expression);
       observeReturn(value, *expression);
+      if (observed != nullptr)
+        noteOwn(value, observed->given);
     } else if (const clang::VarDecl *keeper =
                    ownObject(returnedName(expression))) {
       // A local that kept what it was passed (§7).
@@ -13368,10 +13729,103 @@ private:
         keptCallable(flow, init, init->getExprLoc(), "an element of an array");
   }
 
+  /// Amendment 84: `init` makes an object that holds nothing: `{}`.
+  [[nodiscard]] static bool makesEmpty(const clang::Expr *init) {
+    init = strip(init);
+    if (const auto *member =
+            llvm::dyn_cast_or_null<clang::CXXDefaultInitExpr>(init))
+      return makesEmpty(member->getExpr());
+    if (init != nullptr)
+      init = strip(init->IgnoreImplicit());
+    if (const auto *list = llvm::dyn_cast_or_null<clang::InitListExpr>(init))
+      return list->getNumInits() == 0;
+    if (const auto *made =
+            llvm::dyn_cast_or_null<clang::CXXConstructExpr>(init)) {
+      if (made->getNumArgs() == 1 &&
+          made->getConstructor()->isCopyOrMoveConstructor())
+        return makesEmpty(made->getArg(0));
+      return llvm::all_of(made->arguments(), [](const clang::Expr *each) {
+        return llvm::isa<clang::CXXDefaultArgExpr>(each);
+      });
+    }
+    return llvm::isa_and_nonnull<clang::ImplicitValueInitExpr,
+                                 clang::CXXScalarValueInitExpr>(init);
+  }
+
+  /// Amendment 84: `call` may store in the members of `*this` it is given a
+  /// way to change: its object, a view or a callable that reaches them, what
+  /// it is passed by reference.
+  void mayFill(Flow &flow, const Call &call, const Value &target) {
+    if (flow.empty.empty())
+      return;
+    const auto all = [&](const Value &value) {
+      for (const Loan &loan : value.loans)
+        fills(flow, loan.root);
+    };
+    if (call.object != nullptr) {
+      if (call.method == nullptr || !call.method->isConst())
+        all(target);
+      if (kinds.tracked(objectType(call)))
+        all(points(flow, call.object));
+    }
+    for (const Call::Argument &argument : call.arguments) {
+      const clang::QualType type = argument.expression->getType();
+      const clang::ParmVarDecl *parameter = argument.parameter;
+      if (argument.expression->isGLValue() &&
+          (parameter == nullptr ||
+           (parameter->getType()->isReferenceType() &&
+            !parameter->getType()->getPointeeType().isConstQualified())))
+        all(object(flow, argument.expression));
+      if (CxxKinds::pointerLike(type) || kinds.tracked(type) ||
+          CxxKinds::anyCallable(type))
+        all(points(flow, argument.expression));
+    }
+  }
+
+  /// Amendment 84: `call` leaves the member of `*this` that `target` is with
+  /// no view in it.
+  void empties(Flow &flow, const Call &call, const Value &target) {
+    if (target.loans.size() != 1 || call.object == nullptr ||
+        call.method == nullptr || !isLibrary(*call.method))
+      return;
+    const Loan &loan = target.loans.front();
+    if (loan.root.kind != RootKind::This || loan.root.beyond ||
+        loan.root.field == nullptr || loan.depth != 0 ||
+        llvm::is_contained(flow.empty, loan.root.field) ||
+        !kinds.tracked(loan.root.field->getType()) ||
+        !clang::ASTContext::hasSameUnqualifiedType(loan.root.field->getType(),
+                                                   objectType(call)))
+      return;
+    const bool resets =
+        CxxKinds::memberIs(*call.method, pointerType(call), "resets") ||
+        call.method->getOverloadedOperator() == clang::OO_Equal;
+    if (resets && llvm::all_of(call.arguments, [](const Call::Argument &each) {
+          return makesEmpty(each.expression);
+        }))
+      flow.empty.push_back(loan.root.field);
+  }
+
   void initialize(Flow &flow, const clang::CXXCtorInitializer &initializer) {
     const clang::FieldDecl *field = initializer.getMember();
     if (field == nullptr || initializer.getInit() == nullptr)
       return;
+    if (!makesEmpty(initializer.getInit()))
+      fills(flow, {.kind = RootKind::This, .field = field});
+    // (A view of a member that was not made yet, of no object.)
+    if (observed != nullptr)
+      if (const MemberFacts::Change change{
+              .object = {.root = {.kind = RootKind::This, .field = field},
+                         .depth = 0},
+              .ends = Ends::Into,
+              .empty = flow.empty};
+          llvm::any_of(field->getParent()->fields(),
+                       [&](const clang::FieldDecl *before) {
+                         return before->getFieldIndex() <
+                                    field->getFieldIndex() &&
+                                kinds.tracked(before->getType()) &&
+                                !llvm::is_contained(flow.empty, before);
+                       }))
+        observed->changes.push_back(change);
     const clang::QualType type = field->getType();
     // RFC 0046 §8: a constructor stores in a member too.
     if (kinds.threadRules && kinds.hides(type))
@@ -13444,8 +13898,12 @@ private:
         }
     } else if (const auto *binary =
                    llvm::dyn_cast<clang::BinaryOperator>(statement)) {
-      if (binary->getOpcode() == clang::BO_Assign)
+      if (binary->getOpcode() == clang::BO_Assign) {
+        if (!flow.empty.empty())
+          for (const Loan &loan : object(flow, binary->getLHS()).loans)
+            fills(flow, loan.root);
         assign(flow, *binary);
+      }
     } else if (const auto *list =
                    llvm::dyn_cast<clang::InitListExpr>(statement)) {
       keptInList(flow, *list);
@@ -13563,6 +14021,13 @@ private:
              .depth = 1});
       flow.borrows[parameter->getCanonicalDecl()] = std::move(borrow);
     }
+    // Amendment 84: (what an initializer stores, `initialize` sees).
+    if (const auto *constructor =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(&function);
+        constructor != nullptr && !constructor->isDelegatingConstructor())
+      for (const clang::FieldDecl *field : constructor->getParent()->fields())
+        if (kinds.tracked(field->getType()))
+          flow.empty.push_back(field);
     return flow;
   }
 
@@ -13671,6 +14136,21 @@ bool checkCxxFlow(clang::ASTContext &ast, CxxKinds &kinds,
                   const clang::FunctionDecl &function, const clang::Stmt &body,
                   const clang::LambdaExpr *lambda, const RuleReport &report) {
   return CxxFlow(ast, kinds, function, body, lambda, report).run();
+}
+
+void checkDefaultView(clang::ASTContext &ast, CxxKinds &kinds,
+                      const clang::CXXRecordDecl &record,
+                      const clang::FieldDecl &field, const RuleReport &report) {
+  const clang::Expr *init = field.getInClassInitializer();
+  if (init == nullptr || field.getType()->isPointerType() ||
+      !kinds.tracked(field.getType()) || kinds.holdsErased(field.getType()))
+    return;
+  // (With no function of its own, not even one the compiler made, nothing
+  // copies an object of the class.)
+  if (record.method_begin() == record.method_end())
+    return;
+  CxxFlow(ast, kinds, **record.method_begin(), *init, nullptr, report)
+      .checkDefault(field, *init);
 }
 
 bool keptInOwnMember(clang::ASTContext &ast, CxxKinds &kinds,

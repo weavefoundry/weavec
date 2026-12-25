@@ -228,7 +228,7 @@ private:
 };
 ```
 
-A `std::vector` moves its elements when it grows, and a `std::string` can hold its characters in itself, so an iterator or a view of one is not kept beside it. Keep an index, or an offset and a length:
+A `std::vector` moves its elements when it grows, and a `std::string` can hold its characters in itself, so an iterator or a view of one is not kept beside it in an object that may be copied or moved. Keep an index, or an offset and a length:
 
 ```cpp rejected escape
 struct Line {
@@ -237,6 +237,36 @@ struct Line {
   void first() { word = std::string_view(text).substr(0, text.find(' ')); }
 };
 ```
+
+### A lexer that owns its text
+
+A class that is never copied or moved can keep views of its own parts, if none of its functions changes a part that a view points into ([the exact rules](/reference/rules/escape/#a-view-beside-what-it-points-into)). To load another text, empty the view first:
+
+```cpp accepted
+class Words {
+public:
+  explicit Words(std::string text) : text_(std::move(text)), rest_(text_) {}
+  Words(const Words &) = delete;
+  Words &operator=(const Words &) = delete;
+
+  std::string_view next() {
+    const std::string_view word = rest_.substr(0, rest_.find(' '));
+    rest_.remove_prefix(std::min(word.size() + 1, rest_.size()));
+    return word;
+  }
+  void load(std::string text) {
+    rest_ = {};
+    text_ = std::move(text);
+    rest_ = text_;
+  }
+
+private:
+  std::string text_;
+  std::string_view rest_;
+};
+```
+
+A table of interned names works in the same way: a `std::deque<std::string>` that only grows, and a map with `std::string_view` keys into it.
 
 ## Callbacks
 

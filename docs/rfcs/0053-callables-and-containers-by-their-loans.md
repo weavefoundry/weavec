@@ -1280,6 +1280,41 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     (`test/Safe/cxx-own-callables.cpp`, `cxx-own-callables-calls.cpp`,
     `cxx-own-callables-changes.cpp`, `test/Driver/safe-fix-copies.cpp`,
     `test/Guards/own-callables.cpp`)
+84. **Views into the object's own parts (amendment 59).** A table of interned
+    names (`std::unordered_map<std::string_view, int>` beside the
+    `std::deque<std::string>` its keys point into) and a lexer that owns the
+    text its views point into are common, and amendment 59 refused both, as a
+    copy of the object points into the original. A view kept in a member T of
+    `*this`, into another member S of it, is accepted if what the unit knows
+    of the class shows that it stays good as long as the object does:
+    - the class is not copied or moved: amendment 83's test;
+    - S and T are private members of the class, it has no friends and is
+      neither aliased nor locked, and no function names S or T of another
+      object, by a pointer to member or by a structured binding; no nested
+      class and no uninstantiated template names them;
+    - T holds views, pointers and references to `const` objects only, no
+      iterators, nothing that hides what it holds, and ends with no code of
+      the program; no other member could change what S owns;
+    - the unit has the body of each function of the class, and each is
+      checked. By amendment 51's facts none makes a change of S that ends the
+      view (a deque, a list, a map or a set grows; so does a vector, for what
+      its `std::unique_ptr`s own), except where T is empty on every path: at
+      the start of a constructor, and after T was cleared or assigned `{}`,
+      until something may store in it again. What a function of the class
+      does through another one on `*this` is that one's to answer for;
+    - none returns a way to change S, or a reference to or an iterator into T,
+      or stores a view of either outside `*this`. A view that is returned is a
+      borrow of the object for the caller, who reads that from its type.
+
+    If only the class's copies are left, `weavec fix` writes the deleted
+    operations (likely); otherwise the note says the first thing that is
+    missing ("empty 'ids_' before 'clear' changes 'names_'"). A default
+    member initializer is checked too, which it was not: `std::string_view
+    view = text;` in a class that is copied was a hole, and so was a member
+    declared before the one it takes a view of.
+    (`test/Safe/cxx-own-views.cpp`, `cxx-own-views-changes.cpp`,
+    `cxx-own-views-callers.cpp`, `test/Driver/safe-fix-copies.cpp`,
+    `test/Guards/own-views.cpp`)
 
 ## Measured gates
 

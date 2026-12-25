@@ -1638,6 +1638,7 @@ private:
       by.run(*field);
       memberInitializer(*field);
       keptDefault(record, *field);
+      checkDefaultView(ast, kinds, record, *field, report);
     }
   }
 
