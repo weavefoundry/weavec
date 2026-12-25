@@ -28,6 +28,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCheckImpl.h"
+#include "SafeTags.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
 
@@ -12024,6 +12025,22 @@ private:
     return e;
   }
 
+  /// Whether the owner at `path` below the struct `whole` is in a member of a
+  /// tagged union that the tests before `whole` say is not the one in use.
+  [[nodiscard]] bool emptyByTag(const clang::Expr &whole,
+                                const Place &path) const {
+    if (path.path.size() < 2 || path.path[0] == StepDeref ||
+        path.path[0] == StepIndex || path.path[1] == StepDeref ||
+        path.path[1] == StepIndex)
+      return false;
+    const std::optional<TaggedUnion> tagged =
+        taggedUnion(*fieldOf(path.path[0]));
+    return tagged && excludedByTag(whole, *tagged, *fieldOf(path.path[1]),
+                                   parents, ast, [](const clang::Stmt *each) {
+                                     return ends(each, /*leaves=*/true);
+                                   });
+  }
+
   /// The owners of the struct `source` move to the one that takes its value.
   /// `at` is that one's path below what `out` describes.
   void takeRecord(Flow &flow, const clang::Expr *source, const Place &at,
@@ -12074,6 +12091,15 @@ private:
         out[below(at, path)] = OwnerState{.bits = StateNull, .since = by};
       return;
     }
+    // Amendment 107: `if (v->type == TEXT) return text(v->as.s); return *v;`.
+    llvm::erase_if(fields, [&](const Place &field) {
+      if (!emptyByTag(*lvalue, field))
+        return false;
+      out[below(at, field)] = OwnerState{.bits = StateNull, .since = by};
+      return true;
+    });
+    if (fields.empty())
+      return;
     // (A tagged union copied apart from its tag is `union-pointer`.)
     if (const auto *member =
             llvm::dyn_cast<clang::MemberExpr>(lvalue->IgnoreParens());
@@ -15141,7 +15167,8 @@ void reportObjects(clang::ASTContext &ast, FixPlanner &fixes) {
       const auto *block = llvm::dyn_cast<clang::CompoundStmt>(statement);
       if (block != nullptr) {
         // What a statement makes, and what the next does with it.
-        for (auto it = block->body_begin(); it != block->body_end(); ++it) {
+        for (const auto *it = block->body_begin(); it != block->body_end();
+             ++it) {
           const clang::Stmt *next =
               std::next(it) == block->body_end() ? nullptr : *std::next(it);
           // (`if (!x) return NULL;` stands between.)

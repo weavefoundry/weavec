@@ -46,6 +46,7 @@ weavec_add_library(
           SafeCxx.cpp
           SafeCxxFlow.cpp
           # RFC 0054: one of several types.
+          SafeTags.cpp
           SafeTypes.cpp
           GuardTypes.cpp
           # RFC 0040 §4.2: weavec symbolize.

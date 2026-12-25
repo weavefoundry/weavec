@@ -1,0 +1,38 @@
+//===- SafeTags.h - What a tested tag says a union holds --------*- C++ -*-===//
+//
+// Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
+// See LICENSE for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// RFC 0043 amendment 107. Not installed.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef WEAVEC_LIB_FRONTEND_SAFETAGS_H
+#define WEAVEC_LIB_FRONTEND_SAFETAGS_H
+
+#include "SafeTypes.h"
+
+#include "llvm/ADT/STLFunctionalExtras.h"
+
+namespace clang {
+class ParentMap;
+class Stmt;
+} // namespace clang
+
+namespace weavec::frontend {
+
+/// Whether the tests just before `whole`, an lvalue that names a struct with
+/// the union `tagged`, say on every way there that its tag has no value that
+/// `member` is for. `leaves`: whether a statement never goes on to the next.
+[[nodiscard]] bool
+excludedByTag(const clang::Expr &whole, const TaggedUnion &tagged,
+              const clang::FieldDecl &member, const clang::ParentMap &parents,
+              const clang::ASTContext &ast,
+              llvm::function_ref<bool(const clang::Stmt *)> leaves);
+
+} // namespace weavec::frontend
+
+#endif // WEAVEC_LIB_FRONTEND_SAFETAGS_H

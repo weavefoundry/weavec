@@ -2046,6 +2046,17 @@ conversion agents reported (S7). They override the body.
     another file is not seen: a global that is not `static` is changed there
     by a function whose body this file does not have. Test
     `test/Safe/ownership-global-named.c`.
+107. **A copy after the tag was tested (§3; RFC 0054).** `if (v->type == TEXT)
+    return text(v->as.s); return *v;`. A tagged union holds an owner only
+    where its tag has a value that the owner's member is for, so a copy of the
+    struct where the tests just before say that it has none of them copies no
+    owner: it moves nothing, needs no way to `*v` that owns, and what takes it
+    owns nothing there. The tests are comparisons of the tag of the same
+    lvalue with constants, joined by `&&`, `||` and `!`: of an `if` that the
+    copy is in, of an `if` before it that is left where it holds, or the
+    labels of a `switch` on the tag that nothing falls into. Between them and
+    the copy stand only such tests and declarations, so nothing changed the
+    struct (`lib/Frontend/SafeTags.cpp`). Test `test/Safe/ownership-by-tag.c`.
 
 ## Measured gates
 
