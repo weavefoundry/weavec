@@ -49,7 +49,7 @@ When you convert a file that is not annotated yet, run `weavec fix <file>` first
 Shapes that the rules accept:
 
 - **Append to a list.** Own the head and the links, and keep the tail a plain pointer that is moved after the store: `end->next = node_new(); end = end->next;`.
-- **Pop a list that is a field or a global.** Take the whole list out, then put the rest back: `struct node *WEAVEC_OWNED top = stack; stack = NULL; if (top) { stack = top->next; top->next = NULL; free(top); }`.
+- **Take a node out of a list.** Write it as plain C: `n = l->head; l->head = n->next; free(n);`, or `if (prev) prev->next = cur->next; else l->head = cur->next; free(cur);`. The local owns the block once the place that held it is assigned, so assign that place before you free the node.
 - **Free a list.** Take each owner out before its node goes: `while (n) { struct node *WEAVEC_OWNED next = n->next; free(n); n = next; }`.
 - **Replace what a field owns.** Free the old block, or move it out, before you store the new one.
 - **Return a second value.** An `int *` or a `struct result *` out parameter is fine. For a pointer that lives in a struct, pass a local's address and store the local.

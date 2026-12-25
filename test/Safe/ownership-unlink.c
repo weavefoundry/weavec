@@ -112,21 +112,25 @@ void both(struct table *t) {
   node_free(a); // expected-error 1+ {{weavec-safe:}}
 }
 
-// What is assigned is still below the block.
-void twice(struct table *t) {
+// What is assigned was below the block, by the name of the place.
+void by_name(struct table *t) {
   struct node *WEAVEC_OWNED *p = &t->head[0];
+  if (!*p)
+    return;
   struct node *WEAVEC_OWNED n = *p;
-  *p = (*p)->next; // expected-error {{'(*p)->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-  free(n->next); // expected-error {{weavec-safe:stale-borrow}}
+  *p = (*p)->next;
   n->next = NULL;
-  node_free(n); // expected-error {{'n' is given up while '*p' still owns its block [weavec-safe:owner-moved]}}
+  node_free(n);
 }
-
-void still_below(struct table *t) {
+void by_name_twice(struct table *t) {
   struct node *WEAVEC_OWNED *p = &t->head[0];
+  if (!*p)
+    return;
   struct node *WEAVEC_OWNED n = *p;
-  *p = (*p)->next; // expected-error {{'(*p)->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-  node_free(n); // expected-error 1+ {{weavec-safe:}}
+  *p = (*p)->next;
+  free(n->next); // expected-error {{'n->next' is used after it was moved into '*p' [weavec-safe:owner-moved]}}
+  n->next = NULL;
+  node_free(n);
 }
 
 // Two names of one slot.

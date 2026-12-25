@@ -1921,26 +1921,30 @@ A function that returns a block declares its result `WEAVEC_OWNED`. A local that
 
 ### Taking a block out of a field
 
-A local that is loaded from a field only borrows. So here `head` still counts as the owner when it is overwritten:
+A local that is loaded from a field only borrows. If the field is then overwritten and nothing takes the block, the block leaks:
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; int v; };
 struct list { struct node *WEAVEC_OWNED head; };
-struct node *WEAVEC_OWNED take(struct list *l) {
+int take(struct list *l) {
   struct node *n = l->head;
+  int v = n ? n->v : 0;
   l->head = NULL;
-  return n;
+  return v;
 }
 ```
 
-Declare the local as the owner, and clear the field in the next statement:
+Once the field is assigned, the block is the local's. Free it, return it or store it somewhere else:
 
 ```c accepted
 struct node { struct node *WEAVEC_OWNED next; int v; };
 struct list { struct node *WEAVEC_OWNED head; };
-struct node *WEAVEC_OWNED take(struct list *l) {
-  struct node *WEAVEC_OWNED n = l->head;
-  l->head = NULL;
+struct node *WEAVEC_OWNED pop(struct list *l) {
+  struct node *n = l->head;
+  if (n) {
+    l->head = n->next;
+    n->next = NULL;
+  }
   return n;
 }
 ```

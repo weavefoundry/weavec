@@ -1463,6 +1463,47 @@ conversion agents reported (S7). They override the body.
     what its argument owns now ends every borrow below such an owner that was
     reached from the same variable; `p` itself stays, as the place is not
     released. Test `test/Safe/ownership-behind.c`.
+34. **A local takes the block of the place it was read from (§2,
+    `owner-source`).** `n = l->head; l->head = n->next; free(n);` is how C
+    pops a list, and `n` had to be `WEAVEC_OWNED`. A pointer local with no
+    annotation, whose address nothing takes, that is read from an owner's
+    place and that the function gives up (releases, passes to an owner's
+    parameter, stores in an owner, returns as one) only after it has assigned
+    that place, is an owner that borrows for now, as in amendment 32. Its
+    borrow remembers the place. When the place is assigned, the block is the
+    local's: the place no longer has it, which is no leak, every other borrow
+    ends, and the value may be read from the block by either name
+    (`l->head = l->head->next;`). The place is one reached through owners
+    alone, a global or a member of one, or an element of an array
+    (`t->slots[i]`) written the same way both times in a block of statements
+    that changes nothing its index reads. The local forgets the place when
+    the place is moved from or passed where it may change, and where paths
+    meet that do not agree on it. As no function has a global to itself (§9),
+    a call of the program ends what is known of one, and so does an
+    assignment of a place that may be the same global by a pointer. A test that
+    finds the local null says it owns nothing. A block given on before its
+    place is assigned (`n->next = cur; l->head = n;`) is accepted where the
+    next statement assigns the place a plain value: no call and no path comes
+    between the two owners of one block. A local that is given up before its
+    place is assigned (`while (n) { next = n->next; free(n); n = next; }
+    l->head = NULL;`) is not one of these; it takes `WEAVEC_OWNED`, which
+    `weavec fix` writes. An owner local also stops being taken for a place
+    that a store through a pointer may have changed, unless its address was
+    taken. Test `test/Safe/ownership-plain.c`.
+35. **The node before (§2).** `prev` and `cur` walk a list, and `if (prev)
+    prev->next = cur->next; else l->head = cur->next; free(cur);` takes a node
+    out. For a local of amendment 34 that is also given its own link
+    (`cur = cur->next`), and the one other local that is given `cur`, the
+    flow keeps two facts: where `prev` is null, `cur` was read from the place
+    the walk started at; where it is not, from the link of `*prev`. `prev =
+    NULL` beside `cur = l->head` starts the first, `prev = cur; cur =
+    cur->next;` the second, anything else that changes either local ends
+    both, and where paths meet each fact holds if it holds on each path that
+    reaches its case. A test of `prev` chooses the fact, and the assignment
+    gives `cur` its block as in amendment 34. Sorted insertion (`n->next =
+    cur; if (prev) prev->next = n; else l->head = n;`) gives the block on in
+    the same way, if both branches assign the place that has it. Test
+    `test/Safe/ownership-plain.c`.
 
 ## Measured gates
 
