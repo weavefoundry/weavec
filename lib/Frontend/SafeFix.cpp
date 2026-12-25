@@ -2153,6 +2153,88 @@ struct FixPlanner::Impl {
                                                               : nullptr;
   }
 
+  /// The places that are `depth` pointers behind what `value` points to, where
+  /// the unit shows them: `*p`, of `p = &t->buckets[i]` and of `p = find(t)`.
+  void placesBehind(const clang::Expr *value, unsigned depth,
+                    const clang::FunctionDecl *function,
+                    std::set<const clang::Decl *> &seen,
+                    std::set<Slot> &found) {
+    const clang::Expr *e = value->IgnoreParenCasts();
+    if (const auto *branch =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
+      placesBehind(branch->getTrueExpr(), depth, function, seen, found);
+      placesBehind(branch->getFalseExpr(), depth, function, seen, found);
+      return;
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      callee = callee == nullptr ? nullptr : callee->getDefinition();
+      if (callee != nullptr)
+        placesReturned(*callee, depth, seen, found);
+      return;
+    }
+    const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
+    const bool below =
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf;
+    const std::optional<Slot> slot =
+        slotOf(below ? address->getSubExpr() : value);
+    if (!slot || slot->second + depth < (below ? 1U : 0U))
+      return;
+    const unsigned at = slot->second + depth - (below ? 1 : 0);
+    const auto *local = llvm::dyn_cast<clang::VarDecl>(slot->first);
+    if (local == nullptr || !local->hasLocalStorage()) {
+      found.insert({slot->first, at});
+      return;
+    }
+    if (at == 0 || local->getType()->isArrayType() || function == nullptr ||
+        !seen.insert(local).second)
+      return;
+    LocalValues values;
+    localValues(function->getBody(), values);
+    for (const clang::Expr *given : values[local])
+      placesBehind(given, at, function, seen, found);
+  }
+
+  void placesReturned(const clang::FunctionDecl &function, unsigned depth,
+                      std::set<const clang::Decl *> &seen,
+                      std::set<Slot> &found) {
+    const clang::FunctionDecl *definition = function.getDefinition();
+    if (definition == nullptr || !seen.insert(definition).second)
+      return;
+    const std::function<void(const clang::Stmt *)> walk =
+        [&](const clang::Stmt *at) {
+          if (at == nullptr)
+            return;
+          if (const auto *leaving = llvm::dyn_cast<clang::ReturnStmt>(at);
+              leaving != nullptr && leaving->getRetValue() != nullptr)
+            placesBehind(leaving->getRetValue(), depth, definition, seen,
+                         found);
+          for (const clang::Stmt *child : at->children())
+            walk(child);
+        };
+    walk(definition->getBody());
+  }
+
+  /// The places that `lvalue` may be: `slotOf`, and what a local that it goes
+  /// through points to.
+  std::set<Slot> slotsOf(const clang::Expr *lvalue,
+                         const clang::FunctionDecl *function) {
+    const std::optional<Slot> slot = slotOf(lvalue);
+    if (!slot)
+      return {};
+    std::set<Slot> found = {*slot};
+    const auto *local = llvm::dyn_cast<clang::VarDecl>(slot->first);
+    if (slot->second == 0 || local == nullptr || !local->hasLocalStorage() ||
+        local->getType()->isArrayType())
+      return found;
+    std::set<const clang::Decl *> seen = {local};
+    LocalValues values;
+    localValues(function->getBody(), values);
+    for (const clang::Expr *given : values[local])
+      placesBehind(given, slot->second, function, seen, found);
+    return found;
+  }
+
   /// Whether no run does both statements: they are in different branches, or
   /// the first one's branch leaves before the second.
   static bool exclusive(const clang::Stmt *first, const clang::Stmt *second,
@@ -2307,8 +2389,8 @@ struct FixPlanner::Impl {
         std::set<const clang::VarDecl *> seen;
         const std::function<void(const clang::Expr *)> follow =
             [&](const clang::Expr *at) {
-              if (const auto slot = slotOf(at))
-                then(*slot);
+              for (const Slot &slot : slotsOf(at, function))
+                then(slot);
               const clang::VarDecl *variable = variableOf(at);
               if (variable != nullptr && seen.insert(variable).second)
                 for (const clang::Expr *given : values[variable])
@@ -2339,9 +2421,9 @@ struct FixPlanner::Impl {
                    assign != nullptr &&
                    assign->getOpcode() == clang::BO_Assign &&
                    assign->getType()->isPointerType()) {
-          if (const auto slot = slotOf(assign->getLHS()))
+          for (const Slot &slot : slotsOf(assign->getLHS(), function))
             stores.push_back(
-                {.to = *slot, .at = assign, .value = assign->getRHS()});
+                {.to = slot, .at = assign, .value = assign->getRHS()});
         }
       });
       // A local that goes along a member goes along what it starts from too.
@@ -2425,6 +2507,20 @@ struct FixPlanner::Impl {
   enum class Standing : std::uint8_t { Owner, Reference, Unknown };
   Standing standing(const Owner &owner, std::string &others) {
     const std::map<Slot, Holder> &all = holding();
+    // (What a function returns a pointer to is what that is.)
+    if (const auto *finder =
+            llvm::dyn_cast<clang::FunctionDecl>(owner.declaration)) {
+      std::set<const clang::Decl *> seen;
+      std::set<Slot> places;
+      placesReturned(*finder, owner.depth, seen, places);
+      const bool refers =
+          !places.empty() && llvm::all_of(places, [&](const Slot &place) {
+            return standing({.declaration = place.first, .depth = place.second},
+                            others) == Standing::Reference;
+          });
+      others.clear();
+      return refers ? Standing::Reference : Standing::Owner;
+    }
     const auto found = all.find({pattern(owner.declaration), owner.depth});
     if (found == all.end())
       return Standing::Owner;
@@ -2934,8 +3030,9 @@ struct FixPlanner::Impl {
           finder != nullptr && owner.depth == 0 && onlyFinds(*finder))
         continue;
       if (std::string others;
-          !llvm::isa<clang::ParmVarDecl, clang::FunctionDecl>(
-              owner.declaration)) {
+          !llvm::isa<clang::ParmVarDecl>(owner.declaration) &&
+          (owner.depth != 0 ||
+           !llvm::isa<clang::FunctionDecl>(owner.declaration))) {
         const Standing stands = standing(owner, others);
         if (stands == Standing::Reference)
           continue;

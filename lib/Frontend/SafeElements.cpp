@@ -116,6 +116,14 @@ public:
         freed.insert(array);
     std::set<clang::VarDecl *> found;
     for (clang::VarDecl *array : freed)
+      if (llvm::any_of(same.members(array), [&](clang::VarDecl *each) {
+            return refers.contains(each);
+          }))
+        for (clang::VarDecl *each : same.members(array))
+          refers.insert(each);
+    std::erase_if(freed,
+                  [&](clang::VarDecl *each) { return refers.contains(each); });
+    for (clang::VarDecl *array : freed)
       for (clang::VarDecl *each : same.members(array))
         if (!elementsOf(*each, ast).isNull())
           found.insert(each);
@@ -169,11 +177,41 @@ private:
           from = call->getArg(i);
     if (clang::VarDecl *other = arrayIn(from))
       same.unionSets(variable, other);
+    if (pointsToReferences(*from))
+      refers.insert(variable);
+  }
+
+  /// Whether `value` points into what a declaration says holds references: a
+  /// member (`&t->buckets[i]`), or what a function returns a pointer into.
+  [[nodiscard]] bool pointsToReferences(const clang::Expr &value) const {
+    clang::QualType element;
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&value)) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      if (callee == nullptr || rowOf(*call).entry != nullptr ||
+          !callee->getReturnType()->isPointerType())
+        return false;
+      element = callee->getReturnType()->getPointeeType();
+    } else if (const auto *address =
+                   llvm::dyn_cast<clang::UnaryOperator>(&value);
+               address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+      const clang::Expr *at = address->getSubExpr()->IgnoreParens();
+      if (!llvm::isa<clang::MemberExpr>(at) &&
+          !(llvm::isa<clang::ArraySubscriptExpr>(at) &&
+            elementRead(at) == nullptr))
+        return false;
+      element = at->getType();
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at))
+        element = member->getMemberDecl()->getType();
+    }
+    return !element.isNull() && element->isPointerType() &&
+           !hasAnnotation(annotationsOf(element, ast), OwnedAnnotation);
   }
 
   const clang::ASTContext &ast;
   llvm::EquivalenceClasses<clang::VarDecl *> same;
   std::set<clang::VarDecl *> freed;
+  /// Those that point into what is declared to hold references.
+  std::set<clang::VarDecl *> refers;
   std::set<const clang::VarDecl *> released;
   std::map<const clang::VarDecl *, unsigned> values;
   std::vector<std::pair<const clang::VarDecl *, clang::VarDecl *>> read;

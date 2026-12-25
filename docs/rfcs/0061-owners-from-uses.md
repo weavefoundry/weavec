@@ -525,6 +525,16 @@ written by hand.
     read included it before, or where the header includes a file that does
     under a condition (`xxhash.h`). Tests `test/Driver/safe-fix-behavior.c`,
     `safe-fix-header.c`.
+36. **A place that a pointer finds (§2).** In an LRU cache a node is in a list,
+    by use, and in the chain of its bucket, where `entry **p = slot(c, key);
+    *p = e;` puts it. The places that hold one block are now followed through
+    such a pointer: `*p` is what `slot` returns a pointer to, an element of
+    `buckets` or a `chain`. The nodes are released along the list, so the list
+    owns them, and the chains, and what `slot` returns a pointer to, are
+    references. And a local pointer to pointers is one to references where it
+    points into what a declaration says holds references, whatever the
+    function then gives away through it (RFC 0043, amendment 29). Test
+    `test/Driver/safe-fix-two-holders.c`.
 
 ## Measured gates
 

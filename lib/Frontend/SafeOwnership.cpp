@@ -15154,8 +15154,11 @@ private:
                 "' out of the place that owns it, and nothing here owns it "
                 "then",
             {},
-            "pass a local variable that points to it, and release the block "
-            "through that, or store it in an owner, after the call");
+            cat("name it by a local first ('",
+                shownType(argument->getType()->getPointeeType(), ast), " *",
+                unusedName("taken"), " = ", text(argument),
+                ";'), pass that, and release the block through it, or store it "
+                "in an owner, after the call"));
       return;
     }
     const Place whole{.root = local};
