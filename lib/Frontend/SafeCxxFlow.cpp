@@ -239,6 +239,8 @@ struct MemberFacts {
   /// It may call, or destroy, a polymorphic object it holds or is given,
   /// which reaches what that was made from (amendment 57).
   bool runs = false;
+  /// It may change what a parameter of its own names or points to.
+  bool changesGiven = false;
 };
 
 using Place = std::pair<const clang::VarDecl *, const clang::FieldDecl *>;
@@ -2136,11 +2138,22 @@ private:
              const clang::Expr *with = nullptr,
              llvm::function_ref<bool(const clang::VarDecl &)> only = nullptr) {
     if (observed != nullptr)
-      for (const Loan &loan : objects.loans)
+      for (const Loan &loan : objects.loans) {
+        const auto *given =
+            llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
+        // (What a member that is a view points to; a parameter taken by value
+        // is the function's own.)
+        if (loan.root.kind == RootKind::This
+                ? loan.root.beyond
+                : given != nullptr &&
+                      (loan.depth != 0 || given->getType()->isReferenceType() ||
+                       given->getType()->isPointerType()))
+          observed->changesGiven = true;
         if (loan.root.kind == RootKind::This && !loan.root.beyond)
           if (const MemberFacts::Change change{.object = loan, .ends = ends};
               !llvm::is_contained(observed->changes, change))
             observed->changes.push_back(change);
+      }
     for (auto &[variable, borrow] : flow.borrows) {
       if (borrow.end.why != End::Why::None ||
           llvm::is_contained(objects.through, variable) ||
@@ -2182,8 +2195,14 @@ private:
          !call.method->hasAttr<clang::FinalAttr>() &&
          !call.method->getParent()->hasAttr<clang::FinalAttr>()))
       return std::nullopt;
+    return factsOf(*call.method);
+  }
+
+  /// The same, of one function.
+  [[nodiscard]] std::optional<MemberFacts>
+  factsOf(const clang::FunctionDecl &callee) {
     const clang::FunctionDecl *definition = nullptr;
-    const clang::Stmt *written = call.method->getBody(definition);
+    const clang::Stmt *written = callee.getBody(definition);
     if (written == nullptr || definition->isDefaulted() ||
         definition->isDependentContext() ||
         llvm::isa<clang::CoroutineBodyStmt>(written) || !kinds.checked ||
@@ -2212,9 +2231,9 @@ private:
           CxxFlow(ast, kinds, *definition, *written, nullptr, report).facts();
       const std::size_t used = callees.reading.back().used;
       callees.reading.pop_back();
-      const bool grew = !now.known ||
-                        now.changes.size() != found.changes.size() ||
-                        now.runs != found.runs;
+      const bool grew =
+          !now.known || now.changes.size() != found.changes.size() ||
+          now.runs != found.runs || now.changesGiven != found.changesGiven;
       found = std::move(now);
       if (used < mine) {
         // (Only as good as what is known of the function still being read.)
@@ -2951,6 +2970,9 @@ private:
         (method != nullptr && method->isVirtual() &&
          !method->hasAttr<clang::FinalAttr>() &&
          !method->getParent()->hasAttr<clang::FinalAttr>()))
+      return false;
+    if (const std::optional<MemberFacts> facts = factsOf(callee);
+        !facts.has_value() || facts->runs)
       return false;
     const clang::ParmVarDecl *parameter = definition->getParamDecl(index);
     // (`std::move(parameter)`, or an owning pointer made from it.)
@@ -4286,6 +4308,79 @@ private:
     return facts.has_value() && !facts->runs;
   }
 
+  /// Amendment 62: a member function, whose body the unit has, that changes
+  /// nothing its object's views, or its parameters, point to.
+  [[nodiscard]] bool leavesPointees(const Call &call) {
+    const std::optional<MemberFacts> facts = factsOf(call);
+    return facts.has_value() && !facts->runs && !facts->changesGiven;
+  }
+
+  /// The same, of a function that is given polymorphic objects.
+  [[nodiscard]] bool leavesGiven(const Call &call) {
+    if (call.callee == nullptr || isLibrary(*call.callee))
+      return false;
+    const std::optional<MemberFacts> facts =
+        llvm::isa<clang::CXXMethodDecl>(call.callee) && call.method != nullptr
+            ? factsOf(call)
+            : factsOf(*call.callee);
+    return facts.has_value() && !facts->runs;
+  }
+
+  /// Amendment 62: a constructor of the program, called in `call` or by the
+  /// library's function that makes an object from its arguments
+  /// (`std::make_unique`, `emplace_back`), may change what a view it is given
+  /// points to, or call or destroy a polymorphic object it is given. (Most
+  /// only keep them.)
+  [[nodiscard]] bool constructorChanges(const Call &call, bool constructs) {
+    if (call.callee == nullptr ||
+        llvm::none_of(call.arguments, [&](const Call::Argument &argument) {
+          return writable(argument.expression->getType());
+        }))
+      return false;
+    const auto changes = [&](const clang::CXXConstructorDecl *constructor) {
+      if (const clang::InheritedConstructor from =
+              constructor->getInheritedConstructor())
+        constructor = from.getConstructor();
+      if (!constructor->isUserProvided() || isLibrary(*constructor))
+        return false;
+      const std::optional<MemberFacts> facts = factsOf(*constructor);
+      return !facts.has_value() || facts->runs || facts->changesGiven;
+    };
+    if (constructs)
+      return changes(llvm::cast<clang::CXXConstructorDecl>(call.callee));
+    const clang::CXXRecordDecl *made = nullptr;
+    if (standardFunction(call, "makes")) {
+      made = call.callee->getReturnType()->getAsCXXRecordDecl();
+    } else if (call.object != nullptr && call.method != nullptr &&
+               CxxKinds::memberIs(*call.method, objectType(call), "makes")) {
+      made = objectType(call)->getAsCXXRecordDecl();
+    }
+    const auto *holder =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(made);
+    if (holder == nullptr || CxxKinds::typeArguments(*holder).empty())
+      return false;
+    // (`std::map<K, V>`: `emplace` and `try_emplace` make a V, of all but the
+    // key.)
+    return llvm::any_of(
+        CxxKinds::typeArguments(*holder), [&](clang::QualType type) {
+          const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+          if (record == nullptr || !record->hasDefinition() ||
+              isLibrary(*record))
+            return false;
+          return llvm::any_of(
+              record->getDefinition()->ctors(),
+              [&](const clang::CXXConstructorDecl *constructor) {
+                return constructor->getMinRequiredArguments() <=
+                           call.arguments.size() &&
+                       (constructor->isVariadic() ||
+                        call.arguments.size() <=
+                            constructor->getNumParams() + 1) &&
+                       !constructor->isCopyOrMoveConstructor() &&
+                       changes(constructor);
+              });
+        });
+  }
+
   /// `call` may call a function of a polymorphic object, or destroy one.
   [[nodiscard]] bool runsHeld(const Call &call) {
     const auto held = [&](clang::QualType type) {
@@ -4303,7 +4398,7 @@ private:
                                           clause);
                                     }))))
       return true;
-    return (!library || call.object == nullptr) &&
+    return (!library || call.object == nullptr) && !leavesGiven(call) &&
            llvm::any_of(call.arguments, [&](const Call::Argument &argument) {
              return held(argument.expression->getType()) &&
                     (!library || changedBy(call, argument) != Change::Nothing);
@@ -8914,13 +9009,17 @@ private:
                      }))));
     if (program)
       changesGlobals(flow, call.at, call.callee);
-    if (constructs)
-      return;
-    if (observed != nullptr && !observed->runs && runsHeld(call))
+    const bool made = constructorChanges(call, constructs);
+    if (observed != nullptr && !observed->runs &&
+        (made || (!constructs && runsHeld(call))))
       observed->runs = true;
-    fillsViews(flow, call);
-    elements(flow, call);
-    if (call.callee != nullptr && isLibrary(*call.callee) &&
+    if (constructs && !made)
+      return;
+    if (!constructs) {
+      fillsViews(flow, call);
+      elements(flow, call);
+    }
+    if (call.callee != nullptr && isLibrary(*call.callee) && !made &&
         (!givenCallable || (algorithm(call) && passesConst(call))))
       return;
     // (Only what an object the view leads to may own.)
@@ -8930,21 +9029,26 @@ private:
       };
     };
     for (const Call::Argument &argument : call.arguments)
-      if (writable(argument.expression->getType()))
-        invalidate(flow,
-                   deepen(flow, onlyPolymorphic(argument.expression->getType())
-                                    ? known(flow, argument.expression)
-                                    : points(flow, argument.expression)),
-                   Ends::Into, End::Why::Reached, call.at, call.callee,
-                   argument.expression,
-                   through(argument.expression->getType()));
+      if (writable(argument.expression->getType()) &&
+          !(onlyPolymorphic(argument.expression->getType()) && !made &&
+            leavesGiven(call)))
+        invalidate(
+            flow,
+            deepen(flow,
+                   onlyPolymorphic(argument.expression->getType()) &&
+                           !(constructs && argument.expression->isPRValue())
+                       ? known(flow, argument.expression)
+                       : points(flow, argument.expression)),
+            Ends::Into, End::Why::Reached, call.at, call.callee,
+            argument.expression, through(argument.expression->getType()));
     if (writesThroughObject(call) && !leavesHeld(call)) {
       Value reached;
       if (llvm::isa<clang::CXXThisExpr>(call.object->IgnoreParenImpCasts())) {
         // RFC 0044 amendment 3 stands for a `const` member function of the
         // class's own: what its reference members name is a root of the
         // function's own. One that is not `const` may change it.
-        if (!call.method->isConst() && !onlyPolymorphic(objectType(call)))
+        if (!call.method->isConst() && !onlyPolymorphic(objectType(call)) &&
+            !leavesPointees(call))
           reached.add(
               {.root = {.kind = RootKind::This, .beyond = true}, .depth = 0});
       } else {
