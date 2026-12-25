@@ -396,6 +396,12 @@ enum { WeavecRtNewArray = 1, WeavecRtNewNothrow = 2 };
 WEAVEC_RT_API void *__weavec_rt_new_typed(size_t size,
                                           struct __weavec_rt_type *type,
                                           unsigned how);
+/* RFC 0041 amendment 20: the result of a safe C function points to a local
+ * of its own, or holds a pointer that does (`stack-escape`); `local` is empty
+ * for a compound literal. */
+WEAVEC_RT_API void
+__weavec_rt_local_escape(const char *function, const char *local,
+                         const struct __weavec_rt_site *site);
 /* RFC 0045 (Y4): a safe function's result `address` points into its own
  * frame, or a frame it called (`stack-escape`). */
 WEAVEC_RT_API void __weavec_rt_frame_escape(uintptr_t address,
@@ -1172,7 +1178,7 @@ void weavecRtSymbolize(const uintptr_t *pcs, unsigned count,
 /* The library's interface version (libweavec_rt.so.<abi>,
  * libweavec_rt.<abi>.dylib), raised whenever an entry point, the shadow
  * encoding or a site record changes. */
-#define WEAVEC_RT_ABI 54
+#define WEAVEC_RT_ABI 55
 
 /*===-- Internal -----------------------------------------------------------===*/
 

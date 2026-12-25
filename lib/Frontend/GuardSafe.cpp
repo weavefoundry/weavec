@@ -343,6 +343,25 @@ static llvm::Instruction *afterAllocas(llvm::Instruction *at) {
 // Locals placed on the heap (§6)
 //===----------------------------------------------------------------------===//
 
+/// Whether the pointer `call` returns may point into what its arguments point
+/// to: a function of the library table that gives no block of its own and no
+/// string it keeps (`strchr`, `memcpy`, `strcpy`).
+static bool intoArgument(const llvm::CallBase &call) {
+  const llvm::Function *callee = call.getCalledFunction();
+  if (callee == nullptr || !call.getType()->isPointerTy())
+    return false;
+  // (Clang's name for a header's own definition: glibc's fortified
+  // `strcpy`.)
+  llvm::StringRef name = libraryName(callee->getName());
+  if (!name.consume_back(".inline") && !callee->isDeclarationForLinker())
+    return false;
+  const std::optional<core::LibraryMatch> match =
+      core::LibrarySpec::shipped().lookup(name, call.arg_size());
+  return match && match->entry != nullptr && !match->entry->owned &&
+         !match->entry->resultString && !match->entry->resultBytes &&
+         !match->entry->resultTable;
+}
+
 /// Whether the address of `alloca` may outlive its scope.
 static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
                        Scopes &scopes) {
@@ -406,6 +425,11 @@ static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
         if (call->isCallee(&use))
           return true;
         const unsigned index = call->getArgOperandNo(&use);
+        // RFC 0056 amendment 29: a member's pointer is the local's.
+        if (checkedObject(*call) || intoArgument(*call)) {
+          derive(call);
+          continue;
+        }
         // The callee writes its result there and keeps nothing.
         if (call->paramHasAttr(index, llvm::Attribute::StructRet))
           continue;
@@ -440,6 +464,297 @@ static std::string localName(const llvm::AllocaInst &alloca) {
     return alloca.getName().str();
   return "a local";
 }
+
+/// The name of `alloca` in the source: a parameter's without Clang's
+/// suffix, "" for a temporary.
+static llvm::StringRef sourceName(const llvm::AllocaInst &alloca) {
+  llvm::StringRef name = alloca.getName();
+  name.consume_back(".addr");
+  return name.contains('.') ? "" : name;
+}
+
+/// Whether nothing happens at `instruction` that could tell when a scope
+/// that ends before it, `ended`'s, ended: the end of another, a load of
+/// another local or arithmetic. (A load through a pointer could: it may
+/// read `ended`.)
+static bool quiet(const llvm::Instruction &instruction,
+                  const llvm::Value *ended) {
+  const auto own = [&](const llvm::Value *pointer) {
+    const llvm::Value *at = llvm::getUnderlyingObject(pointer);
+    return at != ended && llvm::isa<llvm::AllocaInst>(at);
+  };
+  if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction))
+    return own(load->getPointerOperand());
+  if (const auto *intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction))
+    return intrinsic->isLifetimeStartOrEnd() ||
+           intrinsic->isDebugOrPseudoInst() ||
+           (llvm::isa<llvm::MemTransferInst>(intrinsic) &&
+            own(llvm::cast<llvm::MemTransferInst>(intrinsic)->getRawSource()));
+  // (RFC 0054 §1.3: the records of the frame's locals end too.)
+  if (const auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+      call != nullptr && call->getCalledFunction() != nullptr &&
+      call->getCalledFunction()->getName() == "__weavec_rt_frame_pop")
+    return true;
+  return !llvm::isa<llvm::CallBase, llvm::StoreInst, llvm::AtomicRMWInst,
+                    llvm::AtomicCmpXchgInst, llvm::FenceInst>(instruction) &&
+         (!instruction.isTerminator() ||
+          llvm::isa<llvm::ReturnInst, llvm::UncondBrInst, llvm::SwitchInst,
+                    llvm::CondBrInst>(instruction));
+}
+
+/// Where the code from `at` goes when it does nothing before the function
+/// returns: every path of it (`All`), some (`Some`: the switch of a cleanup
+/// that a `return` shares with the scope's other exits), or none.
+namespace {
+enum class Returns : std::uint8_t { None, Some, All };
+} // namespace
+static Returns returnsFrom(const llvm::Instruction &at,
+                           const llvm::Value *ended, unsigned depth = 0) {
+  if (depth > 8)
+    return Returns::None;
+  for (const llvm::Instruction *next = &at; next != nullptr;
+       next = next->getNextNode()) {
+    if (!quiet(*next, ended))
+      return Returns::None;
+    if (!next->isTerminator())
+      continue;
+    if (llvm::isa<llvm::ReturnInst>(next))
+      return Returns::All;
+    bool all = true;
+    bool some = false;
+    for (const llvm::BasicBlock *successor : llvm::successors(next)) {
+      const Returns each = returnsFrom(successor->front(), ended, depth + 1);
+      all = all && each == Returns::All;
+      some = some || each != Returns::None;
+    }
+    if (!some)
+      return Returns::None;
+    return all ? Returns::All : Returns::Some;
+  }
+  return Returns::None;
+}
+
+/// A local placed on the heap is released where its scope ends. On the way
+/// to a `return` that is the return itself, so that a result that points to
+/// the local is compared with a block that is still its own (`leaves`): the
+/// end of the scope `end` is moved to the paths that go on, when some only
+/// return.
+static void endAtReturns(llvm::IntrinsicInst &end, unsigned depth = 0) {
+  const llvm::Value *ended = end.getArgOperand(0)->stripPointerCasts();
+  const Returns returns = returnsFrom(*end.getNextNode(), ended);
+  if (returns == Returns::None || depth > 8)
+    return;
+  if (returns == Returns::All) {
+    end.eraseFromParent();
+    return;
+  }
+  llvm::Instruction *branch = end.getParent()->getTerminator();
+  llvm::SmallPtrSet<llvm::BasicBlock *, 4> seen;
+  llvm::SmallVector<llvm::BasicBlock *, 4> successors(llvm::successors(branch));
+  for (llvm::BasicBlock *successor : successors) {
+    if (!seen.insert(successor).second ||
+        returnsFrom(successor->front(), ended) == Returns::All)
+      continue;
+    // (Two edges of a switch to one block stay one.)
+    llvm::BasicBlock *before = llvm::BasicBlock::Create(
+        end.getContext(), "", end.getFunction(), successor);
+    // The block owns its branch.
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
+    llvm::UncondBrInst::Create(successor, before);
+    for (llvm::PHINode &phi : successor->phis()) {
+      llvm::Value *value = phi.getIncomingValueForBlock(branch->getParent());
+      while (phi.getBasicBlockIndex(branch->getParent()) >= 0)
+        phi.removeIncomingValue(branch->getParent(),
+                                /*DeletePHIIfEmpty=*/false);
+      phi.addIncoming(value, before);
+    }
+    branch->replaceSuccessorWith(successor, before);
+    auto *moved = llvm::cast<llvm::IntrinsicInst>(end.clone());
+    moved->insertBefore(before->getTerminator()->getIterator());
+    if (successor->getSinglePredecessor() != nullptr) {
+      moved->moveBefore(successor->getFirstInsertionPt());
+      endAtReturns(*moved, depth + 1);
+    }
+  }
+  end.eraseFromParent();
+}
+
+namespace {
+
+/// What the results of a function say of its locals placed on the heap
+/// (RFC 0041 §6): one that points to a local is `stack-escape`, in both
+/// builds.
+class Results {
+public:
+  Results(ModuleContext &module, llvm::Function &function)
+      : module(module), function(function) {
+    for (llvm::BasicBlock &block : function)
+      if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator()))
+        returns.push_back(ret);
+  }
+
+  /// Before `alloca` is replaced: for each return, whether its result was
+  /// made from the local's address, which a scope that ended may no longer
+  /// say (null: it was not).
+  llvm::SmallVector<llvm::Value *, 4> madeFrom(llvm::AllocaInst &alloca) {
+    made.clear();
+    made[&alloca] = llvm::ConstantInt::getTrue(module.context);
+    llvm::SmallVector<llvm::Value *, 4> out;
+    for (const llvm::ReturnInst *ret : returns) {
+      llvm::Value *value = ret->getReturnValue();
+      llvm::Value *from = value != nullptr && value->getType()->isPointerTy()
+                              ? madeOf(value)
+                              : nullptr;
+      const auto *constant = llvm::dyn_cast_or_null<llvm::ConstantInt>(from);
+      out.push_back(constant != nullptr && constant->isZero() ? nullptr : from);
+    }
+    return out;
+  }
+
+  /// Before the block in `slot`, of `bytes`, is released at the return
+  /// `index`: the pointers of the result do not point into it.
+  void leaves(std::size_t index, llvm::Value *slot, std::uint64_t bytes,
+              llvm::Value *derived, llvm::StringRef local) {
+    llvm::ReturnInst *ret = returns[index];
+    llvm::IRBuilder<> builder(ret);
+    llvm::Value *inside = derived;
+    // (The local's own address: every return of it is one.)
+    const bool always =
+        derived != nullptr && llvm::isa<llvm::Constant>(derived);
+    llvm::Value *block = nullptr;
+    const auto compare = [&](llvm::Value *pointer) {
+      if (llvm::isa<llvm::Constant>(pointer))
+        return;
+      if (block == nullptr)
+        block = builder.CreatePtrToInt(builder.CreateLoad(module.ptr, slot),
+                                       module.i64);
+      llvm::Value *in = builder.CreateAnd(
+          builder.CreateICmpULT(
+              builder.CreateSub(builder.CreatePtrToInt(pointer, module.i64),
+                                block),
+              llvm::ConstantInt::get(module.i64, bytes)),
+          builder.CreateIsNotNull(block));
+      inside = inside != nullptr ? builder.CreateOr(inside, in) : in;
+    };
+    llvm::Value *value = ret->getReturnValue();
+    if (!always && value != nullptr && value->getType()->isPointerTy())
+      compare(value);
+    // A struct's pointers, wherever the ABI returns it.
+    else if (!always)
+      for (const std::uint64_t offset : resultPointers()) {
+        if (value != nullptr) {
+          if (llvm::Value *pointer = wordAt(builder, value, offset))
+            compare(pointer);
+          continue;
+        }
+        for (llvm::Argument &argument : function.args())
+          if (argument.hasStructRetAttr())
+            compare(builder.CreateLoad(module.ptr,
+                                       builder.CreateConstInBoundsGEP1_64(
+                                           module.i8, &argument, offset)));
+      }
+    if (inside == nullptr)
+      return;
+    llvm::Instruction *then = llvm::SplitBlockAndInsertIfThen(
+        inside, ret->getIterator(), /*Unreachable=*/false,
+        llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
+    llvm::IRBuilder<> slow(then);
+    slow.CreateCall(
+        module.runtime("local_escape",
+                       llvm::FunctionType::get(
+                           llvm::Type::getVoidTy(module.context),
+                           {module.ptr, module.ptr, module.ptr}, false)),
+        {module.text(llvm::demangle(function.getName())), module.text(local),
+         module.site(ret->getDebugLoc(), 0)});
+  }
+
+  [[nodiscard]] std::size_t count() const { return returns.size(); }
+
+private:
+  ModuleContext &module;
+  llvm::Function &function;
+  std::vector<llvm::ReturnInst *> returns;
+  llvm::DenseMap<const llvm::Value *, llvm::Value *> made;
+
+  /// An `i1`: whether `value` is made from the local's address by
+  /// arithmetic, on the path that ran.
+  llvm::Value *madeOf(llvm::Value *value) {
+    if (const auto found = made.find(value); found != made.end())
+      return found->second;
+    llvm::Value *no = llvm::ConstantInt::getFalse(module.context);
+    made[value] = no;
+    if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(value))
+      return made[value] = madeOf(gep->getPointerOperand());
+    if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value);
+        call != nullptr && checkedObject(*call))
+      return made[value] = madeOf(call->getArgOperand(0));
+    if (auto *select = llvm::dyn_cast<llvm::SelectInst>(value)) {
+      llvm::Value *yes = madeOf(select->getTrueValue());
+      llvm::Value *otherwise = madeOf(select->getFalseValue());
+      if (yes == no && otherwise == no)
+        return no;
+      return made[value] = llvm::IRBuilder<>(select).CreateSelect(
+                 select->getCondition(), yes, otherwise);
+    }
+    if (auto *phi = llvm::dyn_cast<llvm::PHINode>(value)) {
+      llvm::PHINode *own = llvm::IRBuilder<>(phi).CreatePHI(
+          llvm::Type::getInt1Ty(module.context), phi->getNumIncomingValues());
+      made[value] = own;
+      for (unsigned i = 0; i < phi->getNumIncomingValues(); ++i)
+        own->addIncoming(madeOf(phi->getIncomingValue(i)),
+                         phi->getIncomingBlock(i));
+      return own;
+    }
+    return no;
+  }
+
+  /// Where the function's result, a struct, has pointers.
+  [[nodiscard]] llvm::ArrayRef<std::uint64_t> resultPointers() const {
+    llvm::StringRef name = function.getName();
+    name.consume_back(".weavec.safe");
+    const auto found = module.options.safe->resultPointers.find(name);
+    if (found == module.options.safe->resultPointers.end())
+      return {};
+    return found->second;
+  }
+
+  /// The pointer at byte `offset` of `value`, a struct as the ABI returns it
+  /// (its memory's layout): one of its pointers, or a word of the integers
+  /// that hold it (AArch64's `[2 x i64]`). Null if it has none there.
+  llvm::Value *wordAt(llvm::IRBuilder<> &builder, llvm::Value *value,
+                      std::uint64_t offset) const {
+    llvm::Type *type = value->getType();
+    if (type->isPointerTy())
+      return offset == 0 ? value : nullptr;
+    if (auto *structure = llvm::dyn_cast<llvm::StructType>(type)) {
+      const llvm::StructLayout *layout =
+          module.layout.getStructLayout(structure);
+      if (offset >= layout->getSizeInBytes().getFixedValue())
+        return nullptr;
+      const unsigned index = layout->getElementContainingOffset(offset);
+      return wordAt(builder, builder.CreateExtractValue(value, index),
+                    offset - layout->getElementOffset(index).getFixedValue());
+    }
+    if (const auto *array = llvm::dyn_cast<llvm::ArrayType>(type)) {
+      const std::uint64_t stride =
+          module.layout.getTypeAllocSize(array->getElementType())
+              .getFixedValue();
+      if (offset / stride >= array->getNumElements())
+        return nullptr;
+      return wordAt(builder,
+                    builder.CreateExtractValue(
+                        value, static_cast<unsigned>(offset / stride)),
+                    offset % stride);
+    }
+    if (!type->isIntegerTy() || type->getIntegerBitWidth() < (offset + 8) * 8)
+      return nullptr;
+    return builder.CreateIntToPtr(
+        builder.CreateTrunc(builder.CreateLShr(value, offset * 8), module.i64),
+        module.ptr);
+  }
+};
+
+} // namespace
 
 /// Replaces `alloca` by a block of the runtime's heap for each of its
 /// scopes, released when the scope (or the function) ends. RFC 0048 §5.1:
@@ -544,6 +859,11 @@ static void placeOnHeap(ModuleContext &module, llvm::Function &function,
     builder.CreateStore(llvm::ConstantPointerNull::get(module.ptr), slot);
   };
 
+  // Safe C: a result does not point to the local.
+  Results results(module, function);
+  llvm::SmallVector<llvm::Value *, 4> made;
+  if (!module.options.safe->cxx)
+    made = results.madeFrom(alloca);
   std::vector<llvm::IntrinsicInst *> lifetimes;
   std::vector<llvm::Use *> uses;
   for (llvm::Use &use : alloca.uses()) {
@@ -573,6 +893,13 @@ static void placeOnHeap(ModuleContext &module, llvm::Function &function,
     else
       releaseAt(builder);
   }
+  const auto *length = llvm::dyn_cast<llvm::ConstantInt>(alloca.getArraySize());
+  const std::uint64_t bytes =
+      (length != nullptr ? length->getZExtValue() : 1) *
+      module.layout.getTypeAllocSize(alloca.getAllocatedType()).getFixedValue();
+  for (std::size_t i = 0; i < made.size(); ++i)
+    results.leaves(i, slot, std::max<std::uint64_t>(bytes, 1), made[i],
+                   sourceName(alloca));
   for (llvm::BasicBlock &block : function)
     if (llvm::isa<llvm::ReturnInst>(block.getTerminator())) {
       llvm::IRBuilder<> builder(block.getTerminator());
@@ -801,6 +1128,15 @@ void prepareSafe(ModuleContext &module, llvm::Function &function) {
           alloca != nullptr && !module.options.safe->cxx &&
           mayOutlive(module, *alloca, scopes))
         outliving.push_back(alloca);
+  std::vector<llvm::IntrinsicInst *> ends;
+  for (llvm::AllocaInst *alloca : outliving)
+    for (llvm::User *user : alloca->users())
+      if (auto *intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(user);
+          intrinsic != nullptr &&
+          intrinsic->getIntrinsicID() == llvm::Intrinsic::lifetime_end)
+        ends.push_back(intrinsic);
+  for (llvm::IntrinsicInst *end : ends)
+    endAtReturns(*end);
   for (llvm::AllocaInst *alloca : outliving)
     placeOnHeap(module, function, *alloca);
   splitEntry(module, function);
@@ -1161,6 +1497,25 @@ private:
     return nullptr;
   }
 
+  /// RFC 0057 §4.2: the extent of the library's table `value`, a pointer
+  /// loaded from what a row's `ptr:table(M, N)` result points to, is into.
+  static std::optional<core::LibTable> libraryTable(const llvm::Value *value) {
+    const auto *load = llvm::dyn_cast<llvm::LoadInst>(value);
+    const auto *call =
+        load != nullptr && load->getType()->isPointerTy()
+            ? llvm::dyn_cast<llvm::CallInst>(load->getPointerOperand())
+            : nullptr;
+    const llvm::Function *callee =
+        call != nullptr ? call->getCalledFunction() : nullptr;
+    if (callee == nullptr || !callee->isDeclarationForLinker())
+      return std::nullopt;
+    const std::optional<core::LibraryMatch> match =
+        core::LibrarySpec::shipped().lookup(libraryName(callee->getName()),
+                                            call->arg_size());
+    return match && match->entry != nullptr ? match->entry->resultTable
+                                            : std::nullopt;
+  }
+
   /// Whether `value` has bounds of its own: a validated parameter, a local,
   /// a global the unit defines, an allocation, or a call whose result the
   /// table bounds; in a typed function also a pointer loaded from a field
@@ -1177,7 +1532,7 @@ private:
       return alloca->getAllocatedType()->isSized();
     if (llvm::isa<llvm::GlobalVariable>(value))
       return globalSize(value).has_value();
-    if (boundedField(value) != nullptr)
+    if (boundedField(value) != nullptr || libraryTable(value))
       return true;
     // RFC 0054 §2.2: a checked conversion's object.
     if (checkedObject(*value))
@@ -1302,7 +1657,7 @@ private:
     if (foundRoots.contains(value))
       return known[value] = ask(value);
     if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value)) {
-      const std::uint64_t size = *globalSize(global);
+      const std::uint64_t size = globalSize(global).value_or(0);
       constantSizes[value] = {.bytes = size, .mayBeNull = false};
       Bounds bounds{
           .lo = global,
@@ -1325,6 +1680,19 @@ private:
           llvm::ConstantInt::get(module.i64, element));
       return known[value] = {.lo = alloca,
                              .hi = builder.CreateGEP(module.i8, alloca, bytes)};
+    }
+    if (const std::optional<core::LibTable> extent = libraryTable(value)) {
+      llvm::IRBuilder<> builder(
+          llvm::cast<llvm::LoadInst>(value)->getNextNode());
+      return known[value] = {
+                 .lo = builder.CreateGEP(
+                     module.i8, value,
+                     llvm::ConstantInt::getSigned(
+                         module.i64,
+                         -static_cast<std::int64_t>(extent->below))),
+                 .hi = builder.CreateGEP(
+                     module.i8, value,
+                     llvm::ConstantInt::get(module.i64, extent->from))};
     }
     if (const TypedField *field = boundedField(value))
       return known[value] =
@@ -1408,6 +1776,9 @@ private:
       bytes =
           builder.CreateSelect(builder.CreateIsNull(call),
                                llvm::ConstantInt::get(module.i64, 0), bytes);
+    } else if (callee == nullptr) {
+      // (`rooted` accepts no other call: it would have no bytes.)
+      bytes = llvm::ConstantInt::get(module.i64, 0);
     } else if (callee->result.kind == PointerBounds::Kind::Single) {
       // RFC 0042 §6: the single result of a function that is not typed is
       // checked against the shadow; a typed one's checked its return.
@@ -2493,6 +2864,8 @@ private:
       return bounds == nullptr || (!bounds->bounded() && !bounds->guarded);
     }
     if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
+      if (libraryTable(value))
+        return false;
       const TypedField *field = typedFieldOf(module, load->getPointerOperand());
       return field == nullptr ||
              (!field->count && field->field.kind == FieldBounds::Kind::Single);

@@ -546,21 +546,29 @@ private:
     }
     return text;
   }
-  std::optional<std::uint8_t> index(std::string_view what) {
+  std::optional<std::uint32_t> integer(std::string_view what,
+                                       std::uint32_t limit) {
     skipSpace();
     const std::size_t begin = pos;
-    unsigned value = 0;
-    while (pos < line->text.size() && isDigit(line->text[pos]) && value < 1000)
+    std::uint64_t value = 0;
+    while (pos < line->text.size() && isDigit(line->text[pos]) &&
+           value <= limit)
       value = (value * 10) + static_cast<unsigned>(line->text[pos++] - '0');
     if (pos == begin) {
       fail("expected " + std::string(what));
       return std::nullopt;
     }
-    if (value > 255) {
+    if (value > limit) {
       fail(std::string(what) + " out of range");
       return std::nullopt;
     }
-    return static_cast<std::uint8_t>(value);
+    return static_cast<std::uint32_t>(value);
+  }
+  std::optional<std::uint8_t> index(std::string_view what) {
+    const auto value = integer(what, 255);
+    if (!value)
+      return std::nullopt;
+    return static_cast<std::uint8_t>(*value);
   }
   std::optional<LibTerm> term(std::string_view where) {
     TermReader reader(line->text, pos);
@@ -723,16 +731,27 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
         entry.resultBytes = parenthesisedTerm("bytes");
         if (!entry.resultBytes)
           return false;
-      } else if (flag == "of") {
-        if (!expect('(', "after 'of'") || !accept('a'))
-          return fail("expected 'of(aN)' after 'ptr:'");
+      } else if (flag == "of" || flag == "is") {
+        if (!expect('(', "after '" + flag + "'") || !accept('a'))
+          return fail("expected '" + flag + "(aN)' after 'ptr:'");
         const auto argument = index("an argument index");
-        if (!argument || !expect(')', "after 'of(aN'"))
+        if (!argument || !expect(')', "after '" + flag + "(aN'"))
           return false;
         entry.resultOf = argument;
+        entry.resultIsArgument = flag == "is";
+      } else if (flag == "table") {
+        if (!expect('(', "after 'table'"))
+          return false;
+        const auto below = integer("the bytes before the table's zero", 65536);
+        if (!below || !expect(',', "after the bytes before the table's zero"))
+          return false;
+        const auto from = integer("the bytes from the table's zero on", 65536);
+        if (!from || !expect(')', "after 'table(M, N'"))
+          return false;
+        entry.resultTable = LibTable{.below = *below, .from = *from};
       } else {
-        return fail("expected 'owned', 'str', 'bytes(…)' or 'of(aN)' after "
-                    "'ptr:'");
+        return fail("expected 'owned', 'str', 'bytes(…)', 'of(aN)', "
+                    "'is(aN)' or 'table(M, N)' after 'ptr:'");
       }
     }
     if (entry.resultString && entry.resultBytes)
@@ -1030,7 +1049,7 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
 
 /// RFC 0044 §2, §5, RFC 0046 §1: `class NAME : erased;`, `class NAME :
 /// resets(f, g);` and the other class clauses, NAME qualified with `::`;
-/// `function NAME : spawns;` and `: fresh;`.
+/// `function NAME : spawns;`, `: fresh`, `: makes` and `: reads`.
 bool LibrarySpecParser::parseClass(bool function) {
   std::string qualified;
   do {
@@ -1045,12 +1064,14 @@ bool LibrarySpecParser::parseClass(bool function) {
   do {
     std::string clause = word();
     if (function) {
-      if (clause != "spawns" && clause != "fresh")
-        return fail("expected 'spawns' or 'fresh'");
+      if (clause != "spawns" && clause != "fresh" && clause != "makes" &&
+          clause != "reads")
+        return fail("expected 'spawns', 'fresh', 'makes' or 'reads'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "shareable" ||
-               clause == "spawns" || clause == "checked") {
+               clause == "unsynchronized" || clause == "spawns" ||
+               clause == "checked" || clause == "inserts") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1104,11 +1125,12 @@ bool LibrarySpecParser::parseClass(bool function) {
       if (!expect(')', "after the member functions"))
         return false;
     } else {
-      return fail("expected 'erased', 'shared', 'thread', 'lock', 'guard', "
-                  "'shareable', 'checked', 'resets(...)', 'joins(...)', "
-                  "'detaches(...)', "
-                  "'locks(...)', 'makes(...)', 'counts(...)', 'counted(...)', "
-                  "'ended(...)' or 'strings(...)'");
+      return fail(
+          "expected 'erased', 'shared', 'thread', 'lock', 'guard', "
+          "'shareable', 'checked', 'inserts', 'resets(...)', 'joins(...)', "
+          "'detaches(...)', "
+          "'locks(...)', 'makes(...)', 'counts(...)', 'counted(...)', "
+          "'ended(...)' or 'strings(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

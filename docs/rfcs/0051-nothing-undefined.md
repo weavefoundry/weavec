@@ -1439,7 +1439,31 @@ building it and from what the gates found. They override the body.
       a safe function that takes a `void *` and writes bytes behind it is
       not seen from its caller; that conversion is the next design's
       (`test/Safe/cxx-pointer-bytes.cpp`).
-19. **`lifetimebound` is part of a function's entry (§5.1).** The record
+19. **An access through a null pointer (J.2 items 18 and 39; issue 111).**
+    The list said that one stops, with `null-dereference` or a fault, and in
+    a fast unit nothing but the fault does: the access has no guard. But
+    where LLVM can tell that the pointer is null, once a callee is inlined,
+    it takes the access to be unreachable or its value to be undefined, and
+    the program went on with whatever a register held. Every function of a
+    unit compiled with `-fweavec-safe`, and a safe function of any other,
+    now has LLVM's `null_pointer_is_valid`, and nothing says there that a
+    parameter, a result or a loaded pointer is not null (`nonnull`,
+    `!nonnull`; `defineNull`, GuardDefine.cpp), so the access is made and
+    the lowest page faults. A reference keeps `dereferenceable`, which the
+    believed accesses of RFC 0045 read. Clang's option for the same
+    (`-fno-delete-null-pointer-checks`) is not used, as it takes
+    `dereferenceable` from `this`. Test: `test/Guards/null-safe.c`.
+
+20. **A type's hash (§5.1) is WeaveC's own**: the kind, the size and
+    alignment, each base, each member (name, offset, width, type and
+    annotations) and each member function that is written (name, signature,
+    qualifiers, `virtual`, `static`, deleted). Clang's ODR hash also covers
+    the bodies of inline member functions, which this section says are not
+    compared, and it is not stable: a body that uses `->` on a smart pointer
+    is hashed with an index of the types the unit used `->` on before, so
+    two units that read one header disagreed.
+
+21. **`lifetimebound` is part of a function's entry (§5.1).** The record
     printed it and did not hash it. A unit whose declaration leaves it out
     keeps a local it passes in its own frame, and reads it through the result
     after the local's scope (`test/Driver/definitions-lifetime.c`).

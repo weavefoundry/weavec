@@ -36,7 +36,7 @@ This is C or C++ compiled with `weavec-cc` or `weavec-c++`, with no other option
 
 **Freed memory stays freed.** A heap block is not reused while anything still points to it. A use after free is therefore caught however long after the free it happens, and not only when you are lucky.
 
-**An array index stays in its array,** when the array's type says how long it is. This holds inside a struct too, so `user.name[i]` cannot reach the next field. The exception is an array that is the last member of its struct, which C lets run on. In a struct inside another one, an index past it can reach what follows. That is so in safe code too, where it is [a bug](https://github.com/weavefoundry/weavec/issues/99).
+**An array index stays in its array,** when the array's type says how long it is. This holds inside a struct too, so `user.name[i]` cannot reach the next field. The exception is an array that is the last member of its struct, which C lets run on. In code that isn't safe, an index past such an array can reach what follows the struct. In a safe unit, only a last array of one element, of none or of no size may run on, and only where nothing follows its struct.
 
 **Every release is a valid one.** Freeing twice, freeing the middle of a block, or mixing up `free`, `delete` and `delete[]` stops the program.
 
@@ -66,7 +66,7 @@ In [a safe function](/guides/safe-c/), the compiler settles more before the prog
 
 **Types are what they say.** A union is read as what was stored in it. A cast to a more specific type is checked.
 
-**Nothing is undefined.** Every operation has one result, or stops the program. There is [one hole today](https://github.com/weavefoundry/weavec/issues/111): a function that returns the address of its own local. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
+**Nothing is undefined.** Every operation has one result, or stops the program. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
 
 **Safe C++ has no data races,** but for [one hole in today's compiler](/guides/safe-cxx/threads/#a-pool), in classes that keep callables. Safe C functions cannot start threads, so threads that guarded code starts remain that code's business.
 

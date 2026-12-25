@@ -1,6 +1,6 @@
 # RFC 0059: Check the project
 
-- **Status**: Draft
+- **Status**: Accepted
 - **Authors**: WeaveC authors
 - **Created**: 2026-12-24
 - **Tracking issue**: TBD
@@ -278,3 +278,54 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
 ## Future work
 
 - `weavec check --watch`.
+
+## Implementation amendments
+
+1. **The tag (§3).** An error ends in `[weavec-safe:<rule>]`, as the
+   compiler prints it, and not in `[<rule>]`: the two outputs are searched
+   for the same text.
+2. **The other places (§3)** are a note, `note: also at
+   src/cache.cpp:58:9, 63:9`. A path is not repeated for places in one
+   file.
+3. **One error for a rule at a place.** Two messages of one rule at one line
+   and column say one thing twice (a call and the call inside it, a
+   template's instances); the first is kept. The compiler prints both.
+4. **The summary (§3)** counts what was reused:
+   `weavec: 7 errors from 3 causes in 2 files (14 compiles checked, 11
+   unchanged; 0.8 s)`. It also names the sources beside the project's that
+   no compile command has, which are not checked, and says when the build
+   does not compile files as safe.
+5. **The JSON summary (§4)** has `milliseconds` instead of `seconds`, and
+   `unlisted` and `missing`, the sources with no command and the paths that
+   match nothing. `file` is the number of files, `checked` that of compiles.
+6. **The cache (§5)** keeps the time and size of each file a unit read, and
+   its hash, so that a file written again with the same text is unchanged. A
+   unit whose command changed is another unit.
+7. **`foreign-call` (§6)** is reported at the call, with what the contract
+   would be. It is not looked for when a unit did not compile, when a unit is
+   built with `-fno-weavec`, or when paths restrict the check.
+   `definition-mismatch` compares the units of one target, as far as the
+   database says which those are: two programs of a project may each have a
+   `struct options`.
+8. **What does not say it is safe (§7)** and is not checked under
+   `--as-built` is not called exempt; the summary counts those functions
+   apart.
+9. **`weavec fix` (§8)** marks a file `WEAVEC_SAFE_FILE` only when its
+   functions are not compiled as safe already. Its compiles have no limit on
+   the number of errors.
+10. **`weavec symbolize`** stays a command, for a saved report; the runtime
+    starts it by the option's old name.
+
+## Measured gates
+
+On the development container (Linux x86-64, 4 cores).
+
+**G1. No difference**: met. For six projects of Ubuntu's archive, the
+errors that `check` counts were compared with those that each unit's own
+compile prints, as sets of file, line, column and rule: tinyxml2 (243
+errors, 180 causes), jsoncpp (250, 243), leveldb (636, 429), yaml-cpp (140,
+70), re2 (1,208, 728) and fmtlib (91, 87). None is missing and none is
+added. Merging leaves 68% of the errors to read.
+
+**G2. A second check**: met. re2 takes 7.7 s and then 0.22 s; leveldb 3.4 s
+and then 0.11 s; the others less than a twentieth of their first check.

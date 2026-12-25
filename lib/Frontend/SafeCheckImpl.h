@@ -60,6 +60,12 @@ struct TypeAnnotation {
 [[nodiscard]] std::vector<TypeAnnotation>
 annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
+/// A type as an error names it: as the source writes it, without its
+/// qualifiers; or, where that is a name of the library's own
+/// (`_NonArray<T>`), what it stands for.
+[[nodiscard]] std::string shownType(clang::QualType type,
+                                    const clang::ASTContext &ast);
+
 [[nodiscard]] bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
                                  llvm::StringRef name);
 
@@ -108,6 +114,15 @@ struct Want {
     /// No fix: the declaration (or the one `expression` comes from) is the
     /// error's subject, for the fixer to withdraw a fix by (§6).
     Subject,
+    /// RFC 0061 §2: `expression`'s value owns a block: the declarations the
+    /// value comes from (a member, a parameter, a function's result, the
+    /// elements of one) are owners. `declaration`: the function whose result
+    /// is one, instead.
+    Owned,
+    /// RFC 0061 §3: `declaration`, a parameter, is `WEAVEC_DROPS`: the
+    /// function releases what the object it is given owns. `expression`: the
+    /// call of a function whose body is not in this unit, instead.
+    Drops,
     /// RFC 0051 §4.1: the text of `removal`, which only asserts, taken out
     /// (certain).
     Remove,
@@ -122,6 +137,10 @@ struct Want {
   const clang::FieldDecl *keeper = nullptr;
   /// Other declarations the rule read.
   std::vector<const clang::Decl *> subjects;
+  /// `Owned`: `expression` is given to an owner, which `subjects` says.
+  bool into = false;
+  /// `Owned`: of `declaration`'s pointer behind this many others.
+  unsigned depth = 0;
   /// Remove: the characters to take out, and what goes in their place.
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
@@ -177,6 +196,8 @@ core::LibraryMatch rowOf(const clang::CallExpr &call);
 /// Whether what a call returns may point into what argument `index` points
 /// to: a `lifetimebound` parameter, or a row's `ptr:of(aN)`.
 bool resultPointsInto(const clang::CallExpr &call, unsigned index);
+/// The argument that is the result of `call` (`strcpy`'s first), or null.
+const clang::Expr *resultArgument(const clang::CallExpr &call);
 
 /// The argument that the pointer a library call stores behind argument
 /// `index` points into (null: it stores none).
@@ -192,6 +213,12 @@ struct OwnerSummary {
   bool fresh = false;
   /// Those that are, by their path.
   std::set<std::vector<const clang::FieldDecl *>> nulls;
+  /// The parameters below which an owner may still have its block when it
+  /// returns (RFC 0061 §3).
+  std::set<unsigned> keeps;
+  /// The parameters whose block it releases (true), or gives to another
+  /// owner on some path (RFC 0061 §4).
+  std::map<unsigned, bool> releases;
 };
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.

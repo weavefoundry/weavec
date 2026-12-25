@@ -4,7 +4,7 @@ C and C++ leave the result of many mistakes undefined, and compilers optimize as
 
 One exception remains, and only in the fast build: a stale pointer that the rules did not follow may reach another object of its own type ((X6), (Y1) to (Y6) in [the guarantees](/reference/specification/)).
 
-The lists are C23's (Annex J.2 of the draft N3220, by its item numbers) and C++'s (the draft's annex of core undefined behavior, by its labels). The design is [RFC 0051](/rfcs/0051-nothing-undefined/). `weavec-cc --weavec-explain undefined` prints this page, and `scripts/check-undefined.py` checks that every row has a disposition and a test that exists.
+The lists are C23's (Annex J.2 of the draft N3220, by its item numbers) and C++'s (the draft's annex of core undefined behavior, by its labels). The design is [RFC 0051](/rfcs/0051-nothing-undefined/). `weavec explain undefined` prints this page, and `scripts/check-undefined.py` checks that every row has a disposition and a test that exists.
 
 | Disposition | Meaning |
 | --- | --- |
@@ -41,7 +41,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 15 | A composite VLA type's size expression is not evaluated | translation | Clang evaluates or rejects it | `test/Safe/undefined-translation.c` |
 | 16 | A conversion to or from an integer type is out of range | defined | floating to integer saturates (§2); integer to floating rounds; integer to integer is defined by Clang | `test/Guards/ir-defined.c` |
 | 17 | Demoting a floating value is out of range | defined | the targets' IEEE arithmetic gives an infinity | `test/Guards/ir-defined.c` |
-| 18 | An lvalue designates no object | stops | a null base stops (null-dereference); a wild one by the guards and bounds | `test/Guards/null-base.c` |
+| 18 | An lvalue designates no object | stops | a null base stops (null-dereference); a wild one by the guards and bounds | `test/Guards/null-safe.c` |
 | 19 | An incomplete non-array lvalue's value is used | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 20 | An uninitialized register-able automatic object is read | defined | zeroed (§2.3) | `test/Guards/ir-defined.c` |
 | 21 | A register array decays to a pointer | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
@@ -62,7 +62,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 36 | An object is accessed through an lvalue of a type it may not be | rule | pointer-cast, union-pointer and pointer-bytes keep a safe function from reading memory as another type | `test/Safe/casts.c` |
 | 37 | A function is defined with a type incompatible with the call's | compared | pointer-cast in a unit; the link compares declarations | `test/Driver/definitions.cpp` |
 | 38 | A member of an atomic struct or union is accessed | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
-| 39 | The unary * operand has an invalid value | stops | null-dereference, the guards and the bounds; a stale pointer as row 10 | `test/Guards/null-base.c` |
+| 39 | The unary * operand has an invalid value | stops | null-dereference, the guards and the bounds; a stale pointer as row 10 | `test/Guards/null-safe.c` |
 | 40 | A pointer is converted to a type other than integer or pointer | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 41 | The divisor of / or % is zero | stops | division-by-zero (§3.2) | `test/Guards/division.c` |
 | 42 | The quotient of / or % is not representable | stops | division-overflow (§3.2) | `test/Guards/division.c` |
@@ -135,7 +135,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 109 | assert's macro is suppressed | translation | Clang compiles the call it names | `test/Safe/undefined-translation.c` |
 | 110 | assert's argument is not scalar | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 111 | A floating pragma is placed where it may not be | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
-| 112 | A character function's argument is out of range | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
+| 112 | A character function's argument is out of range | library | a call is assumed of the library (A2); a macro of glibc's `<ctype.h>` stops outside its table (pointer-out-of-bounds) | `test/Guards/ctype.c` |
 | 113 | errno's macro is suppressed or errno defined | translation | Clang compiles it as written; a clash fails to link | `test/Safe/undefined-translation.c` |
 | 114 | Floating status is used with FENV_ACCESS off | library | Clang's floating code is the target's; assumed of the library | `test/Guards/ir-defined.c` |
 | 115 | A floating exception mask is invalid | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |

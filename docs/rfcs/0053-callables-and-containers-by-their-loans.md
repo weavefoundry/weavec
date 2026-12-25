@@ -736,6 +736,96 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     Closer>` owns a `FILE`, whose pointers point into what the C library
     keeps (X-A1): a C struct of a system header is not a view for D4. This
     removes kv's 7 errors of S0 (its `Logger` holds one).
+23. **A lock holds no borrow, and an erased object only what it can (RFC
+    0052 §2).** glibc keeps a mutex in a list, through pointers of its
+    own, and a `std::function`'s storage is untyped, so a class with
+    either was a view, and an object that referred to one was ended by its
+    own call. A library class the table calls `lock` or `shareable` with no
+    type arguments holds no borrow and reaches nothing; an erased class
+    reaches what its type arguments let it give out: a callable the
+    callables and what its call returns by reference, a future its result,
+    a thread nothing, `std::any` everything.
+24. **What an object keeps of its arguments (§5).** An object that a
+    constructor or a `makes` function (`std::make_pair`,
+    `std::make_unique`) of the standard library makes from a reference
+    keeps a borrow of the argument only if the part made from it can: a
+    part of the argument's own type is a copy. The parts are the class's
+    type arguments, one for one where each is held in the object (a pair, a
+    tuple, a variant's alternative, an expected and what
+    `std::unexpected` gives it); an aggregate's are its members, and a
+    class of the program keeps what its constructors' parameters could.
+    The same is asked of the element that `push_back`, `emplace`,
+    `try_emplace` and their siblings make. Two things were accepted that
+    are not now: a `std::variant` or `std::expected` whose view alternative
+    was made from a string of the function, which a container's own
+    pointers hid; and a node container's elements, which are behind
+    pointers to a base that is no element (`std::map`, `std::list`).
+25. **What the standard library's templates change (RFC 0052 §4).** A
+    template takes what it is given by a forwarding reference or by one
+    that is not `const` and may change nothing: a view's constructor, a
+    copy into an element, `std::ranges::find`. A constructor, or a function
+    that makes an element or an object, changes an lvalue it is given only
+    if a class of the program among what it makes takes one by a reference
+    that is not `const`. A function of `std::ranges` changes the elements
+    of its range and not the range, and a view, or a function the table
+    calls `reads`, neither, if no callable it is given takes an element it
+    can change. A range of the program is still taken to change.
+26. **Places in a container (§5).** An iterator into the container it is
+    given to (`erase(it)`, `insert(it, x)`, `splice`) is a place, and no
+    borrow the container keeps; elements copied from another range point
+    where its elements do; a container assigned a list written in braces
+    keeps what the elements point to, and not the braces' array; and what
+    is stored through a reference into a local container (`m["a"] = s`) is
+    kept by the container, which was missed. An inserter
+    (`std::back_inserter`, the table's `inserts`) changes its container
+    when it is assigned or given to an algorithm, which was missed too, and
+    not when it is made.
+27. **Member functions of the standard library return nothing of a `const`
+    argument (RFC 0052 §3).** `m["key"]` and `m.at(key)` point into the map,
+    whose keys and values may have one type.
+28. **A borrow under a guard names its member (RFC 0046 §6).** It is ended
+    by a change of that member or of the whole object, and not of another
+    member under the same lock.
+29. **A `std::string_view` writes no characters (RFC 0047 §5.2).** The rule
+    of writable borrows read its first type argument, which is not
+    `const`, and ended every view of a string that a parameter owns at the
+    next call of the program. It reads what `data()` points to.
+30. **A copy of a kept callable (RFC 0052 §5.3, §8).** A callable in a
+    member or a global was checked where it was stored, and owns what it
+    uses. So a member function may return a copy of one, or of an object
+    that holds one, which was rejected as a capture of the member. A local
+    may hold a callable that borrows (`Handler h([&x] {…})`), and a
+    function that copies one out of its object or an argument gives its
+    caller that borrow, which was missed: `return h.callback();` dangled.
+31. **A lent callable inside a class (RFC 0044 §7).** A `const
+    std::function<…> &` parameter may hold borrows of its caller's locals,
+    and was kept unseen once it was a member of a class of the program
+    (`entries.push_back({1, task})`, a local `Entry` first, a function that
+    takes an `Entry` by value). What such an object is made from is read
+    through braces, constructors, copies and locals.
+32. **A reference to a polymorphic object points into its owner (§6).** D5
+    let a call on a holder of a polymorphic object return "by its type
+    only": meant for a result by value, it was applied to `*p`, `p->…`,
+    `p.get()` and `shapes[0]` too, and a borrow of `*p` outlived
+    `p.reset()`. A reference or pointer result points into the object it is
+    taken from, whatever its class. And an object of a class of the program
+    with virtual functions that is not `final` may be of a derived class,
+    whose members the search of the types does not see: it reaches
+    everything (`const std::string &label() const` of a base that has no
+    string); a base subobject or a member of the class is of just the class.
+33. **What a class of the library holds (§5).** The library's classes were
+    read as the program's, by their members, and `pthread_mutex_t`'s, a
+    tree node's or a path's pointers made a view of any class with a
+    `std::mutex`, a `std::map` or a `std::filesystem::path`. A library
+    template with a destructor to run is what its type arguments are; a
+    library class that is no template is what its public members are
+    (`std::from_chars_result` still points into its text); only one with no
+    destructor to run, or that Clang marks `gsl::Pointer`, is read by its
+    members. An object made from a view that none of its members could name,
+    nor what the view points to, copied it: `std::make_unique<Scan>(text)`
+    for a `Scan` with a `std::string` is returned as a
+    `std::unique_ptr<Base>`. The notes of `stale-borrow` and `escape` on an
+    object of the program's class name the member that holds the borrow.
 
 ## Measured gates
 

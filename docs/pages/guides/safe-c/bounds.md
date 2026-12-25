@@ -140,7 +140,7 @@ For a heap block, the bound is the whole object, and not what the program means 
 So declare the bounds that are part of an interface, and leave the rest until they matter. The compiler can write many of them for you:
 
 - `-Rpass=weavec-safe` says, as you compile, where a bound is looked up and which declaration would replace it.
-- [`--weavec-fix-bounds`](/reference/cli/#--weavec-fix-bounds) writes those it is certain of into your source.
+- [`weavec fix --bounds`](/reference/weavec/#weavec-fix) writes those it is certain of into your source.
 - `-fweavec-safe-bounds=declared` makes a missing bound an error, for a file that should never have one.
 
 ## A pointer to one thing

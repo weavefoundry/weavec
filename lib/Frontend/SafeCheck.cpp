@@ -20,6 +20,7 @@
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
+#include "weavec/Frontend/Command.h"
 #include "weavec/Frontend/Definitions.h"
 #include "weavec/Frontend/UnsafeRegions.h"
 
@@ -44,6 +45,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringExtras.h"
 
 #include <optional>
 #include <set>
@@ -184,6 +186,34 @@ std::vector<TypeAnnotation> annotationsOf(clang::QualType type,
   return found;
 }
 
+/// Replaces `<name><char>` by the alias every reader knows.
+static void useAlias(std::string &text, llvm::StringRef name,
+                     llvm::StringRef alias) {
+  const std::string from = (name + "<char>").str();
+  for (std::size_t at = 0; (at = text.find(from, at)) != std::string::npos;
+       at += alias.size())
+    text.replace(at, from.size(), alias);
+}
+
+std::string shownType(clang::QualType type, const clang::ASTContext &ast) {
+  type = type.getUnqualifiedType();
+  std::string text = type.getAsString(ast.getPrintingPolicy());
+  // `__remove_reference_t<...>`, `_NonArray<...>`: a name reserved for the
+  // library says nothing to the reader.
+  const auto reserved = [](llvm::StringRef each) {
+    return each.size() > 1 && each[0] == '_' &&
+           (each[1] == '_' || llvm::isUpper(each[1]));
+  };
+  llvm::SmallVector<llvm::StringRef, 8> words;
+  llvm::SplitString(text, words, " <>,:*&()[]");
+  if (llvm::any_of(words, reserved))
+    text = type.getCanonicalType().getUnqualifiedType().getAsString(
+        ast.getPrintingPolicy());
+  useAlias(text, "std::basic_string", "std::string");
+  useAlias(text, "std::basic_string_view", "std::string_view");
+  return text;
+}
+
 bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
                    llvm::StringRef name) {
   return llvm::any_of(annotations, [&](const TypeAnnotation &annotation) {
@@ -236,6 +266,35 @@ static bool holdsPointers(clang::QualType type,
 static bool holdsPointers(clang::QualType type) {
   llvm::SmallPtrSet<const clang::Type *, 8> seen;
   return holdsPointers(type, seen);
+}
+
+/// Adds to `out` where the pointers of `type`, at byte `offset`, are, up to
+/// MaxResultPointers of them.
+static void pointersAt(clang::QualType type, std::uint64_t offset,
+                       const clang::ASTContext &ast,
+                       std::vector<std::uint64_t> &out, unsigned depth = 0) {
+  constexpr std::size_t MaxResultPointers = 32;
+  type = type.getCanonicalType();
+  if (depth > 16 || out.size() >= MaxResultPointers || !holdsPointers(type))
+    return;
+  if (type->isAnyPointerType()) {
+    if (!llvm::is_contained(out, offset))
+      out.push_back(offset);
+  } else if (const auto *array = ast.getAsConstantArrayType(type)) {
+    const std::uint64_t stride = static_cast<std::uint64_t>(
+        ast.getTypeSizeInChars(array->getElementType()).getQuantity());
+    for (std::uint64_t i = 0;
+         i < array->getZExtSize() && out.size() < MaxResultPointers; ++i)
+      pointersAt(array->getElementType(), offset + (i * stride), ast, out,
+                 depth + 1);
+  } else if (const auto *record = type->getAsRecordDecl()) {
+    const clang::ASTRecordLayout &layout =
+        ast.getASTRecordLayout(record->getDefinition());
+    for (const clang::FieldDecl *field : record->getDefinition()->fields())
+      pointersAt(field->getType(),
+                 offset + (layout.getFieldOffset(field->getFieldIndex()) / 8),
+                 ast, out, depth + 1);
+  }
 }
 
 /// Whether a field of `type` (or of a struct or array in it) is
@@ -445,6 +504,16 @@ const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index) {
     return nullptr;
   for (unsigned i = 0; i < call.getNumArgs(); ++i)
     if (row.rowArgument(i) == static_cast<int>(*param->into))
+      return call.getArg(i);
+  return nullptr;
+}
+
+const clang::Expr *resultArgument(const clang::CallExpr &call) {
+  const core::LibraryMatch row = rowOf(call);
+  if (row.entry == nullptr || !row.entry->resultIsArgument)
+    return nullptr;
+  for (unsigned i = 0; i < call.getNumArgs(); ++i)
+    if (resultPointsInto(call, i))
       return call.getArg(i);
   return nullptr;
 }
@@ -1179,7 +1248,7 @@ public:
     checkUndefined(ast, function, report, fixes);
   }
 
-  /// RFC 0041, amendment 21: the borrowed parameters the function's results
+  /// RFC 0041, amendment 22: the borrowed parameters the function's results
   /// may point into, as `VisitReturnStmt` finds them.
   [[nodiscard]] llvm::SmallVector<const clang::ParmVarDecl *, 2> returned() {
     inferLocals();
@@ -1537,6 +1606,14 @@ public:
                          &function);
       return true;
     }
+    if (const auto own = ownStorage(*value, /*all=*/false))
+      report(value->getExprLoc(), rule::Escape,
+             "the address of " + *own +
+                 " cannot be returned: it is gone when "
+                 "'" +
+                 function.getNameAsString() + "' returns",
+             "return the value, write it through a pointer the caller "
+             "passes, or allocate it and return a WEAVEC_OWNED pointer");
     for (const clang::NamedDecl *origin : originsOf(value))
       if (!origin->hasAttr<clang::LifetimeBoundAttr>() ||
           !llvm::isa<clang::ParmVarDecl>(origin)) {
@@ -1696,6 +1773,9 @@ private:
   Report report;
   /// RFC 0049: the unit's fix planner (null: no fixes).
   FixPlanner *fixes = nullptr;
+  /// Local pointer variables that always point into the function's own
+  /// storage (`ownStorage`), and what they point into.
+  llvm::DenseMap<const clang::VarDecl *, std::string> localOwn;
   /// Locals that may hold a pointer to more than one object.
   llvm::DenseMap<const clang::VarDecl *, bool> localBounded;
   llvm::DenseMap<const clang::VarDecl *, Origins> localOrigins;
@@ -1729,6 +1809,23 @@ private:
     for (const clang::VarDecl *variable : addressed)
       localBounded[variable] =
           boundedBy(annotationsOf(variable->getType(), ast));
+    // (A pointer that may hold something else as well is the run time's.)
+    for (bool changed = !cxx; changed;) {
+      changed = false;
+      for (const auto &[variable, values] : assigned) {
+        if (addressed.contains(variable) || localOwn.contains(variable) ||
+            values.empty())
+          continue;
+        std::optional<std::string> own;
+        for (const clang::Expr *value : values)
+          if (own = ownStorage(*value, /*all=*/true); !own)
+            break;
+        if (own) {
+          localOwn[variable] = *own;
+          changed = true;
+        }
+      }
+    }
     collectTyped(function.getBody());
     for (bool changed = true; changed;) {
       changed = false;
@@ -2178,6 +2275,107 @@ private:
       return bounded(conditional->getTrueExpr()) &&
              bounded(conditional->getFalseExpr());
     return false;
+  }
+
+  /// What `value` points into when it is an address in the function's own
+  /// storage, which is gone when it returns: a local, a parameter or a
+  /// compound literal. With `all`, on every path of `value`; otherwise on
+  /// some path a `?:` of it takes, which is as wrong to return.
+  std::optional<std::string> ownStorage(const clang::Expr &value,
+                                        bool all) const {
+    const clang::Expr *e = value.IgnoreParens();
+    if (e->getType()->isRecordType())
+      if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(
+              e->IgnoreParenImpCasts()))
+        e = literal->getInitializer()->IgnoreParens();
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e)) {
+      // A struct returned by value, with such an address in it.
+      for (const clang::Expr *each : list->inits())
+        if (const auto own = ownStorage(*each, all))
+          return own;
+      return std::nullopt;
+    }
+    if (!e->getType()->isPointerType())
+      return std::nullopt;
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
+      if (cast->getCastKind() == clang::CK_ArrayToPointerDecay)
+        return ownObject(*cast->getSubExpr());
+      if (cast->getCastKind() == clang::CK_LValueToRValue) {
+        const clang::VarDecl *variable = localPointerOf(cast->getSubExpr());
+        const auto found = localOwn.find(variable);
+        return variable != nullptr && found != localOwn.end()
+                   ? std::optional(found->second)
+                   : std::nullopt;
+      }
+      return ownStorage(*cast->getSubExpr(), all);
+    }
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e)) {
+      if (op->getOpcode() == clang::UO_AddrOf)
+        return ownObject(*op->getSubExpr());
+      return op->isIncrementDecrementOp() ? ownStorage(*op->getSubExpr(), all)
+                                          : std::nullopt;
+    }
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (op->isAdditiveOp())
+        return ownStorage(op->getLHS()->getType()->isPointerType()
+                              ? *op->getLHS()
+                              : *op->getRHS(),
+                          all);
+      return op->getOpcode() == clang::BO_Assign ||
+                     op->getOpcode() == clang::BO_Comma
+                 ? ownStorage(*op->getRHS(), all)
+                 : std::nullopt;
+    }
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
+      const auto first = ownStorage(*conditional->getTrueExpr(), all);
+      const auto second = ownStorage(*conditional->getFalseExpr(), all);
+      if (all && !(first && second))
+        return std::nullopt;
+      return first ? first : second;
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      if (callee == nullptr)
+        return std::nullopt;
+      const auto match =
+          callee->isDefined() || callee->getDeclName().isEmpty()
+              ? std::nullopt
+              : core::LibrarySpec::shipped().lookup(callee->getNameAsString(),
+                                                    call->getNumArgs());
+      for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
+           ++i)
+        if (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>() ||
+            (match && match->entry != nullptr && match->entry->resultOf == i))
+          if (const auto own = ownStorage(*call->getArg(i), all))
+            return own;
+    }
+    return std::nullopt;
+  }
+
+  /// `ownStorage` for the address of `lvalue`.
+  std::optional<std::string> ownObject(const clang::Expr &lvalue) const {
+    const clang::Expr *e = lvalue.IgnoreParens();
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+      return member->isArrow() ? ownStorage(*member->getBase(), true)
+                               : ownObject(*member->getBase());
+    if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(e))
+      return ownStorage(*subscript->getBase(), true);
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e);
+        op != nullptr && op->getOpcode() == clang::UO_Deref)
+      return ownStorage(*op->getSubExpr(), true);
+    if (llvm::isa<clang::CompoundLiteralExpr>(e))
+      return "a compound literal";
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e);
+    const auto *variable =
+        reference != nullptr
+            ? llvm::dyn_cast<clang::VarDecl>(reference->getDecl())
+            : nullptr;
+    if (variable == nullptr || !variable->hasLocalStorage())
+      return std::nullopt;
+    return (llvm::isa<clang::ParmVarDecl>(variable) ? "parameter '"
+                                                    : "local '") +
+           variable->getNameAsString() + "'";
   }
 
   /// The borrowed parameters `expression` may derive from (§5).
@@ -3096,8 +3294,9 @@ private:
   llvm::DenseSet<const clang::CastExpr *> containerCasts;
 
   void single(clang::SourceLocation at, const clang::Expr *pointer) {
-    // A system header's macro (glibc's ctype through __ctype_b_loc) is not
-    // the program's to annotate; its access keeps its guard.
+    // A system header's macro is not the program's to annotate: its access
+    // keeps its guard, or has the bound the table states (`ptr:table`,
+    // glibc's ctype through __ctype_b_loc).
     if (ast.getSourceManager().isInSystemMacro(at))
       return;
     // RFC 0054 §2.1 (c): container_of's subtraction is checked where its
@@ -4224,6 +4423,9 @@ public:
     for (const clang::FunctionDecl *function : safe) {
       out->functions[function->getName()].safe = true;
       out->definedSafe.insert(function->getName());
+      if (function->getReturnType()->isRecordType())
+        pointersAt(function->getReturnType(), 0, ast,
+                   out->resultPointers[function->getName()]);
     }
     if (!safe.empty())
       checkGlobalInits(ast.getTranslationUnitDecl(), ast);
@@ -4253,7 +4455,14 @@ public:
     }
     // RFC 0047 §7: the guarded functions, as if they were safe; what the
     // ownership rules record of a function goes to a copy of the unit.
-    if (out->survey)
+    if (out->survey) {
+      // (Their callers read them as they read a safe one.)
+      SafeUnit scratch;
+      scratch.functions = out->functions;
+      scratch.definedSafe = out->definedSafe;
+      for (const auto &[function, index] : guarded)
+        if (function->getIdentifier() != nullptr)
+          scratch.definedSafe.insert(function->getName());
       for (const auto &[function, index] : guarded) {
         owner = ownerOf(*function, true);
         FunctionCheck(
@@ -4263,8 +4472,6 @@ public:
                    llvm::StringRef fix) { report(at, rule, message, fix); },
             &fixes())
             .run();
-        SafeUnit scratch;
-        scratch.functions = out->functions;
         checkOwnership(
             ast, *function, scratch,
             [this](clang::SourceLocation at, llvm::StringRef rule,
@@ -4274,6 +4481,7 @@ public:
             },
             summaries, &fixes());
       }
+    }
     owner.reset();
     finishTypes(ast);
     finish();
@@ -4506,13 +4714,11 @@ private:
     if (!error.fixes.empty())
       ++printedFixes;
     out->errors.push_back(std::move(error));
-    if (!explained) {
+    if (!explained && !out->check) {
       explained = true;
       diagnostics.Report(at, diagnostics.getCustomDiagID(
                                  clang::DiagnosticsEngine::Note,
-                                 "'%0 --weavec-explain %1' explains this "
-                                 "rule"))
-          << (compiler.getLangOpts().CPlusPlus ? "weavec-c++" : "weavec-cc")
+                                 "'weavec explain %0' explains this rule"))
           << rule;
     }
   }
@@ -4625,14 +4831,12 @@ private:
   /// RFC 0049 §2, §5, §6: the closing note, what the unit says of the
   /// declarations other units want, and the files it read.
   void finish() {
-    if (printedFixes != 0) {
+    if (printedFixes != 0 && !out->check) {
       clang::DiagnosticsEngine &diagnostics = compiler.getDiagnostics();
       diagnostics.Report(diagnostics.getCustomDiagID(
           clang::DiagnosticsEngine::Note,
-          "%0 of %1 errors carry a fix; '%2 --weavec-fix -- <this command>' "
-          "applies them"))
-          << printedFixes << printed
-          << (compiler.getLangOpts().CPlusPlus ? "weavec-c++" : "weavec-cc");
+          "%0 of %1 errors carry a fix; 'weavec fix' applies them"))
+          << printedFixes << printed;
     }
     // RFC 0057: the unit's contracts, as rows for the passes, and what its
     // code calls that it does not define.
@@ -4656,11 +4860,11 @@ private:
       owner.reset();
     }
     fixes().evidence(out->wants, out->evidence);
-    if (out->survey)
+    if (out->survey || out->check)
       fixes().files(out->files);
     // RFC 0051 §5: what the unit's safe code believes of the names it
     // shares, for the link to compare.
-    if (out->annotates && compiler.hasASTContext())
+    if ((out->annotates || out->check) && compiler.hasASTContext())
       out->definitionRecord = recordDefinitions(compiler.getASTContext(), *out);
   }
   /// The definitions that are guarded, for the survey: with their index in
@@ -4763,7 +4967,7 @@ private:
     return !sources.isInSystemHeader(function.getLocation());
   }
 
-  /// RFC 0041, amendment 21: a safe function declared nowhere but in this
+  /// RFC 0041, amendment 22: a safe function declared nowhere but in this
   /// file, whose callers all see its body, needs no annotation to return
   /// what it borrows: its parameter is `lifetimebound`, as if it said so.
   /// (A unit that declares it by hand without it does not link: RFC 0051.)
@@ -4942,58 +5146,6 @@ private:
 };
 
 } // namespace
-
-int runExplain(llvm::ArrayRef<const char *> operands) {
-#include "SafeRulesText.inc"
-#include "SafeUndefinedText.inc"
-  const llvm::StringRef text(SafeRulesTextData, SafeRulesTextSize);
-  // RFC 0051 §10: the list of undefined behavior and what keeps a safe
-  // function from each.
-  if (operands.size() == 1 && llvm::StringRef(operands[0]) == "undefined") {
-    llvm::outs() << llvm::StringRef(SafeUndefinedTextData,
-                                    SafeUndefinedTextSize);
-    return 0;
-  }
-  llvm::SmallVector<llvm::StringRef, 32> parts;
-  text.split(parts, "\n## ");
-  llvm::StringMap<llvm::StringRef> rules;
-  llvm::SmallVector<llvm::StringRef, 32> order;
-  for (const llvm::StringRef part : llvm::ArrayRef(parts).drop_front()) {
-    const llvm::StringRef id =
-        part.take_until([](char c) { return c == '\n'; });
-    rules[id] = part;
-    order.push_back(id);
-  }
-  llvm::raw_ostream &out = llvm::outs();
-  if (operands.empty()) {
-    out << "The rules of Safe C and Safe C++ ('safe-cxx' introduces the C++ "
-           "ones, 'fix' the fixes errors carry); '--weavec-explain <rule>' "
-           "explains one, '--weavec-explain all' every one, and "
-           "'--weavec-explain undefined' the list of undefined behavior and "
-           "what keeps a safe function from each:\n";
-    for (const llvm::StringRef id : order)
-      out << "  " << id << '\n';
-    return 0;
-  }
-  if (operands.size() == 1 && llvm::StringRef(operands[0]) == "all") {
-    out << text;
-    return 0;
-  }
-  bool ok = true;
-  for (const char *operand : operands) {
-    llvm::StringRef id(operand);
-    id.consume_front("weavec-safe:");
-    const auto found = rules.find(id);
-    if (found == rules.end()) {
-      llvm::errs() << "weavec-cc: error: no rule '" << id
-                   << "'; 'weavec-cc --weavec-explain' lists them\n";
-      ok = false;
-      continue;
-    }
-    out << "## " << found->second.rtrim() << "\n\n";
-  }
-  return ok ? 0 : 1;
-}
 
 std::unique_ptr<clang::ASTConsumer>
 createSafeChecker(clang::CompilerInstance &compiler,

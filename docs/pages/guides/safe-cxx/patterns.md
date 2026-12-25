@@ -341,7 +341,36 @@ std::vector<Service> start(std::size_t count, Config config) {
 }
 ```
 
-An object that changes while it is shared needs more care, because the other holders are out of sight. Say so on the class:
+A value that changes while one thread shares it goes in a `weavec::cell`, which is Rust's `RefCell`:
+
+```cpp accepted
+#include <weavec/cell.h>
+
+struct Scope {
+  std::map<std::string, double> names;
+  std::shared_ptr<weavec::cell<Scope>> outer;
+};
+using ScopePtr = std::shared_ptr<weavec::cell<Scope>>;
+
+void assign(const ScopePtr &scope, std::string name, double value) {
+  scope->write()->names.insert_or_assign(std::move(name), value);
+}
+
+std::optional<double> find(ScopePtr scope, const std::string &name) {
+  while (scope != nullptr) {
+    const auto here = scope->read();
+    if (const auto at = here->names.find(name); at != here->names.end())
+      return at->second;
+    ScopePtr outer = here->outer;
+    scope = std::move(outer);
+  }
+  return std::nullopt;
+}
+```
+
+`read()` and `write()` return a view of the value. Many views may read, or one may write, and the program stops at one more that the others exclude. A cycle of `std::shared_ptr`s is never freed: make one side a `std::weak_ptr`.
+
+An object that others change through a plain pointer they keep needs more care, because they are out of sight. Say so on the class:
 
 ```cpp accepted
 class WEAVEC_ALIASED Environment {
@@ -438,8 +467,8 @@ Most of what Rust says in types, Safe C++ says with the standard library:
 | Cannot borrow as mutable                  | [`stale-borrow`](/reference/rules/stale-borrow/), at the later use, or [`call-alias`](/reference/rules/call-alias/) |
 | Does not live long enough                 | [`escape`](/reference/rules/escape/)                                                                                |
 | `Rc<T>`, `Arc<T>`                         | `std::shared_ptr<const T>`                                                                                          |
-| `Rc<RefCell<T>>`                          | `std::shared_ptr<T>` to a `WEAVEC_ALIASED` class                                                                    |
-| `Weak<T>` to a parent                     | A plain pointer member, or an index                                                                                 |
+| `Rc<RefCell<T>>`                          | `std::shared_ptr<weavec::cell<T>>`, from `<weavec/cell.h>`                                                          |
+| `Weak<T>` to a parent                     | `std::weak_ptr<T>`, a plain pointer member, or an index                                                             |
 | `enum` and `match`                        | `std::variant` and `std::visit`, or a class hierarchy                                                               |
 | A panic on a bad index or `unwrap`        | A report, and the program stops                                                                                     |
 | `unsafe`                                  | `WEAVEC_GUARDED`, which is still checked when it runs, or `WEAVEC_UNSAFE`, which is not                             |

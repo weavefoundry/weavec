@@ -172,6 +172,9 @@ public:
       : ast(ast), sources(ast.getSourceManager()), names(ast),
         policy(ast.getPrintingPolicy()) {
     policy.SuppressTagKeyword = false;
+    // (A unit may name a header by another path.)
+    policy.AnonymousTagNameStyle =
+        llvm::to_underlying(clang::PrintingPolicy::AnonymousTagMode::Plain);
   }
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
@@ -238,34 +241,9 @@ public:
     const std::string symbol = symbolOf(*chosen);
     if (symbol.empty() || !seen.insert("F" + symbol).second)
       return true;
-    // The result and the parameters, not the whole type: a defaulted or
-    // implicit member's exception specification is computed when a unit
-    // needs it, so units differ in it for one declaration.
-    std::string text =
-        chosen->getReturnType().getCanonicalType().getAsString(policy) + "(";
-    // Each parameter's type as the function's type has it: a top-level
-    // `const` on a definition's parameter is the definition's own.
-    for (const clang::ParmVarDecl *parameter : chosen->parameters())
-      text += parameter->getType()
-                  .getCanonicalType()
-                  .getUnqualifiedType()
-                  .getAsString(policy) +
-              ',';
-    text += chosen->isVariadic() ? "...)" : ")";
-    if (chosen->isNoReturn())
-      text += " noreturn";
-    text += annotationText(chosen->getReturnType(), ast);
-    text += attributeText(*chosen);
-    for (const clang::ParmVarDecl *parameter : chosen->parameters())
-      text += "|" + annotationText(parameter->getType(), ast) +
-              attributeText(*parameter) +
-              // (A caller that does not see it takes the result to point
-              // elsewhere, and keeps a local it gave in its own frame.)
-              (parameter->hasAttr<clang::LifetimeBoundAttr>() ? "lifetimebound"
-                                                              : "");
     Entry entry{.kind = 'F',
                 .name = symbol,
-                .hash = llvm::xxh3_64bits(text),
+                .hash = llvm::xxh3_64bits(signature(*chosen)),
                 .place = placeOf(chosen->getLocation()),
                 .description = describe(*chosen),
                 .users = {}};
@@ -313,7 +291,7 @@ public:
          .name = symbol,
          .hash = llvm::xxh3_64bits(text),
          .place = placeOf(chosen->getLocation()),
-         .description = type.getAsString(policy),
+         .description = written(type),
          .users = {}});
     return true;
   }
@@ -466,54 +444,109 @@ private:
     }
   }
 
-  /// A type's entry: its ODR hash, layout and annotations.
+  /// What the units that call a function agree on.
+  std::string signature(const clang::FunctionDecl &function) const {
+    // The result and the parameters, not the whole type: a defaulted or
+    // implicit member's exception specification is computed when a unit
+    // needs it, so units differ in it for one declaration.
+    std::string text =
+        function.getReturnType().getCanonicalType().getAsString(policy) + "(";
+    // Each parameter's type as the function's type has it: a top-level
+    // `const` on a definition's parameter is the definition's own.
+    for (const clang::ParmVarDecl *parameter : function.parameters())
+      text += parameter->getType()
+                  .getCanonicalType()
+                  .getUnqualifiedType()
+                  .getAsString(policy) +
+              ',';
+    text += function.isVariadic() ? "...)" : ")";
+    if (function.isNoReturn())
+      text += " noreturn";
+    text += annotationText(function.getReturnType(), ast);
+    text += attributeText(function);
+    for (const clang::ParmVarDecl *parameter : function.parameters())
+      text += "|" + annotationText(parameter->getType(), ast) +
+              attributeText(*parameter) +
+              // (A caller that does not see it takes the result to point
+              // elsewhere, and keeps a local it gave in its own frame.)
+              (parameter->hasAttr<clang::LifetimeBoundAttr>() ? "lifetimebound"
+                                                              : "");
+    return text;
+  }
+
+  /// A record's members, bases and member functions, as text. (Not Clang's
+  /// ODR hash: it covers the bodies, which §5.1 does not compare, and that
+  /// of a member function that uses `->` on a smart pointer depends on what
+  /// the unit used `->` on before.)
+  std::string shape(const clang::RecordDecl &record) const {
+    std::string text = record.getKindName().str() + attributeText(record);
+    const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(&record);
+    const clang::ASTRecordLayout &layout = ast.getASTRecordLayout(&record);
+    text +=
+        ";" + number(layout.getSize()) + "/" + number(layout.getAlignment());
+    if (cxx != nullptr) {
+      for (const clang::CXXBaseSpecifier &base : cxx->bases()) {
+        text +=
+            ";base " + base.getType().getCanonicalType().getAsString(policy);
+        if (base.isVirtual())
+          text += " virtual";
+        else if (const clang::CXXRecordDecl *of =
+                     base.getType()->getAsCXXRecordDecl())
+          text += "@" + number(layout.getBaseClassOffset(of));
+      }
+      // (What is implicit is declared when a unit needs it.)
+      for (const clang::CXXMethodDecl *method : cxx->methods())
+        if (!method->isImplicit()) {
+          text += ";" + method->getDeclName().getAsString() + " " +
+                  method->getMethodQualifiers().getAsString() + " " +
+                  signature(*method);
+          text += method->isVirtual() ? " virtual" : "";
+          text += method->isPureVirtual() ? " pure" : "";
+          text += method->isDeleted() ? " deleted" : "";
+          text += method->isStatic() ? " static" : "";
+        }
+    }
+    for (const clang::FieldDecl *member : record.fields()) {
+      const clang::QualType type = member->getType();
+      text += ";" + member->getName().str() + "@" +
+              llvm::utostr(layout.getFieldOffset(member->getFieldIndex())) +
+              annotationText(type, ast) + attributeText(*member);
+      text += member->isMutable() ? " mutable " : " ";
+      if (member->isBitField())
+        text += llvm::utostr(member->getBitWidthValue()) + " bits ";
+      // A type with no name is described in place.
+      const auto *tag = type->getAsRecordDecl();
+      const bool unnamed = tag != nullptr && tag->getIdentifier() == nullptr &&
+                           tag->getTypedefNameForAnonDecl() == nullptr &&
+                           !type->isPointerType();
+      text += unnamed ? "{" + shape(*tag) + "}"
+                      : type.getCanonicalType().getAsString(policy);
+    }
+    return text;
+  }
+  static std::string number(clang::CharUnits units) {
+    return llvm::itostr(units.getQuantity());
+  }
+
+  /// A type's entry: its shape, layout and annotations.
   Entry entryOf(const clang::TagDecl &tag, char kind) {
     std::string text;
     std::string description;
     if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(&tag)) {
-      const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(record);
-      // (The hashes are computed once and cached in the declaration, which
-      // is why the getter is not const.)
-      // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
-      text = llvm::utohexstr(
-          cxx != nullptr
-              ? const_cast<clang::CXXRecordDecl *>(cxx)->getODRHash()
-              : const_cast<clang::RecordDecl *>(record)->getODRHash());
-      // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
-      text += attributeText(*record);
-      const clang::ASTRecordLayout &layout = ast.getASTRecordLayout(record);
-      text += ";" +
-              llvm::utostr(
-                  static_cast<std::uint64_t>(layout.getSize().getQuantity())) +
-              "/" +
-              llvm::utostr(static_cast<std::uint64_t>(
-                  layout.getAlignment().getQuantity()));
-      description = llvm::utostr(static_cast<std::uint64_t>(
-                        layout.getSize().getQuantity())) +
-                    " bytes:";
-      if (cxx != nullptr)
-        for (const clang::CXXBaseSpecifier &base : cxx->bases())
-          if (const clang::CXXRecordDecl *of =
-                  base.getType()->getAsCXXRecordDecl();
-              of != nullptr && !base.isVirtual())
-            text +=
-                ";base@" + llvm::utostr(static_cast<std::uint64_t>(
-                               layout.getBaseClassOffset(of).getQuantity()));
+      text = shape(*record);
+      description =
+          number(ast.getASTRecordLayout(record).getSize()) + " bytes:";
       bool first = true;
       for (const clang::FieldDecl *member : record->fields()) {
-        const clang::QualType type = member->getType();
-        text += ";" + member->getName().str() + "@" +
-                llvm::utostr(layout.getFieldOffset(member->getFieldIndex())) +
-                annotationText(type, ast) + attributeText(*member);
-        description += (first ? " '" : ", '") + type.getAsString(policy) + " " +
+        description += (first ? " '" : ", '") +
+                       member->getType().getAsString(policy) + " " +
                        member->getName().str() + "'";
         first = false;
       }
     } else if (const auto *enumeration =
                    llvm::dyn_cast<clang::EnumDecl>(&tag)) {
-      text = llvm::utohexstr(
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): as above
-          const_cast<clang::EnumDecl *>(enumeration)->getODRHash());
+      text = enumeration->getIntegerType().getCanonicalType().getAsString();
+      text += enumeration->isScoped() ? " scoped" : "";
       description = "enumeration of '" +
                     enumeration->getIntegerType().getAsString(policy) + "'";
       for (const clang::EnumConstantDecl *value : enumeration->enumerators()) {
@@ -529,22 +562,44 @@ private:
             .users = {}};
   }
 
+  /// A type as the source says it, with WeaveC's macros where Clang prints
+  /// `[[clang::annotate_type(...)]]`.
+  std::string written(clang::QualType type) const {
+    const clang::QualType plain = type.getUnqualifiedType();
+    std::string text;
+    if (const auto *pointer = plain->getAs<clang::PointerType>();
+        pointer != nullptr && plain->getAs<clang::TypedefType>() == nullptr &&
+        !plain->isFunctionPointerType()) {
+      text = written(pointer->getPointeeType());
+      text += text.ends_with('*') ? "*" : " *";
+    } else {
+      text = plain.getAsString(policy);
+      const llvm::StringRef raw = " [[clang::annotate_type(...)]]";
+      for (std::size_t at = text.find(raw); at != std::string::npos;
+           at = text.find(raw))
+        text.erase(at, raw.size());
+    }
+    if (const std::string qualifiers =
+            type.getLocalQualifiers().getAsString(policy);
+        !qualifiers.empty())
+      text = text.ends_with('*') ? text + qualifiers : qualifiers + " " + text;
+    for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
+      text += (text.ends_with('*') ? "WEAVEC_" : " WEAVEC_") +
+              annotation.name.drop_front(7).upper();
+      if (!annotation.argument.empty())
+        text += "(" + annotation.argument + ")";
+    }
+    return text;
+  }
+
   std::string describe(const clang::FunctionDecl &function) const {
-    std::string text = function.getReturnType().getAsString(policy) + " " +
+    std::string text = written(function.getReturnType()) + " " +
                        function.getQualifiedNameAsString() + "(";
     bool first = true;
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       text += (first ? "" : ", ") +
-              parameter->getType().getUnqualifiedType().getAsString(policy);
-      // What the type's spelling does not show: its WeaveC annotations.
-      for (const TypeAnnotation &annotation :
-           annotationsOf(parameter->getType(), ast))
-        text += (" " + annotation.name.drop_front(7) + "(" +
-                 annotation.argument + ")")
-                    .str();
-      // (One the compiler found in the body: RFC 0041 amendment 21.)
-      if (const auto *bound = parameter->getAttr<clang::LifetimeBoundAttr>();
-          bound != nullptr && bound->isImplicit())
+              written(parameter->getType().getUnqualifiedType());
+      if (parameter->hasAttr<clang::LifetimeBoundAttr>())
         text += " WEAVEC_LIFETIMEBOUND";
       first = false;
     }
@@ -564,7 +619,7 @@ std::string recordDefinitions(clang::ASTContext &ast, const SafeUnit &unit) {
   // function (a file of globals), and a WEAVEC_SAFE function makes one.
   const bool safe = !unit.definedSafe.empty() || unit.defined;
   // (A unit of guarded code has a record where it has an object.)
-  if (!safe && !unit.annotates)
+  if (!safe && !unit.annotates && !unit.check)
     return {};
   Recorder recorder(ast);
   if (safe)
@@ -919,12 +974,14 @@ static void readInput(const std::string &path, const Wanted &wanted,
 /// The comparison of what each input's read found.
 static DefinitionsCompared compareRecords(std::vector<Records> &each,
                                           bool compare,
-                                          llvm::raw_ostream &errors);
+                                          std::vector<LinkError> &errors);
 /// RFC 0057 §7.2: the foreign uses of the inputs' records, each looked for
-/// among what the inputs WeaveC compiled define.
+/// among what the inputs WeaveC compiled define (or, for units that have no
+/// objects yet, what `defined` knows).
 static ForeignChecked checkForeignUses(const std::vector<Records> &each,
                                        bool counts, bool partial,
-                                       llvm::raw_ostream &errors);
+                                       std::vector<LinkError> &errors,
+                                       DefinedSymbol defined = nullptr);
 
 /// Compares one entry with those met before of its kind and name.
 static void compareEntry(
@@ -932,7 +989,7 @@ static void compareEntry(
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
     llvm::DenseSet<std::uint64_t> &reported,
     llvm::ArrayRef<llvm::StringRef> names, DefinitionsCompared &found,
-    llvm::raw_ostream &errors);
+    std::vector<LinkError> &errors);
 
 /// What the error says the two places disagree on.
 static llvm::StringRef what(char kind) {
@@ -970,13 +1027,55 @@ LinkRead readLink(llvm::ArrayRef<std::string> inputs, const LinkWanted &want,
       read.allocator = inputs[i];
       break;
     }
-  read.definitions = compareRecords(each, compare, errors);
-  read.foreign = checkForeignUses(each, counts, want.partial, errors);
+  std::vector<LinkError> found;
+  read.definitions = compareRecords(each, compare, found);
+  read.foreign = checkForeignUses(each, counts, want.partial, found);
+  for (const LinkError &error : found) {
+    errors << (error.input.empty() ? llvm::StringRef("weavec-cc")
+                                   : llvm::StringRef(error.input))
+           << ": error: " << error.message << " [weavec-safe:" << error.rule
+           << "]\n";
+    for (const LinkError::Note &note : error.notes)
+      errors << (note.place.empty() ? llvm::StringRef("weavec-cc")
+                                    : llvm::StringRef(note.place))
+             << ": note: " << note.message << '\n';
+    if (error.rule == "foreign-call")
+      errors << "note: 'weavec explain foreign-call' explains this "
+                "rule\n";
+  }
   if (want.join)
     for (const Records &one : each)
       for (const llvm::StringRef section : one.sections)
         read.joined += section;
   return read;
+}
+
+/// The records of units that have no objects, as a link reads objects'.
+static std::vector<Records> readUnits(UnitRecords records) {
+  std::vector<Records> each(records.size());
+  for (std::size_t i = 0; i < records.size(); ++i) {
+    each[i].names.push_back(records[i].first);
+    std::ignore = readRecords(records[i].second, 0, each[i]);
+  }
+  return each;
+}
+
+std::vector<LinkError> disagreements(UnitRecords records) {
+  std::vector<Records> each = readUnits(records);
+  std::vector<LinkError> errors;
+  std::ignore = compareRecords(each, /*compare=*/true, errors);
+  return errors;
+}
+
+std::vector<LinkError> undefinedUses(UnitRecords records,
+                                     DefinedSymbol defined) {
+  std::vector<Records> each = readUnits(records);
+  std::vector<LinkError> errors;
+  // (This numbers the units' names, by which the uses give theirs.)
+  std::ignore = compareRecords(each, /*compare=*/false, errors);
+  std::ignore = checkForeignUses(each, /*counts=*/false, /*partial=*/false,
+                                 errors, defined);
+  return errors;
 }
 
 /// The symbols of `file` that are defined and global, each without the
@@ -1014,7 +1113,8 @@ static void definedSymbols(const llvm::object::SymbolicFile &file,
 
 static ForeignChecked checkForeignUses(const std::vector<Records> &each,
                                        bool counts, bool partial,
-                                       llvm::raw_ostream &errors) {
+                                       std::vector<LinkError> &errors,
+                                       DefinedSymbol defined) {
   ForeignChecked checked;
   // The uses by symbol, in the link's order; the first names the input.
   struct Use {
@@ -1103,55 +1203,61 @@ static ForeignChecked checkForeignUses(const std::vector<Records> &each,
     const Use &use = uses[symbol];
     if (use.defined)
       continue;
-    ++checked.missing;
     const Recorded &entry = *use.first;
     llvm::SmallVector<llvm::StringRef, 4> fields;
     entry.text(entry.users).split(fields, '\t');
     const llvm::StringRef kind = !fields.empty() ? fields[0] : "call";
     const llvm::StringRef caller = fields.size() > 1 ? fields[1] : "";
     const llvm::StringRef shown = fields.size() > 3 ? fields[3] : symbol;
-    const llvm::StringRef place = entry.text(entry.place);
-    const llvm::StringRef proposal = entry.text(entry.description);
-    errors << use.input << ": error: ";
-    if (kind == "global")
-      errors << "'" << shown << "' is named by safe code";
-    else if (kind == "address")
-      errors << "the address of '" << shown << "' is taken by safe code";
-    else
-      errors << "'" << shown << "' is called by safe code";
-    errors << " and no code WeaveC compiled defines it "
-              "[weavec-safe:foreign-call]\n";
+    if (defined && defined(symbol, shown))
+      continue;
+    ++checked.missing;
+    const std::string place = entry.text(entry.place).str();
+    const std::string proposal = entry.text(entry.description).str();
+    const std::string named = "'" + shown.str() + "'";
+    LinkError error;
+    error.rule = "foreign-call";
+    error.input = use.input.str();
     llvm::StringRef done = "called";
     llvm::StringRef verb = "call";
     if (kind == "global") {
+      error.message = named + " is named by safe code";
       done = "named";
       verb = "name";
     } else if (kind == "address") {
+      error.message = "the address of " + named + " is taken by safe code";
       done = "taken";
       verb = "take";
+    } else {
+      error.message = named + " is called by safe code";
     }
-    errors << place << ": note: " << done << " here";
+    error.message += " and no code WeaveC compiled defines it";
+    std::string here = done.str() + " here";
     if (!caller.empty())
-      errors << ", in '" << caller << "'";
+      here += ", in '" + caller.str() + "'";
     if (use.places > 1)
-      errors << " (and " << (use.places - 1) << " more place"
-             << (use.places == 2 ? "" : "s") << ")";
-    errors << "\n"
-           << place << ": note: "
-           << (kind == "global" ? "say what it points to"
-                                : "say what it does with what it is given")
-           << ": '" << proposal
-           << "'; or compile its library with weavec-cc; or " << verb
-           << " it from a function that is not safe\n";
-    errors << "note: 'weavec-cc --weavec-explain foreign-call' explains "
-              "this rule\n";
+      here += " (and " + std::to_string(use.places - 1) + " more place" +
+              (use.places == 2 ? "" : "s") + ")";
+    error.notes.push_back(
+        {.place = place, .message = std::move(here), .input = error.input});
+    error.notes.push_back(
+        {.place = place,
+         .message =
+             (kind == "global" ? std::string("say what it points to")
+                               : std::string("say what it does with what it is "
+                                             "given")) +
+             ": '" + proposal +
+             "'; or compile its library with weavec-cc; or " + verb.str() +
+             " it from a function that is not safe",
+         .input = error.input});
+    errors.push_back(std::move(error));
   }
   return checked;
 }
 
 static DefinitionsCompared compareRecords(std::vector<Records> &each,
                                           bool compare,
-                                          llvm::raw_ostream &errors) {
+                                          std::vector<LinkError> &errors) {
   // The entries stay where each input's read put them: the comparison
   // walks them in the link's order, naming their inputs from `names`.
   DefinitionsCompared found;
@@ -1212,7 +1318,7 @@ static void compareEntry(
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
     llvm::DenseSet<std::uint64_t> &reported,
     llvm::ArrayRef<llvm::StringRef> names, DefinitionsCompared &found,
-    llvm::raw_ostream &errors) {
+    std::vector<LinkError> &errors) {
   const Recorded *against = nullptr;
   bool same = false;
   for (const Recorded *other : seen) {
@@ -1241,18 +1347,31 @@ static void compareEntry(
     if (open != llvm::StringRef::npos)
       shown = description.take_front(open).rsplit(' ').second;
   }
-  errors << "weavec-cc: error: '" << shown << "' is " << what(entry.kind)
-         << " differently in two safe units "
-            "[weavec-safe:definition-mismatch]\n";
+  LinkError error;
+  error.rule = "definition-mismatch";
+  error.message = "'" + shown.str() + "' is " + what(entry.kind).str() +
+                  " differently in two safe units";
   for (const Recorded *side : {against, &entry}) {
-    const bool declared = side->kind == 'F' || side->kind == 'G';
-    errors << side->text(side->place) << ": note: here it is "
-           << (declared ? "'" : "") << side->text(side->description)
-           << (declared ? "'" : "") << " (" << names[side->from] << ")\n";
+    const llvm::StringRef quote =
+        side->kind == 'F' || side->kind == 'G' ? "'" : "";
+    error.notes.push_back(
+        {.place = side->text(side->place).str(),
+         .message = ("here it is " + quote + side->text(side->description) +
+                     quote + " (" + names[side->from] + ")")
+                        .str(),
+         .input = names[side->from].str()});
   }
-  errors << "weavec-cc: note: a program has one definition of each name: "
-            "put a type only one file uses in an unnamed namespace, or "
-            "define it in one header both include\n";
+  const bool type = entry.kind != 'F' && entry.kind != 'G';
+  error.notes.push_back(
+      {.place = "",
+       .message = type ? "a program has one definition of each name: put a "
+                         "type only one file uses in an unnamed namespace, or "
+                         "define it in one header both include"
+                       : "declare it once, in a header that both files "
+                         "include, with its annotations; one that is only for "
+                         "this file is 'static'",
+       .input = ""});
+  errors.push_back(std::move(error));
 }
 
 } // namespace weavec::frontend

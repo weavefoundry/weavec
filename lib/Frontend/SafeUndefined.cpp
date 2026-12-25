@@ -515,8 +515,7 @@ private:
 
   void boolBytes(clang::SourceLocation at, clang::QualType type) {
     const std::string member = boolMember(type, ast);
-    const std::string name =
-        type.getUnqualifiedType().getAsString(ast.getPrintingPolicy());
+    const std::string name = shownType(type, ast);
     report(at, rule::PointerBytes,
            type->isBooleanType()
                ? "bytes are written into a 'bool'"
@@ -544,8 +543,7 @@ private:
         record != nullptr && sources.isInSystemHeader(record->getLocation())
             ? std::string()
             : pointerMember(type);
-    const std::string name =
-        type.getUnqualifiedType().getAsString(ast.getPrintingPolicy());
+    const std::string name = shownType(type, ast);
     report(at, rule::PointerBytes,
            type->isAnyPointerType() || type->isMemberPointerType()
                ? "bytes are written into a pointer, which they would forge"

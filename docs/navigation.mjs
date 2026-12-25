@@ -62,7 +62,8 @@ export const sections = [
     items: [
       page('Overview', 'reference'),
       group('Tools', [
-        page('Command line', 'reference/cli'),
+        page('weavec', 'reference/weavec'),
+        page('Compiler options', 'reference/cli'),
         page('Reports', 'reference/reports'),
         page('Runtime settings', 'reference/runtime'),
         page('Ledger and audit', 'reference/ledger'),

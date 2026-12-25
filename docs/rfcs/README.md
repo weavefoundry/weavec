@@ -109,6 +109,8 @@ decision is a new RFC that supersedes the relevant section.
 | [0056](0056-bounds-without-declarations.md) | Bounds without declarations | Accepted |
 | [0057](0057-foreign-code-by-contract.md) | Foreign code by contract | Accepted |
 | [0058](0058-no-reuse-while-referenced.md) | No reuse while referenced | Accepted |
-| [0059](0059-check-the-project.md) | Check the project | Draft |
+| [0059](0059-check-the-project.md) | Check the project | Accepted |
+| [0060](0060-shared-state-in-one-thread.md) | Shared state in one thread | Accepted |
+| [0061](0061-owners-from-uses.md) | Owners from uses | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

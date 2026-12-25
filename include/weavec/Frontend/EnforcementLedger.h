@@ -34,7 +34,7 @@
 namespace weavec::frontend {
 
 /// The version of the `weavec-ledger` JSON this writes.
-inline constexpr unsigned EnforcementLedgerVersion = 18;
+inline constexpr unsigned EnforcementLedgerVersion = 19;
 
 /// What the pass decided for one access.
 struct LedgerRow {
@@ -136,6 +136,13 @@ struct EnforcementLedger {
   std::vector<RuleError> errors;
   std::vector<RuleFix> evidence;
   std::vector<ReadFile> files;
+  /// RFC 0059 §4, §5, §6, under `weavec check`: the compile's errors and
+  /// warnings that are not a rule's, the system's files it read, and what
+  /// its safe code believes of the names it shares (Definitions.h), which
+  /// the ledger writes in base 64.
+  std::vector<CompileDiagnostic> diagnostics;
+  std::vector<SystemFile> system;
+  std::string definitions;
   std::vector<LedgerLibrary> library;
   /// RFC 0045: the typed allocation sites of a fast unit; RFC 0055 §7: its
   /// typed releases (`__weavec_rt_give`).
@@ -257,6 +264,8 @@ bool writeEnforcementLedger(const EnforcementLedger &ledger,
 [[nodiscard]] llvm::json::Value errorJson(const RuleError &error);
 bool readFix(const llvm::json::Value &value, RuleFix &fix);
 bool readError(const llvm::json::Value &value, RuleError &error);
+[[nodiscard]] llvm::json::Value diagnosticJson(const CompileDiagnostic &each);
+bool readDiagnostic(const llvm::json::Value &value, CompileDiagnostic &each);
 /// RFC 0057 §9: an entry of a unit's `foreign` list, and one of its
 /// `expects`, `uncrossed` and `unchecked` lists.
 [[nodiscard]] llvm::json::Value foreignJson(const ForeignFunction &function);
@@ -264,15 +273,40 @@ bool readForeign(const llvm::json::Value &value, ForeignFunction &function);
 [[nodiscard]] llvm::json::Value foreignUseJson(const ForeignUse &use);
 bool readForeignUse(const llvm::json::Value &value, ForeignUse &use);
 
+/// A unit as a ledger records it: what `weavec check` and `weavec fix` read
+/// of it.
+struct LedgerUnit {
+  std::string source;
+  std::string directory;
+  std::vector<std::string> command;
+  bool cxx = false;
+  std::vector<ReadFile> files;
+  std::vector<SystemFile> system;
+  std::vector<RuleError> errors;
+  std::vector<CompileDiagnostic> diagnostics;
+  std::vector<RuleFix> evidence;
+  std::vector<FoundBound> found;
+  /// Their files absolute.
+  std::vector<LedgerFunction> functions;
+  std::vector<ForeignFunction> foreign;
+  std::vector<std::string> defines;
+  std::string definitions;
+  /// The unit's ledger as read.
+  llvm::json::Value raw = nullptr;
+};
+
+/// Reads the units of the ledger at `path`; false, with `error`, when it is
+/// not one.
+bool readLedger(const std::string &path, std::vector<LedgerUnit> &units,
+                std::string &error);
+
 /// RFC 0056 §8: an entry of a unit's `found` list.
 [[nodiscard]] llvm::json::Value foundJson(const FoundBound &found);
 bool readFound(const llvm::json::Value &value, FoundBound &found);
 
-/// RFC 0042 §10, RFC 0043 §11: `weavec-cc --weavec-audit [--format=json]
-/// <ledger>...`: what a program's safe functions trust, from its ledgers
-/// (files, or directories searched for `*.ledger.json`). The exit status is 0,
-/// or 1 when a ledger cannot be read.
-int runAudit(llvm::ArrayRef<const char *> operands);
+/// Whether `operand` names a ledger (`*.ledger.json`), or a directory that
+/// has one.
+[[nodiscard]] bool namesLedgers(llvm::StringRef operand);
 
 /// The ledgers `operand` names: a file, or a directory's `*.ledger.json`
 /// (not those under the fixer's `weavec-fix`), added to `paths`, sorted.

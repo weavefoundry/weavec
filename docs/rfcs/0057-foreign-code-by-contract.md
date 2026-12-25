@@ -510,7 +510,7 @@ So that a row can say what a contract can:
 - the term `*aN`: the integer argument `N` points to, read before the call,
   of the width the parameter's `bytes(W)` gives;
 - results `ptr:str`, `ptr:bytes(t)` and `ptr:of(aN)`: a string, `t` bytes,
-  a borrow of argument `N`;
+  a borrow of argument `N` (amendment 25 adds `ptr:table(M, N)`);
 - the parameter flag `kept`: the callee keeps the pointer (`WEAVEC_ESCAPES`
   to the rules);
 - the parameter access `handle`: no byte of the caller's is accessed, and
@@ -1262,6 +1262,20 @@ building it and from what S0 and the gates found. They override the body.
     records' reader skips the padding a partial link puts between its
     inputs' sections; the Linux run of `test/Driver/foreign-link.c` found
     both.
+25. **A pointer into a table of the library's** (§4.2; issue 110). glibc's
+    macros of `<ctype.h>` index a table from what `__ctype_b_loc` points to:
+    `(*__ctype_b_loc())[c]`, with an entry for each of -128 to 255. No
+    declaration of the program's bounds the pointer they load, so RFC 0056
+    asked the records for its bound; the table is in the library's
+    read-only data, which has none, so it was one entry long and every
+    `isspace` of a safe function stopped. A row's result may now be
+    `ptr:table(M, N)`: it points to a pointer into a table of the library's
+    that has `M` bytes before what it points to and `N` from there on.
+    `__ctype_b_loc` is `table(256, 512)`, `__ctype_tolower_loc` and
+    `__ctype_toupper_loc` `table(512, 1024)`. A pointer safe code loads from
+    such a result has those bounds (`libraryTable`, GuardSafe.cpp), so an
+    index is compared with them like any other and one outside the table
+    stops, where glibc itself reads past it. Test: `test/Guards/ctype.c`.
 
 ## Measured gates
 

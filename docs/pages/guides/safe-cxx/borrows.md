@@ -167,7 +167,7 @@ The compiler looks at one function at a time, so it reads what a call could do f
 
 - A **`const` parameter** cannot change what it is given. That is the most useful annotation you can add, and it is not WeaveC's.
 - A **`std::span<T>`**, or a struct with a `T &` in it, still lets a function change the elements, whatever is `const` around it. `std::span<const T>` does not.
-- A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see, and one that only reads ends nothing.
+- A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see: one that only reads, or only changes numbers, ends nothing, and one that stores a view in a variable it captured makes that variable a borrow of what it stored.
 - A **global** that is not `const` may be changed by any function of yours. A borrow from one does not survive a call.
 
 An **object with a reference or a view in it** may keep any other view that you pass to a member function which is not `const`. In a loop that shows up as an error at the second call. If the function keeps nothing, make it `const`, or take a `const std::string &`:
@@ -198,19 +198,6 @@ void serve(Store &store, int requests) {
 ```
 
 [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) give the full rules.
-
-## Correct code that is rejected today
-
-These are mistakes in the compiler. If an error makes no sense to you, look here first:
-
-| What is rejected                                                                                                                                      | Until it is fixed                                             |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| A borrow from a `std::vector`, after the vector was passed as a `std::span<const T>` ([issue 100](https://github.com/weavefoundry/weavec/issues/100)) | Pass `std::as_const(v)`                                       |
-| The result of `m["key"]`, in a map whose keys and values have one type ([issue 101](https://github.com/weavefoundry/weavec/issues/101))               | Put the key in a local first                                  |
-| A vector of views or pointers, after `erase` or `insert` with an iterator ([issue 105](https://github.com/weavefoundry/weavec/issues/105))            | Use `std::erase_if`, or build a new vector                    |
-| A borrow from one member, after another changed under the same lock ([issue 106](https://github.com/weavefoundry/weavec/issues/106))                  | Put both in a struct, and change them in its member functions |
-| `return Error{…}` from a `std::variant` whose other type has a `std::span` of views ([issue 107](https://github.com/weavefoundry/weavec/issues/107))  | `result.emplace<Error>()`, then fill it in                    |
-| A second call on an object that refers to a class with a mutex or a callable ([issue 108](https://github.com/weavefoundry/weavec/issues/108))         | Pass the class as an argument, and not as a member            |
 
 ## Pointers with a length
 

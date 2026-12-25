@@ -324,7 +324,7 @@ A block that a reference points to is not reused while the reference is there. I
 In version %VERSION%, loading the stale reference stops the program in both builds, unless the fast build has already reused the block.
 <!-- /since -->
 
-If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec-cc --weavec-audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
+If a block is freed after a reference to it was stored, it cannot be reused at once. It waits for a [sweep](/reference/runtime/#when-a-sweep-runs), a search of memory for pointers to it. In a structure made of raw pointers between nodes, that has a cost. `weavec audit` lists each reference, and how many places in the code store into it. An owner or an index in its place avoids it.
 
 A reference can be read, but not used to change what an object owns. So adding to the end of a list through its `tail` is [owner-path](/reference/rules/owner-path/). Keep that one step in a `WEAVEC_GUARDED` function that takes the whole queue:
 
@@ -377,7 +377,7 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 
 You can take the address of a local, and pass it to a function that keeps it. The compiler then puts the local on the heap, so a pointer that is kept too long still reaches only that object. `-Rpass=weavec-safe` lists the locals it moved.
 
-Returning the address is a mistake, which Clang warns about when it can see it. The program should stop with `stack-escape`. Today it returns a null pointer instead, and an optimized fast build [can read through that](https://github.com/weavefoundry/weavec/issues/111). `-Werror=return-stack-address` turns the warning into an error.
+Returning the address is a mistake, since the local is gone when the function returns. The compiler rejects it where it can see it ([`escape`](/reference/rules/escape/)). Where the pointer took a longer way, through a struct or a call, the program stops at the `return` with [`stack-escape`](/reference/reports/#stack-escape), in the fast build too.
 
 ## The rules behind this
 

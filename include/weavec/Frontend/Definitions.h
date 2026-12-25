@@ -23,10 +23,13 @@
 #define WEAVEC_FRONTEND_DEFINITIONS_H
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace clang {
 class ASTContext;
@@ -57,6 +60,23 @@ inline constexpr llvm::StringLiteral ImageMarkSectionELF = ".note.weavec";
 /// marks its object as code WeaveC compiled.
 [[nodiscard]] std::string recordDefinitions(clang::ASTContext &ast,
                                             const SafeUnit &unit);
+
+/// An error of the comparison: what a link prints, and `weavec check` before
+/// one.
+struct LinkError {
+  std::string rule;
+  /// The input the error is of; empty for none.
+  std::string input;
+  std::string message;
+  /// Each with its place (`<file>:<line>:<column>`, or empty) and the input
+  /// whose record says so.
+  struct Note {
+    std::string place;
+    std::string message;
+    std::string input;
+  };
+  std::vector<Note> notes;
+};
 
 /// What one comparison found.
 struct DefinitionsCompared {
@@ -129,6 +149,17 @@ struct LinkWanted {
 [[nodiscard]] LinkRead readLink(llvm::ArrayRef<std::string> inputs,
                                 const LinkWanted &want,
                                 llvm::raw_ostream &errors);
+
+/// RFC 0059 §6: the comparison of units that have no objects yet, from
+/// their names and records: the definitions two disagree on; and the
+/// functions and globals safe code uses that `defined` does not know, by
+/// the symbol and the name of each.
+using UnitRecords = llvm::ArrayRef<std::pair<std::string, llvm::StringRef>>;
+using DefinedSymbol =
+    llvm::function_ref<bool(llvm::StringRef symbol, llvm::StringRef name)>;
+[[nodiscard]] std::vector<LinkError> disagreements(UnitRecords records);
+[[nodiscard]] std::vector<LinkError> undefinedUses(UnitRecords records,
+                                                   DefinedSymbol defined);
 
 /// A record that says the object it is in holds code WeaveC did not
 /// compile too: what a partial link of such inputs adds, so that the

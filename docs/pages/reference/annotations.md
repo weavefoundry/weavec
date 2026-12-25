@@ -96,10 +96,10 @@ Who frees a block. In C++, an owner is an object such as a `std::unique_ptr`, an
 
 ## C++ only
 
-| Annotation                             | Where                     | Meaning                                                                                                                             |
-| -------------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `class WEAVEC_ALIASED T`               | After `class` or `struct` | Objects of the class are changed through pointers that others keep. See [Shared objects](/guides/safe-cxx/patterns/#shared-objects) |
-| `std::function<void()> WEAVEC_SENDS f` | Parameter, after its type | The function may run `f` on another thread, so callers can only capture what [may be sent](/guides/safe-cxx/threads/)               |
+| Annotation                             | Where                     | Meaning                                                                                                                                                       |
+| -------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `class WEAVEC_ALIASED T`               | After `class` or `struct` | Objects of the class are changed through pointers that others keep. See [Shared objects](/guides/safe-cxx/patterns/#shared-objects)                           |
+| `std::function<void()> WEAVEC_SENDS f` | Parameter, after its type | The function may run `f` on another thread, so callers can only capture what [may be sent](/guides/safe-cxx/threads/). Also on a struct that holds a callable |
 
 ## Tagged unions
 

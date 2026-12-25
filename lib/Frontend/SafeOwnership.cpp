@@ -245,7 +245,7 @@ struct Flow {
   bool reached = false;
   std::map<Place, OwnerState> owners;
   std::map<const clang::VarDecl *, BorrowState> borrows;
-  /// Amendment 20: what the `WEAVEC_BORROWED` fields of local structs hold,
+  /// Amendment 21: what the `WEAVEC_BORROWED` fields of local structs hold,
   /// by the field's place; at a struct's place, what any of its fields may.
   std::map<Place, BorrowState> views;
   /// The pointer parameters a test found null, on every path here.
@@ -292,6 +292,8 @@ static bool join(Flow &into, const Flow &from,
     }
     if (mine.since == nullptr)
       mine.since = theirs.since;
+    if (mine.copied == nullptr)
+      mine.copied = theirs.copied;
     changed = changed || !(mine == was);
   };
   // What `into` has not recorded is read before its records change: a
@@ -407,7 +409,7 @@ private:
   /// Owner locals (§2) and borrow locals (§5).
   llvm::DenseSet<const clang::VarDecl *> ownerLocals;
   llvm::DenseSet<const clang::VarDecl *> borrowLocals;
-  /// Amendment 20: local structs, and arrays of them, whose `WEAVEC_BORROWED`
+  /// Amendment 21: local structs, and arrays of them, whose `WEAVEC_BORROWED`
   /// fields the flow follows: their address is only given to calls.
   llvm::DenseSet<const clang::VarDecl *> viewLocals;
   /// Borrow locals that only ever hold pointers reached from parameters
@@ -509,12 +511,11 @@ private:
       return;
     for (const clang::FieldDecl *field : record->getDefinition()->fields()) {
       const Place place = prefix.with(stepOf(field));
-      if (isOwnerType(field->getType()))
-        out.push_back(place);
-      else if (field->getType()->isRecordType())
+      if (field->getType()->isRecordType())
         ownerFields(field->getType(), place, out, members, depth + 1);
-      else if (members == Members::Any && field->getType()->isArrayType() &&
-               holdsOwners(field->getType()))
+      else if (isOwnerType(field->getType()) ||
+               (members == Members::Any && field->getType()->isArrayType() &&
+                holdsOwners(field->getType())))
         out.push_back(place);
     }
   }
@@ -749,16 +750,108 @@ private:
     return statement->getBeginLoc();
   }
 
+  /// `wanted`: what would make the code right (RFC 0061).
   void error(clang::SourceLocation at, llvm::StringRef rule,
              const std::string &message, clang::SourceLocation noteAt,
-             const std::string &note) {
+             const std::string &note, std::optional<Want> wanted = {}) {
     if (!emit)
       return;
     const clang::SourceLocation file =
         at.isValid() ? sources.getFileLoc(at) : at;
     if (!reported.emplace(file.getRawEncoding(), rule.str() + message).second)
       return;
+    if (wanted && fixes != nullptr)
+      fixes->want(at, *std::move(wanted));
     report(at, rule, message, noteAt, note);
+  }
+
+  /// RFC 0061 §2: `value` is an owner's; `into`, the declarations that say
+  /// so already.
+  [[nodiscard]] static Want
+  ownedWant(const clang::Expr *value,
+            std::vector<const clang::Decl *> into = {}) {
+    const bool given = !into.empty();
+    return {.kind = Want::Kind::Owned,
+            .expression = value,
+            .subjects = std::move(into),
+            .into = given};
+  }
+
+  /// RFC 0061 §2, §3: what the block of `place`, which is never released,
+  /// needs: the place it was stored in is an owner (`copied`), or the last
+  /// call that could change it (`since`) releases it.
+  [[nodiscard]] Want leakWant(const OwnerState &state, const Place &place) {
+    if (const auto *stored =
+            llvm::dyn_cast_or_null<clang::BinaryOperator>(state.copied);
+        stored != nullptr && stored->getOpcode() == clang::BO_Assign)
+      return ownedWant(stored->getLHS());
+    // (No fix: the declaration this contradicts, if one says it owns.)
+    Want wanted{.kind = Want::Kind::Drops, .subjects = {place.root}};
+    const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
+    if (fixes == nullptr || !emit || state.copied != nullptr ||
+        call == nullptr || call->getDirectCallee() == nullptr)
+      return wanted;
+    const clang::FunctionDecl *definition =
+        call->getDirectCallee()->getDefinition();
+    if (definition == nullptr) {
+      wanted.expression = call;
+      return wanted;
+    }
+    const OwnerSummary &callee = summaryOf(*call);
+    for (unsigned i = 0; callee.settled && i < call->getNumArgs() &&
+                         i < definition->getNumParams();
+         ++i)
+      if (const Value value = classify(call->getArg(i));
+          value.place.named && value.place.place.root == place.root &&
+          droppable(definition->getParamDecl(i)->getType()) &&
+          !callee.keeps.contains(i))
+        wanted.declaration = definition->getParamDecl(i);
+    return wanted;
+  }
+
+  /// A parameter that `WEAVEC_DROPS` could be written on: a pointer to a
+  /// struct with owners, itself not one.
+  [[nodiscard]] bool droppable(clang::QualType type) const {
+    return type->isPointerType() && !isOwnerType(type) && !isDrops(type) &&
+           !type->getPointeeType().isConstQualified() &&
+           type->getPointeeType()->isRecordType() &&
+           holdsOwners(type->getPointeeType());
+  }
+
+  /// An owner returned where the result is not one.
+  [[nodiscard]] Want returnWant(const OwnerState &state, const Place &place) {
+    if (Want stored = leakWant(state, place); stored.kind == Want::Kind::Owned)
+      return stored;
+    return {
+        .kind = Want::Kind::Owned, .declaration = &function, .subjects = {}};
+  }
+
+  /// The member or the variable `target` is, or is an element of.
+  [[nodiscard]] static const clang::Decl *
+  declarationOf(const clang::Expr *target) {
+    while (true) {
+      target = target->IgnoreParenImpCasts();
+      if (const auto *subscript =
+              llvm::dyn_cast<clang::ArraySubscriptExpr>(target))
+        target = subscript->getBase();
+      else if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(target);
+               unary != nullptr && unary->getOpcode() == clang::UO_Deref)
+        target = unary->getSubExpr();
+      else
+        break;
+    }
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(target))
+      return member->getMemberDecl();
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(target);
+    return named == nullptr ? nullptr : named->getDecl();
+  }
+
+  [[nodiscard]] static const clang::Decl *
+  parameterOf(const clang::CallExpr &call, unsigned index) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    return callee != nullptr && index < callee->getNumParams()
+               ? callee->getParamDecl(index)
+               : nullptr;
   }
 
   //===--------------------------------------------------------------------===//
@@ -954,10 +1047,50 @@ private:
     return {};
   }
 
+  /// The arm `p` of `p ? p : NULL`, or of `p == NULL ? NULL : p`: the whole
+  /// is `p`. Null for any other.
+  [[nodiscard]] const clang::Expr *
+  sameWhenNull(const clang::ConditionalOperator &conditional) const {
+    const auto null = [&](const clang::Expr *value) {
+      return value->isNullPointerConstant(
+                 ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+             clang::Expr::NPCK_NotNull;
+    };
+    const clang::Expr *arm = conditional.getTrueExpr();
+    const clang::Expr *other = conditional.getFalseExpr();
+    const clang::Expr *tested = conditional.getCond()->IgnoreParenImpCasts();
+    while (const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(tested)) {
+      if (negated->getOpcode() != clang::UO_LNot)
+        return nullptr;
+      std::swap(arm, other);
+      tested = negated->getSubExpr()->IgnoreParenImpCasts();
+    }
+    if (const auto *compared = llvm::dyn_cast<clang::BinaryOperator>(tested)) {
+      if (!compared->isEqualityOp())
+        return nullptr;
+      if (compared->getOpcode() == clang::BO_EQ)
+        std::swap(arm, other);
+      if (null(compared->getRHS()))
+        tested = compared->getLHS()->IgnoreParenImpCasts();
+      else if (null(compared->getLHS()))
+        tested = compared->getRHS()->IgnoreParenImpCasts();
+      else
+        return nullptr;
+    }
+    const clang::VarDecl *local = localOf(tested);
+    if (local == nullptr || !null(other))
+      return nullptr;
+    const clang::Expr *value = throughValue(arm);
+    while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(value))
+      value = throughValue(cast->getSubExpr());
+    return localOf(value) == local ? arm : nullptr;
+  }
+
   /// The expression whose value `expression` has: the last of a comma's or
-  /// of a statement expression's, and `a` for the `a` of `a ?: b`.
-  [[nodiscard]] static const clang::Expr *
-  throughValue(const clang::Expr *expression) {
+  /// of a statement expression's, `a` for the `a` of `a ?: b`, and `p` for
+  /// `strcpy(p, s)` and for `p ? p : NULL`.
+  [[nodiscard]] const clang::Expr *
+  throughValue(const clang::Expr *expression) const {
     const clang::Expr *e = expression->IgnoreParens();
     while (true) {
       const clang::Expr *next = nullptr;
@@ -970,6 +1103,11 @@ private:
                statement != nullptr && !statement->getSubStmt()->body_empty())
         next =
             llvm::dyn_cast<clang::Expr>(statement->getSubStmt()->body_back());
+      else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e))
+        next = resultArgument(*call);
+      else if (const auto *conditional =
+                   llvm::dyn_cast<clang::ConditionalOperator>(e))
+        next = sameWhenNull(*conditional);
       if (next == nullptr)
         return e;
       e = next->IgnoreParens();
@@ -1274,7 +1412,7 @@ private:
     }
   }
 
-  /// Amendment 20: the local structs whose `WEAVEC_BORROWED` fields the flow
+  /// Amendment 21: the local structs whose `WEAVEC_BORROWED` fields the flow
   /// follows.
   void findViews(const clang::Stmt *body) {
     llvm::DenseSet<const clang::VarDecl *> elsewhere;
@@ -1355,22 +1493,22 @@ private:
     const Value value = classify(expression);
     // What a call returns through a `lifetimebound` parameter is below its
     // argument (amendment 9), kept in a local or not.
-    if (value.kind == Value::Kind::Other && value.call != nullptr)
-      if (value.call->getDirectCallee() != nullptr) {
-        bool bound = false;
-        for (unsigned i = 0; i < value.call->getNumArgs(); ++i)
-          if (resultPointsInto(*value.call, i)) {
-            const clang::Expr *argument = value.call->getArg(i);
-            const clang::QualType given =
-                argument->IgnoreParenImpCasts()->getType();
-            if (!onPathExpr(argument) ||
-                (given->isPointerType() &&
-                 given->getPointeeType().isConstQualified()))
-              return false;
-            bound = true;
-          }
-        return bound;
-      }
+    if (value.kind == Value::Kind::Other && value.call != nullptr &&
+        value.call->getDirectCallee() != nullptr) {
+      bool bound = false;
+      for (unsigned i = 0; i < value.call->getNumArgs(); ++i)
+        if (resultPointsInto(*value.call, i)) {
+          const clang::Expr *argument = value.call->getArg(i);
+          const clang::QualType given =
+              argument->IgnoreParenImpCasts()->getType();
+          if (!onPathExpr(argument) ||
+              (given->isPointerType() &&
+               given->getPointeeType().isConstQualified()))
+            return false;
+          bound = true;
+        }
+      return bound;
+    }
     return onPath(value);
   }
 
@@ -1715,10 +1853,10 @@ private:
          target.place.root->getType()->isPointerType() &&
          addressed.contains(target.place.root)) ||
         !target.named || target.type.isNull() || target.type->isArrayType() ||
-        (!ast.hasSameUnqualifiedType(target.type.getCanonicalType(),
-                                     type.getCanonicalType()) &&
-         !(value.kind == Value::Kind::Load && value.place.place.path.empty() &&
-           renamed.contains(value.place.place.root))))
+        (!clang::ASTContext::hasSameUnqualifiedType(
+             target.type.getCanonicalType(), type.getCanonicalType()) &&
+         (value.kind != Value::Kind::Load || !value.place.place.path.empty() ||
+          !renamed.contains(value.place.place.root))))
       return borrow;
     target.type = type;
     borrow.target = std::move(target);
@@ -1826,7 +1964,7 @@ private:
   }
 
   //===--------------------------------------------------------------------===//
-  // Local structs that hold borrows (amendment 20)
+  // Local structs that hold borrows (amendment 21)
   //===--------------------------------------------------------------------===//
 
   /// A `WEAVEC_BORROWED` pointer, or what holds one.
@@ -2183,7 +2321,8 @@ private:
       return a.take_back(common) == b.take_back(common);
     // `*p`: an owner of the same type.
     const clang::QualType type = declaredType(named);
-    return type.isNull() || ast.hasSameUnqualifiedType(type, unnamed.type);
+    return type.isNull() ||
+           clang::ASTContext::hasSameUnqualifiedType(type, unnamed.type);
   }
 
   /// An owner the function names in one way was given up, and is read in
@@ -2324,8 +2463,19 @@ private:
                const clang::VarDecl *pending = nullptr) {
     if (!checkPath(located, expr, how))
       return;
+    if (const auto *parameter =
+            llvm::dyn_cast_or_null<clang::ParmVarDecl>(located.place.root);
+        summary != nullptr && parameter != nullptr &&
+        located.place.path.empty()) {
+      const bool ends = endsBlock(how, by, [&](const clang::Expr *argument) {
+        return argument == expr;
+      });
+      const auto [found, first] = summary->releases.try_emplace(
+          parameter->getFunctionScopeIndex(), ends);
+      found->second = found->second && ends;
+    }
     if (!located.named) {
-      checkSlot(expr, by);
+      checkSlot(expr, by, how);
       noteEmptied(flow, located);
       endUnnamed(flow, located, how, by);
       return;
@@ -2366,7 +2516,12 @@ private:
         error(expr->getExprLoc(), rule::OwnerLeak,
               cat("'", inner, "' may still own its block when '", name,
                   "' is released"),
-              {}, cat("release '", inner, "' first: 'free(", inner, ");'"));
+              {},
+              cat("release '", inner, "' first: 'free(", inner,
+                  ");', or, if it was moved out before, stop when it is not "
+                  "null: 'if (",
+                  inner, ") abort();'"),
+              leakWant(state, field));
       }
     } else {
       checkWhole(flow, located.place, expr, [&] {
@@ -2400,7 +2555,8 @@ private:
                 "' was moved out of it and not assigned"),
             locationOf(state.cause),
             cat("'", name, "' was moved here; before this, assign it: '",
-                assignment(inner)));
+                assignment(inner)),
+            clearWant(inner, state.cause));
       return;
     }
   }
@@ -2422,6 +2578,19 @@ private:
     return false;
   }
 
+  /// The borrows that were given a block of their own, which is an error
+  /// already: what is then done with it through them is no other one.
+  llvm::SmallPtrSet<const clang::VarDecl *, 4> lostBlocks;
+
+  [[nodiscard]] bool lost(const clang::Expr *borrow) const {
+    const auto *named =
+        llvm::dyn_cast<clang::DeclRefExpr>(borrow->IgnoreParenCasts());
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    return variable != nullptr && lostBlocks.contains(variable);
+  }
+
   /// `owner-path`: an owner is moved, released or replaced only along the
   /// path that owns it.
   bool checkPath(const Located &located, const clang::Expr *expr, How how) {
@@ -2433,6 +2602,8 @@ private:
     const char *verb = how == How::Replaced ? "replaced" : "moved or released";
     switch (located.barrier) {
     case Barrier::Reference:
+      if (located.barrierAt != nullptr && lost(located.barrierAt))
+        return false;
       error(expr->getExprLoc(), rule::OwnerPath,
             "'" + name + "' is reached through the reference '" + base +
                 "' and cannot be " + verb + " from here",
@@ -2597,16 +2768,18 @@ private:
   /// have their own assignment, a tagged union's its tag's.
   [[nodiscard]] bool assignedNext(const clang::Expr *slot,
                                   const clang::Stmt *by) const {
+    // `a[i] = grow(a[i]);`, and `a[i] = a[i]` (the pair of a count that
+    // shrank): what moves from the slot assigns it, wherever it stands
+    // (`if (n > size) p = grow(p, n);`, `if ((p = grow(p, n)) == NULL)`).
+    for (const clang::Stmt *each = by; llvm::isa_and_nonnull<clang::Expr>(each);
+         each = parents.getParent(each))
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+          sameSlot(slot, assign->getLHS()))
+        return true;
     const auto [compound, statement] = statementOf(by);
     if (compound == nullptr)
       return false;
-    // `a[i] = grow(a[i]);`, and `a[i] = a[i]` (the pair of a count that
-    // shrank): the statement assigns the slot it moves from.
-    if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(
-            statement->IgnoreContainers());
-        assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
-        sameSlot(slot, assign->getLHS()))
-      return true;
     llvm::SmallVector<Place, 8> left;
     if (slot->getType()->isRecordType())
       ownerFields(slot->getType(), Place{}, left, Members::Any);
@@ -2778,7 +2951,7 @@ private:
                              sameSlot(index, other->getIdx())));
         if (after && sameSlot(slot, e))
           plain = false;
-        if (!self && (stepsIndex(e, index)))
+        if (!self && stepsIndex(e, index))
           plain = false;
       });
       after = after || self;
@@ -2822,10 +2995,8 @@ private:
   /// else can read it.
   /// The certain fix of `owner-slot`: the slot assigned `value` right after
   /// the statement `by` is part of, where naming it again names the same.
-  void wantAssigned(const clang::Expr *slot, const clang::Stmt *by,
+  void wantAssigned(const clang::Expr *slot, const clang::Stmt *by, How how,
                     const std::string &value) {
-    if (fixes == nullptr)
-      return;
     // `a[--n]` is `a[n]` afterwards; other effects are not repeated.
     std::string name = text(slot);
     if (slot->HasSideEffects(ast)) {
@@ -2843,8 +3014,47 @@ private:
       name =
           cat(text(subscript->getBase()), "[", text(step->getSubExpr()), "]");
     }
-    if (name == "the value")
+    if (name == "the value" || fixes == nullptr)
       return;
+    if (std::optional<Want> wanted = assignedWant(name, by, value)) {
+      if (slot->getType()->isRecordType())
+        wanted->description += ", or another of its elements to swap them";
+      if (!intoLocal(by) && !endsBlock(how, by, [&](const clang::Expr *given) {
+            return given == slot;
+          }))
+        leaveToReader(wanted);
+      fixes->want(slot->getExprLoc(), *std::move(wanted));
+    }
+  }
+
+  /// RFC 0061 §4: null assigned to an owner that `cause` moved out, right
+  /// after it.
+  [[nodiscard]] std::optional<Want> clearWant(const Place &place,
+                                              const clang::Stmt *cause) const {
+    if (cause == nullptr || llvm::is_contained(place.path, StepIndex) ||
+        !llvm::StringRef(assignment(place)).ends_with(" = NULL;'"))
+      return std::nullopt;
+    return assignedWant(text(place), cause, "NULL");
+  }
+
+  /// The same of one a function leaves moved.
+  [[nodiscard]] std::optional<Want> leftWant(const Place &place,
+                                             const OwnerState &state) {
+    std::optional<Want> wanted = clearWant(place, state.cause);
+    if (!intoLocal(state.cause) &&
+        !endsBlock(state.how, state.cause, [&](const clang::Expr *given) {
+          const Value value = classify(given);
+          return value.kind == Value::Kind::Load && value.place.named &&
+                 value.place.place == place;
+        }))
+      leaveToReader(wanted);
+    return wanted;
+  }
+
+  /// `name` assigned `value` in the statement after the one `by` is part of.
+  [[nodiscard]] std::optional<Want>
+  assignedWant(const std::string &name, const clang::Stmt *by,
+               const std::string &value) const {
     // The statement `by` is or is part of, alone under an `if` or a loop or
     // among others.
     const clang::Stmt *only = by;
@@ -2866,13 +3076,13 @@ private:
     if ((!among && !bodyOf()) ||
         !llvm::isa<clang::Expr, clang::DeclStmt>(only) ||
         only->getBeginLoc().isMacroID() || only->getEndLoc().isMacroID())
-      return;
+      return std::nullopt;
     clang::SourceLocation end = only->getEndLoc();
     if (!llvm::isa<clang::DeclStmt>(only)) {
       const std::optional<clang::Token> semicolon =
           clang::Lexer::findNextToken(end, sources, ast.getLangOpts());
       if (!semicolon || semicolon->isNot(clang::tok::semi))
-        return;
+        return std::nullopt;
       end = semicolon->getLocation();
     }
     const unsigned column =
@@ -2892,21 +3102,62 @@ private:
       wanted.insertions.emplace_back(end.getLocWithOffset(1),
                                      cat(" ", assigned, " }"));
     }
-    wanted.description = cat("write '", assigned, "' next",
-                             slot->getType()->isRecordType()
-                                 ? ", or another of its elements to swap them"
-                                 : "");
-    fixes->want(slot->getExprLoc(), std::move(wanted));
+    wanted.description = cat("write '", assigned, "' next");
+    return wanted;
   }
 
-  void checkSlot(const clang::Expr *slot, const clang::Stmt *by) {
+  /// Whether the block that `by` takes is released there: by the library, or
+  /// by a safe function of this unit from the argument `given` says.
+  [[nodiscard]] bool
+  endsBlock(How how, const clang::Stmt *by,
+            llvm::function_ref<bool(const clang::Expr *)> given) {
+    if (how == How::Released)
+      return true;
+    const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(by);
+    if (call == nullptr)
+      return false;
+    const OwnerSummary &callee = summaryOf(*call);
+    for (unsigned i = 0; callee.settled && i < call->getNumArgs(); ++i)
+      if (const auto found = callee.releases.find(i);
+          found != callee.releases.end() && found->second &&
+          given(call->getArg(i)))
+        return true;
+    return false;
+  }
+
+  /// Whether `by` moves an owner into a local: where it goes from there is
+  /// this function's to say.
+  [[nodiscard]] static bool intoLocal(const clang::Stmt *by) {
+    if (llvm::isa_and_nonnull<clang::DeclStmt>(by))
+      return true;
+    const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
+    const auto *named = assign == nullptr
+                            ? nullptr
+                            : llvm::dyn_cast<clang::DeclRefExpr>(
+                                  assign->getLHS()->IgnoreParenImpCasts());
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    return variable != nullptr && variable->hasLocalStorage();
+  }
+
+  /// RFC 0061 §4: null is what a slot holds after its block was released; one
+  /// whose block went to another owner may be read as a reference to it.
+  static void leaveToReader(std::optional<Want> &wanted) {
+    if (!wanted)
+      return;
+    wanted->level = "choice";
+    wanted->description += ", if nothing reads it as a reference after this";
+  }
+
+  void checkSlot(const clang::Expr *slot, const clang::Stmt *by, How how) {
     if (!emit || assignedNext(slot, by) || releasedWithArray(slot, by))
       return;
     const std::string name = text(slot);
     if (slot->getType()->isRecordType()) {
       const std::string type =
           slot->getType().getUnqualifiedType().getAsString();
-      wantAssigned(slot, by, "(" + type + "){0}");
+      wantAssigned(slot, by, how, "(" + type + "){0}");
       error(slot->getExprLoc(), rule::OwnerSlot,
             "the owners in '" + name +
                 "' are moved out and it still holds them",
@@ -2921,7 +3172,7 @@ private:
         llvm::none_of(llvm::seq(call->getNumArgs()), [&](unsigned i) {
           return effectOf(*call, i) == Effect::Realloc;
         }))
-      wantAssigned(slot, by, "NULL");
+      wantAssigned(slot, by, how, "NULL");
     error(slot->getExprLoc(), rule::OwnerSlot,
           "'" + name + "' is moved out and still holds the pointer", {},
           "assign it in the next statement: '" + name + " = NULL;'");
@@ -2947,7 +3198,10 @@ private:
   }
 
   void ownerSource(const Value &value, const clang::Expr *source,
-                   const std::string &destination) {
+                   const std::string &destination,
+                   std::vector<const clang::Decl *> into) {
+    if (lost(source))
+      return;
     const std::string from = text(source);
     std::string why;
     std::string note;
@@ -2994,14 +3248,21 @@ private:
       break;
     }
     error(source->getExprLoc(), rule::OwnerSource,
-          destination + " is an owner and " + why, {}, note);
+          destination + " is an owner and " + why, {}, note,
+          ownedWant(value.kind == Value::Kind::Address ||
+                            value.kind == Value::Kind::Literal ||
+                            value.kind == Value::Kind::Arithmetic
+                        ? nullptr
+                        : source,
+                    std::move(into)));
   }
 
   /// What an owner holds once it took the value of `source`, which gives it
   /// up; `destination` says what takes it, for an error.
   OwnerState takeOwner(Flow &flow, const clang::Expr *source,
                        const std::string &destination, How how,
-                       const clang::Stmt *by) {
+                       const clang::Stmt *by,
+                       std::vector<const clang::Decl *> into = {}) {
     const Value value = classify(source);
     OwnerState next;
     next.bits = StateHolds | StateNull;
@@ -3026,7 +3287,7 @@ private:
       }
       [[fallthrough]];
     default:
-      ownerSource(value, source, destination);
+      ownerSource(value, source, destination, std::move(into));
       break;
     }
     return next;
@@ -3087,19 +3348,19 @@ private:
   /// not safe, that another definition may replace, or that is being looked
   /// at.
   const OwnerSummary &summaryOf(const clang::CallExpr &call) {
-    static const OwnerSummary nothing;
+    static const OwnerSummary Nothing;
     const clang::FunctionDecl *callee = call.getDirectCallee();
     const clang::FunctionDecl *definition =
         callee != nullptr ? callee->getDefinition() : nullptr;
     if (definition == nullptr || definition->getIdentifier() == nullptr ||
         definition->isWeak() ||
         !unit.definedSafe.contains(definition->getName()))
-      return nothing;
+      return Nothing;
     if (const auto found = summaries.of.find(definition);
         found != summaries.of.end())
       return found->second;
     if (summaries.depth >= OwnerSummaries::MaxDepth)
-      return nothing;
+      return Nothing;
     summaries.of[definition] = {};
     ++summaries.depth;
     OwnerSummary made;
@@ -3233,8 +3494,8 @@ private:
     llvm::SmallVector<Anchored, 2> followers;
     if (between && value.place.barrier == Barrier::None)
       followers = detach(flow, value.place.place);
-    const OwnerState next =
-        takeOwner(flow, source, "'" + text(target) + "'", How::Stored, by);
+    const OwnerState next = takeOwner(flow, source, "'" + text(target) + "'",
+                                      How::Stored, by, {declarationOf(target)});
     if (destination.named) {
       if (drop)
         dropCheck(flow, destination.place, target, "is assigned over");
@@ -3282,8 +3543,8 @@ private:
 
   /// The value of a struct expression: an initializer list, a load, or what
   /// else makes one.
-  [[nodiscard]] static const clang::Expr *
-  recordValue(const clang::Expr *expression) {
+  [[nodiscard]] const clang::Expr *
+  recordValue(const clang::Expr *expression) const {
     const clang::Expr *e = throughValue(expression);
     while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
       if (cast->getCastKind() == clang::CK_LValueToRValue) {
@@ -3372,7 +3633,7 @@ private:
     if (!from.named) {
       checkAliases(flow, regionOf(flow, from), lvalue,
                    [&] { return cat("'", text(lvalue), "' is copied"); });
-      checkSlot(lvalue, by);
+      checkSlot(lvalue, by, how);
       noteEmptied(flow, from);
       endUnnamed(flow, from, how, by);
       return;
@@ -3467,8 +3728,8 @@ private:
   }
 
   /// A struct took a value: its owners hold what `taken` says.
-  void storeRecord(Flow &flow, const Located &destination, const Taken &taken,
-                   const clang::Stmt *by) {
+  static void storeRecord(Flow &flow, const Located &destination,
+                          const Taken &taken, const clang::Stmt *by) {
     for (const auto &[path, state] : taken) {
       Place place = destination.place;
       place.path.append(path.path.begin(), path.path.end());
@@ -3608,6 +3869,13 @@ private:
         parent = parents.getParent(child);
         continue;
       }
+      // `strcpy(f(), s)`, which gives back what it is given.
+      if (const auto *outer = llvm::dyn_cast<clang::CallExpr>(parent);
+          outer != nullptr && resultArgument(*outer) == child) {
+        child = parent;
+        parent = parents.getParent(child);
+        continue;
+      }
       break;
     }
     if (parent != nullptr) {
@@ -3618,9 +3886,19 @@ private:
         return;
       if (llvm::isa<clang::DeclStmt, clang::InitListExpr>(parent))
         return;
-      if (llvm::isa<clang::ReturnStmt>(parent) &&
-          isOwnerType(function.getReturnType()))
+      if (llvm::isa<clang::ReturnStmt>(parent)) {
+        if (!isOwnerType(function.getReturnType()))
+          error(call.getExprLoc(), rule::OwnerLeak,
+                cat("the result of '", calleeName(call), "' owns a block and '",
+                    function.getName().str(), "' does not return an owner"),
+                {},
+                "declare the result 'WEAVEC_OWNED' (after its '*'): the caller "
+                "releases it",
+                Want{.kind = Want::Kind::Owned,
+                     .declaration = &function,
+                     .subjects = {}});
         return;
+      }
       if (const auto *outer = llvm::dyn_cast<clang::CallExpr>(parent))
         for (unsigned i = 0; i < outer->getNumArgs(); ++i)
           if (outer->getArg(i) == child) {
@@ -3664,8 +3942,8 @@ private:
     if (parent != nullptr &&
         llvm::isa<clang::Expr, clang::DeclStmt, clang::ReturnStmt>(parent) &&
         !llvm::isa<clang::MemberExpr, clang::StmtExpr>(parent) &&
-        !(llvm::isa<clang::BinaryOperator>(parent) &&
-          !llvm::cast<clang::BinaryOperator>(parent)->isAssignmentOp()))
+        (!llvm::isa<clang::BinaryOperator>(parent) ||
+         llvm::cast<clang::BinaryOperator>(parent)->isAssignmentOp()))
       return;
     error(call.getExprLoc(), rule::OwnerLeak,
           "the result of '" + calleeName(call) +
@@ -3841,7 +4119,11 @@ private:
                 "' does not say so: the callee could overwrite one",
             {},
             "declare the parameter 'T *WEAVEC_OWNED *', or 'T *const *' if "
-            "it only reads them");
+            "it only reads them",
+            Want{.kind = Want::Kind::Owned,
+                 .declaration = parameterOf(call, i),
+                 .subjects = {},
+                 .depth = 1});
     }
     const clang::VarDecl *result = resultLocal(call);
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
@@ -3878,9 +4160,12 @@ private:
         if (argument.effect == Effect::Consume) {
           ownerSource(value, expression,
                       "argument " + std::to_string(i + 1) + " of '" +
-                          calleeName(call) + "'");
+                          calleeName(call) + "'",
+                      {parameterOf(call, i)});
           break;
         }
+        if (lost(expression))
+          break;
         const std::string from = text(expression);
         error(expression->getExprLoc(), rule::OwnerSource,
               "'" + from + "' is released by '" + calleeName(call) +
@@ -3892,7 +4177,11 @@ private:
                   ? "take the parameter as 'T *WEAVEC_OWNED " + from +
                         "' if the function releases it"
                   : "release a block through its owner; declare the pointer "
-                    "that is responsible for it 'WEAVEC_OWNED'");
+                    "that is responsible for it 'WEAVEC_OWNED'",
+              ownedWant(value.kind == Value::Kind::Load ||
+                                value.kind == Value::Kind::Other
+                            ? expression
+                            : nullptr));
         break;
       }
       case Effect::Replace:
@@ -4089,7 +4378,7 @@ private:
     if (destination.place.path.empty() &&
         borrowLocals.contains(destination.place.root)) {
       if (const Value value = classify(source);
-          value.kind == Value::Kind::OwnedCall)
+          value.kind == Value::Kind::OwnedCall) {
         error(value.call->getExprLoc(), rule::OwnerLeak,
               "'" + calleeName(*value.call) + "' returns an owner and '" +
                   text(target) +
@@ -4098,6 +4387,9 @@ private:
               {},
               "keep the block in an owner local of its own and point '" +
                   text(target) + "' at it");
+        if (emit)
+          lostBlocks.insert(destination.place.root);
+      }
       BorrowState next = borrowOf(flow, source, *destination.place.root);
       // What was known of the owners below it was of what it pointed to.
       eraseBelow(flow, destination.place);
@@ -4163,7 +4455,8 @@ private:
                     member->getMemberDecl()->getName().str() +
                     "' WEAVEC_OWNED, or keep the result in a local owner and "
                     "store a reference to it"
-              : "keep the result in an owner, and store a reference to it");
+              : "keep the result in an owner, and store a reference to it",
+          ownedWant(target));
   }
 
   /// A struct that holds owners, assigned as a whole: the owners of its
@@ -4278,7 +4571,8 @@ private:
         return;
       }
       ownerSource(classified, value,
-                  "the result of '" + function.getName().str() + "'");
+                  "the result of '" + function.getName().str() + "'",
+                  {&function});
       return;
     }
     // An owner returned where the result is not one: say so here, not
@@ -4293,7 +4587,9 @@ private:
                 function.getName().str() + "' does not return an owner",
             {},
             "declare the result 'WEAVEC_OWNED' (after its '*') if the caller "
-            "releases it, or return a reference to something an owner keeps");
+            "releases it, or return a reference to something an owner keeps",
+            returnWant(stateOf(flow, classified.place.place),
+                       classified.place.place));
       OwnerState &state = flow.owners[classified.place.place];
       state.bits = StateNull;
       return;
@@ -4341,7 +4637,8 @@ private:
                 : "'" + name +
                       "' owns a block since here; release it, return it as a "
                       "'WEAVEC_OWNED' result, or store it in an owner before "
-                      "this");
+                      "this",
+            leakWant(state, place));
     }
     for (auto it = flow.owners.begin(); it != flow.owners.end();)
       if (it->first.root == &variable)
@@ -4358,6 +4655,19 @@ private:
   /// At an edge into the exit: the parameters (§3, `owner-leak` and
   /// `owner-moved`).
   void exitChecks(const Flow &flow, clang::SourceLocation at) {
+    if (summary != nullptr)
+      for (const clang::ParmVarDecl *parameter : function.parameters()) {
+        llvm::SmallVector<Place, 8> fields;
+        if (parameter->getType()->isPointerType())
+          ownerFields(parameter->getType()->getPointeeType(),
+                      Place{.root = parameter}.with(StepDeref), fields,
+                      Members::Any);
+        if (!llvm::all_of(fields, [&](const Place &field) {
+              return nowhere(flow, field) || (stateOf(flow, field).bits &
+                                              (StateHolds | StatePending)) == 0;
+            }))
+          summary->keeps.insert(parameter->getFunctionScopeIndex());
+      }
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       const Place root{.root = parameter};
       llvm::SmallVector<Place, 8> places;
@@ -4374,7 +4684,8 @@ private:
               "returning while '" + name + "' may still own its block", {},
               "release '" + name +
                   "', return it as a 'WEAVEC_OWNED' result, or store it in an "
-                  "owner before this");
+                  "owner before this",
+              leakWant(state, place));
       }
       // A WEAVEC_DROPS parameter's owners are all null when it returns.
       if (!isDrops(parameter->getType()))
@@ -4395,7 +4706,8 @@ private:
                   parameter->getName().str(), "' is WEAVEC_DROPS"),
               {},
               cat("release '", name, "' and assign it null ('free(", name,
-                  "); ", name, " = NULL;') before this"));
+                  "); ", name, " = NULL;') before this"),
+              Want{.kind = Want::Kind::Drops, .subjects = {parameter}});
       }
     }
     for (const auto &[place, state] : flow.owners) {
@@ -4415,7 +4727,8 @@ private:
                 "' returns",
             locationOf(state.cause),
             "it was " + described(state.how, state.cause) +
-                " here; assign it before returning: '" + assignment(place));
+                " here; assign it before returning: '" + assignment(place),
+            leftWant(place, state));
     }
   }
 
@@ -4555,6 +4868,7 @@ private:
     infeasible = false;
     if (const clang::Expr *condition = block.getLastCondition())
       refine(flow, condition, successor == 0);
+    here = nullptr;
     if (infeasible)
       flow.reached = false;
     return flow;

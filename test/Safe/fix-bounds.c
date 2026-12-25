@@ -3,7 +3,7 @@
 // string from a byte tested against zero (E4); a parameter stored where it
 // outlives the call is kept (C1, certain); a returned parameter is
 // WEAVEC_LIFETIMEBOUND when every return gives it (E7), here and in the header
-// (one only this file declares needs none: RFC 0041 amendment 21).
+// (one only this file declares needs none: RFC 0041 amendment 22).
 // RUN: not %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -w -ferror-limit=0 -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s
 #include "Inputs/returned.h"
 #include <string.h>
@@ -50,4 +50,4 @@ const char *same(const char *p) { return p; }
 // CHECK: error: 'p' is borrowed for this call and cannot be returned [weavec-safe:escape]
 // CHECK: returned.h:18:31: note: fix (likely): declare it 'const char *p WEAVEC_LIFETIMEBOUND', and at {{.*}}fix-bounds.c:49:31; every return of 'same' gives 'p'
 // CHECK: fix-it:"{{.*}}fix-bounds.c":{49:31-49:31}:" WEAVEC_LIFETIMEBOUND"
-// CHECK: note: 6 of 6 errors carry a fix; 'weavec-cc --weavec-fix -- <this command>' applies them
+// CHECK: note: 6 of 6 errors carry a fix; 'weavec fix' applies them

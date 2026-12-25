@@ -92,9 +92,32 @@ struct LibraryCall {
     const llvm::Value *pointer = argument(*index);
     if (pointer == nullptr || !pointer->getType()->isPointerTy())
       return nullptr;
+    if (isSafe(module(), function))
+      if (llvm::Value *rest = restOfMember(argument(*index)))
+        return rest;
     const std::optional<std::uint64_t> limit =
         fieldLimit(pointer, function.getParent()->getDataLayout());
     return limit ? llvm::ConstantInt::get(context.i64, *limit) : nullptr;
+  }
+
+  /// RFC 0056 amendment 29: the bytes from `pointer` to the end of the
+  /// member its extent marker (`__weavec.extent`) says it is computed from,
+  /// or null.
+  [[nodiscard]] llvm::Value *restOfMember(llvm::Value *pointer) const {
+    llvm::Value *base = pointer;
+    while (auto *gep = llvm::dyn_cast<llvm::GEPOperator>(base))
+      base = gep->getPointerOperand();
+    const std::optional<std::uint64_t> size = checkedObject(*base);
+    if (!size)
+      return nullptr;
+    llvm::Value *bytes = llvm::ConstantInt::get(context.i64, *size);
+    if (base == pointer)
+      return bytes;
+    llvm::IRBuilder<> builder(&call);
+    return builder.CreateBinaryIntrinsic(
+        llvm::Intrinsic::usub_sat, bytes,
+        builder.CreateSub(builder.CreatePtrToInt(pointer, context.i64),
+                          builder.CreatePtrToInt(base, context.i64)));
   }
 
   /// The row argument the call writes first: the one a field's limit and a

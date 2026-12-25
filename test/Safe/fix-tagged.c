@@ -2,7 +2,7 @@
 // (likely), and the tag's store moves before its member's (certain).
 // RUN: rm -rf %t && mkdir -p %t && cp %s %t/value.c
 // RUN: not %weavec_cc -fsyntax-only -fweavec-safe %t/value.c 2>&1 | FileCheck %s --check-prefix=NOTE
-// RUN: %weavec_cc --weavec-fix -- %weavec_cc -fweavec-safe -c %t/value.c -o %t/value.o 2>&1 | FileCheck %s --check-prefix=FIX
+// RUN: %weavec fix %t/value.c -- -fweavec-safe 2>&1 | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=FIXED < %t/value.c
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe %t/value.c
 #include <weavec.h>
@@ -62,4 +62,4 @@ void computed(struct tagged *v, const char *WEAVEC_ESCAPES s, int name) {
   v->kind = kind;
 }
 #endif
-// FIX: 0 errors after
+// FIX: no errors after

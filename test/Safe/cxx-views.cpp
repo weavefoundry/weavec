@@ -319,7 +319,7 @@ std::vector<HealthCheck> checksOfLocals(const std::vector<std::string> &hosts) {
     Endpoint endpoint{host};
     checks.emplace_back(endpoint);
   }
-  return checks; // expected-error {{'checks' was taken from 'endpoint' before the call to 'emplace_back', which may change what 'endpoint' owns [weavec-safe:stale-borrow]}} // expected-error {{what is returned points into 'endpoint', which does not outlive the function [weavec-safe:escape]}}
+  return checks; // expected-error {{'checks' points into 'endpoint', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{what is returned points into 'endpoint', which does not outlive the function [weavec-safe:escape]}}
 }
 struct Logger {
   std::string prefix;

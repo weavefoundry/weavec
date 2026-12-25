@@ -215,6 +215,14 @@ struct LibraryChk {
   friend bool operator==(const LibraryChk &, const LibraryChk &) = default;
 };
 
+/// `ptr:table(M, N)`: the bytes a table's pointer may be indexed over.
+struct LibTable {
+  std::uint32_t below = 0;
+  std::uint32_t from = 0;
+
+  friend bool operator==(const LibTable &, const LibTable &) = default;
+};
+
 /// One row of the table.
 struct LibraryEntry {
   std::string name;
@@ -237,6 +245,12 @@ struct LibraryEntry {
   bool resultString = false;
   std::optional<LibTerm> resultBytes;
   std::optional<std::uint8_t> resultOf;
+  /// `ptr:is(aN)`: the result is argument N itself, always.
+  bool resultIsArgument = false;
+  /// `ptr:table(M, N)`: the result points to a pointer into a table of the
+  /// library's, which has M bytes before what it points to and N from
+  /// there on (glibc's `__ctype_b_loc`, indexed from -128 to 255).
+  std::optional<LibTable> resultTable;
   /// `fills(t)` (RFC 0051 amendment 18): every byte the call writes into its
   /// first written argument is `t` (`memset`'s `fills(a1)`, `bzero`'s
   /// `fills(0)`), so that a fill with zero is known for one.
@@ -329,7 +343,8 @@ public:
   /// a type its own type does not name), `shared` (a pointer whose object
   /// has other owners), `thread`, `lock`, `guard` (exclusive or shared),
   /// `guard(shared)`, `shareable`, `checked` (a view whose element access
-  /// and slicing the library's hardening checks: RFC 0050 §2).
+  /// and slicing the library's hardening checks: RFC 0050 §2), `inserts`
+  /// (what is assigned through it is added to a container).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
@@ -349,7 +364,9 @@ public:
   [[nodiscard]] std::vector<ArgumentBound>
   argumentBounds(std::string_view qualified, std::string_view member) const;
   /// RFC 0046 §1: whether the table has `function <qualified> : <trait>;`:
-  /// `spawns` (it starts a thread), `fresh` (its result shares no state).
+  /// `spawns` (it starts a thread), `fresh` (its result shares no state),
+  /// `makes` (its result's parts are made from its arguments, one for one),
+  /// `reads` (it changes nothing it is given).
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
 

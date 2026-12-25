@@ -1295,7 +1295,17 @@ conversion agents reported (S7). They override the body.
       the statement. It is not proposed where naming the place again would
       repeat an effect other than `--n`, nor for `realloc`, whose slot still
       owns the block if it fails.
-20. **Borrows in local structs (§5).** A block kept in a `WEAVEC_BORROWED`
+20. **A library function that returns its argument (§2).** `strcpy(p, s)` is
+    `p`, so `char *copy = strcpy(malloc(n), s);`, the usual way C copies a
+    string, gives `copy` the block, and `return memcpy(copy, s, n);` moves
+    it, as `return copy ? memcpy(copy, s, n) : NULL;` does: a `?:` that is
+    null when `copy` is, and `copy` otherwise, is `copy`. The table says so with `ptr:is(aN)`, which `memcpy`, `memmove`,
+    `memset`, `strcpy`, `strncpy`, `strcat`, `strncat` and their wide forms
+    have. `ptr:of(aN)` (RFC 0041 amendment 21) says less, that the result
+    points somewhere into what the argument does, which is a borrow. Before,
+    the first was `owner-leak` and the second returned a borrow. Test:
+    `test/Safe/owner-result-argument.c`.
+21. **Borrows in local structs (§5).** A block kept in a `WEAVEC_BORROWED`
     field of a local struct could be freed and the struct used. The flow now
     has a borrow for each such field, by its place (one for all the elements of
     an array, and one for a whole struct a call returned or stored in), which

@@ -29,7 +29,8 @@
 #              | 'scan' | 'scan(' term ')' | 'owner' | 'kept'
 #              | 'into(a' N ')'
 #   result   ::= 'void' | 'int' [ ':value(' term ')' ]
-#              | 'ptr' [ ':owned' | ':str' | ':bytes(' term ')' | ':of(a' N ')' ]
+#              | 'ptr' [ ':owned' | ':str' | ':bytes(' term ')' | ':of(a' N ')'
+#                      | ':table(' INT ',' INT ')' ]
 #   gkind    ::= 'handle' | 'str' | 'strings' | 'object'
 #   clause   ::= 'disjoint(' INT ',' INT ',' term ')' | 'wide'
 #              | 'printf(' INT ',' INT ')' | 'scanf(' INT ',' INT ')'
@@ -89,6 +90,13 @@
 #                    These are what a declared contract's result lowers to
 #                    (WEAVEC_FOREIGN, section 4.1); a row of this file says
 #                    them where they hold.
+#   ptr:is(aN)       the result is argument N itself: a block it owns goes
+#                    where the result goes (`strcpy(malloc(n), s)`, RFC 0043
+#                    section 2). It is ptr:of(aN) too.
+#   ptr:table(M,N)   the result points to a pointer into a table of the
+#                    library's, which has M bytes before the place it points
+#                    to and N from there on. Safe code that indexes the table
+#                    (the macros of <ctype.h>) is compared with them.
 #   value(t)         the result equals t (strlen: strlen(a0)); a call whose
 #                    result only a value computes from what it reads is
 #                    replaced by the guards that compute t.
@@ -185,12 +193,13 @@
 #
 # CLASSES
 #   entry    ::= 'class' NAME { '::' NAME } ':' cclause { ',' cclause } ';'
-#              | 'function' NAME { '::' NAME } ':' ( 'spawns' | 'fresh' ) ';'
+#              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
+#   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
 #              | 'lock' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
-#              | 'spawns' | 'makes' '(' NAME { ',' NAME } ')'
+#              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
 #   Safe C++ treats one made from a view as a view. shared (section 8): a
@@ -206,14 +215,24 @@
 #   it is destroyed or reset; guard(shared) holds it to read; locks(...),
 #   the member functions that take it again after a reset. shareable:
 #   two threads may use one object of the class at once (an atomic, a
-#   condition variable). spawns, on a class: an argument of it makes a
+#   condition variable). unsynchronized: its const functions change what
+#   it holds, so that not even two readers may (RFC 0060). spawns, on a
+#   class: an argument of it makes a
 #   library function run its callable on several threads at once (an
 #   execution policy). makes(...): the member functions of a container
 #   that construct an element from their arguments (emplace_back), which
-#   start a thread in a container of thread objects. function NAME :
+#   start a thread in a container of thread objects. inserts: an iterator
+#   that adds what it is assigned to the container its type names, which
+#   changes then and not when the iterator is made. function NAME :
 #   spawns: a library function that runs a callable on another thread
 #   (std::async); fresh: one whose result shares its object with no other
 #   handle (std::make_shared).
+#   function NAME : makes: the function makes the parts of its result from
+#   its arguments, one for one, or by the constructor they are given to
+#   (std::make_pair, std::make_unique); reads: a function template that
+#   takes what it is given by a forwarding reference, or by one that is not
+#   const, and changes nothing of it itself (std::format, std::ref, an
+#   algorithm of std::ranges that does not modify its range).
 #   Row clauses spawns (the C function starts a thread) and unshared (it
 #   keeps state of its own between calls) are RFC 0046's too. RFC 0051: the
 #   row clause handler, the function registers code the system runs between
@@ -310,14 +329,14 @@ backtrace_symbols_fd (r:bytes(a1*8), int, int) -> void;
 #============================================================================
 
 memcpy (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr:of(a0) disjoint(0,1,a2) chk(__builtin___memcpy_chk:0,1,2,size) \
+    ptr:is(a0) disjoint(0,1,a2) chk(__builtin___memcpy_chk:0,1,2,size) \
     chk(__memcpy_chk:0,1,2,size);
 memmove (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr:of(a0) chk(__builtin___memmove_chk:0,1,2,size) \
+    ptr:is(a0) chk(__builtin___memmove_chk:0,1,2,size) \
     chk(__memmove_chk:0,1,2,size);
-memset (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0) fills(a1) \
+memset (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:is(a0) fills(a1) \
     chk(__builtin___memset_chk:0,1,2,size) chk(__memset_chk:0,1,2,size);
-memset_explicit (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0) fills(a1);
+memset_explicit (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:is(a0) fills(a1);
 memcmp (r:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
     int;
 # RFC 0038 section 2: memchr reads up to the match, or all n bytes.
@@ -336,11 +355,11 @@ memccpy (w:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), \
     r:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), int, int) -> ptr:of(a0) \
     disjoint(0,1,min(a3,strlen(a1)+1)) \
     chk(__builtin___memccpy_chk:0,1,2,3,size);
-strcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:of(a0) disjoint(0,1,strlen(a1)+1) \
+strcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:is(a0) disjoint(0,1,strlen(a1)+1) \
     wrapper(strcpy) chk(__builtin___strcpy_chk:0,1,size) \
     chk(__strcpy_chk:0,1,size);
 strncpy (w:bytes(a2):null-if-zero(a2), \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
     chk(__builtin___strncpy_chk:0,1,2,size) chk(__strncpy_chk:0,1,2,size);
 stpcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:of(a0) disjoint(0,1,strlen(a1)+1) \
@@ -351,11 +370,11 @@ stpncpy (w:bytes(a2):null-if-zero(a2), \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
     chk(__builtin___stpncpy_chk:0,1,2,size) chk(__stpncpy_chk:0,1,2,size) \
     chk(__stpncpy:0,1,2);
-strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:of(a0) \
+strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:is(a0) \
     disjoint(0,1,strlen(a0)+strlen(a1)+1) wrapper(strcat) \
     chk(__builtin___strcat_chk:0,1,size) chk(__strcat_chk:0,1,size);
 strncat (rw:bytes(strlen(a0)+min(a2,strlen(a1))+1):str, \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     disjoint(0,1,strlen(a0)+min(a2,strlen(a1))+1) \
     chk(__builtin___strncat_chk:0,1,2,size) chk(__strncat_chk:0,1,2,size);
 # BSD, glibc 2.38: the whole source is read to compute the result.
@@ -1103,18 +1122,18 @@ fts_set (rw, rw, int) -> int;
 wcslen (r:str) -> int:value(strlen(a0)) wide;
 wcsnlen (r:count(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> \
     int:value(min(a1,strlen(a0))) wide;
-wcscpy (w:count(strlen(a1)+1), r:str) -> ptr:of(a0) chk(__wcscpy_chk:0,1,size) wide;
+wcscpy (w:count(strlen(a1)+1), r:str) -> ptr:is(a0) chk(__wcscpy_chk:0,1,size) wide;
 wcsncpy (w:count(a2):null-if-zero(a2), \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     chk(__wcsncpy_chk:0,1,2,size) wide;
 wcpcpy (w:count(strlen(a1)+1), r:str) -> ptr:of(a0) chk(__wcpcpy_chk:0,1,size) wide;
 wcpncpy (w:count(a2):null-if-zero(a2), \
     r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     chk(__wcpncpy_chk:0,1,2,size) wide;
-wcscat (rw:count(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:of(a0) \
+wcscat (rw:count(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:is(a0) \
     chk(__wcscat_chk:0,1,size) wide;
 wcsncat (rw:count(strlen(a0)+min(a2,strlen(a1))+1):str, \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     chk(__wcsncat_chk:0,1,2,size) wide;
 wcscmp (r:str, r:str) -> int wide;
 wcsncmp (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
@@ -1133,10 +1152,10 @@ wcscspn (r:scan, r:str) -> int wide;
 wcstok (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) wide;
 wcswidth (r:count(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> int wide;
 wmemcpy (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr:of(a0) chk(__wmemcpy_chk:0,1,2,size) wide;
+    ptr:is(a0) chk(__wmemcpy_chk:0,1,2,size) wide;
 wmemmove (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr:of(a0) chk(__wmemmove_chk:0,1,2,size) wide;
-wmemset (w:count(a2):null-if-zero(a2), int, int) -> ptr:of(a0) \
+    ptr:is(a0) chk(__wmemmove_chk:0,1,2,size) wide;
+wmemset (w:count(a2):null-if-zero(a2), int, int) -> ptr:is(a0) \
     chk(__wmemset_chk:0,1,2,size) wide;
 wmemcmp (r:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
     int wide;
@@ -1276,12 +1295,13 @@ pvalloc (int) -> ptr:owned;
 malloc_usable_size (handle) -> int;
 malloc_info (int, handle) -> int;
 
-# errno, and glibc's tables of <ctype.h>.
+# errno, and glibc's tables of <ctype.h>, of 2 and of 4 bytes for each of
+# -128 to 255.
 __error () -> ptr;
 __errno_location () -> ptr;
-__ctype_b_loc () -> ptr;
-__ctype_tolower_loc () -> ptr;
-__ctype_toupper_loc () -> ptr;
+__ctype_b_loc () -> ptr:table(256, 512);
+__ctype_tolower_loc () -> ptr:table(512, 1024);
+__ctype_toupper_loc () -> ptr:table(512, 1024);
 
 # <setjmp.h>: glibc's setjmp is _setjmp, its sigsetjmp __sigsetjmp.
 setjmp (w) -> int;
@@ -1826,6 +1846,89 @@ function std::make_shared : fresh;
 function std::allocate_shared : fresh;
 function std::make_shared_for_overwrite : fresh;
 function std::allocate_shared_for_overwrite : fresh;
+function std::make_pair : makes;
+function std::make_tuple : makes;
+function std::make_optional : makes;
+function std::make_unique : makes;
+function std::make_shared : makes;
+function std::format : reads;
+function std::format_to : reads;
+function std::format_to_n : reads;
+function std::formatted_size : reads;
+function std::make_format_args : reads;
+function std::print : reads;
+function std::println : reads;
+function std::ref : reads;
+function std::tie : reads;
+function std::back_inserter : reads;
+function std::front_inserter : reads;
+function std::inserter : reads;
+class std::back_insert_iterator : inserts;
+class std::front_insert_iterator : inserts;
+class std::insert_iterator : inserts;
+function std::forward_as_tuple : reads;
+function std::ranges::adjacent_find : reads;
+function std::ranges::all_of : reads;
+function std::ranges::any_of : reads;
+function std::ranges::binary_search : reads;
+function std::ranges::begin : reads;
+function std::ranges::cbegin : reads;
+function std::ranges::cdata : reads;
+function std::ranges::cend : reads;
+function std::ranges::contains : reads;
+function std::ranges::contains_subrange : reads;
+function std::ranges::copy : reads;
+function std::ranges::copy_if : reads;
+function std::ranges::count : reads;
+function std::ranges::count_if : reads;
+function std::ranges::crbegin : reads;
+function std::ranges::crend : reads;
+function std::ranges::data : reads;
+function std::ranges::distance : reads;
+function std::ranges::empty : reads;
+function std::ranges::end : reads;
+function std::ranges::ends_with : reads;
+function std::ranges::equal : reads;
+function std::ranges::equal_range : reads;
+function std::ranges::find : reads;
+function std::ranges::find_end : reads;
+function std::ranges::find_first_of : reads;
+function std::ranges::find_if : reads;
+function std::ranges::find_if_not : reads;
+function std::ranges::find_last : reads;
+function std::ranges::find_last_if : reads;
+function std::ranges::find_last_if_not : reads;
+function std::ranges::fold_left : reads;
+function std::ranges::fold_left_first : reads;
+function std::ranges::fold_right : reads;
+function std::ranges::for_each : reads;
+function std::ranges::includes : reads;
+function std::ranges::is_heap : reads;
+function std::ranges::is_heap_until : reads;
+function std::ranges::is_partitioned : reads;
+function std::ranges::is_permutation : reads;
+function std::ranges::is_sorted : reads;
+function std::ranges::is_sorted_until : reads;
+function std::ranges::lexicographical_compare : reads;
+function std::ranges::lower_bound : reads;
+function std::ranges::max : reads;
+function std::ranges::max_element : reads;
+function std::ranges::min : reads;
+function std::ranges::min_element : reads;
+function std::ranges::minmax : reads;
+function std::ranges::minmax_element : reads;
+function std::ranges::mismatch : reads;
+function std::ranges::none_of : reads;
+function std::ranges::rbegin : reads;
+function std::ranges::rend : reads;
+function std::ranges::search : reads;
+function std::ranges::search_n : reads;
+function std::ranges::size : reads;
+function std::ranges::ssize : reads;
+function std::ranges::starts_with : reads;
+function std::ranges::to : reads;
+function std::ranges::transform : reads;
+function std::ranges::upper_bound : reads;
 class std::mutex : lock;
 class std::timed_mutex : lock;
 class std::shared_mutex : lock;
@@ -1845,6 +1948,8 @@ class std::stop_token : shareable;
 class std::latch : shareable;
 class std::barrier : shareable;
 class std::counting_semaphore : shareable;
+# weavec/cell.h (RFC 0060): `const` functions count the uses.
+class weavec::cell : unsynchronized;
 # Written when the object is made; shared_from_this() only reads it.
 class std::enable_shared_from_this : shareable;
 # An argument of these classes makes an algorithm run its callable on

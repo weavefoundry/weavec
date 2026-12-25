@@ -1072,7 +1072,45 @@ They override the body.
     each call of such a function; a pointer into another stack that safe
     code keeps is still checked as guarded code checks it when it is used
     (a returned frame's shadow). It is assumption S-A5.
-20. **What a borrowed parameter reaches (§5).** The origins of a pointer
+20. **A result does not point to a local (§6; issue 111).** A local placed
+    on the heap was released where its scope ends, before the function's
+    result was read back from its slot, so `return &v;` gave null (which an
+    optimized fast build then read through, RFC 0051 amendment 19), and a
+    result that held the address in another way gave a released block, which
+    a fast build reads as zeroes without a word. Now:
+    - *When it compiles*, the rule `escape` rejects a `return` of an address
+      in the function's own storage: a local, a parameter or a compound
+      literal, through casts, members, elements, arithmetic, either branch
+      of a `?:`, a call's `lifetimebound` argument (or a table row's
+      `ptr:of`), an initializer of a returned compound literal, and a local
+      pointer variable each of whose values is one and whose own address is
+      not taken. A variable that may hold something else as well is accepted:
+      the function may clear it before it returns, and the rule follows no
+      paths.
+    - *When it runs*, the function compares its result with each of its
+      locals placed on the heap before it releases them: a pointer, the
+      pointers of a struct or array returned by value (the first 32), and
+      those of the struct a caller's hidden pointer names. One that points
+      into the block, or that was made from the local's address on the path
+      that ran (its scope may have ended), stops with `stack-escape`, which
+      names the function and the local (`__weavec_rt_local_escape`). The
+      release at the end of a scope that leads to a `return` with nothing
+      between moves to the return for that. The address of a member or an
+      element, and the result of a library function that points into its
+      argument (`strchr`, `strcpy`), count as the local's address in deciding
+      which locals go on the heap (§6). A block already released is not
+      compared: its bytes may be another object by then. Where a struct's
+      or a union's pointers are is what its declaration says, not the
+      result's type in the code: AArch64 returns a struct of one or two
+      pointers in integer registers, whose words are then compared. A
+      result that is an integer is not.
+    - A local that stays in its frame is compared at the return as in C++
+      (RFC 0045 (Y4)), in both builds of Safe C (`checkResults`), where the
+      result is not known to be something else: a guarded function may have
+      given back what it was passed.
+    Tests: `test/Safe/escape.c`, `test/Guards/stack-escape-local.c`,
+    `ir-struct-results.c`.
+21. **What a borrowed parameter reaches (§5).** The origins of a pointer
     were followed through locals, arithmetic, casts and `lifetimebound`
     calls, and no further, so that a borrowed parameter could be kept or
     returned and a caller's local read after its frame returned. They are now
@@ -1085,7 +1123,7 @@ They override the body.
     stores (`strtol`'s end and `strtok_r`'s place: a new clause of a
     parameter, `into(aN)`). The ownership rules read the same rows, so that
     `strchr(o->name, ':')` is a borrow of what `o->name` owns.
-21. **`lifetimebound` where it is in sight (§5).** A safe C function whose
+22. **`lifetimebound` where it is in sight (§5).** A safe C function whose
     every declaration is in the file being compiled, and not in one it
     includes, returns what it borrows without saying so: each parameter its
     results may point into is `lifetimebound`, found from the body before any
@@ -1095,7 +1133,7 @@ They override the body.
     called by files that see only that, and is still `escape`. A unit that
     declares such a function by hand, without the annotation, does not link
     (RFC 0051 amendment 19).
-22. **A struct that borrows is a value (§5).** A struct with
+23. **A struct that borrows is a value (§5).** A struct with
     `WEAVEC_BORROWED` fields could not be returned, or copied into another
     local, and could be copied out of an array or from behind a pointer into
     a global. Its origins are now those of the pointers it was given, field by

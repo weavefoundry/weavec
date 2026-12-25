@@ -22,6 +22,20 @@ test('every option of --help-weavec is in the options page', async () => {
   assert.deepEqual(undocumented(flags, await page('cli')), []);
 });
 
+test('every command and option of weavec is in its page', async () => {
+  const text = await page('weavec');
+  const commands = matches(await read('lib/Frontend/Command.cpp'), /^ {2}weavec ([a-z]+) /gm);
+  assert.ok(commands.size > 5, `found only ${commands.size} commands`);
+  for (const command of commands) assert.match(text, new RegExp(`^## weavec ${command}$`, 'm'));
+  for (const file of ['Check', 'Fixer', 'EnforcementLedger', 'New']) {
+    const helps = (await read(`lib/Frontend/${file}.cpp`)).matchAll(/R"\((.*?)\)"/gs);
+    const help = [...helps].map((match) => match[1]).join('\n');
+    const options = matches(help, /(?<![\w-])(--[a-z][a-z-]*)/g);
+    assert.ok(options.size > 0, `found no options in ${file}.cpp`);
+    assert.deepEqual(undocumented(options, text), []);
+  }
+});
+
 test('every environment variable the runtime reads is in the runtime page', async () => {
   const variables = new Set();
   for (const file of await readdir(path.join(root, 'runtime')))
