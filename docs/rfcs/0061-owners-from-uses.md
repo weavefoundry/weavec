@@ -267,6 +267,14 @@ to owned ones after `c2rust`; Clang's `-Wunsafe-buffer-usage` fix-its; the
 Clang Static Analyzer's `ownership_returns` and `ownership_takes`, which are
 written by hand.
 
+## Implementation amendments
+
+1. **No fix makes a local an owner (§2).** The rules read it from what the
+   function does (RFC 0043 amendments 34 and 38): a local that takes a block
+   out of a place and releases it or gives it away is an owner as it is
+   written. What §2 says of a local's sources still decides which place the
+   fix writes on.
+
 ## Measured gates
 
 - **G1** The vector: 7 errors before, none after, with 12 edits. The guide's

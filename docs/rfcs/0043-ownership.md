@@ -1554,7 +1554,7 @@ conversion agents reported (S7). They override the body.
     `n = next;` that is not so, so that a function that freed a list and left
     its head pointing to it was accepted. The two paths' places must agree
     now. A global, or an element of an array, must be assigned in the next
-    statement once its block is taken (amendment 3), because any call may
+    statement once its block is taken (`owner-slot`), because any call may
     read it. A loop that only releases blocks may come in between now, so
     that a global list is freed as any other. What runs before the
     assignment is looked at wherever it stands: `if (take(vm.objects))
