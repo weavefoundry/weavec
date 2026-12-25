@@ -1068,6 +1068,43 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     nothing, as the initializer `a(std::move(p))` does. `if (!p) return;`
     before it leaves only where there is nothing to destroy. Test
     `test/Safe/cxx-constructor-changes.cpp`.
+64. **What a function stores of what it is given (§5; RFC 0052 §3).** A class
+    that holds a view, a reference or a pointer could store there whatever
+    view one of its member functions was given, so that `line("x" + s)`, with
+    `void line(std::string_view text) { out << text; }` in a class with a
+    `std::ostream &out`, was `escape`, and so was every `parser.accept(op)`
+    given a temporary. Where the body is in the unit and checked, it says it:
+    amendment 51's reading also records which parameters' borrows, and which
+    places in `*this`, the body stores outside its own locals: in a member, in
+    what a parameter refers to, through a local that writes through what it
+    holds, in a lambda, or by a call of a function that does. A view passed by
+    value to a parameter that is not among them ends with the call; an object
+    whose member function is given an out parameter (`name.print(words)`)
+    lends it the places recorded, and no others. A function that is declared
+    only, is virtual and not `final`, or is a constructor is believed to store
+    all it is given, as before. Tests `test/Safe/cxx-only-lent.cpp`,
+    `cxx-stored-in-callee.cpp`.
+65. **A view of callables (§1).** A `std::span<const std::function<...>>`
+    passed by value was taken for a callable the function keeps, and so
+    `run(request, handlers_)` was `escape`. It is a view, of the place the
+    callables are in, and is followed as one: a member it is stored in holds a
+    borrow of the vector. Test `test/Safe/cxx-views-of-callables.cpp`.
+66. **The whole object beside its element (§6; RFC 0052 §5).** A simulation
+    steps each of its units with itself: `for (Unit &unit : units)
+    unit.step(*this);` was `call-alias`, and `stale-borrow` for the loop,
+    whatever `step` does. A function given an object as a whole, whose body
+    the unit has, leaves a member of it alone if the body, and the functions it
+    gives the object or calls on it, name only other members: then the borrows
+    into that member go on, and the call may be given one. A use of the object
+    as a whole for anything else (an assignment, a reference bound to it, a
+    function not seen, a virtual one) may change every member. Test
+    `test/Safe/cxx-whole-object.cpp`.
+67. **Views in braces, and copied from a range (§5; RFC 0052 §6).** `for
+    (std::string_view op : {"-", "!"}) keep(op);` said that `op` points into
+    the array the compiler made for the braces, and `std::copy(words.begin(),
+    words.end(), std::back_inserter(all))` that the views copied point into
+    `words`. A copy of a view points where the view does: into what the braces'
+    elements, or the range's, do. Test `test/Safe/cxx-braces-of-views.cpp`.
 70. **A table of callables (§1, §3).** A program that runs commands keeps them
     in a table, and gives each the object they change. A `const` member of an
     object is where it was, and holds what it held, after any change of the
