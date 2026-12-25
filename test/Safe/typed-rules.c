@@ -152,7 +152,7 @@ void unlinkFirst(struct node *list) {
 }
 void unlinkOwned(struct node *WEAVEC_OWNED *head);
 void unlinkTaken(struct node *list) {
-  unlinkOwned(&list->next); // expected-error {{[weavec-safe:field-address]}}
+  unlinkOwned(&list->next); // expected-error {{[weavec-safe:field-address]}} expected-error {{what '&list->next' points to are references}}
 }
 
 int last(struct node *list) {

@@ -428,14 +428,14 @@ std::size_t count_lines(const std::string &path) {
 
 ## A signal handler
 
-A handler can run between any two instructions, so safe code does not install one. A small guarded function does, and the handler sets an atomic that safe code reads.
+A handler can run between any two instructions, so it only sets an atomic, which the program's loop reads. One that does more is [`signal-handler`](/reference/rules/signal-handler/).
 
 ```cpp accepted
 std::atomic<bool> stopping{false};
 
 void onStop(int) { stopping.store(true); }
 
-WEAVEC_GUARDED void installStop() {
+void installStop() {
   struct sigaction action {};
   action.sa_handler = onStop;
   sigaction(SIGINT, &action, nullptr);

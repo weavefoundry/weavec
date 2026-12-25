@@ -611,21 +611,26 @@ Say what the function does with it:
 | Keeps the pointer | `T *WEAVEC_ESCAPES p` |
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
-| Puts it in a local struct, to pass on | A `WEAVEC_BORROWED` field in that struct |
+| Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
 
 What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
 
 ```c rejected
-const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
+static const char *last;
+void remember(const char *WEAVEC_NULL_TERMINATED path) {
+  last = strrchr(path, '.');
+}
+```
+
+A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into:
+
+```c accepted
+static const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
   return strrchr(path, '.');
 }
 ```
 
-```c accepted
-const char *extension(const char *WEAVEC_NULL_TERMINATED path WEAVEC_LIFETIMEBOUND) {
-  return strrchr(path, '.');
-}
-```
+A function in a header says it in its declaration, since other files see only that.
 
 ### The address of a local
 
@@ -677,7 +682,7 @@ void listen(void) {
 
 You can give the address to a function of your own that keeps it. The local is then placed in memory that only ever holds its type, and later uses of the pointer are checked.
 
-**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
+**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the field of a local struct in C, or on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
 
 ### In C++
 
@@ -1342,21 +1347,35 @@ Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
 ## signal-handler
 
-A safe function does not register a signal handler. A handler can run between any two instructions, when anything may be half changed.
+A safe function registers a signal handler only if the handler does nothing but set a flag. A handler can run between any two instructions, when anything may be half changed.
 
 ```c rejected
+int stops;
+void on_stop(int signal) { (void)signal; stops++; }
+void watch(void) { signal(SIGINT, on_stop); }
+```
+
+Let the handler set a global `volatile sig_atomic_t`, or an atomic integer, to a constant or to the signal's number. Let the program's loop read it. The handler is defined in the same file.
+
+```c accepted
 volatile sig_atomic_t stops;
 void on_stop(int signal) { (void)signal; stops = 1; }
 void watch(void) { signal(SIGINT, on_stop); }
 ```
 
+With `sigaction`, fill in a local `struct sigaction` and pass its address.
+
 ```c accepted
 volatile sig_atomic_t stops;
-void on_stop(int signal) { (void)signal; stops = 1; }
-WEAVEC_GUARDED void watch(void) { signal(SIGINT, on_stop); }
+void on_stop(int signal) { stops = signal; }
+void watch(void) {
+  struct sigaction action = {.sa_handler = on_stop};
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGTERM, &action, NULL);
+}
 ```
 
-Let the handler only set a `volatile sig_atomic_t`, or write a byte to a pipe. Or block the signal, and wait for it with `sigwait` on a thread.
+A handler that does more, such as one that writes a byte to a pipe, is registered in a `WEAVEC_GUARDED` function. So is one for a signal that a fault sends, such as `SIGSEGV`. Or block the signal, and wait for it with `sigwait` on a thread.
 
 Ignoring a signal, or restoring its default, registers no code and is allowed:
 
@@ -1368,9 +1387,14 @@ void quiet(void) { signal(SIGPIPE, SIG_IGN); }
 
 The same. The handler may set a `std::atomic`.
 
-```cpp rejected
+```cpp accepted
 std::atomic<int> stops{0};
 void onStop(int) { stops.fetch_add(1); }
+void watch() { std::signal(SIGINT, onStop); }
+```
+
+```cpp rejected
+void onStop(int) { std::puts("stopped"); }
 void watch() { std::signal(SIGINT, onStop); }
 ```
 
@@ -1887,6 +1911,41 @@ A borrowed parameter, the address of a local or a global, a string literal and a
 
 Assign a struct that holds owners as a struct, `*a = *b`, which moves them.
 
+The elements of an array are owners where the pointer to it goes and where it comes from, or in neither:
+
+```c rejected
+struct entry { int id; };
+void drop_all(struct entry *WEAVEC_OWNED *WEAVEC_COUNTED_BY(n) list, int n);
+struct index { struct entry **WEAVEC_COUNTED_BY(n) found; int n; };
+void index_clear(struct index *x) {
+  drop_all(x->found, x->n);
+}
+```
+
+Here `found` holds references to entries that something else releases. If it owned them, its declaration would say `struct entry *WEAVEC_OWNED *`. A function that only reads the elements takes `struct entry *const *`, which accepts both. A local that does not say, `struct entry **p = list;`, is what it is given.
+
+A function pointer's type says what its functions take over:
+
+```c rejected
+struct entry { int id; };
+void entry_free(struct entry *WEAVEC_OWNED e);
+struct ops { void (*done)(struct entry *e); };
+void finish(struct entry *WEAVEC_OWNED e) {
+  struct ops heap = {entry_free};
+  heap.done(e);
+}
+```
+
+```c accepted
+struct entry { int id; };
+void entry_free(struct entry *WEAVEC_OWNED e);
+struct ops { void (*done)(struct entry *WEAVEC_OWNED e); };
+void finish(struct entry *WEAVEC_OWNED e) {
+  struct ops heap = {entry_free};
+  heap.done(e);
+}
+```
+
 ## owner-path
 
 What an object owns is changed only from the pointer that owns the object. Other pointers to it, such as a `prev` or `parent` field, can only read.
@@ -2178,6 +2237,18 @@ There are three ways to fix it:
 - declare the called function's parameter `const`, if it changes nothing.
 
 Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change.
+
+A local struct is followed in the same way, by its `WEAVEC_BORROWED` fields:
+
+```c rejected
+struct part { const char *WEAVEC_BORROWED text; };
+int first_byte(const char *WEAVEC_NULL_TERMINATED line) {
+  char *copy = strdup(line);
+  struct part part = {copy};
+  free(copy);
+  return part.text ? part.text[0] : 0;
+}
+```
 
 ### In C++
 

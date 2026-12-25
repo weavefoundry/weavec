@@ -103,7 +103,8 @@ struct Want {
     /// place it goes, `declaration` (C3).
     End,
     /// A parameter, or `this` (`declaration` a member function), is kept
-    /// (C1); `keeper`, the member it is stored in (D5).
+    /// (C1); `keeper`, the member it is stored in (D5); `expression`, a local
+    /// struct the callee that keeps it is given too.
     Escapes,
     /// A global that never changes (C4).
     Const,
@@ -188,14 +189,32 @@ void checkUndefined(
 /// (the table's `handler` rows), for the audit of code that is not safe.
 [[nodiscard]] unsigned countHandlers(const clang::FunctionDecl &function);
 
+/// Whether `type` is a struct (or an array of them) with a field, at some
+/// depth, marked `WEAVEC_BORROWED`.
+[[nodiscard]] bool holdsBorrowed(clang::QualType type,
+                                 const clang::ASTContext &ast,
+                                 unsigned depth = 0);
+
 /// The library table's row for a direct call.
 core::LibraryMatch rowOf(const clang::CallExpr &call);
+/// Whether `function` is the program's own, whatever its name: a function a
+/// file of the program defines, or declares with types of its own
+/// (`int stat(struct sample *s, int x)`). The table's rows are not for it.
+[[nodiscard]] bool isProgramsOwn(const clang::FunctionDecl &function);
+/// The table's row for a call of `callee` with `arguments` arguments, if it
+/// has one and `callee` is the library's.
+[[nodiscard]] std::optional<core::LibraryMatch>
+libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments);
 
 /// Whether what a call returns may point into what argument `index` points
 /// to: a `lifetimebound` parameter, or a row's `ptr:of(aN)`.
 bool resultPointsInto(const clang::CallExpr &call, unsigned index);
 /// The argument that is the result of `call` (`strcpy`'s first), or null.
 const clang::Expr *resultArgument(const clang::CallExpr &call);
+
+/// The argument that the pointer a library call stores behind argument
+/// `index` points into (null: it stores none).
+const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.
@@ -220,6 +239,11 @@ struct OwnerSummaries {
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   unsigned depth = 0;
 };
+
+/// RFC 0043 amendment 23: the functions a global's initializer gives to
+/// function pointers take and return owners as the pointers' types say.
+void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
+                       const RuleReport &report);
 
 /// RFC 0043: ownership's rules (§3) for one safe function's body.
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,

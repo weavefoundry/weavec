@@ -30,6 +30,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 
 #include "clang/AST/ASTLambda.h"
@@ -1899,8 +1900,7 @@ private:
             llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
         declared != nullptr && declared->getIdentifier() != nullptr &&
         declared->isExternC() && !declared->hasBody())
-      if (const auto row = core::LibrarySpec::shipped().lookup(
-              declared->getName(), declared->getNumParams());
+      if (const auto row = libraryRowOf(*declared, declared->getNumParams());
           row && row->entry != nullptr && row->alias == nullptr)
         if (const core::LibraryParam *kept =
                 row->entry->param(parameter->getFunctionScopeIndex());
@@ -3390,6 +3390,8 @@ private:
       const clang::Expr *expression;
       /// A callable the callee keeps (§5.3 checks it) or a thread runs.
       bool kept = false;
+      /// A callable whose call changes nothing but itself.
+      bool apart = false;
     };
     llvm::SmallVector<Passed, 4> passed;
     const bool library = call.callee != nullptr && isLibrary(*call.callee);
@@ -3411,14 +3413,15 @@ private:
       passed.push_back({.value = value,
                         .changer = changedBy(call, argument) != Change::Nothing,
                         .expression = expression,
-                        .kept = starts || keeps(argument.parameter)});
+                        .kept = starts || keeps(argument.parameter),
+                        .apart = changesOnlyItself(argument)});
     }
     // §9, RFC 0052 §5.2 (D5): a callable passed beside what it may
     // change, or a borrow into it, for every callee; a library function is
     // trusted with plain borrows.
     for (const Passed &callable : passed) {
       // RFC 0053 §2 (D2): every callable, by its loans.
-      if (callable.kept || callable.expression == nullptr ||
+      if (callable.kept || callable.apart || callable.expression == nullptr ||
           !CxxKinds::anyCallable(callable.expression->getType()))
         continue;
       const Value changes = changedBy(flow, callable.expression);
@@ -5754,6 +5757,22 @@ private:
     if (lambdaOf(callable) == nullptr && kinds.readsOnly(type))
       return {};
     return reachOf(flow, callable);
+  }
+
+  /// RFC 0053 amendment 41: whether a class with a call operator that holds no
+  /// borrow and no callable is passed by value or as `const`. Its call may
+  /// change no more than the copy, or nothing: `a * a`, for a matrix whose
+  /// elements are `a(i, j)`.
+  [[nodiscard]] bool changesOnlyItself(const Call::Argument &argument) {
+    if (argument.parameter == nullptr ||
+        lambdaOf(argument.expression) != nullptr)
+      return false;
+    const clang::QualType taken = argument.parameter->getType();
+    const clang::QualType type = taken.getNonReferenceType();
+    return type->isRecordType() &&
+           (!taken->isReferenceType() || type.isConstQualified()) &&
+           !kinds.tracked(type) && !kinds.mutableOwners(type) &&
+           !kinds.erased(type) && !holdsCallable(type);
   }
 
   /// What a call of a lambda reaches through one of its captures, and what

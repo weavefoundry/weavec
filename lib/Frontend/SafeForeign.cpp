@@ -968,8 +968,12 @@ private:
     const std::string key = rowName(callee);
     const unsigned arguments =
         call != nullptr ? call->getNumArgs() : callee.getNumParams();
-    const std::optional<core::LibraryMatch> row =
+    std::optional<core::LibraryMatch> row =
         core::LibrarySpec::shipped().lookup(key, arguments);
+    if (row && isProgramsOwn(callee)) {
+      unit.ownFunctions.insert(key);
+      row = std::nullopt;
+    }
     // A builtin with no row is the compiler's own (`__builtin_expect`).
     if (const unsigned builtin = callee.getBuiltinID(); builtin != 0 && !row) {
       const llvm::StringRef spelled =

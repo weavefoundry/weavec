@@ -1134,6 +1134,34 @@ They override the body.
     The conversion is accepted, in C and C++, where its value is an operand
     of `==` or `!=` and nothing else: no access is made from it. Kept in a
     variable, it is rejected as before. Test `test/Safe/casts.c`.
+24. **`lifetimebound` where it is in sight (§5).** A safe C function whose
+    every declaration is in the file being compiled, and not in one it
+    includes, returns what it borrows without saying so: each parameter its
+    results may point into is `lifetimebound`, found from the body before any
+    function is checked and again until nothing changes (one may return what
+    another does). Its callers read it as if it were written, in the rules
+    and in where their locals are placed. A function a header declares is
+    called by files that see only that, and is still `escape`. A unit that
+    declares such a function by hand, without the annotation, does not link
+    (RFC 0051 amendment 19).
+25. **A struct that borrows is a value (§5).** A struct with
+    `WEAVEC_BORROWED` fields could not be returned, or copied into another
+    local, and could be copied out of an array or from behind a pointer into
+    a global. Its origins are now those of the pointers it was given, field by
+    field: a compound literal, an initializer, a copy, an element and a call
+    that returns one carry them, a parameter's own is returned if it is
+    `lifetimebound`, and none is stored where it outlives the call. A local
+    struct says all it holds only if every value it was given comes from
+    outside the function (its parameters, memory, globals, literals: not its
+    own locals, nor a block it owns) and nothing else may have written it (its
+    address is only given for a pointer to `const`); any other is still an
+    origin itself, and is not returned.
+27. **A function of the program is not the library's by its name (§2).** The
+    table's rows are found by name, so a program's own `stat(int, void *)`,
+    a callback, was refused as POSIX's `stat`, which writes bytes. A function
+    that a file of the program defines, or declares with a struct, a union or
+    an enumeration of its own in its type, has no row, for the rules and for
+    the guards. Test `test/Safe/own-names.c`.
 
 ## Measured gates
 

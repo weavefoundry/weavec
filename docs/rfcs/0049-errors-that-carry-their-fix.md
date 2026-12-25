@@ -1206,12 +1206,23 @@ building it and from what the gates found. They override the body.
     function WEAVEC_GUARDED" is gone from the notes of Safe C++'s rules but
     the coroutine's, which has no other way. The loop over a range that is
     no variable is named as it is written (`the loop over 'holder.rows'`).
+21. **(D5) in C (§3.3).** A borrowed parameter stored in a pointer field of a
+    local struct carries `WEAVEC_BORROWED` for the field (likely), and no
+    `WEAVEC_ESCAPES`: nothing outlives the call. Where a call keeps the
+    parameter and is given the address of a local struct as well,
+    `WEAVEC_ESCAPES` is likely, not certain.
 22. **What a return gives, read further (E7, §3.2).** `return d ? d + 1 : "";`
     with `d = strrchr(p, '.')` is how C returns a part of a string, and its
     error carried advice and no fix. Both arms of a conditional are read now,
     a string literal and a null say nothing of either kind, and a library
     function's result is what its row says it points into (`ptr:of(aN)`).
     Test `test/Safe/fix-lifetime.c`.
+23. **A declaration that a macro writes (§3.3).** A generic vector is a macro
+    in C (`#define VEC(T) struct { T *data; size_t len, cap; }`), and an
+    error on `data` had no fix, as its `*` is in no declaration of a file.
+    The edit is made where the macro writes the `*`, which holds for each use
+    of it, unless the fact names something (`WEAVEC_COUNTED_BY(len)`). Test
+    `test/Driver/safe-fix-macro.c`.
 
 ## Measured gates
 

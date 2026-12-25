@@ -1989,8 +1989,7 @@ public:
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
         (callee->getBuiltinID() == 0 && !callee->isExternC()))
       return true;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee->getName().str(), call->getNumArgs());
+    const auto match = libraryRowOf(*callee, call->getNumArgs());
     if (!match || match->entry == nullptr || match->entry->wide ||
         !match->entry->wrapperTakesLimit())
       return true;

@@ -29,7 +29,8 @@ struct entry *make(void) {
 }
 
 int main(void) {
-  // FIXED: {{^}}  struct entry *WEAVEC_OWNED *all = calloc(2, sizeof *all);
+  // (What it goes to says what is in it: RFC 0043 amendment 23.)
+  // FIXED: {{^}}  struct entry **all = calloc(2, sizeof *all);
   struct entry **all = calloc(2, sizeof *all);
   if (all == NULL)
     return 1;

@@ -1127,6 +1127,11 @@ building it and from what S0 and the gates found. They override the body.
     value it holds marked, in C, for any place but a local variable (whose
     value is followed from where it arrived). Test
     `test/Guards/found-bounds-step.c`.
+47. **The first element's address (§2).** `&p[0]` was taken for a member of
+    the first object, so `memmove(&v->data[0], &v->data[1], n)`, a list's
+    removal of its first element, stopped as a write past one element. It is
+    `p`: a library call through it, or a step from it, needs `p`'s bound.
+    Test `test/Guards/found-bounds-first.c`.
 
 ## Measured gates
 
