@@ -1134,6 +1134,54 @@ They override the body.
     The conversion is accepted, in C and C++, where its value is an operand
     of `==` or `!=` and nothing else: no access is made from it. Kept in a
     variable, it is rejected as before. Test `test/Safe/casts.c`.
+24. **`lifetimebound` where it is in sight (§5).** A safe C function whose
+    every declaration is in the file being compiled, and not in one it
+    includes, returns what it borrows without saying so: each parameter its
+    results may point into is `lifetimebound`, found from the body before any
+    function is checked and again until nothing changes (one may return what
+    another does). Its callers read it as if it were written, in the rules
+    and in where their locals are placed. A function a header declares is
+    called by files that see only that, and is still `escape`. A unit that
+    declares such a function by hand, without the annotation, does not link
+    (RFC 0051 amendment 19).
+25. **A struct that borrows is a value (§5).** A struct with
+    `WEAVEC_BORROWED` fields could not be returned, or copied into another
+    local, and could be copied out of an array or from behind a pointer into
+    a global. Its origins are now those of the pointers it was given, field by
+    field: a compound literal, an initializer, a copy, an element and a call
+    that returns one carry them, a parameter's own is returned if it is
+    `lifetimebound`, and none is stored where it outlives the call. A local
+    struct says all it holds only if every value it was given comes from
+    outside the function (its parameters, memory, globals, literals: not its
+    own locals, nor a block it owns) and nothing else may have written it (its
+    address is only given for a pointer to `const`); any other is still an
+    origin itself, and is not returned.
+26. **Variadic arguments passed on (§3, `variadic`; the Safe C trial).** No
+    function that formats a message, appends formatted text or dies with one
+    could be safe, nor call one its file defines. In C and C++ a safe
+    function now starts a `va_list` when a `format(printf, N, N + 1)`
+    attribute names its format parameter, and passes it to a `v` function of
+    the table whose wrapper checks the strings (RFC 0035 amendment 7), or to
+    a function with `format(printf, M, 0)`, with that parameter, which it
+    does not change, as the format. The attribute makes Clang check the
+    arguments of every call against the format, an error in safe code (RFC
+    0051), so the types the library reads are those passed; the strings
+    among them are checked when they are read. A caller is therefore
+    accepted where the callee has a format attribute, defined in the file or
+    not. A dataflow over the CFG holds each list to C23 7.16: started once,
+    read once (a call leaves it without a value), ended on every path that
+    returns, and only by the function that started it. `va_arg` stays
+    rejected on a list the function starts, as is any other use of one (its
+    address, a lambda, a call that does not say how it reads it), and
+    `vsyslog`, whose arguments no wrapper checks (`SafeVariadic.cpp`; tests
+    `test/Safe/variadic-format.c`, `cxx-variadic-format.cpp`,
+    `test/Guards/variadic-format.c`).
+27. **A function of the program is not the library's by its name (§2).** The
+    table's rows are found by name, so a program's own `stat(int, void *)`,
+    a callback, was refused as POSIX's `stat`, which writes bytes. A function
+    that a file of the program defines, or declares with a struct, a union or
+    an enumeration of its own in its type, has no row, for the rules and for
+    the guards. Test `test/Safe/own-names.c`.
 
 ## Measured gates
 

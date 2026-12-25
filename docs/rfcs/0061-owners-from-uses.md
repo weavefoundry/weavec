@@ -142,6 +142,14 @@ push(stack, s->top);   // choice: 's->top' may be read as a reference later
 free(s->name);         // certain
 ```
 
+None of it is certain where something after the move may still read the place,
+in this function or in one of the program that borrows what it is reached from:
+`stack = NULL;` before `stack = stack->next;` made every pop read through null.
+What reads it then reads it from the local that took the block, and that is the
+fix: `stack = n->next;`, certain where it is the value of one assignment with no
+call before it, or where the flow knows that the local still has the block.
+Otherwise clearing the place is a choice.
+
 An owner that is moved out of a struct before the struct itself is released
 or given away is cleared as a certain fix too: nothing reads it again.
 

@@ -397,7 +397,7 @@ entry    ::= 'function' NAME { '::' NAME } ':' 'spawns' ';'
 | --- | --- |
 | `std::thread`, `std::jthread` | `thread, joins(join), detaches(detach)`, beside `erased` |
 | `std::async` | `function std::async : spawns;` |
-| `std::mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex` | `lock` |
+| `std::mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex`, `std::recursive_mutex`, `std::recursive_timed_mutex` (amendment 25) | `lock` |
 | `std::lock_guard`, `std::scoped_lock`, `std::unique_lock` | `guard`, and `resets(unlock, release)` for the last |
 | `std::shared_lock` | `guard(shared), resets(unlock, release)` |
 | `std::atomic`, `std::atomic_flag`, `std::condition_variable`, `std::condition_variable_any`, `std::once_flag`, `std::stop_source`, `std::stop_token`, `std::latch`, `std::barrier`, `std::counting_semaphore` | `shareable` |
@@ -1345,34 +1345,69 @@ building it and from what the gates found. They override the body.
     with it only reads. The rule looked at the parameter alone, which is not
     `const` for an object behind a `std::unique_ptr`. `std::get_if` ends no
     borrow, as `std::get` does not.
-25. **An object behind a base (§2).** A polymorphic class that is not
-    `final` is sendable, shareable or frozen only if each class derived
-    from it that the unit defines is: a `std::unique_ptr<Job>` may hold a
-    `Counter` whose `std::shared_ptr<int>` its maker still uses, which the
-    rules accepted. The note names the derived class's member. A class
-    derived in another unit is not seen.
-26. **A lock taken twice (§6).** `lock-held` rejects a guard on a lock a
+25. **Recursive locks (§6).** `std::recursive_mutex` and
+    `std::recursive_timed_mutex` are locks (`lock, reenters` in the table).
+    A thread that holds one can lock it again, where a second lock of a
+    `std::mutex` never returns: a callback of the program, called under the
+    lock, may change the members it guards through another
+    `std::shared_ptr` to the object. So a call that runs the program's code
+    ends the borrows into what a recursive lock guards, as it does those into
+    a global (RFC 0053 §7). Copy what is needed before the call, loop by
+    index, or use a `std::mutex`.
+26. **What a thread leaves behind (§4, §5).** A `thread_local` ends with its
+    thread, and what the thread stored in a local lent to it, or returned to
+    a `std::future`, is read afterwards. So a borrow of one is stored only in
+    a local of the function: not in a member, a parameter or a variable a
+    lambda captured. A function returns one only as a reference or a pointer
+    that is not `const`, to the whole object, of a type that is not safe to
+    share, and only if it takes no reference or view and is no member
+    function (`std::mt19937 &engine()`). That type is the mark its callers
+    read: no global but a `thread_local` can be of it (`thread-share`), so
+    what such a call returns is followed as a `thread_local` too, and a
+    thread does not return it. A view, a `const` reference or a struct of one
+    says nothing of the kind, and is an error (`escape`): return a copy.
+
+    The initializer of a global, of a static member and of a member is
+    checked as code (the rules on expressions, the dataflow and the lambdas
+    in it), and what a `thread_local` or a member points into when it is made
+    does not end before it. A `const` global of views was held to
+    `frozenViews` already.
+27. **Classes derived from what a pointer names (§2).** A
+    `std::shared_ptr<const Shape>` may own an object of a class derived from
+    `Shape`, whose `const` functions fill a `mutable` cache. So what a
+    pointer, a reference or a smart pointer to a class with virtual
+    functions names is frozen, shareable or sendable if the class is and
+    every class the unit derives from it is; a `final` class is judged
+    alone, as an object held by value is. The error names the derived class.
+    The other choices were to ask that the class be `final`, which rejects
+    every interface, and to judge the class alone, which is a data race. A
+    unit sees only the classes its own files and headers declare: one
+    derived in another source file, whose object crosses to a unit that
+    starts threads as a pointer to the base, is not found. A comparison at
+    the link (RFC 0051 §5) could find it, and is future work.
+28. **A lock taken twice (§6).** `lock-held` rejects a guard on a lock a
     guard of the function already holds, and a call, on the object whose
     lock is held, of a member function that takes the lock itself or
     through others it calls on `*this`, where the file has their bodies:
-    the thread would wait for itself. The note for a member used without a
+    the thread would wait for itself (amendment 25's recursive locks do not
+    count). The note for a member used without a
     lock now names the other fix, the guard taken by reference; following
     it to the letter in a helper made that deadlock.
-27. **Lambdas a local names (§6).** One runs with the guards held at every
+29. **Lambdas a local names (§6).** One runs with the guards held at every
     place it is called or passed to be called; each mention of the local
     must be one of those (a copy, a capture, an object made from it, a
     thread start is not), or its body holds none.
-28. **Lambdas written under a guard (§6)** inherited it wherever they went
+30. **Lambdas written under a guard (§6)** inherited it wherever they went
     afterwards: a `std::function` made of one, or a class that keeps one,
     ran it once the lock was released, and a thread was given one. Such a
     lambda, if it uses what a lock guards, now holds a borrow taken under
     the guard, which what keeps the lambda holds too (`stale-borrow`,
     `escape`), and which does not cross to a thread (`thread-share`).
     Nor does a reference to a locked member.
-29. **Two members under one guard (§6).** A borrow of a locked member points
+31. **Two members under one guard (§6).** A borrow of a locked member points
     into the guard too, so that the end of the lock ends it; a change of one
     member ended the borrows into the others that way.
-30. **`const` paths (§2, D4).** What an owner reached through a `const` path
+32. **`const` paths (§2, D4).** What an owner reached through a `const` path
     points to may be written if it is shareable: a `const
     std::unique_ptr<Store>` whose `Store` locks its members. A
     `std::future<T>` and a `std::shared_future<T>` are frozen if `T` is: a

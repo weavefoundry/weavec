@@ -1127,7 +1127,32 @@ building it and from what S0 and the gates found. They override the body.
     value it holds marked, in C, for any place but a local variable (whose
     value is followed from where it arrived). Test
     `test/Guards/found-bounds-step.c`.
-46. **A pointer made from a reference or `this` arrives (§2).** A fast
+46. **A library call's `void *` has a found bound (§1, §3).** `strcpy(xmalloc(
+    strlen(x) + 1), x)`, `memcmp(a, b, n)` of two `const void *`: the rows
+    access bytes through a pointer to nothing that has a size, and the call
+    was an error (`call-args`, "its 0 bytes"). The runtime is now asked for
+    the bytes around such a pointer, with one of two elements of its own:
+    bytes that are read (or cleared: a row that fills with a constant zero)
+    run to the ends of the object, and bytes that are written to the nearest
+    pointers of the object's type (or its `bool`s), since bytes would forge
+    one; a member that holds none after them, and the padding, may be
+    written. Memory with no record is bounded by the shadow, as the guard
+    of the call would have it: a `void *` says nothing of one object. In a
+    guarded frame's local, which has no type recorded, the whole local is
+    the run. Bytes written through a parameter or a member keep the error,
+    which now says that nothing gives their number (and names a call, where
+    a macro made one, by its function): the declared bound
+    (`WEAVEC_SIZED_BY(n)`) is what holds a safe caller to objects without a
+    pointer (`pointer-bytes`). A pointer part of a layout says that it is a
+    `bool`, one byte and not eight. A C library function that glibc defines
+    in its headers (a fortified `strcpy`) is read by its row here too. Tests
+    `test/Safe/found-bounds.c`, `test/Guards/found-bounds-bytes.c`.
+47. **The first element's address (§2).** `&p[0]` was taken for a member of
+    the first object, so `memmove(&v->data[0], &v->data[1], n)`, a list's
+    removal of its first element, stopped as a write past one element. It is
+    `p`: a library call through it, or a step from it, needs `p`'s bound.
+    Test `test/Guards/found-bounds-first.c`.
+48. **A pointer made from a reference or `this` arrives (§2).** A fast
     unit's accesses inside the object of a reference need no check, and
     those at a computed offset or of a computed size (`std::memcpy(out, &r,
     n)`, `reinterpret_cast<const char *>(&r)[n]`) read the shadow, which

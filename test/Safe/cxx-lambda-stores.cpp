@@ -39,7 +39,7 @@ void renamedReference(std::vector<int> &v) { int *p = nullptr; auto f = [&q = p,
 // Under a lock.
 class Shared {
 public:
-  void leaves() { std::string_view p; auto f = [&] { const std::lock_guard lock(m_); p = names_[0]; }; f(); use(p); } // expected-error {{'p' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}}
+  void leaves() { std::string_view p; auto f = [&] { const std::lock_guard lock(m_); p = names_[0]; }; f(); use(p); } // expected-error {{a borrow of a locked member is stored in 'p', which outlives the lock 'lock' [weavec-safe:escape]}}
   void copies() { std::string p; auto f = [&] { const std::lock_guard lock(m_); p = names_[0]; }; f(); use(p); }
 
 private:

@@ -885,6 +885,11 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     Destroying an object runs a destructor of the program only if it, a
     member, a base or what a library object holds has one, or is of a
     polymorphic class; a constructor the program wrote is no reason.
+41. **A class with a call operator is not always a callback (§1).** A matrix
+    whose elements are `m(i, j)` has a call operator, and `a * a` was
+    `call-alias`: the first `a` might be called, and change the second. One
+    that holds no borrow and no callable, passed by value or as `const`, can
+    change no more than the copy. Test `test/Safe/cxx-loans-elements.cpp`.
 
 ## Measured gates
 

@@ -1,7 +1,7 @@
 // An object behind a base that borrows a local does not outlive it in a
 // container, a member or an element; a reference to one ends with its owner;
 // and what crosses into a thread behind a base is each class derived from it
-// (RFC 0053, amendment 36; RFC 0046, amendment 25).
+// (RFC 0053, amendment 36; RFC 0046, amendment 27).
 // RUN: %weavec_cxx -std=c++23 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <map>
 #include <memory>

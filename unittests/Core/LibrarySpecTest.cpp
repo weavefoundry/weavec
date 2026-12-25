@@ -591,10 +591,25 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.classMember("std::unordered_map", "rehashes", "insert"));
   EXPECT_FALSE(table.classMember("std::vector", "adds", "push_back"));
   EXPECT_FALSE(table.classMember("std::vector", "rehashes", "push_back"));
+  // What only moves elements, and what a pointer owns apart from them (RFC
+  // 0052, amendments 17 and 18).
+  EXPECT_TRUE(table.classIs("std::unique_ptr", "apart"));
+  EXPECT_FALSE(table.classIs("std::vector", "apart"));
+  EXPECT_TRUE(table.classMember("std::vector", "moves", "push_back"));
+  EXPECT_FALSE(table.classMember("std::vector", "moves", "erase"));
+  EXPECT_FALSE(table.classMember("std::vector", "moves", "resize"));
+  EXPECT_TRUE(table.classMember("std::vector", "takes", "push_back"));
+  EXPECT_FALSE(table.classMember("std::map", "takes", "emplace"));
+  EXPECT_TRUE(table.functionIs("std::sort", "moves"));
+  EXPECT_TRUE(table.functionIs("std::remove", "writes"));
+  EXPECT_TRUE(table.functionIs("std::copy", "fills"));
+  EXPECT_TRUE(table.functionIs("std::find", "reads"));
+  EXPECT_TRUE(table.classIs("std::recursive_mutex", "lock"));
+  EXPECT_TRUE(table.classIs("std::recursive_mutex", "reenters"));
+  EXPECT_FALSE(table.classIs("std::mutex", "reenters"));
   for (const char *name : {"std::mutex", "std::timed_mutex",
                            "std::shared_mutex", "std::shared_timed_mutex"})
     EXPECT_TRUE(table.classIs(name, "lock")) << name;
-  EXPECT_FALSE(table.classIs("std::recursive_mutex", "lock"));
   for (const char *name :
        {"std::lock_guard", "std::scoped_lock", "std::unique_lock"}) {
     EXPECT_TRUE(table.classIs(name, "guard")) << name;
@@ -643,7 +658,7 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(parsed->entries()[0].spawns);
   EXPECT_TRUE(parsed->entries()[0].unshared);
   EXPECT_FALSE(LibrarySpec::parse("function f : erased;\n", error));
-  EXPECT_NE(error.find("expected 'spawns', 'fresh', 'makes' or 'reads'"),
+  EXPECT_NE(error.find("expected 'spawns', 'fresh', 'makes', 'reads', 'moves'"),
             std::string::npos)
       << error;
   EXPECT_FALSE(LibrarySpec::parse("class a : guard(exclusive);\n", error));
@@ -1081,6 +1096,32 @@ static constexpr auto UnistdExpectations = std::to_array<Expectation>({
      "chk=__readlink_chk:0/1/2/size"},
     {"readlinkat", "int, R str, W bytes=a3 nullable-if=a3, int", "int",
      "chk=__readlinkat_chk:0/1/2/3/size"},
+    {"getxattr", "R str, R str, W bytes=a3 nullable-if=a3, int", "int", ""},
+    {"getxattr#2", "R str, R str, W bytes=a3 nullable, int, int, int", "int",
+     ""},
+    {"lgetxattr", "R str, R str, W bytes=a3 nullable-if=a3, int", "int", ""},
+    {"fgetxattr", "int, R str, W bytes=a3 nullable-if=a3, int", "int", ""},
+    {"fgetxattr#2", "int, R str, W bytes=a3 nullable, int, int, int", "int",
+     ""},
+    {"setxattr", "R str, R str, R bytes=a3 nullable-if=a3, int, int", "int",
+     ""},
+    {"setxattr#2", "R str, R str, R bytes=a3 nullable-if=a3, int, int, int",
+     "int", ""},
+    {"lsetxattr", "R str, R str, R bytes=a3 nullable-if=a3, int, int", "int",
+     ""},
+    {"fsetxattr", "int, R str, R bytes=a3 nullable-if=a3, int, int", "int", ""},
+    {"fsetxattr#2", "int, R str, R bytes=a3 nullable-if=a3, int, int, int",
+     "int", ""},
+    {"listxattr", "R str, W bytes=a2 nullable-if=a2, int", "int", ""},
+    {"listxattr#2", "R str, W bytes=a2 nullable, int, int", "int", ""},
+    {"llistxattr", "R str, W bytes=a2 nullable-if=a2, int", "int", ""},
+    {"flistxattr", "int, W bytes=a2 nullable-if=a2, int", "int", ""},
+    {"flistxattr#2", "int, W bytes=a2 nullable, int, int", "int", ""},
+    {"removexattr", "R str, R str", "int", ""},
+    {"removexattr#2", "R str, R str, int", "int", ""},
+    {"lremovexattr", "R str, R str", "int", ""},
+    {"fremovexattr", "int, R str", "int", ""},
+    {"fremovexattr#2", "int, R str, int", "int", ""},
     {"symlink", "R str, R str", "int", ""},
     {"symlinkat", "R str, int, R str", "int", ""},
     {"link", "R str, R str", "int", ""},

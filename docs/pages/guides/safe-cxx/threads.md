@@ -11,7 +11,9 @@ Every rule about threads comes down to two questions about a type.
 
 **Can it be handed to another thread?** Yes, if it owns what it holds: a `std::string`, a `std::vector` of them, a `std::unique_ptr<Job>`. No, if it holds a pointer or a view into something that stays behind. A `std::unique_ptr<Job>` can hold any class derived from `Job`, so each one that the file defines has to be sendable too. A type that can be handed over is _sendable_.
 
-**Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. A type that two threads can use is _shareable_. What the mutex guards has to own its data: an index of `std::string_view` makes the whole class unfit to share, and the error does not say which member is to blame. A `const` object that really never changes will do as well.
+**Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. A type that two threads can use is _shareable_. What the mutex guards has to own its data: an index of `std::string_view` makes the whole class unfit to share, and the error does not say which member is to blame. A `const` object that really never changes will do as well. A `std::recursive_mutex` is a lock too, but a call of your own code while it is held may change what it guards, so copy what you need before the call.
+
+**What if a pointer names a base class?** The object may be of a class derived from it, so every derived class in the file has to pass as well. A `mutable` cache with no lock in one of them is enough to refuse a `std::shared_ptr<const Shape>`; the note names the class. A class that is `final` is judged alone.
 
 From those follow the rules:
 

@@ -101,12 +101,13 @@ struct LibraryCall {
 
   /// RFC 0056 amendment 29: the bytes from `pointer` to the end of the
   /// member its extent marker (`__weavec.extent`) says it is computed from,
-  /// or of the objects a checked conversion found there, or null.
+  /// or to the end of what a checked conversion found, or null. (A
+  /// conversion's marker has the size of one object too: a buffer converted
+  /// to `char *` is more than one `char`.)
   [[nodiscard]] llvm::Value *restOfMember(llvm::Value *pointer) const {
     llvm::Value *base = pointer;
     while (auto *gep = llvm::dyn_cast<llvm::GEPOperator>(base))
       base = gep->getPointerOperand();
-    // (A checked conversion's object is one of the run the runtime found.)
     llvm::Value *bytes = checkedExtent(*base);
     if (bytes == nullptr)
       return nullptr;
@@ -981,6 +982,8 @@ static bool callsLibrary(const llvm::Function &callee) {
 std::optional<core::LibraryMatch>
 libraryRow(const ModuleContext &module, llvm::StringRef name,
            std::optional<unsigned> arguments) {
+  if (module.options.safe && module.options.safe->ownFunctions.contains(name))
+    return std::nullopt;
   std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(name, arguments);
   if ((!match || match->entry == nullptr) && module.options.safe &&

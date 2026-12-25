@@ -224,7 +224,7 @@ int hole() {
 // types/p44_global_view_struct_result
 namespace p44_global_view_struct_result {
 struct R { V &r; };
-static R get() { thread_local V g = std::string(48, 'x'); return R{g}; }
+static R get() { thread_local V g = std::string(48, 'x'); return R{g}; } // expected-error {{a borrow of 'g', which is thread_local, is returned, and its type 'R' does not show it [weavec-safe:escape]}}
 int hole() {
   R a = get();
   const std::string &s = std::get<std::string>(a.r);
