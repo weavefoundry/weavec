@@ -543,7 +543,10 @@ libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments) {
     return std::nullopt;
   std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(callee.getName().str(), arguments);
-  if (match && isProgramsOwn(callee))
+  // (A template of the C++ library is not the C function of its name:
+  // `std::bind`.)
+  if (match &&
+      (isProgramsOwn(callee) || callee.getPrimaryTemplate() != nullptr))
     return std::nullopt;
   return match;
 }

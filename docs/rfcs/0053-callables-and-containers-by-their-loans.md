@@ -1105,6 +1105,17 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     words.end(), std::back_inserter(all))` that the views copied point into
     `words`. A copy of a view points where the view does: into what the braces'
     elements, or the range's, do. Test `test/Safe/cxx-braces-of-views.cpp`.
+68. **Through a pointer to a member (§1).** `(this->*f)(text)`,
+    `std::invoke(f, this, text)` and what `std::mem_fn` or `std::bind_front`
+    make of `f` ended the borrows a call of the member function may end, but
+    stored nothing: a view of a local could be left in the object. They store
+    what they are given in the object as a call by name of a function that is
+    declared only does; where `std::invoke` is given `&P::keep` itself, the
+    body of `keep` says it (amendment 64). `this->*p`, with a pointer to a
+    data member, is a part of its object, of which every member may be the one
+    it names. (And `std::bind` is not the C library's `bind`: a function
+    template has no row of the table.) Test
+    `test/Safe/cxx-member-pointers.cpp`.
 70. **A table of callables (§1, §3).** A program that runs commands keeps them
     in a table, and gives each the object they change. A `const` member of an
     object is where it was, and holds what it held, after any change of the
