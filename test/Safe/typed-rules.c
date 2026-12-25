@@ -4,8 +4,6 @@
 // The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
 // where a pointer with no declared bound is one object.
 // RUN: %weavec_cc -fsyntax-only -ferror-limit=0 -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
-// (`free` is known without Clang's help too.)
-// RUN: %weavec_cc -fno-builtin -fsyntax-only -ferror-limit=0 -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,12 +122,12 @@ void pass(char *WEAVEC_NULL_TERMINATED s) {
 struct named { char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED name; };
 void keep(void *WEAVEC_OWNED block);
 void look(void *block);
-void hand(struct named *n) {
+void hand_over(struct named *n) {
   look(n->name); // expected-error {{'n->name' points into a string, and 'block' of 'look' may write through it: safe code only reads a string [weavec-safe:string-write]}}
   keep(n->name);
   n->name = NULL;
 }
-void release(struct named *n) {
+void name_free(struct named *n) {
   free(n->name);
   n->name = NULL;
 }

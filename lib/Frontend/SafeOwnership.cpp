@@ -728,6 +728,8 @@ private:
   /// Amendment 32: the owner locals with no annotation that start as a
   /// borrow (`T *n = find(t, k); if (!n) n = make(k);`).
   llvm::DenseSet<const clang::VarDecl *> foundLocals;
+  /// Of `foundLocals`: where null went into the one place it was read from.
+  llvm::DenseMap<const clang::VarDecl *, const clang::Stmt *> tookAt;
   /// Of `ownerLocals`: those that may take back a block they gave to a place
   /// (`l->head = n; … l->head = n->next; free(n);`).
   llvm::DenseSet<const clang::VarDecl *> regained;
@@ -2901,6 +2903,13 @@ private:
         (llvm::any_of(slots, unsteady) || !llvm::all_of(gives, clearedBy)))
       return;
     foundLocals.insert(&variable);
+    // (Null went into the place it was read from, by a later statement of the
+    // same list: it has the block from there on, and what it is given next is
+    // given to an owner.)
+    if (slots.size() == 1 && !cleared.empty() &&
+        classify(cleared.front()->getRHS()).kind == Value::Kind::Null &&
+        statementOf(slots.front()).first == statementOf(cleared.front()).first)
+      tookAt[&variable] = cleared.front();
     if (link == nullptr)
       return;
     for (const auto &[other, values] : assigned)
@@ -2913,6 +2922,21 @@ private:
       }
   }
 
+  /// Whether the found local `variable` has its block when `by` runs: a
+  /// statement of the list that `by` is in, or a part of one, cleared the place
+  /// it was read from.
+  [[nodiscard]] bool tookBefore(const clang::VarDecl &variable,
+                                const clang::Stmt *by) const {
+    const auto took = tookAt.find(&variable);
+    if (took == tookAt.end())
+      return false;
+    const clang::CompoundStmt *list = statementOf(took->second).first;
+    return list != nullptr && parents.getParent(took->second) == list &&
+           within(list, by) &&
+           sources.isBeforeInTranslationUnit(took->second->getEndLoc(),
+                                             by->getBeginLoc());
+  }
+
   /// The statements that give what `variable` holds to another owner.
   [[nodiscard]] llvm::SmallVector<const clang::Stmt *, 2>
   givesUp(const clang::VarDecl &variable, const clang::Stmt *body) const {
@@ -2923,7 +2947,8 @@ private:
         const clang::VarDecl *into = localOf(assign->getLHS());
         if ((isOwnerType(assign->getLHS()->getType()) ||
              (into != nullptr && into != &variable &&
-              ownerLocals.contains(into) && !foundLocals.contains(into))) &&
+              ownerLocals.contains(into) &&
+              (!foundLocals.contains(into) || tookBefore(*into, assign)))) &&
             reads(assign->getRHS(), variable))
           gives.push_back(assign);
       }
@@ -4634,8 +4659,9 @@ private:
 
   /// Whether nothing in `statement`, which may loop and branch, can read
   /// `slot`, which was moved out, or leave the function: what it calls only
-  /// releases blocks (or, where `library`, is any library function), and it
-  /// names nothing that could be the slot.
+  /// takes blocks over (or, where `library`, is any library function), and it
+  /// names nothing that could be the slot. (A function of the program may
+  /// reach a global.)
   [[nodiscard]] bool leavesAlone(const clang::Stmt *statement,
                                  const clang::Expr *slot,
                                  bool library = false) const {
@@ -4658,12 +4684,22 @@ private:
       const auto *field = llvm::dyn_cast<clang::MemberExpr>(at);
       return field == nullptr || names.contains(field->getMemberDecl());
     };
+    const bool global = llvm::any_of(names, [](const clang::Decl *name) {
+      const auto *named = llvm::dyn_cast<clang::VarDecl>(name);
+      return named != nullptr && named->hasGlobalStorage();
+    });
+    const auto takes = [&](const clang::CallExpr &call) {
+      if (call.getNumArgs() != 1)
+        return false;
+      const Effect effect = effectOf(call, 0);
+      return effect == Effect::Release ||
+             (effect == Effect::Consume && !global);
+    };
     bool alone = true;
     forEachStatement(statement, [&](const clang::Stmt *each) {
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each)) {
-        alone = alone && ((library && rowOf(*call).entry != nullptr) ||
-                          (call->getNumArgs() == 1 &&
-                           effectOf(*call, 0) == Effect::Release));
+        alone = alone &&
+                ((library && rowOf(*call).entry != nullptr) || takes(*call));
       } else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each)) {
         alone = alone && (member == nullptr ||
                           field->getMemberDecl() != member->getMemberDecl());
@@ -5252,6 +5288,18 @@ private:
       if (compound != nullptr && restKeepsAway(from, compound, slot)) {
         by = loop;
         loop = nullptr;
+      } else if (!llvm::isa<clang::DeclStmt>(loop->getInit()) ||
+                 llvm::none_of(
+                     llvm::cast<clang::DeclStmt>(loop->getInit())->decls(),
+                     [&](const clang::Decl *each) {
+                       const auto *local = llvm::dyn_cast<clang::VarDecl>(each);
+                       return local != nullptr && local->getInit() != nullptr &&
+                              sameSlot(slot, local->getInit()) &&
+                              isOwnerType(local->getType());
+                     })) {
+        // (A local without an annotation borrows until the slot is assigned,
+        // in the statement list that reads it.)
+        return;
       }
     }
     if (loop != nullptr) {
@@ -7531,6 +7579,11 @@ private:
       return false;
     const clang::VarDecl *variable = destination.place.root;
     const bool started = foundLocals.contains(variable);
+    // (`e = next;` once `e` had its block: the block of another local.)
+    if (started && value.kind == Value::Kind::Load && value.place.owner &&
+        value.place.named && value.place.place.path.empty() &&
+        tookBefore(*variable, by))
+      return false;
     const bool borrowed =
         started ? value.kind != Value::Kind::OwnedCall &&
                       value.kind != Value::Kind::Null

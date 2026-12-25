@@ -1708,7 +1708,7 @@ void trim(char *WEAVEC_COUNTED_BY(cap) s, size_t cap) {
 }
 ```
 
-This includes passing a string to a function that may write it.
+This includes passing a string to a function that may write it, unless the function takes the string over (`free`, or a parameter declared `void *WEAVEC_OWNED`).
 
 ### In C++
 

@@ -1675,6 +1675,14 @@ conversion agents reported (S7). They override the body.
     the struct it is in: after a loop over it that releases each element it
     counts as `free(a);` does (amendment 40). Test
     `test/Safe/ownership-release-first.c`.
+48. **A list taken out first (amendments 34 and 38).** `e = l->head; l->head =
+    NULL; while (e) { next = e->next; free(e); e = next; }`: `e` has the block
+    from the second statement on, so what it is given after that, `next`, is
+    given to an owner and is one too. (Where the place is cleared at the end,
+    as before, both borrow.) And a slot that a loop starts from may be cleared
+    after a loop that gives its blocks to a function of the program, not only
+    to `free`, unless the slot is in a global, which that function may see.
+    Test `test/Safe/ownership-stolen.c`.
 
 ## Measured gates
 
