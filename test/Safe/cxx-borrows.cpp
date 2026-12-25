@@ -195,8 +195,8 @@ int mapErase(std::map<int, Item> &m) {
 }
 int mapInserts(std::map<int, std::string> &m) {
   std::string &a = m[1];
-  std::string &b = m[2]; // operator[] inserts: it has no const overload
-  return int(a.size() + b.size()); // expected-error {{'a' points into 'm', which 'operator[]' may have changed [weavec-safe:stale-borrow]}}
+  std::string &b = m[2]; // operator[] inserts, and moves no other element
+  return int(a.size() + b.size());
 }
 int mapAccessors(std::map<int, std::string> &m) {
   std::string &a = m.at(1);

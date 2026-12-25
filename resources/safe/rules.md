@@ -335,6 +335,23 @@ struct Header { std::uint32_t magic; std::uint32_t size; };
 Header *peek(char *bytes) { return reinterpret_cast<Header *>(bytes); }
 ```
 
+#### Socket addresses
+
+A C library function that is told how many bytes it may read or write takes them as bytes, whatever type its parameter has. So a cast to that type compiles where you pass the argument, and the call checks that the object has that many bytes.
+
+```cpp accepted
+#include <netinet/in.h>
+#include <sys/socket.h>
+bool bind_any(int fd) {
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  return bind(fd, reinterpret_cast<const sockaddr *>(&address),
+              sizeof address) == 0;
+}
+```
+
+To read what `accept` or `getsockname` wrote into a `sockaddr_storage`, copy it with `std::memcpy` into an object of the type that its family names.
+
 #### Downcasts
 
 A `static_cast` from a base to a derived class is checked when it runs, and so is one from `void *` to a class. So you can test an object's kind and then cast. `dynamic_cast` and `std::variant` work as always.
@@ -2428,7 +2445,7 @@ int first_byte(const char *WEAVEC_NULL_TERMINATED line) {
 
 The same goes for references, iterators, `std::string_view`, `std::span`, and objects that hold one. A borrow ends when what it points into is destroyed, moved, assigned, or changed.
 
-A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change.
+A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change. An insertion into a `std::map`, a `std::set` or a `std::list` leaves the other elements where they are and ends no borrow of them; an insertion into a `std::unordered_map` or at the end of a `std::deque` ends iterators, and not references.
 
 ```cpp rejected
 int first_after_growing(std::vector<int> &v) {
@@ -3167,9 +3184,11 @@ public:
 };
 ```
 
+The same goes for a lambda with a name, if the lock is held at each place where it is called or passed.
+
 ### Helpers that expect the lock
 
-Take the guard by reference. Callers then have to hold it.
+Take the guard by reference. Callers then have to hold it. A lock of its own in the helper would wait forever for the one that its caller holds, and the compiler rejects the call where it can see both.
 
 ```cpp accepted
 class Queue {

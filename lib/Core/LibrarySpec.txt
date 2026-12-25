@@ -202,6 +202,9 @@
 #              | 'lock' | 'reenters' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #              | 'cut' | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
+#              | 'caches' | 'flattens' | 'adds' '(' MEMBER { ',' MEMBER } ')'
+#              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
+#   MEMBER   ::= NAME | 'operator' '[' ']'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
 #   Safe C++ treats one made from a view as a view. shared (section 8): a
@@ -226,10 +229,15 @@
 #   that construct an element from their arguments (emplace_back), which
 #   start a thread in a container of thread objects. inserts: an iterator
 #   that adds what it is assigned to the container its type names, which
-#   changes then and not when the iterator is made. function NAME :
-#   spawns: a library function that runs a callable on another thread
-#   (std::async); fresh: one whose result shares its object with no other
-#   handle (std::make_shared).
+#   changes then and not when the iterator is made. caches: a part of a
+#   view of a range (std::views::filter) that keeps the position the view's
+#   begin() found, in the range. flattens: a view of the elements of each
+#   element of a range (std::views::join). adds(...): the member functions of a
+#   container that add elements and neither move nor change one that is
+#   there, so that references and iterators to those stay valid;
+#   rehashes(...): the same, but iterators do not. function NAME : spawns: a library function
+#   that runs a callable on another thread (std::async); fresh: one whose
+#   result shares its object with no other handle (std::make_shared).
 #   cut: a struct of the C library whose objects may end before its last
 #   member does (struct dirent, only as long as its name; RFC 0042 amendment
 #   27), so that a pointer to one does not have the type's bytes.
@@ -1056,7 +1064,7 @@ socketpair (int, int, int, w:bytes(8)) -> int;
 bind (int, r:bytes(a2):null-if-zero(a2), int) -> int;
 connect (int, r:bytes(a2):null-if-zero(a2), int) -> int;
 accept (int, w:null-ok, rw:null-ok) -> int wrapper(accept);
-accept4 (int, w:null-ok, rw:null-ok, int) -> int;
+accept4 (int, w:bytes(*a2):null-ok, rw:bytes(4):null-ok, int) -> int;
 send (int, r:bytes(a2):null-if-zero(a2), int, int) -> int;
 sendto (int, r:bytes(a2):null-if-zero(a2), int, int, r:bytes(a5):null-ok, \
     int) -> int;
@@ -1835,17 +1843,17 @@ class std::jthread : erased, thread, joins(join), detaches(detach);
 
 class std::basic_string : resets(clear, assign);
 class std::vector : resets(clear, assign), makes(emplace_back), moves(push_back, emplace_back, insert, emplace, reserve, shrink_to_fit), takes(push_back, emplace_back, insert, emplace);
-class std::deque : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace);
-class std::list : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace);
-class std::forward_list : resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after);
-class std::map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace);
-class std::multimap : resets(clear), moves(insert, emplace, emplace_hint);
-class std::set : resets(clear), moves(insert, emplace, emplace_hint);
-class std::multiset : resets(clear), moves(insert, emplace, emplace_hint);
-class std::unordered_map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash);
-class std::unordered_multimap : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
-class std::unordered_set : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
-class std::unordered_multiset : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash);
+class std::deque : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), rehashes(push_back, push_front, emplace_back, emplace_front);
+class std::list : resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), adds(push_back, push_front, emplace_back, emplace_front, insert, emplace);
+class std::forward_list : resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after), adds(push_front, emplace_front, insert_after, emplace_after);
+class std::map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace), adds(insert, emplace, emplace_hint, try_emplace, operator[]);
+class std::multimap : resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::set : resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::multiset : resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::unordered_map : resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash), rehashes(insert, emplace, emplace_hint, try_emplace, operator[], reserve, rehash);
+class std::unordered_multimap : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_set : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_multiset : resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
 class std::stack : moves(push, emplace), takes(push, emplace);
 class std::queue : moves(push, emplace), takes(push, emplace);
 class std::priority_queue : moves(push, emplace), takes(push, emplace);
@@ -2048,6 +2056,10 @@ function std::inserter : reads;
 class std::back_insert_iterator : inserts;
 class std::front_insert_iterator : inserts;
 class std::insert_iterator : inserts;
+class std::ranges::__detail::_CachedPosition : caches;
+class std::ranges::__non_propagating_cache : caches;
+class std::ranges::join_view : flattens;
+class std::ranges::join_with_view : flattens;
 function std::forward_as_tuple : reads;
 function std::ranges::adjacent_find : reads;
 function std::ranges::all_of : reads;
