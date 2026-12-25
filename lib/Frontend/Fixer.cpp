@@ -673,6 +673,26 @@ struct Fixer {
     return llvm::StringRef(fix.aspect).starts_with("owned");
   }
 
+  /// Takes out what was written for the owner `key` states: a slot that is
+  /// assigned null because a local took its block is not to be when the local
+  /// only borrows it. The rules may ask for it again.
+  std::set<std::string> takeOutFor(const std::string &key) {
+    std::set<std::string> changed;
+    const auto found = applied.find(key);
+    if (found == applied.end() || !makesOwner(found->second))
+      return changed;
+    const std::string declaration = found->second.declaration;
+    std::vector<std::string> gone;
+    for (const auto &[each, fix] : applied)
+      if (llvm::is_contained(fix.because, declaration))
+        gone.push_back(each);
+    for (const std::string &each : gone) {
+      changed.merge(takeOut(each));
+      applied.erase(each);
+    }
+    return changed;
+  }
+
   /// Takes out the includes the fixer added to `files` where no fix of its is
   /// left.
   void dropIncludes(const std::set<std::string> &files, unsigned last) {
@@ -699,7 +719,9 @@ struct Fixer {
       const auto keptUnits = units;
       const auto keptTexts = texts;
       const auto keptInserted = inserted;
-      const std::set<std::string> changed = takeOut(key);
+      const auto keptApplied = applied;
+      std::set<std::string> changed = takeOutFor(key);
+      changed.merge(takeOut(key));
       dropIncludes(changed, round);
       if (!save(changed) || !rerun(changed))
         return false;
@@ -712,6 +734,7 @@ struct Fixer {
       units = keptUnits;
       texts = keptTexts;
       inserted = keptInserted;
+      applied = keptApplied;
       broken.clear();
       if (!save(changed))
         return false;
@@ -1127,6 +1150,7 @@ int runFix(llvm::ArrayRef<const char *> operands,
     for (const std::string &key : blame) {
       fixer.withdrawn[key] =
           fixer.applied.contains(key) ? fixer.applied[key].fact : "";
+      back.merge(fixer.takeOutFor(key));
       fixer.applied.erase(key);
       back.merge(fixer.takeOut(key));
     }

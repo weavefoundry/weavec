@@ -335,6 +335,23 @@ struct Header { std::uint32_t magic; std::uint32_t size; };
 Header *peek(char *bytes) { return reinterpret_cast<Header *>(bytes); }
 ```
 
+#### Socket addresses
+
+A C library function that is told how many bytes it may read or write takes them as bytes, whatever type its parameter has. So a cast to that type compiles where you pass the argument, and the call checks that the object has that many bytes.
+
+```cpp accepted
+#include <netinet/in.h>
+#include <sys/socket.h>
+bool bind_any(int fd) {
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  return bind(fd, reinterpret_cast<const sockaddr *>(&address),
+              sizeof address) == 0;
+}
+```
+
+To read what `accept` or `getsockname` wrote into a `sockaddr_storage`, copy it with `std::memcpy` into an object of the type that its family names.
+
 #### Downcasts
 
 A `static_cast` from a base to a derived class is checked when it runs, and so is one from `void *` to a class. So you can test an object's kind and then cast. `dynamic_cast` and `std::variant` work as always.
@@ -1904,26 +1921,30 @@ A function that returns a block declares its result `WEAVEC_OWNED`. A local that
 
 ### Taking a block out of a field
 
-A local that is loaded from a field only borrows. So here `head` still counts as the owner when it is overwritten:
+A local that is loaded from a field only borrows. If the field is then overwritten and nothing takes the block, the block leaks:
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; int v; };
 struct list { struct node *WEAVEC_OWNED head; };
-struct node *WEAVEC_OWNED take(struct list *l) {
+int take(struct list *l) {
   struct node *n = l->head;
+  int v = n ? n->v : 0;
   l->head = NULL;
-  return n;
+  return v;
 }
 ```
 
-Declare the local as the owner, and clear the field in the next statement:
+Once the field is assigned, the block is the local's. Free it, return it or store it somewhere else:
 
 ```c accepted
 struct node { struct node *WEAVEC_OWNED next; int v; };
 struct list { struct node *WEAVEC_OWNED head; };
-struct node *WEAVEC_OWNED take(struct list *l) {
-  struct node *WEAVEC_OWNED n = l->head;
-  l->head = NULL;
+struct node *WEAVEC_OWNED pop(struct list *l) {
+  struct node *n = l->head;
+  if (n) {
+    l->head = n->next;
+    n->next = NULL;
+  }
   return n;
 }
 ```
@@ -2442,7 +2463,7 @@ int first_byte(const char *WEAVEC_NULL_TERMINATED line) {
 
 The same goes for references, iterators, `std::string_view`, `std::span`, and objects that hold one. A borrow ends when what it points into is destroyed, moved, assigned, or changed.
 
-A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change.
+A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change. An insertion into a `std::map`, a `std::set` or a `std::list` leaves the other elements where they are and ends no borrow of them; an insertion into a `std::unordered_map` or at the end of a `std::deque` ends iterators, and not references.
 
 ```cpp rejected
 int first_after_growing(std::vector<int> &v) {
@@ -3201,9 +3222,11 @@ public:
 };
 ```
 
+The same goes for a lambda with a name, if the lock is held at each place where it is called or passed.
+
 ### Helpers that expect the lock
 
-Take the guard by reference. Callers then have to hold it.
+Take the guard by reference. Callers then have to hold it. A lock of its own in the helper would wait forever for the one that its caller holds, and the compiler rejects the call where it can see both.
 
 ```cpp accepted
 class Queue {

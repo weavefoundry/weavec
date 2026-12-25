@@ -826,6 +826,65 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     for a `Scan` with a `std::string` is returned as a
     `std::unique_ptr<Base>`. The notes of `stale-borrow` and `escape` on an
     object of the program's class name the member that holds the borrow.
+34. **Views of ranges.** An iterator of a view of a range
+    (`std::views::filter(v)`'s) is into what the range owns, and pointed
+    only at it, so that the change of a vector in a loop over a view of it
+    was accepted. The view itself refers to the range, which it reads again,
+    and stays valid; one that keeps the position its `begin()` found (the
+    table's `caches`) holds a borrow of what the range owns after that
+    call. A view of the elements of a range's elements (the table's
+    `flattens`: `std::views::join`) finds them in those, so that a change
+    of one of them (`v[0].push_back(x)`) ends its iterators. A local reference that keeps a temporary view alive
+    (`auto &&view = v | …`, the hidden variable of a loop) is that view.
+    A reference to an object that could hold no view (the stream
+    `out << text` returns) borrows nothing from a view beside it.
+35. **Temporaries of default arguments.** Clang's CFG does not say when one
+    ends: a local that keeps a borrow of one (`const std::string &r =
+    pick(m)`, whose second parameter defaults to a temporary) is stale after
+    the statement.
+36. **A polymorphic object kept (§6, D5).** One made from a borrow of a
+    local, or of a parameter lent for the call, and stored in a library
+    object that outlives the function (a container or a smart pointer of a
+    base, a member or behind a parameter) is `escape`, as a view is.
+    A reference or a pointer a member function returns to such an object
+    (`Base &b = *p;`, an element) borrows what it was taken from, as any
+    other does: §6's exception is for a result by value, and was read for
+    both, so that `p.reset()` left `b` usable.
+    One passed by value to a function of the program that keeps it is still
+    not seen: such a parameter is as often used and dropped; nor is one in
+    a member of a class made for the call (`{std::make_unique<D>(n), 1}`).
+37. **Destructors use what their object borrows (§5).** One the program
+    wrote runs at the end of the scope: an object whose borrow has ended by
+    then (its vector grew, its lock was released) is `stale-borrow` there.
+38. **What the library makes of a lambda (§1)** (`std::views::filter(f)`)
+    reaches what the lambda's body changes, not each object it captured,
+    as the lambda does by itself: `items_ | std::views::filter([this] …)`
+    was `call-alias`.
+39. **What a lambda's body leaves behind (§1; RFC 0052 §5.1).** A call of a
+    lambda gives the views it captured by reference what the function can
+    see it store there. What the function cannot see is an error in the
+    body: a borrow of a local of the body, or one taken under a lock of it,
+    left in a captured view (`[&] { std::string s = …; last = s; }`), and a
+    borrow of a parameter stored in a member of the object the lambda
+    captured. A store in an element counts (`views[0] = …`,
+    `std::get<0>(pair) = …`). An assignment no condition guards replaces
+    what the view held, when the function calls the lambda itself. A
+    library function given the lambda may hand it an object it made for the
+    call, as a function of the program may: an element of a view that makes
+    its elements (`std::views::transform(name)`), what a projection or the
+    lambda's last call returned, or what an element was converted to
+    (`const std::string &` from a `const char *`).
+    `std::ranges::equal(a, b)` assigns neither range: what an algorithm of
+    `std::ranges` that has a result takes by a forwarding reference is no
+    out parameter.
+40. **A view in a class with a destructor (§5).** A member of a library class
+    (a `std::string_view`) in a class of the program whose destructor does
+    something was taken for the owner's own block, so that an object made
+    from a borrow held none: `Timer t(name); name.clear();` was accepted.
+    Only a library class keeps its blocks behind a class of its own.
+    Destroying an object runs a destructor of the program only if it, a
+    member, a base or what a library object holds has one, or is of a
+    polymorphic class; a constructor the program wrote is no reason.
 41. **A class with a call operator is not always a callback (§1).** A matrix
     whose elements are `m(i, j)` has a call operator, and `a * a` was
     `call-alias`: the first `a` might be called, and change the second. One

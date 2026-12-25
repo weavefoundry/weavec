@@ -574,8 +574,23 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_FALSE(table.functionIs("std::swap", "reads"));
   EXPECT_TRUE(table.classIs("std::back_insert_iterator", "inserts"));
   EXPECT_FALSE(table.classIs("std::vector", "inserts"));
+  EXPECT_TRUE(
+      table.classIs("std::ranges::__detail::_CachedPosition", "caches"));
+  EXPECT_TRUE(table.classIs("std::ranges::__non_propagating_cache", "caches"));
+  EXPECT_TRUE(table.classIs("std::ranges::join_view", "flattens"));
+  EXPECT_TRUE(table.classIs("std::ranges::join_with_view", "flattens"));
+  EXPECT_FALSE(table.classIs("std::ranges::filter_view", "flattens"));
   EXPECT_TRUE(table.classMember("std::vector", "makes", "emplace_back"));
   EXPECT_FALSE(table.classMember("std::vector", "makes", "insert"));
+  // Which additions leave the other elements alone (RFC 0044 §6,
+  // amendment 21).
+  EXPECT_TRUE(table.classMember("std::map", "adds", "operator[]"));
+  EXPECT_TRUE(table.classMember("std::list", "adds", "push_back"));
+  EXPECT_FALSE(table.classMember("std::map", "adds", "insert_or_assign"));
+  EXPECT_FALSE(table.classMember("std::unordered_map", "adds", "insert"));
+  EXPECT_TRUE(table.classMember("std::unordered_map", "rehashes", "insert"));
+  EXPECT_FALSE(table.classMember("std::vector", "adds", "push_back"));
+  EXPECT_FALSE(table.classMember("std::vector", "rehashes", "push_back"));
   // What only moves elements, and what a pointer owns apart from them (RFC
   // 0052, amendments 17 and 18).
   EXPECT_TRUE(table.classIs("std::unique_ptr", "apart"));
@@ -630,6 +645,7 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
                          "function c::e : fresh;\n"
                          "function c::f : makes, reads;\n"
                          "class c::g : inserts;\n"
+                         "class c::h : caches, adds(i, operator[]);\n"
                          "f () -> int spawns unshared;\n",
                          error);
   ASSERT_TRUE(parsed.has_value()) << error;
@@ -642,6 +658,9 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(parsed->functionIs("c::f", "makes"));
   EXPECT_TRUE(parsed->functionIs("c::f", "reads"));
   EXPECT_TRUE(parsed->classIs("c::g", "inserts"));
+  EXPECT_TRUE(parsed->classIs("c::h", "caches"));
+  EXPECT_TRUE(parsed->classMember("c::h", "adds", "operator[]"));
+  EXPECT_FALSE(LibrarySpec::parse("class a : adds(operator);\n", error));
   ASSERT_EQ(parsed->entries().size(), 1U);
   EXPECT_TRUE(parsed->entries()[0].spawns);
   EXPECT_TRUE(parsed->entries()[0].unshared);
@@ -1437,7 +1456,8 @@ static constexpr auto NetworkExpectations = std::to_array<Expectation>({
     {"bind", "int, R bytes=a2 nullable-if=a2, int", "int", ""},
     {"connect", "int, R bytes=a2 nullable-if=a2, int", "int", ""},
     {"accept", "int, W nullable, RW nullable", "int", "wrapper=accept"},
-    {"accept4", "int, W nullable, RW nullable, int", "int", ""},
+    {"accept4", "int, W bytes=*a2 nullable, RW bytes=4 nullable, int", "int",
+     ""},
     {"send", "int, R bytes=a2 nullable-if=a2, int, int", "int", ""},
     {"sendto",
      "int, R bytes=a2 nullable-if=a2, int, int, R bytes=a5 nullable, int",

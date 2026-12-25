@@ -15,11 +15,10 @@ int add(struct list *l, const char *text) {
   if (!copy)
     return -1;
   // NOTE: error: 'copy' is used after it was moved to 'push' [weavec-safe:owner-moved]
-  // NOTE: note: 'push' takes 'copy' whatever it returns: release it there where it fails, and not here
-  // NOTE: note: fix (likely): remove 'free(copy);'; 'push' releases it
+  // NOTE: note: fix (likely): remove 'free(copy);'; 'push' releases it, whatever it returns
   // FIXED: if (push(l, copy) != 0) {
-  // FIXED-NOT: free(copy)
-  // FIXED: return -1;
+  // FIXED-NEXT: return -1;
+  // FIXED-NEXT: }
   if (push(l, copy) != 0) {
     free(copy);
     return -1;

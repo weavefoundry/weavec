@@ -1118,7 +1118,8 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "lock" || clause == "reenters" ||
                clause == "shareable" || clause == "unsynchronized" ||
                clause == "spawns" || clause == "checked" ||
-               clause == "inserts" || clause == "apart" ||
+               clause == "inserts" || clause == "caches" ||
+               clause == "flattens" || clause == "apart" ||
                clause == "nullable" || clause == "deferred" ||
                clause == "consumes" || clause == "cut") {
       spec.traits.emplace(qualified, clause);
@@ -1162,13 +1163,20 @@ bool LibrarySpecParser::parseClass(bool function) {
                                         .ended = clause == "ended"});
     } else if (clause == "resets" || clause == "joins" ||
                clause == "detaches" || clause == "locks" || clause == "makes" ||
-               clause == "moves" || clause == "takes" || clause == "strings") {
+               clause == "moves" || clause == "takes" || clause == "strings" ||
+               clause == "adds" || clause == "rehashes") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {
         auto member = name("a member function's name");
         if (!member)
           return false;
+        if (*member == "operator") {
+          if (!expect('[', "after 'operator'") ||
+              !expect(']', "after 'operator['"))
+            return false;
+          *member += "[]";
+        }
         spec.members.emplace(qualified, clause, std::move(*member));
       } while (accept(','));
       if (!expect(')', "after the member functions"))
@@ -1176,11 +1184,12 @@ bool LibrarySpecParser::parseClass(bool function) {
     } else {
       return fail(
           "expected 'erased', 'shared', 'thread', 'lock', 'reenters', 'guard', "
-          "'shareable', 'checked', 'inserts', 'apart', 'nullable', "
-          "'deferred', 'consumes', 'cut', 'resets(...)', "
-          "'joins(...)', 'detaches(...)', 'locks(...)', 'makes(...)', "
-          "'moves(...)', 'takes(...)', 'counts(...)', 'counted(...)', "
-          "'ended(...)' or 'strings(...)'");
+          "'shareable', 'checked', 'inserts', 'caches', 'flattens', 'apart', "
+          "'nullable', 'deferred', 'consumes', 'cut', "
+          "'resets(...)', 'joins(...)', 'detaches(...)', 'locks(...)', "
+          "'makes(...)', 'moves(...)', 'takes(...)', 'counts(...)', "
+          "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)' or "
+          "'rehashes(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

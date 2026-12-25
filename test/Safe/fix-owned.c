@@ -5,7 +5,7 @@
 // RUN: %weavec fix %t/list.c -- | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=FIXED < %t/list.c
 // RUN: not %weavec check %t/list.c -- | FileCheck %s --check-prefix=LEFT
-// FIX: weavec: fix: 11 edits in 1 file; 4 errors before, 1 after: 0 with a choice or a withdrawn fix, 1 with no fix
+// FIX: weavec: fix: 10 edits in 1 file; 4 errors before, 1 after: 0 with a choice or a withdrawn fix, 1 with no fix
 #include <stdlib.h>
 #include <string.h>
 
@@ -49,10 +49,10 @@ void list_push(struct list *l, const char *name) {
   l->head = n;
 }
 
-// A local that takes the block out of its owner is one, and the owner it
-// takes it from is cleared.
+// A local that takes the block out of its owner needs no annotation (RFC 0043
+// amendment 34); what the block still holds is cleared.
 int list_pop(struct list *l) {
-  // FIXED: struct node *WEAVEC_OWNED n = l->head;
+  // FIXED: {{^}}  struct node *n = l->head;
   struct node *n = l->head;
   if (n == NULL)
     return 0;

@@ -942,7 +942,7 @@ building it and from what S0 and the gates found. They override the body.
     locals to the captured variable or the lambda's parameter; a store in a
     parameter's referent is one in the argument a direct call gives for it,
     or in everything that could hold it that a function which runs the
-    lambda is given. Test `test/Safe/cxx-lambda-stores.cpp`.
+    lambda is given. Test `test/Safe/cxx-lambda-stores-out.cpp`.
 
 ## Measured gates
 

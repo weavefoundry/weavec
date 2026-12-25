@@ -32,9 +32,11 @@ void add_total(std::vector<int> &prices) {
 }
 ```
 
-Two things keep this from being as strict as it sounds.
+Three things keep this from being as strict as it sounds.
 
-**Looking is not changing.** `operator[]`, `at`, `front`, `begin`, `find` and `data` end nothing, although they are not `const` when the container is not. The compiler sees that each has a `const` version that does the same. `operator[]` of a `std::map` does not have one, because it can insert. It ends borrows, and `at` and `find` do not.
+**Looking is not changing.** `operator[]`, `at`, `front`, `begin`, `find` and `data` end nothing, although they are not `const` when the container is not. The compiler sees that each has a `const` version that does the same. `operator[]` of a `std::map` does not have one, because it can insert, and it counts as a change.
+
+**Adding to a map or a list moves nothing.** A reference or an iterator into a `std::map`, a `std::set` or a `std::list` stays valid when an element is added, so an insertion ends no borrow of the others. The same goes for references into a `std::unordered_map` or a `std::deque`, but not for their iterators, so you cannot insert into an `unordered_map` that you are looping over. `erase`, `clear` and `insert_or_assign` still end borrows.
 
 **Changing an element is not changing the container.** You can edit each item in a loop. You cannot push to the vector that you are looping over.
 
@@ -167,7 +169,7 @@ The compiler looks at one function at a time, so it reads what a call could do f
 
 - A **`const` parameter** cannot change what it is given. That is the most useful annotation you can add, and it is not WeaveC's.
 - A **`std::span<T>`**, or a struct with a `T &` in it, still lets a function change the elements, whatever is `const` around it. `std::span<const T>` does not.
-- A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see: one that only reads, or only changes numbers, ends nothing, and one that stores a view in a variable it captured makes that variable a borrow of what it stored.
+- A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see: one that only reads, or only changes numbers, ends nothing, and one that stores a view in a variable it captured makes that variable a borrow of what it stored. What the lambda's body makes ends with its call, so a view of it can't be stored there.
 - A **global** that is not `const` may be changed by any function of yours. A borrow from one does not survive a call.
 
 An **object with a reference or a view in it** may keep any other view that you pass to a member function which is not `const`. In a loop that shows up as an error at the second call. If the function keeps nothing, make it `const`, or take a `const std::string &`:

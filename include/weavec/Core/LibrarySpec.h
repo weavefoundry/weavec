@@ -357,13 +357,15 @@ public:
   /// holds it may take again), `guard` (exclusive or shared),
   /// `guard(shared)`, `shareable`, `checked` (a view whose element access
   /// and slicing the library's hardening checks: RFC 0050 §2), `inserts`
-  /// (what is assigned through it is added to a container), `apart` (a
-  /// pointer whose object stays where it is when the pointer is moved:
-  /// RFC 0052, amendment 17), `nullable` (an object that converts to
-  /// `false`, or equals `nullptr`, holds nothing: RFC 0053, amendment 51),
-  /// `deferred` (a tag that makes a guard without taking its lock: RFC 0046,
-  /// amendment 28), `consumes` (an iterator whose elements are moved from
-  /// where it is read: RFC 0052, amendment 21).
+  /// (what is assigned through it is added to a container), `caches` (a
+  /// part of a view that keeps a position in the range), `flattens` (a view
+  /// of the elements of a range's elements), `apart` (a pointer whose object
+  /// stays where it is when the pointer is moved: RFC 0052, amendment 17),
+  /// `nullable` (an object that converts to `false`, or equals `nullptr`,
+  /// holds nothing: RFC 0053, amendment 51), `deferred` (a tag that makes a
+  /// guard without taking its lock: RFC 0046, amendment 33), `consumes` (an
+  /// iterator whose elements are moved from where it is read: RFC 0052,
+  /// amendment 21).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
@@ -372,7 +374,8 @@ public:
   /// `makes` (it constructs an element from its arguments), `moves` (it
   /// adds elements or moves them, and destroys none), `takes` (what it is
   /// given is an element afterwards), `strings` (it returns a string: RFC
-  /// 0047).
+  /// 0047), `adds` and `rehashes` (it adds elements and ends no borrow of the
+  /// others, or only iterators).
   [[nodiscard]] bool classMember(std::string_view qualified,
                                  std::string_view clause,
                                  std::string_view member) const;

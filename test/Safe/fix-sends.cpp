@@ -1,4 +1,4 @@
-// RFC 0046 amendment 29: a queue of tasks another thread runs takes them by
+// RFC 0046 amendment 34: a queue of tasks another thread runs takes them by
 // a WEAVEC_SENDS parameter: the fix writes it on every declaration. A class
 // template's parameter of its own type is an element's: it is kept, not only
 // called.

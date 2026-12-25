@@ -134,7 +134,7 @@ static llvm::json::Array notesJson(llvm::ArrayRef<RuleNote> list) {
 }
 
 llvm::json::Value fixJson(const RuleFix &fix) {
-  return llvm::json::Object{{.K = "level", .V = fix.level},
+  llvm::json::Object object{{.K = "level", .V = fix.level},
                             {.K = "declaration", .V = fix.declaration},
                             {.K = "name", .V = fix.name},
                             {.K = "aspect", .V = fix.aspect},
@@ -142,6 +142,9 @@ llvm::json::Value fixJson(const RuleFix &fix) {
                             {.K = "text", .V = fix.text},
                             {.K = "evidence", .V = fix.evidence},
                             {.K = "edits", .V = editsJson(fix.edits)}};
+  if (!fix.because.empty())
+    object["because"] = llvm::json::Array(fix.because);
+  return object;
 }
 
 llvm::json::Value errorJson(const RuleError &error) {
@@ -221,6 +224,9 @@ bool readFix(const llvm::json::Value &value, RuleFix &fix) {
   fix.fact = text(*object, "fact");
   fix.text = text(*object, "text");
   fix.evidence = text(*object, "evidence");
+  if (const llvm::json::Array *because = object->getArray("because"))
+    for (const llvm::json::Value &each : *because)
+      fix.because.push_back(each.getAsString().value_or("").str());
   readEdits(*object, fix.edits);
   return true;
 }

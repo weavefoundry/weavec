@@ -124,6 +124,13 @@ public:
   /// flow of the function that writes it records them.
   llvm::DenseMap<const clang::LambdaExpr *, llvm::SmallVector<HeldGuard, 2>>
       lambdaGuards;
+  /// The same for a lambda a local names: the uses of the local, of which
+  /// each must be such an argument or a call of it, and those that are.
+  struct NamedLambda {
+    unsigned uses = 0;
+    llvm::SmallPtrSet<const clang::DeclRefExpr *, 4> run;
+  };
+  llvm::DenseMap<const clang::LambdaExpr *, NamedLambda> namedLambdas;
   /// `-mllvm -weavec-thread-rules=0`: RFC 0046's rules are off.
   bool threadRules = true;
   /// RFC 0053, amendment 51: whether the rules check a function of the
@@ -311,6 +318,41 @@ public:
     return nullptr;
   }
 
+  /// The object of `type`, a view of a range, keeps the position its
+  /// `begin()` found (the table's `caches`), in the range.
+  [[nodiscard]] bool cachesPosition(clang::QualType type, unsigned depth = 0) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || depth > 16 || !isStandard(*record))
+      return false;
+    return tableIs(type, "caches") ||
+           llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return cachesPosition(base.getType(), depth + 1);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return cachesPosition(field->getType(), depth + 1);
+           });
+  }
+
+  /// How many ranges deeper than those a view of a range is of its elements
+  /// are (the table's `flattens`: `v | std::views::join`).
+  [[nodiscard]] static unsigned flattens(clang::QualType type,
+                                         unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    const auto *view =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+    if (view == nullptr || depth > 16 || !isStandard(*view))
+      return 0;
+    unsigned inner = 0;
+    for (const clang::QualType argument : typeArguments(*view))
+      inner = std::max(inner, flattens(argument, depth + 1));
+    return inner + (tableIs(type, "flattens") ? 1 : 0);
+  }
+
   /// An object of `type` has a `mutable` member, which a `const` path can
   /// write.
   [[nodiscard]] bool holdsMutable(clang::QualType type, unsigned depth = 0) {
@@ -380,9 +422,22 @@ public:
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record != nullptr)
       record = record->getDefinition();
-    if (record == nullptr || isLibrary(*record))
+    if (record == nullptr)
       return nullptr;
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      if (toShare || specialization == nullptr || shared(record))
+        return nullptr;
+      for (const clang::QualType argument : typeArguments(*specialization))
+        if (!sendable(argument))
+          return blocker(argument, false);
+      return nullptr;
+    }
     const LockedClass &info = lockedClass(*record);
+    if (const clang::CXXRecordDecl *kind =
+            failing(toShare ? Fact::Shareable : Fact::Sendable, type))
+      return blocker(ast.getCanonicalTagType(kind), toShare);
     for (const clang::FieldDecl *field : record->fields()) {
       if (toShare ? !(info.threads.contains(field) || sharedMember(*field) ||
                       (info.locked.contains(field) &&
@@ -621,16 +676,14 @@ public:
   }
 
   /// The table's row for the class of `object`, or for the one that declares
-  /// `method`, lists it under `clause` (`operator[]` as `subscript`).
+  /// `method`, lists it under `clause`.
   [[nodiscard]] static bool memberIs(const clang::CXXMethodDecl &method,
                                      clang::QualType object,
                                      llvm::StringRef clause) {
-    const llvm::StringRef name =
-        method.getOverloadedOperator() == clang::OO_Subscript ? "subscript"
-        : method.getIdentifier() != nullptr ? method.getName()
-                                            : llvm::StringRef();
-    if (name.empty())
+    if (method.getIdentifier() == nullptr &&
+        method.getOverloadedOperator() != clang::OO_Subscript)
       return false;
+    const std::string name = method.getNameAsString();
     if (!object.isNull() && object->isPointerType())
       object = object->getPointeeType();
     const clang::CXXRecordDecl *of =
@@ -639,7 +692,7 @@ public:
     const auto listed = [&](const clang::CXXRecordDecl *record) {
       return record != nullptr && isLibrary(*record) &&
              core::LibrarySpec::shipped().classMember(qualifiedName(*record),
-                                                      clause.str(), name.str());
+                                                      clause.str(), name);
     };
     return listed(of) || listed(method.getParent());
   }
@@ -1455,8 +1508,12 @@ public:
   /// of it. An object of one of `record`'s type arguments is not: a
   /// `std::string_view` in a `std::variant` points where it was told to,
   /// although the variant has a destructor for another alternative's sake.
+  /// Nor is a member of a class of the program, whatever its destructor
+  /// does: only the library keeps its own blocks behind a class of its own.
   [[nodiscard]] static bool privatePart(const clang::CXXRecordDecl &record,
                                         const clang::CXXRecordDecl *part) {
+    if (!isLibrary(record))
+      return false;
     // (Its own arguments, or those of the class it is nested in: the
     // anonymous union of a `std::expected`.)
     for (const clang::DeclContext *context = &record;
@@ -1632,6 +1689,48 @@ public:
            llvm::any_of(record.fields(), [&](const clang::FieldDecl *field) {
              return runsProgram(field->getType());
            });
+  }
+
+  /// The same, of destroying an object of `type` alone: it runs a destructor
+  /// the program wrote, or may (that of a class derived from a polymorphic
+  /// one a smart pointer owns).
+  [[nodiscard]] bool endsInProgram(clang::QualType type) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (type->isPointerType())
+      return false;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || record->isLambda())
+      return false;
+    return held(endings, record, [&] {
+      if (isLibrary(*record)) {
+        const auto *specialization =
+            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+        return specialization != nullptr &&
+               llvm::any_of(
+                   typeArguments(*specialization),
+                   [&](clang::QualType argument) {
+                     const clang::CXXRecordDecl *owned =
+                         argument->getAsCXXRecordDecl();
+                     return endsInProgram(argument) ||
+                            (owned != nullptr && owned->hasDefinition() &&
+                             !isLibrary(*owned) && owned->isPolymorphic() &&
+                             !owned->hasAttr<clang::FinalAttr>());
+                   });
+      }
+      const clang::CXXDestructorDecl *destructor = record->getDestructor();
+      return (destructor != nullptr && destructor->isUserProvided()) ||
+             llvm::any_of(record->bases(),
+                          [&](const clang::CXXBaseSpecifier &base) {
+                            return endsInProgram(base.getType());
+                          }) ||
+             llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+               return endsInProgram(field->getType());
+             });
+    });
   }
 
   /// The note of a kept callable's `escape` (RFC 0052 §9).
@@ -2233,6 +2332,13 @@ private:
     if (viewClass(&record) && which != Fact::FrozenViews)
       return false;
     if (erased(type)) {
+      // A `const` path to a future waits for its result or reads it, and
+      // two threads may.
+      if (which == Fact::Frozen && !arguments.empty() &&
+          llvm::none_of(arguments, [](clang::QualType argument) {
+            return argument->isFunctionType();
+          }))
+        return all(Fact::Frozen);
       // §8: what an erased object holds is not in its type. A future names
       // its result; a callable's signature names nothing it captured.
       if (which == Fact::SendableMember)
@@ -2255,6 +2361,7 @@ private:
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfOwners;
   Held mutables;
   Held programs;
+  Held endings;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> erasures;
   llvm::DenseMap<const clang::CXXMethodDecl *, bool> accessors;
   llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>

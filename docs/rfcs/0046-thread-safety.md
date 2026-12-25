@@ -1385,7 +1385,34 @@ building it and from what the gates found. They override the body.
     derived in another source file, whose object crosses to a unit that
     starts threads as a pointer to the base, is not found. A comparison at
     the link (RFC 0051 §5) could find it, and is future work.
-28. **Guards that lock later (§5).** `std::unique_lock lock(m,
+28. **A lock taken twice (§6).** `lock-held` rejects a guard on a lock a
+    guard of the function already holds, and a call, on the object whose
+    lock is held, of a member function that takes the lock itself or
+    through others it calls on `*this`, where the file has their bodies:
+    the thread would wait for itself (amendment 25's recursive locks do not
+    count). The note for a member used without a
+    lock now names the other fix, the guard taken by reference; following
+    it to the letter in a helper made that deadlock.
+29. **Lambdas a local names (§6).** One runs with the guards held at every
+    place it is called or passed to be called; each mention of the local
+    must be one of those (a copy, a capture, an object made from it, a
+    thread start is not), or its body holds none.
+30. **Lambdas written under a guard (§6)** inherited it wherever they went
+    afterwards: a `std::function` made of one, or a class that keeps one,
+    ran it once the lock was released, and a thread was given one. Such a
+    lambda, if it uses what a lock guards, now holds a borrow taken under
+    the guard, which what keeps the lambda holds too (`stale-borrow`,
+    `escape`), and which does not cross to a thread (`thread-share`).
+    Nor does a reference to a locked member.
+31. **Two members under one guard (§6).** A borrow of a locked member points
+    into the guard too, so that the end of the lock ends it; a change of one
+    member ended the borrows into the others that way.
+32. **`const` paths (§2, D4).** What an owner reached through a `const` path
+    points to may be written if it is shareable: a `const
+    std::unique_ptr<Store>` whose `Store` locks its members. A
+    `std::future<T>` and a `std::shared_future<T>` are frozen if `T` is: a
+    `const` one is waited for, or read.
+33. **Guards that lock later (§5).** `std::unique_lock lock(m,
     std::defer_lock)` was `not-modeled`. The table marks the tag `deferred`:
     the guard is known and holds nothing until its `lock()`, or a
     `std::lock` (the row clause `locks`) it is given to with others, and
@@ -1393,7 +1420,7 @@ building it and from what the gates found. They override the body.
     whose guard may or may not hold the lock (`std::try_to_lock`,
     `std::adopt_lock`) and a guard made from another stay `not-modeled`.
     Test `test/Safe/cxx-defer-lock.cpp`.
-29. **The fix for a callable another thread runs (§8).** The error on a
+34. **The fix for a callable another thread runs (§8).** The error on a
     `std::function` stored in a class that locks its members named
     `WEAVEC_SENDS` and wrote nothing. Where what is stored is the function's
     own parameter, taken by value, `weavec fix` writes it on every

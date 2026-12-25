@@ -1,4 +1,4 @@
-// RFC 0046 amendment 28: a guard made with std::defer_lock holds nothing until
+// RFC 0046 amendment 33: a guard made with std::defer_lock holds nothing until
 // lock(), or a std::lock it is given to.
 // RUN: %weavec_cxx -std=c++23 %cxx_threads -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <functional>
@@ -33,6 +33,12 @@ public:
     std::unique_lock b(o.m, std::defer_lock);
     a.lock();
     v.push_back(o.v[0]); // expected-error {{'v' is used without a lock on 'm' [weavec-safe:lock-held]}}
+  }
+  void twice() {
+    std::unique_lock a(m);
+    std::unique_lock b(m, std::defer_lock);
+    v.push_back(1);
+    b.lock(); // expected-error {{a second lock on 'm', which 'a' already holds here, waits forever [weavec-safe:lock-held]}}
   }
   void bad3() {
     std::unique_lock a(m, std::try_to_lock); // expected-error {{a guard constructed with a tag or from another guard is not followed by the rules [weavec-safe:not-modeled]}}
