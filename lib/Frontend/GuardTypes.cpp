@@ -166,6 +166,7 @@ public:
     std::vector<llvm::CallInst *> casts;
     std::vector<llvm::CallInst *> members;
     std::vector<llvm::CallInst *> tags;
+    std::vector<llvm::CallInst *> moves;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -175,7 +176,11 @@ public:
           members.push_back(call);
         else if (isMarker(callee, TagMarker))
           tags.push_back(call);
+        else if (isMarker(callee, MovedMarker))
+          moves.push_back(call);
       }
+    for (llvm::CallInst *call : moves)
+      move(*call);
     if (!typeChecks) {
       for (const auto &calls : {casts, members, tags})
         for (llvm::CallInst *call : calls)
@@ -214,6 +219,43 @@ private:
     return llvm::SplitBlockAndInsertIfThen(
         condition, before->getIterator(),
         /*Unreachable=*/false, weights.createUnlikelyBranchWeights());
+  }
+
+  /// RFC 0043 amendment 29: after the `memmove` whose destination `call`
+  /// marks, the elements of its source that it did not write are cleared:
+  /// their owners are at the destination.
+  void move(llvm::CallInst &call) {
+    std::vector<llvm::CallBase *> copies;
+    for (llvm::User *user : call.users())
+      if (auto *copy = llvm::dyn_cast<llvm::CallBase>(user);
+          copy != nullptr && copy->arg_size() >= 3 &&
+          copy->getArgOperand(0) == &call)
+        copies.push_back(copy);
+    llvm::Value *to = call.getArgOperand(0);
+    eraseMarker(call, to);
+    for (llvm::CallBase *copy : copies) {
+      llvm::IRBuilder<> builder(copy->getNextNode());
+      builder.SetCurrentDebugLocation(copy->getDebugLoc());
+      llvm::Value *from = copy->getArgOperand(1);
+      llvm::Value *size =
+          builder.CreateZExtOrTrunc(copy->getArgOperand(2), module.i64);
+      llvm::Value *target = builder.CreatePtrToInt(to, module.i64);
+      llvm::Value *start = builder.CreatePtrToInt(from, module.i64);
+      // Down: from where the destination ends, if it reaches the source, to
+      // the source's end. Up: from the source's start to the destination.
+      llvm::Value *down = builder.CreateICmpULT(target, start);
+      llvm::Value *apart =
+          builder.CreateSelect(down, builder.CreateSub(start, target),
+                               builder.CreateSub(target, start));
+      llvm::Value *left =
+          builder.CreateBinaryIntrinsic(llvm::Intrinsic::umin, apart, size);
+      llvm::Value *first =
+          builder.CreateSelect(down, builder.CreateSub(size, left),
+                               llvm::ConstantInt::get(module.i64, 0));
+      builder.CreateMemSet(builder.CreateGEP(module.i8, from, first),
+                           llvm::ConstantInt::get(module.i8, 0), left,
+                           llvm::MaybeAlign(1));
+    }
   }
 
   /// §2.2.
@@ -506,7 +548,8 @@ void expandTypeMarkers(ModuleContext &module, llvm::Function &function) {
 }
 
 void dropTypeMarkerDeclarations(const llvm::Module &ir) {
-  for (const llvm::StringRef name : {CastMarker, MemberMarker, TagMarker})
+  for (const llvm::StringRef name :
+       {CastMarker, MemberMarker, TagMarker, MovedMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())

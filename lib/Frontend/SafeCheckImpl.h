@@ -243,6 +243,12 @@ const clang::Expr *resultArgument(const clang::CallExpr &call);
 /// `index` points into (null: it stores none).
 const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
 
+/// RFC 0043 amendment 29: whether `call` is a `memmove` of whole elements
+/// within one array that holds owners (`memmove(&a[i], &a[i + 1], (n - i - 1)
+/// * sizeof *a)`), which moves them.
+[[nodiscard]] bool movesElements(const clang::CallExpr &call,
+                                 const clang::ASTContext &ast);
+
 /// RFC 0043, amendment 19: what a safe function of the unit leaves in
 /// owners, for the functions of the unit that call it.
 struct OwnerSummary {

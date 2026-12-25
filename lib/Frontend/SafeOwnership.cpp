@@ -3395,12 +3395,15 @@ private:
                                const clang::Expr *slot) const {
     if (!llvm::isa<clang::Expr>(statement))
       return false;
-    const auto *member =
-        llvm::dyn_cast<clang::MemberExpr>(slot->IgnoreParenImpCasts());
-    if (member == nullptr)
+    const clang::Expr *place = slot->IgnoreParenImpCasts();
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(place);
+    const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(place);
+    if (member == nullptr && element == nullptr)
       return false;
     llvm::DenseSet<const clang::ValueDecl *> names;
-    forEachStatement(member->getBase(), [&](const clang::Stmt *each) {
+    forEachStatement(place, [&](const clang::Stmt *each) {
+      if (each == member)
+        return;
       if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each))
         names.insert(reference->getDecl());
       else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each))
@@ -3419,8 +3422,11 @@ private:
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
         away = away && call->getNumArgs() == 1 &&
                effectOf(*call, 0) == Effect::Release;
-      else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each))
+      else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each);
+               field != nullptr && member != nullptr)
         away = away && field->getMemberDecl() != member->getMemberDecl();
+      else if (llvm::isa<clang::ArraySubscriptExpr>(each) && element != nullptr)
+        away = false;
       else if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
                assign != nullptr && assign->isAssignmentOp())
         away = away && !changes(assign->getLHS()) &&
@@ -3428,6 +3434,10 @@ private:
       else if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
                step != nullptr && step->isIncrementDecrementOp())
         away = away && !changes(step->getSubExpr());
+      else if (const auto *deref = llvm::dyn_cast<clang::UnaryOperator>(each);
+               deref != nullptr && deref->getOpcode() == clang::UO_Deref &&
+               element != nullptr)
+        away = false;
       else if (llvm::isa<clang::StmtExpr>(each))
         away = false;
     });
@@ -3458,6 +3468,45 @@ private:
     }
     const std::optional<Place> base = memberOf(member->getBase(), slot);
     return base ? std::optional(base->with(stepOf(field))) : std::nullopt;
+  }
+
+  /// Whether `value`, which is about to be stored over `slot`, reads the
+  /// slot, or gives a call what the slot is reached from.
+  [[nodiscard]] bool readsSlot(const clang::Expr *value,
+                               const clang::Expr *slot) const {
+    llvm::SmallVector<const clang::Expr *, 4> path;
+    for (const clang::Expr *at = slot->IgnoreParenImpCasts(); at != nullptr;) {
+      path.push_back(at);
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at))
+        at = member->getBase()->IgnoreParenImpCasts();
+      else if (const auto *element =
+                   llvm::dyn_cast<clang::ArraySubscriptExpr>(at))
+        at = element->getBase()->IgnoreParenImpCasts();
+      else if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(at);
+               unary != nullptr && unary->getOpcode() == clang::UO_Deref)
+        at = unary->getSubExpr()->IgnoreParenImpCasts();
+      else
+        at = nullptr;
+    }
+    bool reads = false;
+    forEachStatement(value, [&](const clang::Stmt *each) {
+      const auto *e = llvm::dyn_cast<clang::Expr>(each);
+      if (e == nullptr || reads)
+        return;
+      reads = sameSlot(slot, e);
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e))
+        for (const clang::Expr *argument : call->arguments()) {
+          argument = argument->IgnoreParenCasts();
+          if (const auto *address =
+                  llvm::dyn_cast<clang::UnaryOperator>(argument);
+              address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+            argument = address->getSubExpr();
+          reads = reads || llvm::any_of(path, [&](const clang::Expr *base) {
+                    return sameSlot(base, argument);
+                  });
+        }
+    });
+    return reads;
   }
 
   /// Whether the statements after `by`, which moved the owners out of
@@ -3497,6 +3546,9 @@ private:
       }
       if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next);
           assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+        // (`a[i] = a[n];` for the slot `a[i].name`.)
+        if (memberOf(slot, assign->getLHS()))
+          return !readsSlot(assign->getRHS(), slot);
         if (const std::optional<Place> member =
                 memberOf(assign->getLHS(), slot)) {
           if (member->path.empty())
@@ -5157,11 +5209,19 @@ private:
         if (!pointee.isNull() &&
             (holdsOwners(pointee) || isOwnerType(pointee))) {
           if (copy) {
-            error(call.getExprLoc(), rule::OwnerSource,
+            if (!movesElements(call, ast))
+              error(
+                  call.getExprLoc(), rule::OwnerSource,
                   "copying '" + pointee.getAsString() +
                       "' as bytes would leave two owners of its blocks",
                   {},
-                  "assign it as a struct ('*a = *b'), which moves its owners");
+                  holdsOwners(pointee)
+                      ? "assign it as a struct ('*a = *b'), which moves its "
+                        "owners; within one array, 'memmove(&a[i], &a[j], n * "
+                        "sizeof *a)' moves them"
+                      : "assign the owner ('*a = *b; *b = NULL;'); within one "
+                        "array, 'memmove(&a[i], &a[j], n * sizeof *a)' moves "
+                        "them");
           } else {
             const Located target = pointeeOf(call.getArg(0));
             if (target.known && target.named) {

@@ -133,6 +133,12 @@ inline constexpr llvm::StringLiteral ArrivalMarker = "__weavec.arrival";
 /// makes it a checked object (`__weavec.object`), so that the function's
 /// accesses and the bound it passes on are the array's, not its struct's.
 inline constexpr llvm::StringLiteral ExtentMarker = "__weavec.extent";
+
+/// RFC 0043 amendment 29: `ptr __weavec.moved(ptr destination, i64 element)`,
+/// which the checker puts around the destination of a `memmove` within one
+/// array of owners: the call moves them, and GuardInsert clears what it leaves
+/// of its source.
+inline constexpr llvm::StringLiteral MovedMarker = "__weavec.moved";
 /// RFC 0056 §2: `{ptr, ptr} __weavec.bound(ptr pointer, ptr element, ptr
 /// question, i64 low, i64 high)`: the question GuardSafe places for an
 /// arrival whose bound is needed. `low` and `high` are the bound a safe

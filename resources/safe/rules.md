@@ -2338,7 +2338,39 @@ struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
 }
 ```
 
-To remove an element from the middle, put the last one in its place and clear the last. To keep the order, swap each element with the next one.
+### Remove or insert in the middle
+
+`memmove` within one array moves the elements, and the compiler clears the ones it leaves behind:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct items {
+  struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) at;
+  size_t len, cap;
+};
+void items_remove(struct items *v, size_t i) {
+  free(v->at[i].name);
+  v->at[i].name = NULL;
+  memmove(&v->at[i], &v->at[i + 1], (v->len - i - 1) * sizeof v->at[i]);
+  v->len--;
+}
+```
+
+Write the size as a number of elements times `sizeof`. If the order does not matter, put the last element in the place of the removed one and clear the last:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct items {
+  struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) at;
+  size_t len, cap;
+};
+void items_swap_remove(struct items *v, size_t i) {
+  free(v->at[i].name);
+  v->len--;
+  v->at[i] = v->at[v->len];
+  v->at[v->len] = (struct item){0};
+}
+```
 
 ## stale-borrow
 
