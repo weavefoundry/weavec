@@ -535,7 +535,7 @@ public:
     bounds.kind = PointerBounds::Kind::Single;
     const clang::QualType pointee = type->getPointeeType();
     // RFC 0042 §5: the table gives a single pointer's size.
-    bounds.pointeeSize = sizeOf(pointee);
+    bounds.pointeeSize = objectSize(pointee);
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
       const llvm::StringRef name = annotation.name;
       if (name == EscapesAnnotation) {
@@ -820,6 +820,19 @@ public:
     return table;
   }
 
+  /// The bytes a pointer to one object of `type` has: `sizeOf`, and 0 for a
+  /// struct whose objects the C library cuts short (`struct dirent`; the
+  /// table's `cut`), so that its accesses are checked and not the whole.
+  [[nodiscard]] std::uint64_t objectSize(clang::QualType type) const {
+    if (const auto *record = type->getAsRecordDecl();
+        record != nullptr && record->getIdentifier() != nullptr &&
+        ast.getSourceManager().isInSystemHeader(record->getLocation()) &&
+        core::LibrarySpec::shipped().classIs(record->getQualifiedNameAsString(),
+                                             "cut"))
+      return 0;
+    return sizeOf(type);
+  }
+
   /// The bytes of a complete object type; 0 for `void`, an incomplete or a
   /// variably modified type, or a function.
   [[nodiscard]] std::uint64_t sizeOf(clang::QualType type) const {
@@ -966,6 +979,9 @@ public:
     if (!known ||
         (bounds.kind == FieldBounds::Kind::Counted && bounds.elementSize == 0))
       return;
+    if (bounds.kind == FieldBounds::Kind::Single)
+      bounds.elementSize =
+          static_cast<std::int64_t>(objectSize(type->getPointeeType()));
     // A pointee completed later: its size is the end of the unit's.
     if (bounds.kind == FieldBounds::Kind::Single && bounds.elementSize == 0 &&
         type->getPointeeType()->isIncompleteType() &&

@@ -201,6 +201,7 @@
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
 #              | 'lock' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
+#              | 'cut'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
 #   Safe C++ treats one made from a view as a view. shared (section 8): a
@@ -228,6 +229,9 @@
 #   spawns: a library function that runs a callable on another thread
 #   (std::async); fresh: one whose result shares its object with no other
 #   handle (std::make_shared).
+#   cut: a struct of the C library whose objects may end before its last
+#   member does (struct dirent, only as long as its name; RFC 0042 amendment
+#   27), so that a pointer to one does not have the type's bytes.
 #   function NAME : makes: the function makes the parts of its result from
 #   its arguments, one for one, or by the constructor they are given to
 #   (std::make_pair, std::make_unique); reads: a function template that
@@ -1951,6 +1955,10 @@ class std::barrier : shareable;
 class std::counting_semaphore : shareable;
 # weavec/cell.h (RFC 0060): `const` functions count the uses.
 class weavec::cell : unsynchronized;
+
+# <dirent.h>: an entry is only as long as its name.
+class dirent : cut;
+class dirent64 : cut;
 # Written when the object is made; shared_from_this() only reads it.
 class std::enable_shared_from_this : shareable;
 # An argument of these classes makes an algorithm run its callable on

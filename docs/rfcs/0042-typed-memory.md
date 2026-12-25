@@ -1066,6 +1066,15 @@ bytes at <address>` (the destination is not named); its object line is
 
     Tests: `test/Safe/string-index.c`, `test/Guards/string-ends.c`,
     `LibrarySpecTest.IntegerResultsThatStopInAString`.
+27. **A struct cut short (§5, §6).** `readdir`'s entry is only as long as
+    its name, and the C library's last one in its buffer ends before 280
+    bytes: the check of the whole object at the call, a store and a call's
+    argument stopped every directory loop of a checked build. The library
+    table says which structs may be cut (`class dirent : cut;`). A pointer to
+    one is one to an object of unknown size, as to an incomplete type: it is
+    not validated as a whole, nor believed, so its accesses keep their
+    guards, in both builds (`objectSize` in `SafeCheck.cpp`; test
+    `test/Guards/short-entry.c`).
 
 ## Measured gates
 
