@@ -1134,6 +1134,12 @@ They override the body.
     The conversion is accepted, in C and C++, where its value is an operand
     of `==` or `!=` and nothing else: no access is made from it. Kept in a
     variable, it is rejected as before. Test `test/Safe/casts.c`.
+27. **A function of the program is not the library's by its name (§2).** The
+    table's rows are found by name, so a program's own `stat(int, void *)`,
+    a callback, was refused as POSIX's `stat`, which writes bytes. A function
+    that a file of the program defines, or declares with a struct, a union or
+    an enumeration of its own in its type, has no row, for the rules and for
+    the guards. Test `test/Safe/own-names.c`.
 
 ## Measured gates
 

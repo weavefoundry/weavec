@@ -491,12 +491,59 @@ static void listLocalTypes(const clang::ASTContext &ast, SafeUnit &unit) {
   }
 }
 
+/// Whether `type`, or what it points to, is a struct, a union or an
+/// enumeration that a file of the program declares.
+static bool ofProgramsType(clang::QualType type,
+                           const clang::SourceManager &sources) {
+  while (type->isPointerType() || type->isReferenceType())
+    type = type->getPointeeType();
+  const clang::TagDecl *tag = type->getAsTagDecl();
+  if (tag == nullptr)
+    return false;
+  if (const clang::TagDecl *definition = tag->getDefinition())
+    tag = definition;
+  return !sources.isInSystemHeader(sources.getExpansionLoc(tag->getLocation()));
+}
+
+bool isProgramsOwn(const clang::FunctionDecl &function) {
+  const clang::SourceManager &sources =
+      function.getASTContext().getSourceManager();
+  const auto system = [&](const clang::FunctionDecl *declaration) {
+    return declaration->isImplicit() ||
+           sources.isInSystemHeader(
+               sources.getExpansionLoc(declaration->getLocation()));
+  };
+  // (A header's own definition, glibc's fortified `strcpy`, is the
+  // library's.)
+  const clang::FunctionDecl *definition = nullptr;
+  if (function.isDefined(definition))
+    return !system(definition);
+  if (llvm::any_of(function.redecls(), system) || function.getBuiltinID() != 0)
+    return false;
+  return !function.isExternallyVisible() ||
+         ofProgramsType(function.getReturnType(), sources) ||
+         llvm::any_of(function.parameters(),
+                      [&](const clang::ParmVarDecl *parameter) {
+                        return ofProgramsType(parameter->getType(), sources);
+                      });
+}
+
+std::optional<core::LibraryMatch>
+libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments) {
+  if (callee.getIdentifier() == nullptr)
+    return std::nullopt;
+  std::optional<core::LibraryMatch> match =
+      core::LibrarySpec::shipped().lookup(callee.getName().str(), arguments);
+  if (match && isProgramsOwn(callee))
+    return std::nullopt;
+  return match;
+}
+
 core::LibraryMatch rowOf(const clang::CallExpr &call) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
-  if (callee == nullptr || callee->getIdentifier() == nullptr)
+  if (callee == nullptr)
     return {};
-  return core::LibrarySpec::shipped()
-      .lookup(callee->getName().str(), call.getNumArgs())
+  return libraryRowOf(*callee, call.getNumArgs())
       .value_or(core::LibraryMatch{});
 }
 
@@ -1321,8 +1368,7 @@ public:
       if (const auto *call = parent.get<clang::CallExpr>();
           call != nullptr && call->getCallee()->IgnoreParens() == &address)
         return;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        taken->getName().str(), taken->getNumParams());
+    const auto match = libraryRowOf(*taken, taken->getNumParams());
     if (!match.has_value())
       return;
     for (const core::LibraryParam &parameter : match->entry->params)
@@ -1479,9 +1525,17 @@ public:
 
   bool VisitCallExpr(clang::CallExpr *call) {
     for (const auto &[index, argument] : llvm::enumerate(call->arguments()))
-      if (!reorders(*call, *argument) &&
-          !outParameter(*call, static_cast<unsigned>(index)))
+      if (const clang::MemberExpr *member =
+              endOfString(*call, static_cast<unsigned>(index))) {
+        // `strtol(s, &p->end, 10)` stores what `p->end = end` would.
+        if (!isBorrowedSlot(member))
+          storesBorrowed(storedInto(*call, static_cast<unsigned>(index)),
+                         argument->getExprLoc());
+      } else if (!reorders(*call, *argument) &&
+                 !outParameter(*call, static_cast<unsigned>(index)) &&
+                 !onlyReadsField(*call, static_cast<unsigned>(index))) {
         leavesWithFieldAddress(*argument);
+      }
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr)
       return true;
@@ -1512,9 +1566,7 @@ public:
     // decides.
     if (prototype != nullptr && prototype->isVariadic() &&
         callee->isDefined() &&
-        !core::LibrarySpec::shipped()
-             .lookup(callee->getName().str(), call->getNumArgs())
-             .has_value())
+        !libraryRowOf(*callee, call->getNumArgs()).has_value())
       report(call->getExprLoc(), rule::Variadic,
              "'" + callee->getName().str() +
                  "' is variadic and the library table does not describe it",
@@ -2120,11 +2172,9 @@ private:
       const clang::FunctionDecl *callee = call->getDirectCallee();
       if (callee == nullptr)
         return std::nullopt;
-      const auto match =
-          callee->isDefined() || callee->getDeclName().isEmpty()
-              ? std::nullopt
-              : core::LibrarySpec::shipped().lookup(callee->getNameAsString(),
-                                                    call->getNumArgs());
+      const auto match = callee->isDefined() || callee->getDeclName().isEmpty()
+                             ? std::nullopt
+                             : libraryRowOf(*callee, call->getNumArgs());
       for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
            ++i)
         if (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>() ||
@@ -2592,8 +2642,7 @@ private:
         callee->isDefined() ||
         (!isLibrary(*callee) && callee->getBuiltinID() == 0))
       return false;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee->getName().str(), call->getNumArgs());
+    const auto match = libraryRowOf(*callee, call->getNumArgs());
     if (!match || match->entry == nullptr || match->entry->wide)
       return false;
     const std::optional<unsigned> string = match->entry->stopsWithin();
@@ -3085,8 +3134,7 @@ private:
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
         callee->isDefined() || !array->getType()->isArrayType())
       return false;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee->getName().str(), call.getNumArgs());
+    const auto match = libraryRowOf(*callee, call.getNumArgs());
     return match &&
            permutesWhole(
                call, *match,
@@ -3132,6 +3180,72 @@ private:
         return false;
     }
     return ast.hasSameType(field, place);
+  }
+
+  /// RFC 0042 amendment 29: the field whose address is argument `index` of a
+  /// library call that stores there a pointer into a string it is given
+  /// (`strtod(p->at, &p->at)`): one that says nothing, or that it is a
+  /// string.
+  const clang::MemberExpr *endOfString(const clang::CallExpr &call,
+                                       unsigned index) const {
+    if (cxx || storedInto(call, index) == nullptr)
+      return nullptr;
+    const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+        call.getArg(index)->IgnoreParenCasts());
+    const auto *member =
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf
+            ? llvm::dyn_cast<clang::MemberExpr>(
+                  address->getSubExpr()->IgnoreParens())
+            : nullptr;
+    if (member == nullptr || taggedMember(*member) ||
+        !member->getType()->isPointerType() ||
+        !member->getType()->getPointeeType()->isAnyCharacterType())
+      return nullptr;
+    return llvm::all_of(annotationsOf(member->getMemberDecl()->getType(), ast),
+                        [](const TypeAnnotation &stated) {
+                          return stated.name == NullTerminatedAnnotation;
+                        })
+               ? member
+               : nullptr;
+  }
+
+  /// RFC 0042 amendment 29: whether argument `index` of `call` is `&s->field`
+  /// or `s->pointers` (an array member) for a parameter that only reads the
+  /// pointer (`char *const *argv`), and believes nothing of it that the field
+  /// does not say.
+  bool onlyReadsField(const clang::CallExpr &call, unsigned index) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (cxx || callee == nullptr || index >= callee->getNumParams())
+      return false;
+    const clang::QualType parameter = callee->getParamDecl(index)->getType();
+    if (!parameter->isPointerType())
+      return false;
+    const clang::QualType place = parameter->getPointeeType();
+    if (!place->isPointerType() || !place.isConstQualified())
+      return false;
+    const clang::Expr *given = call.getArg(index)->IgnoreParenImpCasts();
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(given);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+      given = address->getSubExpr()->IgnoreParens();
+    else if (!given->getType()->isArrayType())
+      return false;
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(given);
+    if (member == nullptr || taggedMember(*member))
+      return false;
+    clang::QualType field = member->getMemberDecl()->getType();
+    if (const clang::ArrayType *array = ast.getAsArrayType(field))
+      field = array->getElementType();
+    if (!field->isPointerType() || field->getPointeeType()->isPointerType() ||
+        !ast.hasSameUnqualifiedType(field->getPointeeType(),
+                                    place->getPointeeType()))
+      return false;
+    const auto facts = annotationsOf(field, ast);
+    return !hasAnnotation(facts, OwnedAnnotation) &&
+           llvm::all_of(annotationsOf(place, ast),
+                        [&](const TypeAnnotation &stated) {
+                          return stated.name == NullTerminatedAnnotation &&
+                                 hasAnnotation(facts, stated.name);
+                        });
   }
 
   /// `field-address`: the address of a pointer field stays in the function,
@@ -3193,8 +3307,7 @@ private:
     // that holds pointers only from a pointer of that type (or null).
     if (const clang::FunctionDecl *callee = call->getDirectCallee();
         callee != nullptr && call->getNumArgs() > 0 && holdsPointers(to))
-      if (const auto match = core::LibrarySpec::shipped().lookup(
-              callee->getName().str(), call->getNumArgs());
+      if (const auto match = libraryRowOf(*callee, call->getNumArgs());
           match && match->entry != nullptr && !match->entry->params.empty() &&
           match->entry->params[0].effect ==
               core::LibraryParam::Effect::Realloc) {
@@ -3625,8 +3738,7 @@ private:
         (!callee.isExternC() && !isLibrary(callee) &&
          callee.getBuiltinID() == 0))
       return;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee.getName().str(), call.getNumArgs());
+    const auto match = libraryRowOf(callee, call.getNumArgs());
     if (!match || match->entry == nullptr ||
         (sources.isInSystemMacro(call.getExprLoc()) && match->alias == nullptr))
       return;
@@ -4061,8 +4173,7 @@ private:
     if (builtin == clang::Builtin::BIbzero ||
         builtin == clang::Builtin::BI__builtin_bzero)
       return whole;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee->getName().str(), call->getNumArgs());
+    const auto match = libraryRowOf(*callee, call->getNumArgs());
     // RFC 0054 §2.1: a `void *` parameter without a bound is a handle: the
     // callee reaches the bytes only through a conversion, which is checked.
     if (!match.has_value() && cast.getType()->getPointeeType()->isVoidType() &&
@@ -4106,8 +4217,7 @@ private:
                     const clang::FunctionDecl &callee) {
     // RFC 0046 §10 (D5): Safe C does not follow what a thread it starts is
     // given.
-    if (const auto match = core::LibrarySpec::shipped().lookup(
-            callee.getName().str(), call.getNumArgs());
+    if (const auto match = libraryRowOf(callee, call.getNumArgs());
         match.has_value() && match->entry->spawns) {
       report(call.getExprLoc(), rule::NotModeled,
              "'" + callee.getName().str() +

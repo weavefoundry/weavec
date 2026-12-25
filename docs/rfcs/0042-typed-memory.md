@@ -1077,6 +1077,15 @@ bytes at <address>` (the destination is not named); its object line is
     tagged union's member, the library and foreign code are as before, and so
     is keeping the address in a variable, a field or a result. Test
     `test/Safe/field-address.c`.
+29. **A field's address that is only read, or takes a string's end (§3).**
+    `execvp(c->argv[0], c->argv)`, with `argv` an array member, and
+    `strtod(p->at, &p->at)` were `field-address`. A parameter `T *const *`
+    cannot assign the field: it is given the address, if the field is no
+    owner and the parameter believes nothing of the pointer that the field
+    does not say. A library function whose row stores a pointer into a string
+    it is given (`into(aN)`) stores what the assignment `p->at = end` would,
+    and is held to the rule of that (`escape`). Test
+    `test/Safe/field-reads.c`.
 
 ## Measured gates
 

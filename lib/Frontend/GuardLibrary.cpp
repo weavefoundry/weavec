@@ -981,6 +981,8 @@ static bool callsLibrary(const llvm::Function &callee) {
 std::optional<core::LibraryMatch>
 libraryRow(const ModuleContext &module, llvm::StringRef name,
            std::optional<unsigned> arguments) {
+  if (module.options.safe && module.options.safe->ownFunctions.contains(name))
+    return std::nullopt;
   std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(name, arguments);
   if ((!match || match->entry == nullptr) && module.options.safe &&

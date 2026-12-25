@@ -10,6 +10,8 @@ These come with the next version. The pages they changed say so. To use them now
 - **Instructions for coding agents** come with the compiler: `weavec agents` [prints them](/guides/agents/), and `weavec check --deny-exempt` keeps an agent from switching the rules off.
 - **Shared state in one thread.** [`weavec::cell<T>`](/guides/safe-cxx/patterns/), in `<weavec/cell.h>`, is a value that any of its owners may change, checked when the program runs. It is Rust's `RefCell`.
 - **More correct code is accepted**, and less that is wrong. Safe C follows owners through structs, arrays of structs, tagged unions, and loops that free them. See [ownership](/guides/safe-c/ownership/).
+- **A signal handler that only sets a flag** may be registered by safe code. See [`signal-handler`](/reference/rules/signal-handler/).
+- **An annotation in the wrong place** says where it goes: `WEAVEC_DROPS` after the `*`, `WEAVEC_LIFETIMEBOUND` after the name.
 - **`--coverage`, `-fprofile-generate`, `-fsanitize=undefined` and `-fsanitize=fuzzer`** link with a downloaded toolchain.
 - **Code from other compilers is reached through a contract.** Safe code no longer calls a library that WeaveC did not compile and that nothing describes. The C library is described already; for others, [write a contract](/guides/foreign-code/).
 - **Bounds you do not declare are found.** Safe code can index a pointer that says nothing about its bound. The program [looks the bound up](/guides/safe-c/bounds/#when-you-declare-nothing) when it runs, and `weavec fix --bounds` can declare it for you. That includes strings you declared, strings the C library keeps, and files you mapped.

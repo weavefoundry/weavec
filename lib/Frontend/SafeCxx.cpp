@@ -19,6 +19,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
 #include "weavec/Frontend/UnsafeRegions.h"
@@ -454,8 +455,7 @@ public:
     if (!callee->isExternC() && !callee->isInStdNamespace() &&
         !isLibrary(*callee))
       return true;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee->getName().str(), call->getNumArgs());
+    const auto match = libraryRowOf(*callee, call->getNumArgs());
     if (!match.has_value())
       return true;
     const core::LibraryEntry &row = *match->entry;
@@ -1790,8 +1790,7 @@ private:
         if (const clang::FunctionDecl *callee = call->getDirectCallee();
             callee != nullptr && callee->isExternC() &&
             callee->getIdentifier() != nullptr)
-          if (const auto row = core::LibrarySpec::shipped().lookup(
-                  callee->getName().str(), call->getNumArgs());
+          if (const auto row = libraryRowOf(*callee, call->getNumArgs());
               row.has_value() && row->entry->spawns)
             ++definition.starts;
       for (const clang::Stmt *child : statement->children())

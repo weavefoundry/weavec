@@ -1327,21 +1327,35 @@ Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
 ## signal-handler
 
-A safe function does not register a signal handler. A handler can run between any two instructions, when anything may be half changed.
+A safe function registers a signal handler only if the handler does nothing but set a flag. A handler can run between any two instructions, when anything may be half changed.
 
 ```c rejected
+int stops;
+void on_stop(int signal) { (void)signal; stops++; }
+void watch(void) { signal(SIGINT, on_stop); }
+```
+
+Let the handler set a global `volatile sig_atomic_t`, or an atomic integer, to a constant or to the signal's number. Let the program's loop read it. The handler is defined in the same file.
+
+```c accepted
 volatile sig_atomic_t stops;
 void on_stop(int signal) { (void)signal; stops = 1; }
 void watch(void) { signal(SIGINT, on_stop); }
 ```
 
+With `sigaction`, fill in a local `struct sigaction` and pass its address.
+
 ```c accepted
 volatile sig_atomic_t stops;
-void on_stop(int signal) { (void)signal; stops = 1; }
-WEAVEC_GUARDED void watch(void) { signal(SIGINT, on_stop); }
+void on_stop(int signal) { stops = signal; }
+void watch(void) {
+  struct sigaction action = {.sa_handler = on_stop};
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGTERM, &action, NULL);
+}
 ```
 
-Let the handler only set a `volatile sig_atomic_t`, or write a byte to a pipe. Or block the signal, and wait for it with `sigwait` on a thread.
+A handler that does more, such as one that writes a byte to a pipe, is registered in a `WEAVEC_GUARDED` function. So is one for a signal that a fault sends, such as `SIGSEGV`. Or block the signal, and wait for it with `sigwait` on a thread.
 
 Ignoring a signal, or restoring its default, registers no code and is allowed:
 
@@ -1353,9 +1367,14 @@ void quiet(void) { signal(SIGPIPE, SIG_IGN); }
 
 The same. The handler may set a `std::atomic`.
 
-```cpp rejected
+```cpp accepted
 std::atomic<int> stops{0};
 void onStop(int) { stops.fetch_add(1); }
+void watch() { std::signal(SIGINT, onStop); }
+```
+
+```cpp rejected
+void onStop(int) { std::puts("stopped"); }
 void watch() { std::signal(SIGINT, onStop); }
 ```
 

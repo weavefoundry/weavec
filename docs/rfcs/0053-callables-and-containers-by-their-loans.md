@@ -826,6 +826,11 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     for a `Scan` with a `std::string` is returned as a
     `std::unique_ptr<Base>`. The notes of `stale-borrow` and `escape` on an
     object of the program's class name the member that holds the borrow.
+41. **A class with a call operator is not always a callback (§1).** A matrix
+    whose elements are `m(i, j)` has a call operator, and `a * a` was
+    `call-alias`: the first `a` might be called, and change the second. One
+    that holds no borrow and no callable, passed by value or as `const`, can
+    change no more than the copy. Test `test/Safe/cxx-loans-elements.cpp`.
 
 ## Measured gates
 

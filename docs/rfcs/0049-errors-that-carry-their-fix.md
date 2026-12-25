@@ -1212,6 +1212,12 @@ building it and from what the gates found. They override the body.
     a string literal and a null say nothing of either kind, and a library
     function's result is what its row says it points into (`ptr:of(aN)`).
     Test `test/Safe/fix-lifetime.c`.
+23. **A declaration that a macro writes (§3.3).** A generic vector is a macro
+    in C (`#define VEC(T) struct { T *data; size_t len, cap; }`), and an
+    error on `data` had no fix, as its `*` is in no declaration of a file.
+    The edit is made where the macro writes the `*`, which holds for each use
+    of it, unless the fact names something (`WEAVEC_COUNTED_BY(len)`). Test
+    `test/Driver/safe-fix-macro.c`.
 
 ## Measured gates
 
