@@ -1560,7 +1560,56 @@ conversion agents reported (S7). They override the body.
     assignment is looked at wherever it stands: `if (take(vm.objects))
     look();`, with `vm.objects = NULL;` after the `if`, was accepted, and
     `look` read the released block. Tests `test/Safe/ownership-inferred.c`,
-    `ownership-global-slot.c`.
+    `ownership-global-slot.c`. A local whose address a call was given
+    (`queue_init(&q);`) is followed as a global is: until the next call.
+
+39. **A function that changes no owner (§5 rule 3).** A call given a pointer to
+    what is not `const` was taken to change every owner below it, and C often
+    omits a `const`, or cannot write one: a `visit` that marks the nodes of a
+    graph changes them, and none of their owners. `visit(t->deps[i])` was
+    `owner-path`, with nothing to write that says otherwise. For a safe
+    function of the same file the rules now read the body: the owners it
+    assigns, moves or releases and the structs with owners it copies,
+    anywhere in it; what it gives to other functions of the file, to a fixed
+    point; and, of each, the parameters that lead there through its locals. A
+    parameter that leads to none is as one that points to `const`. What the
+    reading cannot follow (a function of another file or a function pointer
+    that is given such a pointer, a global's owner, a pointer whose address is
+    taken) changes every one. Amendments 23 to 26 read a callee's body the same
+    way. Test `test/Safe/ownership-changes.c`.
+
+40. **Loops that shift an array (§3, `owner-slot`).** `for (j = n; j > i; j--)
+    a[j] = a[j - 1]; a[i] = x;` was an error, as the next statement does not
+    assign `a[j - 1]`: the next turn does. A loop is a shift if it assigns one
+    element of an array from the one beside it, and steps the index, once a
+    turn, so that the next turn assigns the element that this one read. The
+    last one is then the only one that is there twice, and the statement
+    after the loop has to assign it, before anything else but steps of
+    counters: by the loop's index as it was left (`a[j] = x;`), or, where the
+    condition is one comparison and nothing breaks out, by what the condition
+    says the index is (`a[i] = x;`, `a[--n] = NULL;`). In between, the loop
+    may shift other arrays beside this one, break out before the move, and
+    give the elements to the library's functions that read; a function of the
+    program might release one that is there twice, and so might anything else,
+    and the slot is then an error as before. Its fix clears the element in
+    the loop, and is likely where the loop reads no other element. Tests
+    `test/Safe/ownership-shift.c`, `test/Driver/safe-fix-shift.c`.
+
+41. **Loops that start with a slot (§3, `owner-slot`, `owner-moved`).**
+    `for (T *e = m->slots[i], *next; e; e = next)` moves the slot's block into
+    `e` where no statement can follow, so it was always an error. If the
+    loop's condition is that the local is not null, its body runs unless the
+    slot held null, and the slot may be assigned first in the body. Of a
+    declaration of several variables, what it goes on with must not read the
+    slot; the next statement assigns it as for one variable. Two holes were
+    closed beside it. A local found null says that the place it took its block
+    from held null; at the end of a loop that walked on, it was still taken to
+    say so, and `l->head` could be left moved by the function that released
+    the whole list. The local now says it only where every path took the same
+    block from the same place. And a function whose only owners were the
+    elements of an array inside a struct was not checked, so that it could
+    store a borrow there. Tests `test/Safe/ownership-walk.c`,
+    `ownership-elements-only.c`.
 
 ## Measured gates
 

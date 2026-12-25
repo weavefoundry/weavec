@@ -112,6 +112,20 @@ parse(std::string_view line WEAVEC_LIFETIMEBOUND) {
 }
 ```
 
+A `std::unique_ptr` to a base class does not show what a derived class borrows. If you make the derived object from a parameter, mark the parameter. An object you were given by value you may return as it is, or in another object. Your caller made it, and knows what it holds:
+
+```cpp accepted
+struct Node { virtual ~Node() = default; };
+struct Negate : Node {
+  explicit Negate(std::unique_ptr<Node> n) : inner(std::move(n)) {}
+  std::unique_ptr<Node> inner;
+};
+
+std::unique_ptr<Node> negate(std::unique_ptr<Node> n) {
+  return std::make_unique<Negate>(std::move(n));
+}
+```
+
 When there is more than one argument the result could point into, the compiler assumes any of them. `WEAVEC_LIFETIMEBOUND` narrows that to one:
 
 ```cpp accepted

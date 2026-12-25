@@ -64,12 +64,15 @@ void i(std::vector<std::unique_ptr<P>> &v, std::vector<std::unique_ptr<P>> &w) {
            std::make_move_iterator(v.end()));
   see(p->s);
 }
+#ifdef __cpp_lib_ranges_as_rvalue
 void j(std::vector<std::string> &v) {
   std::string_view sv = v[0];
   for (std::string s : v | std::views::as_rvalue)
     see(s);
-  see(sv); // expected-error {{'sv' points into 'v', and '__begin1' was moved [weavec-safe:stale-borrow]}}
+  see(sv); // #as_rvalue
+  // expected-error@#as_rvalue {{'sv' points into 'v', and '__begin1' was moved [weavec-safe:stale-borrow]}}
 }
+#endif
 void k(std::vector<std::string> &v, std::vector<std::string> &w) {
   std::string_view sv = v[0];
   std::copy(std::make_move_iterator(v.begin()),

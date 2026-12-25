@@ -3472,9 +3472,11 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
   }
   std::vector<Planned> planned;
   if (taken &&
-      impl->sources.getFileLoc(taken->at) == impl->sources.getFileLoc(at))
+      impl->sources.getFileLoc(taken->at) == impl->sources.getFileLoc(at)) {
     planned = impl->wanted(taken->want, function, error.subjects);
-  else
+    if (planned.empty() && taken->want.otherwise != nullptr)
+      planned = impl->wanted(*taken->want.otherwise, function, error.subjects);
+  } else
     planned = impl->fromMessage(error, function, error.subjects);
   if (planned.empty())
     return std::nullopt;
@@ -3500,14 +3502,15 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
       text = "fix (" + each.fix.level + "): " +
              (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
                       each.fix.aspect == "tag" || each.fix.aspect == "order" ||
-                      each.fix.aspect == "slot" || each.fix.aspect == "format"
+                      each.fix.aspect == "slot" ||
+                      each.fix.aspect == "format" || each.fix.aspect == "test"
                   ? each.what
                   : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;
       for (const auto &[place, inserted] : each.insertions)
         if (place != each.at && each.fix.aspect != "copy" &&
             each.fix.aspect != "tag" && each.fix.aspect != "order" &&
-            each.fix.aspect != "slot") {
+            each.fix.aspect != "slot" && each.fix.aspect != "test") {
           const clang::PresumedLoc there = impl->sources.getPresumedLoc(place);
           if (there.isValid())
             elsewhere.insert(std::string(there.getFilename()) + ":" +

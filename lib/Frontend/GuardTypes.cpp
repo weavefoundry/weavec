@@ -224,7 +224,7 @@ private:
   /// RFC 0043 amendment 29: after the `memmove` whose destination `call`
   /// marks, the elements of its source that it did not write are cleared:
   /// their owners are at the destination.
-  void move(llvm::CallInst &call) {
+  void move(llvm::CallInst &call) const {
     std::vector<llvm::CallBase *> copies;
     for (llvm::User *user : call.users())
       if (auto *copy = llvm::dyn_cast<llvm::CallBase>(user);

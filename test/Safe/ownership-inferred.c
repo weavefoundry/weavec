@@ -118,7 +118,32 @@ char *WEAVEC_OWNED steal(struct node *n) {
   return s;
 }
 
+// The first element of a heap, whose place the last one takes. (With one
+// element, both are `a[0]`, which is null then.)
+struct heap {
+  struct node *WEAVEC_OWNED a[8];
+  int n;
+};
+struct node *WEAVEC_OWNED heap_pop(struct heap *h) {
+  if (h->n == 0)
+    return NULL;
+  struct node *top = h->a[0];
+  h->a[0] = h->a[--h->n];
+  h->a[h->n] = NULL;
+  for (int i = 0; i + 1 < h->n; i++) {
+    struct node *t = h->a[i];
+    h->a[i] = h->a[i + 1];
+    h->a[i + 1] = t;
+  }
+  return top;
+}
+
 #ifndef RUN
+struct node *WEAVEC_OWNED heap_pop_kept(struct heap *h) {
+  struct node *top = h->a[0];
+  h->a[0] = h->a[--h->n]; // expected-error {{'h->a[--h->n]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  return top; // expected-error 1+ {{weavec-safe:}}
+}
 void use(const struct node *n);
 void node_free(struct node *WEAVEC_OWNED n);
 
@@ -215,6 +240,23 @@ int main(void) {
     if (!ok || l.head)
       abort();
   }
+  struct heap h = {0};
+  for (int i = 0; i < 3; i++) {
+    struct list l = {0};
+    if (!push(&l, "h"))
+      abort();
+    h.a[h.n++] = l.head;
+    l.head = NULL;
+  }
+  int popped = 0;
+  for (struct node *n; (n = heap_pop(&h)) != NULL; popped++) {
+    free(n->name);
+    if (n->next)
+      abort();
+    free(n);
+  }
+  if (popped != 3)
+    return 4;
   for (int k = 0; k < 2; k++) {
     struct table t = {.slots = calloc(3, sizeof *t.slots), .size = 3};
     if (!t.slots)

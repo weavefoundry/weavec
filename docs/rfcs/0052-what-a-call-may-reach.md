@@ -943,6 +943,15 @@ building it and from what S0 and the gates found. They override the body.
     parameter's referent is one in the argument a direct call gives for it,
     or in everything that could hold it that a function which runs the
     lambda is given. Test `test/Safe/cxx-lambda-stores-out.cpp`.
+24. **Local arrays of views and pointers (§6).** `std::string_view names[2];
+    { std::string s = "x"; names[0] = s; } return names[0][0];` was
+    accepted, though the same with a `std::array` was not: no rule read what
+    an array's elements hold. A local array of views, pointers or objects
+    that hold them is now followed as a `std::array` is, one set of borrows
+    for all its elements. And an algorithm of `std::ranges` that writes a
+    range (`std::ranges::fill(names, s)`) stores in its elements what it is
+    given; only one given iterators did. Test
+    `test/Safe/cxx-arrays-of-views.cpp`.
 
 ## Measured gates
 
