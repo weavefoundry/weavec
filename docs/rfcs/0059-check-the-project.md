@@ -302,7 +302,8 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
    its hash, so that a file written again with the same text is unchanged. A
    unit whose command changed is another unit.
 7. **`foreign-call` (§6)** is reported at the call, with what the contract
-   would be. It is not looked for when a unit did not compile, when a unit is
+   would be. It is not looked for when a unit did not compile (an error that
+   is a warning of Clang made one, as `-Wformat`, does not count), when a unit is
    built with `-fno-weavec`, or when paths restrict the check.
    `definition-mismatch` compares the units of one target, as far as the
    database says which those are: two programs of a project may each have a
@@ -315,6 +316,21 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
    the number of errors.
 10. **`weavec symbolize`** stays a command, for a saved report; the runtime
     starts it by the option's old name.
+11. **A file that says `WEAVEC_SAFE_FILE`** is compiled as safe, whatever
+    its flags, and the summary's count of files that are not leaves it out.
+    The unit's ledger says so (`config.safeFile`).
+12. **`exempt` is a page of `weavec explain`**, as every tag that `check`
+    prints is.
+13. **`weavec fix` leaves nothing in the project** but its edits. Its log,
+    the ledger the audit reads and what it took out are in the cache
+    (`fix-<version>/<hash of the database's path>`); over ledgers they stay
+    beside them, as RFC 0049 has it. When it ends with more errors than it
+    began with, it says why.
+14. **Functions that end the program.** Without `_Noreturn`, the rules follow
+    the path after a call of `die()`, where nothing was allocated, and the
+    error is there. When an error is about owners, `check` names the
+    functions Clang finds never to return and that do not say so
+    (`-Wmissing-noreturn`; in JSON the summary's `neverReturn`).
 
 ## Measured gates
 
@@ -329,3 +345,22 @@ added. Merging leaves 68% of the errors to read.
 
 **G2. A second check**: met. re2 takes 7.7 s and then 0.22 s; leveldb 3.4 s
 and then 0.11 s; the others less than a twentieth of their first check.
+
+**G3. Fresh agents**: not met yet; each trial names what to change next. An
+agent that knew only `weavec agents` and the commands did each of these, and
+wrote down every error as a real mistake, a matter of how the program says it,
+or a correct program rejected.
+
+| Trial                                                      | Checks | Real | Style | Rejected though correct |
+| ---------------------------------------------------------- | ------ | ---- | ----- | ----------------------- |
+| An interpreter, written in Rust (the baseline)             | 4      | 1    | 7     | 0                       |
+| The same, written in Safe C++                              | 14     | 1    | 5     | 12                      |
+| tree 2.3.2, 4,713 lines of C, converted to Safe C, no part exempt | 22     | 10   | 125   | 25 (and 6 errors made by `weavec fix`) |
+
+The converted tree prints what the original does on 2,285 command lines, once
+the original is given values for two variables that it reads uninitialized
+and a total that it overwrites (97 of the lines differ without that). The conversion found 16 bugs in it, and
+the original compiled as it is by `weavec-cc`, with no annotation, stops at
+each of the seven that read or write out of bounds. The trials' rejections of
+correct code are fixed with a test each as they are found; the next trial says
+whether that was enough.

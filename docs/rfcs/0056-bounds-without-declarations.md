@@ -277,8 +277,7 @@ WEAVEC_SAFE const char *skip(const char *p) {
 ### Accepted stops
 
 - **Memory with no record, indexed through a pointer with no
-  declaration**: a mapped file kept in a field with no annotation, a
-  buffer a library that WeaveC did not compile hands to a callback. The
+  declaration** (a mapping has one: amendment 43): a buffer a library that WeaveC did not compile hands to a callback. The
   program stops at the first index past one object, and the report says
   that the address has no record and that the declaration needs a bound.
   The same code is a compile error today.
@@ -1087,12 +1086,48 @@ building it and from what S0 and the gates found. They override the body.
     with no record, its bound is one past the zero byte that ends the string
     there, when one comes before memory that is poisoned or not mapped, and
     one byte otherwise. That is what every library function that takes a
-    string reads, declared or not. The report says "one object, or one
-    string". Any other pointer into such memory still has one object.
-    Bytes that are not a string and have no record (a mapped file) are
-    bounded by the first zero byte that follows them, which can be in the
-    next mapping: declare the size of those.
-42. **A pointer made from a reference or `this` arrives (§2).** A fast
+    string reads. The thread's own stack is left out: a local that is one
+    `char` has no record (§4), and one byte is its bound. (One whose address
+    is kept is on the heap, one of a guarded frame ends at its redzone, and
+    every global of a unit WeaveC compiled has a record: §3.1.) There only a declared string, which was
+    found to end where it arrived, and a result whose row says `ptr:str`
+    (`WeavecRtQuestionString`) reach to their end. The report says "one
+    object, or one string". Any other pointer into such memory still has one object.
+    Bytes that are not a string and have no record are bounded by the first
+    zero byte that follows them: declare the size of those.
+42. **`held` passes no bound a joined pointer has from one object (§6).** A
+    pointer believed to point to one object (a call's result with no declared
+    bound) is not held for a callee: the records may know more. A pointer
+    that joins such a result with null or, in a loop, with its own previous
+    value was held with that one object's bound, and the callee stopped at a
+    correct access (`while ((row = strsep(&rest, "\n")) != NULL)
+    length_of(row);`). What a joined pointer derives from is followed now
+    also where its bounds are already made. Test
+    `test/Guards/found-bounds-joined.c`.
+43. **A mapping is a record** (§3). A file mapped by `mmap` and kept in a
+    `const char *` stopped at its second byte. The runtime's `mmap` (a
+    checked version in the library table) keeps the range it returned, and
+    `munmap` takes what it unmaps out of it; pages mapped again inside a
+    range the program reserved (`MAP_FIXED`) stay part of it. The bound of a
+    pointer into one is the whole elements that fit, as for a block with no
+    type. A report calls it "the 8192-byte mapping". What a library maps
+    itself has no record, as before.
+44. **A conversion from `void *` to a plain type asks the same.** Where the
+    records answer neither yes nor no (RFC 0054 §2: the conversion is
+    believed), the bound was one object of the type, so
+    `unsigned char *p = mmap(…)` could read one byte. It is now what a
+    question about a pointer of that type there would find: the rest of the
+    mapping, the untyped block or the local it is in, or a string.
+45. **A pointer stepped in memory arrives (§2.1).** `l->p++` and `l->n += 4`
+    read a pointer from memory, and the read is no expression of its own in
+    Clang's tree, so it was not marked: in a lexer's `while (*l->p == ' ')
+    l->p++;` the pointer's bound was the one byte the function had read
+    through it, and the step's store stopped with `bounds-conversion`. The
+    step is made as `l->p = l->p + 1`, with the place evaluated once and the
+    value it holds marked, in C, for any place but a local variable (whose
+    value is followed from where it arrived). Test
+    `test/Guards/found-bounds-step.c`.
+46. **A pointer made from a reference or `this` arrives (§2).** A fast
     unit's accesses inside the object of a reference need no check, and
     those at a computed offset or of a computed size (`std::memcpy(out, &r,
     n)`, `reinterpret_cast<const char *>(&r)[n]`) read the shadow, which

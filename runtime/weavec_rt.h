@@ -273,8 +273,9 @@ enum {
   WeavecRtLayoutScalar = 2
 };
 /* A part inside a union; a pointer (or `bool`) of the type's own bytes,
- * whose identity is 0: what a view of the bytes as a scalar must not
- * cover. */
+ * which a view of the bytes as a scalar must not cover: its identity is
+ * what it points to (RFC 0054 amendment 23), and 0 for a `bool`, a
+ * reference or a pointer to a member. */
 enum {
   WeavecRtPartUnion = 1,
   WeavecRtPartPointer = 2,
@@ -963,9 +964,9 @@ int weavecRtFrameKnown(const struct __weavec_rt_frame *frame);
  * `[low, high)` is the run: the largest range around the pointer that the
  * record of what holds it shows to be whole objects of the element's type,
  * one after another, with the pointer at the start of one of them (or one
- * past the last). Memory with no record is one object, or for a pointer to
- * bytes the string there, if there is one (amendment 41); a released block
- * and null are empty. */
+ * past the last). Memory with no record is one object, or, outside the
+ * thread's stack, for a pointer to bytes the string there, if there is one
+ * (amendment 41); a released block and null are empty. */
 struct __weavec_rt_bounds {
   uintptr_t low;
   uintptr_t high;
@@ -980,6 +981,9 @@ enum {
   /* The element is a plain scalar, which views the bytes of a plain
    * object. */
   WeavecRtQuestionPlain = 2,
+  /* The pointer is declared a string (or a library's row says that it is
+   * one): with no record, it reaches to its zero byte wherever it is. */
+  WeavecRtQuestionString = 4,
   /* Bits 8 to 15: 1 + log2 of the element's size when it is a power of
    * two. */
   WeavecRtQuestionShift = 8
@@ -1141,6 +1145,11 @@ unsigned weavecRtThread(void);
 void weavecRtOwnStack(uintptr_t *low, uintptr_t *high);
 /* Whether the page holding `at` is mapped. */
 int weavecRtMapped(uintptr_t at);
+/* RFC 0056 amendment 43: what the program maps and unmaps, `size` bytes at
+ * `low`, and the mapping that holds `address`. */
+void weavecRtAddMapping(uintptr_t low, uint64_t size);
+void weavecRtDropMapping(uintptr_t low, uint64_t size);
+int weavecRtMappingAt(uintptr_t address, uintptr_t *base, uint64_t *size);
 /* Up to `max` call addresses from the frame records at `fp`, after `pc`
  * (a faulting instruction) or else past the runtime's own frames. */
 unsigned weavecRtUnwind(uintptr_t *frames, unsigned max, uintptr_t fp,
@@ -1156,6 +1165,9 @@ unsigned weavecRtStackGet(uint32_t id, uintptr_t *frames, unsigned max,
 void weavecRtStoreStats(size_t *entries, size_t *bytes);
 /* The frames a heap block's stack keeps (WEAVEC_RT_HEAP_STACKS; 0: none). */
 extern unsigned weavecRtHeapStacks;
+/* Whether the variable said so: a program with a safe function keeps none
+ * by default (RFC 0042 section 9). */
+extern int weavecRtHeapStacksSet;
 /* A mapping of the runtime's that neither the sweep nor a core dump reads. */
 void weavecRtExcluded(void *p, size_t bytes);
 

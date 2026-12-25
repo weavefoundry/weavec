@@ -539,8 +539,9 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
     if (marker->use_empty())
       marker->eraseFromParent();
   }
-  // Amendment 29: an array a safe function converts to a pointer is one
-  // object of its bytes.
+  // Amendment 29: an array a safe function converts to a pointer, or a
+  // string call writes to (RFC 0037 amendment 17), is one object of its
+  // bytes.
   for (const std::string &symbol :
        {ExtentMarker.str(), "\1" + ExtentMarker.str()}) {
     llvm::Function *marker = ir.getFunction(symbol);
@@ -554,7 +555,7 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
     for (llvm::CallInst *call : calls) {
       llvm::Value *pointer = call->getArgOperand(0);
       auto *bytes = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
-      if (!found || bytes == nullptr) {
+      if (bytes == nullptr) {
         eraseMarker(*call, pointer);
         continue;
       }

@@ -83,18 +83,17 @@ struct LibraryCall {
   [[nodiscard]] llvm::Value *writtenField() const {
     if (match.entry->wide)
       return nullptr;
-    if (match.entry->wrapper ? !wrapperTakesLimit()
+    if (match.entry->wrapper ? !match.entry->wrapperTakesLimit()
                              : !isSafe(module(), function))
       return nullptr;
-    const std::optional<unsigned> index = firstWritten();
+    const std::optional<unsigned> index = match.entry->firstWritten();
     if (!index)
       return nullptr;
     const llvm::Value *pointer = argument(*index);
     if (pointer == nullptr || !pointer->getType()->isPointerTy())
       return nullptr;
-    if (isSafe(module(), function))
-      if (llvm::Value *rest = restOfMember(argument(*index)))
-        return rest;
+    if (llvm::Value *rest = restOfMember(argument(*index)))
+      return rest;
     const std::optional<std::uint64_t> limit =
         fieldLimit(pointer, function.getParent()->getDataLayout());
     return limit ? llvm::ConstantInt::get(context.i64, *limit) : nullptr;
@@ -102,15 +101,15 @@ struct LibraryCall {
 
   /// RFC 0056 amendment 29: the bytes from `pointer` to the end of the
   /// member its extent marker (`__weavec.extent`) says it is computed from,
-  /// or null.
+  /// or of the objects a checked conversion found there, or null.
   [[nodiscard]] llvm::Value *restOfMember(llvm::Value *pointer) const {
     llvm::Value *base = pointer;
     while (auto *gep = llvm::dyn_cast<llvm::GEPOperator>(base))
       base = gep->getPointerOperand();
-    const std::optional<std::uint64_t> size = checkedObject(*base);
-    if (!size)
+    // (A checked conversion's object is one of the run the runtime found.)
+    llvm::Value *bytes = checkedExtent(*base);
+    if (bytes == nullptr)
       return nullptr;
-    llvm::Value *bytes = llvm::ConstantInt::get(context.i64, *size);
     if (base == pointer)
       return bytes;
     llvm::IRBuilder<> builder(&call);
@@ -118,18 +117,6 @@ struct LibraryCall {
         llvm::Intrinsic::usub_sat, bytes,
         builder.CreateSub(builder.CreatePtrToInt(pointer, context.i64),
                           builder.CreatePtrToInt(base, context.i64)));
-  }
-
-  /// The row argument the call writes first: the one a field's limit and a
-  /// fortified form's object size are of (and no other).
-  [[nodiscard]] std::optional<unsigned> firstWritten() const {
-    const std::vector<core::LibraryParam> &params = match.entry->params;
-    for (unsigned index = 0; index < params.size(); ++index)
-      if (params[index].type == core::LibraryParam::Type::Pointer &&
-          (params[index].access == core::LibraryParam::Access::Write ||
-           params[index].access == core::LibraryParam::Access::ReadWrite))
-        return index;
-    return std::nullopt;
   }
 
   /// A call of a C library's fortified inline definition (glibc's
@@ -186,16 +173,6 @@ struct LibraryCall {
       bytes = builder.CreateMul(
           bytes, llvm::ConstantInt::get(context.i64, wcharSize()));
     return bytes;
-  }
-
-  /// Whether the row's wrapper takes a limit: some fortified form of the
-  /// row passes an object size, or the row says so (`wrapper(N, limit)`,
-  /// a buffer its caller gives without a size).
-  [[nodiscard]] bool wrapperTakesLimit() const {
-    return (match.entry->wrapper && match.entry->wrapper->limit) ||
-           llvm::any_of(match.entry->chk, [](const core::LibraryChk &chk) {
-             return chk.sizeArgument >= 0;
-           });
   }
 
   /// RFC 0036 §6: `bytes` written at `pointer` within the object size.
@@ -565,7 +542,7 @@ void LibraryCall::guardScan(unsigned index) const {
 void LibraryCall::guardArguments() const {
   const core::LibraryEntry &entry = *match.entry;
   llvm::Value *const limit = objectSize();
-  const std::optional<unsigned> limited = firstWritten();
+  const std::optional<unsigned> limited = match.entry->firstWritten();
   // RFC 0057 §8: the table's rows are held to the platform's headers; a
   // contract the program declares is checked by nothing, so the monitor
   // watches what it says is only read too (a `const` that is wrong).
@@ -861,7 +838,7 @@ static bool redirect(LibraryCall &call, bool late) {
           : call.site(false);
   // RFC 0036 §6: the object size of a fortified form, or no limit.
   llvm::Value *limit = nullptr;
-  if (call.wrapperTakesLimit()) {
+  if (entry.wrapperTakesLimit()) {
     limit = call.objectSize();
     if (limit == nullptr)
       limit = llvm::ConstantInt::getAllOnesValue(module.i64);
@@ -1021,6 +998,58 @@ const SafeUnit::Contract *contractOf(const ModuleContext &module,
                                                        : &found->second;
 }
 
+/// Whether a mangled name is a function's of the C++ standard library:
+/// namespace `std`'s, or a member's of one of the classes the Itanium ABI
+/// abbreviates (`std::string` before C++11's, the narrow streams).
+static bool namesStandardLibrary(llvm::StringRef name) {
+  if (!name.consume_front("_Z"))
+    return false;
+  if (name.consume_front("N"))
+    name = name.ltrim("rVK"); // (A member's qualifiers.)
+  return name.size() > 1 && name[0] == 'S' &&
+         llvm::StringRef("tabsiod").contains(name[1]);
+}
+
+/// RFC 0039 amendment 20: a call of a function that the standard library's
+/// shared object defines, with no row: each reference it takes, and its
+/// object, is a live object of the size its type says (`dereferenceable`,
+/// which Clang gives a reference parameter and `this` at every level). The
+/// callee is not guarded, so a dangling one is read, or written, there.
+static void guardReferences(ModuleContext &module, llvm::CallBase &call,
+                            const llvm::Function &callee) {
+  for (unsigned index = 0; index < call.arg_size(); ++index) {
+    llvm::Value *pointer = call.getArgOperand(index);
+    const std::uint64_t bytes = call.getParamDereferenceableBytes(index);
+    // (Not a result's memory, nor an argument passed by value, which the
+    // caller makes for the call.)
+    if (bytes == 0 || !pointer->getType()->isPointerTy() ||
+        call.paramHasAttr(index, llvm::Attribute::StructRet) ||
+        call.isByValArgument(index))
+      continue;
+    if (namedObject(pointer, bytes, module.layout) != nullptr)
+      continue;
+    // RFC 0045 §4: a reference a fast unit's code was given is believed
+    // here as it is where the code accesses it.
+    llvm::Function &function = *call.getFunction();
+    const bool believed = believedAccess(module, function, pointer, bytes);
+    const unsigned record = module.row(
+        function, call.getDebugLoc(), ("call:" + callee.getName()).str(), bytes,
+        believed ? LedgerRow::Outcome::Proven : LedgerRow::Outcome::Guarded,
+        believed ? "believed" : "range");
+    if (believed && !module.verify())
+      continue;
+    const unsigned flags = believed ? MarkerProven | MarkerBelieved : 0;
+    // (A big object, a random engine's state, is a range the runtime walks.)
+    if (bytes > 113)
+      module.insertRange(&call, pointer,
+                         llvm::ConstantInt::get(module.i64, bytes), flags,
+                         record);
+    else
+      module.insertGuard(&call, pointer, bytes, llvm::Align(1), flags, nullptr,
+                         record);
+  }
+}
+
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late) {
   std::vector<llvm::CallBase *> calls;
@@ -1050,8 +1079,13 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
     }
     const std::optional<core::LibraryMatch> match =
         libraryRow(module, name, call->arg_size());
-    if (!match || match->entry == nullptr)
+    if (!match || match->entry == nullptr) {
+      const llvm::Function &callee = *call->getCalledFunction();
+      if (!late && callee.isDeclarationForLinker() &&
+          namesStandardLibrary(callee.getName()))
+        guardReferences(module, *call, callee);
       continue;
+    }
     // RFC 0057 §5.1: a report at the call names its declared contract.
     if (const SafeUnit::Contract *contract =
             contractOf(module, match->entry->name))

@@ -1123,6 +1123,17 @@ They override the body.
     stores (`strtol`'s end and `strtok_r`'s place: a new clause of a
     parameter, `into(aN)`). The ownership rules read the same rows, so that
     `strchr(o->name, ':')` is a borrow of what `o->name` owns.
+22. **An address `%p` prints is not a byte view (§3, `pointer-bytes`; issue
+    116).** `printf("%p", (void *)n)` was rejected as a write over what `n`
+    points to. The argument a constant `printf` format (of any function with
+    Clang's `format` attribute) prints with `%p`, and reads in no other way,
+    may be converted to `void *`: the call reads nothing through it.
+23. **An integer that is only compared (§3, `int-to-pointer`).** `mmap`
+    returns `MAP_FAILED`, `signal` returns `SIG_ERR` and `sem_open`
+    `SEM_FAILED`, each `-1` made a pointer, and a program has to test for it.
+    The conversion is accepted, in C and C++, where its value is an operand
+    of `==` or `!=` and nothing else: no access is made from it. Kept in a
+    variable, it is rejected as before. Test `test/Safe/casts.c`.
 
 ## Measured gates
 

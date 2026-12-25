@@ -2,8 +2,8 @@
 // rules treat its views as any library's: a view ends with its cell, a
 // reference with the view it came from, and a cell is not for two threads,
 // `const` or not.
-// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe %s
-// RUN: not %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -ferror-limit=0 -DREJECTED %s 2>&1 | FileCheck %s
+// RUN: %weavec_cxx -std=c++20 %cxx_threads -fsyntax-only -fweavec-safe %s
+// RUN: not %weavec_cxx -std=c++20 %cxx_threads -fsyntax-only -fweavec-safe -ferror-limit=0 -DREJECTED %s 2>&1 | FileCheck %s
 #include <map>
 #include <memory>
 #include <string>

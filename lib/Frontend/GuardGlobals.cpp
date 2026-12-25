@@ -56,9 +56,15 @@ static std::string definitionOf(const llvm::GlobalVariable &global) {
   global.getDebugInfo(expressions);
   for (const llvm::DIGlobalVariableExpression *expression : expressions)
     if (const llvm::DIGlobalVariable *variable = expression->getVariable();
-        variable != nullptr && variable->getLine() != 0)
-      return (variable->getFilename() + ":" + llvm::Twine(variable->getLine()))
-          .str();
+        variable != nullptr && variable->getLine() != 0) {
+      const llvm::Module &module = *global.getParent();
+      const llvm::DICompileUnit *unit =
+          module.debug_compile_units().empty()
+              ? nullptr
+              : *module.debug_compile_units_begin();
+      return fileName(variable->getFile(), unit) + ":" +
+             std::to_string(variable->getLine());
+    }
   return global.getParent()->getSourceFileName();
 }
 

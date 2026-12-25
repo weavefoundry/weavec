@@ -101,6 +101,17 @@ struct Conversion {
   /// (c): the subtraction of the field's offset.
   const clang::BinaryOperator *arithmetic = nullptr;
 };
+/// Whether `size` counts whole objects of `type`: a multiple of its size, or
+/// `n * sizeof(T)` for a T of that size.
+[[nodiscard]] bool wholeObjects(const clang::Expr &size, clang::QualType type,
+                                const clang::ASTContext &ast);
+/// Whether a call only reorders elements (the table's `permutes`) that are
+/// whole objects of `type`: two halves of an object changed places would
+/// forge a pointer.
+[[nodiscard]] bool permutesWhole(const clang::CallExpr &call,
+                                 const core::LibraryMatch &match,
+                                 clang::QualType type,
+                                 const clang::ASTContext &ast);
 [[nodiscard]] std::optional<Conversion>
 checkedConversion(const clang::CastExpr &cast, const clang::ASTContext &ast);
 /// §2.1: `D *` to the type of `D`'s first member (C), which needs no check.
@@ -137,6 +148,8 @@ private:
   [[nodiscard]] std::string keyOf(clang::QualType type) const;
   std::string shape(clang::QualType type, unsigned depth);
   std::uint64_t identityOf(clang::QualType type);
+  /// A pointer's, by what it points to; 0 for what is no plain pointer.
+  std::uint64_t pointerIdentity(clang::QualType type);
   void flatten(clang::QualType type, std::uint64_t offset, std::uint32_t stride,
                std::uint32_t elements, std::uint32_t flags, unsigned depth,
                SafeUnit::TypeLayout &out);
@@ -157,6 +170,10 @@ public:
 
   /// Marks one safe function's checked forms (once).
   void mark(clang::FunctionDecl &function);
+  /// RFC 0037 amendment 17: marks the array fields the string and formatting
+  /// calls of any function write, and (RFC 0058 amendment 20) its locals
+  /// that hold pointers in a library's class (once).
+  void limitCalls(clang::FunctionDecl &function);
   void undo();
   void redo();
   /// The layouts of the unit's allocated types and globals.
@@ -175,6 +192,10 @@ public:
   /// RFC 0056 §2: marks `*slot`, a pointer its parent reads, as an arrival
   /// at an object of `type` (once; nothing for a type with no layout).
   void arrive(clang::Stmt **slot, clang::QualType type);
+  /// RFC 0056 amendment 45: `*slot` is `s->p++`, `*p -= n` or the like, a
+  /// step of a pointer in memory: the value it reads is marked as an arrival
+  /// and the step made from that.
+  void step(clang::Stmt **slot);
   /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
   /// object of `bytes`.
   void extent(clang::Stmt **slot, std::uint64_t bytes);
@@ -207,12 +228,17 @@ private:
   /// code that holds it, and the builtin that tells the two apart.
   clang::Expr *unlessConstant(clang::Expr *plain, clang::Expr *arrival);
   clang::FunctionDecl *constantEvaluated = nullptr;
+  /// The arrival's mark on `value`, a pointer `origin` holds; null for a
+  /// pointee with no layout.
+  clang::Expr *arrivalMark(clang::Expr *value, clang::QualType type,
+                           const clang::Expr &origin);
   clang::Expr *call(llvm::StringRef name, clang::Expr *pointer,
                     std::uint64_t index, clang::SourceLocation at);
   llvm::StringMap<clang::FunctionDecl *> markers;
   std::vector<Rewrite> rewrites;
   llvm::DenseSet<const clang::Expr *> rewritten;
   llvm::DenseSet<const clang::FunctionDecl *> marked;
+  llvm::DenseSet<const clang::FunctionDecl *> limited;
   llvm::DenseSet<const clang::CXXRecordDecl *> knownBases;
   /// The last of the unit's top-level declarations `bases` has read.
   const clang::Decl *basesRead = nullptr;

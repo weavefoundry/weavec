@@ -82,3 +82,6 @@ std::unique_ptr<Base> derived() { return std::unique_ptr<Base>(new Derived); }
 std::shared_ptr<Plain> sharedDerived() { return std::shared_ptr<Plain>(new Extended); }
 // A string or a container copies what it is made from.
 std::string copied(char *text) { return std::string(text); }
+
+// RFC 0041 amendment 23: an integer that is only compared makes no pointer.
+bool compared(const void *p) { return p == (const void *)-1; }

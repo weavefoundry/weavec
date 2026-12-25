@@ -34,6 +34,10 @@ int main(int argc, char **argv) {
   sink = 0;
   return v;
 }
+#ifdef SAFE
+#include <weavec.h>
+WEAVEC_SAFE int one(int x) { return x; }
+#endif
 // FREED: weavec: heap-use-after-free at {{.*}}report-heap.c:24:{{[0-9]+}}: read of 1 bytes at 0x[[P:[0-9a-f]+]]
 // FREED-NEXT: #0 0x{{[0-9a-f]+}} in use {{.*}}report-heap.c:24
 // FREED-NEXT: #1 0x{{[0-9a-f]+}} in main {{.*}}report-heap.c:33
@@ -51,3 +55,19 @@ int main(int argc, char **argv) {
 
 // OFF: is 0 bytes inside the 32-byte heap block {{(of type '[^']*' )?}}at 0x{{[0-9a-f]+}}; it was released (not recorded: WEAVEC_RT_HEAP_STACKS=0)
 // OFF-NEXT: weavec: the block was allocated (not recorded: WEAVEC_RT_HEAP_STACKS=0)
+
+// A program with a safe function keeps no stacks unless it is asked (RFC 0042
+// §9), in every build, and the report says how to ask (RFC 0040 amendment
+// 16).
+// RUN: %weavec_cc -O2 -DSAFE %s -o %t.safe
+// RUN: not --crash %t.safe free 2>&1 | FileCheck %s --check-prefix=ASK
+// RUN: env WEAVEC_RT_HEAP_STACKS=0 not --crash %t.safe free 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=OFF
+// RUN: env WEAVEC_RT_HEAP_STACKS=8 not --crash %t.safe free 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=FREED
+// RUN: %weavec_cc -O2 -DSAFE -fweavec-safe-checks=full %s -o %t.full
+// RUN: not --crash %t.full free 2>&1 | FileCheck %s --check-prefixes=ASK,FULL
+// ASK: is 0 bytes inside the 32-byte heap block {{(of type '[^']*' )?}}at 0x{{[0-9a-f]+}}; it was released (not recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its stack)
+// ASK-NEXT: weavec: the block was allocated (not recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its stack)
+// ASK-NOT: allocation stacks
+// FULL-NOT: built for speed

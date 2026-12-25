@@ -414,6 +414,18 @@ static void loadStack(struct Stack *stack, uint32_t id) {
                                   &stack->thread);
 }
 
+/* Why a heap block has no stack: this one was not kept, the environment
+ * says to keep none, or the program keeps none unless it is asked (one with
+ * a safe function, RFC 0042 section 9), and then how to ask. */
+static const char *noStack(void) {
+  if (weavecRtHeapStacks != 0)
+    return " where no stack was recorded";
+  return weavecRtHeapStacksSet
+             ? " (not recorded: WEAVEC_RT_HEAP_STACKS=0)"
+             : " (not recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its "
+               "stack)";
+}
+
 /* `, released by thread T<n>:` (its stack follows), or that it was not
  * recorded. */
 static void putWhose(struct Line *line, const char *what,
@@ -428,8 +440,7 @@ static void putWhose(struct Line *line, const char *what,
   }
   put(line, "; it was ");
   put(line, what);
-  put(line, weavecRtHeapStacks ? " where no stack was recorded"
-                               : " (not recorded: WEAVEC_RT_HEAP_STACKS=0)");
+  put(line, noStack());
 }
 
 /*===-- Objects (sections 5.2 to 5.4) ---------------------------------------===*/
@@ -718,13 +729,16 @@ int weavecRtFrameLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
   }
 }
 
-/* RFC 0056 section 3.1: an object a unit defines with no redzone. */
+/* RFC 0056 section 3.1: an object a unit defines with no redzone, or what
+ * the program mapped (amendment 43). */
 static int describeExtent(uintptr_t address) {
   struct Line line = {report.object, report.object + sizeof report.object - 1};
   uintptr_t base = 0;
   uint64_t size = 0;
   const struct __weavec_rt_global *global = NULL;
-  if (!weavecRtDefinedAt(address, &base, &size, &global) || global != NULL)
+  const int defined = weavecRtDefinedAt(address, &base, &size, &global);
+  if (global != NULL ||
+      (!defined && !weavecRtMappingAt(address, &base, &size)))
     return 0;
   report.memory = Destination;
   report.lo = base;
@@ -734,10 +748,11 @@ static int describeExtent(uintptr_t address) {
   putPlace(&line, address, base, base + size);
   put(&line, "the ");
   putUnsigned(&line, size, 10);
-  put(&line, "-byte object at ");
+  put(&line, defined ? "-byte object at " : "-byte mapping at ");
   putHex(&line, base);
-  put(&line, " (a constant of the program, or one of its arguments or its "
-             "environment)");
+  if (defined)
+    put(&line, " (a constant of the program, or one of its arguments or its "
+               "environment)");
   *line.at = 0;
   return 1;
 }
@@ -841,16 +856,15 @@ static void writeText(struct Line *line) {
         put(line, ":\n");
         putStack(line, &report.allocated);
       } else {
-        put(line, weavecRtHeapStacks
-                      ? " where no stack was recorded\n"
-                      : " (not recorded: WEAVEC_RT_HEAP_STACKS=0)\n");
+        put(line, noStack());
+        put(line, "\n");
       }
     }
     /* RFC 0045 section 9: a fast program reuses blocks at once. */
     if (weavecRtFastProgram)
       put(line, "weavec: note: built for speed; rebuild with "
-                "-fweavec-safe-checks=full for allocation stacks and exact "
-                "use-after-free reports\n");
+                "-fweavec-safe-checks=full for exact use-after-free "
+                "reports\n");
   } else if (report.memory == StackMemory) {
     putFrameLocals(line);
   }

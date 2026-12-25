@@ -1427,8 +1427,9 @@ building it and from what the gates found. They override the body.
       clauses of the library table say which calls zero and which reorder
       (`fills(t)`, every byte the call writes into its first written
       argument is `t`: `memset`'s `fills(a1)`, `memset_s`'s `fills(a2)`,
-      `bzero`'s and `explicit_bzero`'s `fills(0)`; `permutes`, `qsort`'s
-      and `qsort_r`'s), so that no argument is taken for a fill value by
+      `bzero`'s and `explicit_bzero`'s `fills(0)`; `permutes(a2)`,
+      `qsort`'s and `qsort_r`'s, with the elements' size since RFC 0054
+      amendment 23), so that no argument is taken for a fill value by
       its place. What a library writes as its own object, of a constant
       size (`strtod`'s end, `localtime_r`'s `tm`) or none (a `FILE`), is
       accepted; pointers of the library's making written into an array the
@@ -1472,7 +1473,14 @@ building it and from what the gates found. They override the body.
     `strcpy(format, "%s\n"); printf(format, 42);` was accepted and read
     address 42. In safe code a format is a literal, a choice between
     literals, or a parameter its function's `format` attribute names, whose
-    callers are compared instead.
+    callers are compared instead. (Of a function's own parameter Clang says it
+    as `-Wmissing-format-attribute`, with the attribute to write.)
+23. **C's `bool` is spelled in one way in a record (§5.1).** Clang prints it
+    `_Bool` in C until the unit has made it consider a diagnostic, and then
+    as `<stdbool.h>` has it, so two units with one header disagreed on each
+    function with a `bool`. The record writes `bool` always. The error names
+    a function whose result has an annotation, and shows annotations as they
+    are written (`test/Driver/definitions-bool.c`).
 
 ## Measured gates
 

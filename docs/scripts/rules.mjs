@@ -79,6 +79,7 @@ export const ruleGroups = [
     rules: [
       rule('unsafe-block', 'C, C++', 'A safe function contains no unsafe block.'),
       rule('bad-annotation', 'C, C++', 'An annotation makes sense where it is.'),
+      rule('exempt', 'C, C++', 'What the rules do not cover is listed.'),
       rule('definition-mismatch', 'C, C++', 'Safe files agree on the types they share.'),
       rule('foreign-call', 'C, C++', 'Call a library that WeaveC did not compile by a contract.'),
     ],
@@ -106,6 +107,7 @@ export const newerRules = {
     'Version %VERSION% also rejects a call of a variadic function that the file only declares.',
   'bad-annotation':
     'Contracts, and the `WEAVEC_FOREIGN` in some of these examples, come with the next version.',
+  exempt: '`weavec check` comes with the next version.',
   'foreign-call':
     'This rule comes with the next version. Version %VERSION% lets safe code call any library, and trusts it with every pointer it is given.',
 };

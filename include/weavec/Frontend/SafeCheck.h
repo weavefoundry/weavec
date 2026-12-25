@@ -146,6 +146,11 @@ inline constexpr llvm::StringLiteral CountAnnotation = "weavec.count";
 /// library owner (a pointer the library keeps to a block its object owns:
 /// a container's buffer, a node's links); a store into it is a link.
 inline constexpr llvm::StringLiteral LinkAnnotation = "weavec.link";
+/// RFC 0058 amendment 20: the compiler's mark on a local of a class of the
+/// program with a member of a library's class that holds pointers of the
+/// program's (`std::pair<const User *, int>`): it stays in memory until the
+/// marks are made.
+inline constexpr llvm::StringLiteral HolderAnnotation = "weavec.holder";
 /// RFC 0058 amendment 3: the compiler's mark on a parameter of a library
 /// function that is a pointer or a reference to a class of the library,
 /// which the function's template does not write as one of its type
@@ -356,6 +361,8 @@ struct SafeUnit {
   /// RFC 0047 §6: the files that say WEAVEC_SAFE_FILE (by the hash of
   /// their FileID), and the offset where they say it.
   std::map<unsigned, unsigned> safeFiles;
+  /// Whether the unit's own source is one.
+  bool safeSource = false;
   /// RFC 0042 §10: each function the unit defines outside system headers,
   /// its tier (`safe`, `guarded`, `unsafe`; RFC 0043 amendment 17:
   /// `unsettled`), file and line.

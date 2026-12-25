@@ -1,6 +1,6 @@
 // The bytes of an object a safe function reaches through a reference or
 // `this` end where the object does, also when it is a caller's local in a
-// plain frame, with no redzone after it (RFC 0056, amendment 42); and so do
+// plain frame, with no redzone after it (RFC 0056, amendment 46); and so do
 // those of an address handed to the C library as a `sockaddr` (RFC 0047,
 // amendment 23).
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t

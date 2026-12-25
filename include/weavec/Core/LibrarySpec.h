@@ -255,10 +255,11 @@ struct LibraryEntry {
   /// first written argument is `t` (`memset`'s `fills(a1)`, `bzero`'s
   /// `fills(0)`), so that a fill with zero is known for one.
   std::optional<LibTerm> fills;
-  /// `permutes` (RFC 0051 amendment 18): the call only reorders the
-  /// elements of its first written argument (`qsort`): what it writes was
-  /// the object's own.
-  bool permutes = false;
+  /// `permutes(t)` (RFC 0051 amendment 18): the call only reorders the
+  /// elements, of `t` bytes each, of its first written argument (`qsort`'s
+  /// `permutes(a2)`): what it writes was the object's own, and whole objects
+  /// where the element is one (RFC 0054 amendment 23).
+  std::optional<LibTerm> permutes;
   // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
   std::vector<LibDisjoint> disjoint = {};
   /// `wide`: the row's strings end in a zero `wchar_t`, and `count` and
@@ -289,6 +290,17 @@ struct LibraryEntry {
 
   /// The parameter for argument `index`, or null for a variadic argument.
   [[nodiscard]] const LibraryParam *param(unsigned index) const noexcept;
+  /// The argument the call writes first: the one a field's limit and a
+  /// fortified form's object size are of (and no other).
+  [[nodiscard]] std::optional<unsigned> firstWritten() const noexcept;
+  /// The string argument the result, an integer, is a position in: no more
+  /// than its length (`strlen`, `strnlen`, and what a scan of the string
+  /// stopped at, `strcspn`), in the row's elements.
+  [[nodiscard]] std::optional<unsigned> stopsWithin() const noexcept;
+  /// Whether the row's wrapper takes a limit: some fortified form of the
+  /// row passes an object size, or the row says so (`wrapper(N, limit)`, a
+  /// buffer its caller gives without a size).
+  [[nodiscard]] bool wrapperTakesLimit() const noexcept;
 
   friend bool operator==(const LibraryEntry &, const LibraryEntry &) = default;
 };
