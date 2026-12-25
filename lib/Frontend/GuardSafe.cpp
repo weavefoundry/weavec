@@ -1657,7 +1657,7 @@ private:
     if (foundRoots.contains(value))
       return known[value] = ask(value);
     if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value)) {
-      const std::uint64_t size = *globalSize(global);
+      const std::uint64_t size = globalSize(global).value_or(0);
       constantSizes[value] = {.bytes = size, .mayBeNull = false};
       Bounds bounds{
           .lo = global,
@@ -1776,6 +1776,9 @@ private:
       bytes =
           builder.CreateSelect(builder.CreateIsNull(call),
                                llvm::ConstantInt::get(module.i64, 0), bytes);
+    } else if (callee == nullptr) {
+      // (`rooted` accepts no other call: it would have no bytes.)
+      bytes = llvm::ConstantInt::get(module.i64, 0);
     } else if (callee->result.kind == PointerBounds::Kind::Single) {
       // RFC 0042 §6: the single result of a function that is not typed is
       // checked against the shadow; a typed one's checked its return.

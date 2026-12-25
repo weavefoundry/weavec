@@ -285,14 +285,14 @@ static void pointersAt(clang::QualType type, std::uint64_t offset,
         ast.getTypeSizeInChars(array->getElementType()).getQuantity());
     for (std::uint64_t i = 0;
          i < array->getZExtSize() && out.size() < MaxResultPointers; ++i)
-      pointersAt(array->getElementType(), offset + i * stride, ast, out,
+      pointersAt(array->getElementType(), offset + (i * stride), ast, out,
                  depth + 1);
   } else if (const auto *record = type->getAsRecordDecl()) {
     const clang::ASTRecordLayout &layout =
         ast.getASTRecordLayout(record->getDefinition());
     for (const clang::FieldDecl *field : record->getDefinition()->fields())
       pointersAt(field->getType(),
-                 offset + layout.getFieldOffset(field->getFieldIndex()) / 8,
+                 offset + (layout.getFieldOffset(field->getFieldIndex()) / 8),
                  ast, out, depth + 1);
   }
 }
