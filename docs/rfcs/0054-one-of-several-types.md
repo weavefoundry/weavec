@@ -985,6 +985,11 @@ building it and from what S0 and the gates found. They override the body.
     NULL;` after both, or the return, is no `owner-leak`. What a function of
     the file leaves in the members of a union is known to its callers, as it is
     of fields. Test `test/Guards/union-shared-tag.c`.
+28. **A block of no bytes (§2.1).** `(unsigned char *)hooks.allocate(0)` stopped
+    with `bad-cast`: an empty block holds no `unsigned char`. For a scalar or a
+    pointer the runtime now answers 0 bytes, with which every access is
+    compared. A struct is still asked for whole. Test
+    `test/Guards/cast-empty.c`.
 
 ## Measured gates
 

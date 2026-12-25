@@ -504,8 +504,17 @@ uint64_t __weavec_rt_cast(const void *address,
       run = bounds.high - (uintptr_t)address;
       return run > target->size ? run : target->size;
     }
-  } else if (result == No)
+  } else if (result == No) {
+    /* RFC 0054 amendment 28: a block of no bytes (`malloc(0)` through a
+     * pointer) holds no scalar, and the accesses are compared with that. */
+    if ((target->flags & WeavecRtLayoutScalar) != 0) {
+      const struct weavecRtHeapObject block =
+          weavecRtHeapObjectAt((uintptr_t)address);
+      if (block.found && (uintptr_t)address - block.base == block.size)
+        return 0;
+    }
     badCast(address, target, site);
+  }
   /* Never less than the one object the conversion gives (section 2.1). */
   return result == Yes && run > target->size ? run : target->size;
 }
