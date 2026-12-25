@@ -5380,6 +5380,7 @@ public:
               report(at, rule, message, note, noteAt);
             },
             summaries, &fixes());
+        checkTaggedUnions(ast, *function, typeReport(), &fixes());
       }
     }
     owner.reset();
