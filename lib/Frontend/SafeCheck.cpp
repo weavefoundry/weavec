@@ -598,11 +598,11 @@ static const clang::Expr *arrayOf(const clang::Expr *e, clang::QualType type) {
       continue;
     }
     const clang::QualType given = e->getType();
-    const clang::QualType element =
-        given->isPointerType() ? given->getPointeeType()
-        : given->isArrayType()
-            ? clang::QualType(given->getArrayElementTypeNoTypeQual(), 0)
-            : clang::QualType();
+    clang::QualType element;
+    if (given->isPointerType())
+      element = given->getPointeeType();
+    else if (given->isArrayType())
+      element = clang::QualType(given->getArrayElementTypeNoTypeQual(), 0);
     return !element.isNull() && !llvm::isa<clang::ExplicitCastExpr>(e) &&
                    clang::ASTContext::hasSameUnqualifiedType(element, type)
                ? e
@@ -3754,7 +3754,7 @@ private:
                                  stated[0].name != NullTerminatedAnnotation)))
         return false;
     }
-    return ast.hasSameType(field, place);
+    return clang::ASTContext::hasSameType(field, place);
   }
 
   /// RFC 0042 amendment 29: the field whose address is argument `index` of a
@@ -3811,8 +3811,8 @@ private:
     if (const clang::ArrayType *array = ast.getAsArrayType(field))
       field = array->getElementType();
     if (!field->isPointerType() || field->getPointeeType()->isPointerType() ||
-        !ast.hasSameUnqualifiedType(field->getPointeeType(),
-                                    place->getPointeeType()))
+        !clang::ASTContext::hasSameUnqualifiedType(field->getPointeeType(),
+                                                   place->getPointeeType()))
       return false;
     const auto facts = annotationsOf(field, ast);
     return !hasAnnotation(facts, OwnedAnnotation) &&

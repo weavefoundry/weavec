@@ -329,7 +329,7 @@ struct Fixer {
   void everywhere(RuleFix &fix) {
     const llvm::StringRef fact = fix.fact;
     const llvm::StringRef kind = fact.rtrim('*');
-    if (fix.edits.empty() || !fix.declaration.starts_with("|") ||
+    if (fix.edits.empty() || !fix.declaration.starts_with('|') ||
         (kind != "owned" && kind != "escapes" && kind != "drops"))
       return;
     const std::string macro = "WEAVEC_" + kind.upper();

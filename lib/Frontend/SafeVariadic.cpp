@@ -67,14 +67,14 @@ using Report = std::function<void(clang::SourceLocation, llvm::StringRef,
                                   llvm::StringRef, llvm::StringRef)>;
 
 /// What a list may be at a point: a set of these.
-enum : std::uint8_t {
-  /// No value: declared, or ended.
-  Closed = 1,
-  /// Every argument is still to be read.
-  Ready = 2,
-  /// A call read it.
-  Spent = 4,
-};
+/// No value: declared, or ended.
+constexpr std::uint8_t Closed = 1;
+/// Every argument is still to be read.
+constexpr std::uint8_t Ready = 2;
+/// A call read it.
+constexpr std::uint8_t Spent = 4;
+/// Started, and not ended.
+constexpr unsigned Open = Ready | Spent;
 
 /// One use of a list, where the CFG evaluates it.
 struct Use {
@@ -84,9 +84,11 @@ struct Use {
   std::string callee;
 };
 
+} // namespace
+
 /// Whether `type` was written `va_list` (which is an array, a pointer or a
 /// struct, by the target).
-bool isList(clang::QualType type, const clang::ASTContext &ast) {
+static bool isList(clang::QualType type, const clang::ASTContext &ast) {
   while (true) {
     if (const auto *decayed = type->getAs<clang::DecayedType>())
       type = decayed->getOriginalType();
@@ -98,6 +100,8 @@ bool isList(clang::QualType type, const clang::ASTContext &ast) {
     type = alias->desugar();
   }
 }
+
+namespace {
 
 /// The function's own printf format, as its attribute says it: the format's
 /// parameter, and whether the arguments are the function's `...`
@@ -114,10 +118,12 @@ struct Reads {
   unsigned first = 0;
 };
 
+} // namespace
+
 /// What `function`'s attribute says, or the one that an error of the unit
 /// already asks for (amendment 29), so that a missing attribute is one error.
-std::optional<Reads> readsFormat(const clang::FunctionDecl &function,
-                                 const SafeUnit &unit) {
+static std::optional<Reads> readsFormat(const clang::FunctionDecl &function,
+                                        const SafeUnit &unit) {
   // (The attribute's own words for how a format is read, no function's name.)
   constexpr std::array<llvm::StringLiteral, 2> Kinds{"printf", "gnu_printf"};
   for (const auto *attribute : function.specific_attrs<clang::FormatAttr>())
@@ -134,13 +140,13 @@ std::optional<Reads> readsFormat(const clang::FunctionDecl &function,
 }
 
 /// A format attribute counts `this`, which has no parameter.
-unsigned hiddenParameters(const clang::FunctionDecl &function) {
+static unsigned hiddenParameters(const clang::FunctionDecl &function) {
   const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
   return method != nullptr && method->isImplicitObjectMemberFunction() ? 1 : 0;
 }
 
-std::optional<OwnFormat> ownFormat(const clang::FunctionDecl &function,
-                                   const SafeUnit &unit) {
+static std::optional<OwnFormat> ownFormat(const clang::FunctionDecl &function,
+                                          const SafeUnit &unit) {
   const std::optional<Reads> reads = readsFormat(function, unit);
   if (!reads)
     return std::nullopt;
@@ -150,6 +156,8 @@ std::optional<OwnFormat> ownFormat(const clang::FunctionDecl &function,
   return OwnFormat{.format = function.getParamDecl(index),
                    .ellipsis = reads->first != 0};
 }
+
+namespace {
 
 class Variadic : public clang::RecursiveASTVisitor<Variadic> {
 public:
@@ -397,7 +405,7 @@ private:
         const clang::DeclRefExpr *named = reference(expression);
         found = found || (named != nullptr && named->getDecl() == parameter);
       }
-      // NOLINTBEGIN(readability-identifier-naming)
+      // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
       bool VisitBinaryOperator(clang::BinaryOperator *op) {
         if (op->isAssignmentOp())
           lvalue(op->getLHS());
@@ -408,7 +416,7 @@ private:
           lvalue(op->getSubExpr());
         return true;
       }
-      // NOLINTEND(readability-identifier-naming)
+      // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     } finder(&parameter);
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     finder.TraverseStmt(const_cast<clang::Stmt *>(function.getBody()));
@@ -420,9 +428,9 @@ private:
   static std::uint8_t at(const State &state, const clang::VarDecl *list) {
     const auto found = state.find(list);
     // A list the function is given is ready at its entry.
-    return found != state.end()                  ? found->second
-           : llvm::isa<clang::ParmVarDecl>(list) ? Ready
-                                                 : Closed;
+    if (found != state.end())
+      return found->second;
+    return llvm::isa<clang::ParmVarDecl>(list) ? Ready : Closed;
   }
 
   /// What `use` makes of its list; an error when it may not be as the use
@@ -527,7 +535,7 @@ private:
         continue;
       for (const clang::VarDecl *list : lists)
         if (!llvm::isa<clang::ParmVarDecl>(list) &&
-            (at(state, list) & (Ready | Spent)) != 0 && !reported)
+            (at(state, list) & Open) != 0 && !reported)
           error(started.lookup(list),
                 "'" + list->getName().str() +
                     "' may not be ended when the function returns",
@@ -577,7 +585,8 @@ public:
             info.getArgKind(1) == clang::DiagnosticsEngine::ak_nameddecl;
     if (taken) {
       const auto *named =
-          // NOLINTNEXTLINE(performance-no-int-to-ptr): Clang's encoding.
+          // Clang's encoding.
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
           reinterpret_cast<const clang::NamedDecl *>(info.getRawArg(1));
       if (const auto *function =
               llvm::dyn_cast_or_null<clang::FunctionDecl>(named))

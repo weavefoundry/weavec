@@ -1584,8 +1584,8 @@ struct FixPlanner::Impl {
       const auto at = sigil(type, fact.depth);
       // (A name need not mean in a macro what it does where it is used.)
       return at &&
-             !(at->isMacroID() && !argument.empty() &&
-               !llvm::isDigit(argument.front())) &&
+             (!at->isMacroID() || argument.empty() ||
+              llvm::isDigit(argument.front())) &&
              after(*at, macroOf(fact, argument), out);
     };
     if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(target)) {
@@ -2082,7 +2082,7 @@ struct FixPlanner::Impl {
 
   /// The member, the global or the local (or the elements of one) that
   /// `lvalue` is.
-  std::optional<Slot> slotOf(const clang::Expr *lvalue) const {
+  static std::optional<Slot> slotOf(const clang::Expr *lvalue) {
     for (unsigned depth = 0;;) {
       const clang::Expr *e = lvalue->IgnoreParenCasts();
       if (const auto *subscript =
@@ -2134,7 +2134,7 @@ struct FixPlanner::Impl {
     bool leaves = false;
     for (const clang::Stmt *at = map.getParent(first); at != nullptr;
          under = at, at = map.getParent(at)) {
-      const auto found = llvm::find(above, at);
+      const auto *const found = llvm::find(above, at);
       if (found == above.end()) {
         if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(at))
           leaves = leaves || (!block->body_empty() &&
@@ -3226,7 +3226,9 @@ struct FixPlanner::Impl {
     if (depth > 6)
       return false;
     const auto both = [](std::optional<bool> a, std::optional<bool> b) {
-      return !a ? b : !b ? a : std::optional<bool>(*a && *b);
+      if (!a || !b)
+        return a ? a : b;
+      return std::optional<bool>(*a && *b);
     };
     const clang::Expr *e = value->IgnoreParenImpCasts();
     if (e->isNullPointerConstant(ast, clang::Expr::NPC_ValueDependentIsNotNull))
