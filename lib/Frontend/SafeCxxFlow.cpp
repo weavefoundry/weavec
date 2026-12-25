@@ -4259,10 +4259,12 @@ private:
   }
 
   /// §7: a view stored where it outlives the function's locals, or in the
-  /// object it points into.
+  /// object it points into. `pointer`: it is stored as a plain pointer,
+  /// which the rule of kept addresses reads (RFC 0048 §4).
   void storedOutside(const Value &target, const Value &source,
                      clang::SourceLocation at, const std::string &where,
-                     bool viewTarget, const std::string &fix = {}) {
+                     bool viewTarget, const std::string &fix = {},
+                     bool pointer = false) {
     const bool toThis = llvm::any_of(target.loans, [](const Loan &loan) {
       return loan.root.kind == RootKind::This;
     });
@@ -4373,7 +4375,74 @@ private:
               at, besideNote(loan, stored, where));
         return;
       }
+      // (What a constructor puts in its object is the object's borrow, which
+      // the caller follows.)
+      if (!viewTarget && !pointer &&
+          !(parameter != nullptr && toThis &&
+            llvm::isa<clang::CXXConstructorDecl>(&function)) &&
+          keptInside(loan, parameter, at, where))
+        return;
     }
+  }
+
+  /// RFC 0048, amendment 21: a struct, or a container, with a pointer into
+  /// the bytes of what a parameter or `this` refers to is stored in `where`,
+  /// which outlives the call: its address is kept (RFC 0048 §4 finds one
+  /// that is stored as a pointer).
+  bool keptInside(const Loan &loan, const clang::ParmVarDecl *parameter,
+                  clang::SourceLocation at, const std::string &where) {
+    if (loan.root.beyond || writtenAs != nullptr ||
+        kinds.keptAt.contains(kinds.lineOf(at)))
+      return false;
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    clang::QualType type;
+    if (loan.root.kind == RootKind::This && method != nullptr &&
+        !keepsObject(*method))
+      type = ast.getCanonicalTagType(method->getParent());
+    else if (parameter != nullptr && ownLocal(*parameter) &&
+             !keeps(parameter) && !function.isMain() &&
+             (parameter->getType()->isReferenceType() ||
+              parameter->getType()->isPointerType()))
+      type = parameter->getType()->getPointeeType();
+    else
+      return false;
+    if (CxxKinds::aliased(type->getAsCXXRecordDecl()) ||
+        !kinds.ownBytes(loan.root.field != nullptr ? loan.root.field->getType()
+                                                   : type,
+                        loan.depth))
+      return false;
+    if (emit)
+      kinds.want(
+          at, {.kind = Want::Kind::Escapes,
+               .declaration = parameter != nullptr
+                                  ? static_cast<const clang::Decl *>(parameter)
+                                  : &function,
+               .expression = nullptr,
+               .keeper = nullptr,
+               .subjects = {}});
+    error(at, rule::Escape,
+          (parameter != nullptr
+               ? "the address of '" + parameter->getNameAsString() + "'"
+               : std::string("'this'")) +
+              " is kept by " + where + ", and '" + function.getNameAsString() +
+              "' only borrows it",
+          at,
+          parameter != nullptr
+              ? "declare the parameter WEAVEC_ESCAPES (after its '*' or '&') "
+                "if '" +
+                    function.getNameAsString() +
+                    "' keeps it; a caller's local then lives in typed memory"
+              : "write WEAVEC_ESCAPES after the parameter list of '" +
+                    function.getNameAsString() + "'");
+    return true;
+  }
+
+  /// A member function that says it keeps its object, or of a class whose
+  /// objects others keep.
+  [[nodiscard]] bool keepsObject(const clang::CXXMethodDecl &method) const {
+    return CxxKinds::aliased(method.getParent()) ||
+           hasAnnotation(annotationsOf(method.getType(), ast),
+                         EscapesAnnotation);
   }
 
   /// RFC 0049, amendment 26: what an object keeps in `where`, of `type`, in
@@ -9410,9 +9479,15 @@ private:
       else
         // RFC 0052 §6: a class that borrows only through raw pointer
         // members keeps references (RFC 0044 §8), stored as a pointer is.
-        storedOutside(target, taken, call.at, spell(call.object, ast),
-                      /*viewTarget=*/viewOrErased(objectType(call)) ||
-                          onlyPolymorphic(objectType(call)));
+        storedOutside(
+            target, taken, call.at, spell(call.object, ast),
+            /*viewTarget=*/viewOrErased(objectType(call)) ||
+                onlyPolymorphic(objectType(call)),
+            {}, /*pointer=*/
+            llvm::all_of(call.arguments, [](const auto &argument) {
+              const clang::QualType given = argument.expression->getType();
+              return given->isPointerType() || given->isArithmeticType();
+            }));
     }
     // §7, received: a callable of a reference parameter kept inside a class
     // of the program (`entries.push_back({1, task})`).
@@ -10268,7 +10343,7 @@ private:
     keepWithin(flow, target, value);
     if (outside(target)) {
       storedOutside(target, value, binary.getOperatorLoc(), spell(left, ast),
-                    /*viewTarget=*/false);
+                    /*viewTarget=*/false, {}, /*pointer=*/true);
       switchingStore(value, binary.getOperatorLoc(), spell(left, ast),
                      left->getType()->getPointeeType());
     }
@@ -10576,7 +10651,8 @@ private:
         {.root = {.kind = RootKind::This, .field = field}, .depth = 0});
     storedOutside(target, value, initializer.getSourceLocation(),
                   "'" + field->getNameAsString() + "'",
-                  /*viewTarget=*/!type->isPointerType() && viewOrErased(type));
+                  /*viewTarget=*/!type->isPointerType() && viewOrErased(type),
+                  {}, /*pointer=*/type->isPointerType());
     if (type->isPointerType())
       switchingStore(value, initializer.getSourceLocation(),
                      "'" + field->getNameAsString() + "'",

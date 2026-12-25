@@ -922,6 +922,97 @@ public:
             }));
   }
 
+  /// Where RFC 0048 §4 found an address kept: each line, by its start.
+  llvm::DenseSet<clang::SourceLocation> keptAt;
+  [[nodiscard]] clang::SourceLocation lineOf(clang::SourceLocation at) const {
+    const clang::SourceManager &sources = ast.getSourceManager();
+    const auto [file, offset] = sources.getDecomposedExpansionLoc(at);
+    return sources.translateLineCol(file, sources.getLineNumber(file, offset),
+                                    1);
+  }
+
+  /// RFC 0048, amendment 21: whether what a borrow of depth `depth` into an
+  /// object of `type` points at may be in the object's own bytes: a member,
+  /// an element of an array, a short string's characters; not what it owns
+  /// in a block.
+  [[nodiscard]] bool ownBytes(clang::QualType type, unsigned depth) {
+    if (depth == 0)
+      return true;
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type)) {
+      type = array->getElementType();
+      if (--depth == 0)
+        return true;
+    }
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !isLibrary(*record))
+      return false;
+    if (core::LibrarySpec::shipped().classMember(qualifiedName(*record),
+                                                 "strings", "c_str"))
+      return depth == 1;
+    const auto has = [&](llvm::StringRef member) {
+      return !record->lookup(&ast.Idents.get(member)).empty();
+    };
+    if (has("allocator_type") || has("container_type") || apart(type) ||
+        shared(record))
+      return false;
+    if (erased(type))
+      return true;
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+    return specialization != nullptr && !pureView(type) &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return ownBytes(argument, depth - 1);
+                        });
+  }
+
+  /// Whether an object of `type` holds a `pointee` in its own bytes: as
+  /// `contains`, but not what a library class with an allocator keeps in
+  /// blocks, except a string's short characters; and what a library class
+  /// says as bytes (an older `std::variant` of a `pointee`) or erases, which
+  /// may be in it. `counts`: not among the members of such a class outside
+  /// a union (the size of a `std::list<std::size_t>` is no element).
+  [[nodiscard]] bool holdsInside(clang::QualType type, clang::QualType pointee,
+                                 bool counts = true, unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (clang::ASTContext::hasSameUnqualifiedType(type, pointee))
+      return counts;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || depth > Deepest)
+      return false;
+    record = record->getDefinition();
+    if (record == nullptr)
+      return false;
+    if (record->isUnion()) {
+      counts = true;
+    } else if (isLibrary(*record) &&
+               !record->lookup(&ast.Idents.get("allocator_type")).empty()) {
+      counts = false;
+    } else if (counts && isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      if (erased(type) ||
+          (specialization != nullptr &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return contains(argument, pointee);
+                        }) &&
+           (contains(type, ast.UnsignedCharTy) || contains(type, ast.CharTy))))
+        return true;
+    }
+    return llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return holdsInside(base.getType(), pointee, counts,
+                                             depth + 1);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return holdsInside(field->getType(), pointee, counts, depth + 1);
+           });
+  }
+
   /// Whether a `part` (a member, an element) made from one of `count`
   /// arguments, the one at `index`, of type `given`, taken by reference,
   /// can keep a borrow of that argument. A part of `given`'s own type is a

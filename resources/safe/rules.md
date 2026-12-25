@@ -989,7 +989,7 @@ struct Document {
 
 #### Functions that keep an address
 
-As in C, a function that keeps the address of what a parameter refers to says `WEAVEC_ESCAPES`. For `this`, write it after the parameter list. Handing the address to something else that keeps it, such as `push_back`, counts.
+As in C, a function that keeps the address of what a parameter refers to says `WEAVEC_ESCAPES`. For `this`, write it after the parameter list. Handing the address to something else that keeps it, such as `push_back`, counts. So does an address inside the object, such as an element of a `std::array` or the characters of a `std::string`, and an address in a struct that you store.
 
 ```cpp rejected
 struct Counter { long hits = 0; };

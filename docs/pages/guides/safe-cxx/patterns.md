@@ -321,6 +321,7 @@ If a kept callback needs the object it belongs to, pass that object as an argume
 The callbacks of an event loop post more work, or stop the loop. The loop gives itself to each callback, so none captures it. What else a callback changes is a `weavec::cell` that it shares:
 
 ```cpp accepted
+#include <iostream>
 #include <weavec/cell.h>
 
 class EventLoop {
