@@ -961,6 +961,17 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     fills or moves elements runs their class's code also when it is given
     pointers to them, or iterators whose class names a pointer (libc++'s).
     Test `test/Safe/cxx-steps.cpp`.
+55. **Nor does taking a place (D6).** `std::begin(v)`, `std::next(it)`,
+    `std::size(v)` and `std::ranges::end(v)` were still read as calls that
+    make or destroy elements, and ended every borrow into a global when the
+    elements' class had a constructor the program wrote. The table marks
+    these functions `reaches`: they return a place, a position or a number,
+    and run no code of the elements' class. Given an object of a class of
+    the program they call its `begin()`, which may change a global. A copy
+    or a move that the compiler wrote, of a class none of whose parts has a
+    copy, a move or a destructor the program wrote, changes no global
+    either: the class's other constructors do not run. Test
+    `test/Safe/cxx-steps-free.cpp`.
 
 ## Measured gates
 

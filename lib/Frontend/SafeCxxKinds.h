@@ -1610,6 +1610,52 @@ public:
     return held(programs, record, [&] { return computeRunsProgram(*record); });
   }
 
+  /// RFC 0053, amendment 55: copying, moving or destroying an object of
+  /// `type` runs a function the program wrote: the class's, a base's or a
+  /// member's. (Its other constructors do not run.)
+  [[nodiscard]] bool copyRunsProgram(clang::QualType type, unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || record->isLambda())
+      return false;
+    if (depth > 16)
+      return true;
+    const auto runs = [&](clang::QualType each) {
+      return copyRunsProgram(each, depth + 1);
+    };
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return specialization != nullptr &&
+             llvm::any_of(typeArguments(*specialization), runs);
+    }
+    const auto wrote = [](const clang::FunctionDecl *special) {
+      return special != nullptr && special->isUserProvided();
+    };
+    return wrote(record->getDestructor()) ||
+           llvm::any_of(record->ctors(),
+                        [&](const clang::CXXConstructorDecl *made) {
+                          return made->isCopyOrMoveConstructor() && wrote(made);
+                        }) ||
+           llvm::any_of(record->methods(),
+                        [&](const clang::CXXMethodDecl *method) {
+                          return (method->isCopyAssignmentOperator() ||
+                                  method->isMoveAssignmentOperator()) &&
+                                 wrote(method);
+                        }) ||
+           llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return runs(base.getType());
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return runs(field->getType());
+           });
+  }
+
   /// RFC 0053, amendment 54: a member function of an object of `type`, an
   /// iterator or a view of the library, runs nothing of the program: its
   /// class says which elements it leads to, not what it holds, unless one

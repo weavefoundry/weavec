@@ -2771,10 +2771,31 @@ private:
       type = type.getNonReferenceType();
       return type->isArithmeticType() || kinds.onlySteps(type);
     };
+    // (A copy or a conversion of an iterator.)
+    if (const auto *made =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(call.callee))
+      return isLibrary(*made) &&
+             llvm::all_of(call.arguments,
+                          [&](const Call::Argument &argument) {
+                            return plain(argument.expression->getType());
+                          }) &&
+             kinds.onlySteps(ast.getCanonicalTagType(made->getParent()));
+    // (`std::begin(v)`: of an array or a container of the library.)
+    const bool reaches = standardFunction(call, "reaches");
+    const auto range = [&](clang::QualType type) {
+      type = type.getNonReferenceType();
+      const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+      return type->isArrayType() || type->isPointerType() ||
+             (record != nullptr && isLibrary(*record) &&
+              !kinds.callsProgram(*record));
+    };
     const bool given =
         llvm::all_of(call.arguments, [&](const Call::Argument &argument) {
-          return plain(argument.expression->getType());
+          const clang::QualType type = argument.expression->getType();
+          return plain(type) || (reaches && range(type));
         });
+    if (given && reaches)
+      return true;
     if (!given)
       return false;
     if (call.object == nullptr)
@@ -2791,6 +2812,29 @@ private:
            !kinds.callsProgram(*record) &&
            (result->isReferenceType() || result->isPointerType() ||
             plain(result));
+  }
+
+  /// Amendment 55: a copy or a move the compiler wrote, of a class none of
+  /// whose parts is copied, moved or destroyed by a function of the program.
+  [[nodiscard]] bool onlyCopies(const clang::FunctionDecl &callee) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
+    const auto *made = llvm::dyn_cast<clang::CXXConstructorDecl>(&callee);
+    return method != nullptr && !method->isUserProvided() &&
+           ((made != nullptr && made->isCopyOrMoveConstructor()) ||
+            method->isCopyAssignmentOperator() ||
+            method->isMoveAssignmentOperator()) &&
+           !kinds.copyRunsProgram(ast.getCanonicalTagType(method->getParent()));
+  }
+
+  /// `std::begin(range)` of a class of the program calls its `begin()`.
+  [[nodiscard]] bool rangeOfProgram(const Call &call) {
+    return standardFunction(call, "reaches") &&
+           llvm::any_of(call.arguments, [](const Call::Argument &argument) {
+             const clang::CXXRecordDecl *record = argument.expression->getType()
+                                                      .getNonReferenceType()
+                                                      ->getAsCXXRecordDecl();
+             return record != nullptr && !isLibrary(*record);
+           });
   }
 
   [[nodiscard]] static clang::QualType objectType(const Call &call) {
@@ -8570,6 +8614,7 @@ private:
                      }) ||
         (call.method != nullptr && call.object != nullptr &&
          call.method->getOverloadedOperator() == clang::OO_Call &&
+         !standardFunction(call, "reaches") &&
          CxxKinds::anyCallable(objectType(call)));
     // RFC 0053 §7 (D6): a call of a function of the program may change any
     // global: a function or constructor it wrote, a call through a pointer
@@ -8578,16 +8623,18 @@ private:
     const bool program =
         call.callee == nullptr
             ? !constructs
-            : !isLibrary(*call.callee) || givenCallable ||
-                  (!onlyReaches(call) &&
-                   ((call.object != nullptr &&
-                     kinds.runsProgram(objectType(call))) ||
-                    llvm::any_of(call.arguments, [&](const Call::Argument &a) {
-                      const clang::QualType given = a.expression->getType();
-                      return kinds.runsProgram(given) ||
-                             (changesElements(call) &&
-                              kinds.leadsToProgram(given));
-                    })));
+            : !onlyCopies(*call.callee) &&
+                  (!isLibrary(*call.callee) || givenCallable ||
+                   rangeOfProgram(call) ||
+                   (!onlyReaches(call) &&
+                    ((call.object != nullptr &&
+                      kinds.runsProgram(objectType(call))) ||
+                     llvm::any_of(call.arguments, [&](const Call::Argument &a) {
+                       const clang::QualType given = a.expression->getType();
+                       return kinds.runsProgram(given) ||
+                              (changesElements(call) &&
+                               kinds.leadsToProgram(given));
+                     }))));
     if (program)
       changesGlobals(flow, call.at, call.callee);
     if (constructs)
