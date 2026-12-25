@@ -1779,14 +1779,18 @@ public:
     });
   }
 
-  /// The note of a kept callable's `escape` (RFC 0052 §9).
-  [[nodiscard]] static llvm::StringRef keptFix(bool sharedClass) {
-    return sharedClass
-               ? "capture '[weak = weak_from_this()]' and lock it in the body, "
-                 "so that the callable does not outlive the object it uses"
-               : "a kept callable owns what it uses: capture by value what "
-                 "the body needs, a 'std::shared_ptr' or 'std::weak_ptr' to "
-                 "the object, or take the object as the callable's argument";
+  /// The note of a kept callable's `escape` (RFC 0052 §9), which uses an
+  /// object of class `object` (as written; empty if it has no one class).
+  [[nodiscard]] static std::string keptFix(bool sharedClass,
+                                           const std::string &object) {
+    if (sharedClass)
+      return "capture '[weak = weak_from_this()]' and lock it in the body, "
+             "so that the callable does not outlive the object it uses";
+    return "a kept callable owns what it uses: capture by value what the body "
+           "needs, a 'std::shared_ptr' or 'std::weak_ptr' to the object, or "
+           "take the object as the callable's argument" +
+           (object.empty() || object.size() > 40 ? std::string()
+                                                 : " ('" + object + " &')");
   }
 
   /// The lambda an initializer makes, through the conversions to the type

@@ -166,6 +166,8 @@ struct Want {
   std::string aspect = {};
   std::string fact = {};
   std::string description = {};
+  /// Write: a header the text needs.
+  std::string header = {};
   // NOLINTEND(readability-redundant-member-init)
   bool macros = false;
   /// Write: the owners it was written for. Without one of them, it is taken

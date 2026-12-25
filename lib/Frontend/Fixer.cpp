@@ -472,10 +472,10 @@ struct Fixer {
     });
   }
 
-  /// Whether a directive of the file includes weavec.h, itself or, to
+  /// Whether a directive of the file includes `wanted`, itself or, to
   /// `depth`, by a header beside the file.
-  static bool includesWeaveC(const std::string &file, llvm::StringRef text,
-                             unsigned depth = 4) {
+  static bool includes(const std::string &file, llvm::StringRef text,
+                       llvm::StringRef wanted, unsigned depth = 4) {
     for (llvm::StringRef line : llvm::split(text, '\n')) {
       line = line.trim();
       if (!line.consume_front("#"))
@@ -484,7 +484,10 @@ struct Fixer {
       if (!line.consume_front("include"))
         continue;
       line = line.ltrim();
-      if (line.starts_with("<weavec.h>") || line.starts_with("\"weavec.h\""))
+      if (line.size() > wanted.size() + 1 &&
+          (line.front() == '<' || line.front() == '"') &&
+          line.substr(1).starts_with(wanted) &&
+          (line[wanted.size() + 1] == '>' || line[wanted.size() + 1] == '"'))
         return true;
       if (depth == 0 || !line.consume_front("\""))
         continue;
@@ -493,7 +496,7 @@ struct Fixer {
                               line.take_until([](char c) { return c == '"'; }));
       if (auto read = llvm::MemoryBuffer::getFile(header);
           read &&
-          includesWeaveC(header.str().str(), (*read)->getBuffer(), depth - 1))
+          includes(header.str().str(), (*read)->getBuffer(), wanted, depth - 1))
         return true;
     }
     return false;
@@ -504,6 +507,7 @@ struct Fixer {
                               unsigned round) {
     std::map<std::string, std::vector<std::pair<unsigned, Inserted>>> byFile;
     std::set<std::string> include;
+    std::map<std::string, std::set<std::string>> headers;
     for (const auto &[key, fix] : fixes)
       for (const FixEdit &edit : fix.edits) {
         byFile[edit.file].push_back({edit.offset,
@@ -513,6 +517,8 @@ struct Fixer {
                                       .removed = edit.removed}});
         if (edit.needsInclude)
           include.insert(edit.file);
+        if (!edit.header.empty())
+          headers[edit.file].insert(edit.header);
       }
     std::set<std::string> changed;
     for (auto &[file, edits] : byFile) {
@@ -526,8 +532,15 @@ struct Fixer {
                a.second.removed == b.second.removed;
       };
       edits.erase(std::ranges::unique(edits, same).begin(), edits.end());
-      if (include.contains(file) && !includesWeaveC(file, texts[file]))
-        edits.push_back({includeAt(texts[file], edits.front().first),
+      const unsigned first = edits.front().first;
+      for (const std::string &header : headers[file])
+        if (!includes(file, texts[file], header))
+          edits.push_back({includeAt(texts[file], first),
+                           {.offset = 0,
+                            .text = "#include <" + header + ">\n",
+                            .key = header + "@" + std::to_string(round)}});
+      if (include.contains(file) && !includes(file, texts[file], "weavec.h"))
+        edits.push_back({includeAt(texts[file], first),
                          {.offset = 0,
                           .text = "#include <weavec.h>\n",
                           .key = "include@" + std::to_string(round)}});
@@ -782,10 +795,11 @@ struct Fixer {
     for (const std::string &file : ready()) {
       if (!load(file) || !unchanged(file) || marks(texts[file]))
         continue;
-      const std::string text = std::string(includesWeaveC(file, texts[file])
-                                               ? ""
-                                               : "#include <weavec.h>\n") +
-                               "WEAVEC_SAFE_FILE\n";
+      const std::string text =
+          std::string(includes(file, texts[file], "weavec.h")
+                          ? ""
+                          : "#include <weavec.h>\n") +
+          "WEAVEC_SAFE_FILE\n";
       insert(file, {{includeAt(texts[file]),
                      {.offset = 0, .text = text, .key = "mark"}}});
       marked.push_back(file);

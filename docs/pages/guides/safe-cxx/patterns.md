@@ -316,6 +316,46 @@ void wire(Button &button, std::shared_ptr<int> clicks) {
 
 If a kept callback needs the object it belongs to, pass that object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
 
+### An event loop
+
+The callbacks of an event loop post more work, or stop the loop. The loop gives itself to each callback, so none captures it. What else a callback changes is a `weavec::cell` that it shares:
+
+```cpp accepted
+#include <weavec/cell.h>
+
+class EventLoop {
+public:
+  using Callback = std::function<void(EventLoop &)>;
+  void post(Callback callback) { ready_.push_back(std::move(callback)); }
+  void stop() { stopped_ = true; }
+  void run() {
+    while (!ready_.empty() && !stopped_) {
+      Callback next = std::move(ready_.front());
+      ready_.pop_front();
+      next(*this);
+    }
+  }
+
+private:
+  std::deque<Callback> ready_;
+  bool stopped_ = false;
+};
+
+int main() {
+  EventLoop loop;
+  const auto log = std::make_shared<weavec::cell<std::vector<std::string>>>();
+  loop.post([log](EventLoop &l) {
+    log->write()->push_back("first");
+    l.post([log](EventLoop &again) {
+      log->write()->push_back("second");
+      again.stop();
+    });
+  });
+  loop.run();
+  std::cout << log->read()->size() << '\n';
+}
+```
+
 ## Shared objects
 
 `std::shared_ptr<const T>` shares an object that nobody changes, and the rules cover it completely.

@@ -1594,13 +1594,13 @@ private:
     const std::string what = kinds.keptCapture(*lambda);
     if (what.empty())
       return;
-    report(
-        field.getLocation(), "escape",
-        "the callable that initializes '" + field.getNameAsString() +
-            "' is kept by it and captures " + what,
-        lambda->getBeginLoc(),
-        CxxKinds::keptFix(what == "'this'" && CxxKinds::sharesFromThis(&record))
-            .str());
+    report(field.getLocation(), "escape",
+           "the callable that initializes '" + field.getNameAsString() +
+               "' is kept by it and captures " + what,
+           lambda->getBeginLoc(),
+           CxxKinds::keptFix(
+               what == "'this'" && CxxKinds::sharesFromThis(&record),
+               what == "'this'" ? record.getNameAsString() : std::string()));
   }
 
   /// RFC 0047 §5.2 (K): an aliased class owns no storage that changes type

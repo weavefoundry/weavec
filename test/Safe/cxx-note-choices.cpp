@@ -31,7 +31,7 @@ void share(const std::shared_ptr<Env> &env) {
   env->values.clear();
   // CHECK: 'env->values' is reached through a 'std::shared_ptr'
   // CHECK-NOT: note: choice
-  // CHECK: note: put what changes in a 'weavec::cell<std::map<std::string, Value>>' (weavec/cell.h), whose write() checks when it runs; or replace the whole object
+  // CHECK: note: share it as a 'std::shared_ptr<weavec::cell<Env>>' (weavec/cell.h): 'env->write()->values' changes it and 'env->read()' reads it, which is checked when it runs; or replace the whole object
 }
 class WEAVEC_ALIASED Kept {
   Value value_;

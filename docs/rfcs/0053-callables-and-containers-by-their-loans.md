@@ -1013,8 +1013,8 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     `x`, though the container had taken the object. An owning pointer (the
     table's `apart`) made for a call is empty afterwards when it is moved into
     another, added to a container of them (`takes`), or given by value to a
-    function whose body, checked in this unit, first hands it on so on every
-    way through. Inside a `try` it is not known. `std::swap(p, q)` (the
+    function whose body, checked in this unit, hands it on, on every
+    way through it. Inside a `try` it is not known. `std::swap(p, q)` (the
     table's `swaps`) and an addition of a `P` to a container of them run only
     the moves, copies and destructor of `P`: where the program wrote none of
     those, a constructor of its own (`explicit P(std::string)`) no longer

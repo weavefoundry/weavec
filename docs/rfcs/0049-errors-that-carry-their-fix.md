@@ -1223,6 +1223,56 @@ building it and from what the gates found. They override the body.
     The edit is made where the macro writes the `*`, which holds for each use
     of it, unless the fact names something (`WEAVEC_COUNTED_BY(len)`). Test
     `test/Driver/safe-fix-macro.c`.
+24. **`call-alias` says what to pass (§3.3).** The rejections by design were
+    read by an agent that wrote ordinary C++ (an event loop, a cache, an
+    observer) and did not know the form the rules accept, as "copy what the
+    call needs into a local first" is no help for a callback that captures
+    the loop it is posted to. The note is now made from the call:
+    - A callable that reaches the object it is passed beside, or to: the
+      parameter that takes the capture's place, the type the keeper takes
+      then, and who calls it with what (`give the callback a parameter
+      'EventLoop &' in place of the capture: 'post' takes a
+      'std::function<void(EventLoop &)>', …`). The kept callable's `escape`
+      names the same parameter. The follow-on error that the object then
+      points into its own member is not reported after it.
+    - An iterator: the element's key (`it->first`) in a container with keys,
+      its index in one without.
+    - A reference or a view that the callee only reads, of a type whose copy
+      owns all it holds: the fix is that copy, `std::string(v[0])`, likely, as
+      the program may have wanted the changed value.
+    - Anything else: leave the argument out and find it again, or take less
+      than the whole object.
+    Tests `test/Safe/cxx-accepted-forms.cpp` (the notes),
+    `cxx-accepted-forms-used.cpp` (each form, accepted and run),
+    `test/Driver/safe-fix-cell.cpp`.
+25. **`owner-path` through a `std::shared_ptr` says the cell (§3.3).** The
+    note spells the shared type with the cell (RFC 0060) and the expression
+    with `write()` and `read()`. For a class that makes pointers to itself
+    (`std::enable_shared_from_this`), whose object cannot be in a cell, it
+    names the members to make cells instead. For a local that
+    `std::make_shared<T>()` made and `auto` declares, every use of which, in
+    the function and in the lambdas that copy it, is a `->` or a `*`, the
+    whole edit is a fix, likely, as a `write()` during a `read()` stops the
+    program: the cell in the type, `->write()` where the value is changed,
+    `->read()` where it is read (a `const` member, an accessor whose result
+    is read, a member that is loaded), a reader in the `init` of a range-based
+    `for`. None is proposed where a borrow of the value outlives its statement
+    (`const auto &n = t->name;`), where one statement writes it and uses it
+    again, or where a loop over it writes it. An edit may say a header it
+    needs beside `weavec.h` (`header`, in the ledger too, where there is one),
+    which the fixer includes once. Test `test/Driver/safe-fix-cell.cpp`.
+26. **A view kept beside its owner (`escape`).** What to keep instead, from
+    what the view points into: where the text is, and the view made when it
+    is asked for, in a string (the table's `strings`); an index, or a start
+    and a size, in what counts its elements (`counts`); a copy that owns its
+    text, for a view of an element's string; a key in anything else; what the
+    callable needs by value, for a callable. A local returned with such a
+    view in it gets the same note, not "take it as a parameter". Test
+    `test/Safe/cxx-accepted-forms.cpp`.
+
+    _Measured._ Three programs that the rules reject by design (an event
+    loop, an observer, a tree with weak parents), changed only as their notes
+    say, have no error and print what they printed; `weavec fix` alone does it for the observer.
 
 ## Measured gates
 
