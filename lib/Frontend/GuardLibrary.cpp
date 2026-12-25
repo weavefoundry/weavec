@@ -1033,7 +1033,7 @@ static void guardReferences(ModuleContext &module, llvm::CallBase &call,
       continue;
     // RFC 0045 §4: a reference a fast unit's code was given is believed
     // here as it is where the code accesses it.
-    llvm::Function &function = *call.getFunction();
+    const llvm::Function &function = *call.getFunction();
     const bool believed = believedAccess(module, function, pointer, bytes);
     const unsigned record = module.row(
         function, call.getDebugLoc(), ("call:" + callee.getName()).str(), bytes,

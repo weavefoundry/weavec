@@ -3119,16 +3119,65 @@ private:
                 (maybe ? "may have been " : "was ") +
                 described(state.how, state.cause),
             locationOf(state.cause),
-            std::string(state.how == How::Released ? "released" : "moved") +
-                " here; use it before this, or keep what you need from it in a "
-                "local first",
-            heldWant(flow, located, state, at));
+            releasedAgain(state, at)
+                ? "'" + calleeName(*llvm::cast<clang::CallExpr>(state.cause)) +
+                      "' takes '" + spelled +
+                      "' whatever it returns: release it there where it "
+                      "fails, and not here"
+                : std::string(state.how == How::Released ? "released"
+                                                         : "moved") +
+                      " here; use it before this, or keep what you need from "
+                      "it in a local first",
+            releasedAgain(state, at) ? againWant(state, at)
+                                     : heldWant(flow, located, state, at));
     } else {
       return;
     }
     // One error per move: the place says nothing more.
     state.bits = StateNull;
     state.pending = nullptr;
+  }
+
+  /// The release that `at`, an owner a call took on every path here, is given
+  /// to, and nothing else: `if (push(v, key) != 0) { free(key); … }`.
+  [[nodiscard]] const clang::CallExpr *
+  releasedAgain(const OwnerState &state, const clang::Expr *at) const {
+    if (state.bits != StateMoved || state.how == How::Released ||
+        !llvm::isa_and_nonnull<clang::CallExpr>(state.cause))
+      return nullptr;
+    const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(
+        parents.getParentIgnoreParenCasts(at));
+    return call != nullptr && call != state.cause && releasedBy(call) != nullptr
+               ? call
+               : nullptr;
+  }
+
+  /// The fix of a second release: without it, the function that took the
+  /// owner is the one that releases it.
+  [[nodiscard]] std::optional<Want> againWant(const OwnerState &state,
+                                              const clang::Expr *at) const {
+    const clang::CallExpr *release = releasedAgain(state, at);
+    if (release == nullptr || release->getBeginLoc().isMacroID() ||
+        release->getEndLoc().isMacroID() ||
+        !llvm::isa_and_nonnull<clang::CompoundStmt>(parents.getParent(release)))
+      return std::nullopt;
+    const std::optional<clang::Token> semicolon = clang::Lexer::findNextToken(
+        release->getEndLoc(), ast.getSourceManager(), ast.getLangOpts());
+    if (!semicolon || semicolon->isNot(clang::tok::semi))
+      return std::nullopt;
+    const std::string spelled = text(release) + ";";
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.level = "likely";
+    wanted.aspect = "removal";
+    wanted.fact = "removal";
+    wanted.removal = clang::CharSourceRange::getTokenRange(
+        release->getBeginLoc(), semicolon->getLocation());
+    wanted.description =
+        "remove '" + spelled + "'; '" +
+        calleeName(*llvm::cast<clang::CallExpr>(state.cause)) +
+        "' releases it";
+    return wanted;
   }
 
   /// The fix of a use of an owner that was moved into a local, which still
