@@ -2338,10 +2338,10 @@ private:
       value.kind = cast->getCastKind() == clang::CK_LValueToRValue
                        ? Value::Kind::Load
                        : Value::Kind::Address;
-      if (!value.place.known)
+      if (!value.place.known) {
         value.kind = Value::Kind::Other;
-      else if (standing && !(value.place.place == standing->first) &&
-               standing->first.covers(value.place.place)) {
+      } else if (standing && !(value.place.place == standing->first) &&
+                 standing->first.covers(value.place.place)) {
         Place place = standing->second;
         place.path.append(
             value.place.place.path.begin() +
@@ -3528,8 +3528,41 @@ private:
                });
   }
 
+  /// Whether a block that the owners in a `type` lead to may hold a `record`.
+  [[nodiscard]] bool leadsTo(clang::QualType type,
+                             const clang::RecordDecl *record) const {
+    // What to look at, and whether it stands in such a block.
+    std::set<std::pair<const clang::RecordDecl *, bool>> seen;
+    llvm::SmallVector<std::pair<clang::QualType, bool>, 8> left = {
+        {type, false}};
+    while (!left.empty()) {
+      const auto [next, block] = left.pop_back_val();
+      if (const auto *array = ast.getAsArrayType(next)) {
+        left.emplace_back(array->getElementType(), block);
+        continue;
+      }
+      if (isOwnerType(next))
+        left.emplace_back(next->getPointeeType(), true);
+      if (block && (next->isVoidType() || next->isIncompleteType()))
+        return true;
+      const clang::RecordDecl *found = next->getAsRecordDecl();
+      if (found == nullptr)
+        continue;
+      found = llvm::cast<clang::RecordDecl>(found->getCanonicalDecl());
+      if (block && found == record)
+        return true;
+      if (found->getDefinition() != nullptr &&
+          seen.emplace(found, block).second)
+        for (const clang::FieldDecl *field : found->getDefinition()->fields())
+          left.emplace_back(field->getType(), block);
+    }
+    return false;
+  }
+
   /// §5 rule 2: an owner the function does not name exactly: every borrow
-  /// below the same root ends but those it was reached through.
+  /// below the same root ends but those it was reached through, and those to
+  /// a struct with owners that no block it leads to holds: `struct entry *e =
+  /// m->entries;` stays as `e[i] = e[j]` moves an entry's strings.
   void endUnnamed(Flow &flow, const Located &located, How how,
                   const clang::Stmt *by) {
     llvm::SmallVector<const clang::VarDecl *, 4> roots{located.place.root};
@@ -3549,10 +3582,19 @@ private:
           return found != flow.borrows.end() && !found->second.isLoose() &&
                  !found->second.anchors.empty();
         });
-    eachBorrow(flow, [&](const clang::VarDecl *variable, const Place *,
+    eachBorrow(flow, [&](const clang::VarDecl *variable, const Place *view,
                          BorrowState &borrow) {
       if (llvm::is_contained(located.through, variable) ||
           (borrow.from && apart(*borrow.from, located.place)))
+        return;
+      if (const clang::RecordDecl *record =
+              view != nullptr || !variable->getType()->isPointerType()
+                  ? nullptr
+                  : variable->getType()->getPointeeType()->getAsRecordDecl();
+          record != nullptr &&
+          holdsOwners(variable->getType()->getPointeeType()) &&
+          !leadsTo(located.type,
+                   llvm::cast<clang::RecordDecl>(record->getCanonicalDecl())))
         return;
       if (bounded && !borrow.isLoose()) {
         for (const Anchor &anchor : borrow.anchors)
@@ -6407,11 +6449,459 @@ private:
     return false;
   }
 
+  /// The variable that names `base`, if no function called meanwhile can reach
+  /// what it leads to but through what it is given: not a global.
+  [[nodiscard]] bool ownArray(const clang::Expr *base) const {
+    llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
+    while (true) {
+      base = base->IgnoreParenCasts();
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(base)) {
+        base = member->getBase();
+        continue;
+      }
+      if (const auto *element =
+              llvm::dyn_cast<clang::ArraySubscriptExpr>(base)) {
+        base = element->getBase();
+        continue;
+      }
+      if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(base);
+          unary != nullptr && (unary->getOpcode() == clang::UO_Deref ||
+                               unary->getOpcode() == clang::UO_AddrOf)) {
+        base = unary->getSubExpr();
+        continue;
+      }
+      const clang::VarDecl *variable = variableOf(base);
+      if (variable == nullptr || !variable->hasLocalStorage() ||
+          !seen.insert(variable).second)
+        return false;
+      if (llvm::isa<clang::ParmVarDecl>(variable))
+        return !reassigned.contains(variable);
+      if (!variable->getType()->isPointerType() || isOwnerVariable(*variable))
+        return true;
+      // (`T **a = h->items;`, which is given nothing else.)
+      if (variable->getInit() == nullptr || addressed.contains(variable))
+        return false;
+      bool again = false;
+      forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+        const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+        again = again || (assign != nullptr && assign->isAssignmentOp() &&
+                          variableOf(assign->getLHS()) == variable);
+      });
+      if (again)
+        return false;
+      base = variable->getInit();
+    }
+  }
+
+  /// Whether `call` can neither change an owner that its arguments lead to nor
+  /// take one over.
+  [[nodiscard]] bool changesNone(const clang::CallExpr &call) {
+    if (const clang::FunctionDecl *callee = call.getDirectCallee();
+        callee != nullptr && callee->isNoReturn())
+      return true;
+    const auto owns = [&](clang::QualType type) {
+      return isOwnerType(type) || holdsOwners(type);
+    };
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const clang::QualType actual =
+          call.getArg(i)->IgnoreParenCasts()->getType();
+      clang::QualType type = parameterType(call, i);
+      if (type.isNull())
+        type = actual;
+      if (type->isRecordType() ? holdsOwners(type)
+                               : effectOf(call, i) != Effect::Borrow)
+        return false;
+      if (!type->isPointerType() || type->isFunctionPointerType() ||
+          type->getPointeeType().isConstQualified())
+        continue;
+      clang::QualType reached = type->getPointeeType();
+      if (actual->isPointerType())
+        reached = actual->getPointeeType();
+      else if (const auto *array = ast.getAsArrayType(actual))
+        reached = array->getElementType();
+      if (type->isVoidPointerType()
+              ? owns(reached)
+              : owns(type->getPointeeType()) && mayChange(call, i))
+        return false;
+    }
+    return true;
+  }
+
+  /// Whether a cast in `e` makes a number smaller: `(unsigned char)j`.
+  [[nodiscard]] bool narrows(const clang::Expr *e) const {
+    bool found = false;
+    forEachStatement(e, [&](const clang::Stmt *each) {
+      const auto *cast = llvm::dyn_cast<clang::ExplicitCastExpr>(each);
+      found = found || (cast != nullptr && ast.getTypeSize(cast->getType()) <
+                                               ast.getTypeSize(ast.IntTy));
+    });
+    return found;
+  }
+
+  /// Whether two indexes are one number, as written.
+  [[nodiscard]] bool sameIndex(const clang::Expr *a,
+                               const clang::Expr *b) const {
+    if (a->HasSideEffects(ast) || b->HasSideEffects(ast) || narrows(a) ||
+        narrows(b))
+      return false;
+    Linear first;
+    Linear second;
+    return sameSlot(a, b) || (addLinear(first, a, 1) &&
+                              addLinear(second, b, 1) && equal(first, second));
+  }
+
+  /// Whether `statement` leaves in `index` what `from`, an index, was before
+  /// it: `i = (i - 1) / 2`, `i /= 2`, `--i`.
+  [[nodiscard]] bool stepsTo(const clang::Stmt *statement,
+                             const clang::VarDecl *index,
+                             const clang::Expr *from) const {
+    const auto *e = llvm::dyn_cast_or_null<clang::Expr>(statement);
+    if (e == nullptr)
+      return false;
+    e = e->IgnoreParenImpCasts();
+    from = from->IgnoreParenImpCasts();
+    Linear source;
+    if (narrows(e) || narrows(from))
+      return false;
+    const bool linear = addLinear(source, from, 1);
+    Linear next;
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e)) {
+      if (!unary->isIncrementDecrementOp() ||
+          variableOf(unary->getSubExpr()) != index)
+        return false;
+      next.constant = unary->isIncrementOp() ? 1 : -1;
+      addTerm(next, unary->getSubExpr()->IgnoreParenImpCasts(), 1);
+      return linear && equal(next, source);
+    }
+    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(e);
+    if (assign == nullptr || !assign->isAssignmentOp() ||
+        variableOf(assign->getLHS()) != index ||
+        assign->getRHS()->HasSideEffects(ast))
+      return false;
+    const clang::Expr *value = assign->getRHS()->IgnoreParenImpCasts();
+    if (assign->getOpcode() == clang::BO_Assign)
+      return sameIndex(value, from);
+    const clang::BinaryOperatorKind kind =
+        clang::BinaryOperator::getOpForCompoundAssignment(assign->getOpcode());
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(from);
+        binary != nullptr && binary->getOpcode() == kind &&
+        variableOf(binary->getLHS()->IgnoreParenImpCasts()) == index &&
+        sameSlot(binary->getRHS(), value))
+      return true;
+    addTerm(next, assign->getLHS()->IgnoreParenImpCasts(), 1);
+    return linear && (kind == clang::BO_Add || kind == clang::BO_Sub) &&
+           addLinear(next, value, kind == clang::BO_Add ? 1 : -1) &&
+           equal(next, source);
+  }
+
+  /// Amendment 52: `a[i] = a[e]; i = e;` in a loop, the sift of a binary heap
+  /// and an insertion sort: `a[i]` is the one element that is there twice at
+  /// the head of the loop and after it. Nothing in the loop reads or changes
+  /// it, takes an element over, or leaves the function.
+  [[nodiscard]] std::optional<Shift> holeOf(const clang::Expr *slot,
+                                            const clang::Stmt *by) {
+    const auto *first =
+        llvm::dyn_cast<clang::ArraySubscriptExpr>(slot->IgnoreParenImpCasts());
+    const auto *taken = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
+    if (first == nullptr || taken == nullptr)
+      return std::nullopt;
+    const clang::Expr *base = first->getBase();
+    const clang::VarDecl *index = nullptr;
+    // The element that a move fills, and the one it takes.
+    using Pair = std::pair<const clang::ArraySubscriptExpr *,
+                           const clang::ArraySubscriptExpr *>;
+    const auto movedBy = [&](const clang::Stmt *statement) -> Pair {
+      const auto *move = llvm::dyn_cast<clang::BinaryOperator>(statement);
+      if (move == nullptr || move->getOpcode() != clang::BO_Assign)
+        return {};
+      const auto *to = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+          move->getLHS()->IgnoreParenImpCasts());
+      const auto *from = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+          move->getRHS()->IgnoreParenImpCasts());
+      if (to == nullptr || from == nullptr || to->HasSideEffects(ast) ||
+          from->HasSideEffects(ast) || !sameSlot(to->getBase(), base) ||
+          !sameSlot(from->getBase(), base) ||
+          (index != nullptr &&
+           variableOf(to->getIdx()->IgnoreParenImpCasts()) != index))
+        return {};
+      return {to, from};
+    };
+    const Pair move = movedBy(taken);
+    if (move.second != first)
+      return std::nullopt;
+    index = variableOf(move.first->getIdx()->IgnoreParenImpCasts());
+    if (index == nullptr || !index->hasLocalStorage() ||
+        addressed.contains(index) || !index->getType()->isIntegerType() ||
+        ast.getTypeSize(index->getType()) < ast.getTypeSize(ast.IntTy))
+      return std::nullopt;
+
+    const clang::Stmt *loop = parents.getParent(taken);
+    while (llvm::isa_and_nonnull<clang::CompoundStmt, clang::IfStmt>(loop))
+      loop = parents.getParent(loop);
+    const clang::Stmt *body = nullptr;
+    const clang::Expr *increment = nullptr;
+    if (const auto *counted = llvm::dyn_cast_or_null<clang::ForStmt>(loop)) {
+      body = counted->getBody();
+      increment = counted->getInc();
+    } else if (const auto *whileLoop =
+                   llvm::dyn_cast_or_null<clang::WhileStmt>(loop)) {
+      body = whileLoop->getBody();
+    } else if (const auto *doLoop =
+                   llvm::dyn_cast_or_null<clang::DoStmt>(loop)) {
+      body = doLoop->getBody();
+    } else {
+      return std::nullopt;
+    }
+
+    llvm::DenseSet<const clang::ValueDecl *> names;
+    forEachStatement(base, [&](const clang::Stmt *each) {
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        names.insert(reference->getDecl());
+      else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each))
+        names.insert(field->getMemberDecl());
+    });
+    const auto element =
+        [&](const clang::Stmt *each) -> const clang::ArraySubscriptExpr * {
+      const auto *found = llvm::dyn_cast<clang::ArraySubscriptExpr>(each);
+      return found != nullptr && sameSlot(found->getBase(), base) ? found
+                                                                  : nullptr;
+    };
+    const auto atHole = [&](const clang::ArraySubscriptExpr &found) {
+      return variableOf(found.getIdx()->IgnoreParenCasts()) == index;
+    };
+    // An assignment that moves no element of the array: of a number, or
+    // between two elements of another array beside it.
+    const auto beside = [&](const clang::BinaryOperator &assign) {
+      const clang::Expr *to = assign.getLHS()->IgnoreParenImpCasts();
+      const clang::ValueDecl *name = nullptr;
+      if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(to))
+        name = lastName(subscript->getBase());
+      else
+        name = lastName(to);
+      if (name == nullptr || names.contains(name))
+        return false;
+      if (to->getType()->isArithmeticType() || to->getType()->isEnumeralType())
+        return true;
+      const auto *from = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+          assign.getRHS()->IgnoreParenImpCasts());
+      const clang::ValueDecl *other =
+          from == nullptr ? nullptr : lastName(from->getBase());
+      return assign.getOpcode() == clang::BO_Assign &&
+             llvm::isa<clang::ArraySubscriptExpr>(to) && other != nullptr &&
+             !names.contains(other);
+    };
+
+    // Each move is followed by its step. (`a[i] = a[p]; a[i]->at = i; i = p;`:
+    // the element is whole between them, and `a[p]` is the one that is not.)
+    bool increments = false;
+    llvm::DenseSet<const clang::Stmt *> filled;
+    llvm::DenseSet<const clang::Stmt *> steps;
+    const auto stepAfter = [&](const clang::Stmt *at, const Pair &moved) {
+      const auto *from = moved.second->getIdx();
+      const clang::Stmt *parent = parents.getParent(at);
+      const auto *block = llvm::dyn_cast_or_null<clang::CompoundStmt>(parent);
+      if (block != nullptr)
+        for (const clang::Stmt *next : llvm::make_range(
+                 std::next(llvm::find(block->body(), at)), block->body_end())) {
+          if (stepsTo(next, index, from)) {
+            steps.insert(llvm::cast<clang::Expr>(next)->IgnoreParenImpCasts());
+            return true;
+          }
+          const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next);
+          if (assign == nullptr || !assign->isAssignmentOp() ||
+              variableOf(assign->getLHS()) != nullptr || !beside(*assign))
+            return false;
+          bool apart = true;
+          llvm::SmallVector<const clang::Stmt *, 4> whole;
+          forEachStatement(assign, [&](const clang::Stmt *each) {
+            if (const auto *found = element(each)) {
+              apart = apart && atHole(*found);
+              whole.push_back(found);
+            }
+            const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
+            const auto *inner = llvm::dyn_cast<clang::BinaryOperator>(each);
+            apart = apart && !llvm::isa<clang::CallExpr>(each) &&
+                    (unary == nullptr || !unary->isIncrementDecrementOp()) &&
+                    (inner == nullptr || inner == assign ||
+                     !inner->isAssignmentOp());
+          });
+          // (What names the element that the move took is as it was.)
+          forEachStatement(from, [&](const clang::Stmt *each) {
+            const auto *member = llvm::dyn_cast<clang::MemberExpr>(each);
+            apart = apart &&
+                    (member == nullptr ||
+                     member->getMemberDecl() != lastName(assign->getLHS()));
+          });
+          if (!apart)
+            return false;
+          filled.insert(whole.begin(), whole.end());
+        }
+      if ((parent == body && block != nullptr) || at == body) {
+        increments = increment != nullptr && stepsTo(increment, index, from);
+        if (increments)
+          steps.insert(increment->IgnoreParenImpCasts());
+        return increments;
+      }
+      return false;
+    };
+    llvm::DenseSet<const clang::Stmt *> moves;
+    bool closed = true;
+    forEachStatement(body, [&](const clang::Stmt *each) {
+      const Pair moved = movedBy(each);
+      if (moved.first == nullptr)
+        return;
+      closed = closed && stepAfter(each, moved);
+      moves.insert(each);
+      filled.insert(moved.first);
+    });
+
+    const bool own = ownArray(base);
+    forEachStatement(loop, [&](const clang::Stmt *each) {
+      if (!closed || moves.contains(each) || steps.contains(each))
+        return;
+      if (llvm::isa<clang::ReturnStmt, clang::GotoStmt, clang::IndirectGotoStmt,
+                    clang::LabelStmt, clang::AsmStmt, clang::StmtExpr>(each) ||
+          (increments && llvm::isa<clang::ContinueStmt>(each))) {
+        closed = false;
+        return;
+      }
+      const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+      const bool stepped = unary != nullptr && unary->isIncrementDecrementOp();
+      if (stepped || (assign != nullptr && assign->isAssignmentOp())) {
+        const clang::VarDecl *variable =
+            variableOf(stepped ? unary->getSubExpr() : assign->getLHS());
+        // (The start of a `for` sets the index.)
+        const auto *counted = llvm::dyn_cast<clang::ForStmt>(loop);
+        const bool starts = counted != nullptr && variable == index &&
+                            within(counted->getInit(), each);
+        if (variable != nullptr && variable->hasLocalStorage())
+          closed = starts || (variable != index && !names.contains(variable));
+        else if (stepped)
+          closed = !names.contains(lastName(unary->getSubExpr()));
+        else
+          closed = beside(*assign);
+      }
+      if (const auto *found = element(each)) {
+        const auto *above = llvm::dyn_cast_or_null<clang::UnaryOperator>(
+            parents.getParentIgnoreParens(found));
+        if ((atHole(*found) && !filled.contains(found)) ||
+            (above != nullptr && above->getOpcode() == clang::UO_AddrOf))
+          closed = false;
+      } else if (const auto *e = llvm::dyn_cast<clang::Expr>(each);
+                 e != nullptr && e == e->IgnoreParenImpCasts() &&
+                 sameSlot(base, e)) {
+        // The array itself goes nowhere.
+        const auto *above = llvm::dyn_cast_or_null<clang::ArraySubscriptExpr>(
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+            parents.getParentIgnoreParenImpCasts(const_cast<clang::Expr *>(e)));
+        if (above == nullptr || above->getBase()->IgnoreParenImpCasts() != e)
+          closed = false;
+      }
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
+        closed = closed && changesNone(*call) &&
+                 (own || rowOf(*call).entry != nullptr ||
+                  (call->getDirectCallee() != nullptr &&
+                   call->getDirectCallee()->isNoReturn()));
+    });
+    if (!closed)
+      return std::nullopt;
+    Shift hole;
+    hole.loop = loop;
+    hole.to = move.first;
+    hole.left.emplace();
+    addTerm(*hole.left, move.first->getIdx()->IgnoreParenCasts(), 1);
+    return hole;
+  }
+
+  /// Amendment 52: `x = a[i]; j = i; while (…) { a[j] = a[j - 1]; --j; }
+  /// a[j] = x;`: `by` takes the element that such a loop fills first, or the
+  /// statement after it where the loop does not run.
+  [[nodiscard]] bool startsHole(const clang::Expr *slot,
+                                const clang::Stmt *by) {
+    const auto *taken =
+        llvm::dyn_cast<clang::ArraySubscriptExpr>(slot->IgnoreParenImpCasts());
+    if (taken == nullptr || taken->HasSideEffects(ast))
+      return false;
+    const auto [block, statement] = statementOf(by);
+    if (block == nullptr || !llvm::isa<clang::Expr, clang::DeclStmt>(statement))
+      return false;
+    // The variables that are the element's index.
+    llvm::SmallPtrSet<const clang::VarDecl *, 2> indexes;
+    if (const clang::VarDecl *own =
+            variableOf(taken->getIdx()->IgnoreParenImpCasts()))
+      indexes.insert(own);
+    const auto sets = [&](const clang::VarDecl *variable,
+                          const clang::Expr *value) {
+      if (sameIndex(value, taken->getIdx()))
+        indexes.insert(variable);
+      else
+        indexes.erase(variable);
+    };
+    // One declaration or assignment, which reads no element.
+    const auto passes = [&](const clang::Stmt *each) {
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
+        return llvm::all_of(declared->decls(), [&](const clang::Decl *decl) {
+          const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
+          if (variable == nullptr)
+            return false;
+          if (variable->getInit() == nullptr)
+            return true;
+          if (!keepsAway(variable->getInit(), slot))
+            return false;
+          sets(variable, variable->getInit());
+          return true;
+        });
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+      const clang::VarDecl *variable =
+          assign == nullptr || assign->getOpcode() != clang::BO_Assign
+              ? nullptr
+              : variableOf(assign->getLHS());
+      if (variable == nullptr || !keepsAway(assign, slot))
+        return false;
+      sets(variable, assign->getRHS());
+      return true;
+    };
+    for (const clang::Stmt *next :
+         llvm::make_range(std::next(llvm::find(block->body(), statement)),
+                          block->body_end())) {
+      if (llvm::isa<clang::Expr, clang::DeclStmt>(next)) {
+        if (!passes(next))
+          return false;
+        continue;
+      }
+      if (const auto *counted = llvm::dyn_cast<clang::ForStmt>(next);
+          counted != nullptr && counted->getInit() != nullptr &&
+          !passes(counted->getInit()))
+        return false;
+      bool filled = false;
+      forEachStatement(next, [&](const clang::Stmt *each) {
+        const auto *move = llvm::dyn_cast<clang::BinaryOperator>(each);
+        if (filled || move == nullptr ||
+            move->getOpcode() != clang::BO_Assign ||
+            !llvm::isa<clang::ArraySubscriptExpr>(
+                move->getRHS()->IgnoreParenImpCasts()))
+          return;
+        const std::optional<Shift> hole = holeOf(move->getRHS(), move);
+        filled = hole && hole->loop == next &&
+                 sameSlot(hole->to->getBase(), taken->getBase()) &&
+                 indexes.contains(
+                     variableOf(hole->to->getIdx()->IgnoreParenImpCasts())) &&
+                 filledAfter(*hole);
+      });
+      return filled;
+    }
+    return false;
+  }
+
   void checkSlot(const clang::Expr *slot, const clang::Stmt *by, How how) {
     if (!emit || assignedNext(slot, by) || releasedWithArray(slot, by))
       return;
     if (const std::optional<Shift> shift = shiftOf(slot, by);
         shift && filledAfter(*shift))
+      return;
+    if (const std::optional<Shift> hole = holeOf(slot, by);
+        (hole && filledAfter(*hole)) || startsHole(slot, by))
       return;
     const std::string name = text(slot);
     if (slot->getType()->isRecordType()) {
@@ -9114,19 +9604,18 @@ private:
         if (lost(expression))
           break;
         const std::string from = text(expression);
+        std::string note = "release a block through its owner; declare the "
+                           "pointer that is responsible for it 'WEAVEC_OWNED'";
+        if (value.kind == Value::Kind::Load && value.place.place.path.empty() &&
+            llvm::isa<clang::ParmVarDecl>(value.place.place.root))
+          note = "take the parameter as 'T *WEAVEC_OWNED " + from +
+                 "' if the function releases it";
+        else if (linksBack(stripCasts(expression)->getType()))
+          note = throughItsLink(stripCasts(expression)->getType());
         error(expression->getExprLoc(), rule::OwnerSource,
               "'" + from + "' is released by '" + calleeName(call) +
                   "' and is not an owner",
-              {},
-              value.kind == Value::Kind::Load &&
-                      value.place.place.path.empty() &&
-                      llvm::isa<clang::ParmVarDecl>(value.place.place.root)
-                  ? "take the parameter as 'T *WEAVEC_OWNED " + from +
-                        "' if the function releases it"
-              : linksBack(stripCasts(expression)->getType())
-                  ? throughItsLink(stripCasts(expression)->getType())
-                  : "release a block through its owner; declare the pointer "
-                    "that is responsible for it 'WEAVEC_OWNED'",
+              {}, note,
               ownedWant((value.kind == Value::Kind::Load ||
                          value.kind == Value::Kind::Other) &&
                                 !besideOwner(expression)

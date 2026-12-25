@@ -2418,6 +2418,27 @@ void remove_at(struct bag *b, size_t i) {
 }
 ```
 
+A loop that moves a gap through an array, as a binary heap or an insertion sort does, works the same way. The statement after the move sets the index to the element that was moved from, and the statement after the loop fills that element:
+
+```c accepted
+struct job { int due; };
+struct heap {
+  struct job *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  int len, cap;
+};
+void push(struct heap *h, struct job *WEAVEC_OWNED job) {
+  if (h->len == h->cap) abort();
+  int i = h->len++;
+  while (i > 0 && h->items[(i - 1) / 2]->due > job->due) {
+    h->items[i] = h->items[(i - 1) / 2];
+    i = (i - 1) / 2;
+  }
+  h->items[i] = job;
+}
+```
+
+The loop may leave with `break`, but not with `return`, and it must not use the element at the gap. It can pass other elements to a function that compares them, if the parameters are pointers to `const`.
+
 A loop that starts with the slot's block assigns the slot first in its body:
 
 ```c accepted

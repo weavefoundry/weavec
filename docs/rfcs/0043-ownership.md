@@ -1696,6 +1696,30 @@ conversion agents reported (S7). They override the body.
     node *n = *head; if (n) { *head = n->next; n->next = NULL; } return n;`
     leaves the list empty where it returns null, as the form with two returns
     does. Test `test/Safe/ownership-slots.c`.
+52. **A gap that a loop moves through an array (amendment 40, §3
+    `owner-slot`).** The sift of a binary heap, `a[i] = a[p]; i = p;`, and an
+    insertion sort whose comparison is the program's leave one element twice,
+    `a[i]`, at the head of the loop and after it. That is accepted where the
+    statement after each move sets the index, a local integer whose address
+    is not taken, to the index moved from (as the same expression, by the same
+    operator, `i /= 2`, or by the same sum, `--i`), or the `for`'s step does
+    and the loop has no `continue`; the index changes nowhere else in the
+    loop; the loop has no `return` or `goto`, assigns no element otherwise,
+    and names `a[i]` and the array itself nowhere; and the statement after the
+    loop fills `a[i]`, as amendment 40 says. Between a move and its step only
+    numbers may be stored, into `a[i]` or elsewhere (`a[i]->at = i;`). A
+    function that the loop calls is given nothing through which it may change
+    an owner; if the array is reached from a global, it is one of the
+    library's. This is also how such a function, `less(x, a[j - 1])`, is
+    accepted in a shift by one. `x = a[i]; j = i;` before the loop takes the
+    element that the loop fills first. Reading another element is fine: one
+    of them is the block that is there twice, and nothing releases it in the
+    loop.
+
+    And a borrow of a struct with owners, `struct entry *e = m->entries;`,
+    does not end where the owners of an entry are moved or replaced, unless a
+    block that they lead to can hold such a struct: `t = *a; *a = *b; *b = t;`
+    for two entries. Test `test/Safe/ownership-heap.c`.
 
 ## Measured gates
 
