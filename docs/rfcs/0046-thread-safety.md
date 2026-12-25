@@ -1372,6 +1372,19 @@ building it and from what the gates found. They override the body.
     in it), and what a `thread_local` or a member points into when it is made
     does not end before it. A `const` global of views was held to
     `frozenViews` already.
+27. **Classes derived from what a pointer names (§2).** A
+    `std::shared_ptr<const Shape>` may own an object of a class derived from
+    `Shape`, whose `const` functions fill a `mutable` cache. So what a
+    pointer, a reference or a smart pointer to a class with virtual
+    functions names is frozen, shareable or sendable if the class is and
+    every class the unit derives from it is; a `final` class is judged
+    alone, as an object held by value is. The error names the derived class.
+    The other choices were to ask that the class be `final`, which rejects
+    every interface, and to judge the class alone, which is a data race. A
+    unit sees only the classes its own files and headers declare: one
+    derived in another source file, whose object crosses to a unit that
+    starts threads as a pointer to the base, is not found. A comparison at
+    the link (RFC 0051 §5) could find it, and is future work.
 
 ## Measured gates
 

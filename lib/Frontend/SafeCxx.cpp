@@ -715,7 +715,8 @@ private:
     const clang::QualType target = pointee(to);
     const clang::QualType source = pointee(from->getType());
     if (target.isNull() || source.isNull() || !target.isConstQualified() ||
-        source.isConstQualified() || kinds.shareable(source) || fresh(from))
+        source.isConstQualified() || kinds.shareableBehind(source) ||
+        fresh(from))
       return;
     error(at, rule::ThreadShare,
           "a 'std::shared_ptr<const " + shownType(source, ast) +

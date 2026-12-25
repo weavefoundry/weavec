@@ -31,6 +31,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/SourceManager.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -245,6 +246,20 @@ public:
   /// written.
   [[nodiscard]] bool frozen(clang::QualType type) {
     return fact(Fact::Frozen, type);
+  }
+
+  /// RFC 0046 amendment 27: `shareable` of what a pointer or a reference
+  /// names, whose class may be derived from the one it says.
+  [[nodiscard]] bool shareableBehind(clang::QualType type) {
+    return behind(Fact::Shareable, type);
+  }
+  /// The class derived from that of `type` in this unit that keeps what a
+  /// pointer to one names from being frozen, or shareable; null when the
+  /// class itself does, or none.
+  [[nodiscard]] const clang::CXXRecordDecl *derivedBlocker(clang::QualType type,
+                                                           bool toShare) {
+    const Fact which = toShare ? Fact::Shareable : Fact::Frozen;
+    return fact(which, type) ? failing(which, type) : nullptr;
   }
 
   /// §4: as `frozen`, of a `const` global whose views name only literals and
@@ -1998,6 +2013,67 @@ private:
     return result;
   }
 
+  /// Amendment 27: `which` of what a pointer to `type` names: of the class,
+  /// and of each class the unit derives from it, an object of which may be
+  /// there when it has virtual functions.
+  [[nodiscard]] bool behind(Fact which, clang::QualType type) {
+    return fact(which, type) && failing(which, type) == nullptr;
+  }
+  [[nodiscard]] const clang::CXXRecordDecl *failing(Fact which,
+                                                    clang::QualType type) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr ||
+        !derivable(*record->getDefinition()))
+      return nullptr;
+    if (!derived.has_value()) {
+      derived.emplace();
+      Derived(*derived).TraverseDecl(ast.getTranslationUnitDecl());
+    }
+    llvm::SmallVector<const clang::CXXRecordDecl *, 8> all{
+        record->getCanonicalDecl()};
+    llvm::SmallPtrSet<const clang::CXXRecordDecl *, 8> found;
+    while (!all.empty())
+      for (const clang::CXXRecordDecl *each :
+           derived->lookup(all.pop_back_val())) {
+        if (!found.insert(each).second)
+          continue;
+        if (!fact(which, ast.getCanonicalTagType(each)))
+          return each;
+        all.push_back(each->getCanonicalDecl());
+      }
+    return nullptr;
+  }
+
+  using DerivedClasses =
+      llvm::DenseMap<const clang::CXXRecordDecl *,
+                     llvm::SmallVector<const clang::CXXRecordDecl *, 2>>;
+  std::optional<DerivedClasses> derived;
+
+  /// The classes of the program the unit derives from each of its others.
+  class Derived final : public clang::RecursiveASTVisitor<Derived> {
+  public:
+    explicit Derived(DerivedClasses &of) : of(of) {}
+    // RecursiveASTVisitor's names.
+    // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-convert-member-functions-to-static)
+    [[nodiscard]] bool shouldVisitTemplateInstantiations() const {
+      return true;
+    }
+    bool VisitCXXRecordDecl(clang::CXXRecordDecl *record) {
+      if (record->isThisDeclarationADefinition() &&
+          !record->isDependentContext())
+        for (const clang::CXXBaseSpecifier &base : record->bases())
+          if (const clang::CXXRecordDecl *from =
+                  base.getType()->getAsCXXRecordDecl();
+              from != nullptr && !isLibrary(*from))
+            of[from->getCanonicalDecl()].push_back(record);
+      return true;
+    }
+    // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-convert-member-functions-to-static)
+
+  private:
+    DerivedClasses &of;
+  };
+
   [[nodiscard]] bool compute(Fact which, clang::QualType type) {
     const bool sends = which == Fact::Sendable || which == Fact::SendableMember;
     const bool freezes = which == Fact::Frozen || which == Fact::FrozenViews;
@@ -2008,9 +2084,9 @@ private:
     if (pointerLike(type)) {
       const clang::QualType pointee = type->getPointeeType();
       return which != Fact::Shareable &&
-             (shareable(pointee) ||
+             (behind(Fact::Shareable, pointee) ||
               (which == Fact::FrozenViews && pointee.isConstQualified() &&
-               fact(which, pointee)));
+               behind(which, pointee)));
     }
     if (!type->isRecordType())
       return which != Fact::Shareable;
@@ -2081,10 +2157,12 @@ private:
       if (arguments.empty())
         return false;
       const clang::QualType pointee = arguments.front();
-      return shareable(pointee) ||
+      return behind(Fact::Shareable, pointee) ||
              (pointee.isConstQualified() &&
-              fact(freezes ? which : Fact::Frozen, pointee));
+              behind(freezes ? which : Fact::Frozen, pointee));
     }
+    if (apart(type) && !arguments.empty())
+      return behind(which, arguments.front()) && all(which);
     if (threadClass(type))
       return true;
     if (viewClass(&record) && which != Fact::FrozenViews)

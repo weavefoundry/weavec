@@ -3961,6 +3961,16 @@ private:
                                           shownType(object, ast) + ">'"
                                     : "";
     const clang::CXXRecordDecl *record = object->getAsCXXRecordDecl();
+    // Amendment 27.
+    if (const clang::CXXRecordDecl *derived =
+            kinds.derivedBlocker(object, !object.isConstQualified());
+        derived != nullptr && (viaShared || toShare))
+      return typeName(ast.getCanonicalTagType(derived)) + " is derived from " +
+             typeName(object) + ", and has a member " +
+             (object.isConstQualified() ? "its 'const' functions change"
+                                        : "two threads could change") +
+             " with no lock; give it a 'std::mutex' member, or make the "
+             "member a 'std::atomic'";
     if (record != nullptr && record->hasDefinition() &&
         kinds.lockedClass(*record).severalLocks)
       return typeName(object) +
@@ -4128,7 +4138,7 @@ private:
              const Start &holder, const clang::VarDecl *slot = nullptr) {
     type = type.getNonReferenceType();
     const bool fine =
-        kinds.shareable(type) ||
+        kinds.shareableBehind(type) ||
         (type.isConstQualified() && kinds.frozen(type) && value.loans.empty());
     const auto refuse = [&](const std::string &where) {
       error(at, rule::ThreadShare,
@@ -4177,8 +4187,8 @@ private:
             method != nullptr && !method->isStatic()
                 ? method->getFunctionObjectParameterType()
                 : type;
-        if (holder.kind != Holder::Member && !kinds.shareable(self) &&
-            !kinds.shareable(type)) {
+        if (holder.kind != Holder::Member && !kinds.shareableBehind(self) &&
+            !kinds.shareableBehind(type)) {
           error(at, rule::ThreadShare,
                 "'this' is shared with a thread, and " + typeName(self) +
                     " is not safe to share",
@@ -4528,7 +4538,8 @@ private:
           const clang::QualType self = method->getFunctionObjectParameterType();
           if (capture.getCaptureKind() == clang::LCK_StarThis)
             crossCopy(flow, nullptr, self, at, "'*this'", holder);
-          else if (holder.kind != Holder::Member && !kinds.shareable(self))
+          else if (holder.kind != Holder::Member &&
+                   !kinds.shareableBehind(self))
             error(at, rule::ThreadShare,
                   "'this' is shared with a thread, and " + typeName(self) +
                       " is not safe to share",
