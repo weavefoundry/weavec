@@ -2137,6 +2137,52 @@ To take a block out, start from the pointer that owns the structure, such as the
 
 A pointer to `const` does not change owners either, and a function can be given a reference where its parameter points to `const`. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`.
 
+### Lists linked both ways
+
+One link owns the next node, and the link back only refers to a node. The node in the middle is owned by the one before it, so it leaves the list through that link:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
+struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
+struct node *WEAVEC_OWNED take(struct list *l, const struct node *n) {
+  struct node **link = &l->head;
+  while (*link && *link != n)
+    link = &(*link)->next;
+  struct node *taken = *link;
+  if (!taken)
+    return NULL;
+  *link = taken->next;
+  taken->next = NULL;
+  if (*link)
+    (*link)->prev = taken->prev;
+  else
+    l->tail = taken->prev;
+  return taken;
+}
+void drop_last(struct list *l) {
+  if (l->tail)
+    free(take(l, l->tail));
+}
+```
+
+This walks the list. To take a node out in constant time, keep all nodes in one array that the list owns. Every link is then a plain pointer into it:
+
+```c accepted
+struct slot { struct slot *prev, *next; int v; };
+struct cache {
+  struct slot *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) slots;
+  int cap;
+  struct slot *first, *last;
+};
+void unlink_slot(struct cache *c, struct slot *s) {
+  if (s->prev) s->prev->next = s->next; else c->first = s->next;
+  if (s->next) s->next->prev = s->prev; else c->last = s->prev;
+  s->prev = s->next = NULL;
+}
+```
+
+Or make `take` alone `WEAVEC_GUARDED`: it may then go to `n->prev->next`, and is checked when it runs. Nothing changes for its callers.
+
 ### Globals
 
 Take a global owner into a local, change it there, and put it back: `T *s = g; g = NULL;`.

@@ -343,6 +343,12 @@ written by hand.
    cleared after the loop where the rules see that nothing in the loop reads it
    or leaves the loop, and first in the loop only for a local that is declared
    an owner. Test `test/Safe/ownership-walk.c`.
+10. **A block that is given up in one case only.** After `if (v->type == OBJECT)
+    v->keys[n] = key;` the function leaves with `key` in the other case. The
+    release goes there, `else free(key);`, if the function reads `key` no more.
+    And an error about a node that has one link to its kind that owns and another
+    that does not says that the node is taken out through the link that owns it.
+    Tests `test/Driver/safe-fix-else.c`, `test/Safe/ownership-both-ways.c`.
 
 ## Measured gates
 

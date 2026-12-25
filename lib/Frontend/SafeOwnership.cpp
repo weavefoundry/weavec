@@ -1204,6 +1204,63 @@ private:
            });
   }
 
+  /// Whether what a `pointer` points to has one link to its kind that owns and
+  /// another that does not (`next` and `prev`).
+  [[nodiscard]] bool linksBack(clang::QualType pointer) const {
+    const clang::RecordDecl *record =
+        pointer->isPointerType() ? pointer->getPointeeType()->getAsRecordDecl()
+                                 : nullptr;
+    record = record == nullptr ? nullptr : record->getDefinition();
+    if (record == nullptr)
+      return false;
+    bool owns = false;
+    bool refers = false;
+    for (const clang::FieldDecl *field : record->fields()) {
+      const clang::QualType type = field->getType();
+      const clang::RecordDecl *below =
+          type->isPointerType() ? type->getPointeeType()->getAsRecordDecl()
+                                : nullptr;
+      if (below == nullptr || below->getDefinition() != record)
+        continue;
+      (isOwnerType(type) ? owns : refers) = true;
+    }
+    return owns && refers;
+  }
+  /// Whether `value` is, or is a local that starts as, a member with no
+  /// annotation beside one of its type that owns: the `tail` of a list whose
+  /// `head` does. It is a reference as it says.
+  [[nodiscard]] bool besideOwner(const clang::Expr *value) const {
+    if (const auto *local = variableOf(value->IgnoreParenCasts());
+        local != nullptr && local->hasInit())
+      value = local->getInit();
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenCasts());
+    const auto *field =
+        member == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+    return field != nullptr && linksBack(field->getType()) &&
+           llvm::any_of(field->getParent()->fields(),
+                        [&](const clang::FieldDecl *other) {
+                          return other != field &&
+                                 isOwnerType(other->getType()) &&
+                                 clang::ASTContext::hasSameUnqualifiedType(
+                                     other->getType()->getPointeeType(),
+                                     field->getType()->getPointeeType());
+                        });
+  }
+  /// The note for a node of such a structure that is given up through another
+  /// pointer than its owner.
+  [[nodiscard]] std::string throughItsLink(clang::QualType pointer) const {
+    return cat(
+        "a '",
+        pointer->getPointeeType().getUnqualifiedType().getAsString(
+            ast.getPrintingPolicy()),
+        "' is owned by one link: go from the head to that link, and take "
+        "the node out of it ('weavec explain owner-path' shows how, under "
+        "'Lists linked both ways')");
+  }
+
   /// The statement that releases what `place`, a local or a member of one,
   /// owns; empty if there is no telling.
   [[nodiscard]] std::string releaseOf(const OwnerState &state,
@@ -1444,6 +1501,72 @@ private:
                                        function.getCanonicalDecl();
   }
 
+  /// RFC 0061 amendment 10: `if (v->type == OBJECT) v->keys[n] = key;` gives
+  /// the local `place` up in one of two cases: the other releases it.
+  [[nodiscard]] std::optional<Want> releaseElse(OwnerState state,
+                                                const Place &place) {
+    const clang::Stmt *moved =
+        state.cause == nullptr ? nullptr : wholeStatement(state.cause);
+    if (moved == nullptr || !place.path.empty() ||
+        !place.root->hasLocalStorage())
+      return std::nullopt;
+    const clang::Stmt *arm = moved;
+    if (const auto *list =
+            llvm::dyn_cast_or_null<clang::CompoundStmt>(parents.getParent(arm)))
+      arm = list;
+    const auto *branch =
+        llvm::dyn_cast_or_null<clang::IfStmt>(parents.getParent(arm));
+    if (branch == nullptr || branch->getThen() != arm ||
+        branch->getElse() != nullptr || branch->getBeginLoc().isMacroID() ||
+        branch->getEndLoc().isMacroID() ||
+        !llvm::isa_and_nonnull<clang::CompoundStmt>(parents.getParent(branch)))
+      return std::nullopt;
+    // Nothing after it needs the block.
+    bool read = false;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each);
+      read =
+          read || (reference != nullptr && reference->getDecl() == place.root &&
+                   sources.isBeforeInTranslationUnit(branch->getEndLoc(),
+                                                     reference->getLocation()));
+    });
+    state.bits &= ~StateMoved;
+    const std::string release = releaseOf(state, place);
+    if (read || release.empty())
+      return std::nullopt;
+    clang::SourceLocation end = clang::Lexer::getLocForEndOfToken(
+        branch->getEndLoc(), 0, sources, ast.getLangOpts());
+    const bool braces = llvm::isa<clang::CompoundStmt>(arm);
+    if (!braces) {
+      const std::optional<clang::Token> semicolon = clang::Lexer::findNextToken(
+          branch->getEndLoc(), sources, ast.getLangOpts());
+      if (!semicolon || semicolon->isNot(clang::tok::semi))
+        return std::nullopt;
+      end = semicolon->getLocation().getLocWithOffset(1);
+    }
+    // (On lines of its own if what is given up is.)
+    bool lines = false;
+    std::ignore = indentation(moved->getBeginLoc(), lines);
+    bool first = false;
+    const std::string indent = indentation(branch->getBeginLoc(), first);
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.level = keptBy(*place.root) ? "choice" : "likely";
+    wanted.aspect = "slot";
+    wanted.fact = cat("released ", text(place));
+    wanted.because = {place.root};
+    std::string added = " else ";
+    if (lines && first)
+      added = braces
+                  ? cat(" else {\n", indent, "  ", release, "\n", indent, "}")
+                  : cat("\n", indent, "else\n", indent, "  ", release);
+    else
+      added += braces ? cat("{ ", release, " }") : release;
+    wanted.insertions.emplace_back(end, added);
+    wanted.description = cat("write 'else ", release, "' after the 'if'");
+    return wanted;
+  }
+
   /// RFC 0061 amendment 3: the owner `place` is released where the function
   /// returns
   /// (`at` a `return`), or where its block of statements ends.
@@ -1457,6 +1580,8 @@ private:
         (block != nullptr && at->getEndLoc().isMacroID()) ||
         countedDown(state, *place.root))
       return std::nullopt;
+    if ((state.bits & (StateMoved | StatePending)) == StateMoved)
+      return releaseElse(state, place);
     const std::string release = releaseOf(state, place);
     if (release.empty())
       return std::nullopt;
@@ -1534,7 +1659,9 @@ private:
         countedDown(state, *place.root))
       return std::nullopt;
     // (`best = t;`, where `t` points to a block of something else: the local
-    // may own none at all.)
+    // may own none at all. Where `t` is an owner that `weavec fix` declared,
+    // the release stays only as long as that does.)
+    const clang::VarDecl *from = nullptr;
     if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
         assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
         assign->getRHS()->getType()->isPointerType()) {
@@ -1543,6 +1670,8 @@ private:
           given.kind != Value::Kind::OwnedCall &&
           (given.kind != Value::Kind::Load || !given.place.owner))
         return std::nullopt;
+      if (given.kind == Value::Kind::Load)
+        from = given.place.place.root;
     }
     unsigned named = 0;
     forEachStatement(statement, [&](const clang::Stmt *each) {
@@ -1566,6 +1695,8 @@ private:
     wanted.aspect = "slot";
     wanted.fact = cat("released ", text(place));
     wanted.because = {place.root};
+    if (from != nullptr && from->hasLocalStorage())
+      wanted.because.push_back(from);
     if (!insertBefore(wanted, *statement, "", release))
       return std::nullopt;
     wanted.description = cat("write '", release, "' before this");
@@ -4518,9 +4649,13 @@ private:
             "'" + name + "' is reached through the reference '" + base +
                 "' and cannot be " + verb + " from here",
             {},
-            "change an owner from the pointer that owns it: reach it from a "
-            "parameter or a local owner through owners; a function that "
-            "finds it marks its parameter WEAVEC_LIFETIMEBOUND",
+            located.barrierAt != nullptr &&
+                    linksBack(located.barrierAt->getType())
+                ? throughItsLink(located.barrierAt->getType())
+                : "change an owner from the pointer that owns it: reach it "
+                  "from a parameter or a local owner through owners; a "
+                  "function that finds it marks its parameter "
+                  "WEAVEC_LIFETIMEBOUND",
             lentWant(located.barrierAt));
       return false;
     case Barrier::Const:
@@ -8846,15 +8981,22 @@ private:
           continue;
         const clang::Expr *other = call.getArg(static_cast<unsigned>(j));
         const clang::Expr *changed = call.getArg(static_cast<unsigned>(i));
-        error(other->getExprLoc(), rule::CallAlias,
-              "'" + text(other) + "' and '" + text(changed) +
-                  "' overlap, and '" + calleeName(call) +
-                  "' may change owners through argument " +
-                  std::to_string(i + 1),
-              {},
-              "pass only the pointer the callee changes, or, if '" +
-                  calleeName(call) + "' changes no owner through argument " +
-                  std::to_string(i + 1) + ", make that parameter 'const'");
+        error(
+            other->getExprLoc(), rule::CallAlias,
+            "'" + text(other) + "' and '" + text(changed) + "' overlap, and '" +
+                calleeName(call) + "' may change owners through argument " +
+                std::to_string(i + 1),
+            {},
+            linksBack(other->getType()) || linksBack(changed->getType())
+                ? cat("let '", calleeName(call), "' only compare '",
+                      text(linksBack(other->getType()) ? other : changed),
+                      "' with the links from the head on, and take it out of "
+                      "the one that owns it ('weavec explain owner-path' "
+                      "shows how, under 'Lists linked both ways')")
+                : "pass only the pointer the callee changes, or, if '" +
+                      calleeName(call) +
+                      "' changes no owner through argument " +
+                      std::to_string(i + 1) + ", make that parameter 'const'");
         aliased = true;
         break;
       }
@@ -8942,10 +9084,13 @@ private:
                       llvm::isa<clang::ParmVarDecl>(value.place.place.root)
                   ? "take the parameter as 'T *WEAVEC_OWNED " + from +
                         "' if the function releases it"
+              : linksBack(stripCasts(expression)->getType())
+                  ? throughItsLink(stripCasts(expression)->getType())
                   : "release a block through its owner; declare the pointer "
                     "that is responsible for it 'WEAVEC_OWNED'",
-              ownedWant(value.kind == Value::Kind::Load ||
-                                value.kind == Value::Kind::Other
+              ownedWant((value.kind == Value::Kind::Load ||
+                         value.kind == Value::Kind::Other) &&
+                                !besideOwner(expression)
                             ? expression
                             : nullptr));
         break;
@@ -9032,11 +9177,14 @@ private:
                         calleeName(call) +
                         "' may change the owners below what it points to",
                     {},
-                    "pass the pointer that owns it (a parameter or an owner), "
-                    "declare the parameter 'const' if '" +
-                        calleeName(call) +
-                        "' changes no owner, or mark the parameter of the "
-                        "function that finds it WEAVEC_LIFETIMEBOUND",
+                    linksBack(arm.getType())
+                        ? throughItsLink(arm.getType())
+                        : "pass the pointer that owns it (a parameter or an "
+                          "owner), declare the parameter 'const' if '" +
+                              calleeName(call) +
+                              "' changes no owner, or mark the parameter of "
+                              "the function that finds it "
+                              "WEAVEC_LIFETIMEBOUND",
                     lentWant(&arm));
           });
           endReach(flow, argument, expression, call);
