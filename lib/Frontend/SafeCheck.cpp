@@ -1051,8 +1051,9 @@ public:
   /// RFC 0042 §5: gives each pointer field of `record` the
   /// implicit `weavec.field` annotation, and each field that counts one a
   /// `weavec.count`. A bound that names something else than a sibling
-  /// integer field or a constant, and `WEAVEC_ENDED_BY`, give none: the
-  /// field's loads keep their guards.
+  /// integer field or a constant gives none: the field's loads keep their
+  /// guards. `WEAVEC_ENDED_BY` makes a position of the field and of the one
+  /// it names (RFC 0056 amendment 49).
   void annotateFields(clang::RecordDecl &record, bool fast) {
     if (record.isInvalidDecl() || record.isDependentType() ||
         record.getDefinition() != &record)
@@ -1077,6 +1078,19 @@ public:
       return;
     for (clang::FieldDecl *field : record.fields())
       annotateField(record, field, cxx);
+  }
+
+  /// Whether another field of `record` is `WEAVEC_ENDED_BY(field)`.
+  bool endsAnother(const clang::RecordDecl &record,
+                   const clang::FieldDecl &field) const {
+    return llvm::any_of(record.fields(), [&](const clang::FieldDecl *other) {
+      return llvm::any_of(annotationsOf(other->getType(), ast),
+                          [&](const TypeAnnotation &each) {
+                            return each.name == EndedByAnnotation &&
+                                   field.getName() ==
+                                       llvm::StringRef(each.argument);
+                          });
+    });
   }
 
   /// One field of `annotateFields`: `field` of `record`, whose bound its
@@ -1187,7 +1201,8 @@ public:
       bounds.flags &= ~FieldBounds::Position;
     else if (type->isPointerType() &&
              (bounds.flags & FieldBounds::Owner) == 0 &&
-             isPositionType(type->getPointeeType()))
+             (isPositionType(type->getPointeeType()) ||
+              endsAnother(record, *field)))
       bounds.flags |= FieldBounds::Position;
     // A pointee completed later: its size is the end of the unit's.
     if (bounds.kind == FieldBounds::Kind::Single && bounds.elementSize == 0 &&
@@ -3764,9 +3779,10 @@ private:
 
   /// RFC 0042 amendment 27: whether argument `index` of `call` is `&s->field`
   /// for a parameter of the program that says of the pointer exactly what the
-  /// field does, where neither names an owner or a count. What the callee
-  /// stores there is what the field may hold, by the callee's own rules
-  /// (`escape`), as it is for `&local`.
+  /// field does, where neither names a count. What the callee stores there is
+  /// what the field may hold, by the callee's own rules (`escape`), as it is
+  /// for `&local`; and an owner (amendment 31) is taken over and left as a
+  /// local's is.
   bool outParameter(const clang::CallExpr &call, unsigned index) const {
     const clang::FunctionDecl *callee = call.getDirectCallee();
     if (cxx || callee == nullptr || index >= callee->getNumParams() ||
@@ -3795,9 +3811,12 @@ private:
          field = field->getPointeeType(), place = place->getPointeeType()) {
       const auto facts = annotationsOf(field, ast);
       const auto stated = annotationsOf(place, ast);
-      if (facts.size() != stated.size() || facts.size() > 1 ||
-          (facts.size() == 1 && (facts[0].name != NullTerminatedAnnotation ||
-                                 stated[0].name != NullTerminatedAnnotation)))
+      if (facts.size() != stated.size() ||
+          !llvm::all_of(facts, [&](const TypeAnnotation &fact) {
+            return (fact.name == NullTerminatedAnnotation ||
+                    fact.name == OwnedAnnotation) &&
+                   hasAnnotation(stated, fact.name);
+          }))
         return false;
     }
     return clang::ASTContext::hasSameType(field, place);

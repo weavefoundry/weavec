@@ -1245,6 +1245,16 @@ void weavecRtFailUnmarked(uintptr_t target, size_t size, const char *type,
   }
 }
 
+/* RFC 0056 amendment 49: an end that was given to what is believed to point
+ * to an object: what to declare. */
+static void putEndHint(struct Line *line, uintptr_t address, uint64_t width,
+                       uintptr_t hi) {
+  if (address == hi && width != 0 &&
+      strcmp(report.kind, "bounds-conversion") == 0)
+    put(line, "; if it is meant as an end, declare it 'WEAVEC_COUNTED_BY(0)', "
+              "or 'WEAVEC_ENDED_BY(end)' the pointer that moves to it");
+}
+
 /* RFC 0036 section 6: the destination [lo, hi) of a fortified call;
  * RFC 0041 section 4: a safe function's pointer's bounds. */
 void weavecRtFailObject(const char *kind, const char *what, uintptr_t address,
@@ -1268,6 +1278,7 @@ void weavecRtFailObject(const char *kind, const char *what, uintptr_t address,
     put(&line, what);
     put(&line, " at ");
     putHex(&line, lo);
+    putEndHint(&line, address, width, hi);
     *line.at = 0;
     finish();
   }
@@ -1309,6 +1320,7 @@ void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
     putUnsigned(&note, hi - lo, 10);
     put(&note, "-byte bounds of the pointer at ");
     putHex(&note, lo);
+    putEndHint(&note, address, width, hi);
     *note.at = 0;
     if (record == 0) {
       put(&found, "the pointer has no declared bound and ");

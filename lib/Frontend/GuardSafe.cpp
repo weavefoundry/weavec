@@ -3378,10 +3378,12 @@ private:
     for (const llvm::Value *leaf : arrived) {
       const auto layout =
           safe.layouts.find(safe.arrivals[arrivalOf.lookup(leaf)].layout);
-      if (layout == safe.layouts.end() ||
-          !(declaredString(leaf) ? neededString(leaf)
-            : positionLeaf(leaf) ? needed(leaf, 0, /*position=*/true)
-                                 : needed(leaf, layout->second.size)))
+      if (layout == safe.layouts.end())
+        continue;
+      const bool position = positionLeaf(leaf);
+      if (declaredString(leaf)
+              ? !neededString(leaf)
+              : !needed(leaf, position ? 0 : layout->second.size, position))
         continue;
       foundRoots.insert(leaf);
       // The pointer is still believed to point to one object of its type
@@ -3854,8 +3856,8 @@ private:
     if (!value->getType()->isPointerTy() ||
         (!llvm::isa<llvm::GetElementPtrInst, llvm::PHINode, llvm::SelectInst>(
              value) &&
-         !(reference != 0 && foundRoots.contains(value) &&
-           positionLeaf(value))) ||
+         (reference == 0 || !foundRoots.contains(value) ||
+          !positionLeaf(value))) ||
         !fromFound(value, /*members=*/true) || !rooted(value))
       return;
     convert(before, value,

@@ -1144,11 +1144,18 @@ struct FixPlanner::Impl {
       // arguments, and `while (end != begin) *--end` walks backward.
       const auto *named =
           llvm::dyn_cast<clang::DeclRefExpr>(top->IgnoreParenImpCasts());
-      if (loops(function, op) &&
-          ((op->getOpcode() == clang::BO_NE && named != nullptr &&
-            forward(function, named->getDecl())) ||
-           (before && op->getOpcode() == clang::BO_LT) ||
-           (!before && op->getOpcode() == clang::BO_GT)))
+      // (A cursor kept in a struct is tested by one function and moved by
+      // another, in no loop: its declaration says only that it may stand at
+      // the end, which is no bound that a use could break.)
+      const bool until =
+          op->getOpcode() == (before ? clang::BO_LT : clang::BO_GT);
+      const bool cursor =
+          llvm::isa<clang::FieldDecl>(target) &&
+          !isPositionType(expression->getType()->getPointeeType());
+      if ((until && cursor) ||
+          (loops(function, op) &&
+           (until || (op->getOpcode() == clang::BO_NE && named != nullptr &&
+                      forward(function, named->getDecl())))))
         if (auto fact =
                 admissible(other, expression, target, function, "ended_by"))
           found.clues.push_back(
@@ -1910,8 +1917,13 @@ struct FixPlanner::Impl {
     });
     std::vector<Planned> planned;
     if (decided.size() == 1) {
-      if (auto each = plan(target, decided.front().fact, "likely", "bound",
-                           decided.front().why))
+      // (RFC 0056 amendment 49: a cursor over structs that declares nothing
+      // stops where its end is made, so that nothing else can be meant.)
+      const bool certain = decided.front().fact.kind == "ended_by" &&
+                           !isPositionType(type->getPointeeType());
+      if (auto each =
+              plan(target, decided.front().fact, certain ? "certain" : "likely",
+                   "bound", certain ? "" : decided.front().why))
         planned.push_back(std::move(*each));
       return planned;
     }

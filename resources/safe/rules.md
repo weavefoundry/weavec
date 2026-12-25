@@ -1749,7 +1749,7 @@ The same. The `data()` of a `std::string` is counted, so you can write through i
 
 ## field-address
 
-The address of a pointer field that owns its block or has a count does not leave the function, as an argument, a result or a stored value. Through it, someone could change the pointer without its count, or without its owner knowing.
+The address of a pointer field does not leave the function as a result or a stored value, and as an argument only for a parameter that is declared as the field is. The address of a field with a count does not leave at all. Through it, someone could change the pointer without its count, or without its owner knowing.
 
 ```c rejected
 struct node { struct node *WEAVEC_OWNED next; };
@@ -1758,7 +1758,7 @@ struct node *WEAVEC_OWNED *link(struct node *n) { return &n->next; }
 
 Pass the struct that holds the field. Or read the field into a local, pass that, and assign the field afterwards.
 
-A field that is neither can be passed for a call to fill in, if the parameter is declared as the field is:
+A field without a count can be passed for a call to fill in, if the parameter is declared as the field is:
 
 ```c accepted
 struct entry { const char *error; int size; };
@@ -1769,6 +1769,19 @@ static int parse(const char *WEAVEC_NULL_TERMINATED text, const char **error) {
 void fill(struct entry *e, const char *WEAVEC_NULL_TERMINATED text) {
   e->size = parse(text, &e->error);
 }
+```
+
+So can an owner, for a function that takes what is there and puts another block in its place:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; };
+struct list { struct node *WEAVEC_OWNED head; };
+static void push(struct node *WEAVEC_OWNED *head, struct node *WEAVEC_OWNED n) {
+  if (n->next) abort();
+  n->next = *head;
+  *head = n;
+}
+void add(struct list *l, struct node *WEAVEC_OWNED n) { push(&l->head, n); }
 ```
 
 ### In C++
