@@ -852,7 +852,8 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     both, so that `p.reset()` left `b` usable.
     One passed by value to a function of the program that keeps it is still
     not seen: such a parameter is as often used and dropped; nor is one in
-    a member of a class made for the call (`{std::make_unique<D>(n), 1}`).
+    a member of a class made for the call (`{std::make_unique<D>(n), 1}`;
+    since amendment 57 it is).
 37. **Destructors use what their object borrows (§5).** One the program
     wrote runs at the end of the scope: an object whose borrow has ended by
     then (its vector grew, its lock was released) is `stale-borrow` there.
@@ -983,6 +984,17 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     by value. Before, it lost them, and `p = id(std::make_unique<Ref>(x))`
     could be used after `x` had ended. Test
     `test/Safe/cxx-polymorphic-values.cpp`.
+57. **A class that holds a polymorphic object (§6, D5).** Amendment 36 left
+    one unseen "in a member of a class made for the call", and a tree with a
+    member `std::vector<std::unique_ptr<Node>>` was followed only where a
+    function changed the member itself: `scene.add(std::make_unique<Ref>(x))`,
+    `return {std::make_unique<Ref>(x)};` and `tree = wrap(...)` lost the
+    borrow of `x`. A class of the program with a member that is or owns a
+    polymorphic object is now followed as a smart pointer to one is, with no
+    loans by default. A base counts for its members, not for its class. A
+    reference to such an object is a plain reference: an insertion that
+    leaves the elements of a `std::map` in place leaves it. Test
+    `test/Safe/cxx-polymorphic-members.cpp`.
 
 ## Measured gates
 

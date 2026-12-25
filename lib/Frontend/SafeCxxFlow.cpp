@@ -2119,7 +2119,11 @@ private:
     clang::QualType type = variable.getType().getNonReferenceType();
     if (type->isPointerType())
       type = type->getPointeeType();
-    return !kinds.tracked(type) || CxxKinds::tableIs(type, "checked");
+    // (A class with a member that owns a polymorphic object is no iterator.)
+    const bool parts = CxxKinds::pointerLike(variable.getType()) &&
+                       onlyPolymorphic(type) &&
+                       kinds.polymorphicParent(type->getAsCXXRecordDecl());
+    return !kinds.tracked(type) || parts || CxxKinds::tableIs(type, "checked");
   }
 
   void
@@ -2985,6 +2989,11 @@ private:
     const clang::QualType view = pointer
                                      ? expression->getType()->getPointeeType()
                                      : expression->getType();
+    // (The assignment the compiler writes of a class copies its members.)
+    if (into.object != nullptr && !pointer && onlyPolymorphic(view) &&
+        into.method != nullptr && !into.method->isUserProvided() &&
+        into.method->getOverloadedOperator() == clang::OO_Equal)
+      return points(flow, expression);
     if (into.object == nullptr || view->isPointerType() ||
         !kinds.tracked(view) || onlyPolymorphic(view) ||
         !kinds.tracked(objectType(into)) ||

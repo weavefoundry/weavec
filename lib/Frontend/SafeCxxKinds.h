@@ -1888,7 +1888,7 @@ public:
   /// RFC 0053 §6 (D5): a polymorphic class of the program that is not
   /// final, or a library template of one (a smart pointer to a base):
   /// followed by the flow, with the loans of what it was made from and
-  /// none by default.
+  /// none by default. So is a class with a member of such a type.
   [[nodiscard]] bool polymorphicHolder(clang::QualType type,
                                        unsigned depth = 0) {
     type = type.getNonReferenceType();
@@ -1900,7 +1900,7 @@ public:
     if (record == nullptr || depth > 4)
       return false;
     if (!isLibrary(*record))
-      return derivable(*record);
+      return derivable(*record) || holdsPolymorphic(*record);
     const auto *specialization =
         llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
     return specialization != nullptr &&
@@ -1908,6 +1908,44 @@ public:
                         [&](clang::QualType argument) {
                           return polymorphicHolder(argument, depth + 1);
                         });
+  }
+
+  /// RFC 0053, amendment 57: a class of the program with a member, or a
+  /// base's, that is or owns a polymorphic object (a tree with a vector of
+  /// `std::unique_ptr<Node>`). (A base itself is of just its class.)
+  [[nodiscard]] bool holdsPolymorphic(const clang::CXXRecordDecl &record) {
+    if (record.isLambda() || !record.hasDefinition())
+      return false;
+    if (const auto [found, first] =
+            polymorphicParts.try_emplace(&record, false);
+        !first)
+      return found->second;
+    const auto holds = [&](clang::QualType part) {
+      while (const clang::ArrayType *array = ast.getAsArrayType(part))
+        part = array->getElementType();
+      return !part->isPointerType() && !part->isReferenceType() &&
+             polymorphicHolder(part);
+    };
+    const bool answer =
+        llvm::any_of(record.bases(),
+                     [&](const clang::CXXBaseSpecifier &base) {
+                       const clang::CXXRecordDecl *of =
+                           base.getType()->getAsCXXRecordDecl();
+                       return of != nullptr && of->hasDefinition() &&
+                              !isLibrary(*of) &&
+                              holdsPolymorphic(*of->getDefinition());
+                     }) ||
+        llvm::any_of(record.fields(), [&](const clang::FieldDecl *field) {
+          return holds(field->getType());
+        });
+    polymorphicParts[&record] = answer;
+    return answer;
+  }
+
+  /// A class of the program followed only for such members.
+  [[nodiscard]] static bool
+  polymorphicParent(const clang::CXXRecordDecl *record) {
+    return record != nullptr && !isLibrary(*record) && !derivable(*record);
   }
 
   /// A view that points elsewhere (`std::string_view`, an iterator, a
@@ -2408,6 +2446,7 @@ private:
   }
 
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfOwners;
+  llvm::DenseMap<const clang::CXXRecordDecl *, bool> polymorphicParts;
   Held mutables;
   Held programs;
   Held endings;
