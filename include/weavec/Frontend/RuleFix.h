@@ -37,6 +37,10 @@ struct FixEdit {
   /// The file does not define WeaveC's macros where the edit is (no
   /// `weavec.h` before it): the fixer adds the include with it.
   bool needsInclude = false;
+  /// Another header the text needs (`weavec/cell.h`), or none.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::string header = {};
 };
 
 /// A fix of an error, or (§5) what a unit's evidence says about a

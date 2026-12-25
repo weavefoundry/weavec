@@ -2,7 +2,8 @@
 // alternative of a variant, the characters of a string, which share their
 // bytes with its pointer when it grows) is not kept in a pointer member or
 // element, where the rules stop following it, unless it points to 'const'
-// bytes that hold no pointer. A pointer to the object itself, or to an
+// bytes that hold no pointer (then what holds it is kept: RFC 0048). A pointer
+// to the object itself, or to an
 // element of a container, may be kept; an optional holds one type.
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <optional>
@@ -29,11 +30,11 @@ struct Holder {
   void keepChars(std::string &s) {
     chars = s.data(); // expected-error {{a pointer into 's', whose contents change type, is stored in 'this->chars' [weavec-safe:escape]}}
   }
-  void keepText(const std::string &s) { text = s.c_str(); }
+  void keepText(const std::string &WEAVEC_ESCAPES s) { text = s.c_str(); }
   void keepNumber(std::variant<int, std::string> &v) {
     number = &std::get<int>(v); // expected-error {{a pointer into 'v', whose contents change type}}
   }
-  void keepOptional(std::optional<std::vector<std::string>> &o) { list = &*o; }
+  void keepOptional(std::optional<std::vector<std::string>> &WEAVEC_ESCAPES o) { list = &*o; }
   void keepElement(std::vector<std::string> &v) { element = &v[0]; }
   // (RFC 0048 §4: what keeps the address of a parameter's object says so.)
   void keepWhole(Value &WEAVEC_ESCAPES v) { whole = &v; }

@@ -1034,6 +1034,31 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     the range it is given by name. It copies another view, a callable, a
     number and the adaptor, with what they borrow, and moves a temporary.
     Test `test/Safe/cxx-ranges.cpp`.
+61. **What is moved from is empty (§6, D5), and `std::swap` runs only moves
+    (§7, D6).** The temporary of `scene.push_back(std::make_unique<Ref>(x))`
+    is destroyed at the end of the statement, and that ended the borrows of
+    `x`, though the container had taken the object. An owning pointer (the
+    table's `apart`) made for a call is empty afterwards when it is moved into
+    another, added to a container of them (`takes`), or given by value to a
+    function whose body, checked in this unit, hands it on, on every
+    way through it. Inside a `try` it is not known. `std::swap(p, q)` (the
+    table's `swaps`) and an addition of a `P` to a container of them run only
+    the moves, copies and destructor of `P`: where the program wrote none of
+    those, a constructor of its own (`explicit P(std::string)`) no longer
+    ends the borrows of globals. `emplace` may run any. Test
+    `test/Safe/cxx-temporaries-taken.cpp`.
+62. **A constructor runs what it is given (§6, D5; RFC 0052 §4.1, D4).** A
+    call of a constructor was asked nothing of the views and the polymorphic
+    objects among its arguments, so `Runs s(std::move(p))` with
+    `{ p_->f(); }` for a body changed the string that `*p` refers to under a
+    `std::string_view` of it. It is asked now as any call is, also through
+    `std::make_unique` and `emplace_back`, unless its body, read as amendment
+    51 has it, calls and destroys no such object and changes nothing its
+    views point to: most constructors only keep what they are given. The same
+    reading of the body stands for a function that is not a member
+    (`void keep(NodePtr p, std::vector<NodePtr> &v)`), and for a call on
+    `this` in a class of views (`next()` that only counts). Test
+    `test/Safe/cxx-constructor-changes.cpp`.
 
 ## Measured gates
 

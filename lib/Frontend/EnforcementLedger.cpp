@@ -118,6 +118,8 @@ static llvm::json::Array editsJson(llvm::ArrayRef<FixEdit> list) {
     // RFC 0051 §4.1: what a removal takes out.
     if (!edit.removed.empty())
       object["removed"] = edit.removed;
+    if (!edit.header.empty())
+      object["header"] = edit.header;
     edits.push_back(std::move(object));
   }
   return edits;
@@ -199,7 +201,8 @@ static void readEdits(const llvm::json::Object &object,
              .offset = number(*edit, "offset"),
              .text = text(*edit, "text"),
              .removed = text(*edit, "removed"),
-             .needsInclude = edit->getBoolean("needsInclude").value_or(false)});
+             .needsInclude = edit->getBoolean("needsInclude").value_or(false),
+             .header = text(*edit, "header")});
 }
 
 static void readNotes(const llvm::json::Object &object,

@@ -3201,13 +3201,15 @@ struct FixPlanner::Impl {
       const FixEdit edit{.file = path(at),
                          .offset = sources.getFileOffset(at),
                          .text = text,
-                         .needsInclude = want.macros && !defined(at)};
+                         .needsInclude = want.macros && !defined(at),
+                         .header = want.header};
       // (What goes where text is taken out replaces it: one edit.)
       if (!removed.empty() && planned.fix.edits.front().text.empty() &&
           planned.fix.edits.front().file == edit.file &&
           planned.fix.edits.front().offset == edit.offset) {
         planned.fix.edits.front().text = text;
         planned.fix.edits.front().needsInclude = edit.needsInclude;
+        planned.fix.edits.front().header = edit.header;
         continue;
       }
       planned.fix.edits.push_back(edit);
@@ -3652,18 +3654,21 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
              llvm::StringRef(planned.front().fix.name).split("::").first.str() +
              "' objects are kept";
     } else {
-      text = "fix (" + each.fix.level + "): " +
-             (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
-                      each.fix.aspect == "tag" || each.fix.aspect == "order" ||
-                      each.fix.aspect == "slot" ||
-                      each.fix.aspect == "format" || each.fix.aspect == "test"
-                  ? each.what
-                  : "declare it '" + each.what + "'");
+      text =
+          "fix (" + each.fix.level + "): " +
+          (each.fix.aspect == "copy" || each.fix.aspect == "removal" ||
+                   each.fix.aspect == "tag" || each.fix.aspect == "order" ||
+                   each.fix.aspect == "slot" || each.fix.aspect == "format" ||
+                   each.fix.aspect == "argument" || each.fix.aspect == "cell" ||
+                   each.fix.aspect == "test"
+               ? each.what
+               : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;
       for (const auto &[place, inserted] : each.insertions)
         if (place != each.at && each.fix.aspect != "copy" &&
             each.fix.aspect != "tag" && each.fix.aspect != "order" &&
-            each.fix.aspect != "slot" && each.fix.aspect != "test") {
+            each.fix.aspect != "slot" && each.fix.aspect != "argument" &&
+            each.fix.aspect != "cell" && each.fix.aspect != "test") {
           const clang::PresumedLoc there = impl->sources.getPresumedLoc(place);
           if (there.isValid())
             elsewhere.insert(std::string(there.getFilename()) + ":" +
