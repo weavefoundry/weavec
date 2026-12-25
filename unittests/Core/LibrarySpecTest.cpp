@@ -137,7 +137,7 @@ static std::string renderClauses(const LibraryEntry &entry) {
   if (entry.fills)
     clauses.push_back("fills=" + entry.fills->str());
   if (entry.permutes)
-    clauses.emplace_back("permutes");
+    clauses.push_back("permutes=" + entry.permutes->str());
   if (entry.typed)
     clauses.push_back("typed=" + entry.typed->name + "/" +
                       std::to_string(entry.typedFlags));
@@ -312,7 +312,7 @@ TEST(LibrarySpecTest, ParserErrorsNameTheLineAndTheProblem) {
       {"f (w:bytes(a1), int) -> void wrapper(f,limit,limit);",
        "after the wrapper name"},
       {"f (int, int) -> void fills(0);", "'fills' needs a written argument"},
-      {"f (r:bytes(a1), int) -> void permutes;",
+      {"f (r:bytes(a1), int) -> void permutes(a1);",
        "'permutes' needs a written argument"},
       {"f (w:bytes(a1), int) -> void fills(a3);",
        "argument a3 of 'fills' is past the row's parameters"},
@@ -650,6 +650,22 @@ TEST(LibrarySpecTest, RowsNameSignalHandlers) {
       << error;
 }
 
+TEST(LibrarySpecTest, IntegerResultsThatStopInAString) {
+  const LibrarySpec &table = LibrarySpec::shipped();
+  const auto stops = [&](const char *name) {
+    const LibraryEntry *entry = table.find(name);
+    EXPECT_NE(entry, nullptr) << name;
+    return entry != nullptr ? entry->stopsWithin() : std::nullopt;
+  };
+  for (const char *name : {"strlen", "strnlen", "strspn", "strcspn", "wcslen"})
+    EXPECT_EQ(stops(name), 0U) << name;
+  // The length of what it copied from.
+  EXPECT_EQ(stops("strlcpy"), 1U);
+  for (const char *name : {"strcmp", "strchr", "atoi", "memcmp", "strcoll",
+                           "strlcat", "snprintf", "scandir"})
+    EXPECT_FALSE(stops(name).has_value()) << name;
+}
+
 TEST(LibrarySpecTest, OverloadsFollowTheArity) {
   const LibrarySpec &spec = LibrarySpec::shipped();
   // glibc's pthread_setname_np(thread, name); macOS's pthread_setname_np(name).
@@ -826,7 +842,7 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
     {"strtok_r", "RW str nullable, R str, RW bytes=8 into=a0", "ptr of=a0",
      "chk=__strtok_r:0/1/2"},
     {"strsep", "RW, R str", "ptr of=a0", ""},
-    {"strerror", "int", "ptr", "unshared"},
+    {"strerror", "int", "ptr str", "unshared"},
     {"strerror_r", "int, W bytes=a2 nullable-if=a2, int", "ptr of=a1", ""},
     {"strerror_r#2", "int, W bytes=a2 nullable-if=a2, int", "int", ""},
     {"explicit_bzero", "W bytes=a1 nullable-if=a1, int", "void",
@@ -980,20 +996,20 @@ static constexpr auto StdlibExpectations = std::to_array<Expectation>({
      "wrapper=strtoimax chk=__isoc23_strtoimax:0/1/2"},
     {"strtoumax", "R str, W bytes=8 nullable into=a0, int", "int",
      "wrapper=strtoumax chk=__isoc23_strtoumax:0/1/2"},
-    {"getenv", "R str nullable", "ptr", ""},
+    {"getenv", "R str nullable", "ptr str", ""},
     {"rand", "", "int", "unshared"},
-    {"secure_getenv", "R str", "ptr", ""},
+    {"secure_getenv", "R str", "ptr str", ""},
     {"setenv", "R str nullable, R str, int", "int", "unshared"},
     {"unsetenv", "R str nullable", "int", "unshared"},
     {"putenv", "R str nullable kept", "int", "unshared"},
     {"system", "R str nullable", "int", ""},
     {"qsort", "RW bytes=a1*a2 nullable-if=a1*a2, int, int, fn", "void",
-     "permutes"},
+     "permutes=a2"},
     {"qsort_r", "RW bytes=a1*a2 nullable-if=a1*a2, int, int, fn, none nullable",
-     "void", "permutes"},
+     "void", "permutes=a2"},
     {"qsort_r#2",
      "RW bytes=a1*a2 nullable-if=a1*a2, int, int, none nullable, fn", "void",
-     "permutes"},
+     "permutes=a2"},
     {"bsearch", "none nullable, R bytes=a2*a3 nullable-if=a2*a3, int, int, fn",
      "ptr of=a1", ""},
     {"mblen", "R bytes=min(a1,strlen(a0)+1) nullable, int", "int", ""},
@@ -1129,8 +1145,8 @@ static constexpr auto SystemExpectations = std::to_array<Expectation>({
     {"time", "W nullable", "int", ""},
     {"mktime", "RW", "int", ""},
     {"timegm", "RW", "int", ""},
-    {"asctime", "R", "ptr", "unshared"},
-    {"ctime", "R", "ptr", "unshared"},
+    {"asctime", "R", "ptr str", "unshared"},
+    {"ctime", "R", "ptr str", "unshared"},
     {"gmtime", "R", "ptr", "unshared"},
     {"localtime", "R", "ptr", "unshared"},
     {"asctime_r", "R, W bytes=26", "ptr of=a1", ""},
@@ -1172,7 +1188,7 @@ static constexpr auto UsersExpectations = std::to_array<Expectation>({
     {"getgrgid_r", "int, W, W bytes=a3, int, W bytes=8", "int", ""},
     {"setgroups", "int, R bytes=a0*4 nullable-if=a0", "int", ""},
     {"initgroups", "R str, int", "int", ""},
-    {"setlocale", "int, R str nullable", "ptr", "unshared"},
+    {"setlocale", "int, R str nullable", "ptr str", "unshared"},
     {"newlocale", "int, R str nullable, none nullable reallocs", "ptr", ""},
     {"iconv_open", "R str, R str", "ptr", ""},
     {"iconv", "none, RW nullable, RW nullable, RW nullable, RW nullable", "int",

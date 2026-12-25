@@ -179,6 +179,9 @@ private:
   std::size_t ran = 0;
   /// Code the rules do not check: once each, by its place.
   std::vector<Finding> exempt;
+  /// Amendment 14: the functions that end the program and do not say so,
+  /// with their places.
+  std::map<std::string, std::string> neverReturn;
   /// Of those, the functions nothing makes safe (`--as-built`).
   std::size_t unmarked = 0;
   std::chrono::steady_clock::time_point started =
@@ -213,24 +216,12 @@ private:
 //===----------------------------------------------------------------------===//
 
 void Check::openStore() {
+  if (options.cache)
+    store = cacheDirectory("check-" WEAVEC_VERSION_STRING);
+  kept = !store.empty();
+  if (kept)
+    return;
   llvm::SmallString<256> directory;
-  if (options.cache) {
-    if (const char *given = std::getenv("WEAVEC_CACHE_DIR"))
-      directory = given;
-    else if (path::cache_directory(directory))
-      path::append(directory, "weavec");
-    if (!directory.empty()) {
-      path::append(directory, "check-" WEAVEC_VERSION_STRING);
-      std::ignore = fs::make_absolute(directory);
-      if (!fs::create_directories(directory) &&
-          !fs::access(directory, fs::AccessMode::Write)) {
-        store = directory.str().str();
-        kept = true;
-        return;
-      }
-    }
-  }
-  directory.clear();
   if (!fs::createUniqueDirectory("weavec-check", directory))
     store = directory.str().str();
 }
@@ -484,6 +475,12 @@ std::vector<Finding> Check::findings() {
     files.insert(fs::real_path(each.unit->source, real) ? each.unit->source
                                                         : real.str().str());
     for (const CompileDiagnostic &said : each.found.diagnostics) {
+      if (said.option == "missing-noreturn") {
+        const llvm::StringRef name =
+            llvm::StringRef(said.message).split('\'').second.split('\'').first;
+        neverReturn.try_emplace(name.str(), shownPath(said.file) + ":" +
+                                                std::to_string(said.line));
+      }
       if (said.level != ErrorLevel && !options.warnings)
         continue;
       Finding finding;
@@ -533,10 +530,11 @@ void Check::linkErrors(std::vector<Finding> &all) {
   bool compiled = true;
   llvm::StringSet<> defined;
   for (const Checked &each : units) {
-    // (A unit that does not compile says too little of what it defines.)
+    // (A unit that does not compile says too little of what it defines. One
+    // whose errors are warnings made errors says it all.)
     if (!each.read ||
         llvm::any_of(each.found.diagnostics, [](const CompileDiagnostic &said) {
-          return said.level == ErrorLevel;
+          return said.level == ErrorLevel && said.option.empty();
         })) {
       compiled = false;
       continue;
@@ -930,6 +928,9 @@ void Check::printJson() {
       list.push_back(shownPath(each));
     return list;
   };
+  llvm::json::Array ending;
+  for (const auto &[name, place] : neverReturn)
+    ending.push_back(name);
   llvm::json::Object summary{
       {.K = "kind", .V = "summary"},
       {.K = "schema", .V = 1},
@@ -942,6 +943,7 @@ void Check::printJson() {
       {.K = "checked", .V = static_cast<std::int64_t>(ran)},
       {.K = "cached", .V = static_cast<std::int64_t>(units.size() - ran)},
       {.K = "exempt", .V = static_cast<std::int64_t>(exempt.size())},
+      {.K = "neverReturn", .V = std::move(ending)},
       {.K = "unlisted", .V = names(project.unlisted)},
       {.K = "missing", .V = names(project.missing)},
       {.K = "milliseconds",
@@ -949,15 +951,23 @@ void Check::printJson() {
   out << llvm::json::Value(std::move(summary)) << '\n';
 }
 
-/// A list of paths for a line: the first few, and how many more.
-static std::string listed(const std::vector<std::string> &paths) {
+/// A list for a line: its first few, and how many more.
+static std::string firstOf(const std::vector<std::string> &names) {
   constexpr std::size_t Most = 5;
   std::string text;
-  for (std::size_t i = 0; i < std::min(paths.size(), Most); ++i)
-    text += (i == 0 ? "" : ", ") + shownPath(paths[i]);
-  if (paths.size() > Most)
-    text += " and " + std::to_string(paths.size() - Most) + " more";
+  for (std::size_t i = 0; i < std::min(names.size(), Most); ++i)
+    text += (i == 0 ? "" : ", ") + names[i];
+  if (names.size() > Most)
+    text += " and " + std::to_string(names.size() - Most) + " more";
   return text;
+}
+
+static std::string listed(const std::vector<std::string> &paths) {
+  std::vector<std::string> shown;
+  shown.reserve(paths.size());
+  for (const std::string &each : paths)
+    shown.push_back(shownPath(each));
+  return firstOf(shown);
 }
 
 int Check::run() {
@@ -987,6 +997,20 @@ int Check::run() {
   }
   printText();
   llvm::raw_ostream &out = llvm::outs();
+  // The rules follow a call that does not return into the code after it.
+  if (!neverReturn.empty() && llvm::any_of(causes, [](const Finding &each) {
+        return llvm::StringRef(each.rule).starts_with("owner-");
+      })) {
+    const bool one = neverReturn.size() == 1;
+    std::vector<std::string> names;
+    names.reserve(neverReturn.size());
+    for (const auto &[name, place] : neverReturn)
+      names.push_back("'" + name + "' (" + place + ")");
+    out << "weavec: " << firstOf(names) << (one ? " ends" : " end")
+        << " the program and " << (one ? "is" : "are")
+        << " not declared '_Noreturn', so the rules go on to the code after a "
+           "call\n";
+  }
   if (!options.denyExempt && unmarked != 0)
     out << "weavec: the build does not make " << counted(unmarked, "function")
         << " safe, and nothing checked them (--deny-exempt lists them)\n";
@@ -1010,11 +1034,11 @@ int Check::run() {
     out << "weavec: there is no compile_commands.json: checked with no flags "
            "(give them after '--')\n";
   std::size_t guarded = 0;
-  for (const ProjectUnit &unit : project.units)
-    guarded += !unit.safe && !unit.foreign ? 1 : 0;
+  for (const Checked &each : units)
+    guarded += !each.unit->safe && !each.found.safeFile ? 1 : 0;
   if (!project.database.empty() && !options.asBuilt && guarded != 0)
     out << "weavec: the build does not compile " << guarded << " of "
-        << counted(project.units.size(), "file")
+        << counted(units.size(), "file")
         << " as safe: add -fweavec-safe to its flags, or WEAVEC_SAFE_FILE to "
            "the files\n";
   return errors == 0 ? 0 : 1;

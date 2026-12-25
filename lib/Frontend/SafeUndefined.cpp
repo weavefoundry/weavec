@@ -640,7 +640,8 @@ private:
     if (written.bytes && written.bytes->evaluate(values) == 0)
       return true;
     if (firstWritten(entry) == row &&
-        (entry.permutes || (entry.fills && entry.fills->evaluate(values) == 0)))
+        (permutesWhole(call, match, type, ast) ||
+         (entry.fills && entry.fills->evaluate(values) == 0)))
       return true;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       if (i == index)

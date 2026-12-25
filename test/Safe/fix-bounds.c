@@ -3,7 +3,7 @@
 // string from a byte tested against zero (E4); a parameter stored where it
 // outlives the call is kept (C1, certain); a returned parameter is
 // WEAVEC_LIFETIMEBOUND when every return gives it (E7), here and in the header
-// (one only this file declares needs none: RFC 0041 amendment 22).
+// (one only this file declares needs none: RFC 0041 amendment 24).
 // RUN: not %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -w -ferror-limit=0 -fdiagnostics-parseable-fixits %s 2>&1 | FileCheck %s
 #include "Inputs/returned.h"
 #include <string.h>

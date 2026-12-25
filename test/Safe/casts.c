@@ -6,6 +6,7 @@
 #include <weavec.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -83,4 +84,29 @@ WEAVEC_SAFE void sized(size_t n) {
   free(g);
   free(e);
   free(f);
+}
+
+// '%p' prints the address and reads nothing through it (issue 116), however
+// its 'void *' is written; every other use of the argument still counts.
+__attribute__((format(printf, 1, 2))) void logged(const char *format, ...);
+WEAVEC_SAFE void addresses(const struct node *n, int **pp, const char *format) {
+  printf("node %p\n", (void *)n);
+  printf("%5d %*.*f %" "p\n", 1, 2, 3, 4.0, (void *)pp);
+  printf("%2$p %1$d %2$p\n", 1, (void *)n);
+  logged("%s: %p", "n", (void *)n);
+  printf("%n %p\n", (void *)pp, (void *)n); // expected-error {{writing 'int *' as bytes could forge the pointers it holds [weavec-safe:pointer-bytes]}} expected-warning {{format specifies type 'int *'}}
+  printf("%1$p %1$s\n", (void *)pp); // expected-error {{[weavec-safe:pointer-bytes]}} expected-warning {{format specifies type 'char *'}}
+  printf("%d\n", 1, (void *)pp);     // expected-error {{[weavec-safe:pointer-bytes]}} expected-warning {{data argument not used by format string}}
+  sscanf("1", "%p", (void *)pp);     // expected-error {{[weavec-safe:pointer-bytes]}} expected-warning {{format specifies type 'void **'}}
+  printf(format, (void *)pp);        // expected-error {{[weavec-safe:pointer-bytes]}}
+}
+
+// Amendment 23: an integer that is only compared makes no pointer.
+#include <signal.h>
+#include <sys/mman.h>
+WEAVEC_SAFE int compared(void *p, uintptr_t at, void (*handler)(int)) {
+  if (p == MAP_FAILED || (void *)at != p || handler == SIG_ERR)
+    return 1;
+  void *kept = MAP_FAILED; // expected-error {{[weavec-safe:int-to-pointer]}}
+  return p == (kept = (void *)at); // expected-error {{[weavec-safe:int-to-pointer]}}
 }

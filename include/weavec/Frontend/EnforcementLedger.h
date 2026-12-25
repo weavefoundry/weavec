@@ -143,6 +143,8 @@ struct EnforcementLedger {
   std::vector<CompileDiagnostic> diagnostics;
   std::vector<SystemFile> system;
   std::string definitions;
+  /// RFC 0059 amendment 11: the source says WEAVEC_SAFE_FILE.
+  bool safeFile = false;
   std::vector<LedgerLibrary> library;
   /// RFC 0045: the typed allocation sites of a fast unit; RFC 0055 §7: its
   /// typed releases (`__weavec_rt_give`).
@@ -291,6 +293,7 @@ struct LedgerUnit {
   std::vector<ForeignFunction> foreign;
   std::vector<std::string> defines;
   std::string definitions;
+  bool safeFile = false;
   /// The unit's ledger as read.
   llvm::json::Value raw = nullptr;
 };

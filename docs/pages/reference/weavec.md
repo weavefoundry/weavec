@@ -128,13 +128,14 @@ Results are kept in `weavec` in your cache directory (`$XDG_CACHE_HOME`, or `~/.
   "checked": 3,
   "cached": 11,
   "exempt": 0,
+  "neverReturn": [],
   "unlisted": [],
   "missing": [],
   "milliseconds": 812
 }
 ```
 
-`unlisted` has the sources next to the checked ones that no compile command names, and `missing` those that a command names and that are gone. New fields may be added in any version. `schema` goes up when one is removed or changes its meaning.
+`unlisted` has the sources next to the checked ones that no compile command names, and `missing` those that a command names and that are gone. `neverReturn` has the functions that always end the program and do not say so with `_Noreturn`. New fields may be added in any version. `schema` goes up when one is removed or changes its meaning.
 
 ## weavec fix
 
@@ -195,4 +196,4 @@ Print the instructions that `new` gives an agent, for [a project that exists](/g
 weavec symbolize [<log>...]
 ```
 
-Print saved reports with functions and lines in place of module offsets. Run it where the same binaries are. It passes JSON reports through [as they are](/guides/deploy/#read-a-report-from-the-field).
+Print saved reports with functions and lines in place of module offsets. Run it where the same binaries are. It names the frames of JSON reports too, and leaves the rest of each line as it is.

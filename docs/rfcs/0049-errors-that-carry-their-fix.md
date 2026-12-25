@@ -1211,6 +1211,12 @@ building it and from what the gates found. They override the body.
     `WEAVEC_ESCAPES`: nothing outlives the call. Where a call keeps the
     parameter and is given the address of a local struct as well,
     `WEAVEC_ESCAPES` is likely, not certain.
+22. **What a return gives, read further (E7, §3.2).** `return d ? d + 1 : "";`
+    with `d = strrchr(p, '.')` is how C returns a part of a string, and its
+    error carried advice and no fix. Both arms of a conditional are read now,
+    a string literal and a null say nothing of either kind, and a library
+    function's result is what its row says it points into (`ptr:of(aN)`).
+    Test `test/Safe/fix-lifetime.c`.
 
 ## Measured gates
 

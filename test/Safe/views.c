@@ -1,4 +1,4 @@
-// RFC 0041 amendment 23, RFC 0043 amendment 21: a struct with WEAVEC_BORROWED
+// RFC 0041 amendment 25, RFC 0043 amendment 21: a struct with WEAVEC_BORROWED
 // fields is a value: returned, passed and copied with what it borrows, which
 // is what the function's parameters say; and what a local one holds ends as a
 // borrow local does.

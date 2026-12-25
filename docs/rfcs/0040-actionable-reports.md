@@ -944,6 +944,26 @@ override the body.
     organization secret the projects share, and the release workflow's
     push rebases onto another project's and retries. The tap was seeded
     with v0.20.0's `weavec.rb`.
+15. **A report's file is one a reader can open (§1, issue 117).** Clang's
+    debug information splits the path of a file outside the compile's
+    directory at the deepest directory the two share, and a report's first
+    line, its summary and JSON's `site.file` kept the part below it. They
+    name the file as the command line did when it was relative, and with
+    its directory otherwise (`fileName` in `GuardPass.cpp`); so do a
+    global's definition, a contract's place and the audit's lists.
+16. **A heap report without stacks says how to get them (§3, issue 102).**
+    A program with a safe function records none unless it is asked, in
+    every build (RFC 0042 §9), and its reports said
+    `WEAVEC_RT_HEAP_STACKS=0`, which nobody had set. They say `(not
+    recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its stack)`, and name
+    the variable's value only when it is set. RFC 0045 §9's note promises
+    the checked build's exact use-after-free reports, not its stacks.
+17. **`--weavec-symbolize` names a JSON report's frames too (§4.4, §6,
+    issue 109).** It passed them through. A frame with no `file` gets its
+    names from its `module` and `offset`, one object for each call that was
+    inlined there, and the rest of the line is not rewritten. A frame whose
+    module has symbols and no line table gets its function in both forms,
+    and a module that is not on the machine is warned about once.
 
 ## Measured gates
 

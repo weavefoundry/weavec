@@ -2659,6 +2659,67 @@ struct FixPlanner::Impl {
     return planned;
   }
 
+  /// Whether `value`, which `function` returns, is a borrow of `own`: true,
+  /// false, or nothing for a value that is no parameter's at all (null, a
+  /// string literal, a global), which any result may be. Both arms of a
+  /// conditional are read, what a local was given, and what a library
+  /// function's result points into (`strrchr(p, '.')`).
+  std::optional<bool> gives(const clang::Expr *value,
+                            const clang::ParmVarDecl *own,
+                            const clang::FunctionDecl *function,
+                            unsigned depth = 0) {
+    if (depth > 6)
+      return false;
+    const auto both = [](std::optional<bool> a, std::optional<bool> b) {
+      return !a ? b : !b ? a : std::optional<bool>(*a && *b);
+    };
+    const clang::Expr *e = value->IgnoreParenImpCasts();
+    if (e->isNullPointerConstant(ast, clang::Expr::NPC_ValueDependentIsNotNull))
+      return std::nullopt;
+    if (const auto *chosen = llvm::dyn_cast<clang::ConditionalOperator>(e))
+      return both(gives(chosen->getTrueExpr(), own, function, depth + 1),
+                  gives(chosen->getFalseExpr(), own, function, depth + 1));
+    if (!e->getType()->isPointerType() && !e->getType()->isArrayType())
+      return origin(value, function) == own ||
+             (ast.getLangOpts().CPlusPlus && borrowed(value) == own);
+    if (llvm::isa<clang::StringLiteral>(e))
+      return std::nullopt;
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e);
+        op != nullptr && op->isAdditiveOp())
+      return gives(op->getLHS()->getType()->isPointerType() ||
+                           op->getLHS()->getType()->isArrayType()
+                       ? op->getLHS()
+                       : op->getRHS(),
+                   own, function, depth + 1);
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e);
+        call != nullptr && call->getDirectCallee() != nullptr &&
+        call->getDirectCallee()->getDeclName().isIdentifier() &&
+        isLibrary(*call->getDirectCallee())) {
+      const auto match = core::LibrarySpec::shipped().lookup(
+          call->getDirectCallee()->getName().str(), call->getNumArgs());
+      if (match && match->entry != nullptr && match->entry->resultOf &&
+          *match->entry->resultOf < call->getNumArgs())
+        return gives(call->getArg(*match->entry->resultOf), own, function,
+                     depth + 1);
+    }
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e))
+      if (const auto *variable =
+              llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+          variable != nullptr && !llvm::isa<clang::ParmVarDecl>(variable) &&
+          variable->getType()->isPointerType() && variable->hasLocalStorage()) {
+        LocalValues values;
+        localValues(function->getBody(), values);
+        std::optional<bool> all;
+        for (const clang::Expr *each : values[variable])
+          // (A step of the local itself says nothing more.)
+          if (each != nullptr && origin(each, nullptr) != variable)
+            all = both(all, gives(each, own, function, depth + 1));
+        return all.value_or(false);
+      }
+    return origin(value, function) == own ||
+           (ast.getLangOpts().CPlusPlus && borrowed(value) == own);
+  }
+
   /// E7: a function that returns one parameter (a position in it, or
   /// null) on every return; `parameter` is that one, if it is.
   std::vector<Planned> lifetime(const clang::ParmVarDecl *parameter) {
@@ -2676,17 +2737,14 @@ struct FixPlanner::Impl {
       if (statement == nullptr || llvm::isa<clang::LambdaExpr>(statement))
         return;
       if (const auto *made = llvm::dyn_cast<clang::ReturnStmt>(statement)) {
-        const clang::Expr *value = made->getRetValue();
-        if (value == nullptr ||
-            value->IgnoreParenImpCasts()->isNullPointerConstant(
-                ast, clang::Expr::NPC_ValueDependentIsNotNull))
-          return;
-        const clang::Decl *from = origin(value, definition);
-        any = true;
         // RFC 0052 E8: in C++, a borrow of the parameter (`a[0]`,
         // `a.front()`, `a.name`, `*a.p`) is as good.
-        every = every && (from == own || (ast.getLangOpts().CPlusPlus &&
-                                          borrowed(value) == own));
+        const std::optional<bool> given =
+            made->getRetValue() == nullptr
+                ? std::nullopt
+                : gives(made->getRetValue(), own, definition);
+        any = any || given.has_value();
+        every = every && given.value_or(true);
       }
       for (const clang::Stmt *child : statement->children())
         self(child, self);

@@ -59,6 +59,9 @@ inline constexpr unsigned SiteConvert = 64;
 /// RFC 0057 §5.1: a call of a function with a declared contract; a second
 /// record follows the site's, the place the contract is declared at.
 inline constexpr unsigned SiteContract = 128;
+/// RFC 0056 amendment 41: the flag of a question about a declared string,
+/// which with no record reaches to its zero byte.
+inline constexpr unsigned QuestionString = 4;
 
 /// The markers GuardInsert puts before accesses and GuardExpand turns into
 /// checks:
@@ -302,6 +305,8 @@ public:
     unsigned column = 0;
   };
   [[nodiscard]] Position positionOf(const llvm::DebugLoc &location) const;
+  /// `location` as a report names it (`fileName`).
+  [[nodiscard]] Position namedPosition(const llvm::DebugLoc &location) const;
 
   /// Whether `location` lies in a `WEAVEC_UNSAFE` region.
   [[nodiscard]] bool isUnsafe(const llvm::DebugLoc &location) const;
@@ -437,6 +442,18 @@ const TypedField *typedFieldOf(const ModuleContext &module,
 void typedFieldsOf(const ModuleContext &module, const llvm::Value *address,
                    llvm::SmallVectorImpl<const TypedField *> &found,
                    bool &other);
+
+/// Whether `pointer` names a stack or global object, at a constant offset,
+/// with `width` bytes inside it; the object, or null.
+[[nodiscard]] const llvm::Value *namedObject(const llvm::Value *pointer,
+                                             std::uint64_t width,
+                                             const llvm::DataLayout &layout);
+
+/// The name a report gives `file`: as the command line gave it when the
+/// debug information says it relative to `unit`'s directory, else with the
+/// directory it is relative to (Clang splits the path of a file outside the
+/// compile's directory at the deepest directory the two share).
+std::string fileName(const llvm::DIFile *file, const llvm::DICompileUnit *unit);
 
 /// RFC 0037 §10: the size of the array field of a struct `pointer` names
 /// by its getelementptr, unless the field is the struct's last (a flexible

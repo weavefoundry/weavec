@@ -90,7 +90,7 @@ size_t count_spaces(const char *WEAVEC_NULL_TERMINATED text) {
 }
 ```
 
-To index it, find its length first. After `size_t length = strlen(text);` the compiler knows how far `text` reaches.
+You can also index it, and step it by what a call measured (`text += strspn(text, " ")`). Its bound is then found when the function runs. After `size_t length = strlen(text);` nothing is left to find: the compiler knows how far `text` reaches.
 
 A string is for reading. To build one, write into a counted buffer, and hand it out as a string once it is terminated. See [string-index](/reference/rules/string-index/) and [string-write](/reference/rules/string-write/).
 
@@ -129,11 +129,11 @@ $ ./put
 weavec: pointer-out-of-bounds at put.c:9:71: write of 1 bytes at 0x7a7100000040
 ...
 weavec: 0x7a7100000040 is 0 bytes after the 64-byte bounds of the pointer at 0x7a7100000000
-weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap object of type 'char' at 0x7a7100000000; it was allocated (not recorded: WEAVEC_RT_HEAP_STACKS=0)
+weavec: the bounds were found: 0x7a7100000000 is 0 bytes inside the 64-byte heap object of type 'char' at 0x7a7100000000; it was allocated (not recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its stack)
 ...
 ```
 
-Memory that WeaveC did not allocate or define, such as a file you mapped, has no record there. A pointer into it counts as a pointer to one element, so declare its bound.
+Memory that WeaveC did not allocate, map or define, such as a buffer that a library hands to a callback, has no record there. A pointer into it counts as a pointer to one element, so declare its bound. The exception is a string, such as what `strerror` returns: it reaches to its zero byte.
 
 For a heap block, the bound is the whole object, and not what the program means by it. A read of `b->data[b->length]` is inside the 64 bytes, so it goes ahead. `WEAVEC_COUNTED_BY(length)` would stop it. It would also save the lookup, which takes longer than a comparison.
 

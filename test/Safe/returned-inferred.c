@@ -1,4 +1,4 @@
-// RFC 0041 amendment 22: a safe function that no other file is told of
+// RFC 0041 amendment 24: a safe function that no other file is told of
 // returns what it borrows without WEAVEC_LIFETIMEBOUND: the compiler reads it
 // from the body, for its callers as well. One a header declares says so.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s

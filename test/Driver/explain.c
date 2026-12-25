@@ -1,6 +1,8 @@
 // RFC 0059 §1: `weavec explain` prints a short page whole, and the beginning
 // of a long one with its other parts by number.
 // RUN: %weavec explain | FileCheck %s --check-prefix=LIST
+// RUN: %weavec explain --help | FileCheck %s --check-prefix=LIST
+// RUN: %weavec explain exempt | FileCheck %s --check-prefix=EXEMPT
 // RUN: %weavec explain owner-moved | FileCheck %s --check-prefix=SHORT
 // RUN: %weavec explain weavec-safe:escape | FileCheck %s --check-prefix=LONG
 // RUN: %weavec explain escape 1 | FileCheck %s --check-prefix=PART
@@ -9,6 +11,9 @@
 // RUN: not %weavec explain borrow 2>&1 | FileCheck %s --check-prefix=UNKNOWN
 
 // LIST: {{^}}  escape{{$}}
+
+// EXEMPT: {{^}}## exempt
+// EXEMPT: --allow-exempt=
 
 // SHORT: {{^}}## owner-moved
 // SHORT: accepted

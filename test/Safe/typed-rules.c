@@ -148,7 +148,11 @@ struct node **link(struct node *n WEAVEC_LIFETIMEBOUND) {
 
 void unlink(struct node **head);
 void unlinkFirst(struct node *list) {
-  unlink(&list->next); // expected-error {{[weavec-safe:field-address]}}
+  unlink(&list->next); // (amendment 27: the parameter declares the same)
+}
+void unlinkOwned(struct node *WEAVEC_OWNED *head);
+void unlinkTaken(struct node *list) {
+  unlinkOwned(&list->next); // expected-error {{[weavec-safe:field-address]}} expected-error {{what '&list->next' points to are references}}
 }
 
 int last(struct node *list) {
