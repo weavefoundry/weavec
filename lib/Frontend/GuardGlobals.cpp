@@ -94,6 +94,30 @@ static bool hasExtent(const llvm::GlobalVariable &global,
   return !size.isScalable() && size.getFixedValue() != 0;
 }
 
+/// RFC 0056 amendment 50: a byte after a constant that the linker lays out
+/// next to others, or merges with them (`"abc"`), so that a pointer one past
+/// it is in no other object.
+static llvm::GlobalVariable *keepApart(ModuleContext &module,
+                                       llvm::GlobalVariable &global) {
+  if (!global.isConstant() || !global.hasGlobalUnnamedAddr() ||
+      !global.hasLocalLinkage() || global.hasSection() || global.hasComdat())
+    return &global;
+  auto *initializer = llvm::ConstantStruct::getAnon(
+      {global.getInitializer(), llvm::ConstantInt::get(module.i8, 0)});
+  auto *apart = new llvm::GlobalVariable(
+      module.module, initializer->getType(), /*isConstant=*/true,
+      global.getLinkage(), initializer, "", &global,
+      global.getThreadLocalMode(), global.getAddressSpace());
+  apart->copyAttributesFrom(&global);
+  // (What the optimizer took it to have where it says none.)
+  apart->setAlignment(module.layout.getPreferredAlign(&global));
+  apart->copyMetadata(&global, 0);
+  apart->takeName(&global);
+  global.replaceAllUsesWith(apart);
+  global.eraseFromParent();
+  return apart;
+}
+
 /// §3.1: the unit's list of `{address, size}`, the address as an offset
 /// from its field, registered when the image is loaded.
 static void recordExtents(ModuleContext &module) {
@@ -112,12 +136,12 @@ static void recordExtents(ModuleContext &module) {
   std::vector<llvm::Constant *> records;
   for (llvm::GlobalVariable *global : globals) {
     const auto index = static_cast<unsigned>(records.size());
+    const std::uint64_t size =
+        module.layout.getTypeAllocSize(global->getValueType()).getFixedValue();
     records.push_back(llvm::ConstantStruct::get(
         recordType,
-        {module.relative(global, array, {0, index, 0}),
-         llvm::ConstantInt::get(
-             module.i64, module.layout.getTypeAllocSize(global->getValueType())
-                             .getFixedValue())}));
+        {module.relative(keepApart(module, *global), array, {0, index, 0}),
+         llvm::ConstantInt::get(module.i64, size)}));
   }
   array->setInitializer(llvm::ConstantArray::get(arrayType, records));
   llvm::Type *voidType = llvm::Type::getVoidTy(context);
