@@ -28,6 +28,7 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Parallel.h"
@@ -53,7 +54,6 @@
 
 namespace weavec::frontend {
 
-namespace path = llvm::sys::path;
 namespace fs = llvm::sys::fs;
 
 namespace {
@@ -1005,7 +1005,7 @@ int Check::run() {
     std::vector<std::string> names;
     names.reserve(neverReturn.size());
     for (const auto &[name, place] : neverReturn)
-      names.push_back("'" + name + "' (" + place + ")");
+      names.push_back(llvm::formatv("'{0}' ({1})", name, place).str());
     out << "weavec: " << firstOf(names) << (one ? " ends" : " end")
         << " the program and " << (one ? "is" : "are")
         << " not declared '_Noreturn', so the rules go on to the code after a "

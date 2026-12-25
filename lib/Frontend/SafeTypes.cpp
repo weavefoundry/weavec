@@ -1799,8 +1799,10 @@ private:
   std::vector<clang::Stmt **> steps;
 
   /// Whether `expression` moves a pointer it reads from memory (`s->p++`):
-  /// the read is no expression of its own. (A local's value is followed from
-  /// where it arrived. Safe C++ steps no pointer.)
+  /// the read is no expression of its own. So is a parameter's, whose value
+  /// arrives with the call, and which `while (n--) sum += *p++;` reads
+  /// nowhere else. (A local's value is followed from where it arrived. Safe
+  /// C++ steps no pointer.)
   bool stepsInMemory(const clang::Expr &expression) const {
     if (marks.ast.getLangOpts().CPlusPlus ||
         !expression.getType()->isPointerType() ||
@@ -1823,7 +1825,8 @@ private:
         reference != nullptr
             ? llvm::dyn_cast<clang::VarDecl>(reference->getDecl())
             : nullptr;
-    return variable == nullptr || !variable->hasLocalStorage();
+    return variable == nullptr || !variable->hasLocalStorage() ||
+           llvm::isa<clang::ParmVarDecl>(variable);
   }
 
   /// The subscript of the outermost array `element` is an element of:

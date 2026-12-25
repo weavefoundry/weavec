@@ -1329,7 +1329,7 @@ public:
     TraverseStmt(function.getBody());
     // RFC 0051 §4: what the function may not assert, in both languages.
     checkUndefined(ast, function, report, fixes);
-    checkVariadic(ast, function, report);
+    checkVariadic(ast, function, unit, report);
   }
 
   /// RFC 0041, amendment 24: the borrowed parameters the function's results
@@ -1469,8 +1469,10 @@ public:
                         : nullptr);
     }
     if (!cxx && op->getOpcode() == clang::BO_Assign &&
-        !isLocalSlot(op->getLHS()) && !isBorrowedSlot(op->getLHS()))
-      storesBorrowed(op->getRHS(), op->getExprLoc(), localField(op->getLHS()));
+        !isLocalSlot(op->getLHS()) && !isBorrowedSlot(op->getLHS()) &&
+        slotsOf(op->getLHS()) == nullptr)
+      storesBorrowed(op->getRHS(), op->getExprLoc(), localField(op->getLHS()),
+                     op->getLHS());
     if (op->isAssignmentOp()) {
       writesString(*op->getLHS(), op->getExprLoc());
       const bool decrease =
@@ -1585,7 +1587,7 @@ public:
         // `strtol(s, &p->end, 10)` stores what `p->end = end` would.
         if (!isBorrowedSlot(member))
           storesBorrowed(storedInto(*call, static_cast<unsigned>(index)),
-                         argument->getExprLoc());
+                         argument->getExprLoc(), nullptr, member);
       } else if (!reorders(*call, *argument) &&
                  !outParameter(*call, static_cast<unsigned>(index)) &&
                  !onlyReadsField(*call, static_cast<unsigned>(index))) {
@@ -1620,7 +1622,7 @@ public:
     // foreign rules' (SafeForeign.cpp): what its call passes through `...`
     // decides.
     if (prototype != nullptr && prototype->isVariadic() &&
-        callee->isDefined() && !readsByFormat(*callee) &&
+        callee->isDefined() && !readsByFormat(*callee, unit) &&
         !libraryRowOf(*callee, call->getNumArgs()).has_value())
       report(call->getExprLoc(), rule::Variadic,
              "'" + callee->getName().str() +
@@ -1786,6 +1788,7 @@ public:
       return true;
     }
     const bool local = initializesLocal(*list) || initializesLocal(*visited);
+    const bool slots = initializesSlots(*list) || initializesSlots(*visited);
     unsigned index = 0;
     llvm::SmallVector<const clang::FieldDecl *, 8> fields;
     if (record != nullptr && !record->isUnion())
@@ -1798,6 +1801,8 @@ public:
         leavesWithFieldAddress(*element);
       if (element == nullptr || !(element->getType()->isPointerType() ||
                                   holdsBorrowed(element->getType(), ast)))
+        continue;
+      if (slots)
         continue;
       if (local && ((field != nullptr &&
                      hasAnnotation(annotationsOf(field->getType(), ast),
@@ -2004,7 +2009,8 @@ private:
         for (const clang::Decl *decl : declaration->decls())
           if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
               variable != nullptr &&
-              (isLocalPointer(*variable) || isLocalView(*variable))) {
+              (isLocalPointer(*variable) || isLocalView(*variable) ||
+               isSlots(*variable))) {
             if (isLocalView(*variable))
               knownStructs.insert(variable);
             if (variable->hasInit())
@@ -2014,6 +2020,8 @@ private:
           op != nullptr && op->getOpcode() == clang::BO_Assign) {
         if (const clang::VarDecl *variable = pointerOf(op->getLHS()))
           valuesOf[variable].push_back(op->getRHS());
+        else if (const clang::VarDecl *slots = slotsOf(op->getLHS()))
+          valuesOf[slots].push_back(op->getRHS());
         else if (const clang::VarDecl *base = structOf(op->getLHS()))
           valuesOf[base].push_back(op->getRHS());
       }
@@ -2028,7 +2036,10 @@ private:
               call->getArg(i)->IgnoreParenCasts());
           if (address == nullptr || address->getOpcode() != clang::UO_AddrOf)
             continue;
-          if (const clang::VarDecl *variable = pointerOf(address->getSubExpr()))
+          const clang::VarDecl *variable = pointerOf(address->getSubExpr());
+          if (variable == nullptr)
+            variable = slotsOf(address->getSubExpr());
+          if (variable != nullptr)
             if (const clang::Expr *into = storedInto(*call, i))
               valuesOf[variable].push_back(into);
         }
@@ -2101,6 +2112,115 @@ private:
                                                                 : nullptr;
     }
   }
+  /// Amendment 28: a local array of pointers: what is stored in it stays in the
+  /// frame, as in a local pointer.
+  static bool isSlots(const clang::VarDecl &variable) {
+    clang::QualType type = variable.getType();
+    if (!variable.hasLocalStorage() || !type->isArrayType())
+      return false;
+    while (const auto *array = type->getAsArrayTypeUnsafe())
+      type = array->getElementType();
+    return type->isPointerType();
+  }
+  static const clang::VarDecl *slotsOf(const clang::Expr *lvalue) {
+    const clang::VarDecl *variable = containerOf(lvalue);
+    return variable != nullptr && isSlots(*variable) ? variable : nullptr;
+  }
+
+  /// The local pointers, and arrays of them, that `pointer` may point to; the
+  /// initializers of those made in place.
+  struct Slots {
+    llvm::SmallPtrSet<const clang::VarDecl *, 4> locals;
+    llvm::SmallPtrSet<const clang::Expr *, 2> made;
+    llvm::SmallPtrSet<const clang::Expr *, 16> seen;
+  };
+  void slotsAt(const clang::Expr *pointer, Slots &slots) const {
+    const clang::Expr *e = pointer->IgnoreParens();
+    if (!slots.seen.insert(e).second)
+      return;
+    const auto place = [&](const clang::Expr *lvalue) {
+      const clang::Expr *at = lvalue->IgnoreParenImpCasts();
+      if (const auto *literal =
+              llvm::dyn_cast<clang::CompoundLiteralExpr>(at)) {
+        slots.made.insert(literal->getInitializer());
+      } else if (const clang::VarDecl *local = containerOf(at)) {
+        if (isSlots(*local) || local->getType()->isPointerType())
+          slots.locals.insert(local);
+      } else if (const auto *subscript =
+                     llvm::dyn_cast<clang::ArraySubscriptExpr>(at)) {
+        slotsAt(subscript->getBase(), slots);
+      } else if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(at);
+                 op != nullptr && op->getOpcode() == clang::UO_Deref) {
+        slotsAt(op->getSubExpr(), slots);
+      }
+    };
+    // What a value read from `lvalue` points to: what was stored there.
+    const auto stored = [&](const clang::VarDecl *local) {
+      if (const auto found = valuesOf.find(local); found != valuesOf.end())
+        for (const clang::Expr *value : found->second)
+          slotsAt(value, slots);
+    };
+    const auto loaded = [&](const clang::Expr *from) {
+      Slots at;
+      at.seen = slots.seen;
+      slotsAt(from, at);
+      for (const clang::VarDecl *local : at.locals)
+        stored(local);
+      for (const clang::Expr *made : at.made)
+        slotsAt(made, slots);
+    };
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
+      if (cast->getCastKind() == clang::CK_ArrayToPointerDecay)
+        place(cast->getSubExpr());
+      else
+        slotsAt(cast->getSubExpr(), slots);
+    } else if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e)) {
+      for (const clang::Expr *each : list->inits())
+        if (each != nullptr)
+          slotsAt(each, slots);
+    } else if (llvm::isa<clang::DeclRefExpr>(e)) {
+      if (const clang::VarDecl *local = containerOf(e))
+        stored(local);
+    } else if (const auto *subscript =
+                   llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+      loaded(subscript->getBase());
+    } else if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e)) {
+      if (op->getOpcode() == clang::UO_AddrOf)
+        place(op->getSubExpr());
+      else if (op->getOpcode() == clang::UO_Deref)
+        loaded(op->getSubExpr());
+      else
+        slotsAt(op->getSubExpr(), slots);
+    } else if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (both->getType()->isPointerType()) {
+        if (both->getOpcode() != clang::BO_Assign &&
+            both->getOpcode() != clang::BO_Comma)
+          slotsAt(both->getLHS(), slots);
+        slotsAt(both->getRHS(), slots);
+      }
+    } else if (const auto *conditional =
+                   llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
+      slotsAt(conditional->getTrueExpr(), slots);
+      slotsAt(conditional->getFalseExpr(), slots);
+    } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      for (unsigned i = 0; i < call->getNumArgs(); ++i)
+        if (resultPointsInto(*call, i))
+          slotsAt(call->getArg(i), slots);
+    }
+  }
+  /// The origins of a pointer read through `pointer`: of what was stored in the
+  /// locals it may point to. (Any other memory holds references.)
+  void addLoaded(const clang::Expr *pointer, Origins &origins) const {
+    Slots slots;
+    slotsAt(pointer, slots);
+    for (const clang::VarDecl *local : slots.locals)
+      if (const auto found = localOrigins.find(local);
+          found != localOrigins.end())
+        origins.insert(found->second.begin(), found->second.end());
+    for (const clang::Expr *made : slots.made)
+      addOrigins(made, origins);
+  }
+
   const clang::VarDecl *structOf(const clang::Expr *lvalue) const {
     const clang::VarDecl *variable = containerOf(lvalue);
     return variable != nullptr && isLocalView(*variable) ? variable : nullptr;
@@ -2574,8 +2694,10 @@ private:
       return;
     }
     if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
-      if (e->getType()->isPointerType() || e->getType()->isArrayType())
-        return; // loaded from memory
+      if (e->getType()->isPointerType() || e->getType()->isArrayType()) {
+        addLoaded(subscript->getBase(), origins);
+        return;
+      }
       if (const clang::VarDecl *base = structOf(subscript))
         addContents(*base, origins);
       else
@@ -2617,6 +2739,8 @@ private:
                (op->getOpcode() == clang::UO_Deref &&
                 holdsBorrowed(e->getType(), ast)))
         addOrigins(op->getSubExpr(), origins);
+      else if (op->getOpcode() == clang::UO_Deref)
+        addLoaded(op->getSubExpr(), origins);
       return;
     }
     if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e)) {
@@ -2687,7 +2811,7 @@ private:
         if (holdsBorrowed(variable->getType(), ast))
           origins.insert(variable);
         // `&p`, for a pointer that is borrowed: through it, `p` is.
-        else if (variable->getType()->isPointerType())
+        else if (variable->getType()->isPointerType() || isSlots(*variable))
           if (const auto found = localOrigins.find(variable);
               found != localOrigins.end())
             origins.insert(found->second.begin(), found->second.end());
@@ -2718,6 +2842,31 @@ private:
            hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
                          BorrowedAnnotation) &&
            containerOf(member) != nullptr;
+  }
+
+  /// Whether `list` initializes a local array of pointers, or one made in
+  /// place.
+  bool initializesSlots(const clang::Expr &list) const {
+    const clang::Expr *current = &list;
+    while (true) {
+      const auto parents = ast.getParents(*current);
+      if (parents.empty())
+        return false;
+      if (const auto *variable = parents[0].get<clang::VarDecl>())
+        return isSlots(*variable);
+      current = parents[0].get<clang::Expr>();
+      if (const auto *literal =
+              llvm::dyn_cast_or_null<clang::CompoundLiteralExpr>(current)) {
+        clang::QualType type = literal->getType();
+        if (literal->isFileScope() || !type->isArrayType())
+          return false;
+        while (const auto *array = type->getAsArrayTypeUnsafe())
+          type = array->getElementType();
+        return type->isPointerType();
+      }
+      if (!llvm::isa_and_nonnull<clang::InitListExpr>(current))
+        return false;
+    }
   }
 
   /// Whether `list` initializes a local variable or a struct made in place
@@ -3672,12 +3821,110 @@ private:
            "'calloc(n, sizeof *p)'");
   }
 
-  /// `keeper`: the plain field of a local struct it is stored in.
+  /// RFC 0041 amendment 30: the parameter `p` where `lvalue` is a field of
+  /// what `p` points to, or of a struct in it (`p->token.start`), and no
+  /// other object can be meant: `p` keeps its value.
+  const clang::ParmVarDecl *fieldOfParameter(const clang::Expr *lvalue) const {
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(lvalue->IgnoreParenImpCasts());
+    while (member != nullptr) {
+      const clang::Expr *base = member->getBase()->IgnoreParenImpCasts();
+      if (!member->isArrow()) {
+        if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(base);
+            op != nullptr && op->getOpcode() == clang::UO_Deref) {
+          base = op->getSubExpr()->IgnoreParenImpCasts();
+        } else {
+          member = llvm::dyn_cast<clang::MemberExpr>(base);
+          continue;
+        }
+      }
+      const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(base);
+      const auto *parameter =
+          reference == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::ParmVarDecl>(reference->getDecl());
+      return parameter != nullptr && !reassigned.contains(parameter) ? parameter
+                                                                     : nullptr;
+    }
+    return nullptr;
+  }
+
+  /// Whether all that `value` borrows is what a WEAVEC_BORROWED field of
+  /// `*parameter` held: not `parameter`, nor a pointer into its struct.
+  bool heldWithin(const clang::Expr *value, const clang::ParmVarDecl &parameter,
+                  llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
+    if (originsOf(value).empty())
+      return true;
+    const clang::Expr *e = value->IgnoreParens();
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e))
+      return cast->getCastKind() != clang::CK_ArrayToPointerDecay &&
+             heldWithin(cast->getSubExpr(), parameter, seen);
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+      return hasAnnotation(
+                 annotationsOf(member->getMemberDecl()->getType(), ast),
+                 BorrowedAnnotation) &&
+             fieldOfParameter(member) == &parameter;
+    if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
+      const auto *local = llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      if (local == nullptr || llvm::isa<clang::ParmVarDecl>(local) ||
+          !isLocalPointer(*local))
+        return false;
+      if (!seen.insert(local).second)
+        return true;
+      const auto found = valuesOf.find(local);
+      return found != valuesOf.end() &&
+             llvm::all_of(found->second, [&](const clang::Expr *each) {
+               return heldWithin(each, parameter, seen);
+             });
+    }
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e))
+      return op->isIncrementDecrementOp() &&
+             heldWithin(op->getSubExpr(), parameter, seen);
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e)) {
+      if (op->getOpcode() == clang::BO_Assign ||
+          op->getOpcode() == clang::BO_Comma)
+        return heldWithin(op->getRHS(), parameter, seen);
+      return (op->isAdditiveOp() || op->isCompoundAssignmentOp()) &&
+             heldWithin(op->getLHS(), parameter, seen) &&
+             heldWithin(op->getRHS(), parameter, seen);
+    }
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e))
+      return heldWithin(conditional->getTrueExpr(), parameter, seen) &&
+             heldWithin(conditional->getFalseExpr(), parameter, seen);
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      for (unsigned i = 0; i < call->getNumArgs(); ++i)
+        if (resultPointsInto(*call, i) &&
+            (call->getArg(i)->isNullPointerConstant(
+                 ast, clang::Expr::NPC_ValueDependentIsNotNull) ||
+             !heldWithin(call->getArg(i), parameter, seen)))
+          return false;
+      return true;
+    }
+    return false;
+  }
+
+  /// `keeper`: the plain field of a local struct it is stored in; `into`:
+  /// where it is stored, if that is known.
   void storesBorrowed(const clang::Expr *value, clang::SourceLocation at,
-                      const clang::FieldDecl *keeper = nullptr) {
+                      const clang::FieldDecl *keeper = nullptr,
+                      const clang::Expr *into = nullptr) {
     const Origins origins = originsOf(value);
     if (origins.empty())
       return;
+    llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
+    if (const clang::ParmVarDecl *parameter =
+            into == nullptr || !value->getType()->isPointerType()
+                ? nullptr
+                : fieldOfParameter(into);
+        parameter != nullptr && heldWithin(value, *parameter, seen)) {
+      const auto *member =
+          llvm::cast<clang::MemberExpr>(into->IgnoreParenImpCasts());
+      if (hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
+                        BorrowedAnnotation))
+        return;
+      keeper = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+    }
     const bool field = llvm::isa<clang::FieldDecl>(**origins.begin());
     if (!field)
       want(at, {.kind = Want::Kind::Escapes,
@@ -4839,6 +5086,7 @@ public:
     // RFC 0054 §2.3: the rules read the code as it was written.
     if (typeMarks)
       typeMarks->undo();
+    missingFormats(ast);
     Declarations &declarations = declarationsFor(ast);
     if (out->fast)
       listLocalTypes(ast, *out);
@@ -4946,8 +5194,9 @@ public:
         pointersAt(function->getReturnType(), 0, ast,
                    out->resultPointers[function->getName()]);
     }
-    if (!safe.empty())
-      checkGlobalInits(ast.getTranslationUnitDecl(), ast);
+    if (!safe.empty() || (out->survey && !guarded.empty()))
+      checkGlobalInits(ast.getTranslationUnitDecl(), ast,
+                       /*surveyed=*/safe.empty());
     if (!safe.empty())
       listFields(records, ast);
     OwnerSummaries summaries;
@@ -5011,6 +5260,39 @@ private:
   std::unique_ptr<TypeMarks> typeMarks;
   /// RFC 0058 §4.1: the library's structure, as its classes are defined.
   std::unique_ptr<LibraryStructure> structure;
+
+  /// RFC 0041 amendment 29: the functions that take a format and do not say
+  /// so, before the rules, which then read them as if they did. A format is
+  /// compared with its arguments in the whole of a unit compiled as safe, its
+  /// guarded functions too (RFC 0051 §4.4).
+  void missingFormats(clang::ASTContext &ast) {
+    llvm::erase_if(out->missingFormats, [&](const auto &each) {
+      return !unitSafe && !safeToMark(*each.function) &&
+             (!out->survey || exempt(*each.function));
+    });
+    for (const SafeUnit::MissingFormat &each : out->missingFormats) {
+      owner = ownerOf(*each.function, !unitSafe && !safeToMark(*each.function));
+      reportMissingFormat(
+          ast, each,
+          [this](clang::SourceLocation at, llvm::StringRef rule,
+                 llvm::StringRef message,
+                 llvm::StringRef fix) { report(at, rule, message, fix); },
+          fixes());
+    }
+    owner.reset();
+  }
+
+  /// Whether `function`, or what it is in, says it is not safe.
+  static bool exempt(const clang::FunctionDecl &function) {
+    for (const clang::DeclContext *context = &function; context != nullptr;
+         context = context->getParent())
+      if (const auto *declaration = llvm::dyn_cast<clang::Decl>(context);
+          declaration != nullptr &&
+          (hasAnnotateAttr(*declaration, UnsafeAnnotation) ||
+           hasAnnotateAttr(*declaration, GuardedAnnotation)))
+        return true;
+    return false;
+  }
 
   [[nodiscard]] TypeRuleReport typeReport() {
     return [this](clang::SourceLocation at, llvm::StringRef rule,
@@ -5108,8 +5390,9 @@ private:
 
   /// RFC 0042 §2: a safe unit's globals are initialized by constants
   /// whose counts the checker compares with their pointers' objects.
+  /// (Surveyed, where no function is safe yet: each is in the file's way.)
   void checkGlobalInits(const clang::DeclContext *context,
-                        clang::ASTContext &ast) {
+                        clang::ASTContext &ast, bool surveyed) {
     auto reportTo = [this](clang::SourceLocation at, llvm::StringRef rule,
                            llvm::StringRef message, llvm::StringRef fix) {
       report(at, rule, message, fix);
@@ -5135,22 +5418,33 @@ private:
     for (const clang::Decl *declaration : context->decls()) {
       if (const auto *inner =
               llvm::dyn_cast<clang::LinkageSpecDecl>(declaration))
-        checkGlobalInits(inner, ast);
+        checkGlobalInits(inner, ast, surveyed);
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(declaration);
       if (variable != nullptr && variable->hasGlobalStorage() &&
           variable->hasInit() &&
           !ast.getSourceManager().isInSystemHeader(variable->getLocation())) {
+        const clang::PresumedLoc at =
+            ast.getSourceManager().getPresumedLoc(variable->getLocation());
+        if (surveyed)
+          owner = {.name = variable->getName().str(),
+                   .file = at.isValid() ? at.getFilename() : "",
+                   .line = at.isValid() ? at.getLine() : 0,
+                   .global = true,
+                   .surveyed = true,
+                   .function = nullptr};
         walk(variable->getInit());
         // RFC 0054 §3.2: the tag a global's initializer gives its union.
         checkTaggedExpression(ast, *variable->getInit(), typeReport());
         // RFC 0043 amendment 23: what takes and returns owners says so.
-        checkGlobalOwners(ast, *variable,
-                          [this](clang::SourceLocation at, llvm::StringRef rule,
-                                 llvm::StringRef message,
-                                 clang::SourceLocation noteAt,
-                                 llvm::StringRef note) {
-                            report(at, rule, message, note, noteAt);
-                          });
+        checkGlobalOwners(
+            ast, *variable,
+            [this](clang::SourceLocation at, llvm::StringRef rule,
+                   llvm::StringRef message, clang::SourceLocation noteAt,
+                   llvm::StringRef note) {
+              report(at, rule, message, note, noteAt);
+            },
+            &fixes());
+        owner.reset();
       }
     }
   }
@@ -5352,7 +5646,8 @@ private:
   ErrorOwner ownerOf(const clang::FunctionDecl &function, bool surveyed) {
     const clang::PresumedLoc at =
         compiler.getSourceManager().getPresumedLoc(function.getLocation());
-    return {.name = function.getName().str(),
+    // (An operator or a lambda's call has no identifier.)
+    return {.name = function.getQualifiedNameAsString(),
             .file = at.isValid() ? at.getFilename() : "",
             .line = at.isValid() ? at.getLine() : 0,
             .global = false,
@@ -5392,6 +5687,8 @@ private:
       owner.reset();
     }
     fixes().evidence(out->wants, out->evidence);
+    if (out->survey)
+      fixes().places(out->evidence);
     if (out->survey || out->check)
       fixes().files(out->files);
     // RFC 0051 §5: what the unit's safe code believes of the names it

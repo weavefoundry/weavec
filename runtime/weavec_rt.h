@@ -1149,8 +1149,8 @@ enum { WeavecRtReportFrames = 32 };
 /* The calling thread's number (T<n>; the main thread is T0) and stack. */
 unsigned weavecRtThread(void);
 void weavecRtOwnStack(uintptr_t *low, uintptr_t *high);
-/* Whether the page holding `at` is mapped. */
-int weavecRtMapped(uintptr_t at);
+/* Whether the byte at `at` can be read. */
+int weavecRtReadable(uintptr_t at);
 /* RFC 0056 amendment 43: what the program maps and unmaps, `size` bytes at
  * `low`, and the mapping that holds `address`. */
 void weavecRtAddMapping(uintptr_t low, uint64_t size);

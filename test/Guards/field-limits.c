@@ -40,7 +40,10 @@ struct pair {
 struct named global;
 static struct pair pairs;
 
-WEAVEC_UNSAFE static void raw(const char *text) { strcpy(global.name, text); }
+WEAVEC_UNSAFE static void raw(const char *text) {
+  // (Not the macro of Darwin's headers, which checks the field itself.)
+  (strcpy)(global.name, text);
+}
 
 int main(int argc, char **argv) {
   static struct named local;

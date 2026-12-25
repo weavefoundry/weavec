@@ -2989,13 +2989,14 @@ static void testBoundForeignString(void) {
                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   makeBoundLayouts();
   CHECK(base != MAP_FAILED);
-  CHECK(munmap(base + 2 * page, page) == 0);
+  /* (Not unmapped: the runtime may map a table there.) */
+  CHECK(mprotect(base + 2 * page, page, PROT_NONE) == 0);
   memset(base, 'x', 2 * page);
   CHECK(boundIs(base + 7, &byteLayout, base + 7, 1));
   base[page + 9] = 0;
   CHECK(boundIs(base + 7, &byteLayout, base + 7, page + 3));
   CHECK(boundIs(base + 8, &packetLayout.head, base + 8, 8));
-  CHECK(munmap(base, 2 * page) == 0);
+  CHECK(munmap(base, 3 * page) == 0);
 }
 
 static void testBoundMappings(void) {

@@ -425,15 +425,12 @@ public:
             "use an exception or a return value", /*expanded=*/true);
       return true;
     }
-    switch (callee->getBuiltinID()) {
-    case clang::Builtin::BI__builtin_launder:
+    if (callee->getBuiltinID() == clang::Builtin::BI__builtin_launder) {
       error(call->getExprLoc(), rule::PointerCast,
             "'std::launder' makes a pointer to an object the rules did "
             "not see created",
             "use the object through the name or the owner that made it");
       return true;
-    default:
-      break;
     }
     // RFC 0046 §9: an algorithm given a parallel execution policy runs its
     // callable on several threads at once.

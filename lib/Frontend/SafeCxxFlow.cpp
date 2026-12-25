@@ -123,7 +123,7 @@ struct Loan {
   /// reached so.
   [[nodiscard]] bool apartBelow(unsigned level, unsigned below) const {
     for (unsigned at = level + below; at <= depth; ++at)
-      if ((apart >> at & 1U) != 0)
+      if ((static_cast<unsigned>(apart) >> at & 1U) != 0)
         return true;
     return false;
   }
@@ -2708,10 +2708,12 @@ private:
     if (!kinds.tracked(into) || into->isFunctionType() ||
         takesRange(*argument.parameter))
       return;
-    // (What the C library keeps in a struct of its own, a `FILE`, the table
-    // says: `kept`.)
+    // (A row of the table says what its function keeps: `vfprintf` nothing,
+    // in the stream.)
     if (into->isRecordType() && call.callee != nullptr &&
-        isLibrary(*call.callee) && call.callee->isExternC())
+        call.method == nullptr &&
+        libraryRowOf(*call.callee, static_cast<unsigned>(call.arguments.size()))
+            .has_value())
       return;
     const clang::Expr *given = addressed(argument.expression);
     const Value target = given->getType()->isPointerType() &&
@@ -3219,7 +3221,7 @@ private:
                      *static_cast<const clang::VarDecl *>(loan.root.base));
   }
 
-  [[nodiscard]] std::string threadsName(const Loan &loan) const {
+  [[nodiscard]] static std::string threadsName(const Loan &loan) {
     return loan.root.base == nullptr
                ? std::string("what may be a 'thread_local'")
                : "'" +
@@ -3243,22 +3245,22 @@ private:
                         return CxxKinds::pointerLike(each->getType()) ||
                                kinds.tracked(each->getType());
                       });
-    for (const Loan &loan : value.loans) {
-      if (!ofThread(loan) || (plain && loan.depth == 0 && threadsOwn(type)))
-        continue;
-      error(at, rule::Escape,
-            "a borrow of " + threadsName(loan) + " is returned, and " +
-                (plain ? "its type " + typeName(type) + " does not show it"
-                       : "callers read it as a borrow of what they pass"),
-            at,
-            plain ? "return a copy; or a reference that is not 'const' to the "
-                    "whole object, which callers keep no longer than the "
-                    "thread runs"
-                  : "return a copy; or return it from a function that takes "
-                    "no reference and is no member function");
-      return true;
-    }
-    return false;
+    const auto *found = llvm::find_if(value.loans, [&](const Loan &loan) {
+      return ofThread(loan) && !(plain && loan.depth == 0 && threadsOwn(type));
+    });
+    if (found == value.loans.end())
+      return false;
+    error(at, rule::Escape,
+          "a borrow of " + threadsName(*found) + " is returned, and " +
+              (plain ? "its type " + typeName(type) + " does not show it"
+                     : "callers read it as a borrow of what they pass"),
+          at,
+          plain ? "return a copy; or a reference that is not 'const' to the "
+                  "whole object, which callers keep no longer than the "
+                  "thread runs"
+                : "return a copy; or return it from a function that takes "
+                  "no reference and is no member function");
+    return true;
   }
 
   /// RFC 0046 amendment 26: what a `thread_local` is made to point into
@@ -7332,11 +7334,13 @@ private:
           continue;
         }
         for (const Loan &to : into.loans)
-          rehomed.push_back({.borrow = variable,
-                             .loan = {.root = to.root,
-                                      .depth = to.depth + loan.depth,
-                                      .apart = static_cast<std::uint8_t>(
-                                          to.apart | loan.apart << to.depth)}});
+          rehomed.push_back(
+              {.borrow = variable,
+               .loan = {.root = to.root,
+                        .depth = to.depth + loan.depth,
+                        .apart = static_cast<std::uint8_t>(
+                            to.apart | static_cast<unsigned>(loan.apart)
+                                           << to.depth)}});
       }
       borrow.loans = std::move(kept);
     }

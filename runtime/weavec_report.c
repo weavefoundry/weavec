@@ -53,6 +53,7 @@
 #include <mach-o/dyld.h>
 #else
 #include <link.h>
+#include <sys/syscall.h>
 #include <sys/auxv.h>
 #endif
 
@@ -511,10 +512,21 @@ static int describeHeap(uintptr_t address) {
   return 1;
 }
 
-int weavecRtMapped(uintptr_t at) {
-  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
-  unsigned char resident;
-  return mincore((void *)(at & ~(page - 1)), 1, (void *)&resident) == 0;
+int weavecRtReadable(uintptr_t at) {
+#if defined(__APPLE__)
+  unsigned char byte;
+  vm_size_t got = 0;
+  return vm_read_overwrite(mach_task_self(), at, 1, (vm_address_t)&byte,
+                           &got) == KERN_SUCCESS;
+#else
+  /* The kernel reads the set before it finds that no call has this number. */
+  const int saved = errno;
+  const uintptr_t word = at & ~(uintptr_t)7;
+  const int readable =
+      syscall(SYS_rt_sigprocmask, ~0, word, NULL, 8) == -1 && errno != EFAULT;
+  errno = saved;
+  return readable;
+#endif
 }
 
 /* The base of the frame whose left redzone (or returned shadow) holds the
@@ -554,7 +566,7 @@ static int describeFrame(uintptr_t address) {
       continue;
     /* (Another thread's stack may have been unmapped since its shadow was
      * written.) */
-    if (!own && !weavecRtMapped(at))
+    if (!own && !weavecRtReadable(at))
       return 0;
     if (words[0] != WeavecRtFrameMagic)
       continue;

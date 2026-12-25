@@ -43,7 +43,8 @@ static int later(const struct cache *c) {
   for (int id = 1; id < 40; ++id) {
     struct user *WEAVEC_OWNED next = make(id);
     sum += c->last->id;
-    printf(id == 39 ? "%d\n" : "", next->id);
+    if (id == 39)
+      printf("%d\n", next->id);
     free(next);
   }
   return sum;

@@ -909,11 +909,11 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
 /* Amendment 41: one past the zero byte that ends the string at `address`, in
  * memory with no record (`strerror`, `setlocale`: the C library's own data),
  * or one past its first byte when what is there does not end in one before
- * memory that is poisoned or not mapped. */
+ * memory that is poisoned or that cannot be read. */
 static uintptr_t stringEnd(uintptr_t address) {
   const uintptr_t page = 4096;
   uintptr_t at = address;
-  if (!__weavec_rt_range_ok(address, 1) || !weavecRtMapped(address))
+  if (!__weavec_rt_range_ok(address, 1) || !weavecRtReadable(address))
     return address + 1;
   for (;;) {
     const size_t room = (size_t)(page - (at & (page - 1)));
@@ -922,7 +922,7 @@ static uintptr_t stringEnd(uintptr_t address) {
     if (length < room)
       return __weavec_rt_range_ok(address, at + 1 - address) ? at + 1
                                                              : address + 1;
-    if (!__weavec_rt_range_ok(at, 1) || !weavecRtMapped(at))
+    if (!__weavec_rt_range_ok(at, 1) || !weavecRtReadable(at))
       return address + 1;
   }
 }
