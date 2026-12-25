@@ -8178,8 +8178,8 @@ private:
         // callable it runs from what the callable changes: `task_(*this)`
         // may assign `task_`, whose captures it still reads.
         if (library &&
-            !(erased && other.expression != call.object &&
-              changer.expression != call.object) &&
+            (!erased || other.expression == call.object ||
+             changer.expression == call.object) &&
             (other.place.isNull() || changer.place.isNull() || other.kept ||
              other.apart || !CxxKinds::anyCallable(other.place) ||
              CxxKinds::anyCallable(changer.place)))
@@ -8199,7 +8199,7 @@ private:
                       spell(changer.expression, ast),
                   call.at,
                   apartNote(call, *changer.expression, *other.expression,
-                            /*part=*/false));
+                            /*holds=*/false));
             return true;
           }
         for (const Loan &mine : changer.value.loans)
