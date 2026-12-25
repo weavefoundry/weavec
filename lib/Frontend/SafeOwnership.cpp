@@ -289,6 +289,8 @@ static bool join(Flow &into, const Flow &from,
     }
     if (mine.since == nullptr)
       mine.since = theirs.since;
+    if (mine.copied == nullptr)
+      mine.copied = theirs.copied;
     changed = changed || !(mine == was);
   };
   // What `into` has not recorded is read before its records change: a
@@ -496,12 +498,11 @@ private:
       return;
     for (const clang::FieldDecl *field : record->getDefinition()->fields()) {
       const Place place = prefix.with(stepOf(field));
-      if (isOwnerType(field->getType()))
-        out.push_back(place);
-      else if (field->getType()->isRecordType())
+      if (field->getType()->isRecordType())
         ownerFields(field->getType(), place, out, members, depth + 1);
-      else if (members == Members::Any && field->getType()->isArrayType() &&
-               holdsOwners(field->getType()))
+      else if (isOwnerType(field->getType()) ||
+               (members == Members::Any && field->getType()->isArrayType() &&
+                holdsOwners(field->getType())))
         out.push_back(place);
     }
   }
@@ -1436,22 +1437,22 @@ private:
     const Value value = classify(expression);
     // What a call returns through a `lifetimebound` parameter is below its
     // argument (amendment 9), kept in a local or not.
-    if (value.kind == Value::Kind::Other && value.call != nullptr)
-      if (value.call->getDirectCallee() != nullptr) {
-        bool bound = false;
-        for (unsigned i = 0; i < value.call->getNumArgs(); ++i)
-          if (resultPointsInto(*value.call, i)) {
-            const clang::Expr *argument = value.call->getArg(i);
-            const clang::QualType given =
-                argument->IgnoreParenImpCasts()->getType();
-            if (!onPathExpr(argument) ||
-                (given->isPointerType() &&
-                 given->getPointeeType().isConstQualified()))
-              return false;
-            bound = true;
-          }
-        return bound;
-      }
+    if (value.kind == Value::Kind::Other && value.call != nullptr &&
+        value.call->getDirectCallee() != nullptr) {
+      bool bound = false;
+      for (unsigned i = 0; i < value.call->getNumArgs(); ++i)
+        if (resultPointsInto(*value.call, i)) {
+          const clang::Expr *argument = value.call->getArg(i);
+          const clang::QualType given =
+              argument->IgnoreParenImpCasts()->getType();
+          if (!onPathExpr(argument) ||
+              (given->isPointerType() &&
+               given->getPointeeType().isConstQualified()))
+            return false;
+          bound = true;
+        }
+      return bound;
+    }
     return onPath(value);
   }
 
@@ -1776,10 +1777,10 @@ private:
          target.place.root->getType()->isPointerType() &&
          addressed.contains(target.place.root)) ||
         !target.named || target.type.isNull() || target.type->isArrayType() ||
-        (!ast.hasSameUnqualifiedType(target.type.getCanonicalType(),
-                                     type.getCanonicalType()) &&
-         !(value.kind == Value::Kind::Load && value.place.place.path.empty() &&
-           renamed.contains(value.place.place.root))))
+        (!clang::ASTContext::hasSameUnqualifiedType(
+             target.type.getCanonicalType(), type.getCanonicalType()) &&
+         (value.kind != Value::Kind::Load || !value.place.place.path.empty() ||
+          !renamed.contains(value.place.place.root))))
       return borrow;
     target.type = type;
     borrow.target = std::move(target);
@@ -2024,7 +2025,8 @@ private:
       return a.take_back(common) == b.take_back(common);
     // `*p`: an owner of the same type.
     const clang::QualType type = declaredType(named);
-    return type.isNull() || ast.hasSameUnqualifiedType(type, unnamed.type);
+    return type.isNull() ||
+           clang::ASTContext::hasSameUnqualifiedType(type, unnamed.type);
   }
 
   /// An owner the function names in one way was given up, and is read in
@@ -2653,7 +2655,7 @@ private:
                              sameSlot(index, other->getIdx())));
         if (after && sameSlot(slot, e))
           plain = false;
-        if (!self && (stepsIndex(e, index)))
+        if (!self && stepsIndex(e, index))
           plain = false;
       });
       after = after || self;
@@ -3050,19 +3052,19 @@ private:
   /// not safe, that another definition may replace, or that is being looked
   /// at.
   const OwnerSummary &summaryOf(const clang::CallExpr &call) {
-    static const OwnerSummary nothing;
+    static const OwnerSummary Nothing;
     const clang::FunctionDecl *callee = call.getDirectCallee();
     const clang::FunctionDecl *definition =
         callee != nullptr ? callee->getDefinition() : nullptr;
     if (definition == nullptr || definition->getIdentifier() == nullptr ||
         definition->isWeak() ||
         !unit.definedSafe.contains(definition->getName()))
-      return nothing;
+      return Nothing;
     if (const auto found = summaries.of.find(definition);
         found != summaries.of.end())
       return found->second;
     if (summaries.depth >= OwnerSummaries::MaxDepth)
-      return nothing;
+      return Nothing;
     summaries.of[definition] = {};
     ++summaries.depth;
     OwnerSummary made;
@@ -3244,8 +3246,8 @@ private:
 
   /// The value of a struct expression: an initializer list, a load, or what
   /// else makes one.
-  [[nodiscard]] static const clang::Expr *
-  recordValue(const clang::Expr *expression) {
+  [[nodiscard]] const clang::Expr *
+  recordValue(const clang::Expr *expression) const {
     const clang::Expr *e = throughValue(expression);
     while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e)) {
       if (cast->getCastKind() == clang::CK_LValueToRValue) {
@@ -3429,8 +3431,8 @@ private:
   }
 
   /// A struct took a value: its owners hold what `taken` says.
-  void storeRecord(Flow &flow, const Located &destination, const Taken &taken,
-                   const clang::Stmt *by) {
+  static void storeRecord(Flow &flow, const Located &destination,
+                          const Taken &taken, const clang::Stmt *by) {
     for (const auto &[path, state] : taken) {
       Place place = destination.place;
       place.path.append(path.path.begin(), path.path.end());
@@ -3640,8 +3642,8 @@ private:
     if (parent != nullptr &&
         llvm::isa<clang::Expr, clang::DeclStmt, clang::ReturnStmt>(parent) &&
         !llvm::isa<clang::MemberExpr, clang::StmtExpr>(parent) &&
-        !(llvm::isa<clang::BinaryOperator>(parent) &&
-          !llvm::cast<clang::BinaryOperator>(parent)->isAssignmentOp()))
+        (!llvm::isa<clang::BinaryOperator>(parent) ||
+         llvm::cast<clang::BinaryOperator>(parent)->isAssignmentOp()))
       return;
     error(call.getExprLoc(), rule::OwnerLeak,
           "the result of '" + calleeName(call) +
@@ -4557,6 +4559,7 @@ private:
     infeasible = false;
     if (const clang::Expr *condition = block.getLastCondition())
       refine(flow, condition, successor == 0);
+    here = nullptr;
     if (infeasible)
       flow.reached = false;
     return flow;

@@ -1,6 +1,6 @@
 # RFC 0061: Owners from uses
 
-- **Status**: Draft
+- **Status**: Accepted
 - **Authors**: WeaveC maintainers
 - **Created**: 2026-12-24
 - **Tracking issue**: TBD
@@ -107,7 +107,10 @@ it): the block's owner is that place.
 
 None is proposed for what points to `const` and is stored in an owner: that
 is a text the caller lends, and the program needs a copy. Nor for a library
-function, an address, a literal or a pointer inside a block.
+function, an address, a literal or a pointer inside a block, nor for a member
+or a variable that this unit also gives a string literal (`scheme =
+"file://"`), which nothing can release. A local that walks a list (`p =
+p->next`) and is stored in an owner is not made one itself.
 
 ### 3. `WEAVEC_DROPS`
 
@@ -190,6 +193,34 @@ RFC 0049's bounds from uses; Laertes and CRustS, which rewrite raw pointers
 to owned ones after `c2rust`; Clang's `-Wunsafe-buffer-usage` fix-its; the
 Clang Static Analyzer's `ownership_returns` and `ownership_takes`, which are
 written by hand.
+
+## Measured gates
+
+- **G1** The vector: 7 errors before, none after, with 12 edits. The guide's
+  `names.c`: 5 before; the one after is its leak. The tree: 3 before, none
+  after. The list: 4 before, 1 after: `node_free` releases a node and says
+  nothing of its `next`. The hash map: 10 before, 3 after, of two causes that
+  the rules have no form for: one local that is found in the map or made
+  (`e = find(…); if (!e) e = malloc(…);`), and an entry taken out through
+  `e = *at`.
+- **G2** Errors that `weavec check` prints, before and after `weavec fix`:
+
+  | | Before | After | `WEAVEC_OWNED` written | Withdrawn |
+  | --- | --- | --- | --- | --- |
+  | cJSON 1.7.17 | 22 | 2 | 0 | 0 |
+  | zlib 1.3 | 76 | 50 | 4 | 0 |
+  | LZ4 1.9.4 | 129 | 73 | 36 | 6 |
+  | tree 2.3.2 | 120 | 226 | 64 | 15 |
+
+  42 of LZ4's 73 are one union. `tree` goes up: most of its blocks are never
+  released (the process ends), so an owner that is now named leaks at every
+  assignment; and it inserts into sorted lists with `n->next = p; q->next =
+  n;`, where `p` was read from `q->next`, which the rules see as two owners
+  of one block. Reading what the first implementation wrote found an owner that
+  is also given a literal (`scheme` in `tree`), an owner that walks a list,
+  and results that are stored too; §2 excludes them now.
+- **G3** Two rounds of the first implementation broke a compile, and were
+  taken back. None does now.
 
 ## Unresolved questions
 
