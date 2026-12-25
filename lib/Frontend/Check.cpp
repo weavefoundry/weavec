@@ -676,6 +676,9 @@ static std::string causeOf(const Finding &finding) {
   // A function that takes no lock is one cause, however many members it uses.
   if (finding.rule == "lock-held" && !finding.function.empty())
     return finding.rule + "|" + finding.file + "|" + finding.function;
+  // A member of a union with no tag is one cause, however often it is read.
+  if (finding.rule == "union-pointer" && finding.subjects.empty())
+    return finding.rule + "|" + finding.message;
   if (!finding.subjects.empty())
     return finding.rule + "||" + finding.subjects.front();
   return {};
