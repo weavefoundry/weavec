@@ -89,7 +89,7 @@ bool findProject(const ProjectQuery &query, Project &project,
 [[nodiscard]] std::string shownText(llvm::StringRef text);
 
 /// A compile command's flags without what it writes (`-o`, `-MF`, `-c`) and
-/// without WeaveC's flags for a ledger.
+/// what limits the errors it prints, and without WeaveC's flags for a ledger.
 [[nodiscard]] std::vector<std::string>
 withoutOutputs(llvm::ArrayRef<std::string> flags);
 

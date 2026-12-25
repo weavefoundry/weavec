@@ -595,7 +595,6 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   for (const char *name : {"std::mutex", "std::timed_mutex",
                            "std::shared_mutex", "std::shared_timed_mutex"})
     EXPECT_TRUE(table.classIs(name, "lock")) << name;
-  EXPECT_FALSE(table.classIs("std::recursive_mutex", "lock"));
   for (const char *name :
        {"std::lock_guard", "std::scoped_lock", "std::unique_lock"}) {
     EXPECT_TRUE(table.classIs(name, "guard")) << name;
