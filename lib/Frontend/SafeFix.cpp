@@ -3480,8 +3480,9 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
     planned = impl->wanted(taken->want, function, error.subjects);
     if (planned.empty() && taken->want.otherwise != nullptr)
       planned = impl->wanted(*taken->want.otherwise, function, error.subjects);
-  } else
+  } else {
     planned = impl->fromMessage(error, function, error.subjects);
+  }
   if (planned.empty())
     return std::nullopt;
   Note note;

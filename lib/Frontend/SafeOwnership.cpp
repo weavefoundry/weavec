@@ -290,10 +290,10 @@ struct Behind {
         head = {};
       }
     }
-    if (later != other.later)
-      later = later == Part::Never         ? other.later
-              : other.later == Part::Never ? later
-                                           : Part::Unknown;
+    if (later == Part::Never)
+      later = other.later;
+    else if (other.later != Part::Never && later != other.later)
+      later = Part::Unknown;
     same = same && other.same;
   }
 };
@@ -383,6 +383,7 @@ static std::optional<unsigned> ownersDiffer(clang::QualType taken,
 
 /// How a function differs in its owners from the type of the pointer that it is
 /// given to; empty if it does not.
+namespace {
 struct FunctionsDiffer {
   std::string how;
   /// What the pointer's type lacks: `WEAVEC_OWNED` on the parameter of this
@@ -390,6 +391,7 @@ struct FunctionsDiffer {
   std::optional<int> lacks;
   unsigned depth = 0;
 };
+} // namespace
 
 /// Amendment 23: how the function `given` takes or returns owners and the
 /// function pointer type `taken` does not say, or the reverse; empty when
@@ -1262,7 +1264,7 @@ private:
   }
 
   /// Whether what a library call returns is a block for `free`.
-  [[nodiscard]] bool freed(const clang::CallExpr &call) const {
+  [[nodiscard]] static bool freed(const clang::CallExpr &call) {
     const core::LibraryMatch row = rowOf(call);
     return row.entry != nullptr && row.entry->owned;
   }
@@ -1705,7 +1707,7 @@ private:
       // What is read through it is not it.
       if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(parent);
           cast != nullptr && cast->getCastKind() == clang::CK_LValueToRValue &&
-          !(at == &value || variableOf(at) == &variable))
+          at != &value && variableOf(at) != &variable)
         return false;
       if (!expression->getType()->isPointerType() && !expression->isLValue())
         return false;
@@ -2461,7 +2463,7 @@ private:
       const std::optional<Disagreement> found =
           disagree(variable->getType(), type);
       return found && !found->taken && type->isPointerType() &&
-             ast.hasSameType(
+             clang::ASTContext::hasSameType(
                  type->getPointeeType().getUnqualifiedType(),
                  variable->getType()->getPointeeType().getUnqualifiedType()) &&
              madeOf.try_emplace(variable, type).second;
@@ -3324,8 +3326,7 @@ private:
   [[nodiscard]] bool apart(const Place &a, const Place &b) const {
     if (a.root != b.root || !throughOwners(a) || !throughOwners(b))
       return false;
-    const auto [x, y] = std::mismatch(a.path.begin(), a.path.end(),
-                                      b.path.begin(), b.path.end());
+    const auto [x, y] = std::ranges::mismatch(a.path, b.path);
     return x != a.path.end() && y != b.path.end() && *x != StepDeref &&
            *y != StepDeref && !fieldOf(*x)->getParent()->isUnion();
   }
@@ -3465,8 +3466,10 @@ private:
     const auto *conditional =
         llvm::dyn_cast<clang::AbstractConditionalOperator>(
             stripCasts(&expression));
-    if (conditional == nullptr)
-      return visit(expression);
+    if (conditional == nullptr) {
+      visit(expression);
+      return;
+    }
     eachArm(*conditional->getTrueExpr(), visit);
     eachArm(*conditional->getFalseExpr(), visit);
   }
@@ -4295,13 +4298,13 @@ private:
     clang::SourceLocation end = semicolon->getLocation().getLocWithOffset(1);
     const llvm::StringRef buffer =
         sources.getBufferData(sources.getFileID(begin));
-    const unsigned start = sources.getFileOffset(begin);
-    const std::size_t line = buffer.rfind('\n', start);
+    const unsigned first = sources.getFileOffset(begin);
+    const std::size_t line = buffer.rfind('\n', first);
     const std::size_t next = sources.getFileOffset(end);
     if (line != llvm::StringRef::npos &&
-        buffer.slice(line, start).trim().empty() && next < buffer.size() &&
+        buffer.slice(line, first).trim().empty() && next < buffer.size() &&
         buffer[next] == '\n') {
-      begin = begin.getLocWithOffset(-static_cast<int>(start - line - 1));
+      begin = begin.getLocWithOffset(-static_cast<int>(first - line - 1));
       end = end.getLocWithOffset(1);
     }
     Want wanted;
@@ -4319,10 +4322,10 @@ private:
 
   /// The fix of a use of an owner that was moved into a local, which still
   /// holds its block: use the local.
-  [[nodiscard]] std::optional<Want> heldWant(const Flow &flow,
-                                             const Located &located,
-                                             const OwnerState &state,
-                                             const clang::Expr *at) const {
+  [[nodiscard]] static std::optional<Want> heldWant(const Flow &flow,
+                                                    const Located &located,
+                                                    const OwnerState &state,
+                                                    const clang::Expr *at) {
     const clang::VarDecl *holder = takenBy(state.cause);
     if (state.bits != StateMoved || holder == nullptr || located.aliased)
       return std::nullopt;
@@ -4605,6 +4608,10 @@ private:
         return names.contains(field->getMemberDecl());
       return true;
     };
+    const auto dereferences = [](const clang::Stmt *each) {
+      const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
+      return unary != nullptr && unary->getOpcode() == clang::UO_Deref;
+    };
     bool away = true;
     forEachStatement(statement, [&](const clang::Stmt *each) {
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
@@ -4613,8 +4620,6 @@ private:
       else if (const auto *field = llvm::dyn_cast<clang::MemberExpr>(each);
                field != nullptr && member != nullptr)
         away = away && field->getMemberDecl() != member->getMemberDecl();
-      else if (llvm::isa<clang::ArraySubscriptExpr>(each) && element != nullptr)
-        away = false;
       else if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
                assign != nullptr && assign->isAssignmentOp())
         away = away && !changes(assign->getLHS()) &&
@@ -4622,11 +4627,10 @@ private:
       else if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
                step != nullptr && step->isIncrementDecrementOp())
         away = away && !changes(step->getSubExpr());
-      else if (const auto *deref = llvm::dyn_cast<clang::UnaryOperator>(each);
-               deref != nullptr && deref->getOpcode() == clang::UO_Deref &&
-               element != nullptr)
-        away = false;
-      else if (llvm::isa<clang::StmtExpr>(each))
+      else if (llvm::isa<clang::StmtExpr>(each) ||
+               (element != nullptr &&
+                (llvm::isa<clang::ArraySubscriptExpr>(each) ||
+                 dereferences(each))))
         away = false;
     });
     return away;
@@ -5106,8 +5110,8 @@ private:
         loop = counted;
       else if (llvm::isa_and_nonnull<clang::ForStmt, clang::WhileStmt,
                                      clang::DoStmt>(parent) &&
-               !(llvm::isa<clang::ForStmt>(parent) &&
-                 llvm::cast<clang::ForStmt>(parent)->getInit() == at))
+               (!llvm::isa<clang::ForStmt>(parent) ||
+                llvm::cast<clang::ForStmt>(parent)->getInit() != at))
         return false;
       at = parent;
     }
@@ -5424,7 +5428,7 @@ private:
   /// `assignment`, of a place that `cause` moved, as `cause` writes it.
   [[nodiscard]] std::string assignmentAfter(const Place &place,
                                             const clang::Stmt *cause) const {
-    const std::string whole = assignment(place);
+    std::string whole = assignment(place);
     if (cause == nullptr || whole != text(place) + " = NULL;'")
       return whole;
     const std::optional<Spelled> spelled = spelledIn(place, cause);
@@ -5948,9 +5952,10 @@ private:
     inLoop([&](const clang::Stmt *each) {
       const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
       const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
-      if (each == move ||
-          !((unary != nullptr && unary->isIncrementDecrementOp()) ||
-            (assign != nullptr && assign->isAssignmentOp())))
+      const bool changes =
+          (unary != nullptr && unary->isIncrementDecrementOp()) ||
+          (assign != nullptr && assign->isAssignmentOp());
+      if (each == move || !changes)
         return;
       const clang::VarDecl *variable =
           variableOf(unary != nullptr ? unary->getSubExpr() : assign->getLHS());
@@ -6468,7 +6473,7 @@ private:
         llvm::dyn_cast_or_null<clang::CompoundStmt>(parents.getParent(by));
     if (block == nullptr)
       return {};
-    const auto next = std::next(llvm::find(block->body(), by));
+    const auto *const next = std::next(llvm::find(block->body(), by));
     const auto *branch = next == block->body_end()
                              ? nullptr
                              : llvm::dyn_cast<clang::IfStmt>(*next);
@@ -6644,8 +6649,9 @@ private:
         return std::nullopt;
       const std::string name = text(slot);
       if (tested->getType()->isPointerType() &&
-          ast.hasSameUnqualifiedType(tested->getType()->getPointeeType(),
-                                     place->getType()->getPointeeType())) {
+          clang::ASTContext::hasSameUnqualifiedType(
+              tested->getType()->getPointeeType(),
+              place->getType()->getPointeeType())) {
         replaced = tested;
         test = name;
       } else if (tested->getType()->isIntegerType()) {
@@ -7131,10 +7137,11 @@ private:
           type = argument->IgnoreParenImpCasts()->getType();
         if (!type->isPointerType() || type->getPointeeType().isConstQualified())
           continue;
-        const clang::QualType reached =
-            actual->isArrayType() ? ast.getAsArrayType(actual)->getElementType()
-            : actual->isPointerType() ? actual->getPointeeType()
-                                      : clang::QualType();
+        clang::QualType reached;
+        if (actual->isArrayType())
+          reached = ast.getAsArrayType(actual)->getElementType();
+        else if (actual->isPointerType())
+          reached = actual->getPointeeType();
         if (!owns(type->getPointeeType()) && !owns(reached))
           continue;
         if (definition != nullptr && i < definition->getNumParams()) {
@@ -7265,8 +7272,9 @@ private:
           add(assign->getRHS());
         if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
           for (const clang::Decl *one : declared->decls())
-            if (one == local && local->getInit() != nullptr)
-              add(local->getInit());
+            if (const auto *same = llvm::dyn_cast<clang::VarDecl>(one);
+                same != nullptr && same == local && same->hasInit())
+              add(same->getInit());
       });
     for (const clang::CallExpr *call : calls)
       for (const unsigned index : summaryOf(*call).lent())
@@ -7677,8 +7685,8 @@ private:
                 !type->getPointeeType().isConstQualified() &&
                 !type->getPointeeType()->isFunctionType() &&
                 !type->getPointeeType()->isAnyCharacterType() &&
-                !(type->getPointeeType()->isRecordType() &&
-                  rowOf(*call).entry != nullptr) &&
+                (!type->getPointeeType()->isRecordType() ||
+                 rowOf(*call).entry == nullptr) &&
                 effectOf(*call, i) == Effect::Borrow)
               plain = false;
           }
@@ -8476,7 +8484,7 @@ private:
 
   /// `target` is assigned: an element that a local borrows, and that its
   /// value names (`a[i]`, once `i` is another), is not named so from now on.
-  void forgetSlots(Flow &flow, const clang::Expr *target) const {
+  static void forgetSlots(Flow &flow, const clang::Expr *target) {
     target = target->IgnoreParenImpCasts();
     const auto *variable = llvm::dyn_cast<clang::DeclRefExpr>(target);
     const auto *member = llvm::dyn_cast<clang::MemberExpr>(target);
@@ -9388,8 +9396,7 @@ private:
     if (!callee.settled)
       return 0;
     unsigned with = 0;
-    for (unsigned i = 0; i < callee.outcomes.size(); ++i) {
-      const OwnerSummary::Outcome &outcome = callee.outcomes[i];
+    for (const auto &[i, outcome] : llvm::enumerate(callee.outcomes)) {
       const auto says = [&](const auto &all) {
         const auto found = all.find(argument);
         return found != all.end() && found->second.contains(path.vec());
@@ -9434,8 +9441,8 @@ private:
     }
     if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(e))
       return assign->getOpcode() == clang::BO_Assign &&
-                     ast.hasSameUnqualifiedType(assign->getType(),
-                                                assign->getRHS()->getType())
+                     clang::ASTContext::hasSameUnqualifiedType(
+                         assign->getType(), assign->getRHS()->getType())
                  ? resultOf(flow, assign->getRHS())
                  : nullptr;
     return llvm::dyn_cast<clang::CallExpr>(e);
@@ -9495,27 +9502,28 @@ private:
                                              const llvm::APSInt &value) {
     const bool zero = value.isZero();
     const bool negative = value.isNegative();
+    const bool positive = !zero && !negative;
+    const auto given = [](bool condition, unsigned result) {
+      return condition ? result : 0U;
+    };
     switch (op) {
     case clang::BO_EQ:
-      return zero ? ResultZero : negative ? ResultNegative : ResultPositive;
+      return given(negative, ResultNegative) | given(zero, ResultZero) |
+             given(positive, ResultPositive);
     case clang::BO_NE:
       return zero ? ResultNegative | ResultPositive : ResultAny;
     case clang::BO_LT:
-      return zero || negative ? ResultNegative
-             : value.isOne()  ? ResultNegative | ResultZero
-                              : ResultAny;
+      return ResultNegative | given(positive, ResultZero) |
+             given(positive && !value.isOne(), ResultPositive);
     case clang::BO_LE:
-      return negative ? ResultNegative
-             : zero   ? ResultNegative | ResultZero
-                      : ResultAny;
+      return ResultNegative | given(!negative, ResultZero) |
+             given(positive, ResultPositive);
     case clang::BO_GT:
-      return !negative           ? ResultPositive
-             : value.isAllOnes() ? ResultZero | ResultPositive
-                                 : ResultAny;
+      return ResultPositive | given(negative, ResultZero) |
+             given(negative && !value.isAllOnes(), ResultNegative);
     case clang::BO_GE:
-      return zero       ? ResultZero | ResultPositive
-             : negative ? ResultAny
-                        : ResultPositive;
+      return ResultPositive | given(!positive, ResultZero) |
+             given(negative, ResultNegative);
     default:
       return ResultAny;
     }
@@ -9628,7 +9636,7 @@ private:
     const bool tested = possible != ResultNegative && possible != ResultZero &&
                         possible != ResultPositive && value != nullptr &&
                         value->getType()->isScalarType();
-    for (unsigned i = 0; i < summary->outcomes.size(); ++i) {
+    for (auto [i, outcome] : llvm::enumerate(summary->outcomes)) {
       if ((possible & (1U << i)) == 0)
         continue;
       Flow taken = flow;
@@ -9642,7 +9650,6 @@ private:
           continue;
         here = &taken;
       }
-      OwnerSummary::Outcome &outcome = summary->outcomes[i];
       for (const clang::ParmVarDecl *parameter : function.parameters()) {
         if (!parameter->getType()->isPointerType() ||
             isOwnerType(parameter->getType()))

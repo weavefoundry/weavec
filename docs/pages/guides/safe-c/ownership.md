@@ -356,6 +356,7 @@ If a block is freed after a reference to it was stored, it cannot be reused at o
 A reference can be read, but not used to take away or replace what an object owns ([`owner-path`](/reference/rules/owner-path/)). You may give a block to an owner that is empty through one, so a queue can keep a `tail`:
 
 <!-- since 0.26.0 -->
+
 ```c accepted
 struct job { struct job *WEAVEC_OWNED next; int id; };
 struct queue {
