@@ -1999,15 +1999,31 @@ The same. The `data()` of a `std::string` is counted, so you can write through i
 
 ## field-address
 
-The address of a pointer field is not stored in memory, and is an argument only for a parameter that is declared as the field is. The address of a field with a count does not leave at all. Through it, someone could change the pointer without its count, or without its owner knowing.
+The address of a pointer field is stored in memory, or is an argument, only where a declaration says of the pointer what the field's does. The address of a field with a count does not leave at all. Through it, someone could change the pointer without its count, or without its owner knowing.
 
 ```c rejected
-struct node { struct node *WEAVEC_OWNED next; };
-struct walk { struct node *WEAVEC_OWNED *link; };
-void start(struct walk *w, struct node *WEAVEC_ESCAPES n) { w->link = &n->next; }
+struct text { char *WEAVEC_COUNTED_BY(size) bytes; size_t size; };
+struct editor { char **current; };
+void edit(struct editor *e, struct text *WEAVEC_ESCAPES t) { e->current = &t->bytes; }
 ```
 
 Pass the struct that holds the field. Or read the field into a local, pass that, and assign the field afterwards.
+
+A queue may keep the address of its last link. `tail` points to an owner, and says so:
+
+```c accepted
+struct job { int id; struct job *WEAVEC_OWNED next; };
+struct queue { struct job *WEAVEC_OWNED head; struct job *WEAVEC_OWNED *tail; };
+void init(struct queue *WEAVEC_ESCAPES q) {
+  q->head = NULL;
+  q->tail = &q->head;
+}
+void push(struct queue *q, struct job *WEAVEC_OWNED job) {
+  job->next = NULL;
+  *q->tail = job;         // the program checks that the last link was null
+  q->tail = &job->next;
+}
+```
 
 A field without a count can be passed for a call to fill in, if the parameter is declared as the field is:
 

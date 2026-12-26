@@ -320,6 +320,16 @@ A function marked `WEAVEC_SAFE`, and every function of a unit compiled with `-fw
 
 Design: [RFC 0041](rfcs/0041-safe-c.md), [RFC 0042](rfcs/0042-typed-memory.md), [RFC 0043](rfcs/0043-ownership.md).
 
+### Threads in Safe C
+
+`SafeThreads.cpp` has the rules about threads. `ThreadKinds` says by its type whether several threads may use an object, one after another or at once. `checkThreads` is a second dataflow over the control-flow graph. It knows which locks are held, which locals a thread that is not joined yet was lent, and which objects no other thread has. A `static` helper that is called with a lock held needs no annotation: `ThreadFacts` holds what each function of the file asks for and leaves behind, and is computed in rounds until nothing changes.
+
+`SafeGlobals.cpp` decides, once every function was looked at, how the uses of each global keep it safe: under one lock, set before any thread runs, or by one thread alone. What one file cannot see is written to its object file, and compared before the link (`checkThreadUses` in `Definitions.cpp`).
+
+Three things are asked when the program runs, by `runtime/weavec_threads.c`: that no thread runs when a global is changed that others read without a lock (`__weavec.alone`), that the parts of an array that threads were given are apart (`__weavec.parts`), and that a block a thread was started with is not released before the thread ends.
+
+Design: [RFC 0067](rfcs/0067-threads-in-safe-c.md).
+
 ### The rules of Safe C++
 
 `checkCxx` (`SafeCxx.cpp`) visits every function the unit defines outside system headers, with its lambdas and each instantiation of its templates. It checks the safe ones in two parts:
@@ -470,7 +480,7 @@ Design: [RFC 0035](rfcs/0035-guard-by-default.md) §9 and amendment 10.
 | [`weavec_sweep.c`](../runtime/weavec_sweep.c) | The sweep: stopping threads, finding the roots, marking, recycling |
 | [`weavec_malloc.c`](../runtime/weavec_malloc.c) | `malloc` and its family, over the allocator |
 | [`weavec_guard.c`](../runtime/weavec_guard.c) | The guards' slow paths, frames, globals, and the watches on foreign calls |
-| [`weavec_threads.c`](../runtime/weavec_threads.c) | What a thread was started with, which is not released while it runs |
+| [`weavec_threads.c`](../runtime/weavec_threads.c) | What each thread was started with: not released while it runs, and apart from what others have |
 | [`weavec_types.c`](../runtime/weavec_types.c) | The types of objects: checked conversions, tagged unions and found bounds |
 | [`weavec_libc.c`](../runtime/weavec_libc.c) | The checked library wrappers |
 | [`weavec_asan.c`](../runtime/weavec_asan.c) | The interface of AddressSanitizer and LeakSanitizer |
@@ -647,7 +657,7 @@ CMake embeds the text, and `LibrarySpec::shipped()` parses it once. How a librar
 | `GuardFrames.cpp`, `GuardGlobals.cpp` | [Stack and global objects](#stack-and-global-objects) |
 | `GuardRefs.cpp` | [References](#references) |
 | `GuardSafe.cpp`, `GuardTyped.cpp`, `GuardTypes.cpp`, `GuardFast.cpp`, `GuardDefine.cpp` | What safe functions compile to |
-| `SafeCheck.cpp`, `SafeOwnership.cpp`, `SafeCounts.cpp`, `SafeTypes.cpp`, `SafeUndefined.cpp`, `SafeForeign.cpp` | The rules of Safe C, and those that both languages share |
+| `SafeCheck.cpp`, `SafeOwnership.cpp`, `SafeCounts.cpp`, `SafeTypes.cpp`, `SafeUndefined.cpp`, `SafeForeign.cpp`, `SafeThreads.cpp`, `SafeGlobals.cpp` | The rules of Safe C, and those that both languages share |
 | `SafeCxx.cpp`, `SafeCxxFlow.cpp`, `SafeCxxKinds.h` | The rules of Safe C++ |
 | `SafeFix.cpp`, `Fixer.cpp` | The fixes that errors carry, and `weavec fix` |
 | `Definitions.cpp` | What safe units record for the link, and the comparison |

@@ -412,7 +412,6 @@ None.
 ## Future work
 
 - A counted share (RFC 0064) for a thread, by the `void *` that starts it.
-- The queue whose `tail` is the address of its last link (`q->tail = &j->next`).
 
 ## Implementation amendments
 
@@ -511,3 +510,48 @@ None.
     `static` function that only threads run may return one, if each function that
     starts it joins it by a local handle and reads the result as a number.
     Elsewhere an integer is no pointer, as before.
+18. **`pthread_exit(value)` (§5).** It returns `value` from the thread
+    (`quits(a0)` in the table), so it follows the rules of `return`: a block is
+    given only by a function whose result is `WEAVEC_OWNED`, the function's
+    locals own nothing then, no lock is held, and nothing is lent. That holds
+    in `main` too, whose locals end with it. A `value` that is not null is for a
+    `static void *f(void *)` that only threads run: another function's caller
+    would not know what its thread returns (`thread-send`). Threads whose
+    handles are elements of one array are told apart by constant indexes.
+    Test `test/Safe/threads-exit.c`.
+
+## Measured gates
+
+Measured on x86-64 Linux (LLVM 23.1.0) on 2026-12-26. The programs are plain C
+with `pthread_*`, as they are found: `test/Convert/thread-*.c` without its
+comments. *Errors* are those of `-fweavec-safe` on the plain program, *changed*
+the lines that `weavec fix` alone wrote or changed (two of them for a file with
+nothing to say: the header, and the pragma that makes the file safe). Afterwards
+each program has no error and prints what it printed before, at `-O0`, `-O2` and
+under `-fweavec-safe-checks=full`.
+
+| Program                                 | Lines | Errors | Changed |
+| --------------------------------------- | ----: | -----: | ------: |
+| cache (a table behind one lock)         |    90 |     10 |       6 |
+| config (set once, then read)            |    53 |      5 |       4 |
+| forks (an array of locks)               |    33 |      0 |       2 |
+| future (a value handed over)            |    64 |      6 |       9 |
+| globals (a counter and a list)          |    66 |      6 |       6 |
+| logger (a file behind a lock)           |    41 |      0 |       2 |
+| once (`pthread_once`)                   |    16 |      0 |       2 |
+| parts (one array, a part each)          |    40 |      1 |       3 |
+| philosophers                            |    33 |      0 |       2 |
+| pool (a queue of jobs)                  |   116 |     12 |       7 |
+| pool-stop (one that stops and is freed) |    93 |     28 |       9 |
+| results (blocks and numbers returned)   |    68 |      2 |       5 |
+| ring (a bounded queue)                  |    34 |      0 |       2 |
+| rwmap (readers and a writer)            |    48 |     24 |       8 |
+| server (a thread for each connection)   |    34 |      4 |       5 |
+| sort (merge sort that forks)            |    57 |      1 |       4 |
+| stripes (a lock for each bucket)        |    74 |     10 |       6 |
+| sums (a slice for each thread)          |    44 |      1 |       3 |
+| ticker (a thread told to stop)          |    33 |      2 |       4 |
+
+The same programs in Rust need `Arc<Mutex<…>>`, `thread::scope` or a channel
+where C keeps the struct with its lock, and `split_at_mut` or `chunks_mut` for
+the three that divide an array.

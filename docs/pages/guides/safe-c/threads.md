@@ -286,6 +286,8 @@ long total(int n) {
 
 A small number needs no block. `(void *)(intptr_t)i` may be the argument or the result of a thread, if the other side only reads it as a number.
 
+`pthread_exit(result)` follows the same rules as `return result` in the thread's function. In `main`, `pthread_exit(NULL)` ends `main`'s locals while other threads run, so it is an error if one of them was lent a local.
+
 ## What is not checked
 
 - Deadlock, except for taking a lock that is already held.

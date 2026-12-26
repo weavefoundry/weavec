@@ -1702,6 +1702,8 @@ private:
   mutable llvm::DenseMap<const void *, bool> holding;
   /// Summary mode: the flow before each `return` of a local that owns.
   std::map<const clang::ReturnStmt *, Flow> beforeReturn;
+  /// The owners in structs whose address the function takes.
+  std::optional<std::vector<const clang::MemberExpr *>> slotsTaken;
   std::set<std::pair<clang::SourceLocation::UIntTy, std::string>> reported;
   llvm::DenseSet<const clang::VarDecl *> recordedGlobals;
   /// Amendment 113: how annotated locals are read, and whether this run is
@@ -17009,6 +17011,10 @@ private:
     // Its arguments are not evaluated.
     if (asksObjectSize(call))
       return;
+    if (quitsThread(call)) {
+      quitThread(flow, call, call.getArg(rowOf(call).entry->thread->argument));
+      return;
+    }
     if (rowOf(call).entry == nullptr ||
         llvm::any_of(call.arguments(), [](const clang::Expr *argument) {
           return argument->getType()->isFunctionPointerType();
@@ -21357,6 +21363,70 @@ private:
     return named;
   }
 
+  /// Amendment 148: `*q->tail = job;`: the program tests that the last link was
+  /// null, unless the function reads it, and may have taken what it held.
+  void startsSlot(const clang::Expr *target, const clang::Stmt *by) {
+    const auto *slot =
+        llvm::dyn_cast<clang::UnaryOperator>(target->IgnoreParens());
+    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(by);
+    if (!emit || summary != nullptr || slot == nullptr || assign == nullptr ||
+        assign->getOpcode() != clang::BO_Assign ||
+        slot->getOpcode() != clang::UO_Deref ||
+        !llvm::isa<clang::MemberExpr>(
+            slot->getSubExpr()->IgnoreParenImpCasts()))
+      return;
+    const std::string name = text(slot);
+    bool read = false;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      const auto *load = llvm::dyn_cast<clang::ImplicitCastExpr>(each);
+      read = read || (load != nullptr &&
+                      load->getCastKind() == clang::CK_LValueToRValue &&
+                      text(load->getSubExpr()->IgnoreParens()) == name);
+    });
+    if (!read)
+      unit.starts.push_back(slot);
+  }
+
+  /// Amendment 148: `*q->tail = job;`, where memory says which owner is
+  /// assigned: any whose address the function takes may be, and was empty.
+  void storedInSlot(Flow &flow, const Located &stored,
+                    const clang::Expr *target, const clang::Stmt *by) {
+    const auto *through =
+        llvm::dyn_cast<clang::UnaryOperator>(target->IgnoreParens());
+    if (through == nullptr || through->getOpcode() != clang::UO_Deref ||
+        !llvm::isa<clang::MemberExpr>(
+            through->getSubExpr()->IgnoreParenImpCasts()) ||
+        (stateOf(flow, stored.place).bits & StateHolds) == 0)
+      return;
+    if (!slotsTaken) {
+      slotsTaken.emplace();
+      forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+        const auto *address = llvm::dyn_cast<clang::UnaryOperator>(each);
+        if (address == nullptr || address->getOpcode() != clang::UO_AddrOf)
+          return;
+        const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+            address->getSubExpr()->IgnoreParens());
+        if (member != nullptr &&
+            isOwnerType(member->getMemberDecl()->getType()))
+          slotsTaken->push_back(member);
+      });
+    }
+    for (const clang::MemberExpr *each : *slotsTaken) {
+      const Located slot = placeOf(each);
+      if (!slot.known || !slot.named || slot.place == stored.place ||
+          !clang::ASTContext::hasSameUnqualifiedType(
+              each->getType()->getPointeeType(),
+              target->getType()->getPointeeType()) ||
+          !flow.owners.contains(Place{.root = slot.place.root}) ||
+          stateOf(flow, slot.place).bits != StateNull)
+        continue;
+      OwnerState state = stateOf(flow, stored.place);
+      state.bits |= StateNull;
+      state.since = by;
+      flow.owners[slot.place] = state;
+    }
+  }
+
   void handleAssign(Flow &flow, const clang::Expr *target,
                     const clang::Expr *source, const clang::Stmt *by) {
     if (const clang::Expr *named = throughResult(target)) {
@@ -21403,9 +21473,13 @@ private:
           emit && summary == nullptr && assign != nullptr &&
           !destination.place.path.empty())
         unit.gives.push_back(assign);
+      if (!destination.named)
+        startsSlot(target, by);
       storeChoice(flow, destination, target, source, by, /*drop=*/true);
       if (destination.place.path.empty())
         loosen(flow, destination.place);
+      else
+        storedInSlot(flow, destination, target, by);
       return;
     }
     clearTagged(flow, destination, target);
@@ -21618,7 +21692,7 @@ private:
 
   /// The function's result, an owner, takes `value`.
   void returnOwner(Flow &flow, const clang::Expr *value,
-                   const clang::ReturnStmt &ret) {
+                   const clang::Stmt &ret) {
     if (takeShare(flow, value, &ret) != nullptr)
       return;
     const Value classified = classify(value);
@@ -21643,6 +21717,11 @@ private:
                            : local != nullptr && isOwnerVariable(*local))
       beforeReturn.insert_or_assign(&ret, flow);
     summarizeReturn(flow, value);
+    returnValue(flow, value, ret);
+  }
+
+  void returnValue(Flow &flow, const clang::Expr *value,
+                   const clang::Stmt &ret) {
     if (isOwnerType(function.getReturnType())) {
       if (!eachChoice(flow, value, [&](Flow &each, const clang::Expr *arm) {
             returnOwner(each, arm, ret);
@@ -21675,10 +21754,37 @@ private:
     }
   }
 
+  static bool quitsThread(const clang::CallExpr &call) {
+    const core::LibraryMatch row = rowOf(call);
+    return row.entry != nullptr && row.entry->thread &&
+           row.entry->thread->does == core::LibThread::Does::Quits;
+  }
+
+  /// `pthread_exit(value)`: the thread returns `value`, and what the function's
+  /// locals own is lost.
+  void quitThread(Flow &flow, const clang::CallExpr &call,
+                  const clang::Expr *value) {
+    if (value->getType()->isPointerType())
+      returnValue(flow, value, call);
+    llvm::SmallVector<const clang::VarDecl *, 8> locals;
+    for (const auto &[place, state] : flow.owners)
+      if (const clang::VarDecl *variable = place.root;
+          variable != nullptr && variable->hasLocalStorage() &&
+          !llvm::isa<clang::ParmVarDecl>(variable) &&
+          !llvm::is_contained(locals, variable))
+        locals.push_back(variable);
+    llvm::sort(locals, [](const clang::VarDecl *a, const clang::VarDecl *b) {
+      return a->getLocation() < b->getLocation();
+    });
+    for (const clang::VarDecl *each : locals)
+      endLifetime(flow, *each, &call);
+  }
+
   /// A local's lifetime ends: what it owns must be gone.
   void endLifetime(Flow &flow, const clang::VarDecl &variable,
                    const clang::Stmt *trigger) {
-    const bool returning = llvm::isa_and_nonnull<clang::ReturnStmt>(trigger);
+    const bool returning =
+        llvm::isa_and_nonnull<clang::ReturnStmt, clang::CallExpr>(trigger);
     std::erase_if(flow.counted, [&](const auto &each) {
       const bool gone = mentions(each.second.object, variable);
       if (gone)
@@ -22627,7 +22733,17 @@ private:
       }
       ++toExit;
     }
-    if (!exits || block.hasNoReturnElement() || &block == &exit)
+    // (`pthread_exit`: the function is over, and the program goes on.)
+    const clang::CallExpr *quits = nullptr;
+    if (block.hasNoReturnElement())
+      for (const clang::CFGElement &element : block)
+        if (const auto statement = element.getAs<clang::CFGStmt>())
+          if (const auto *call =
+                  llvm::dyn_cast<clang::CallExpr>(statement->getStmt());
+              call != nullptr && quitsThread(*call))
+            quits = call;
+    if (!exits || (block.hasNoReturnElement() && quits == nullptr) ||
+        &block == &exit)
       return;
     // A loop's test that leaves the function refines what it tested.
     flow = along(block, flow, toExit);
@@ -22642,6 +22758,8 @@ private:
           at = ret->getBeginLoc();
           last = ret;
         }
+    if (quits != nullptr)
+      at = quits->getExprLoc();
     if (at.isInvalid())
       if (const auto *compound =
               llvm::dyn_cast<clang::CompoundStmt>(function.getBody()))
@@ -22765,7 +22883,7 @@ private:
 
   /// The checks that the rules asked for so far.
   struct Added {
-    std::vector<const clang::MemberExpr *> starts;
+    std::vector<const clang::Expr *> starts;
     std::vector<const clang::BinaryOperator *> unlinks;
     std::vector<const clang::BinaryOperator *> gives;
     std::vector<std::pair<const clang::CallExpr *, const clang::FieldDecl *>>

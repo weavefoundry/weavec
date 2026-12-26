@@ -2594,3 +2594,20 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      of the program takes a pointer to it that says `WEAVEC_DROPS`, it is one,
      and its note says the call: `release what it owns before this:
      'weavec_arena_free(&a);'`. Test `test/Safe/arena.c`.
+148. **The address of a link, kept (`field-address`).** `q->tail = &job->next`
+     is how a queue in C appends without a test. The address of a pointer field
+     may be stored in memory where the declaration of that place says of the
+     pointer what the field's own does (`struct job *WEAVEC_OWNED *tail`): the
+     test that amendment 90 made for results. `escape` looks at what it points
+     into, as at any address. A field with a count is not such a one, since the
+     count is not found through the address.
+
+     `*q->tail = job` is an assignment to an owner of which nothing is known, so
+     the program compares it with null (as amendment 49 does), unless the
+     function reads the link itself. It may be an owner that the function follows
+     by another name: one whose address the function takes, and that was empty,
+     may own a block from then on. An address left behind in a block that is
+     released is a reference like others (RFC 0058): the block is not used again
+     while it is kept, so a store through it reaches no other object, and the
+     checked build reports it. Tests `test/Safe/kept-slots.c`,
+     `test/Guards/kept-slot.c`, `test/Convert/queue-tail.c`.

@@ -1011,10 +1011,20 @@ private:
   [[nodiscard]] bool onlyTested(const clang::Expr *load) const;
   [[nodiscard]] State entry() const;
   [[nodiscard]] bool concerned() const;
+  /// The calls that start and join the threads of one handle, or of an array
+  /// of them, each with its index if that is a constant.
   struct Results {
-    bool gives = false;
-    bool others = false;
-    std::vector<const clang::CallExpr *> joins;
+    struct Each {
+      const clang::CallExpr *call;
+      std::optional<std::int64_t> index;
+      bool gives = false;
+
+      [[nodiscard]] bool meets(const Each &other) const {
+        return !index || !other.index || *index == *other.index;
+      }
+    };
+    std::vector<Each> starts;
+    std::vector<Each> joins;
   };
   std::map<std::string, Results> results;
   void findResults(const clang::Stmt &statement);
@@ -1297,17 +1307,25 @@ void Threads::findJoins(const clang::Stmt *statement,
 void Threads::findResults(const clang::Stmt &statement) {
   if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&statement)) {
     const core::LibraryMatch row = rowOf(*call);
+    const auto add = [&](const clang::Expr *handle, bool starts, bool gives) {
+      const clang::Expr *index = nullptr;
+      const std::string key = handleOf(handle, &index);
+      Results &found = results[key];
+      (starts ? found.starts : found.joins)
+          .push_back(
+              {.call = call,
+               .index = index == nullptr ? std::nullopt : constant(index),
+               .gives = gives});
+    };
     if (row.entry != nullptr && row.entry->spawn) {
       const clang::FunctionDecl *runs =
           functionNamed(call->getArg(row.entry->spawn->function));
-      Results &each = results[handleOf(call->getArg(row.entry->spawn->handle))];
-      (runs != nullptr && saysOwner(runs->getReturnType(), ast) ? each.gives
-                                                                : each.others) =
-          true;
+      add(call->getArg(row.entry->spawn->handle), /*starts=*/true,
+          runs != nullptr && saysOwner(runs->getReturnType(), ast));
     } else if (row.entry != nullptr && row.entry->thread &&
                row.entry->thread->result) {
-      results[handleOf(call->getArg(row.entry->thread->argument))]
-          .joins.push_back(call);
+      add(call->getArg(row.entry->thread->argument), /*starts=*/false,
+          /*gives=*/false);
     }
   }
   for (const clang::Stmt *child : statement.children())
@@ -1335,8 +1353,12 @@ void Threads::run() {
   findJoins(body, loops);
   findResults(*body);
   for (const auto &[handle, each] : results)
-    if (each.gives && !handle.empty())
-      facts.giving.insert(each.joins.begin(), each.joins.end());
+    for (const Results::Each &join : each.joins)
+      if (!handle.empty() &&
+          llvm::any_of(each.starts, [&](const Results::Each &start) {
+            return start.gives && start.meets(join);
+          }))
+        facts.giving.insert(join.call);
 
   const auto known = facts.entries.find(function.getCanonicalDecl());
   mine = function.isMain() ||
@@ -2337,6 +2359,26 @@ void Threads::lockCall(State &state, const clang::CallExpr &call,
       state.after.insert(flag);
     return;
   }
+  if (thread.does == Does::Quits) {
+    // What the function returns, which its caller would not know of.
+    const clang::Expr *value = call.getArg(thread.argument);
+    const bool runs =
+        function.getReturnType()->isVoidPointerType() &&
+        function.getNumParams() == 1 && !function.isExternallyVisible() &&
+        llvm::none_of(facts.reach, [&](const auto &each) {
+          return each.second.calls.contains(function.getCanonicalDecl());
+        });
+    if (!isNull(value, ast) && !runs)
+      error(value->getExprLoc(), rule::ThreadSend,
+            "'" + text(value) + "' is what the thread returns, and '" +
+                function.getName().str() +
+                "' is no function that only threads run",
+            {},
+            "return it to the function that the thread starts with, which is "
+            "'static' and has it as its result");
+    leave(state, call.getExprLoc());
+    return;
+  }
   if (thread.does == Does::Joins || thread.does == Does::Detaches) {
     const clang::Expr *index = nullptr;
     const std::string handle = handleOf(given, &index);
@@ -2533,6 +2575,7 @@ void Threads::lockCall(State &state, const clang::CallExpr &call,
   }
   case Does::Joins:
   case Does::Detaches:
+  case Does::Quits:
   case Does::Once:
     return;
   }
@@ -2560,8 +2603,18 @@ void Threads::start(State &state, const clang::CallExpr &call,
   }
   if (saysOwner(runs->getReturnType(), ast)) {
     const std::string handle = handleOf(call.getArg(spawn.handle));
-    const auto known = results.find(handle);
-    if (handle.empty() || known == results.end() || known->second.joins.empty())
+    const Results &known = results[handle];
+    const auto self =
+        llvm::find_if(known.starts, [&](const Results::Each &each) {
+          return each.call == &call;
+        });
+    // Joined where another thread's result may come.
+    const bool taken =
+        !handle.empty() && self != known.starts.end() &&
+        llvm::any_of(known.joins, [&](const Results::Each &join) {
+          return join.meets(*self);
+        });
+    if (!taken)
       error(call.getArg(spawn.function)->getExprLoc(), rule::ThreadSend,
             "the thread returns a block, and nothing in '" +
                 function.getName().str() + "' takes it",
@@ -2569,7 +2622,13 @@ void Threads::start(State &state, const clang::CallExpr &call,
             "take it where this function joins the thread, 'pthread_join(t, "
             "&result)', or store it in what the thread is given, and return "
             "NULL");
-    else if (known->second.others)
+    else if (llvm::any_of(known.joins, [&](const Results::Each &join) {
+               return join.meets(*self) &&
+                      llvm::any_of(known.starts,
+                                   [&](const Results::Each &each) {
+                                     return !each.gives && each.meets(join);
+                                   });
+             }))
       error(call.getArg(spawn.function)->getExprLoc(), rule::ThreadSend,
             "the thread returns a block, and another with the same handle does "
             "not",
@@ -2919,6 +2978,8 @@ std::vector<Link> Threads::leadsTo(const std::string &from) {
   };
   add(from, nullptr);
   for (std::size_t i = 0; i < found.size() && found.size() < 64; ++i) {
+    // (A copy: `add` may move the vector.)
+    // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
     const Link by = found[i];
     add(by.to, &by);
   }
@@ -3266,15 +3327,16 @@ void Threads::touched(const State &state, const clang::DeclRefExpr &reference,
       if (how == Touch::Passed && passesPart(reference, lend))
         continue;
       const std::string name = lend.object->getName().str();
-      const std::string by =
-          lend.object == &variable
-              ? std::string()
-              : " by way of '" + variable.getName().str() + "'";
-      error(reference.getExprLoc(), rule::ThreadLent,
-            lend.read ? "'" + name + "' is changed" + by +
-                            " while a thread may still read it"
-                      : "'" + name + "' is used" + by +
-                            " while a thread may still change it",
+      std::string what = "'" + name;
+      what += lend.read ? "' is changed" : "' is used";
+      if (lend.object != &variable) {
+        what += " by way of '";
+        what += variable.getName();
+        what += "'";
+      }
+      what += lend.read ? " while a thread may still read it"
+                        : " while a thread may still change it";
+      error(reference.getExprLoc(), rule::ThreadLent, what,
             lend.by->getExprLoc(),
             lend.bounded
                 ? "the thread that was started here is given a part of it: "

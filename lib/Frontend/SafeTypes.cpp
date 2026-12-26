@@ -1277,6 +1277,26 @@ void TypeMarks::starts(clang::MemberExpr &member) {
   rewrites.back().apply();
 }
 
+void TypeMarks::startsSlot(clang::UnaryOperator &slot) {
+  const std::uint64_t index = unit.startedLinks.size();
+  if (!links.try_emplace(&slot, index).second)
+    return;
+  clang::Stmt **child = &*slot.child_begin();
+  auto *expression = llvm::cast<clang::Expr>(*child);
+  std::string text;
+  llvm::raw_string_ostream stream(text);
+  stream << '*';
+  expression->IgnoreParenImpCasts()->printPretty(stream, nullptr,
+                                                 ast.getPrintingPolicy());
+  unit.startedLinks.push_back({.member = text, .offset = 0, .released = {}});
+  rewrites.push_back(
+      {.node = nullptr,
+       .original = expression,
+       .replacement = call(StartsMarker, expression, index, slot.getExprLoc()),
+       .slot = child});
+  rewrites.back().apply();
+}
+
 void TypeMarks::drops(clang::CallExpr &call) {
   const llvm::SmallVector<const clang::FieldDecl *, 2> released =
       linksReleased(call, ast);
@@ -1331,7 +1351,7 @@ void TypeMarks::compare(const clang::CallExpr &call,
     unit.startedLinks[at->second].compared = true;
 }
 
-void TypeMarks::compare(const clang::MemberExpr &member) {
+void TypeMarks::compare(const clang::Expr &member) {
   if (const auto link = links.find(&member); link != links.end())
     unit.startedLinks[link->second].compared = true;
 }
@@ -1710,6 +1730,19 @@ public:
           op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus &&
           ownerLink(*member->getMemberDecl(), ast))
         marks.starts(*member);
+      // (`*q->tail = job`)
+      if (auto *slot = llvm::dyn_cast<clang::UnaryOperator>(
+              op->getLHS()->IgnoreParens());
+          slot != nullptr && slot->getOpcode() == clang::UO_Deref &&
+          op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
+        if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+                slot->getSubExpr()->IgnoreParenImpCasts());
+            member != nullptr && member->getType()->isPointerType() &&
+            hasAnnotation(
+                annotationsOf(
+                    member->getMemberDecl()->getType()->getPointeeType(), ast),
+                OwnedAnnotation))
+          marks.startsSlot(*slot);
       markTagStore(*op->getLHS());
     }
     return true;

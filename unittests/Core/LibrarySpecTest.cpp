@@ -120,9 +120,9 @@ static std::string renderResult(const LibraryEntry &entry) {
 }
 
 static std::string renderThread(const weavec::core::LibThread &thread) {
-  static constexpr std::array<const char *, 8> Names{
-      "locks",     "trylocks", "unlocks",  "waits",
-      "makeslock", "joins",    "detaches", "once"};
+  static constexpr std::array<const char *, 9> Names{
+      "locks", "trylocks", "unlocks", "waits", "makeslock",
+      "joins", "detaches", "quits",   "once"};
   return std::string(Names.at(static_cast<std::size_t>(thread.does))) + "=" +
          std::to_string(thread.argument) + (thread.shared ? "/shared" : "") +
          (thread.result ? "/" + std::to_string(*thread.result) : "");
@@ -2131,7 +2131,7 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"pthread_detach", "other", "int", "detaches=0"},
     {"pthread_cancel", "other", "int", ""},
     {"pthread_kill", "other, int", "int", ""},
-    {"pthread_exit", "handle kept", "void", ""},
+    {"pthread_exit", "handle kept", "void", "quits=0"},
     {"pthread_getspecific", "int", "ptr", ""},
     {"pthread_setspecific", "int, handle kept", "int", ""},
     {"tss_get", "int", "ptr", ""},

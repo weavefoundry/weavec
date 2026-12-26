@@ -53,7 +53,7 @@ When you convert a file that is not annotated yet, run `weavec fix <file>` first
 
 Shapes that the rules accept:
 
-- **Append to a list.** Own the head and the links, and keep the tail a plain pointer that is moved after the store: `end->next = node_new(); end = end->next;`.
+- **Append to a list.** Own the head and the links, and keep the tail a plain pointer that is moved after the store: `end->next = node_new(); end = end->next;`. A tail that is the address of the last link works too: `struct job *WEAVEC_OWNED *tail;`, `*q->tail = job; q->tail = &job->next;`.
 - **Prepend a node.** `static void push(struct list *l, struct node *WEAVEC_OWNED n) { n->next = l->head; l->head = n; }`. After `push(l, n)` in the same file, `n` still points to the node, as a borrow.
 - **Take a node out of a list.** Write it as plain C: `n = l->head; l->head = n->next; free(n);`, or `if (prev) prev->next = cur->next; else l->head = cur->next; free(cur);`. The local owns the block once the place that held it is assigned, so assign that place before you free the node.
 - **Start a thread.** Name its function in the call: `pthread_create(&t, NULL, worker, &work)`. What it is given is a struct with a mutex, a local that is not used until `pthread_join`, or a block that a `void *WEAVEC_OWNED` parameter takes. Put a mutex into the struct whose members it guards, hold it wherever you use one, and copy out what you need after the unlock. A thread leaves its result in the struct. To split an array among threads, give each a struct with its part and a `WEAVEC_COUNTED_BY` count, and work on this thread's part by calling the same function.

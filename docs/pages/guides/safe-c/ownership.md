@@ -569,6 +569,8 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 
 Test the owner, `q->head`, and not `q->tail` or a count. The rules know which owners are empty from the tests of those owners, and do not know what your other fields say about them. `weavec fix` writes the test for you.
 
+A queue may also keep the address of its last link, as `sys/queue.h` does. Declare it for what it points to, an owner: `struct job *WEAVEC_OWNED *tail`. Then `q->tail = &q->head` starts an empty queue, and `*q->tail = job; q->tail = &job->next;` appends. When you take out the last job, point `tail` at `head` again.
+
 A function may take a node and link it in. The caller can go on using the node, which is now a borrow from the list:
 
 ```c accepted

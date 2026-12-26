@@ -2184,7 +2184,8 @@ public:
           op->getOpcode() == clang::BO_AddAssign ||
           (op->getOpcode() == clang::BO_Assign && isZero(op->getRHS()));
       assignsCount(*op->getLHS(), *op, decrease);
-      if (op->getOpcode() == clang::BO_Assign && !isLocalSlot(op->getLHS()))
+      if (op->getOpcode() == clang::BO_Assign && !isLocalSlot(op->getLHS()) &&
+          !keepsSlot(*op->getRHS(), placeType(*op->getLHS())))
         leavesWithFieldAddress(*op->getRHS());
       if (op->getOpcode() == clang::BO_Assign)
         if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(
@@ -2549,7 +2550,8 @@ public:
       const clang::FieldDecl *field =
           index < fields.size() ? fields[index] : nullptr;
       ++index;
-      if (element != nullptr)
+      if (element != nullptr &&
+          (field == nullptr || !keepsSlot(*element, field->getType())))
         leavesWithFieldAddress(*element);
       if (element == nullptr || !(element->getType()->isPointerType() ||
                                   holdsBorrowed(element->getType(), ast)))
@@ -4451,6 +4453,8 @@ private:
     llvm::SmallVector<clang::QualType, 4> types;
     llvm::SmallSetVector<const clang::ParmVarDecl *, 2> below;
     llvm::DenseSet<const clang::VarDecl *> seen;
+    /// Through what it is reached does not matter (`escape` looks at that).
+    bool anywhere = false;
   };
   /// Fills `at`; false if `value` may be the address of another.
   bool slotsAt(const clang::Expr &value, Addressed &at) const {
@@ -4517,6 +4521,8 @@ private:
   /// The parameter that `place` is reached through. (What a local that walks
   /// along links started from is among its values.)
   bool reachedFrom(const clang::Expr &place, Addressed &at) const {
+    if (at.anywhere)
+      return true;
     const clang::Expr *e = place.IgnoreParenImpCasts();
     while (true) {
       if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
@@ -4552,6 +4558,50 @@ private:
            });
   }
 
+  /// Whether `place`, what a pointer to a pointer in memory points to, is
+  /// declared as each of `types` is; or is not declared an owner where they
+  /// are, which `owner-source` says.
+  bool declaredAs(llvm::ArrayRef<clang::QualType> types,
+                  clang::QualType place) const {
+    if (types.empty())
+      return false;
+    if (llvm::all_of(types, [&](clang::QualType type) {
+          return saysTheSame(type, place);
+        }))
+      return true;
+    return annotationsOf(place, ast).empty() &&
+           llvm::all_of(types, [&](clang::QualType type) {
+             const auto facts = annotationsOf(type, ast);
+             return facts.size() == 1 &&
+                    facts.front().name == OwnedAnnotation &&
+                    clang::ASTContext::hasSameUnqualifiedType(
+                        type->getPointeeType(), place->getPointeeType());
+           });
+  }
+
+  /// The type that the place `lvalue` is declared with.
+  static clang::QualType placeType(const clang::Expr &lvalue) {
+    const clang::Expr *e = lvalue.IgnoreParens();
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
+      return member->getMemberDecl()->getType();
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e))
+      return named->getDecl()->getType();
+    return {};
+  }
+
+  /// RFC 0043 amendment 148: whether `value`, stored where `declared` says what
+  /// is there, is the address of a pointer that is declared as that says
+  /// (`q->tail = &job->next`, with `struct job *WEAVEC_OWNED *tail`): each
+  /// store through it is checked as one to the member itself is.
+  bool keepsSlot(const clang::Expr &value, clang::QualType declared) const {
+    Addressed at;
+    at.anywhere = true;
+    return !cxx && !declared.isNull() && declared->isPointerType() &&
+           declared->getPointeeType()->isPointerType() &&
+           carriesFieldAddress(value) && slotsAt(value, at) &&
+           declaredAs(at.types, declared->getPointeeType());
+  }
+
   /// RFC 0043 amendment 90: whether `value`, which the function returns, is
   /// the address of a pointer in memory (`struct entry *WEAVEC_OWNED
   /// *find(struct table *t WEAVEC_LIFETIMEBOUND, …)`, a link that the caller
@@ -4565,20 +4615,9 @@ private:
         at.types.empty() || at.below.empty())
       return false;
     const clang::QualType place = result->getPointeeType();
-    const bool same = llvm::all_of(at.types, [&](clang::QualType type) {
-      return saysTheSame(type, place);
-    });
     // (`owner-source` says that it does not say that the pointer is an owner,
     // and `escape`, where it can, that it does not say what it is below.)
-    const bool owner =
-        !same && annotationsOf(place, ast).empty() &&
-        llvm::all_of(at.types, [&](clang::QualType type) {
-          const auto facts = annotationsOf(type, ast);
-          return facts.size() == 1 && facts.front().name == OwnedAnnotation &&
-                 clang::ASTContext::hasSameUnqualifiedType(
-                     type->getPointeeType(), place->getPointeeType());
-        });
-    if (!same && !owner)
+    if (!declaredAs(at.types, place))
       return false;
     const auto *silent =
         llvm::find_if(at.below, [](const clang::ParmVarDecl *each) {
@@ -6753,7 +6792,7 @@ private:
     else if (ast.getLangOpts().CPlusPlus && out->fast)
       addCxxLeads(ast, *out);
     typeMarks->redo();
-    for (const clang::MemberExpr *member : out->starts)
+    for (const clang::Expr *member : out->starts)
       typeMarks->compare(*member);
     out->starts.clear();
     for (const auto &[call, field] : out->dropped)

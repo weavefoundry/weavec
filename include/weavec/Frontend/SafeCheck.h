@@ -626,7 +626,7 @@ struct SafeUnit {
     unsigned count = 0;
   };
   std::vector<StartedLink> startedLinks;
-  std::vector<const clang::MemberExpr *> starts;
+  std::vector<const clang::Expr *> starts;
   std::vector<std::pair<const clang::CallExpr *, const clang::FieldDecl *>>
       dropped;
   /// Amendment 70: the same for `__weavec.unlinks`: the place and the node, as

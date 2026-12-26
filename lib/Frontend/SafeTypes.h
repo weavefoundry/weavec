@@ -272,7 +272,9 @@ public:
   /// RFC 0043 amendment 49: marks the pointer in `n->next`, a link the
   /// statement assigns; `compare`, that it must be null then.
   void starts(clang::MemberExpr &member);
-  void compare(const clang::MemberExpr &member);
+  /// Amendment 148: `*q->tail = job`, with the address of a link in memory.
+  void startsSlot(clang::UnaryOperator &slot);
+  void compare(const clang::Expr &member);
   /// Amendment 117: the same for `free(n)`, of each link of what `n` points
   /// to.
   void drops(clang::CallExpr &call);
@@ -330,7 +332,7 @@ private:
   /// The pointers already marked as arrivals.
   llvm::DenseSet<const clang::Expr *> arrived;
   /// The indexes of the links marked (SafeUnit::startedLinks).
-  llvm::DenseMap<const clang::MemberExpr *, std::size_t> links;
+  llvm::DenseMap<const clang::Expr *, std::size_t> links;
   std::map<std::pair<const clang::CallExpr *, const clang::FieldDecl *>,
            std::size_t>
       droppedLinks;

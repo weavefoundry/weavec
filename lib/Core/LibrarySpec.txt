@@ -40,7 +40,7 @@
 #              | 'exits' | 'unwinds' | 'typed(' NAME ',' INT ')'
 #              | 'spawns' [ '(a' N ',a' N ',a' N ')' ] | 'locks(a' N [ ',shared' ] ')'
 #              | 'trylocks(a' N [ ',shared' ] ')' | 'unlocks(a' N ')' | 'waits(a' N ')'
-#              | 'makeslock(a' N ')' | 'joins(a' N [ ',a' N ] ')' | 'detaches(a' N ')'
+#              | 'makeslock(a' N ')' | 'joins(a' N [ ',a' N ] ')' | 'detaches(a' N ')' | 'quits(a' N ')'
 #              | 'once(a' N ')'
 #   carg     ::= INT | '_' | 'size'
 #   term     ::= INT | 'a' N | '*a' N | 'strlen(a' N ')' | 'a' N '-' 'a' N
@@ -311,7 +311,8 @@
 #   makeslock (it initializes or destroys it): the lock that the argument
 #   points to; shared, several readers may hold it. joins and detaches: the
 #   thread whose handle the argument is; joins(aH, aR) stores the pointer that
-#   the thread's function returned in *aR. once: the first call with the object
+#   the thread's function returned in *aR. quits: the calling thread ends, and
+#   that is what its function returns. once: the first call with the object
 #   that the argument points to calls the row's function, and each other call
 #   returns after that did.
 #
@@ -1600,7 +1601,7 @@ pthread_equal (other, other) -> int;
 pthread_detach (other) -> int detaches(a0);
 pthread_cancel (other) -> int;
 pthread_kill (other, int) -> int;
-pthread_exit (handle:kept) -> void;
+pthread_exit (handle:kept) -> void quits(a0);
 pthread_getspecific (int) -> ptr;
 pthread_setspecific (int, handle:kept) -> int;
 tss_get (int) -> ptr;

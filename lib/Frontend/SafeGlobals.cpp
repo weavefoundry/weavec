@@ -672,12 +672,13 @@ public:
     /// How often it is named, and how often to start, join or detach.
     unsigned named = 0;
     unsigned used = 0;
-    std::vector<const clang::Expr *> results;
+    /// Where the results of those that are joined go, each with the handle.
+    std::vector<std::pair<const clang::Expr *, const clang::Expr *>> results;
   };
   struct Started {
     unsigned named = 0;
-    /// The handles; null: one that is not a local.
-    std::vector<const clang::VarDecl *> by;
+    /// The handles, and the locals they are in; null: one that is no local.
+    std::vector<std::pair<const clang::Expr *, const clang::VarDecl *>> by;
   };
   std::map<const clang::VarDecl *, Handle> handles;
   std::map<const clang::FunctionDecl *, Started> functions;
@@ -708,7 +709,8 @@ public:
         ++handles[handle].used;
       if (const clang::FunctionDecl *runs =
               functionNamed(call->getArg(row.entry->spawn->function)))
-        functions[runs->getCanonicalDecl()].by.push_back(handle);
+        functions[runs->getCanonicalDecl()].by.emplace_back(
+            call->getArg(row.entry->spawn->handle), handle);
     } else if (row.entry->thread &&
                (row.entry->thread->does == core::LibThread::Does::Joins ||
                 row.entry->thread->does == core::LibThread::Does::Detaches)) {
@@ -716,13 +718,28 @@ public:
               rootOf(call->getArg(row.entry->thread->argument))) {
         ++handles[handle].used;
         if (row.entry->thread->result)
-          handles[handle].results.push_back(
+          handles[handle].results.emplace_back(
+              call->getArg(row.entry->thread->argument),
               call->getArg(*row.entry->thread->result));
       }
     }
     return true;
   }
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+  /// The index of `handle` in an array, if it is a constant.
+  static std::optional<std::int64_t> indexOf(const clang::Expr *handle,
+                                             const clang::ASTContext &ast) {
+    handle = handle->IgnoreParenCasts();
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(handle);
+        unary != nullptr && unary->getOpcode() == clang::UO_AddrOf)
+      handle = unary->getSubExpr()->IgnoreParenCasts();
+    const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(handle);
+    clang::Expr::EvalResult index;
+    if (element == nullptr || !element->getIdx()->EvaluateAsInt(index, ast))
+      return std::nullopt;
+    return index.Val.getInt().tryExtValue();
+  }
 
   /// The local that `place` is, or an element of.
   static const clang::VarDecl *rootOf(const clang::Expr *place) {
@@ -780,14 +797,18 @@ void findThreadNumbers(clang::ASTContext &ast, const ThreadFacts &facts,
       continue;
     // Each thread is joined where it is started, and what it returned is read
     // as a number there.
-    if (llvm::all_of(found.by, [&](const clang::VarDecl *each) {
-          if (each == nullptr)
+    if (llvm::all_of(found.by, [&](const auto &started) {
+          if (started.second == nullptr)
             return false;
-          const NumberFinder::Handle &handle = finder.handles[each];
+          const NumberFinder::Handle &handle = finder.handles[started.second];
+          const auto index = NumberFinder::indexOf(started.first, ast);
           return handle.named == handle.used &&
-                 llvm::all_of(handle.results, [&](const clang::Expr *result) {
+                 llvm::all_of(handle.results, [&](const auto &each) {
+                   const clang::Expr *result = each.second;
+                   const auto other = NumberFinder::indexOf(each.first, ast);
                    const clang::VarDecl *into = NumberFinder::rootOf(result);
-                   return result->isNullPointerConstant(
+                   return (index && other && *index != *other) ||
+                          result->isNullPointerConstant(
                               ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
                               clang::Expr::NPCK_NotNull ||
                           (into != nullptr && isRead(into, /*joined=*/true));
@@ -809,6 +830,9 @@ bool passesNumber(const clang::CastExpr &cast,
       return false;
     if (const auto *call = parents[0].get<clang::CallExpr>()) {
       const core::LibraryMatch row = rowOf(*call);
+      if (row.entry != nullptr && row.entry->thread &&
+          row.entry->thread->does == core::LibThread::Does::Quits)
+        return unit.givesNumber.contains(function.getCanonicalDecl());
       if (row.entry == nullptr || !row.entry->spawn ||
           row.entry->spawn->argument >= call->getNumArgs() ||
           call->getArg(row.entry->spawn->argument) != at)
