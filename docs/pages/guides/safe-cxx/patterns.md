@@ -575,7 +575,53 @@ private:
 };
 ```
 
-An aliased class cannot hold a `std::variant`, a `std::any` or a `std::function`. A borrow from one that somebody else changes is caught in [the checked build](/guides/builds/), when it runs. If threads share the object, see [Threads](/guides/safe-cxx/threads/).
+This is also how to keep a tree whose nodes point back to their parents. A `Node *` or a `Node &` is then a reference wherever you hold it. No call ends it, and you may pass a node to a function that removes it:
+
+```cpp accepted
+class WEAVEC_ALIASED Node {
+public:
+  explicit Node(std::string text) : name(std::move(text)) {}
+
+  Node *add(std::unique_ptr<Node> child) {
+    child->parent = this;
+    Node *raw = child.get();
+    children.push_back(std::move(child));
+    return raw;
+  }
+  void remove(const Node &child) {
+    std::erase_if(children, [&](const std::unique_ptr<Node> &each) {
+      return each.get() == &child;
+    });
+  }
+
+  std::string name;
+  Node *parent = nullptr;
+  std::vector<std::unique_ptr<Node>> children;
+};
+
+void detach(Node &node) {
+  if (node.parent != nullptr)
+    node.parent->remove(node);
+}
+```
+
+After the removal, `node` still names its own block, which nothing else reuses. It reads as zeros in the fast build, and stops [the checked build](/guides/builds/) with a `heap-use-after-free` report.
+
+Two such references may name one object, so a borrow of what a node _owns_ ends when another node changes. Copy what you still need:
+
+```cpp rejected stale-borrow
+struct WEAVEC_ALIASED Item {
+  std::string name;
+};
+
+std::size_t rename(Item &one, Item &other) {
+  std::string_view before = one.name;
+  other.name = "changed";
+  return before.size();
+}
+```
+
+An aliased class cannot hold a `std::variant`, a `std::any` or a `std::function`, nor be held in one: use a `std::unique_ptr` there. If threads share the object, see [Threads](/guides/safe-cxx/threads/).
 
 ## A class around a C handle
 

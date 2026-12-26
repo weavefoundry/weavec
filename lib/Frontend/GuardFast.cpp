@@ -33,6 +33,7 @@
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Demangle/Demangle.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/MDBuilder.h"
@@ -391,6 +392,39 @@ static void announce(ModuleContext &module, llvm::Module &ir,
   llvm::appendToGlobalCtors(ir, constructor, 101);
 }
 
+/// RFC 0047, amendment 24: an object of an aliased class that ends in place, in
+/// a container's storage or an optional, is cleared, as a block is when it is
+/// released: what a pointer that is kept to it reads leads nowhere. (Clang says
+/// that no one reads an object after its destructor, or those of what holds
+/// it.)
+static void clearEnded(ModuleContext &module, llvm::Module &ir) {
+  const llvm::StringMap<std::uint64_t> &ended =
+      module.options.safe->clearedAtEnd;
+  if (ended.empty())
+    return;
+  const auto told = [](auto &holder) {
+    for (unsigned i = 0; i < holder.arg_size(); ++i)
+      holder.removeParamAttr(i, llvm::Attribute::DeadOnReturn);
+  };
+  for (llvm::Function &function : ir) {
+    told(function);
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+        told(*call);
+    const auto bytes = ended.find(function.getName());
+    if (bytes == ended.end() || function.isDeclaration() ||
+        function.arg_empty() || function.getName().ends_with("D0Ev"))
+      continue;
+    for (llvm::BasicBlock &block : function)
+      if (auto *leaves =
+              llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator())) {
+        llvm::IRBuilder<> builder(leaves);
+        builder.CreateMemSet(function.getArg(0), builder.getInt8(0),
+                             bytes->second, llvm::MaybeAlign());
+      }
+  }
+}
+
 void prepareFast(ModuleContext &module, llvm::Module &ir) {
   // RFC 0050 §3.1, RFC 0055 §2 (D2): a program with a unit in verify mode,
   // whose monitors read a released block's shadow, marks pooled slots
@@ -412,8 +446,10 @@ void prepareFast(ModuleContext &module, llvm::Module &ir) {
   announce(module, ir, "fast", "fast_program");
   if (pools)
     markAllocations(module, ir);
-  if (fastCxxUnit(module))
+  if (fastCxxUnit(module)) {
+    clearEnded(module, ir);
     cloneTrusted(module, ir);
+  }
 }
 
 /// Before the optimizer a parameter, or a reference a local holds, is read

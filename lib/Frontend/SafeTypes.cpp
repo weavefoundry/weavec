@@ -1182,6 +1182,65 @@ std::string TypeLayouts::layoutOfBytes(bool written) {
   return key;
 }
 
+/// `type` is of bytes that a class of the library keeps an object in:
+/// `unsigned char[sizeof(T)]`, `std::aligned_storage_t<sizeof(T)>`.
+static bool rawStorage(clang::QualType type, const clang::ASTContext &ast,
+                       unsigned depth = 0) {
+  if (const clang::ArrayType *array = ast.getAsArrayType(type))
+    return byteType(array->getElementType());
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  if (record != nullptr)
+    record = record->getDefinition();
+  return record != nullptr && depth < 4 &&
+         ast.getSourceManager().isInSystemHeader(record->getLocation()) &&
+         llvm::any_of(
+             record->fields(),
+             [&](const clang::FieldDecl *field) {
+               return rawStorage(field->getType(), ast, depth + 1);
+             });
+}
+
+/// RFC 0068 §1: an object of `type` is of an aliased class, or has one in its
+/// bytes: as a base, a member, an element, or in the raw storage of a class of
+/// the library, whose arguments then name it (a list's node, the block of a
+/// `std::make_shared`).
+static bool holdsAliased(clang::QualType type, const clang::ASTContext &ast,
+                         unsigned depth = 0) {
+  while (const clang::ArrayType *array = ast.getAsArrayType(type))
+    type = array->getElementType();
+  const clang::CXXRecordDecl *record =
+      type->isReferenceType() ? nullptr : type->getAsCXXRecordDecl();
+  if (record != nullptr)
+    record = record->getDefinition();
+  if (record == nullptr || depth > 16)
+    return false;
+  if (llvm::any_of(record->specific_attrs<clang::AnnotateAttr>(),
+                   [](const clang::AnnotateAttr *each) {
+                     return each->getAnnotation() == AliasedAnnotation;
+                   }) ||
+      llvm::any_of(record->bases(), [&](const clang::CXXBaseSpecifier &base) {
+        return holdsAliased(base.getType(), ast, depth + 1);
+      }))
+    return true;
+  const auto named = [&](const clang::DeclContext *of) {
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(of);
+    return specialization != nullptr &&
+           llvm::any_of(
+               specialization->getTemplateArgs().asArray(),
+               [&](const clang::TemplateArgument &argument) {
+                 return argument.getKind() == clang::TemplateArgument::Type &&
+                        holdsAliased(argument.getAsType(), ast, depth + 1);
+               });
+  };
+  return llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+    if (!rawStorage(field->getType(), ast))
+      return holdsAliased(field->getType(), ast, depth + 1);
+    return ast.getSourceManager().isInSystemHeader(record->getLocation()) &&
+           (named(record) || named(record->getDeclContext()));
+  });
+}
+
 std::string TypeLayouts::layoutOf(clang::QualType type) {
   type = type.getCanonicalType().getUnqualifiedType();
   // An array's layout is its element's: a block holds an array of its type.
@@ -1198,9 +1257,12 @@ std::string TypeLayouts::layoutOf(clang::QualType type) {
   layout.size =
       static_cast<std::uint64_t>(ast.getTypeSizeInChars(type).getQuantity());
   layout.display = type.getAsString(ast.getPrintingPolicy());
-  if (!ast.getLangOpts().CPlusPlus)
-    if (const TypeSet held = blockTypes(type, ast); held.below == 0)
-      layout.holds = held.bits;
+  if (ast.getLangOpts().CPlusPlus && holdsAliased(type, ast))
+    layout.holds = TypeSet::All;
+  else if (ast.getLangOpts().CPlusPlus)
+    layout.holds = TypeSet::All ^ TypeSet::HoldsAliased;
+  else if (const TypeSet held = blockTypes(type, ast); held.below == 0)
+    layout.holds = held.bits & ~TypeSet::HoldsAliased;
   if (!notPlain(type))
     layout.flags |= 1U;
   if (completeRecord(type) == nullptr)

@@ -1850,6 +1850,43 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     The same goes for `assign` and for a constructor. Two arguments of the type
     are a range; a `std::unique_ptr`, which is given one pointer, is none.
     Test `test/Safe/cxx-copied-elements.cpp`.
+116. **A function that keeps nothing of its object, and trees whose nodes know
+    each other (§5, §7).** An agent converted TinyXML, a document of nodes with
+    owning links down and plain links up, whose classes are `WEAVEC_ALIASED`.
+    Most of the errors that it could not explain came from one assumption:
+    what an aliased class is given, it may keep.
+    - The assumption is gone where the rules check the opposite. A function
+      that stores a pointer to anything but an aliased class without
+      `WEAVEC_ESCAPES` is an error in its own body, so its callers believe
+      that it does not (`set_value(buffer)`, `edit(&step)`, `read(file)`). The
+      exceptions stay: a view that a parameter refers to, and a holder that is
+      not aliased. For an aliased class, whose functions may keep an address
+      without a word, a body in the same file that keeps none is believed; so
+      is that of a constructor, for a temporary.
+    - `WEAVEC_BORROWED` says it where no body is in sight. After a member
+      function's parameter list, it keeps nothing of its object but in what it
+      returns: neither the address nor a view of a part (`parse(p, context)`,
+      `clone()`). On a reference or a pointer to an aliased class, the function
+      keeps no address of it. Both are checked in the body, and hold for the
+      functions that override the one that says it. This is no new annotation:
+      it says of the object what amendment 108 says of a view.
+    - `nullptr` is no object to borrow from, and an object that a library
+      function returns by value, of the type of the argument, is that one's,
+      moved (`n.next = std::exchange(rest->next, nullptr)`). A name for one of
+      two places (`auto &link = c ? before->next : first`) is each of them.
+    - A constructor whose body only assigns members (`Handle(T *n) { node = n;
+      }`) is read as one that initializes them.
+    - A body that only looks (amendment 114) may have a loop, and locals that
+      are numbers or pointers, and may compare values of the library. Such a
+      function changes nothing of an argument that is not `const`, so that a
+      template that finds a node may serve both a `const` function and its
+      twin.
+    - `FILE *` from a function of the program is no object of the thread's own
+      (RFC 0046, amendment 26): the C library makes them.
+    Which records switch with a type is found once for each type, by a worklist:
+    the recursion was exponential in the classes that name each other, and took
+    3 s for one file of the conversion.
+    Tests `test/Safe/cxx-keeps-nothing.cpp`, `cxx-tree-edits.cpp`.
 
 ## Measured gates
 

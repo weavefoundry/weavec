@@ -1,0 +1,241 @@
+# RFC 0068: References to aliased objects
+
+- **Status**: Accepted
+- **Authors**: WeaveC authors
+- **Created**: 2026-12-26
+- **Tracking issue**: TBD
+- **Supersedes / superseded by**: Amends
+  [RFC 0047](0047-conversion-in-place.md) §5 (what `WEAVEC_ALIASED` says),
+  [RFC 0052](0052-what-a-call-may-reach.md) §4 and §5 (what a call ends, what
+  may be passed together) and
+  [RFC 0058](0058-no-reuse-while-referenced.md) §2 (which blocks wait for a
+  sweep).
+
+## Summary
+
+`class WEAVEC_ALIASED Node` says that other objects keep pointers to a `Node`.
+The rules believed that of a pointer in a member, and of no other: a pointer in
+a local or a parameter was still a borrow, which a call ended.
+
+```cpp
+parent->remove(child);           // was call-alias
+Node *next = child->next();
+parent->remove(child);
+child = next;                    // was stale-borrow
+Node *raw = node.get();
+add(std::move(node));
+return raw;                      // was escape
+```
+
+Now a pointer or a reference to an object of an aliased class is a _reference_
+(RFC 0044 §8) wherever it is held. No call ends it, and it may be passed beside
+what the callee changes. Nothing is lost by that: the block of such an object
+always waits for a sweep, which looks at registers and stacks too, so that a
+stale one reads its own block, zeroed. In exchange, a borrow into what an
+aliased object _owns_ (its name, its list of children) ends at more changes
+than before.
+
+## Motivation
+
+A tree whose nodes point to their parents is what most C++ programs that people
+convert are built from: documents, scenes, syntax trees, widgets. With Rust
+they become `Rc<RefCell<…>>` or an arena with indexes. `WEAVEC_ALIASED` lets
+them stay as they are, and a trial with TinyXML (3,000 lines, converted in
+place) showed where it did not: of the errors that were left for correct code,
+the ones that no annotation could answer were calls such as
+`parent->RemoveChild(child)`, a sibling read before a removal and used after it,
+and a pointer to a node used after its owner was moved into the tree. The
+programmer's answer was to look nodes up again by index, which is slower,
+longer and no safer: the pointers in the members were never checked that way.
+
+The same trial, and the probes made for this RFC, found the other side too. A
+`std::string_view` of one node's name stayed good while a function changed
+another node, which may be the same one:
+
+```cpp
+std::string label(Node &one, Node &other) {
+  std::string_view name = one.name;
+  other.rename("…");               // one and other may be one node
+  return std::string(name);        // accepted; reads a released buffer
+}
+```
+
+The caller could be relied on for that as long as `label(node, node)` was
+`call-alias`. For an aliased class it cannot, whatever the caller writes:
+`one` may have been reached through any pointer.
+
+## Soundness
+
+**Caught.** The function above, at its last line (`stale-borrow`); the same
+through a pointer kept in a member (`node.parent->rename(…)`), through a
+`std::unique_ptr` that may own the node, and for a change that may destroy the
+node (`other.children.clear()`), as an iterator into a node's list. A pointer
+to a node that a `std::vector`, a `std::unique_ptr`, a `std::shared_ptr` or a
+map released reads zeros, or stops, and never another object.
+
+**Not caught.** What a call changes out of the function's sight: a member
+function called on `*child` that goes up to the parent and empties the list
+that the caller is in the middle of, and a view of one node's name given to a
+function together with another node that may be the same. Both stand in the
+specification as (X6), as before. The checked build stops at them. In the fast
+build they reach memory of the type they are for.
+
+**No longer reported.** A pointer to a node that a call removed is used after
+it. That was an error only where the rules could see it, and only in a local.
+The fast build reads zeros there (a null pointer, an empty name, 0), and the
+checked build reports `heap-use-after-free`.
+
+**Assumptions.** None new. That the block of an aliased object waits rests on
+the runtime alone, not on the rules.
+
+## Detailed design
+
+### 1. Blocks that hold an aliased object
+
+A typed release of a heap block whose type holds an object of an aliased class
+does as that of a block with a mark does (RFC 0058 §7), whether it has one or
+not: the block is zeroed, goes through the quarantine, and is reused after a
+sweep found no pointer to it in memory, a register or a stack.
+
+The type says so, in the word that RFC 0062 §2 gave each type for what its
+blocks hold: bit 63 (`WeavecRtHoldsAliased`), which stands for no type (the types
+hash to the other 63). The runtime takes it to be held always. A slot of such
+a pool names it with a flag, so that the short release (RFC 0055 §4) finds it in
+the comparison that it makes anyway, and an allocation costs what it did.
+
+A type holds one if it is of the class or of one derived from it, or has one as
+a base, a member or an element. A class of the library that keeps its element
+in raw bytes (a map's node, the block of a `std::make_shared`) holds one if a
+type argument of the class, or of the class it is nested in, does. It does not
+hold what it points to: a `std::vector<std::unique_ptr<Node>>`'s storage is
+pooled as before.
+
+A mark at the allocation was tried first. It is a store that the passes may
+leave out where they see every use of the pointer, as they should, and those
+are the uses this section is about.
+
+What ends in place without a release is zeroed by its destructor (RFC 0047,
+amendment 24): an element taken by `pop_back`, what a `std::optional` held.
+
+### 2. References in locals
+
+A type _refers to aliased objects_ if everything a value of it borrows is a
+whole object of an aliased class: a pointer or an lvalue reference to one, a
+container, an optional, a pair or an array of those, and a struct whose members
+that borrow are such. An iterator, a span, a `std::string_view`, a lambda and
+an erased callable do not.
+
+A local of such a type
+
+- is not ended by what a call of a function of the program changes or may
+  change, through whatever the call was given;
+- is not ended by a move of its owner. If a `std::unique_ptr` held the object,
+  the local is a reference from then on: it may be returned;
+- is ended as before by what the function itself does to the owner through the
+  library (`owner.reset()`, `nodes.clear()`), and by the end of the scope of a
+  local that is, or owns, the object.
+
+An argument that is such a pointer or reference may be passed beside what the
+callee may change: `parent.remove(*child)` and `both(node, *node.first())` are
+no `call-alias`.
+
+### 3. Borrows into what an aliased object owns
+
+A borrow is into what an aliased object owns if it is of anything below the
+object's own bytes: the characters of its `std::string`, an element of its
+vector. A `std::string &` to a member itself is not: the bytes stay.
+
+Such a borrow, held by a local that is not a reference by §2, ends at a change
+of an object that another path leads to, if
+
+- both may be the same object: their classes are the same or related, and the
+  change is of the member that the borrow is into, or of one that is not known;
+  or
+- what changes may own the object the borrow is into, by its type.
+
+"Another path" means two different parameters (one of them may be `*this`), a
+parameter or a local and what a pointer loaded from memory leads to, or an owner
+of aliased objects (`std::unique_ptr<Node> &`, a struct with a list of them) and
+one of these. It does not mean two places of one object: what a node's child
+does is not taken to change the node, so that a tree is walked in a range-based
+`for`. A local object that a function made is a second path only to what is
+borrowed from it, as the rest of the program cannot name it.
+
+What a node's back pointer leads to is no part of what a borrow into the node is
+into: a loop over a node's children is not one over its parent's.
+
+The error is `stale-borrow`, and says that the object is of an aliased class.
+Its answer is a copy (`std::string name = one.name;`), or to take the borrow
+after the change.
+
+### Interactions
+
+- _Threads (RFC 0046)._ Unchanged. An aliased class that crosses to another
+  thread is one that locks its members, or not shareable.
+- _Safe C (RFC 0062)._ C has no `WEAVEC_ALIASED`. Its counterpart is what a
+  caller's borrows hold while it calls.
+- _The checked mode._ Unchanged. Every release goes through the quarantine there.
+- _`weavec::cell`._ Still the way to have several owners change one value with a
+  check. `WEAVEC_ALIASED` is for objects with one owner and many pointers.
+
+### Implementation notes
+
+`holdsAliased` in `lib/Frontend/SafeTypes.cpp`, `typeRecord` in
+`lib/Frontend/GuardTypes.cpp`, `namedPool` and `heldPool` in
+`runtime/weavec_alloc.c` (§1); `refersToAliased` and
+`borrowsOfAliased` in `lib/Frontend/SafeCxxKinds.h`; `Reference`, `reachedBy`,
+`endsAliased` and `invalidate` in `lib/Frontend/SafeCxxFlow.cpp`.
+
+## Alternatives
+
+**Errors as before, with a note that says to use an index.** This is what the
+trial had. It rewrites the program, and the annotation then has little to say.
+
+**A smart pointer for back pointers**, checked when it is used (a generational
+handle, as `weavec::cell` checks its readers). It costs a word for each object
+and a test for each use, and a conversion then touches every line that names a
+node. A stale plain pointer already reads zeros.
+
+**Only the stricter half (§3).** It closes the hole without the ease, and makes
+the annotation cost more than it gives.
+
+**Ending a loop over a node's children at every call of a function that is given
+a child.** It would be sound against a child that empties its parent's list.
+Every recursive walk of a tree would be an error, and its fix, an index loop,
+hides the same mistake (the loop then skips a child instead).
+
+## Drawbacks and risks
+
+A program that allocates and releases many aliased objects sweeps more often:
+see the gates. A stale pointer in a local, which was an error in a class with
+the annotation, is now found by the checked build only.
+
+## Testing
+
+`test/Safe/cxx-aliased-references.cpp` (both halves),
+`cxx-aliased-switching.cpp`, `test/Guards/aliased-removed.cpp` (a pointer in a
+local after the removal), `aliased-blocks.cpp` (which blocks wait),
+`aliased-destroyed.cpp` (an object ended in place).
+
+## Documentation
+
+The rules' pages `stale-borrow`, `call-alias` and `owner-path`; the guide
+_Patterns in Safe C++_; the specification, (X3), (X6) and (R2).
+
+## Open questions
+
+None.
+
+## Measured gates
+
+- The TinyXML trial's repros of errors for correct code: all twelve are
+  accepted, one of them with an annotation that its note proposes. The converted
+  library (3,000 lines) has no error, and nothing in it had to change for §3.
+- The other converted C++ projects of the trials (26 files each), the C++ tests
+  and the site's examples: no new error.
+- A tree of 87,000 nodes with parent pointers, built twenty times, with
+  8,000,000 more nodes added and removed one at a time: 1.0 s, as before (its
+  nodes had marks already), with 11 sweeps of 12 ms each. The same with GCC and
+  no checks: 0.23 s. The checked mode: 1.9 s.
+- An old compiler, on `aliased-destroyed.cpp`: the pointer reads the elements of
+  another object's vector. Now it stops.

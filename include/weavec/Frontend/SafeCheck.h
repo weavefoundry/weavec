@@ -390,6 +390,9 @@ struct FunctionBounds {
 /// RFC 0062 §2: some types of blocks, a bit each.
 struct TypeSet {
   static constexpr std::uint64_t All = ~std::uint64_t{0};
+  /// RFC 0068 §1: no type, but in what a block holds: an object of an aliased
+  /// class (`WeavecRtHoldsAliased` in `weavec_rt.h`).
+  static constexpr std::uint64_t HoldsAliased = std::uint64_t{1} << 63;
   std::uint64_t bits = 0;
   /// And the structs, not defined in this unit, of which belong here the
   /// types of the blocks they own; all that they and those blocks hold; all
@@ -452,6 +455,10 @@ struct SafeUnit {
   llvm::StringSet<> cxxSafe;
   llvm::StringSet<> cxxOther;
   llvm::StringSet<> cxxTrusted;
+  /// RFC 0047 §5.1, amendment 24: the destructors of aliased classes, by
+  /// symbol, and the bytes of the object that each leaves cleared: a pointer
+  /// that is kept to it reads nothing that it owned.
+  llvm::StringMap<std::uint64_t> clearedAtEnd;
   /// RFC 0045 §2 (fast mode): the names of the types the unit declares in
   /// a function, which an allocation's `!alloc_token` prints without the
   /// function (two units' `struct Node` of two functions print alike), and
@@ -589,7 +596,7 @@ struct SafeUnit {
     std::uint64_t identity = 0;
     std::uint64_t size = 0;
     /// RFC 0062 §2: the types that a block of it holds, by value.
-    std::uint64_t holds = ~std::uint64_t{0};
+    std::uint64_t holds = TypeSet::All ^ TypeSet::HoldsAliased;
     /// 1: plain (no pointer, no `bool`); 2: a scalar.
     std::uint32_t flags = 0;
     /// As a report names it (`struct circle`).

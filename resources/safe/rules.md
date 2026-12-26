@@ -1377,6 +1377,52 @@ void add(Names &names, int id) { names.intern(std::to_string(id)); }
 
 The body of `intern` is checked for it.
 
+#### Functions that keep nothing of their object
+
+A function that another file defines may leave a view of its object in what a parameter refers to. If it does not, say so after its parameter list:
+
+```cpp rejected
+struct Context { std::string_view WEAVEC_BORROWED at; };
+struct Element {
+  std::string name;
+  void read(Context &c);
+};
+void one(Context &c) {
+  Element e;
+  e.read(c);
+}
+```
+
+```cpp accepted
+struct Context { std::string_view WEAVEC_BORROWED at; };
+struct Element {
+  std::string name;
+  void read(Context &c) WEAVEC_BORROWED;
+};
+void one(Context &c) {
+  Element e;
+  e.read(c);
+}
+```
+
+In a class that is `WEAVEC_ALIASED`, whose functions may also keep the object's address, it lets a caller use a temporary or a local. On a parameter it says the same of the object that the function is given:
+
+```cpp accepted
+class WEAVEC_ALIASED Node {
+public:
+  virtual ~Node() = default;
+  virtual std::unique_ptr<Node> clone() const WEAVEC_BORROWED = 0;
+  void insert(const Node &WEAVEC_BORROWED add);
+};
+class WEAVEC_ALIASED Leaf : public Node {
+public:
+  std::unique_ptr<Node> clone() const override { return std::make_unique<Leaf>(); }
+};
+void grow(Node &parent) { parent.insert(Leaf()); }
+```
+
+The bodies are checked for it.
+
 #### A class that hides its implementation
 
 A header with `struct Impl;` does not show what `Impl` holds. If a function stores a view there, its parameter says `WEAVEC_ESCAPES`, and callers then see that the object points into what they gave it:
@@ -1399,7 +1445,7 @@ bool known(const std::string &name) {
 }
 ```
 
-```cpp rejected
+```cpp rejected stale-borrow
 class Index {
 public:
   Index();
@@ -1421,7 +1467,7 @@ Without the annotation, the file that defines `add` has the error.
 
 #### Pointers into storage that changes type
 
-The contents of a `std::variant` change type in place, and so do the bytes of a `std::string` when it grows. A member does not keep a raw pointer into either. Keep a way to find it again.
+The contents of a `std::variant` change type in place, and so do the bytes of a `std::string` when it grows. A member does not keep a raw pointer into either. Keep a way to find it again. An object of a `WEAVEC_ALIASED` class is not held in a `std::variant` or a `std::any` for the same reason: hold a `std::unique_ptr` to it there.
 
 ```cpp rejected
 #include <string>
@@ -3025,9 +3071,9 @@ struct Table {
 };
 ```
 
-The price is that a borrow into such an object is not followed across a call that may change it. Only the checked build finds a use after that. The audit lists these classes.
+A pointer or a reference to such an object is one that others may keep too, so the rules let you hold it across calls, and pass it beside what the callee changes. If the object was released in between, the pointer reads zeros in the fast build, and the checked build stops. A borrow of what the object _owns_ ends at a change of any object that may be the same one ([`stale-borrow`](#stale-borrow)). What a call changes out of sight, through a pointer that some object keeps, is not followed: only the checked build finds a use after that. The audit lists these classes.
 
-An aliased class cannot hold a `std::variant`, a `std::any` or a `std::function`, at any depth. Their contents change type in place, and no later check would notice. For the same reason, it cannot hold an object of a class with virtual functions, unless that class is aliased too.
+An aliased class cannot hold a `std::variant`, a `std::any` or a `std::function`, at any depth, and none of these can hold an object of one ([`escape`](#escape)). Their contents change type in place, and no later check would notice. For the same reason, it cannot hold an object of a class with virtual functions, unless that class is aliased too.
 
 ```cpp rejected
 struct WEAVEC_ALIASED Doc {
@@ -3725,6 +3771,28 @@ void joined_first() {
 
 Design: [RFC 0044](/rfcs/0044-safe-cxx/), [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/).
 
+#### What a shared node owns
+
+Two references to objects of a [`WEAVEC_ALIASED`](#owner-path) class may name one object. A change through the one ends a borrow of what the other owns:
+
+```cpp rejected
+struct WEAVEC_ALIASED Item { std::string name; };
+std::size_t rename(Item &one, Item &other) {
+  std::string_view before = one.name;
+  other.name = "changed";
+  return before.size();
+}
+```
+
+```cpp accepted
+struct WEAVEC_ALIASED Item { std::string name; };
+std::size_t rename(Item &one, Item &other) {
+  const std::string before = one.name;
+  other.name = "changed";
+  return before.size();
+}
+```
+
 ## call-alias
 
 A call is not given an object that it may change together with a pointer into the same object. The function would change one and be left with a stale pointer in the other.
@@ -3890,6 +3958,29 @@ void join(std::vector<std::string> &v, std::size_t i, std::size_t j) {
 ```
 
 An element and its container are the same: `append_all(v[i], v)`. Elements that own nothing, such as an `int` or a struct of numbers, may be passed freely.
+
+#### A node and its parent
+
+A node is a part of the tree that owns it, so a function that may change the tree is not given a node of it:
+
+```cpp rejected
+struct Node {
+  std::vector<std::unique_ptr<Node>> children;
+  void remove(const Node &child);
+};
+void remove_first(Node &node) { node.remove(*node.children.at(0)); }
+```
+
+If the program keeps pointers to its nodes, such as each node's parent, declare the class [`WEAVEC_ALIASED`](#owner-path). Then a pointer to a node may be passed and kept:
+
+```cpp accepted
+struct WEAVEC_ALIASED Node {
+  Node *parent = nullptr;
+  std::vector<std::unique_ptr<Node>> children;
+  void remove(const Node &child);
+};
+void remove_first(Node &node) { node.remove(*node.children.at(0)); }
+```
 
 #### Callables that change the object
 

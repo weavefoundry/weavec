@@ -108,7 +108,7 @@ For existing code there is [a way to convert it in place](/guides/convert-cxx/),
 A few mistakes get past the rules. In [the checked build](/guides/builds/) each of these still stops when it runs:
 
 - a raw pointer member whose object is gone;
-- an object of a class marked `WEAVEC_ALIASED`, changed by someone else while you borrow from it;
+- a pointer to an object of a class marked `WEAVEC_ALIASED` that was released, or a borrow of what such an object owns, when a function you called changed it through a pointer of its own;
 - an index out of range, a null `std::unique_ptr`, or an empty `std::optional`. These stop in the fast build as well.
 
 Compare an iterator with `end()` before you use it. Reading through `end()` is not always caught: for a `std::vector` the checked build stops it, and for a `std::map`, a `std::list` or a `std::deque` neither build may.

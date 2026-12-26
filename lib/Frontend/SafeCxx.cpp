@@ -546,6 +546,7 @@ public:
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr || callee->getIdentifier() == nullptr)
       return true;
+    aliasedInPlace(*call, *callee);
     copiesGiven(*call, *callee);
     if (callee->hasAttr<clang::ReturnsTwiceAttr>()) {
       error(call->getExprLoc(), rule::NotModeled,
@@ -704,6 +705,49 @@ public:
   }
 
   /// §4: a global of the unit that safe code names, defined elsewhere.
+  /// RFC 0047, amendment 24: an object of an aliased class, whose address
+  /// anything may keep, is taken out of storage that changes type in place.
+  void aliasedInPlace(const clang::CallExpr &call,
+                      const clang::FunctionDecl &callee) {
+    if (!isLibrary(callee))
+      return;
+    const auto refuse = [&](const clang::Expr &holder,
+                            const clang::CXXRecordDecl &held) {
+      const std::string name = held.getNameAsString();
+      error(call.getExprLoc(), rule::Escape,
+            "a '" + shownType(holder.getType().getNonReferenceType(), ast) +
+                "' holds a '" + name +
+                "', whose class is WEAVEC_ALIASED, where contents change type "
+                "in place",
+            "others may keep a pointer to it: hold it by a pointer, a "
+            "'std::unique_ptr<" +
+                name + ">'");
+    };
+    const clang::QualType result = callee.getReturnType();
+    const clang::CXXRecordDecl *given =
+        CxxKinds::pointerLike(result)
+            ? result->getPointeeType()->getAsCXXRecordDecl()
+            : nullptr;
+    const auto look = [&](const clang::Expr *holder) {
+      if (holder == nullptr)
+        return false;
+      clang::QualType type = holder->getType();
+      if (type->isPointerType())
+        type = type->getPointeeType();
+      const clang::CXXRecordDecl *held = kinds.aliasedAlternative(type);
+      if (held == nullptr && CxxKinds::aliased(given) && kinds.erased(type) &&
+          !CxxKinds::anyCallable(type))
+        held = given;
+      if (held != nullptr)
+        refuse(*holder, *held);
+      return held != nullptr;
+    };
+    if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call);
+        member != nullptr && look(member->getImplicitObjectArgument()))
+      return;
+    static_cast<void>(llvm::any_of(call.arguments(), look));
+  }
+
   bool VisitDeclRefExpr(clang::DeclRefExpr *named) {
     if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
         variable != nullptr && kinds.threadRules &&
@@ -1308,8 +1352,11 @@ private:
             "template's callable needs none");
       return;
     }
-    // RFC 0053, amendment 108: a view that is only lent.
+    // RFC 0053, amendment 108: a view that is only lent. Amendment 116: or an
+    // object of an aliased class.
     if (hasAnnotation(annotationsOf(type, ast), BorrowedAnnotation) &&
+        !(CxxKinds::pointerLike(type) &&
+          CxxKinds::aliased(type->getPointeeType()->getAsCXXRecordDecl())) &&
         (type->isPointerType() || type->isReferenceType() ||
          !kinds.pureView(type) || CxxKinds::anyCallable(type) ||
          kinds.erased(type))) {
@@ -1317,8 +1364,9 @@ private:
             "WEAVEC_BORROWED is on a parameter that is not a view passed by "
             "value",
             "it says that a function keeps no copy of a view "
-            "('std::string_view', 'std::span'); a pointer or a reference with "
-            "no annotation is lent for the call already");
+            "('std::string_view', 'std::span'), or no address of an object of "
+            "a WEAVEC_ALIASED class; any other pointer or reference with no "
+            "annotation is lent for the call already");
       return;
     }
     if (!type->isPointerType())
@@ -1807,6 +1855,17 @@ private:
     if (!unit.fast)
       return;
     symbolsOf(function, names, safe ? unit.cxxSafe : unit.cxxOther);
+    if (const auto *destructor =
+            llvm::dyn_cast<clang::CXXDestructorDecl>(&function);
+        destructor != nullptr && CxxKinds::aliased(destructor->getParent())) {
+      llvm::StringSet<> symbols;
+      symbolsOf(function, names, symbols);
+      const auto bytes =
+          ast.getASTRecordLayout(destructor->getParent()).getNonVirtualSize();
+      for (const auto &symbol : symbols)
+        unit.clearedAtEnd[symbol.getKey()] =
+            static_cast<std::uint64_t>(bytes.getQuantity());
+    }
   }
 
   /// The rules over what a class says of its members.
@@ -2616,7 +2675,8 @@ public:
         constructed(made->getSubExpr());
     if (constructor == nullptr ||
         !(keepsMade(constructor) ||
-          (safe && CxxKinds::aliased(constructor->getParent()))))
+          (safe && CxxKinds::aliased(constructor->getParent()) &&
+           !madeLets(constructor))))
       return true;
     if (temporary(*made))
       kept({.kind = Origin::Kind::Temporary}, made->getExprLoc(),
@@ -2807,7 +2867,8 @@ private:
     return uses != 0 && uses == calls;
   }
 
-  /// The parameters whose addresses `definition` keeps, read from its body
+  /// The parameters (null for `this`) whose addresses `definition` keeps, read
+  /// from its body
   /// and those of the functions it calls: again, for ones that call each
   /// other, until nothing more is found.
   const std::set<const clang::ParmVarDecl *> &
@@ -2954,7 +3015,9 @@ private:
     return llvm::any_of(made, [&](const clang::CXXConstructorDecl *each) {
       return llvm::any_of(
           each->parameters(), [&](const clang::ParmVarDecl *to) {
-            return takes(to) && (keeps(to->getType()) || bodyKeeps(*each, *to));
+            return takes(to) &&
+                   ((keeps(to->getType()) && !bodyLets(*each, *to)) ||
+                    bodyKeeps(*each, *to));
           });
     });
   }
@@ -3024,12 +3087,82 @@ private:
 
   /// Whether a parameter keeps what it is given: WEAVEC_ESCAPES, or a
   /// pointer or reference to an aliased class.
+  /// (Not one that says WEAVEC_BORROWED: amendment 116.)
   bool keeps(clang::QualType type) const {
-    return hasAnnotation(annotationsOf(type, ast), EscapesAnnotation) ||
-           CxxKinds::aliased(
-               type->getPointeeType().isNull()
-                   ? nullptr
-                   : type->getPointeeType()->getAsCXXRecordDecl());
+    const auto says = annotationsOf(type, ast);
+    return hasAnnotation(says, EscapesAnnotation) ||
+           (!hasAnnotation(says, BorrowedAnnotation) &&
+            CxxKinds::aliased(
+                type->getPointeeType().isNull()
+                    ? nullptr
+                    : type->getPointeeType()->getAsCXXRecordDecl()));
+  }
+  /// Amendment 116: a constructor of an aliased class whose body, which the
+  /// unit has, keeps the address of its object nowhere, nor do those that it
+  /// runs for the bases and the members.
+  bool madeLets(const clang::CXXConstructorDecl *constructor,
+                unsigned depth = 0) {
+    if (constructor == nullptr || isLibrary(*constructor))
+      return true;
+    const clang::FunctionDecl *definition = nullptr;
+    if (depth > 8 || keepsMade(constructor) ||
+        !constructor->hasBody(definition) || definition->isDependentContext())
+      return false;
+    return !keptBy(*definition).contains(nullptr) &&
+           llvm::all_of(
+               llvm::cast<clang::CXXConstructorDecl>(definition)->inits(),
+               [&](const clang::CXXCtorInitializer *each) {
+                 return madeLets(constructed(initial(*each)), depth + 1);
+               });
+  }
+  /// Amendment 116: the body of `callee`, a function of the program that may be
+  /// called by its name alone, keeps no address of what `parameter` refers to,
+  /// though its class is aliased.
+  bool bodyLets(const clang::FunctionDecl &callee,
+                const clang::ParmVarDecl &parameter) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
+    const clang::FunctionDecl *definition = nullptr;
+    const unsigned index = parameter.getFunctionScopeIndex();
+    // (A copy or a move that the compiler writes, before it wrote it.)
+    if (method != nullptr && method->isDefaulted() &&
+        !method->isUserProvided() && copiesPlainly(method->getParent()))
+      return true;
+    return !hasAnnotation(annotationsOf(parameter.getType(), ast),
+                          EscapesAnnotation) &&
+           !isLibrary(callee) && (method == nullptr || !method->isVirtual()) &&
+           callee.hasBody(definition) && !definition->isDependentContext() &&
+           !definition->hasAttr<clang::AnnotateAttr>() &&
+           index < definition->getNumParams() &&
+           !keptBy(*definition).contains(definition->getParamDecl(index));
+  }
+
+  /// The program wrote no copy or move of `record`, or of its bases and
+  /// members, which could keep the address of what is copied.
+  static bool copiesPlainly(const clang::CXXRecordDecl *record,
+                            unsigned depth = 0) {
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || isLibrary(*record))
+      return true;
+    const auto written = [](const clang::CXXMethodDecl *method) {
+      const auto *made = llvm::dyn_cast<clang::CXXConstructorDecl>(method);
+      return method->isUserProvided() &&
+             (method->isCopyAssignmentOperator() ||
+              method->isMoveAssignmentOperator() ||
+              (made != nullptr && made->isCopyOrMoveConstructor()));
+    };
+    return depth <= 8 && llvm::none_of(record->methods(), written) &&
+           llvm::all_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return copiesPlainly(
+                              base.getType()->getAsCXXRecordDecl(), depth + 1);
+                        }) &&
+           llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return copiesPlainly(field->getType()
+                                      ->getBaseElementTypeUnsafe()
+                                      ->getAsCXXRecordDecl(),
+                                  depth + 1);
+           });
   }
 
   /// The constructor an initialization runs, if it runs one.
@@ -3088,7 +3221,8 @@ private:
   /// Whether a member function keeps its object: WEAVEC_ESCAPES after its
   /// parameter list, or an aliased class's.
   bool keepsThis(const clang::CXXMethodDecl &method) const {
-    return CxxKinds::aliased(method.getParent()) ||
+    return (CxxKinds::aliased(method.getParent()) &&
+            !CxxKinds::lendsObject(method)) ||
            hasAnnotation(annotationsOf(method.getType(), ast),
                          EscapesAnnotation);
   }
@@ -3125,6 +3259,44 @@ private:
     return stores;
   }
 
+  /// `callee`, a template of the library, moves the object it is given
+  /// (`std::make_unique<Node>(Node())`), and the program wrote no move for its
+  /// class; nor does a constructor that is given it keep it.
+  bool movesOn(const clang::FunctionDecl &callee,
+               const clang::ParmVarDecl &parameter, clang::QualType given) {
+    return isLibrary(callee) && callee.getPrimaryTemplate() != nullptr &&
+           parameter.getType()->isRValueReferenceType() &&
+           copiesPlainly(given.getNonReferenceType()->getAsCXXRecordDecl()) &&
+           !madeKeeps(callee, parameter, given);
+  }
+
+  /// `callee`, of a container of the library, a `std::optional` or a
+  /// `std::pair`, copies or moves the element it is given (`push_back`), and
+  /// the program wrote neither for its class.
+  static bool storesCopy(const clang::FunctionDecl &callee,
+                         const clang::ParmVarDecl &parameter) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
+    const auto *of =
+        method == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+                  method->getParent());
+    const clang::QualType element = parameter.getType().getNonReferenceType();
+    return of != nullptr && isLibrary(*of) &&
+           // (A `std::pair`, not a `std::reference_wrapper`.)
+           (CxxKinds::libraryOwner(of) ||
+            llvm::none_of(of->fields(),
+                          [](const clang::FieldDecl *field) {
+                            return CxxKinds::pointerLike(field->getType());
+                          })) &&
+           copiesPlainly(element->getAsCXXRecordDecl()) &&
+           llvm::any_of(CxxKinds::typeArguments(*of),
+                        [&](clang::QualType argument) {
+                          return clang::ASTContext::hasSameUnqualifiedType(
+                              argument, element);
+                        });
+  }
+
   void argument(const clang::FunctionDecl &callee,
                 const clang::ParmVarDecl &parameter,
                 const clang::Expr &argument, clang::SourceLocation at) {
@@ -3133,6 +3305,10 @@ private:
     const clang::QualType given = argument.IgnoreParenImpCasts()->getType();
     const bool held = isLibrary(callee) && given->isPointerType() &&
                       storesPointers(callee, given);
+    if (keeps(type) &&
+        (bodyLets(callee, parameter) || storesCopy(callee, parameter) ||
+         movesOn(callee, parameter, given)))
+      return;
     if (type->isReferenceType() && keeps(type)) {
       keep(objectOrigins(&argument), at, what);
     } else if ((type->isPointerType() && (keeps(type) || generic(parameter))) ||
@@ -3440,6 +3616,8 @@ private:
     if (collected != nullptr) {
       if (origin.kind == Kind::Parameter && parameter != nullptr)
         collected->insert(parameter);
+      else if (origin.kind == Kind::This)
+        collected->insert(nullptr);
       return;
     }
     if (origin.kind == Kind::Local && parameter == nullptr &&
@@ -3464,6 +3642,14 @@ private:
       message = "the address of '" + parameter->getNameAsString() +
                 "' is kept by " + where + ", and '" +
                 function.getNameAsString() + "' only borrows it";
+      if (hasAnnotation(annotationsOf(parameter->getType(), ast),
+                        BorrowedAnnotation)) {
+        note =
+            "the parameter says WEAVEC_BORROWED: write WEAVEC_ESCAPES in its "
+            "place if '" +
+            function.getNameAsString() + "' keeps it";
+        break;
+      }
       if (fixes != nullptr)
         fixes->want(at, {.kind = Want::Kind::Escapes,
                          .declaration = parameter,
@@ -3481,6 +3667,12 @@ private:
         return;
       message = "'this' is kept by " + where + ", and '" +
                 function.getNameAsString() + "' only borrows it";
+      if (CxxKinds::lendsObject(*method)) {
+        note = "'" + function.getNameAsString() +
+               "', or one that it overrides, says WEAVEC_BORROWED after its "
+               "parameter list: leave it out if the object is kept";
+        break;
+      }
       if (fixes != nullptr)
         fixes->want(at, {.kind = Want::Kind::Escapes,
                          .declaration = &function,

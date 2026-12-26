@@ -170,7 +170,11 @@
  *
  * In C++, on a view passed by value (RFC 0053, amendment 108,
  * `std::string_view intern(std::string_view WEAVEC_BORROWED text)`): the
- * function keeps nothing of what it views.
+ * function keeps nothing of what it views; on a reference or a pointer to an
+ * object of a WEAVEC_ALIASED class, it does not keep its address; and after a
+ * member function's parameter list (amendment 116, `std::unique_ptr<Node>
+ * clone() const WEAVEC_BORROWED`), it keeps nothing of its object, neither the
+ * address nor a view of a part, but in what it returns.
  */
 #define WEAVEC_BORROWED WEAVEC_TYPE_ANNOTATE_("weavec.borrowed")
 /**
@@ -254,9 +258,12 @@
  * C++ only (RFC 0047 §5). After `class` or `struct` in a class definition
  * (`class WEAVEC_ALIASED Env { ... };`): objects of the class, and of the
  * classes derived from it, are changed through pointers other objects keep
- * and through std::shared_ptr. Such a class owns no std::variant, std::any or
- * std::function, and a borrow of what it owns is not followed across a call
- * that may reach it that way: the checked build finds it.
+ * and through std::shared_ptr. A pointer or a reference to one is kept and
+ * passed as those are (RFC 0068): a call does not end it, and after the object
+ * was released it reads zeros. A borrow of what an object owns ends at a change
+ * of another that may be the same; one that a call reaches through a pointer
+ * of its own is not followed: the checked build finds it. Such a class owns no
+ * std::variant, std::any or std::function, and is held in none.
  */
 #define WEAVEC_ALIASED WEAVEC_ANNOTATE_("weavec.aliased")
 

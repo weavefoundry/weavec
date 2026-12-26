@@ -39,6 +39,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -1131,17 +1132,84 @@ public:
   /// characters beside a long one's pointer, or, in libstdc++, its
   /// capacity, which the library's own code believes). Structural; an
   /// optional, whose union holds one type, does not switch.
-  [[nodiscard]] bool switchesFor(clang::QualType type, clang::QualType pointee,
-                                 unsigned depth = 0) {
+  [[nodiscard]] bool switchesFor(clang::QualType type,
+                                 clang::QualType pointee) {
+    const clang::CXXRecordDecl *first = recordIn(type);
+    if (first == nullptr)
+      return false;
+    const auto key = [&](const clang::CXXRecordDecl *record) {
+      return std::pair(record->getCanonicalDecl(),
+                       pointee.getCanonicalType().getAsOpaquePtr());
+    };
+    if (const auto known = switching.find(key(first)); known != switching.end())
+      return known->second;
+    // (Each class once: a tree's nodes own nodes, by several members.)
+    llvm::SetVector<const clang::CXXRecordDecl *> all;
+    all.insert(first);
+    const auto add = [&](clang::QualType part) {
+      if (const clang::CXXRecordDecl *record = recordIn(part))
+        all.insert(record);
+    };
+    for (std::size_t i = 0; i < all.size(); ++i)
+      if (switchesHere(*all[i], pointee, add))
+        return switching[key(first)] = true;
+    for (const clang::CXXRecordDecl *record : all)
+      switching[key(record)] = false;
+    return false;
+  }
+  /// RFC 0047, amendment 24: the aliased class of an object that `type`, a
+  /// library's class, holds in storage that changes type in place (a
+  /// `std::variant`'s alternative, or a member of one); null if there is none.
+  [[nodiscard]] const clang::CXXRecordDecl *
+  aliasedAlternative(clang::QualType type) {
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            recordIn(type));
+    if (specialization == nullptr || !isLibrary(*specialization))
+      return nullptr;
+    for (const clang::QualType argument : typeArguments(*specialization))
+      if (const clang::CXXRecordDecl *held = aliasedPart(argument);
+          held != nullptr && switchesFor(type, ast.getCanonicalTagType(held)))
+        return held;
+    return nullptr;
+  }
+  /// The aliased class of an object of `type`, or of a part of it.
+  [[nodiscard]] const clang::CXXRecordDecl *aliasedPart(clang::QualType type,
+                                                        unsigned depth = 0) {
+    if (type->isReferenceType())
+      return nullptr;
+    const clang::CXXRecordDecl *record = recordIn(type);
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || isLibrary(*record) || depth > 8)
+      return nullptr;
+    if (aliased(record))
+      return record;
+    for (const clang::CXXBaseSpecifier &base : record->bases())
+      if (const auto *held = aliasedPart(base.getType(), depth + 1))
+        return held;
+    for (const clang::FieldDecl *field : record->fields())
+      if (const auto *held = aliasedPart(field->getType(), depth + 1))
+        return held;
+    return nullptr;
+  }
+  /// The class of a `type`, of its elements if it is an array.
+  [[nodiscard]] const clang::CXXRecordDecl *
+  recordIn(clang::QualType type) const {
     type = type.getNonReferenceType();
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
-    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
-    if (record == nullptr || depth > 12)
-      return false;
-    if (const std::optional<bool> character = holdsCharacter(*record, pointee))
+    return type->getAsCXXRecordDecl();
+  }
+  llvm::DenseMap<std::pair<const clang::CXXRecordDecl *, void *>, bool>
+      switching;
+  /// `switchesFor`, of `written` itself: `add` is given the types of its parts.
+  [[nodiscard]] bool
+  switchesHere(const clang::CXXRecordDecl &written, clang::QualType pointee,
+               llvm::function_ref<void(clang::QualType part)> add) {
+    if (const std::optional<bool> character = holdsCharacter(written, pointee))
       return *character;
-    record = record->getDefinition();
+    const clang::CXXRecordDecl *record = written.getDefinition();
     if (record == nullptr)
       return false;
     if (record->isUnion()) {
@@ -1164,17 +1232,13 @@ public:
     if (specialization != nullptr && isLibrary(*record))
       for (const clang::TemplateArgument &argument :
            specialization->getTemplateArgs().asArray())
-        if (argument.getKind() == clang::TemplateArgument::Type &&
-            switchesFor(argument.getAsType(), pointee, depth + 1))
-          return true;
-    return llvm::any_of(record->bases(),
-                        [&](const clang::CXXBaseSpecifier &base) {
-                          return switchesFor(base.getType(), pointee,
-                                             depth + 1);
-                        }) ||
-           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
-             return switchesFor(field->getType(), pointee, depth + 1);
-           });
+        if (argument.getKind() == clang::TemplateArgument::Type)
+          add(argument.getAsType());
+    for (const clang::CXXBaseSpecifier &base : record->bases())
+      add(base.getType());
+    for (const clang::FieldDecl *field : record->fields())
+      add(field->getType());
+    return false;
   }
 
   /// RFC 0047 §5.1: objects of the class are changed through pointers
@@ -1191,6 +1255,86 @@ public:
                            return aliased(base.getType()->getAsCXXRecordDecl(),
                                           depth + 1);
                          }));
+  }
+
+  /// RFC 0068 §2: a value of `type` borrows nothing but whole objects of
+  /// aliased classes: a pointer or a reference to one, a container of such
+  /// pointers, a class whose members are (a handle).
+  [[nodiscard]] bool refersToAliased(clang::QualType type, unsigned depth = 0) {
+    if (type->isPointerType() || type->isLValueReferenceType())
+      return aliased(type->getPointeeType()->getAsCXXRecordDecl());
+    if (type->isReferenceType() || depth > 8)
+      return false;
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (type->isPointerType())
+      return refersToAliased(type, depth + 1);
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || record->isLambda() || erased(type))
+      return false;
+    bool any = false;
+    const auto refers = [&](clang::QualType part) {
+      // (A container's allocator holds nothing.)
+      const clang::CXXRecordDecl *of = part->getAsCXXRecordDecl();
+      if (!tracked(part) ||
+          (of != nullptr && of->hasDefinition() && of->isEmpty()))
+        return true;
+      any = true;
+      return refersToAliased(part, depth + 1);
+    };
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return specialization != nullptr &&
+             (libraryOwner(record) || holdsParts(*specialization)) &&
+             llvm::all_of(typeArguments(*specialization), refers) && any;
+    }
+    return !polymorphicHolder(type) &&
+           llvm::all_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return refers(base.getType());
+                        }) &&
+           llvm::all_of(record->fields(),
+                        [&](const clang::FieldDecl *field) {
+                          return refers(field->getType());
+                        }) &&
+           any;
+  }
+
+  /// A struct of the C library that a program holds and cannot look into: one
+  /// that the headers only declare (`DIR`), or whose members all have reserved
+  /// names (`FILE`). What such a handle keeps, the table says (`kept`).
+  [[nodiscard]] static bool opaque(const clang::CXXRecordDecl &record) {
+    if (!isLibrary(record) ||
+        !record.getDeclContext()->getRedeclContext()->isTranslationUnit())
+      return false;
+    const clang::CXXRecordDecl *definition = record.getDefinition();
+    return definition == nullptr ||
+           (!definition->field_empty() &&
+            llvm::all_of(definition->fields(),
+                         [](const clang::FieldDecl *field) {
+                           return field->getIdentifier() != nullptr &&
+                                  field->getName().starts_with("_");
+                         }));
+  }
+
+  /// RFC 0053, amendment 116: `method` keeps nothing of its object, neither
+  /// its address nor a view of a part of it, but in what it returns: it, or
+  /// one that it overrides, says `WEAVEC_BORROWED` after its parameter list.
+  [[nodiscard]] static bool lendsObject(const clang::CXXMethodDecl &method) {
+    return llvm::any_of(
+               method.redecls(),
+               [&](const clang::FunctionDecl *each) {
+                 return hasAnnotation(
+                     annotationsOf(each->getType(), method.getASTContext()),
+                     BorrowedAnnotation);
+               }) ||
+           llvm::any_of(method.overridden_methods(),
+                        [](const clang::CXXMethodDecl *base) {
+                          return lendsObject(*base);
+                        });
   }
 
   /// A class of the program that can be declared WEAVEC_ALIASED.
@@ -1903,6 +2047,34 @@ public:
     }
     return shared;
   }
+
+  /// RFC 0068 §3: what an object of type `holder` refers to and owns what a
+  /// borrow of type `borrow` names is of aliased classes only.
+  [[nodiscard]] bool borrowsOfAliased(clang::QualType holder,
+                                      clang::QualType borrow) {
+    const auto [found, inserted] =
+        ofAliased.try_emplace({holder.getCanonicalType().getTypePtr(),
+                               borrow.getCanonicalType().getTypePtr()},
+                              false);
+    if (!inserted)
+      return found->second;
+    const llvm::SaveAndRestore<bool> as(asWritten, true);
+    llvm::SmallVector<clang::QualType, 4> named;
+    llvm::SmallVector<clang::QualType, 8> objects;
+    if (!namedBy(borrow, named))
+      return false;
+    allNamed(holder, objects);
+    const bool all = llvm::all_of(objects, [&](clang::QualType object) {
+      return aliased(object->getAsCXXRecordDecl()) ||
+             llvm::none_of(named, [&](clang::QualType target) {
+               return related(object, target) || reaches(object, target);
+             });
+    });
+    return ofAliased[{holder.getCanonicalType().getTypePtr(),
+                      borrow.getCanonicalType().getTypePtr()}] = all;
+  }
+  llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
+      ofAliased;
 
   /// Amendment 109: an object of type `writer` refers to something, not
   /// `const`, that owns what a borrow can be into, and that may be an object of
@@ -3998,23 +4170,6 @@ private:
                            hasAnnotation(annotationsOf(field->getType(), ast),
                                          BorrowedAnnotation));
            });
-  }
-
-  /// A struct of the C library that a program holds and cannot look into: one
-  /// that the headers only declare (`DIR`), or whose members all have reserved
-  /// names (`FILE`). What such a handle keeps, the table says (`kept`).
-  [[nodiscard]] static bool opaque(const clang::CXXRecordDecl &record) {
-    if (!isLibrary(record) ||
-        !record.getDeclContext()->getRedeclContext()->isTranslationUnit())
-      return false;
-    const clang::CXXRecordDecl *definition = record.getDefinition();
-    return definition == nullptr ||
-           (!definition->field_empty() &&
-            llvm::all_of(definition->fields(),
-                         [](const clang::FieldDecl *field) {
-                           return field->getIdentifier() != nullptr &&
-                                  field->getName().starts_with("_");
-                         }));
   }
 
   [[nodiscard]] bool keepsBorrow(const clang::CXXRecordDecl *record,

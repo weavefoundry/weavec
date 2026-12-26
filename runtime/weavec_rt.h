@@ -335,9 +335,15 @@ struct __weavec_rt_type {
   uint64_t cache;
   const struct __weavec_rt_layout *layout;
   uint64_t type;
-  /* RFC 0062 section 2: the types that its blocks hold, a bit each. */
+  /* RFC 0062 section 2: the types that its blocks hold, a bit each; and
+   * WeavecRtHoldsAliased. */
   uint64_t holds;
 };
+/* RFC 0068 section 1: a block of the type holds an object that others may
+ * have pointers to, in a register or on a stack too. It is never pooled again:
+ * each release waits for a sweep. */
+#define WeavecRtHoldsAliased (UINT64_C(1) << 63)
+
 /* RFC 0062 section 4: the types that the calling thread's functions borrow
  * by a path that no rule follows while what they called runs, which sets and
  * restores them: `types`, whatever releases them, and `globals`, if it may

@@ -493,7 +493,7 @@ std::uint64_t typeBit(clang::QualType type, const clang::ASTContext &ast) {
     return 0;
   if (type->isVoidType())
     return TypeSet::All;
-  return std::uint64_t{1} << (llvm::xxh3_64bits(bitName(type, ast)) % 64);
+  return std::uint64_t{1} << (llvm::xxh3_64bits(bitName(type, ast)) % 63);
 }
 
 TypeSet blockTypes(clang::QualType type, const clang::ASTContext &ast) {

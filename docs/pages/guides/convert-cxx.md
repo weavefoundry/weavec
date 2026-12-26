@@ -196,7 +196,9 @@ private:
 };
 ```
 
-Do this for the classes that the survey names, and no others. It weakens what the rules can promise about that class: if other code changes such an object while you borrow from it, only the checked build notices, when it runs.
+It is the same for a tree whose nodes point back to their parents. Functions such as `parent->remove(*child)` then stay as they are ([shared objects](/guides/safe-cxx/patterns/#shared-objects)).
+
+Do this for the classes that the survey names, and no others. It weakens what the rules can promise about that class: a pointer to an object that was released reads zeros in the fast build, and only the checked build notices, when it runs.
 
 If one object owns another, say that instead, with a `std::unique_ptr` member. If it only ever needs it during a call, pass it as a parameter.
 

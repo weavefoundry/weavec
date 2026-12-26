@@ -1140,6 +1140,21 @@ building it and from what the gates found. They override the body.
     reads the length: `bind`, `connect`, `accept`, `getsockname`. The call
     compares the count with the object, so that nothing rests on the
     parameter's type. The converted pointer is used nowhere else.
+24. **An aliased object that ends in place (§5).** RFC 0058 keeps a block from
+    being reused while a pointer to it is kept, but an object may end while its
+    block stays: an element that `pop_back` takes, what a `std::optional`
+    held, the object of a `std::make_shared` while a `std::weak_ptr` is left.
+    Its destructor released what its members owned and left the pointers there,
+    so that a node that still referred to it could release them again. In a
+    fast safe unit the destructor of an aliased class now zeroes the object
+    before it returns (`SafeUnit::clearedAtEnd`, `clearEnded` in
+    `lib/Frontend/GuardFast.cpp`), and a stale reference finds nothing there.
+    Zeroing does not help where another type follows in the same bytes: an
+    object that has one of an aliased class in a `std::variant` or a
+    `std::any`, by value, is `escape` where the alternative is taken
+    (`aliasedAlternative`). Hold it by a `std::unique_ptr`. That was the rule
+    for what an aliased class holds (§5.1); it now stands for where one is
+    held.
 
 ## Measured gates
 

@@ -118,5 +118,6 @@ decision is a new RFC that supersedes the relevant section.
 | [0065](0065-leaks-at-exit.md) | Leaks at exit | Accepted |
 | [0066](0066-what-a-call-preserves.md) | What a call preserves, and an arena | Accepted |
 | [0067](0067-threads-in-safe-c.md) | Threads in safe C | Accepted |
+| [0068](0068-references-to-aliased-objects.md) | References to aliased objects | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

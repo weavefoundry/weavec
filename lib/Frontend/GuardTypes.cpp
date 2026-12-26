@@ -132,11 +132,15 @@ llvm::GlobalVariable *typeRecord(ModuleContext &module, std::uint64_t key,
       llvm::StructType::get(module.context, {module.i64, module.i64, module.ptr,
                                              module.i64, module.i64});
   llvm::Constant *layout = layoutGlobal(module, layoutKey);
-  // (RFC 0062 §2: a type the checker does not know may hold anything.)
-  const auto known = module.options.safe->layouts.find(layoutKey);
-  const std::uint64_t holds = known != module.options.safe->layouts.end()
-                                  ? known->second.holds
-                                  : ~std::uint64_t{0};
+  // (RFC 0062 §2: a type the checker does not know may hold anything; an
+  // object of an aliased class, in a unit that ends those, RFC 0068 §1.)
+  const SafeUnit &unit = *module.options.safe;
+  const auto known = unit.layouts.find(layoutKey);
+  const std::uint64_t holds =
+      known != unit.layouts.end()
+          ? known->second.holds
+          : TypeSet::All ^
+                (unit.clearedAtEnd.empty() ? TypeSet::HoldsAliased : 0);
   auto *record = new llvm::GlobalVariable(
       module.module, recordType, /*isConstant=*/false,
       llvm::GlobalValue::PrivateLinkage,

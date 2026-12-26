@@ -397,8 +397,10 @@ static inline uint32_t *slotWords(unsigned region) {
 static uint32_t *allocStacks;
 static uint32_t *releaseRecords;
 /* RFC 0045 section 3: each slot's pool + 1, parallel to the slot words; 0
- * for a slot no typed allocation holds. */
+ * for a slot no typed allocation holds. RFC 0068 section 1: with PoolWaits, if
+ * a slot of the pool goes through the quarantine whenever it is released. */
 static uint32_t *slotPools;
+#define PoolWaits 0x80000000U
 /* RFC 0054 section 1.2: each slot's type, its index + 1 in the table of
  * types (weavec_types.c); 0 for a slot whose object has no record of its
  * type. A slot made live again by an allocation that names no type loses
@@ -2147,7 +2149,7 @@ static void release(void *p, unsigned form, size_t bytes, const void *caller,
       const int owned = onlyOwned(ref.base);
       if (*pool != 0) {
         if (site != NULL && (site->flags & WeavecRtSiteTyped) != 0 &&
-            !(held = heldPool(*pool)) && !referenced(ref.base, weavecRtLiveSize(word))) {
+            !(held = heldPool(*pool & ~PoolWaits)) && !referenced(ref.base, weavecRtLiveSize(word))) {
           /* Section 8: under the monitor it waits for a sweep, watched. */
           if (!weavecRtTestsReleased) {
             poolRelease(ref, c, *pool, weavecRtLiveSize(word));
@@ -2510,10 +2512,17 @@ static void *mapInternal(size_t bytes) {
   return map;
 }
 
+/* Pool `index` as its slots name it (`poolOf`). */
+static inline uint32_t namedPool(uint32_t index) {
+  return (pools[index - 1].holds & WeavecRtHoldsAliased) != 0
+             ? index | PoolWaits
+             : index;
+}
+
 /* Whether a function that is waiting for this release may have a borrow of
  * a block of pool `index` that no rule ended. */
 static int heldPool(uint32_t index) {
-  return ((__weavec_rt_held.types |
+  return ((WeavecRtHoldsAliased | __weavec_rt_held.types |
            (__weavec_rt_held.globals &
             __atomic_load_n(&globalsLead, __ATOMIC_RELAXED))) &
           pools[index - 1].holds) != 0;
@@ -2867,7 +2876,7 @@ static void flushSlots(ThreadCache *cache, uint32_t index,
     ref = slotOf(base);
     if (ref.base != base || ref.region >= __weavec_rt_heap.regions ||
         ref.slot >= regionState[ref.region].bump ||
-        wordOf(ref) != ClaimedWord || *poolOf(ref.region, ref.slot) != index)
+        wordOf(ref) != ClaimedWord || *poolOf(ref.region, ref.slot) != namedPool(index))
       continue;
     shared[kept++] = slots[i].shared;
   }
@@ -2908,7 +2917,7 @@ static unsigned joinPool(uint32_t index, unsigned c, uint32_t typeIndex,
     if ((fresh[i] & 1) != 0)
       zeroFill(ref.base, slotBytes);
     storeWord(&slotWords(ref.region)[ref.slot], ClaimedWord);
-    *poolOf(ref.region, ref.slot) = index;
+    *poolOf(ref.region, ref.slot) = namedPool(index);
     if (slotTypes != NULL)
       __atomic_store_n(typeOf(ref.region, ref.slot), typeIndex,
                        __ATOMIC_RELAXED);
@@ -3081,7 +3090,9 @@ poolTake(size_t size, unsigned form, struct __weavec_rt_type *type) {
    * one in the table without the lock.) */
   index = (uint32_t)(cached >> 32) == c + 1 ? (uint32_t)cached
                                              : lookPool(type->key, c);
-  if (index == 0 || !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
+  /* (0, or one whose slots wait, RFC 0068 section 1.) */
+  if (index - 1 >= PoolLimit ||
+      !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
     return NULL;
   self = (ThreadCache *)cacheValue();
   if ((uintptr_t)self <= (uintptr_t)CacheGone || self->depth != 0)
@@ -3176,7 +3187,7 @@ static int refillEntry(ThreadCache *self, size_t size,
       !shortPaths())
     return 0;
   index = resolvePool(type, c);
-  if (index == 0)
+  if (index - 1 >= PoolLimit)
     return 0;
   entry = &self->entries[index];
   if (entry->capacity == 0 || entry->count != 0)
@@ -3259,7 +3270,7 @@ static void *typedBlock(size_t size, unsigned form,
   block = allocate(size, 0, form, stack);
   if (block != NULL && inArena((uintptr_t)block)) {
     const SlotRef ref = slotOf((uintptr_t)block);
-    *poolOf(ref.region, ref.slot) = index;
+    *poolOf(ref.region, ref.slot) = namedPool(index);
     weavecRtCount(WeavecRtStatTyped);
   }
   return block;
@@ -3309,7 +3320,7 @@ void *weavecRtReallocTyped(void *p, size_t size, struct __weavec_rt_type *type,
   if (slotTypes != NULL)
     recorded = __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
   if (slotPools != NULL && *poolOf(ref.region, ref.slot) != 0) {
-    const Pool *pool = &pools[*poolOf(ref.region, ref.slot) - 1];
+    const Pool *pool = &pools[(*poolOf(ref.region, ref.slot) & ~PoolWaits) - 1];
     if (type == NULL || type->key != pool->key) {
       own.key = pool->key;
       own.holds = pool->holds;
