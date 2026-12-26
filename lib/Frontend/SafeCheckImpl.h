@@ -49,6 +49,7 @@ class RecordDecl;
 class SourceManager;
 class Stmt;
 class VarDecl;
+class Sema;
 } // namespace clang
 
 namespace weavec::frontend {
@@ -862,6 +863,10 @@ void localValues(const clang::Stmt *statement, LocalValues &values,
 void keptAddresses(clang::ASTContext &ast, const clang::FunctionDecl &function,
                    bool safe, const RuleReport *report,
                    FixPlanner *fixes = nullptr);
+
+/// RFC 0053, amendment 113: makes the classes, from templates, that the
+/// program's declarations name and nothing used yet.
+void completeTypes(clang::ASTContext &ast, clang::Sema &sema);
 
 /// RFC 0044: Safe C++'s rules for a C++ unit, and its functions and
 /// classes' members for the ledger.

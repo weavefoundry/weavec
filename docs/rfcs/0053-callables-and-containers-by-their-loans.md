@@ -1798,6 +1798,59 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     object is there, and no rule connects the two. Test
     `test/Safe/cxx-derived-owners.cpp`.
 
+113. **What a file does not see of a class (§5).** Whether a class holds views
+    is read from its members, and two files of one program could read it
+    differently. Both of these compiled as safe, and read a freed string:
+
+    - *A class that is only named.* A file that has a
+      `std::vector<Holder<std::string_view>>` member and calls nothing of it
+      never makes `Holder<std::string_view>`, so the class seemed to hold no
+      view. Before the rules run, the compiler now completes the template
+      classes that the members of the unit's classes name
+      (`SafeComplete.cpp`). One that cannot be completed, or a template that
+      never ends, is left as it was, and nothing is reported of it: a program
+      that compiles without WeaveC still does.
+    - *A hidden implementation*: `struct Impl; std::unique_ptr<Impl> impl;`. The
+      file that defines `Impl` sees the views in it, and one that includes the
+      header does not. So a function that stores a view there says so, with
+      `WEAVEC_ESCAPES` on the parameter, and the store is an error without it.
+      A class with a hidden part and a function that says so is a view for
+      whoever includes it, with the loans of what it was given.
+
+    A part is hidden if another file defines it, one that the class's own file
+    does not include. One that is defined below the class in the same header
+    needs no annotation. Tests `test/Safe/cxx-hidden-parts.cpp`,
+    `cxx-unnamed-parts.cpp`.
+
+114. **What a call only does with what it is given (§3, §4).** From a server that
+    was written with these rules:
+
+    - *A function that only reads* (`int fd() const { return fd_; }`) ended a
+      `std::span` into the string of another object, since any call of the
+      program may change what the types allow. If the file has the body, and all
+      that is in it are reads, arithmetic and calls of functions like it, it
+      ends nothing.
+    - *A view that is only lent* (`WEAVEC_BORROWED`) was kept, by a library
+      function that looks for it (`map.find(name)`), or by a lambda that passes
+      it on as lent.
+    - *A lambda that is given to a function* beside something with a place for a
+      view leaves its captures there only if its body does so, if it returns
+      nothing and is given nothing that it could hand them to.
+    - *A struct with references and numbers* alone has no place for a borrow, in a
+      lambda's body as anywhere else.
+    - *A function of the file that takes a view by reference* (`void
+      execute(Writer &)`) keeps what its body keeps.
+
+    Test `test/Safe/cxx-only-looks.cpp`.
+
+115. **A range of views is copied (§5).** `wanted.insert(wanted.end(),
+    step.args.begin(), step.args.end())` left borrows of `step` in `wanted`,
+    since that is where the iterators point. A container whose elements are of
+    the type that the iterators point at copies them, and holds what they hold.
+    The same goes for `assign` and for a constructor. Two arguments of the type
+    are a range; a `std::unique_ptr`, which is given one pointer, is none.
+    Test `test/Safe/cxx-copied-elements.cpp`.
+
 ## Measured gates
 
 darwin-arm64, Homebrew LLVM 23.1.0, main at `0af7123f` (RFC 0052, PR 79),

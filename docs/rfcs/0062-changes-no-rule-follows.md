@@ -327,6 +327,17 @@ its structs that they lead to any type.
    owns, what a call may change, and what is held. Tests
    `test/Safe/borrowed-from-derived.c`, `test/Guards/changes-derived.c`. Safe
    C++ has a rule instead (RFC 0053, amendment 112).
+6. **From a part to the whole (§3).** `table_clear(&heap->table)` may find the
+   heap with `container_of` and free what another member owns. Its caller had
+   no reason to hold a pointer from that member, in another file or in its own.
+   The function that goes from the part to the whole is the one that knows. So
+   what it releases below such a pointer waits for a sweep, whoever borrows it,
+   as what it releases below a pointer to `const` does. Not so where it was
+   given the part as an owner (`WEAVEC_OWNED`): then the caller gave the whole
+   away with it.
+
+   One way is left: a pointer to the first member that is passed as a `void *`
+   and converted to the whole. Test `test/Guards/changes-widened.c`.
 
 ## Gates
 

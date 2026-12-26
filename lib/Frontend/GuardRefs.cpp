@@ -458,8 +458,12 @@ ownersOf(const ModuleContext &module) {
     for (const auto &part : layout.parts)
       if ((part.flags & PartLink) != 0 && (part.flags & PartUnion) == 0)
         for (std::uint32_t i = 0; i < std::min(part.elements, 16U); ++i)
-          at->getValue().push_back(part.offset +
-                                   (std::uint64_t{part.stride} * i));
+          // (RFC 0056 amendment 58: several, in each element of an array.)
+          for (std::uint32_t j = 0; j <= std::min((part.flags >> 8U), 16U); ++j)
+            if (j == 0 || j < part.flags >> 8U)
+              at->getValue().push_back(part.offset +
+                                       (std::uint64_t{part.stride} * i) +
+                                       (std::uint64_t{8} * j));
   }
   // (Two of one name, in two scopes.)
   for (const auto &each : several)

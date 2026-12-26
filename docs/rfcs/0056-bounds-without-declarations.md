@@ -1318,6 +1318,24 @@ building it and from what S0 and the gates found. They override the body.
     `void *` that must have a bound are now asked for when the program runs: a
     hook that gives too few stops where it is returned or stored. Test
     `test/Guards/found-bounds-hook.c`.
+58. **Arrays inside an array's elements, and in a union (§3).** A type's record
+    names its members, with an array member as its elements. An array in each
+    element of an array member (`struct { char name[16]; } e[4]`) had no part of
+    its own, and what is in a union was left out, since the record cannot say
+    which member is there. A pointer to such characters was then bounded by one:
+    `length(t->e[1].name)` stopped a correct program at the second character
+    where `length` is in another file (a caller in the same file passes what it
+    knows). In C++ this was every `std::string` of at most 15 characters in a
+    block of the heap, whose characters lie in a union with its capacity.
+
+    A part now says how many of it follow one another in each element, and a
+    question about characters or numbers is answered from a union's arrays as
+    well. The pointer was made where the tag, or the library, said that the
+    array is there, so only its extent is in question. Members of several types
+    may lie at one address: the answer is the longest array in which no pointer
+    lies or, where there is one in each, the shortest. A pointer in a union is
+    still one object. Tests `test/Guards/found-bounds-nested.c`,
+    `found-bounds-short-strings.cpp`.
 
 ## Measured gates
 

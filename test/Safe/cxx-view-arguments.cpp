@@ -140,7 +140,7 @@ struct S3 {
   void q(std::string_view, std::vector<std::string_view> &out);
   void no113(std::vector<std::string_view> &out) {
     std::string s;
-    q(s, out); // expected-error {{a borrow of 's' is stored in 'this', which outlives it [weavec-safe:escape]}}
+    q(s, out); // expected-error {{a borrow of 's' is stored in 'this', which outlives it [weavec-safe:escape]}} expected-error {{a borrow of 's' is stored in 'out', which outlives it [weavec-safe:escape]}}
   }
 };
 struct S4 {

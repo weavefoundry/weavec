@@ -358,13 +358,14 @@ static const clang::MemberExpr *partOfUnion(const clang::Expr &argument) {
 }
 
 /// Whether `call`, of the row `match`, leaves a pointer into what argument
-/// `index` points to: its result, or what it stores (`strtol`'s end).
+/// `index` points to: its result, unless nothing uses it (`unused`), or what it
+/// stores (`strtol`'s end).
 static bool leavesPointer(const clang::CallExpr &call, unsigned index,
-                          const core::LibraryMatch &match) {
+                          bool unused, const core::LibraryMatch &match) {
   const int row = match.rowArgument(index);
   const core::LibraryEntry &entry = *match.entry;
   if (entry.spawns || entry.thread || entry.handler ||
-      (entry.resultOf && std::cmp_equal(*entry.resultOf, row)))
+      (!unused && entry.resultOf && std::cmp_equal(*entry.resultOf, row)))
     return true;
   if (const core::LibraryParam *parameter =
           row < 0 ? nullptr : entry.param(static_cast<unsigned>(row));
@@ -380,12 +381,73 @@ static bool leavesPointer(const clang::CallExpr &call, unsigned index,
   return false;
 }
 
+namespace {
+/// The calls whose results nothing uses, in statements that a walk sees before
+/// what is in them (`strcpy(v->as.text, s);`).
+class UnusedCalls {
+public:
+  void visit(const clang::Stmt &statement) {
+    if (const auto *value = llvm::dyn_cast<clang::StmtExpr>(&statement)) {
+      if (const clang::CompoundStmt *body = value->getSubStmt();
+          body != nullptr && !body->body_empty())
+        given.insert(body->body_back());
+    } else if (const auto *compound =
+                   llvm::dyn_cast<clang::CompoundStmt>(&statement)) {
+      for (const clang::Stmt *each : compound->body())
+        if (!given.contains(each))
+          add(each);
+    } else if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(&statement)) {
+      add(branch->getThen());
+      add(branch->getElse());
+    } else if (const auto *loop = llvm::dyn_cast<clang::ForStmt>(&statement)) {
+      add(loop->getInit());
+      add(loop->getInc());
+      add(loop->getBody());
+    } else if (const auto *whileLoop =
+                   llvm::dyn_cast<clang::WhileStmt>(&statement)) {
+      add(whileLoop->getBody());
+    } else if (const auto *doLoop = llvm::dyn_cast<clang::DoStmt>(&statement)) {
+      add(doLoop->getBody());
+    } else if (const auto *label =
+                   llvm::dyn_cast<clang::SwitchCase>(&statement)) {
+      add(label->getSubStmt());
+    }
+  }
+  [[nodiscard]] bool contains(const clang::CallExpr &call) const {
+    return calls.contains(&call);
+  }
+
+private:
+  std::set<const clang::CallExpr *> calls;
+  /// The last statements of statement expressions, which are their values.
+  std::set<const clang::Stmt *> given;
+
+  void add(const clang::Stmt *statement) {
+    const auto *value = llvm::dyn_cast_or_null<clang::Expr>(statement);
+    if (value == nullptr)
+      return;
+    value = value->IgnoreParens();
+    if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(value);
+        both != nullptr && both->getOpcode() == clang::BO_Comma) {
+      add(both->getLHS());
+      add(both->getRHS());
+      return;
+    }
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(value);
+        cast != nullptr && cast->getType()->isVoidType())
+      value = cast->getSubExpr()->IgnoreParens();
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(value))
+      calls.insert(call);
+  }
+};
+} // namespace
+
 /// Amendment 35: the member of a tagged union that argument `index` of `call`
 /// lends the callee for the call (`push(&v->as.list, x)`): the callee does not
 /// keep the pointer, and what the call returns does not point into the member
-/// itself.
+/// itself, or is not used (`unused`).
 static const clang::MemberExpr *lentMember(const clang::CallExpr &call,
-                                           unsigned index,
+                                           unsigned index, bool unused,
                                            const clang::ASTContext &ast) {
   if (ast.getLangOpts().CPlusPlus || index >= call.getNumArgs())
     return nullptr;
@@ -397,7 +459,7 @@ static const clang::MemberExpr *lentMember(const clang::CallExpr &call,
                          ? libraryRowOf(*callee, call.getNumArgs())
                          : std::nullopt;
   if (match && match->entry != nullptr)
-    return leavesPointer(call, index, *match) ? nullptr : member;
+    return leavesPointer(call, index, unused, *match) ? nullptr : member;
   const clang::QualType called = call.getCallee()->getType();
   const auto *type =
       called->isPointerType()
@@ -419,7 +481,8 @@ static const clang::MemberExpr *lentMember(const clang::CallExpr &call,
       hasAnnotation(annotationsOf(given, ast), EscapesAnnotation))
     return nullptr;
   const clang::QualType result = call.getType();
-  if (parameter != nullptr && parameter->hasAttr<clang::LifetimeBoundAttr>() &&
+  if (!unused && parameter != nullptr &&
+      parameter->hasAttr<clang::LifetimeBoundAttr>() &&
       (!result->isPointerType() ||
        mayBeWithin(result->getPointeeType(), member->getType(), ast)))
     return nullptr;
@@ -657,6 +720,31 @@ std::optional<Conversion> checkedConversion(const clang::CastExpr &cast,
   return std::nullopt;
 }
 
+/// The member whose offset `statement` names.
+static const clang::FieldDecl *offsetIn(const clang::Stmt *statement) {
+  if (const auto *offset =
+          llvm::dyn_cast_or_null<clang::OffsetOfExpr>(statement)) {
+    const unsigned last = offset->getNumComponents() - 1;
+    return offset->getComponent(last).getKind() == clang::OffsetOfNode::Field
+               ? offset->getComponent(last).getField()
+               : nullptr;
+  }
+  if (statement != nullptr)
+    for (const clang::Stmt *child : statement->children())
+      if (const clang::FieldDecl *member = offsetIn(child))
+        return member;
+  return nullptr;
+}
+
+bool leavesMember(const clang::CastExpr &cast) {
+  const clang::QualType to = cast.getType();
+  return cast.getCastKind() == clang::CK_BitCast && to->isPointerType() &&
+         completeRecord(to->getPointeeType()) != nullptr &&
+         cast.getSubExpr()->getType()->isPointerType() &&
+         byteType(cast.getSubExpr()->getType()->getPointeeType()) &&
+         offsetIn(cast.getSubExpr()) != nullptr;
+}
+
 namespace {
 /// The structs that the program defines, and between which of them it converts
 /// pointers.
@@ -745,21 +833,6 @@ private:
                          [&](const clang::FieldDecl *field) {
                            return leads(field->getType(), to, seen);
                          }));
-  }
-
-  static const clang::FieldDecl *offsetIn(const clang::Stmt *statement) {
-    if (const auto *offset =
-            llvm::dyn_cast_or_null<clang::OffsetOfExpr>(statement)) {
-      const unsigned last = offset->getNumComponents() - 1;
-      return offset->getComponent(last).getKind() == clang::OffsetOfNode::Field
-                 ? offset->getComponent(last).getField()
-                 : nullptr;
-    }
-    if (statement != nullptr)
-      for (const clang::Stmt *child : statement->children())
-        if (const clang::FieldDecl *member = offsetIn(child))
-          return member;
-    return nullptr;
   }
 };
 } // namespace
@@ -962,6 +1035,12 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
             offset + static_cast<std::uint64_t>(
                          layout.getBaseClassOffset(decl).getQuantity()),
             stride, elements, flags | inside);
+  // Amendment 58: what follows one another in each element of an array member
+  // is one part, with how many there are.
+  const auto many = [](std::uint32_t count) {
+    constexpr unsigned InnerShift = 8;
+    return count > 1 ? std::min(count, 0xffffffU) << InnerShift : 0U;
+  };
   // RFC 0056 §3: the type's own last member, when it is an array, is
   // marked: in a block larger than the type its elements run to the block's
   // end.
@@ -1044,7 +1123,7 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
                              .offset = static_cast<std::uint32_t>(at),
                              .stride = stride,
                              .elements = elements,
-                             .flags = pointerFlags});
+                             .flags = pointerFlags | many(count)});
       trailing();
       continue;
     }
@@ -1056,7 +1135,25 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
           static_cast<std::uint32_t>(
               ast.getTypeSizeInChars(element).getQuantity()),
           count, flags | inside);
-    } else if (array != nullptr && stride == 0 &&
+    } else if (array != nullptr && completeRecord(element) != nullptr) {
+      const auto width = static_cast<std::uint32_t>(
+          ast.getTypeSizeInChars(element).getQuantity());
+      out.parts.push_back({.identity = identityOf(element),
+                           .offset = static_cast<std::uint32_t>(at),
+                           .stride = stride,
+                           .elements = elements,
+                           .flags = flags | inside | many(count)});
+      for (std::uint32_t i = 0; i < count && out.parts.size() <= 4096; ++i)
+        flatten(element, at + (std::uint64_t{i} * width), stride, elements,
+                flags | inside, depth + 1, out);
+    } else if (array != nullptr && stride != 0 &&
+               (element->isArithmeticType() || element->isEnumeralType())) {
+      out.parts.push_back({.identity = identityOf(element),
+                           .offset = static_cast<std::uint32_t>(at),
+                           .stride = stride,
+                           .elements = elements,
+                           .flags = flags | inside | many(count)});
+    } else if (array != nullptr &&
                (element->isArithmeticType() || element->isEnumeralType())) {
       // An array member of a scalar: a conversion to its element at one of
       // its elements runs to its last (amendment 22).
@@ -2001,6 +2098,11 @@ public:
       : marks(marks), ast(ast), replaced(body, ast) {}
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
+  bool VisitStmt(clang::Stmt *statement) {
+    unused.visit(*statement);
+    return true;
+  }
+
   bool VisitCastExpr(clang::CastExpr *cast) {
     if (marks.seen(cast) || marks.passing.contains(cast))
       return true;
@@ -2183,6 +2285,8 @@ public:
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
 
 private:
+  /// The calls whose results nothing uses.
+  UnusedCalls unused;
   TypeMarks &marks;
   clang::ASTContext &ast;
   Replacements replaced;
@@ -2270,7 +2374,8 @@ private:
       return &*std::next(call.child_begin(), index + 1);
     };
     for (unsigned i = 0; i < call.getNumArgs(); ++i)
-      if (const clang::MemberExpr *member = lentMember(call, i, ast);
+      if (const clang::MemberExpr *member =
+              lentMember(call, i, unused.contains(call), ast);
           member != nullptr && lendable(*llvm::cast<clang::FieldDecl>(
                                    unionAccess(*member)->getMemberDecl())))
         marks.lends(slot(i));
@@ -4121,6 +4226,11 @@ public:
       : ast(ast), report(report), fixes(fixes) {}
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
+  bool VisitStmt(clang::Stmt *statement) {
+    unused.visit(*statement);
+    return true;
+  }
+
   bool TraverseMemberExpr(clang::MemberExpr *member) {
     // The base of a member access is a use of the union through its
     // struct; anything else that names the union is a use of it apart.
@@ -4145,7 +4255,8 @@ public:
     if (asksObjectSize(*call) && call->getNumArgs() > 0)
       lent.insert(partOfUnion(*call->getArg(0)));
     for (unsigned i = 0; i < call->getNumArgs(); ++i)
-      if (const clang::MemberExpr *member = lentMember(*call, i, ast))
+      if (const clang::MemberExpr *member =
+              lentMember(*call, i, unused.contains(*call), ast))
         lent.insert(member);
     return true;
   }
@@ -4240,6 +4351,8 @@ public:
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
 
 private:
+  /// The calls whose results nothing uses.
+  UnusedCalls unused;
   clang::ASTContext &ast;
   const TypeRuleReport &report;
   FixPlanner *fixes;

@@ -44,6 +44,9 @@ int uses(struct value *v) {
   case SMALL:
     snprintf(v->as.small, sizeof v->as.small, "%d", 3);
     upper(v->as.small, sizeof v->as.small);
+    strcpy(v->as.small, "text");
+    if (v->as.small[0] == 't')
+      (void)strcpy(v->as.small, "more"), upper(v->as.small, 1);
     upper(&v->as.small[1], 2);
     shown("%s", v->as.small);
     return (int)strlen(v->as.small) + (int)strtol(v->as.small, NULL, 10);
@@ -55,6 +58,13 @@ int uses(struct value *v) {
   default:
     return 0;
   }
+}
+// Amendment 37: a result that is used points into the member.
+size_t results(struct value *v) {
+  if (v->kind != SMALL)
+    return 0;
+  const char *made = strcpy(v->as.small, "text"); // expected-error {{the address of 'small' would outlive the check of 'kind'}}
+  return strlen(made) + strlen(({ strcpy(v->as.small, "text"); })); // expected-error {{the address of 'small' would outlive the check of 'kind'}}
 }
 void ends(struct value *v) {
   if (v->kind == LIST)

@@ -44,6 +44,7 @@ weavec_add_library(
           # RFC 0043: ownership's rules.
           SafeOwnership.cpp
           SafeElements.cpp
+          SafeComplete.cpp
           SafeConst.cpp
           SafeChanges.cpp
           SafeChanges.h

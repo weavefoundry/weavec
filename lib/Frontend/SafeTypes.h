@@ -122,6 +122,10 @@ private:
       wholes;
 };
 
+/// Whether `cast`, in C, makes a pointer to a member a pointer to the struct
+/// that the member is in (`container_of`).
+[[nodiscard]] bool leavesMember(const clang::CastExpr &cast);
+
 /// Whether the program defines `function`: a C library function with a body
 /// (glibc's fortified inlines) is the library's all the same.
 [[nodiscard]] bool programDefines(const clang::FunctionDecl &function,

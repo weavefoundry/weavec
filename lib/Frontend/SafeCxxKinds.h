@@ -607,7 +607,101 @@ public:
       record = record->getDefinition();
     if (record == nullptr)
       return false;
-    return held(views, record, [&] { return computeView(*record); });
+    return held(views, record, [&] {
+      return computeView(*record) || declaresBorrows(*record);
+    });
+  }
+
+  /// RFC 0053, amendment 113: whether the borrows that objects of `record` hold
+  /// are in a class that a file which includes `record`'s may not see
+  /// (`struct Impl;`), and no function of `record` says that it keeps one.
+  [[nodiscard]] bool hidesBorrows(const clang::CXXRecordDecl *record) {
+    if (record != nullptr)
+      record = record->getDefinition();
+    return record != nullptr && viewClass(record) && !showsBorrows(*record);
+  }
+  /// `viewClass`, as a file that includes no more than `record`'s sees it.
+  [[nodiscard]] bool showsBorrows(const clang::CXXRecordDecl &record) {
+    const auto shows = [&](const auto &self,
+                           const clang::CXXRecordDecl *part) -> bool {
+      if (part != nullptr)
+        part = part->getDefinition();
+      if (part == nullptr)
+        return false;
+      // (Of a `std::unique_ptr<Impl>`, what it is made with.)
+      if (isLibrary(*part))
+        return computeView(*part, [&](const clang::CXXRecordDecl *inner) {
+          return self(self, inner);
+        });
+      return !hiddenFrom(record, *part) && showsBorrows(*part);
+    };
+    return held(shown, &record, [&] {
+      return declaresBorrows(record) ||
+             computeView(record, [&](const clang::CXXRecordDecl *part) {
+               return shows(shows, part);
+             });
+    });
+  }
+  /// Whether `record` has a part that is not defined where it is, and a member
+  /// function that keeps a view that it is given (`WEAVEC_ESCAPES`).
+  [[nodiscard]] bool declaresBorrows(const clang::CXXRecordDecl &record) {
+    const auto keeps = [&](const clang::Decl *declared) {
+      const auto *function = llvm::dyn_cast<clang::CXXMethodDecl>(declared);
+      if (function == nullptr || function->isStatic())
+        return false;
+      return llvm::any_of(
+          function->parameters(), [&](const clang::ParmVarDecl *parameter) {
+            const clang::QualType type = parameter->getType();
+            return hasAnnotation(annotationsOf(type, ast), EscapesAnnotation) &&
+                   type.getNonReferenceType()->getAsCXXRecordDecl() !=
+                       &record &&
+                   (pointerLike(type) || viewClass(type->getAsCXXRecordDecl()));
+          });
+    };
+    if (!llvm::any_of(record.decls(), keeps))
+      return false;
+    bool hides = false;
+    const auto look = [&](const auto &self,
+                          const clang::CXXRecordDecl *part) -> bool {
+      const clang::CXXRecordDecl *defined =
+          part == nullptr ? nullptr : part->getDefinition();
+      if (defined != nullptr && isLibrary(*defined))
+        (void)computeView(*defined, [&](const clang::CXXRecordDecl *inner) {
+          return self(self, inner);
+        });
+      else
+        hides = hides || (part != nullptr &&
+                          (defined == nullptr || hiddenFrom(record, *defined)));
+      return hides;
+    };
+    (void)computeView(record, [&](const clang::CXXRecordDecl *part) {
+      return look(look, part);
+    });
+    return hides;
+  }
+  /// Whether a file that includes `record`'s may not see the definition of
+  /// `part`: it is in another file, which `record`'s does not include, and
+  /// somebody declared it without its definition.
+  [[nodiscard]] bool hiddenFrom(const clang::CXXRecordDecl &record,
+                                const clang::CXXRecordDecl &part) const {
+    const clang::SourceManager &sources = ast.getSourceManager();
+    const auto fileOf = [&](const clang::Decl &declared) {
+      return sources.getFileID(sources.getExpansionLoc(declared.getLocation()));
+    };
+    if (isLibrary(part))
+      return false;
+    const clang::CXXRecordDecl *pattern =
+        part.getTemplateInstantiationPattern();
+    const clang::CXXRecordDecl &written = pattern != nullptr ? *pattern : part;
+    const clang::FileID home = fileOf(record);
+    const clang::FileID defined = fileOf(written);
+    for (clang::FileID file = defined; file.isValid();
+         file = sources.getFileID(sources.getIncludeLoc(file)))
+      if (file == home)
+        return false;
+    return llvm::any_of(written.redecls(), [&](const clang::TagDecl *each) {
+      return !each->isThisDeclarationADefinition() && fileOf(*each) != defined;
+    });
   }
 
   /// RFC 0053 §1: a callable type: a lambda, an erased callable, any class
@@ -760,6 +854,8 @@ public:
     const auto key = std::make_pair(record, given.getTypePtr());
     if (const auto found = borrowsOf.find(key); found != borrowsOf.end())
       return found->second;
+    if (declaresBorrows(*record))
+      return borrowsOf[key] = true;
     Seen seen;
     const bool answer = keepsBorrow(record, given, seen, 0, false);
     borrowsOf[key] = answer;
@@ -812,7 +908,8 @@ public:
     if (record != nullptr && isLibrary(*record) && anyCallable(type) &&
         !anyCallable(given))
       return false;
-    if (record == nullptr || depth > 6 || erased(type) || derivable(*record))
+    if (record == nullptr || depth > 6 || erased(type) || derivable(*record) ||
+        declaresBorrows(*record))
       return true;
     if (isLibrary(*record) && record->isPolymorphic() &&
         !llvm::isa<clang::ClassTemplateSpecializationDecl>(record))
@@ -906,6 +1003,7 @@ public:
     record = record->getDefinition();
     return !record->isUnion() && !record->isLambda() &&
            !record->isPolymorphic() && record->getNumBases() == 0 &&
+           !declaresBorrows(*record) &&
            llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
              const clang::QualType member = field->getType();
              if (!member->isReferenceType())
@@ -3425,6 +3523,7 @@ private:
   };
 
   Held views;
+  Held shown;
   Held borrowers;
   /// `writesThrough`, of a class and of one that is a private part of an
   /// owner.
@@ -3832,6 +3931,7 @@ private:
               : signature->getReturnType(),
           named, seen, depth + 1, {.all = true, .calls = true});
     if (record == nullptr || depth > Deepest || erased(type) ||
+        declaresBorrows(*record) ||
         (how.all && !how.exact && mayDerive(*record)))
       return false;
     if (how.all && !how.exact &&
@@ -4211,20 +4311,31 @@ private:
     });
   }
 
-  [[nodiscard]] bool viewArgument(const clang::TemplateArgument &argument) {
+  [[nodiscard]] bool viewArgument(
+      const clang::TemplateArgument &argument,
+      llvm::function_ref<bool(const clang::CXXRecordDecl *part)> holds) {
     if (argument.getKind() == clang::TemplateArgument::Type) {
       const clang::QualType type = argument.getAsType();
-      return type->isReferenceType() || viewClass(type->getAsCXXRecordDecl());
+      return type->isReferenceType() || holds(type->getAsCXXRecordDecl());
     }
     if (argument.getKind() == clang::TemplateArgument::Pack)
       return llvm::any_of(argument.pack_elements(),
-                          [this](const clang::TemplateArgument &inner) {
-                            return viewArgument(inner);
+                          [&](const clang::TemplateArgument &inner) {
+                            return viewArgument(inner, holds);
                           });
     return false;
   }
 
   [[nodiscard]] bool computeView(const clang::CXXRecordDecl &record) {
+    return computeView(record, [this](const clang::CXXRecordDecl *part) {
+      return viewClass(part);
+    });
+  }
+  /// Whether objects of `record` hold a borrow, where `holds` says which of its
+  /// parts' classes do.
+  [[nodiscard]] bool computeView(
+      const clang::CXXRecordDecl &record,
+      llvm::function_ref<bool(const clang::CXXRecordDecl *part)> holds) {
     if (record.hasAttr<clang::PointerAttr>())
       return true;
     if (isLibrary(record)) {
@@ -4234,12 +4345,12 @@ private:
           llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
       return specialization != nullptr &&
              llvm::any_of(specialization->getTemplateArgs().asArray(),
-                          [this](const clang::TemplateArgument &argument) {
-                            return viewArgument(argument);
+                          [&](const clang::TemplateArgument &argument) {
+                            return viewArgument(argument, holds);
                           });
     }
     for (const clang::CXXBaseSpecifier &base : record.bases())
-      if (viewClass(base.getType()->getAsCXXRecordDecl()))
+      if (holds(base.getType()->getAsCXXRecordDecl()))
         return true;
     for (const clang::FieldDecl *field : record.fields()) {
       clang::QualType type = field->getType();
@@ -4258,7 +4369,7 @@ private:
           return true;
         continue;
       }
-      if (viewClass(type->getAsCXXRecordDecl()))
+      if (holds(type->getAsCXXRecordDecl()))
         return true;
     }
     return false;

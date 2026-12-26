@@ -199,7 +199,7 @@ void inserted() {
     u.push_back(s);
     w.insert(w.end(), u.begin(), u.end());
   }
-  use(w); // expected-error {{'w' points into 'u', whose lifetime has ended [weavec-safe:stale-borrow]}}
+  use(w); // expected-error {{'w' points into 's', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 void insertedThrough() {
   std::vector<std::string_view> w;

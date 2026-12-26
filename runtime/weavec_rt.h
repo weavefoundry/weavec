@@ -290,7 +290,11 @@ enum {
    * member, a member of a library owner's structure). */
   WeavecRtPartLink = 8,
   /* A pointer part that is a `bool`: one byte, not the eight of a pointer. */
-  WeavecRtPartBool = 16
+  WeavecRtPartBool = 16,
+  /* RFC 0056 amendment 58: above this many bits, how many of the part follow
+   * one another in each element of an array member (`struct { char name[16]; }
+   * e[4]`: 16); 0 for one. */
+  WeavecRtPartInnerShift = 8
 };
 struct __weavec_rt_part {
   uint64_t identity;
@@ -300,6 +304,11 @@ struct __weavec_rt_part {
   uint32_t elements;
   uint32_t flags;
 };
+static inline uint32_t
+weavecRtPartInner(const struct __weavec_rt_part *part) {
+  const uint32_t inner = part->flags >> WeavecRtPartInnerShift;
+  return inner == 0 ? 1 : inner;
+}
 struct __weavec_rt_layout {
   uint64_t identity;
   uint64_t size;

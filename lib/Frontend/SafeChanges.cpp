@@ -80,6 +80,9 @@ struct Origin {
   bool block = false;
   /// What it pointed to before it was converted to another type of pointer.
   std::uint64_t was = 0;
+  /// Amendment 6: it was a pointer to a part of the object, which is all that a
+  /// caller knows of.
+  bool widened = false;
   /// The variables it starts at, or may lead to through what is there.
   std::set<const clang::VarDecl *> globals;
   std::set<const clang::VarDecl *> locals;
@@ -89,6 +92,7 @@ struct Origin {
     reference = reference || other.reference;
     block = block || other.block;
     was |= other.was;
+    widened = widened || other.widened;
     globals.insert(other.globals.begin(), other.globals.end());
     locals.insert(other.locals.begin(), other.locals.end());
     parameters.insert(other.parameters.begin(), other.parameters.end());
@@ -139,6 +143,7 @@ struct Facts {
            kept == other.kept && result.reference == other.result.reference &&
            result.block == other.result.block &&
            result.was == other.result.was &&
+           result.widened == other.result.widened &&
            result.globals == other.result.globals &&
            result.parameters == other.result.parameters;
   }
@@ -390,7 +395,15 @@ private:
                         Visiting &visiting);
   Origin callOrigin(const Body &body, const clang::CallExpr &call,
                     Visiting &visiting);
-  static bool unexpected(const Body &body, const Origin &from);
+  [[nodiscard]] bool unexpected(const Body &body, const Origin &from) const;
+  /// Whether an object of type `larger` may have what a pointer to a `part`
+  /// points to as a part.
+  [[nodiscard]] bool widens(clang::QualType part,
+                            clang::QualType larger) const {
+    return wholes && !part.isNull() && !larger.isNull() &&
+           llvm::is_contained(wholes->of(part),
+                              larger.getCanonicalType().getUnqualifiedType());
+  }
   /// The variable that holds `place` by value (null: none); and if it is a
   /// local struct or array.
   [[nodiscard]] const clang::VarDecl *holderOf(const clang::Expr *place) const;
@@ -787,6 +800,11 @@ Origin UnfollowedChanges::Impl::valueOrigin(const Body &body,
           typeBit(cast->getType()->getPointeeType(), ast) !=
               typeBit(inner->getType()->getPointeeType(), ast))
         origin.was |= typeBit(inner->getType()->getPointeeType(), ast);
+      origin.widened = origin.widened || leavesMember(*cast) ||
+                       (cast->getType()->isPointerType() &&
+                        inner->getType()->isPointerType() &&
+                        widens(inner->getType()->getPointeeType(),
+                               cast->getType()->getPointeeType()));
       return origin;
     }
   }
@@ -855,6 +873,10 @@ Origin UnfollowedChanges::Impl::callOrigin(const Body &body,
         row.entry == nullptr && !given.isNull() && !given->isFunctionType() &&
         result.meets(reachOf(given.getUnqualifiedType()).beyond))
       from.reference = true;
+    from.widened = from.widened || widens(givenPointee(argument, ast),
+                                          call.getType()->isPointerType()
+                                              ? call.getType()->getPointeeType()
+                                              : clang::QualType());
     origin.add(from);
   };
   if (const clang::FunctionDecl *definition = definitionOf(callee)) {
@@ -862,6 +884,7 @@ Origin UnfollowedChanges::Impl::callOrigin(const Body &body,
     origin.reference = made.reference;
     origin.block = made.block;
     origin.was = made.was;
+    origin.widened = made.widened;
     origin.globals = made.globals;
     for (const unsigned index : made.parameters)
       if (index < call.getNumArgs() &&
@@ -891,12 +914,19 @@ Origin UnfollowedChanges::Impl::callOrigin(const Body &body,
   return origin;
 }
 
-/// Whether what changes is below a pointer to const: no caller expects it,
-/// since the type says it stays.
-bool UnfollowedChanges::Impl::unexpected(const Body &body, const Origin &from) {
+/// Whether what changes is what no caller expects to: below a pointer to const,
+/// since the type says it stays; or in the rest of an object that the function
+/// was given a part of, or found by one (amendment 6). An owner that it was
+/// given is its own.
+bool UnfollowedChanges::Impl::unexpected(const Body &body,
+                                         const Origin &from) const {
+  if (from.widened && (from.reference || !from.globals.empty()))
+    return true;
   return llvm::any_of(from.parameters, [&](unsigned index) {
     const clang::QualType type = body.function->getParamDecl(index)->getType();
-    return type->isPointerType() && type->getPointeeType().isConstQualified();
+    return type->isPointerType() &&
+           (type->getPointeeType().isConstQualified() ||
+            (from.widened && !isOwner(type)));
   });
 }
 

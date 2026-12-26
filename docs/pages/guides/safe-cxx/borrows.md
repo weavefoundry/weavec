@@ -190,6 +190,7 @@ The compiler looks at one function at a time, so it reads what a call could do f
 - A **`const` parameter** cannot change what it is given. That is the most useful annotation you can add, and it is not WeaveC's.
 - A **`std::span<T>`**, or a struct with a `T &` in it, still lets a function change the elements, whatever is `const` around it. `std::span<const T>` does not.
 - A **virtual function** keeps no view that it is given, unless the parameter says `WEAVEC_ESCAPES`. An override that stores one is an error.
+- A **class that hides its implementation** (`struct Impl;`) keeps a view only if a parameter says `WEAVEC_ESCAPES`. See [`escape`](/reference/rules/escape/#a-class-that-hides-its-implementation).
 - A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see: one that only reads, or only changes numbers, ends nothing, and one that stores a view in a variable it captured makes that variable a borrow of what it stored. What the lambda's body makes ends with its call, so a view of it can't be stored there.
 - A **global** that is not `const` may be changed by any function of yours. A borrow from one does not survive a call.
 

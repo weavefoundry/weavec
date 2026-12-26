@@ -6973,6 +6973,8 @@ public:
     Declarations &declarations = declarationsFor(ast);
     if (out->fast)
       listLocalTypes(ast, *out);
+    if (ast.getLangOpts().CPlusPlus && compiler.hasSema())
+      completeTypes(ast, compiler.getSema());
     if (ast.getLangOpts().CPlusPlus && out->annotates) {
       // The functions whose code is made at the unit's end (inline ones,
       // instantiations of templates).

@@ -1377,6 +1377,48 @@ void add(Names &names, int id) { names.intern(std::to_string(id)); }
 
 The body of `intern` is checked for it.
 
+#### A class that hides its implementation
+
+A header with `struct Impl;` does not show what `Impl` holds. If a function stores a view there, its parameter says `WEAVEC_ESCAPES`, and callers then see that the object points into what they gave it:
+
+```cpp accepted
+class Index {
+public:
+  Index();
+  ~Index();
+  void add(std::string_view WEAVEC_ESCAPES name);  // keeps the view
+  bool has(std::string_view name) const;
+private:
+  struct Impl;  // defined in index.cpp
+  std::unique_ptr<Impl> impl_;
+};
+bool known(const std::string &name) {
+  Index index;
+  index.add(name);
+  return index.has(name);
+}
+```
+
+```cpp rejected
+class Index {
+public:
+  Index();
+  ~Index();
+  void add(std::string_view WEAVEC_ESCAPES name);
+  bool has(std::string_view name) const;
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+bool known(int id) {
+  Index index;
+  index.add(std::to_string(id));
+  return index.has("1");  // points into a string that is gone
+}
+```
+
+Without the annotation, the file that defines `add` has the error.
+
 #### Pointers into storage that changes type
 
 The contents of a `std::variant` change type in place, and so do the bytes of a `std::string` when it grows. A member does not keep a raw pointer into either. Keep a way to find it again.

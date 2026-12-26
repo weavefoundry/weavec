@@ -101,10 +101,14 @@ int weavecRtLinkAt(const struct __weavec_rt_layout *layout, uint64_t offset) {
         (part->flags & WeavecRtPartUnion) != 0 || offset < part->offset)
       continue;
     in = offset - part->offset;
-    if (part->stride == 0
-            ? in != 0
-            : in % part->stride != 0 ||
-                  (part->elements != 0 && in / part->stride >= part->elements))
+    if (part->stride != 0) {
+      if (part->elements != 0 && in / part->stride >= part->elements)
+        continue;
+      in %= part->stride;
+      if (in / 8 < weavecRtPartInner(part))
+        in %= 8;
+    }
+    if (in != 0)
       continue;
     return (part->flags & WeavecRtPartLink) != 0;
   }
@@ -379,7 +383,7 @@ static int coversPointer(const struct __weavec_rt_layout *object,
       continue;
     for (e = 0; e < (part->stride == 0 ? 1 : part->elements); ++e) {
       const uint64_t at = part->offset + (uint64_t)e * part->stride;
-      if (at < end && at + partWidth(part) > offset)
+      if (at < end && at + partWidth(part) * weavecRtPartInner(part) > offset)
         return 1;
     }
   }
@@ -514,6 +518,17 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
     if (!isPart(part, target) || offset < part->offset)
       continue;
     at = offset - part->offset;
+    if (part->stride != 0 && weavecRtPartInner(part) > 1 &&
+        at / part->stride < part->elements) {
+      /* RFC 0056 amendment 58: an array in each element of an array member. */
+      const uint64_t width = target->size;
+      at %= part->stride;
+      if (width == 0 || at % width != 0 ||
+          at / width >= weavecRtPartInner(part))
+        continue;
+      *run = weavecRtPartInner(part) * width - at;
+      return Yes;
+    }
     if (part->stride == 0
             ? at == 0
             : at % part->stride == 0 && at / part->stride < part->elements) {
@@ -703,7 +718,8 @@ static int insidePointer(const struct __weavec_rt_layout *object,
     at = offset - part->offset;
     if (part->stride != 0 && at / part->stride < part->elements)
       at %= part->stride;
-    if (at != 0 && at < partWidth(part))
+    if (at < partWidth(part) * weavecRtPartInner(part) &&
+        at % partWidth(part) != 0)
       return 1;
   }
   return 0;
@@ -912,7 +928,8 @@ static int partOf(const struct __weavec_rt_part *part,
     return 0;
   if ((part->flags & WeavecRtPartPointer) != 0)
     return pointerLike(element) &&
-           (part->stride == 0 || part->stride == element->size);
+           (part->stride == 0 || part->stride == element->size ||
+            partWidth(part) == element->size);
   return part->identity != 0 && part->identity == element->identity;
 }
 
@@ -959,7 +976,7 @@ static struct Run bytesIn(const struct __weavec_rt_layout *object,
       continue;
     for (e = 0; e < (part->stride == 0 ? 1 : part->elements); ++e) {
       const uint64_t at = start + part->offset + (uint64_t)e * part->stride;
-      const uint64_t past = at + partWidth(part);
+      const uint64_t past = at + partWidth(part) * weavecRtPartInner(part);
       if (past <= offset && past > run.low)
         run.low = past;
       else if (past > offset && at < run.high)
@@ -967,6 +984,52 @@ static struct Run bytesIn(const struct __weavec_rt_layout *object,
     }
   }
   return run;
+}
+
+/* RFC 0056 amendment 58: the run of the array of `element`s in a union that
+ * holds `within`: a `std::string`'s own characters, a tagged union's text.
+ * Members of several types lie there: the longest array that no pointer lies
+ * in or, where each has one, the shortest. An empty run when there is none. */
+static struct Run unionIn(const struct __weavec_rt_layout *object,
+                          uint64_t within,
+                          const struct __weavec_rt_layout *element) {
+  struct Run found = {within, within, 0};
+  int covers = 0;
+  uint32_t i;
+  if (!plainScalar(element))
+    return found;
+  for (i = 0; i < object->count; ++i) {
+    const struct __weavec_rt_part *part = &object->parts[i];
+    struct Run run;
+    uint64_t at;
+    int over;
+    if ((part->flags & WeavecRtPartUnion) == 0 ||
+        (part->flags & WeavecRtPartPointer) != 0 ||
+        part->identity != element->identity || part->stride == 0 ||
+        within < part->offset)
+      continue;
+    at = within - part->offset;
+    if (at / part->stride >= part->elements)
+      continue;
+    if (part->stride == element->size) {
+      run.low = part->offset;
+      run.high = run.low + (uint64_t)part->elements * part->stride;
+    } else {
+      run.low = within - at % part->stride;
+      run.high = run.low + weavecRtPartInner(part) * element->size;
+    }
+    if (within >= run.high || (within - run.low) % element->size != 0)
+      continue;
+    run.whole = 0;
+    over = coversPointer(object, run.low, run.high);
+    if (found.low == found.high || (covers && !over) ||
+        (covers == over &&
+         (over ? run.high < found.high : run.high > found.high))) {
+      found = run;
+      covers = over;
+    }
+  }
+  return found;
 }
 
 /* The run around `offset` in an object of `extent` bytes whose record is
@@ -1077,7 +1140,18 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
       one.high = one.low + size;
       return one;
     }
-    if (at % part->stride != 0 || at / part->stride >= part->elements)
+    if (at / part->stride >= part->elements)
+      continue;
+    if (weavecRtPartInner(part) > 1) {
+      /* Amendment 58: an array in each element of an array member. */
+      const uint64_t in = at % part->stride;
+      if (in % size != 0 || in / size >= weavecRtPartInner(part))
+        continue;
+      run.low = start + within - in;
+      run.high = run.low + weavecRtPartInner(part) * size;
+      return run;
+    }
+    if (at % part->stride != 0)
       continue;
     /* (A record nested in each element of an array member has the
      * element's stride, with the element's other members between.) */
@@ -1090,8 +1164,26 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
     run.high = run.low + (uint64_t)part->elements * part->stride;
     return run;
   }
+  if ((object->flags & WeavecRtLayoutPlain) == 0) {
+    const struct Run member = unionIn(object, within, element);
+    if (member.low != member.high) {
+      run.low = start + member.low;
+      run.high = start + member.high;
+      return run;
+    }
+  }
   for (i = 0; i < object->count; ++i) {
     const struct __weavec_rt_part *part = &object->parts[i];
+    if (partOf(part, element) && weavecRtPartInner(part) > 1) {
+      const uint64_t bytes = weavecRtPartInner(part) * size;
+      if (within < part->offset + bytes ||
+          (within - part->offset - bytes) % part->stride != 0 ||
+          (within - part->offset - bytes) / part->stride >= part->elements)
+        continue;
+      run.low = start + within - bytes;
+      run.high = start + within;
+      return run;
+    }
     if (!partOf(part, element) || part->stride != size || part->elements == 0 ||
         within != part->offset + (uint64_t)part->elements * part->stride)
       continue;

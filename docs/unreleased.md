@@ -81,4 +81,8 @@ These come with the next version. The pages they changed say so. To use them now
 - **A pointer without a declared bound costs less.** A function remembers the last bound it looked up for each pointer it reads in a loop, and looks it up again only after something was freed. A bytecode interpreter runs 2.8 times as fast.
 - **Tables and callbacks reuse memory at once.** Filling an array with `(struct pair){key, value}`, and freeing below a callback that is given its state as a `void *`, no longer send each block through a sweep, and what `strdup` returns is stored without a search for its end. A server that answers with JSON trees went from 0.4 to 0.7 of the speed of plain C.
 - **A string parameter that you test for null may be null.** `if (!name) return …;` in the function is enough.
+- **A view cannot hide behind `struct Impl;`.** A class whose implementation is in another file says which views it keeps, and its callers are checked for it. A class that a file only names inside a template is read in full.
+- **Reading a number ends no borrow.** `recv(fd(), room.data(), …)` is accepted when `fd()` only returns a member, a lambda may pass on a view that a function is only lent, and a range of views that is copied into a vector points where it did.
+- **The end of an array inside an array is known.** Indexing `table->rows[i].cells[j]`, or a short `std::string` in a heap block, no longer stops at one byte.
+- **`strcpy(v->as.text, s);`** may write a member of a tagged union, as `snprintf` may.
 - **A checked conversion ends where its objects do.** A pointer made by one can no longer be indexed past the run of objects that was checked.

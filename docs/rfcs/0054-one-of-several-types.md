@@ -1112,6 +1112,12 @@ building it and from what S0 and the gates found. They override the body.
     looks for globals, locals and parts only when it is not so: 6 ns in place
     of 16, in a loop that does nothing else. With `WEAVEC_RT_STATS` every
     conversion takes the long way, which counts it.
+37. **A result that nothing uses points nowhere (amendment 35).**
+    `strcpy(v->as.text, s);` was `union-pointer`, since `strcpy` returns its
+    first argument, and so was a call of any function whose parameter is
+    `WEAVEC_LIFETIMEBOUND`. Where the call is a statement, or its result is cast
+    to `void`, no pointer is left, and the call is lent the member as any other.
+    The value of a statement expression is used.
 
 ## Measured gates
 
