@@ -1856,9 +1856,8 @@ extern int __cxa_atexit(void (*function)(void *), void *argument, void *image);
  * destructors of the program and its libraries. It belongs to no image, so
  * that the loader does not run it with this library's destructors, below a
  * frame of its own that leaves many old words of the stack as they are. */
-__attribute__((constructor(102))) static void readyLeaks(void) {
-  if (weavecRtLeaks)
-    (void)__cxa_atexit(checkLeaks, NULL, NULL);
+void weavecRtReadyLeaks(void) {
+  (void)__cxa_atexit(checkLeaks, NULL, NULL);
 }
 
 /*===-- Statistics ----------------------------------------------------------===*/

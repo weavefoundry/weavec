@@ -1306,6 +1306,8 @@ void weavecRtEachLive(void (*visit)(uintptr_t base, size_t size));
 
 /* RFC 0065: leaks at exit. `WEAVEC_RT_LEAKS=1` was set. */
 extern int weavecRtLeaks;
+/* Has the check run when the process ends. */
+void weavecRtReadyLeaks(void);
 /* The stack of a block that is meant to stay (`__lsan_ignore_object`): no
  * stack has this id. */
 enum { WeavecRtStays = 0xFFFFFFFFu };

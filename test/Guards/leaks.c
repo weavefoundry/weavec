@@ -55,7 +55,7 @@ static void ring(void) {
   struct node *a = node_new(NULL, "a");
   a->next = node_new(a, "b");
 }
-static void huge(void) { sink = malloc(64 << 20); }
+static void huge(void) { sink = malloc((size_t)1 << 32); }
 static void ignored(void) {
   struct node *a = node_new(NULL, "a");
   a->next = node_new(a, "b");
@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
 // RING: weavec: leak at {{.*}}leaks.c:{{.*}}: 1 block (16 bytes) of type 'struct node' is never released, and 3 blocks (20 bytes) that only it points to
 // RING: weavec: 4 blocks (36 bytes) leaked, from 1 place
 
-// HUGE: weavec: leak at {{.*}}: 1 block (67108864 bytes) of type 'char' is never released
+// HUGE: weavec: leak at {{.*}}: 1 block (4294967296 bytes) of type 'char' is never released
 // HUGE: in huge
 
 // NOW: weavec: 3 blocks (30 bytes) leaked, from 1 place

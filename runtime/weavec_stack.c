@@ -248,6 +248,9 @@ __attribute__((constructor(101))) static void readStackSettings(void) {
   }
   if (leaks != NULL && strcmp(leaks, "1") == 0) {
     weavecRtLeaks = 1;
+    /* (From here: Darwin runs the files' constructors in no other order than
+     * the one they were linked in, whatever their priorities.) */
+    weavecRtReadyLeaks();
     weavecRtHeapStacksSet = 1;
   }
   (void)inRuntime(0);

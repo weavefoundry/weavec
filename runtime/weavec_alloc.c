@@ -3630,8 +3630,10 @@ void weavecRtMarkWords(uintptr_t low, uintptr_t high) {
   const uintptr_t *word = (const uintptr_t *)((low + 7) & ~(uintptr_t)7);
   const uintptr_t *end = (const uintptr_t *)(high & ~(uintptr_t)7);
   if (__builtin_expect(leaking, 0)) {
+    /* (The lowest huge block's address is the allocator's own.) */
     for (; word < end; ++word)
-      reach(*word);
+      if (word != &hugeLow)
+        reach(*word);
     return;
   }
   for (; word < end; ++word)
