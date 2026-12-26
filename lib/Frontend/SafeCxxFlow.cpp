@@ -7440,6 +7440,8 @@ private:
   [[nodiscard]] const clang::LambdaExpr *
   lambdaOf(const clang::Expr *expression) {
     expression = strip(expression);
+    // (`std::shared_ptr<int> state = state;` is made from itself.)
+    llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
     while (expression != nullptr) {
       if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(expression))
         return lambda;
@@ -7471,7 +7473,9 @@ private:
                      ? given.lambdas.front()
                      : nullptr;
         }
-        expression = variable->hasInit() ? strip(variable->getInit()) : nullptr;
+        expression = variable->hasInit() && seen.insert(variable).second
+                         ? strip(variable->getInit())
+                         : nullptr;
       } else {
         return nullptr;
       }
@@ -10694,7 +10698,7 @@ private:
     if (depth > 32)
       return unknown;
     if (const auto *closure = llvm::dyn_cast<clang::LambdaExpr>(e)) {
-      if (sentClosure(flow, *closure))
+      if (sentClosure(flow, *closure, depth + 1))
         return std::nullopt;
       return Unsent{.given = shown, .closure = closure};
     }
@@ -10803,7 +10807,7 @@ private:
     if (e->isGLValue() && sentPlaces(flow, object(flow, e)))
       return std::nullopt;
     if (const clang::LambdaExpr *closure = lambdaOf(e);
-        closure != nullptr && !sentClosure(flow, *closure))
+        closure != nullptr && !sentClosure(flow, *closure, depth + 1))
       return Unsent{.given = shown, .closure = closure};
     return unknown;
   }
@@ -10843,18 +10847,19 @@ private:
   }
 
   /// The captures of a lambda may each be handed to another thread, and are
-  /// copies.
+  /// copies. (`depth`: a callable may capture itself, `f = [f] { … }`.)
   [[nodiscard]] bool sentClosure(const Flow &flow,
-                                 const clang::LambdaExpr &closure) {
+                                 const clang::LambdaExpr &closure,
+                                 unsigned depth = 0) {
     const auto *init = closure.capture_init_begin();
     return llvm::all_of(closure.captures(),
                         [&](const clang::LambdaCapture &capture) {
-                          return sentCapture(flow, capture, *init++);
+                          return sentCapture(flow, capture, *init++, depth);
                         });
   }
   [[nodiscard]] bool sentCapture(const Flow &flow,
                                  const clang::LambdaCapture &capture,
-                                 const clang::Expr *init) {
+                                 const clang::Expr *init, unsigned depth) {
     if (capture.capturesThis() || capture.getCaptureKind() == clang::LCK_ByRef)
       return false;
     if (!capture.capturesVariable() || init == nullptr)
@@ -10866,7 +10871,7 @@ private:
       return false;
     return kinds.sendable(type) ||
            ((kinds.hides(type) || CxxKinds::anyLambda(type)) &&
-            !unsent(flow, init).has_value());
+            !unsent(flow, init, depth).has_value());
   }
   /// The same of a lambda known only by its type (a template's callable).
   [[nodiscard]] bool sentCaptures(const clang::CXXRecordDecl &closure) {
@@ -11161,7 +11166,7 @@ private:
         continue;
       const clang::QualType type =
           capture.getCapturedVar()->getType().getNonReferenceType();
-      if (!sentCapture(flow, capture, expression)) {
+      if (!sentCapture(flow, capture, expression, 0)) {
         crossCopy(flow, expression, type, at,
                   "'" + capture.getCapturedVar()->getNameAsString() + "'",
                   Start{});
