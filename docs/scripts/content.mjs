@@ -117,7 +117,9 @@ export const older = (left, right) => {
  *     <!-- /since -->
  *
  * On lines of their own the tags make a note. In a line they keep the text
- * between them. Once the current version is the one named, all of it goes.
+ * between them. Once the current version is the one named, all of it goes. So a
+ * note holds no heading, table or code of the page, and a tag that makes neither
+ * is an error.
  */
 export function newer(markdown, current) {
   const text = (part) =>
@@ -130,9 +132,19 @@ export function newer(markdown, current) {
       .replace(/<!-- since ([\d.]+) -->([^\n]*?)<!-- \/since -->/g, (_, version, words) =>
         older(current, version) ? words : '',
       );
+  const checked = (part) => {
+    const note = /^<!-- since [\d.]+ -->\n(?:(?!<!-- \/since)[\s\S])*?^(#|\|).*$/m.exec(part);
+    const left = /<!-- \/?since\b.*?-->/.exec(text(part));
+    if (note || left) {
+      throw new Error(
+        `Not a note of what a version does instead: ${(note ?? left)[0].slice(0, 200)}`,
+      );
+    }
+    return text(part);
+  };
   // Every other part is a fenced block, which stays as it is.
   return markdown
     .split(/(^```[\s\S]*?^```$)/m)
-    .map((part, index) => (index % 2 ? part : text(part)))
+    .map((part, index) => (index % 2 ? part : checked(part)))
     .join('');
 }
