@@ -5182,6 +5182,11 @@ private:
     // member no borrow can point into (a mutex) may be changed.
     if (!readOnlyThis || !kinds.lends(type))
       return;
+    // RFC 0046, amendment 40: nor can one point into an object that locks its
+    // members, past the lock.
+    if (kinds.threadRules && llvm::isa_and_nonnull<clang::CXXMethodDecl>(by) &&
+        (kinds.shareable(type.getUnqualifiedType()) || inLocked(expression)))
+      return;
     if (llvm::any_of(objects.loans,
                      [](const Loan &loan) {
                        return loan.root.kind == RootKind::This &&

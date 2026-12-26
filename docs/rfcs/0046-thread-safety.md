@@ -1468,6 +1468,16 @@ building it and from what the gates found. They override the body.
     is `const` (`ThreadPool *const pool_`), and a shared object with a reference
     member, which is a borrow, may keep a pointer instead.
     (`test/Safe/cxx-sent-copies.cpp`)
+40. **An object that locks its members, through a `const` path (§2, D4).**
+    Amendment 32 let `const std::unique_ptr<Slot[]> slots_` be written through
+    where a `Slot` locks its members, and RFC 0044's `owner-path` still
+    rejected `slots_[i].set(std::move(text))` in a `const` member function when
+    what the slot guards is an owner. That rule keeps the borrows that a caller
+    took by a `const` accessor, and none points past the lock into a class that
+    locks its members (§6), so it does not ask about one, as it already did not
+    where the object is reached through a `std::shared_ptr`. Only a call of the
+    object's own member functions is meant; the pointer to it, and what stands
+    beside it, are the holder's. Test: `test/Safe/cxx-locked-const.cpp`.
 
 ## Measured gates
 
