@@ -2718,10 +2718,16 @@ private:
       for (const Loan &loan : borrow.loans) {
         if (why == End::Why::Runs && lentWith(loan, *variable))
           continue;
+        // (A reference parameter whose member is moved names the object, which
+        // is there: what is moved of it, `usePlace` knows.)
+        const bool named = why == End::Why::Moved && loan.depth == 0 &&
+                           loan.root.variable() == variable &&
+                           loan.root.field == nullptr && !loan.root.beyond;
         // A change of an object ends what points into it, not what points
         // at it or beside it.
         const auto *hit = llvm::find_if(objects.loans, [&](const Loan &object) {
           return loan.root.overlaps(object.root) &&
+                 !(named && object.root.field != nullptr) &&
                  (ended(loan, object, ends) ||
                   (loan.depth == object.depth &&
                    throughNamed(object, *variable, why))) &&

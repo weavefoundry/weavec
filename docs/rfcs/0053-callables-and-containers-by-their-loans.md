@@ -1492,6 +1492,14 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     of a `std::vector` leads to it. An algorithm that fills an output
     (`std::copy`) stores nothing in the range it reads.
     (`test/Safe/cxx-copies-of-callables.cpp`)
+97. **Moving a member out of a parameter (RFC 0044 §5).** `state_ =
+    std::move(other.state_); id_ = std::exchange(other.id_, 0);`, the move
+    assignment that everybody writes, was `stale-borrow`: `other` is a borrow
+    of its caller's object, and the move of a member ended it. The parameter
+    itself names the object, which is still there, and what of it was moved is
+    known by name (`owner-moved`). Such a move now ends what points into the
+    member, and any other reference to the object, but not the parameter.
+    (`test/Safe/cxx-moved-members.cpp`)
 
 ## Measured gates
 
