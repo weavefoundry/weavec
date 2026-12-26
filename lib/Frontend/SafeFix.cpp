@@ -2252,10 +2252,10 @@ struct FixPlanner::Impl {
   }
 
   /// D5: why a member's class is one of views, or nothing. Its members are
-  /// scalars, pointers, references and views, it has no base and no virtual
-  /// function, and either its objects are plain values (it writes no
-  /// destructor, copy or move) or each one that this file makes is a local
-  /// (a guard, whose destructor uses what it points to).
+  /// scalars, pointers, references, views and structs of scalars, it has no
+  /// base and no virtual function, and either its objects are plain values (it
+  /// writes no destructor, copy or move) or each one that this file makes is a
+  /// local (a guard, whose destructor uses what it points to).
   std::string viewing(const clang::FieldDecl *member) {
     // In C, a field of a local struct.
     if (!ast.getLangOpts().CPlusPlus)
@@ -2274,8 +2274,11 @@ struct FixPlanner::Impl {
           if (type->isScalarType() || type->isReferenceType())
             return true;
           const auto *view = type->getAsCXXRecordDecl();
-          if (view == nullptr || !isLibrary(*view))
+          if (view == nullptr || !view->hasDefinition())
             return false;
+          // (A range of cells, a color.)
+          if (!isLibrary(*view))
+            return view->isTriviallyCopyable();
           const std::string name = CxxKinds::qualifiedName(*view);
           return name == "std::basic_string_view" || name == "std::span";
         }))
@@ -3627,8 +3630,11 @@ struct FixPlanner::Impl {
       subject(want.keeper);
       const auto *parameter =
           llvm::dyn_cast_or_null<clang::ParmVarDecl>(want.declaration);
+      // (Or by reference, `Rows(const Sheet &sheet) : sheet_(&sheet)`.)
       if (parameter != nullptr && want.keeper != nullptr &&
-          parameter->getType()->isPointerType())
+          (parameter->getType()->isPointerType() ||
+           (parameter->getType()->isReferenceType() &&
+            want.keeper->getType()->isPointerType())))
         if (const std::string why = viewing(want.keeper); !why.empty())
           if (auto each =
                   plan(want.keeper,

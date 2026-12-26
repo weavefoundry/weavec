@@ -47,6 +47,25 @@ private:
 // CHECK: fix-it:"{{.*}}fix-escapes.cpp":{{[{][0-9]+}}:15-{{[0-9]+}}:15}:"WEAVEC_BORROWED "
 // CHECK-NOT: fix-it:{{.*}}WEAVEC_ESCAPES
 
+// And so is one over an object that it is given by reference.
+struct Sheet {
+  std::vector<int> cells;
+};
+struct Range {
+  int first;
+  int last;
+};
+class Rows {
+public:
+  Rows(const Sheet &sheet, Range range) : sheet_(&sheet), range_(range) {}
+
+private:
+  const Sheet *sheet_;
+  Range range_;
+};
+// CHECK: error: the address of 'sheet' is kept by 'sheet_', and 'Rows' only borrows it [weavec-safe:escape]
+// CHECK: note: fix (likely): declare the member 'const Sheet *WEAVEC_BORROWED sheet_', a view's; 'Rows::sheet_' is a member of a class of plain values; or (certain) the parameter 'const Sheet &WEAVEC_ESCAPES sheet' if 'Rows' objects are kept
+
 // C4: never assigned, so `const`; one that is assigned has no fix.
 static const char *greeting = "hello";
 static int calls = 0;
