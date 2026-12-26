@@ -107,6 +107,8 @@ struct Taken {
   bool owned = false;
   bool exact = false;
   bool alone = false;
+  /// And what a pointer that stands `apart` owns, which is not moved with it.
+  bool near = false;
   /// For `pointees`: everything an object may lead to (what a shared pointer
   /// points to, which has other owners; a derived class's members).
   bool all = false;
@@ -141,6 +143,27 @@ public:
   /// program, and what they read from the bodies of member functions.
   std::function<bool(const clang::FunctionDecl &)> checked;
   std::shared_ptr<CalleeFacts> callees;
+
+  /// RFC 0053, amendment 99: a declaration for a parameter of a function that
+  /// is called through a pointer, which has none.
+  [[nodiscard]] const clang::ParmVarDecl *
+  parameterOf(clang::ASTContext &context, const clang::FunctionProtoType &type,
+              std::size_t index) {
+    if (index >= type.getNumParams())
+      return nullptr;
+    llvm::SmallVector<const clang::ParmVarDecl *, 4> &made = parameters[&type];
+    while (made.size() <= index) {
+      const clang::QualType of =
+          type.getParamType(static_cast<unsigned>(made.size()));
+      auto *parameter = clang::ParmVarDecl::Create(
+          context, context.getTranslationUnitDecl(), {}, {}, nullptr, of,
+          context.getTrivialTypeSourceInfo(of), clang::SC_None, nullptr);
+      parameter->setScopeInfo(0, static_cast<unsigned>(made.size()));
+      made.push_back(parameter);
+    }
+    return made[index];
+  }
+
   /// §8: the lambdas called with, or passed beside, what a lock guards that
   /// hides what it holds, whose reference parameters may name it.
   llvm::DenseSet<const clang::CXXRecordDecl *> givenHidden;
@@ -737,7 +760,8 @@ public:
 
   /// Amendment 89: whether an object of `type`, or one it leads to by a
   /// reference or a pointer that may change it, has a place for a copy of a
-  /// view of type `given`. A stream has none, whatever it is derived from.
+  /// view of type `given`. A stream has none, whatever it is derived from; nor
+  /// has a callable, which keeps no borrow of a parameter (§5.3).
   [[nodiscard]] bool keepsSomewhere(clang::QualType type, clang::QualType given,
                                     unsigned depth = 0) {
     type = type.getNonReferenceType();
@@ -750,6 +774,9 @@ public:
     if (record == nullptr)
       return !type->isArithmeticType() && !type->isEnumeralType();
     record = record->getDefinition();
+    if (record != nullptr && isLibrary(*record) && anyCallable(type) &&
+        !anyCallable(given))
+      return false;
     if (record == nullptr || depth > 6 || erased(type) || derivable(*record))
       return true;
     if (isLibrary(*record) && record->isPolymorphic() &&
@@ -763,13 +790,73 @@ public:
             return (argument->isPointerType() || tracked(argument)) &&
                    keepsSomewhere(argument, given, depth + 1);
           });
-    if (mayBorrowThrough(record, given))
+    if (hasPlace(*record, given))
       return true;
     llvm::SmallVector<clang::QualType, 4> named;
-    return !pointees(type, named) ||
+    return !leadsTo(type, named) ||
            llvm::any_of(named, [&](clang::QualType pointee) {
              return !pointee.isConstQualified() &&
                     keepsSomewhere(pointee, given, depth + 1);
+           });
+  }
+
+  /// `pointees`, but for the callables that a class of the program has among
+  /// its members.
+  [[nodiscard]] bool leadsTo(clang::QualType type,
+                             llvm::SmallVectorImpl<clang::QualType> &named,
+                             unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr ||
+        isLibrary(*record) || depth > 6)
+      return (record != nullptr && isLibrary(*record) && anyCallable(type)) ||
+             pointees(type, named);
+    const auto member = [&](clang::QualType each) {
+      if (!each->isReferenceType())
+        return leadsTo(each, named, depth + 1);
+      named.push_back(each->getPointeeType());
+      return true;
+    };
+    record = record->getDefinition();
+    return llvm::all_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return member(base.getType());
+                        }) &&
+           llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return member(field->getType());
+           });
+  }
+
+  /// `mayBorrowThrough`, but for the callables that a class of the program
+  /// has among its members.
+  [[nodiscard]] bool hasPlace(const clang::CXXRecordDecl &record,
+                              clang::QualType given, unsigned depth = 0) {
+    if (isLibrary(record) || record.getDefinition() == nullptr || depth > 6)
+      return mayBorrowThrough(&record, given);
+    const auto member = [&](clang::QualType type) {
+      while (const clang::ArrayType *array = ast.getAsArrayType(type))
+        type = array->getElementType();
+      if (type->isReferenceType() || type->isPointerType()) {
+        llvm::SmallVector<clang::QualType, 4> named;
+        return !type->getPointeeType()->isFunctionType() &&
+               (!pointees(given, named) ||
+                llvm::any_of(named, [&](clang::QualType each) {
+                  return reaches(each, type->getPointeeType());
+                }));
+      }
+      const clang::CXXRecordDecl *of = type->getAsCXXRecordDecl();
+      return of != nullptr && !(isLibrary(*of) && anyCallable(type)) &&
+             hasPlace(*of, given, depth + 1);
+    };
+    const clang::CXXRecordDecl &defined = *record.getDefinition();
+    return llvm::any_of(defined.bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return member(base.getType());
+                        }) ||
+           llvm::any_of(defined.fields(), [&](const clang::FieldDecl *field) {
+             return member(field->getType());
            });
   }
 
@@ -1417,6 +1504,61 @@ public:
     return answer;
   }
 
+  /// `reaches`, but for what a pointer that stands `apart` (a
+  /// `std::unique_ptr`) owns: whether a move of `given` moves a `target`.
+  [[nodiscard]] bool movesInside(clang::QualType given,
+                                 clang::QualType target) {
+    if (!reaches(given, target))
+      return false;
+    target = target.getNonReferenceType();
+    if (target->isPointerType())
+      target = target->getPointeeType();
+    target = target.getCanonicalType().getUnqualifiedType();
+    given = given.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+    if (target->isVoidType() || target->isIncompleteType())
+      return true;
+    const auto key = std::make_pair(given.getTypePtr(), target.getTypePtr());
+    if (const auto found = moving.find(key); found != moving.end())
+      return found->second;
+    Seen seen;
+    const bool answer = search(given, target, seen, 0, {.near = true});
+    moving[key] = answer;
+    return answer;
+  }
+
+  /// The types a borrow of type `borrow` (a reference, a pointer, a view) may
+  /// be read as pointing to; false where they are not known.
+  [[nodiscard]] bool namedBy(clang::QualType borrow,
+                             llvm::SmallVectorImpl<clang::QualType> &named) {
+    if (borrow->isReferenceType()) {
+      named.push_back(borrow->getPointeeType());
+      // (A reference to a view, or a pointer, may be read as one.)
+      if (borrow->getPointeeType()->isPointerType() ||
+          !borrow->getPointeeType()->isScalarType())
+        borrow = borrow->getPointeeType();
+    }
+    Seen seen;
+    return borrow->isReferenceType() ||
+           pointees(borrow, named, seen, 0, {.all = true});
+  }
+
+  /// RFC 0053, amendment 98: whether an object of type `given` may own what
+  /// one of the pointers names that a borrow of type `borrow` (a reference, a
+  /// pointer, a view) holds; with `near`, in a place that moves with it.
+  /// `unknown`: the answer where what the borrow names is not known.
+  [[nodiscard]] bool mayOwn(clang::QualType given, clang::QualType borrow,
+                            bool near, bool unknown = true) {
+    llvm::SmallVector<clang::QualType, 4> named;
+    if (!namedBy(borrow, named))
+      return unknown && holdsOwners(given);
+    given = given.getNonReferenceType();
+    return llvm::any_of(named, [&](clang::QualType target) {
+      if (related(given, target))
+        return ownsItsOwn(given);
+      return near ? movesInside(given, target) : reaches(given, target);
+    });
+  }
+
   /// RFC 0047 §5.2 (W): `given` reaches an object of type `target`, and only
   /// through a shared pointer: the object has other owners.
   [[nodiscard]] bool reachesShared(clang::QualType given,
@@ -1527,19 +1669,8 @@ public:
   /// its lexer leaves the tokens' views of the text alone.
   [[nodiscard]] bool endsThrough(clang::QualType view, clang::QualType borrow) {
     llvm::SmallVector<clang::QualType, 4> named;
-    if (borrow->isReferenceType()) {
-      named.push_back(borrow->getPointeeType());
-      // (A reference to a view, or a pointer, may be read as one.)
-      if (borrow->getPointeeType()->isPointerType() ||
-          !borrow->getPointeeType()->isScalarType())
-        borrow = borrow->getPointeeType();
-    }
-    {
-      Seen seen;
-      if (!borrow->isReferenceType() &&
-          !pointees(borrow, named, seen, 0, {.all = true}))
-        return true;
-    }
+    if (!namedBy(borrow, named))
+      return true;
     llvm::SmallVector<clang::QualType, 8> objects;
     {
       Seen seen;
@@ -3419,12 +3550,18 @@ private:
   Held programs;
   Held endings;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> erasures;
+  llvm::DenseMap<const clang::FunctionProtoType *,
+                 llvm::SmallVector<const clang::ParmVarDecl *, 4>>
+      parameters;
   llvm::DenseMap<const clang::CXXMethodDecl *, bool> accessors;
   llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
       reaching;
   /// The same, past no shared pointer (`reachesShared`).
   llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
       alone;
+  /// And past no pointer that stands apart (`movesInside`).
+  llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
+      moving;
   /// RFC 0052 §2: how many classes deep a question about types is followed
   /// before it is taken to reach everything. Each class is visited once per
   /// question, so this bounds only the recursion; the library's own classes
@@ -3666,22 +3803,26 @@ private:
       return true;
     if (synchronizer(*record) ||
         !seen.insert({record, how.owned ? 1U : 0U}).second ||
-        (how.alone && shared(record)))
+        (how.alone && shared(record)) ||
+        (how.near && apart(ast.getCanonicalTagType(record))))
       return false;
     if (isLibrary(*record) &&
         core::LibrarySpec::shipped().classIs(qualifiedName(*record), "erased"))
-      return searchErased(*record, target, seen, depth, {.alone = how.alone});
+      return searchErased(*record, target, seen, depth,
+                          {.alone = how.alone, .near = how.near});
     // An object of the program's is in one of the standard library's only
     // where a type argument says so.
     if (const clang::CXXRecordDecl *of = target->getAsCXXRecordDecl();
         of != nullptr && !isLibrary(*of) && says(*record) != Says::Members)
       return anyArgument(*record, [&](clang::QualType argument) {
         return !argument->isPointerType() &&
-               search(argument, target, seen, depth + 1, {.alone = how.alone});
+               search(argument, target, seen, depth + 1,
+                      {.alone = how.alone, .near = how.near});
       });
     if (anyElement(*record, [&](clang::QualType element) {
           return !element->isPointerType() &&
-                 search(element, target, seen, depth + 1, {.alone = how.alone});
+                 search(element, target, seen, depth + 1,
+                        {.alone = how.alone, .near = how.near});
         }))
       return true;
     // An owner's pointers are its own blocks.
@@ -3694,12 +3835,13 @@ private:
       if (type->isPointerType())
         return owner && !type->isFunctionPointerType() &&
                search(type->getPointeeType(), target, seen, depth + 1,
-                      {.alone = how.alone});
+                      {.alone = how.alone, .near = how.near});
       return search(
           type, target, seen, depth + 1,
           {.owned = owner && privatePart(*record, type->getAsCXXRecordDecl()),
            .exact = true,
-           .alone = how.alone});
+           .alone = how.alone,
+           .near = how.near});
     };
     return llvm::any_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {

@@ -180,7 +180,7 @@ int hole() {
   void (*fp)() = flip;
   const std::string &s = std::get<std::string>(g);
   fp();
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to a call may change [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which a call may change [weavec-safe:stale-borrow]}}
 }
 } // namespace p29_fnptr_global
 
@@ -272,7 +272,7 @@ int hole() {
   void (*fp)() = &S::flip;
   const std::string &s = std::get<std::string>(S::g);
   fp();
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to a call may change [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which a call may change [weavec-safe:stale-borrow]}}
 }
 } // namespace p48_static_member_global
 

@@ -490,7 +490,7 @@ int hole() {
   void (*fp)() = flip;
   std::string &s = std::get<std::string>(g);
   fp();
-  s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which the call to a call may change [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which a call may change [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(g));
 }
 } // namespace i04_tl_fnptr_local

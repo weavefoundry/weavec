@@ -132,6 +132,9 @@ struct Loan {
   /// went through a pointer whose object lies apart (`std::unique_ptr`),
   /// and stays where it is when the pointer is moved (amendment 17).
   std::uint8_t apart = 0;
+  /// Amendment 98: a call whose body the unit does not have gave it: it may be
+  /// at `depth`, or deeper in the root.
+  bool deeper = false;
   static constexpr unsigned Deepest = 6;
   /// Some object `below` or more levels under `level` on the borrow's way is
   /// reached so.
@@ -250,6 +253,8 @@ struct MemberFacts {
     llvm::SmallVector<const clang::FieldDecl *, 2> empty;
     /// Made by another member function of the class, on `*this`.
     bool byOwn = false;
+    /// The type of the object, if it is known (amendment 98).
+    clang::QualType type;
     bool operator==(const Change &) const = default;
   };
   bool known = false;
@@ -491,6 +496,9 @@ struct Call {
   /// The library's function object called (`std::ranges::find`), whose
   /// `operator()` stands for a function.
   const clang::Expr *functionObject = nullptr;
+  /// What is called where no declaration is: through a pointer to a function
+  /// or to a member function (then of `object`, with no `method`).
+  const clang::FunctionProtoType *type = nullptr;
 };
 
 class CxxFlow {
@@ -704,6 +712,10 @@ private:
     return by == nullptr ? "a call" : "'" + by->getNameAsString() + "'";
   }
 
+  [[nodiscard]] static std::string callTo(const clang::NamedDecl *by) {
+    return by == nullptr ? "a call" : "the call to " + called(by);
+  }
+
   void reportStale(const clang::VarDecl &variable, clang::SourceLocation at,
                    const End &end) {
     if (!emit || !reported.emplace(&variable, end.at.getRawEncoding()).second)
@@ -732,8 +744,8 @@ private:
     case End::Why::Called:
       // RFC 0053 §7 (D6): a call of the program may change a global.
       if (end.root.kind == RootKind::Global && !loop) {
-        message = name + " points into " + owner + ", which the call to " +
-                  called(end.by) + " may change";
+        message = name + " points into " + owner + ", which " + callTo(end.by) +
+                  " may change";
         note = "called here; take " + name +
                " again after the call, or copy what is needed before it";
         break;
@@ -742,7 +754,7 @@ private:
         message =
             (loop ? "the loop over '" + *loop + "' continues after"
                   : name + " points into what " + owner + " guards, and") +
-            " the call to " + called(end.by) +
+            " " + callTo(end.by) +
             (loop ? ", which may lock again what " + owner +
                         " locks and change it"
                   : " may lock it again and change it");
@@ -751,19 +763,17 @@ private:
                "lock again";
         break;
       }
-      message = loop ? "the loop over '" + *loop +
-                           "' continues after the "
-                           "call to " +
-                           called(end.by) +
+      message = loop ? "the loop over '" + *loop + "' continues after " +
+                           callTo(end.by) +
                            ", which may change "
                            "what " +
                            owner + " owns"
-                     : name + " was taken from " + owner +
-                           " before the call to " + called(end.by) +
-                           ", which may change what " + owner + " owns";
+                     : name + " was taken from " + owner + " before " +
+                           callTo(end.by) + ", which may change what " + owner +
+                           " owns";
       note = "take the borrow again after the call, or declare the "
              "parameter 'const' if " +
-             called(end.by) + " changes nothing";
+             (end.by == nullptr ? "it" : called(end.by)) + " changes nothing";
       break;
     case End::Why::Destroyed:
       message = name + " points into " + owner +
@@ -802,7 +812,7 @@ private:
       // RFC 0053 §1, §6: a call through a pointer to a member function; a
       // virtual call that is not final.
       const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(end.by);
-      std::string the = "the call to " + called(end.by);
+      std::string the = callTo(end.by);
       if (end.by == nullptr)
         the = "the call through a pointer to a member function";
       else if (method != nullptr && method->isVirtual() &&
@@ -832,9 +842,9 @@ private:
           end.by != nullptr && llvm::isa<clang::CXXMethodDecl>(end.by) &&
           llvm::cast<clang::CXXMethodDecl>(end.by)->getOverloadedOperator() ==
               clang::OO_Call;
-      const std::string runs = direct ? "the call of " + callable
-                                      : "the call to " + called(end.by) +
-                                            ", which may call " + callable;
+      const std::string runs =
+          direct ? "the call of " + callable
+                 : callTo(end.by) + ", which may call " + callable;
       // RFC 0053 §1: a callable whose body the function did not write may
       // change what its loans reach.
       const std::string changes =
@@ -852,8 +862,8 @@ private:
       break;
     }
     case End::Why::Characters:
-      message = name + " points at the characters of " + owner +
-                ", which the call to " + called(end.by) + " may have moved";
+      message = name + " points at the characters of " + owner + ", which " +
+                callTo(end.by) + " may have moved";
       note = "called here; take " + name +
              " again after the call, or keep an index into the string";
       break;
@@ -1040,6 +1050,7 @@ private:
             loan.root.field = field;
             loan.depth = 0;
             loan.apart = 0;
+            loan.deeper = false;
           }
           named.add(loan);
         }
@@ -1788,7 +1799,28 @@ private:
     return object(flow, expression).inside(apart);
   }
 
-  [[nodiscard]] static Call describe(const clang::Expr &expression) {
+  /// Amendment 99: the function type a call with no function to name calls:
+  /// through a pointer or a reference to one, or `(object.*member)(...)`.
+  [[nodiscard]] static const clang::FunctionProtoType *
+  calledType(const clang::CallExpr &call) {
+    if (call.getDirectCallee() != nullptr)
+      return nullptr;
+    const clang::Expr *callee = call.getCallee()->IgnoreParens();
+    if (const auto *member = llvm::dyn_cast<clang::BinaryOperator>(callee);
+        member != nullptr && member->isPtrMemOp()) {
+      const auto *to =
+          member->getRHS()->getType()->getAs<clang::MemberPointerType>();
+      return to == nullptr
+                 ? nullptr
+                 : to->getPointeeType()->getAs<clang::FunctionProtoType>();
+    }
+    const clang::QualType type = callee->getType();
+    return type->isPointerType()
+               ? type->getPointeeType()->getAs<clang::FunctionProtoType>()
+               : type->getAs<clang::FunctionProtoType>();
+  }
+
+  [[nodiscard]] Call describe(const clang::Expr &expression) const {
     Call call;
     call.at = expression.getExprLoc();
     llvm::ArrayRef<const clang::Expr *> arguments;
@@ -1806,6 +1838,9 @@ private:
               llvm::dyn_cast<clang::CXXMemberCallExpr>(&plain)) {
         call.method = member->getMethodDecl();
         call.object = member->getImplicitObjectArgument();
+        // (`(object.*&Items::clear)(...)`.)
+        if (call.method == nullptr)
+          call.method = method;
       } else if (llvm::isa<clang::CXXOperatorCallExpr>(plain) &&
                  method != nullptr &&
                  method->isImplicitObjectMemberFunction() &&
@@ -1822,6 +1857,13 @@ private:
                call.callee != nullptr && i < call.callee->getNumParams()
                    ? call.callee->getParamDecl(i)
                    : nullptr});
+    if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(&expression);
+        plain != nullptr && call.callee == nullptr)
+      if (const clang::FunctionProtoType *type = calledType(*plain)) {
+        call.type = type;
+        for (std::size_t i = 0; i < call.arguments.size(); ++i)
+          call.arguments[i].parameter = kinds.parameterOf(ast, *type, i);
+      }
     if (functionObject(call))
       call.functionObject = call.object;
     return call;
@@ -2017,7 +2059,10 @@ private:
         const bool carried = kinds.polymorphicHolder(given) &&
                              !given->isPointerType() &&
                              kinds.polymorphicHolder(type);
-        if (!names && type->isRecordType() && !carried &&
+        // (`std::as_bytes(ints)`.)
+        const bool bytes = call.callee != nullptr && !constructs &&
+                           isLibrary(*call.callee) && namesBytes(type);
+        if (!names && type->isRecordType() && !carried && !bytes &&
             !(given->isPointerType()
                   ? kinds.mayBorrow(type->getAsCXXRecordDecl(),
                                     given->getPointeeType())
@@ -2118,8 +2163,101 @@ private:
                                                   : type)},
            .depth = 0});
     if (names || type->isPointerType())
-      return fit(value, type);
+      value = fit(value, type);
+    // Amendment 98: nothing says where in its arguments the result points.
+    if (!part.has_value() && hidesWhere(call, type))
+      hideWhere(value,
+                names ? ast.getLValueReferenceType(expression->getType())
+                      : type,
+                /*unknown=*/!constructs);
     return value;
+  }
+
+  /// Amendment 98: the loans of `value`, a borrow of type `borrow`, may be
+  /// deeper in their roots, if what the borrow names may be. `unknown`: the
+  /// answer where that is not known.
+  void hideWhere(Value &value, clang::QualType borrow, bool unknown) {
+    Value deeper;
+    for (Loan &loan : value.loans) {
+      const clang::QualType root = rootType(loan.root);
+      loan.deeper = loan.root.except == nullptr &&
+                    (loan.root.kind != RootKind::Global ||
+                     loan.root.variable() != nullptr) &&
+                    (root.isNull() || asBytes(root, borrow) ||
+                     kinds.mayOwn(root, borrow, /*near=*/false, unknown));
+      deeper.add(loan);
+    }
+    value.loans = std::move(deeper.loans);
+  }
+
+  /// `view` is one of bytes, which may be those of any object.
+  [[nodiscard]] bool namesBytes(clang::QualType view) {
+    llvm::SmallVector<clang::QualType, 4> named;
+    return kinds.pureView(view) && kinds.namedBy(view, named) &&
+           llvm::any_of(named, [](clang::QualType each) {
+             return each->isStdByteType();
+           });
+  }
+
+  /// `borrow` names bytes, and an object of type `root` owns none: it is of
+  /// the bytes of something it owns (`std::as_bytes`).
+  [[nodiscard]] bool asBytes(clang::QualType root, clang::QualType borrow) {
+    llvm::SmallVector<clang::QualType, 4> named;
+    return kinds.holdsOwners(root) && kinds.namedBy(borrow, named) &&
+           llvm::any_of(named,
+                        [](clang::QualType each) {
+                          return each->isCharType() || each->isStdByteType() ||
+                                 each->isVoidType();
+                        }) &&
+           !kinds.mayOwn(root, borrow, /*near=*/false);
+  }
+
+  /// Amendment 98: the result of `call` may point deeper into what it is given
+  /// than one step: a function of the program gives it, or a callable that the
+  /// library calls (`std::visit`, `std::views::transform`). An algorithm gives
+  /// a place in the range.
+  /// a place in the range, a constructor keeps what it is given, and what a
+  /// callable holds is asked where it is made and called.
+  [[nodiscard]] bool hidesWhere(const Call &call, clang::QualType type) {
+    if (CxxKinds::anyCallable(type) || kinds.erased(type))
+      return false;
+    if (call.callee == nullptr || !isLibrary(*call.callee))
+      return true;
+    // (`std::make_unique<Reader>(table)`, a `std::optional<Reader>` made from
+    // a table: the program's constructor chooses.)
+    if (standardFunction(call, "makes") ||
+        (llvm::isa<clang::CXXConstructorDecl>(call.callee) &&
+         kinds.runsProgram(type)))
+      return true;
+    if (algorithm(call) || rangeView(type) ||
+        llvm::isa<clang::CXXConstructorDecl>(call.callee))
+      return false;
+    return (call.object != nullptr && callsInside(objectType(call))) ||
+           llvm::any_of(call.arguments, [&](const Call::Argument &argument) {
+             return callsInside(argument.expression->getType());
+           });
+  }
+
+  /// `type` is a callable, a library view that calls one or an iterator of it.
+  [[nodiscard]] static bool callsInside(clang::QualType type,
+                                        unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    if (CxxKinds::anyCallable(type) || type->isFunctionType() ||
+        type->isFunctionPointerType() || type->isMemberPointerType())
+      return true;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !rangeOrIterator(type) || depth > 8)
+      return false;
+    if (const auto *view =
+            llvm::dyn_cast<clang::CXXRecordDecl>(record->getDeclContext()))
+      record = view;
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+    return specialization != nullptr &&
+           llvm::any_of(CxxKinds::typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return callsInside(argument, depth + 1);
+                        });
   }
 
   /// The objects a value of `type` (a reference, a pointer, a view) lets its
@@ -2318,7 +2456,7 @@ private:
                          });
       invalidate(flow, fit(points(flow, argument.expression), named.front()),
                  plain ? Ends::Itself : Ends::Into, End::Why::Called, call.at,
-                 call.callee);
+                 call.callee, nullptr, nullptr, named.front());
       if (fills)
         return;
     }
@@ -2676,11 +2814,37 @@ private:
     return kinds.holdsErased(type);
   }
 
+  /// Amendment 98: whether a change of `object`, of `type` (if it is known),
+  /// ends `loan`, held in a local of type `borrow`, which came out of a call
+  /// that does not say how deep it is in its root: if the object can own what
+  /// the borrow names.
+  [[nodiscard]] bool endsDeeper(const Loan &loan, const Loan &object, Ends ends,
+                                clang::QualType type, clang::QualType borrow) {
+    // (What is reached through a view, at the place it is known to be at, is
+    // what the view points at.)
+    if (!loan.deeper || (type.isNull() && loan == object) ||
+        ends == Ends::Nothing || object.root.kind == RootKind::Guard ||
+        object.root.except != nullptr)
+      return false;
+    if (type.isNull())
+      type = rootType(object.root);
+    if (type.isNull())
+      type = rootType(loan.root);
+    return type.isNull() ||
+           (kinds.holdsOwners(type) && !rootType(loan.root).isNull() &&
+            asBytes(rootType(loan.root), borrow)) ||
+           kinds.mayOwn(type, borrow,
+                        /*near=*/ends == Ends::Elements ||
+                            ends == Ends::Itself);
+  }
+
+  /// `type`: of the objects, where it is known.
   void
   invalidate(Flow &flow, const Value &objects, Ends ends, End::Why why,
              clang::SourceLocation at, const clang::NamedDecl *by,
              const clang::Expr *with = nullptr,
-             llvm::function_ref<bool(const clang::VarDecl &)> only = nullptr) {
+             llvm::function_ref<bool(const clang::VarDecl &)> only = nullptr,
+             clang::QualType type = {}) {
     const bool byOwn = ofObject && ofClass(by);
     if (observed != nullptr)
       for (const Loan &loan : objects.loans) {
@@ -2698,7 +2862,8 @@ private:
           if (const MemberFacts::Change change{.object = loan,
                                                .ends = ends,
                                                .empty = flow.empty,
-                                               .byOwn = byOwn};
+                                               .byOwn = byOwn,
+                                               .type = type};
               !llvm::is_contained(observed->changes, change))
             observed->changes.push_back(change);
       }
@@ -2708,7 +2873,7 @@ private:
         fills(flow, loan.root);
     const bool change = why == End::Why::Changed || why == End::Why::Called ||
                         why == End::Why::Reached || why == End::Why::Runs;
-    endsKept(flow, objects, ends, why, at, by);
+    endsKept(flow, objects, ends, why, at, by, type);
     for (auto &[variable, borrow] : flow.borrows) {
       if (borrow.end.why != End::Why::None ||
           llvm::is_contained(objects.through, variable) ||
@@ -2729,6 +2894,7 @@ private:
           return loan.root.overlaps(object.root) &&
                  !(named && object.root.field != nullptr) &&
                  (ended(loan, object, ends) ||
+                  endsDeeper(loan, object, ends, type, typeOf(*variable)) ||
                   (loan.depth == object.depth &&
                    throughNamed(object, *variable, why))) &&
                  (ends != Ends::Iterators ||
@@ -2798,7 +2964,8 @@ private:
   /// Amendment 88: what a parameter gave the object is ended by the changes the
   /// unit sees: by the library, an assignment, or a member function it read.
   void endsKept(Flow &flow, const Value &objects, Ends ends, End::Why why,
-                clang::SourceLocation at, const clang::NamedDecl *by) {
+                clang::SourceLocation at, const clang::NamedDecl *by,
+                clang::QualType type) {
     const auto *callee = llvm::dyn_cast_or_null<clang::FunctionDecl>(by);
     if (flow.kept.empty() || why != End::Why::Changed ||
         (callee != nullptr && !isLibrary(*callee) &&
@@ -2811,7 +2978,8 @@ private:
       for (const Loan &object : objects.loans)
         if (llvm::any_of(borrow.loans, [&](const Loan &loan) {
               return loan.root.overlaps(object.root) &&
-                     ended(loan, object, ends);
+                     (ended(loan, object, ends) ||
+                      endsDeeper(loan, object, ends, type, field->getType()));
             })) {
           borrow.end = {.why = why,
                         .at = at,
@@ -2825,9 +2993,10 @@ private:
 
   /// What the member function `call` calls changes of its object.
   void changeObject(Flow &flow, const Value &changed, Ends ends,
-                    const Call &call) {
+                    const Call &call, clang::QualType type) {
     ofObject = true;
-    invalidate(flow, changed, ends, End::Why::Changed, call.at, call.method);
+    invalidate(flow, changed, ends, End::Why::Changed, call.at, call.method,
+               nullptr, nullptr, type);
     ofObject = false;
   }
   bool ofObject = false;
@@ -3123,6 +3292,7 @@ private:
         loan.root.except = part.root.except;
       }
       loan.apart |= static_cast<std::uint8_t>(part.apart << loan.depth);
+      loan.deeper |= part.deeper;
       loan.depth = std::min(loan.depth + part.depth, Loan::Deepest);
       value.add(loan);
     }
@@ -4118,6 +4288,14 @@ private:
   [[nodiscard]] Value stored(const Flow &flow, const Call::Argument &argument,
                              const Call *into = nullptr) {
     Value value = storedBy(flow, argument, into);
+    // Amendment 98: `readers.emplace_back(table)`.
+    if (const clang::QualType given = argument.expression->getType();
+        into != nullptr && into->object != nullptr && into->callee != nullptr &&
+        isLibrary(*into->callee) && argument.parameter != nullptr &&
+        argument.parameter->getType()->isReferenceType() &&
+        !given->isPointerType() && !kinds.tracked(given) &&
+        kinds.runsProgram(objectType(*into)))
+      hideWhere(value, objectType(*into), /*unknown=*/false);
     if (into == nullptr || into->object == nullptr || value.loans.empty() ||
         !positionOf(objectType(*into)->getAsCXXRecordDecl(),
                     argument.expression->getType().getNonReferenceType()))
@@ -5421,6 +5599,21 @@ private:
                         });
   }
 
+  /// Amendment 100: `into`, a member of this function's object, hides that it
+  /// keeps a view of type `given`: one that erases what it holds, in a class
+  /// that nothing else says borrows (or a callable, which `keepsSomewhere`
+  /// says keeps none).
+  [[nodiscard]] bool hidesKept(clang::QualType into, clang::QualType given) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&enclosing());
+    if (method == nullptr || into.isNull() || given->isReferenceType() ||
+        !kinds.pureView(given) || kinds.erased(given) || kinds.view(into) ||
+        !kinds.holdsErased(into))
+      return false;
+    const clang::QualType object = ast.getCanonicalTagType(method->getParent());
+    return !kinds.tracked(object) || (CxxKinds::anyCallable(into) &&
+                                      !kinds.keepsSomewhere(object, given));
+  }
+
   /// §7: a view stored where it outlives the function's locals, or in the
   /// object it points into. `into`: the type of what it is stored in.
   /// `pointer`: it is stored as a plain pointer, which the rule of kept
@@ -5512,6 +5705,24 @@ private:
       // captured may hold borrows of the caller's locals.
       if (keepsReceived(loan, at, where))
         return;
+      // Amendment 100: a view given, in what hides what it holds: no caller
+      // sees that the object keeps it. (A constructor may be run by a function
+      // of the library, `std::make_unique`, whose parameters say nothing.)
+      if (const bool made = llvm::isa<clang::CXXConstructorDecl>(&function);
+          parameter != nullptr && toThis && ownLocal(*parameter) &&
+          hidesKept(into, parameter->getType()) &&
+          (made || !keeps(parameter))) {
+        error(at, rule::Escape,
+              where + " would keep a borrow of the parameter " +
+                  nameOf(loan.root) + ", which its type does not show",
+              at,
+              std::string("store a copy that owns its data, or ") +
+                  (made ? "keep the view in a member of its own, which the "
+                          "type of the object shows"
+                        : "declare the parameter WEAVEC_ESCAPES, so that "
+                          "callers see that what they pass is kept"));
+        return;
+      }
       // What a function gives a lambda, no caller sees kept in a member of
       // the object the lambda captured.
       if (viewTarget && toThis && writtenAs != nullptr &&
@@ -8041,6 +8252,12 @@ private:
     return nullptr;
   }
 
+  /// The type of the borrow that a parameter bound to `given` is.
+  [[nodiscard]] clang::QualType borrowed(const clang::Expr *given) const {
+    const clang::QualType type = given->getType();
+    return given->isGLValue() ? ast.getLValueReferenceType(type) : type;
+  }
+
   /// RFC 0043 §5's rule, and the callable a library function is given.
   /// True for an error.
   bool alias(const Flow &flow, const Call &call, const Value *target,
@@ -8098,6 +8315,10 @@ private:
         value = points(flow, expression);
         if (given->isPointerType())
           place = given->getPointeeType();
+      } else if (argument.parameter != nullptr && expression->isGLValue() &&
+                 kinds.pureView(argument.parameter->getType())) {
+        // (`std::invoke` converts a string to a view of it.)
+        value = object(flow, expression).inside();
       }
       passed.push_back({.value = value,
                         .changer = changedBy(call, argument) != Change::Nothing,
@@ -8219,15 +8440,18 @@ private:
             // something (not two members under one guard).
             if (mine.root.kind != RootKind::Guard &&
                 (mine.root.field != nullptr || !lasting(theirs)) &&
-                ((theirs.depth > mine.depth &&
+                (((theirs.depth > mine.depth ||
+                   (!changer.place.isNull() &&
+                    endsDeeper(theirs, mine, Ends::Into, changer.place,
+                               borrowed(other.expression)))) &&
                   mine.root.overlaps(theirs.root) &&
                   !leavesMember(call, changer.parameter, changer.place, mine,
                                 theirs)) ||
                  (theirs.depth == 0 && mine.depth == 0 &&
                   (mine.root == theirs.root ||
                    !apart(changer, mine, other, theirs))))) {
-              const bool below =
-                  theirs.depth > mine.depth || mine.root == theirs.root;
+              const bool below = theirs.depth > mine.depth || theirs.deeper ||
+                                 mine.root == theirs.root;
               const char *how =
                   theirs.root.field != nullptr ? " is a part of " : " holds ";
               if (below)
@@ -12622,18 +12846,42 @@ private:
     return true;
   }
 
+  /// Amendment 100: an object of `type` keeps nothing of `given`, an argument
+  /// of `call`, of a member function through a pointer to it: a view, which it
+  /// has no place for (amendment 89), or a callable taken by reference.
+  [[nodiscard]] bool nowhereIn(clang::QualType type, const clang::Expr &given,
+                               const std::optional<Call> &call) {
+    const clang::ParmVarDecl *parameter = nullptr;
+    if (call.has_value())
+      for (const Call::Argument &each : call->arguments)
+        if (each.expression == &given)
+          parameter = each.parameter;
+    if (keeps(parameter))
+      return false;
+    const clang::QualType view =
+        parameter != nullptr && !parameter->getType()->isReferenceType()
+            ? parameter->getType()
+            : given.getType();
+    if (CxxKinds::anyCallable(view))
+      return parameter != nullptr && parameter->getType()->isReferenceType();
+    return kinds.pureView(view) && !kinds.erased(view) &&
+           !kinds.writesThrough(view) && !kinds.keepsSomewhere(type, view);
+  }
+
   /// Amendment 68: a member function of the program called through a pointer to
   /// it, on `target`, an object of `type`, may store the views it is `given`
   /// there (or those made from an owner that the library `forwards` to it).
   void storesByMember(Flow &flow, const Value &target, clang::QualType type,
                       llvm::ArrayRef<const clang::Expr *> given,
                       clang::SourceLocation at, const std::string &where,
-                      bool forwards) {
+                      bool forwards, const std::optional<Call> &call) {
     if (!kinds.tracked(type) || onlyPolymorphic(type))
       return;
     Value lent;
     for (const clang::Expr *each : given)
-      if (kinds.tracked(each->getType()))
+      if (nowhereIn(type, *each, call))
+        continue;
+      else if (kinds.tracked(each->getType()))
         lent.add(points(flow, each));
       else if (forwards && each->isGLValue() &&
                couldName(type, each->getType()))
@@ -12643,6 +12891,119 @@ private:
     keepWithin(flow, target, lent);
     if (outside(target))
       storedOutside(target, lent, at, where, /*viewTarget=*/false, type);
+  }
+
+  /// Amendment 99: `call`, of a member function through a pointer to it, may
+  /// change what its object owns.
+  [[nodiscard]] bool throughMember(const Call &call) {
+    if (call.object == nullptr || call.method != nullptr ||
+        call.type == nullptr)
+      return false;
+    return call.type->isConst() ? kinds.mutableOwners(objectType(call))
+                                : kinds.holdsOwners(objectType(call));
+  }
+
+  /// Amendment 99: the call that a call of the library makes with what it is
+  /// given, where a type says which: `std::invoke(f, a, b)`, of a pointer to a
+  /// function or a member function or of a callable with one call operator, and
+  /// a call of what `std::mem_fn` made.
+  [[nodiscard]] std::optional<Call> passedOn(const Call &call) {
+    if (call.callee == nullptr || !isLibrary(*call.callee) ||
+        call.functionObject != nullptr ||
+        llvm::isa<clang::CXXConstructorDecl>(call.callee))
+      return std::nullopt;
+    const llvm::ArrayRef<Call::Argument> given = call.arguments;
+    const auto made =
+        [&](const clang::FunctionProtoType *type, bool member,
+            llvm::ArrayRef<Call::Argument> with) -> std::optional<Call> {
+      if (type == nullptr || with.empty())
+        return std::nullopt;
+      Call inner;
+      inner.at = call.at;
+      inner.type = type;
+      if (member) {
+        inner.object = with.front().expression;
+        const clang::CXXRecordDecl *record =
+            objectType(inner)->getAsCXXRecordDecl();
+        // (Not a `std::reference_wrapper`, or a smart pointer.)
+        if (record == nullptr || isLibrary(*record))
+          return std::nullopt;
+        with = with.drop_front();
+      }
+      for (std::size_t i = 0; i < with.size(); ++i)
+        inner.arguments.push_back(
+            {.expression = with[i].expression,
+             .parameter = kinds.parameterOf(ast, *type, i)});
+      return inner;
+    };
+    if (call.object != nullptr) {
+      const auto *held =
+          llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+              objectType(call)->getAsCXXRecordDecl());
+      if (held == nullptr || !isLibrary(*held) || call.method == nullptr ||
+          call.method->getOverloadedOperator() != clang::OO_Call)
+        return std::nullopt;
+      const llvm::SmallVector<clang::QualType, 4> parts =
+          CxxKinds::typeArguments(*held);
+      const auto *member =
+          parts.size() == 1 ? parts.front()->getAs<clang::MemberPointerType>()
+                            : nullptr;
+      return member == nullptr ? std::nullopt
+                               : made(member->getPointeeType()
+                                          ->getAs<clang::FunctionProtoType>(),
+                                      /*member=*/true, given);
+    }
+    for (std::size_t i = 0; i < given.size(); ++i) {
+      const clang::QualType type = given[i].expression->getType();
+      const auto *member = type->getAs<clang::MemberPointerType>();
+      const clang::FunctionProtoType *called = nullptr;
+      if (member != nullptr)
+        called = member->getPointeeType()->getAs<clang::FunctionProtoType>();
+      else if (type->isFunctionPointerType())
+        called = type->getPointeeType()->getAs<clang::FunctionProtoType>();
+      else if (type->isFunctionType())
+        called = type->getAs<clang::FunctionProtoType>();
+      else if (const clang::CXXMethodDecl *only = onlyCallOperator(type))
+        called = only->getType()->getAs<clang::FunctionProtoType>();
+      else
+        continue;
+      const auto rest = given.drop_front(i + 1);
+      if (!llvm::all_of(rest, [](const Call::Argument &each) {
+            return each.parameter != nullptr && forwards(*each.parameter);
+          }))
+        return std::nullopt;
+      return made(called, member != nullptr, rest);
+    }
+    return std::nullopt;
+  }
+
+  /// What `call`, of the library, may change of `argument`, which it gives to
+  /// the call `inner`; of that one's object, `effects` says it.
+  [[nodiscard]] Change changedWithin(const Call &call, const Call &inner,
+                                     const Call::Argument &argument) {
+    if (argument.expression == inner.object)
+      return Change::Nothing;
+    const auto *given =
+        llvm::find_if(inner.arguments, [&](const Call::Argument &each) {
+          return each.expression == argument.expression;
+        });
+    return given == inner.arguments.end() ? changedBy(call, argument)
+                                          : changedBy(inner, *given);
+  }
+
+  /// The call operator of a class that has one, which is no template.
+  [[nodiscard]] static const clang::CXXMethodDecl *
+  onlyCallOperator(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return nullptr;
+    const auto found = record->lookup(
+        record->getASTContext().DeclarationNames.getCXXOperatorName(
+            clang::OO_Call));
+    return found.isSingleResult()
+               ? llvm::dyn_cast<clang::CXXMethodDecl>(found.front())
+               : nullptr;
   }
 
   /// The class whose member function, not `const`, a library type calls: a
@@ -12692,6 +13053,7 @@ private:
     llvm::SmallVector<const clang::Expr *, 4> given;
     for (const Call::Argument &argument : call.arguments)
       given.push_back(argument.expression);
+    const std::optional<Call> passes = passedOn(call);
     const auto store = [&](llvm::ArrayRef<const clang::Expr *> rest,
                            clang::QualType type) {
       if (rest.empty() || !on(rest.front(), type))
@@ -12701,7 +13063,7 @@ private:
                                ? pointee(flow, object)
                                : this->object(flow, object);
       storesByMember(flow, target, type, rest.drop_front(), call.at,
-                     spell(object, ast), /*forwards=*/true);
+                     spell(object, ast), /*forwards=*/true, passes);
       return true;
     };
     if (call.object != nullptr && call.method != nullptr &&
@@ -12709,7 +13071,7 @@ private:
       const clang::QualType type = memberCalled(objectType(call));
       if (!type.isNull() && !store(given, type))
         storesByMember(flow, points(flow, call.object), type, given, call.at,
-                       spell(call.object, ast), /*forwards=*/true);
+                       spell(call.object, ast), /*forwards=*/true, passes);
       return;
     }
     for (std::size_t i = 0; i + 1 < given.size(); ++i)
@@ -12988,7 +13350,7 @@ private:
           for (const Call::Argument &argument : call.arguments)
             given.push_back(argument.expression);
           storesByMember(flow, target, type, given, call.at, spell(of, ast),
-                         /*forwards=*/false);
+                         /*forwards=*/false, call);
         }
         if (changes && !constant)
           owners(target, call.at, spell(of, ast), nullptr, of, type);
@@ -13588,9 +13950,17 @@ private:
          (changing(call) && kinds.runsProgram(objectType(call)) &&
           !kinds.onlySteps(objectType(call)))))
       referred = deepen(flow, viewOf(flow, target));
-    const bool conflicts =
+    bool conflicts =
         alias(flow, call, call.object != nullptr ? &target : nullptr,
-              targetChanges, starts, facts, before);
+              targetChanges || throughMember(call), starts, facts, before);
+    const std::optional<Call> passes = starts ? std::nullopt : passedOn(call);
+    const Value passesObject = passes.has_value() && passes->object != nullptr
+                                   ? objectOf(flow, *passes)
+                                   : Value{};
+    if (!conflicts && passes.has_value())
+      conflicts = alias(flow, *passes,
+                        passes->object != nullptr ? &passesObject : nullptr,
+                        throughMember(*passes), starts, std::nullopt, before);
     // (What was just reported, a loop that keeps a callback that names it, is
     // not reported again where the loop is used.)
     const auto alreadySaid = [&](const Loan &loan) {
@@ -13800,9 +14170,10 @@ private:
           runsOwn(call) ? factsOf(call) : std::nullopt;
       if (own.has_value()) {
         for (const MemberFacts::Change &change : own->changes)
-          changeObject(flow, placed(target, change.object), change.ends, call);
+          changeObject(flow, placed(target, change.object), change.ends, call,
+                       change.type);
       } else {
-        changeObject(flow, target, Ends::Into, call);
+        changeObject(flow, target, Ends::Into, call, objectType(call));
       }
       if (runsOwn(call) && (target.reference || target.shared) &&
           (!own.has_value() || !own->changes.empty()))
@@ -13820,16 +14191,18 @@ private:
           CxxKinds::memberIs(*call.method, pointerType(call), "rehashes");
       if (facts.has_value()) {
         for (const MemberFacts::Change &change : facts->changes)
-          changeObject(flow, placed(target, change.object), change.ends, call);
+          changeObject(flow, placed(target, change.object), change.ends, call,
+                       change.type);
       } else if (rehashes ||
                  CxxKinds::memberIs(*call.method, pointerType(call), "adds")) {
         invalidate(flow, target, rehashes ? Ends::Iterators : Ends::Nothing,
-                   End::Why::Changed, call.at, call.method);
+                   End::Why::Changed, call.at, call.method, nullptr, nullptr,
+                   objectType(call));
       } else if (!knownEmpty(call, *expression)) {
         changeObject(flow, target,
                      onlyMoves(*call.method, pointerType(call)) ? Ends::Elements
                                                                 : Ends::Into,
-                     call);
+                     call, objectType(call));
       }
     }
     if (!referred.loans.empty())
@@ -13848,6 +14221,15 @@ private:
             insert(flow, call, *argument.expression, argument.expression);
     }
     lendsCallables(flow, call);
+    // Amendment 99: a member function that the library calls changes its
+    // object.
+    if (passes.has_value() && throughMember(*passes)) {
+      if (!passes->type->isConst())
+        owners(passesObject, call.at, spell(passes->object, ast), call.callee,
+               passes->object, objectType(*passes));
+      invalidate(flow, passesObject, Ends::Into, End::Why::Called, call.at,
+                 call.callee, nullptr, nullptr, objectType(*passes));
+    }
     // §6, rule 3: what a call may change through its parameters.
     for (const Call::Argument &argument : call.arguments) {
       const clang::Expr *given = argument.expression;
@@ -13927,7 +14309,9 @@ private:
       // RFC 0053 §5: one the callee may assign, owners or not (an out
       // parameter of a `std::optional` of a reference wrapper).
       outInto(flow, call, argument);
-      const Change change = changedBy(call, argument);
+      const Change change = passes.has_value()
+                                ? changedWithin(call, *passes, argument)
+                                : changedBy(call, argument);
       if (change == Change::Nothing || movedFrom(given).has_value())
         continue;
       Value objects = given->getType()->isPointerType() ? pointee(flow, given)
@@ -13962,7 +14346,8 @@ private:
                                            mine, theirs);
                      });
                    });
-          });
+          },
+          change == Change::Elements ? clang::QualType() : place);
     }
     // RFC 0052 §4.1 (D4): a view a function of the program is given may
     // change what it points to, whatever the view's own `const`; so may a
@@ -14205,7 +14590,8 @@ private:
       return;
     invalidate(flow, object(flow, part),
                kinds.movesPlainly(part->getType()) ? Ends::Itself : Ends::Into,
-               End::Why::Moved, given->getExprLoc(), nullptr, part);
+               End::Why::Moved, given->getExprLoc(), nullptr, part, nullptr,
+               part->getType());
   }
 
   /// Amendment 21: reading through an iterator that moves its elements (the
@@ -14221,7 +14607,8 @@ private:
         return;
       invalidate(flow, fit(points(flow, given), named.front()),
                  kinds.movesPlainly(named.front()) ? Ends::Itself : Ends::Into,
-                 End::Why::Moved, call.at, nullptr, given);
+                 End::Why::Moved, call.at, nullptr, given, nullptr,
+                 named.front());
     };
     if (call.object != nullptr && call.method != nullptr &&
         (call.method->getOverloadedOperator() == clang::OO_Star ||
@@ -15823,7 +16210,8 @@ private:
               .object = {.root = {.kind = RootKind::This, .field = field},
                          .depth = 0},
               .ends = Ends::Into,
-              .empty = flow.empty};
+              .empty = flow.empty,
+              .type = field->getType()};
           llvm::any_of(field->getParent()->fields(),
                        [&](const clang::FieldDecl *before) {
                          return before->getFieldIndex() <

@@ -1500,6 +1500,47 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     known by name (`owner-moved`). Such a move now ends what points into the
     member, and any other reference to the object, but not the parameter.
     (`test/Safe/cxx-moved-members.cpp`)
+98. **How deep a result is (RFC 0052 §3).** What a function returned was one
+    step inside the argument it could point into. `std::span<const int>
+    row(const std::map<int, std::vector<int>> &m, int k)` points two steps in,
+    so `m[1].push_back(4)`, a change one step in, did not end it, and the span
+    was read after its vector moved: an accepted use after free. So did a
+    reference, a `std::unique_ptr` of an object with such a view in it, and a
+    reference that a callable of `std::views::transform` gave. The loans of
+    such a result (of a function of the program whose body does not say where
+    it points, of a constructor of the program, by whatever function of the
+    library it is run, and of a view that calls something) now say that they
+    may be deeper, if the root can own what the result names. A change of an
+    object in the same root, at any depth, then ends the borrow if the object
+    can own, by its type, what the borrow names: `rows[0].name += "x"` ends a
+    `std::string_view` that `nameOf(table, 1)` gave, and neither a `Row &` nor,
+    if it changes `cells`, the view. The changes that `facts` lists have their
+    types with them.
+
+    `std::as_bytes(ints)` gave a view of nothing, because bytes are no `int`: a
+    view of `std::byte` made by the library now points where its argument does.
+    (`test/Safe/cxx-results-deep.cpp`)
+99. **Calls through a pointer (RFC 0044 §6).** A call through a pointer to a
+    function had no parameters, so that nothing it was given was changed, moved
+    or asked about: `f(names); use(first);`, where `f` is a `void
+    (*)(std::vector<std::string> &)`, was accepted, and `f(names,
+    names.front())` too. A parameter is now made from the function type for
+    each argument. A call `(this->*handler)(items_.front())` is `call-alias` as
+    `clear(items_.front())` is, if the type of the member function is not
+    `const`; and the calls that `std::invoke` and what `std::mem_fn` made pass
+    on, to a pointer or a callable with one call operator, are read as these
+    calls. What such a call changes of its arguments is what its type says, not
+    everything. (`test/Safe/cxx-called-through-pointers.cpp`)
+100. **A view kept where nothing shows it (§7).** A member function that stored
+    a `std::string_view` parameter in a `std::any`, or in a `std::function` by
+    a functor or a binder that holds it, was accepted, and its callers saw
+    nothing: only a lambda that captured one was `escape`. All are now, unless
+    the parameter says `WEAVEC_ESCAPES`. With that, an object has no place for
+    a view (amendment 89) in a callable of its own: a class with a
+    `std::function` and a stream keeps nothing of the `std::string_view` its
+    handlers are given, called by name or through a pointer, where the fix was
+    to declare that the caller's string escapes.
+    (`test/Safe/cxx-kept-hidden.cpp`)
 
 ## Measured gates
 
