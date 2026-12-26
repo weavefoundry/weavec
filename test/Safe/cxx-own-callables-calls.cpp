@@ -398,13 +398,13 @@ struct List {
   int no122() {
     int &r = v[0]->items[0];
     v[0]->one();
-    return r; // expected-error {{'r' points into 'v', which 'operator->' may have changed [weavec-safe:stale-borrow]}}
+    return r; // expected-error {{'r' was taken from 'v' before the call of 'this->v[0]->one', which may change what 'this->v[0]->one' holds, 'v' [weavec-safe:stale-borrow]}}
   }
   int no123() {
     int &r = v[0]->items[0];
     for (auto &p : v)
       p->look();
-    return r; // expected-error {{'r' points into 'v', which 'operator->' may have changed [weavec-safe:stale-borrow]}}
+    return r; // expected-error {{'r' was taken from 'v' before the call to 'look', which may call 'p', which may change what 'p' holds, 'v' [weavec-safe:stale-borrow]}}
   }
 };
 } // namespace calls
@@ -425,7 +425,7 @@ struct User {
   int no1() {
     int &r = a->v[0];
     a->go(); // expected-error {{'this->a' is reached through a 'std::shared_ptr', and 'go' may change what it owns [weavec-safe:owner-path]}}
-    return r; // expected-error {{'r' points into 'a', which 'operator->' may have changed [weavec-safe:stale-borrow]}}
+    return r; // expected-error {{'r' was taken from 'a' before the call to 'go', which may call 'this->a', which may change what 'this->a' holds, 'a' [weavec-safe:stale-borrow]}}
   }
   int no2() {
     int &r = p->v[0];
@@ -455,7 +455,7 @@ struct User {
 int no6(const std::unique_ptr<A> &a) {
   const int &r = a->v[0];
   a->go();
-  return r; // expected-error {{'r' points into 'a', which 'operator->' may have changed [weavec-safe:stale-borrow]}}
+  return r; // expected-error {{'r' was taken from 'a' before the call to 'go', which may call 'a', which may change what 'a' holds, 'a' [weavec-safe:stale-borrow]}}
 }
 int ok7(A &a, const std::vector<int> &v) {
   a.go();

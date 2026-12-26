@@ -1573,6 +1573,18 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     longer `__begin2`.
 
     Tests: `test/Safe/cxx-view-loops.cpp`.
+102. **`mutable` parts and the library's `const` functions (§7).** A call of a
+    `const` member function of a class with a `mutable` owner ends the caller's
+    borrows into the object. A library class has one if an element does, so
+    that `for (int next : tasks_[task].dependents) submit(shared_from_this(),
+    next);` ended where the class has a `mutable` member of its own
+    (`std::enable_shared_from_this<Run>` names `Run`), and `for (const Run &run
+    : runs)` in a `const` function ended at its own `begin()`. A `const` member
+    function of the library changes such a part only by calling a function of
+    the element's, so one that calls none (amendment 54's, those of a smart
+    pointer, and those of a class the table calls `shareable`) leaves the
+    borrows. One that compares, hashes or copies elements ends them as before.
+    Test: `test/Safe/cxx-mutable-elements.cpp`.
 
 ## Measured gates
 

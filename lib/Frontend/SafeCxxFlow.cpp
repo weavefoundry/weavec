@@ -3920,6 +3920,18 @@ private:
     return expression;
   }
 
+  /// Amendment 102: a `const` member function of the library calls none of its
+  /// elements' member functions, which may change what is `mutable` in them:
+  /// a container's `begin()` and `size()`, and all of those of a pointer to an
+  /// object, and of the base an object finds its own by.
+  [[nodiscard]] bool runsNoElement(const Call &call) {
+    if (!isLibrary(*call.method))
+      return false;
+    const clang::QualType type = objectType(call);
+    return onlyReaches(call) || CxxKinds::tableIs(type, "apart") ||
+           CxxKinds::tableIs(type, "shareable");
+  }
+
   [[nodiscard]] bool changing(const Call &call) {
     return call.method != nullptr && !call.method->isConst() &&
            !call.method->isStatic() &&
@@ -14363,7 +14375,7 @@ private:
     // object end (`owner-path` is not asked of it).
     if (call.object != nullptr && call.method != nullptr &&
         call.method->isConst() && !call.method->isStatic() &&
-        kinds.mutableOwners(objectType(call))) {
+        kinds.mutableOwners(objectType(call)) && !runsNoElement(call)) {
       // (What runs callables that captured the object, its body says.)
       const std::optional<MemberFacts> own =
           runsOwn(call) ? factsOf(call) : std::nullopt;
