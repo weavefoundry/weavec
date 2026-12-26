@@ -7782,6 +7782,17 @@ private:
     }
     return nullptr;
   }
+  /// Amendment 104: `loan` is a member, of `type`, of the object `change` is
+  /// of, and owns nothing: it is where it was after the object has changed.
+  [[nodiscard]] bool staysInside(clang::QualType type, const Loan &loan,
+                                 const Loan &change) {
+    return !type.isNull() && loan.root.field != nullptr &&
+           change.root.field == nullptr && loan.root.kind == change.root.kind &&
+           loan.depth == 0 && change.depth == 0 &&
+           loan.root.beyond == change.root.beyond && !kinds.holdsOwners(type) &&
+           !kinds.tracked(type);
+  }
+
   /// RFC 0049, amendment 24: the parameter that takes the place of a
   /// callable's capture of the object `changer`, which `call` may change: the
   /// callback of an event loop is given the loop.
@@ -7791,7 +7802,8 @@ private:
     clang::QualType type = changer.getType();
     if (type->isPointerType())
       type = type->getPointeeType();
-    const std::string object = shownType(type.getUnqualifiedType(), ast) + " &";
+    const std::string object = (type.isConstQualified() ? "const " : "") +
+                               shownType(type.getUnqualifiedType(), ast) + " &";
     const bool member = &changer == call.object;
     const std::string runner =
         member ? typeName(type) + " calls it with '*this'"
@@ -7827,7 +7839,8 @@ private:
       return note.append(")>', and ").append(runner);
     }
     note += ", and let ";
-    note += member ? called(call.callee) + " call it with '*this'" : runner;
+    note += called(call.callee) + " call it with " +
+            (member ? "'*this'" : spell(&changer, ast));
     return note;
   }
 
@@ -8454,7 +8467,9 @@ private:
                 change.root.kind != RootKind::Guard &&
                 (closure || at >= own || loan.root.except != nullptr
                      ? loan.depth > change.depth
-                     : loan.depth >= change.depth)) {
+                     : loan.depth >= change.depth) &&
+                (closure || at >= own ||
+                 !staysInside(other.place, loan, change))) {
               if (which >= changed && !closure && at < own &&
                   !other.place.isNull() &&
                   outlasts(call, callable.parameter, *callable.expression,

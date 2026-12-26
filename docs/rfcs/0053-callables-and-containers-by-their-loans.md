@@ -1596,6 +1596,25 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     long as any of them says more than in the round before; then all of them
     are known. The work is the number of functions times that of the rounds.
     Test: `test/Safe/cxx-mutual-calls.cpp`.
+104. **Which classes keep callables that capture their object (amendment 83).**
+    An object that is not copied may keep a callable that captured `this`, and
+    a call of one that it keeps then changes the object. Such a class was one
+    with any lambda that captures `this`, and so a command with a
+    `std::function` given by its constructor, whose `const` function passes
+    `[this](const RowView &row) { return keep_(row); }` with a member of its
+    own, was `call-alias`: that lambda was the only one. A `const` member
+    function stores nothing in a member that is not `mutable` (and a `mutable`
+    one never keeps such a callable), so neither its lambdas nor its missing
+    body count. A copy of a `std::function` that somebody else made still
+    captures nothing of the object (RFC 0052 §5.3).
+
+    And what is passed beside such a callable may be a member that owns
+    nothing, such as a pair of numbers: it is where it was however the object
+    changes, so passing it by reference is no `call-alias`. A member that owns
+    something, and an element of one, are.
+
+    The note that proposes a parameter in place of the capture keeps the
+    object's `const` and its grammar. Test: `test/Safe/cxx-kept-by-const.cpp`.
 
 ## Measured gates
 

@@ -2156,7 +2156,8 @@ public:
 
   /// Whether a lambda in a member function of `record` captures `this`, or one
   /// may in a function the unit does not have the body of: only such a
-  /// lambda is kept in a member of its own object.
+  /// lambda is kept in a member of its own object. (Not in a `const` one,
+  /// which stores nothing in a member: amendment 104.)
   [[nodiscard]] bool capturesSelf(const clang::CXXRecordDecl &record) {
     const auto [found, inserted] =
         selfCaptures.try_emplace(record.getCanonicalDecl(), false);
@@ -2180,6 +2181,9 @@ public:
     const auto may = [&](const clang::FunctionDecl &written) {
       if (written.isImplicit() || written.isDeleted() ||
           written.isDefaulted() || written.isPureVirtual())
+        return false;
+      if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&written);
+          method != nullptr && method->isConst())
         return false;
       const clang::FunctionDecl *defined = nullptr;
       if (!written.hasBody(defined)) {
