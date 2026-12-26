@@ -1640,6 +1640,107 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     or beside it, is `call-alias`. A function whose body the unit has and which
     calls none of them ends nothing, and neither does a lambda that uses only
     the other members. Test: `test/Safe/cxx-polymorphic-named.cpp`.
+107. **What the members of an object may do to one another (§5, §6).** Found by
+    writing a build tool of 5,000 lines in Safe C++ (a graph, a scanner, a
+    writer, observers), where these were most of the errors on correct code:
+    - *A polymorphic object the function was handed.* What a class derived from
+      it might hold was taken to be in it: a `const FileSystem &` member made
+      each call of `scan.visit(1)` one that could change anything that `scan`
+      refers to, and a `std::ostream &` a loop over a `const Graph &` one that
+      `add` ends. Of an object that a parameter or a member refers to, the
+      function knows no more than its class says, and neither did its caller
+      when it made it from borrows that it still has (§6); its class is
+      what is read. One that the function made itself, or was given back by a
+      call, is judged by what it was made from, as before.
+    - *A struct of references.* `struct Context { const Graph &graph;
+      FileSystem &files; };` is how a program passes several things at once. A
+      change through one reference member of a parameter ended borrows of what
+      the others refer to. The members are apart if a change through the one can
+      end, by their types, nothing of the other, or if whoever made the struct
+      gave it two objects that are: that is now checked where it is made, in
+      braces and in a constructor's initializers, and is `call-alias` (`Ctx
+      c{v, v[0]}`; a class with `rows_(rows), first_(rows[0])`). It is the rule
+      of two arguments, for two members. That check also closes a hole: a class
+      whose constructor bound both, and whose member function changed the one
+      and read the other, compiled. A lambda that changes `context.files` ends
+      borrows of that member, and is passed beside `context.graph`. A plain
+      pointer among the members is a reference (RFC 0058).
+    - *Nothing can be stored in a struct that holds only references*, to objects
+      that keep no views: a call that is given one leaves no borrow in it.
+    - *Types that cannot meet.* Two arguments of which the one could end nothing
+      that the other names, by their types (a `Scope` that owns names, and a
+      `Source`), may be parts of one object.
+    - *Pointers that are copied.* A pointer that a function reads from a
+      container and puts in a pair, an optional or another container points
+      where it did, and not into the container: `std::pair<Edge *, int>
+      next(ready.front(), 1); ready.pop_front();`. The same read into a plain
+      local was accepted.
+    - *Assignment of a container.* `rule.bindings = block();` copies or moves
+      the elements: they point into nothing of the container they came from.
+    - *A copy that leaves a lock* (RFC 0046 §6) of a struct, an optional or a
+      container of plain pointers is a value: `std::optional<Task *> pop()`.
+    - *Advice.* An error about a view kept through a parameter names
+      `WEAVEC_ESCAPES`, and the function that says it is accepted; no copy is
+      offered for an argument that the callee keeps; and `WEAVEC_SENDS` on a
+      template's `T item` says nothing of the instantiations whose type hides no
+      callable, so that the fix which writes it is right for all.
+    - *`extern char **environ;`*, as its manual page says to declare it, is the
+      global of the library's row, whether or not a header declares it.
+
+    Tests: `test/Safe/cxx-members-apart.cpp`, `cxx-polymorphic-held.cpp`,
+    `cxx-popped-pointers.cpp`, `cxx-locked-values.cpp`, `cxx-environ.cpp`,
+    `test/Driver/safe-fix-sends-template.cpp`.
+108. **A view that is only lent (amendments 64 and 89).** A caller that does not
+    see the body of a function takes a view it gives to be kept, if the object
+    has a place for one. Two kinds of function keep none, and could not say so.
+    - *`std::string_view intern(std::string_view WEAVEC_BORROWED text);`*, of a
+      table whose views are of its own strings: the function keeps nothing of
+      what `text` views. Its body is checked (`escape`), and its callers may
+      give it a temporary. The annotation is for a view passed by value;
+      elsewhere it is `bad-annotation`, as a pointer or reference with no
+      annotation is lent already. The note of the caller's error names it.
+    - *A virtual function* is called where its class is not known, so nothing
+      about the object shows what an override does with a view. It keeps none
+      unless its parameter says `WEAVEC_ESCAPES`, which each override, and the
+      function it overrides, then says too: `observer.message("done: " + name)`
+      compiles, and an override that stores its `text` in a member does not.
+      This was accepted before, at the price of an error at each caller.
+
+    A constructor is neither: what it is given, its object shows. Test:
+    `test/Safe/cxx-lent-views.cpp`.
+109. **What a function is given is apart (§2; RFC 0043 §5, RFC 0044 §9).** A
+    function believes that its parameters are apart (X-A2). Four calls that
+    break this were accepted:
+    - *An object beside what it refers to*: `sum(task, v)`, for a task that was
+      made from `v` and clears it; the same behind a `std::unique_ptr`, in a
+      class with a `std::vector<int> &` in it, and in a constructor or a braced
+      struct that binds both (amendment 107 looked only at what the members
+      refer to, not at what that refers to). It is `call-alias`, unless the
+      unit has the callee's body and that changes nothing it is given.
+    - *An element beside its container*: `fill(v[0], v)`, `root.kids[0].add(root)`.
+      The callee may read what the element owns through the container. The
+      other order was an error already.
+    - *Two elements that may be one*: `join(v[i], v[j])`. Elements at different
+      constants, or at `i` and `i + 1`, are two, and so are two members of
+      different names in a class that is not part of itself. `std::swap` and
+      the rest of the library are trusted with them.
+    - *Two objects that refer to one*: a parser and a checker with one list of
+      errors. Programs are made like this, so it is no error to pass the two,
+      or to keep them in one class. The callee does not believe them to be
+      apart: a change through one ends the borrows into what the other refers
+      to, if the types say that both may refer to an object that owns what the
+      borrow names. Of a view that a call on the parser returned it is not known
+      what it is into: if the parser refers to something else that owns such
+      data (its text), it is taken to be of that. This is trusted, as part of
+      X-A2.
+
+    Nothing of this is asked of what owns nothing a borrow could be into: two
+    objects may count in one integer, and write to one `std::ostream`, which
+    may now be passed beside an object that writes to it. And a constructor
+    whose body the unit has, and which calls nothing unknown, stores nothing in
+    its other arguments, so `Builder builder(graph, *runner, observers);` does
+    not make `runner` a borrow of what the observers write to. Test:
+    `test/Safe/cxx-arguments-apart.cpp`.
 
 ## Measured gates
 

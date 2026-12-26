@@ -8264,6 +8264,16 @@ private:
           parameter->getFunctionScopeIndex(), ends);
       found->second = found->second && ends;
     }
+    // (Amendment 163: an owner that the parameter leads to by another owner, or
+    // in an array.)
+    if (summary != nullptr &&
+        (!located.named ||
+         llvm::any_of(llvm::ArrayRef(located.place.path)
+                          .drop_front(located.place.path.empty() ? 0 : 1),
+                      [](std::uintptr_t step) {
+                        return step == StepDeref || step == StepIndex;
+                      })))
+      summary->empties = true;
     if (!located.named) {
       checkShare(flow, located, expr, how, by);
       checkSlot(expr, by, how);
@@ -17102,6 +17112,8 @@ private:
       takeShares(flow, lvalue, from.place.root, fields, how, by);
       return;
     }
+    if (summary != nullptr)
+      summary->empties = true;
     if (!from.named) {
       checkAliases(flow, regionOf(flow, from), lvalue,
                    [&] { return cat("'", text(lvalue), "' is copied"); });
@@ -18104,7 +18116,7 @@ private:
               !argument.value.place.storage->below &&
               !argument.value.place.named)
             flow.emptied.insert(argument.value.place.storage->place);
-          else
+          else if (mayEmpty(call))
             for (const Anchor &reach : argument.reach)
               flow.emptied.insert(reach.place);
           // (RFC 0062: given a reference, what is borrowed is kept.)
@@ -20730,6 +20742,25 @@ private:
            definitionOf(call->getDirectCallee()) == nullptr &&
            rowOf(*call).entry == nullptr && !returnsOwner(*call) &&
            llvm::any_of(call->arguments(), leads);
+  }
+
+  /// Amendment 163: whether `call` may give up owners in the elements of an
+  /// array that it is given the owner of. A function of the file that releases
+  /// nothing and moves none only puts blocks there, or in new elements.
+  [[nodiscard]] bool mayEmpty(const clang::CallExpr &call) {
+    const clang::FunctionDecl *definition = definitionOf(call);
+    if (definition == nullptr)
+      return true;
+    const OwnerSummary &callee = summaryOf(call);
+    const Releases &releases = releasesOf(*definition);
+    const bool empties =
+        !callee.settled || callee.empties || returnsOwner(call) ||
+        releases.any || releases.tables || !releases.types.empty() ||
+        llvm::any_of(releases.from,
+                     [](const auto &each) { return !each.second.empty(); });
+    if (empties && summary != nullptr)
+      summary->empties = true;
+    return empties;
   }
 
   /// Whether the block that `call` leaves at `path` below its argument is one

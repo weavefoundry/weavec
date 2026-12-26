@@ -42,7 +42,7 @@ void inLambda(Adder &a) {
   auto &line = a.lines[0];
   auto f = [&] { a.lines.clear(); };
   f();
-  use(line); // expected-error {{'line' was taken from 'a' before the call of 'f', which changes 'a' [weavec-safe:stale-borrow]}}
+  use(line); // expected-error {{'line' was taken from 'a.lines' before the call of 'f', which changes 'a.lines' [weavec-safe:stale-borrow]}}
 }
 void ofAnother(Adder &a) {
   Adder b = a;

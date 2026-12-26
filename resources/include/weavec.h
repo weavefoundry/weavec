@@ -167,6 +167,10 @@
  *
  * On a parameter that is a struct with owners, passed by value (RFC 0064 §4,
  * `void show(struct value WEAVEC_BORROWED v)`): the caller keeps them.
+ *
+ * In C++, on a view passed by value (RFC 0053, amendment 108,
+ * `std::string_view intern(std::string_view WEAVEC_BORROWED text)`): the
+ * function keeps nothing of what it views.
  */
 #define WEAVEC_BORROWED WEAVEC_TYPE_ANNOTATE_("weavec.borrowed")
 /**

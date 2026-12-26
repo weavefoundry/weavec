@@ -353,8 +353,16 @@ public:
 
   void run(const clang::FunctionDecl &function) {
     body = function.getBody();
-    for (const clang::ParmVarDecl *parameter : function.parameters())
-      checkAnnotations(parameter->getType(), parameter->getLocation());
+    // (A template's parameter of type `T` says what it says of the types that
+    // the annotation is for.)
+    const clang::FunctionDecl *pattern =
+        function.getTemplateInstantiationPattern();
+    for (unsigned i = 0; i < function.getNumParams(); ++i)
+      if (const clang::ParmVarDecl *parameter = function.getParamDecl(i);
+          pattern == nullptr || i >= pattern->getNumParams() ||
+          !pattern->getParamDecl(i)->getType()->isDependentType() ||
+          parameter->getType()->isPointerType())
+        checkAnnotations(parameter->getType(), parameter->getLocation());
     // RFC 0046 §8: every declaration says the same.
     for (const clang::FunctionDecl *other : function.redecls())
       for (unsigned i = 0;
@@ -899,6 +907,12 @@ public:
         isLibrary(variable) || variable.getType()->isDependentType() ||
         globals.contains(canonical))
       return;
+    // (`extern char **environ;`, as its manual page says to declare it.)
+    if (variable.getDeclContext()->getRedeclContext()->isTranslationUnit() &&
+        variable.getDefinition() == nullptr &&
+        variable.getIdentifier() != nullptr &&
+        core::LibrarySpec::shipped().global(variable.getName()))
+      return;
     const clang::QualType type = variable.getType();
     if (kinds.shareable(type) ||
         (type.isConstQualified() && kinds.frozen(type)))
@@ -1201,6 +1215,19 @@ private:
             "that hides what it captured",
             "put it on a 'std::function' or another erased callable; a "
             "template's callable needs none");
+      return;
+    }
+    // RFC 0053, amendment 108: a view that is only lent.
+    if (hasAnnotation(annotationsOf(type, ast), BorrowedAnnotation) &&
+        (type->isPointerType() || type->isReferenceType() ||
+         !kinds.pureView(type) || CxxKinds::anyCallable(type) ||
+         kinds.erased(type))) {
+      error(at, rule::BadAnnotation,
+            "WEAVEC_BORROWED is on a parameter that is not a view passed by "
+            "value",
+            "it says that a function keeps no copy of a view "
+            "('std::string_view', 'std::span'); a pointer or a reference with "
+            "no annotation is lent for the call already");
       return;
     }
     if (!type->isPointerType())

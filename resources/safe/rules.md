@@ -891,6 +891,8 @@ Parsed parse(std::string text) {
 If the object is never copied or moved, it may keep views of its own parts: in a class that deletes its copy operations, whose functions change no part while a view points into it. `weavec fix` writes the two deleted operations, if that is all that is missing.
 
 ```cpp accepted
+#include <deque>
+#include <unordered_set>
 class Names {
 public:
   Names() = default;
@@ -958,6 +960,8 @@ What the compiler looks for in a class that keeps views:
 - No function lets others change the part, or stores a view of it outside the object. It may return one.
 
 ```cpp rejected
+#include <deque>
+#include <unordered_set>
 class Names {
 public:
   Names() = default;
@@ -1254,6 +1258,65 @@ struct Listener {
 - A constructor that keeps the address of its own object says it too, and so does one that makes a member which is kept.
 - A `WEAVEC_ALIASED` class needs no mark. Its pointers are kept by declaration.
 - Temporaries, parameters taken by value and `thread_local` objects are never kept.
+
+#### Views given to a virtual function
+
+Who calls a virtual function does not see which class runs, so an override that keeps a view it is given has to say so. The function it overrides says it too, or the override stores a copy.
+
+```cpp rejected
+struct Observer {
+  virtual ~Observer() = default;
+  virtual void message(std::string_view text) = 0;
+};
+struct Last : Observer {
+  void message(std::string_view text) override { last = text; }
+  std::string_view last;
+};
+```
+
+```cpp accepted
+struct Observer {
+  virtual ~Observer() = default;
+  virtual void message(std::string_view text) = 0;
+};
+struct Last : Observer {
+  void message(std::string_view text) override { last = text; }  // a copy
+  std::string last;
+};
+void done(Observer &observer, int id) {
+  observer.message("done: " + std::to_string(id));  // only lent
+}
+```
+
+#### Functions that keep nothing of a view
+
+A class with views in it may keep any view that a member function is given. If the caller does not see the body, say that the function does not:
+
+```cpp rejected
+#include <deque>
+#include <unordered_set>
+class Names {
+  std::deque<std::string> text_;
+  std::unordered_set<std::string_view> index_;
+public:
+  std::string_view intern(std::string_view name);
+};
+void add(Names &names, int id) { names.intern(std::to_string(id)); }
+```
+
+```cpp accepted
+#include <deque>
+#include <unordered_set>
+class Names {
+  std::deque<std::string> text_;
+  std::unordered_set<std::string_view> index_;
+public:
+  std::string_view intern(std::string_view WEAVEC_BORROWED name);
+};
+void add(Names &names, int id) { names.intern(std::to_string(id)); }
+```
+
+The body of `intern` is checked for it.
 
 #### Pointers into storage that changes type
 
@@ -3619,6 +3682,93 @@ void repeat_first(std::vector<std::string> &v) {
   append(v, first);
 }
 ```
+
+#### Two members of one struct
+
+The members of a struct of references are apart, as two arguments are. A function that is given one relies on that, so it is checked where the struct is made:
+
+```cpp rejected
+struct Merge { std::vector<std::string> &into; const std::string &line; };
+void merge(Merge m);
+void repeat_first(std::vector<std::string> &v) { merge({v, v[0]}); }
+```
+
+```cpp accepted
+struct Merge { std::vector<std::string> &into; const std::string &line; };
+void merge(Merge m) {
+  m.into.clear();
+  m.into.push_back(m.line);  // 'line' is not in 'into'
+}
+void repeat_first(std::vector<std::string> &v) {
+  const std::string first = v[0];
+  merge({v, first});
+}
+```
+
+A class whose constructor binds two reference members is the same.
+
+#### An object beside what it refers to
+
+An object with a reference in it is a way to change what that names. Do not pass it together with the thing itself:
+
+```cpp rejected
+struct Trimmer {
+  std::vector<int> &rows;
+  void run() { rows.pop_back(); }
+};
+int total(Trimmer &trimmer, const std::vector<int> &rows);
+int trimmed(std::vector<int> &rows) {
+  Trimmer trimmer{rows};
+  return total(trimmer, rows);
+}
+```
+
+```cpp accepted
+struct Trimmer {
+  std::vector<int> &rows;
+  void run() { rows.pop_back(); }
+};
+int total(Trimmer &trimmer);  // finds the rows through 'trimmer'
+int trimmed(std::vector<int> &rows) {
+  Trimmer trimmer{rows};
+  return total(trimmer);
+}
+```
+
+Two objects that refer to the same thing may be passed together: a parser and a checker, each with an `Errors &`. The function that is given both then takes a change through one to be a change of what the other refers to:
+
+```cpp rejected stale-borrow
+struct Errors { std::vector<std::string> items; };
+struct Parser { Errors &errors; };
+struct Checker { Errors &errors; void check(); };
+std::size_t run(Parser &parser, Checker &checker) {
+  const std::string &first = parser.errors.items[0];
+  checker.check();
+  return first.size();
+}
+```
+
+#### Two elements of one container
+
+`v[i]` and `v[j]` are one element if `i` is `j`. A function that may change the first while it reads the second is not given both. Pass a copy of what is only read, or take the element out for the call:
+
+```cpp rejected
+void append(std::string &to, const std::string &from);
+void join(std::vector<std::string> &v, std::size_t i, std::size_t j) {
+  append(v[i], v[j]);
+}
+```
+
+```cpp accepted
+void append(std::string &to, const std::string &from);
+void join(std::vector<std::string> &v, std::size_t i, std::size_t j) {
+  append(v[i], std::string(v[j]));
+  append(v[0], v[1]);       // two elements
+  std::swap(v[i], v[j]);    // the standard library copes with one
+}
+```
+
+An element and its container are the same: `append_all(v[i], v)`. Elements that own nothing, such as an `int` or a struct of numbers, may be passed freely.
 
 #### Callables that change the object
 

@@ -84,6 +84,14 @@ What happens to a pointer after a call. See [Ownership](/guides/safe-c/ownership
 | `T *p WEAVEC_LIFETIMEBOUND` | Parameter, after its name | The result may point into `p`                                                        |
 | `T *WEAVEC_BORROWED p`      | Field                     | The field holds a borrowed pointer, so its struct must not outlive what it points to |
 
+In C++, a view passed by value takes two of these. `std::string_view WEAVEC_ESCAPES text` says that a virtual function keeps the view, and `std::string_view WEAVEC_BORROWED text` that a function keeps nothing of it. See [functions that keep nothing of a view](/reference/rules/escape/#functions-that-keep-nothing-of-a-view).
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have the second, and takes a view given to a virtual function to be kept.
+
+<!-- /since -->
+
 `WEAVEC_LIFETIMEBOUND` is Clang's `lifetimebound`. A C function that no header declares does not need it: the compiler reads it from the body.
 
 ## C only

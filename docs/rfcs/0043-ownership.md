@@ -2820,3 +2820,16 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      on the way to the other, both are in a union, or the store is of a struct
      that holds owners or of a union's tag.
      Test `test/Safe/ownership-other-field.c`.
+163. **What a function of the file does to a table (amendments 19 and 26).** Two
+     cases of a call that is given a struct with an array of owners in it.
+     - *It allocates the table with `calloc` and stores nothing in it*
+       (`static int nodes_init(struct nodes *s)`): the elements own nothing, so
+       that a caller which fails afterwards may release the table alone. This
+       was `owner-leak`.
+     - *It only stores blocks in the elements*: `free(nodes.start)` after it,
+       with no loop that releases the elements first, was no error, as any
+       function given the struct was taken to have emptied the array perhaps.
+       A function whose body the unit has does so only if it, or one it calls,
+       releases a block or moves an owner out of an array. The rest leaves what
+       it found.
+     Test `test/Safe/ownership-fresh-table.c`.

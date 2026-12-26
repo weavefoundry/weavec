@@ -43,7 +43,7 @@ private:
 };
 void changes(std::vector<Cells> &rows) {
   const Changing all(rows);
-  for (const Cells &row : rows) for (int value : all.values()) use(row, value); // expected-error {{the loop over 'rows' continues after the call to 'values', which may reach 'rows' [weavec-safe:stale-borrow]}} expected-error {{'row' points into 'rows', which the call to 'values' may reach through its object [weavec-safe:stale-borrow]}}
+  for (const Cells &row : rows) for (int value : all.values()) use(row, value); // expected-error {{the loop over 'rows' continues after a step of the loop over 'all.values()', whose callable may change 'rows' [weavec-safe:stale-borrow]}} expected-error {{'row' was taken from 'rows' before a step of the loop over 'all.values()', whose callable may change 'rows' [weavec-safe:stale-borrow]}}
 }
 // A lambda of the function that reads what it captured, and one that does not.
 void reads(std::vector<Cells> &rows, int least) {

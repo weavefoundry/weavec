@@ -553,6 +553,9 @@ struct OwnerSummary {
   /// The parameters whose struct it initializes, whatever its owners held
   /// (RFC 0043 amendment 25).
   std::set<unsigned> initializes;
+  /// It gives up an owner in the elements of an array that a parameter leads
+  /// to, or may (amendment 163).
+  bool empties = false;
   /// The links in the block of a parameter that is an owner which it assigns
   /// without having looked at them, by their path (amendment 49).
   std::map<unsigned, std::set<std::vector<std::uintptr_t>>> starts;
