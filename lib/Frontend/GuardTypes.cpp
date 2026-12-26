@@ -195,6 +195,8 @@ public:
     std::vector<llvm::CallInst *> memory;
     std::vector<llvm::CallInst *> named;
     std::vector<llvm::CallInst *> parts;
+    std::vector<llvm::CallInst *> lends;
+    std::vector<llvm::CallInst *> wholes;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -220,6 +222,10 @@ public:
           parts.push_back(call);
         else if (isMarker(callee, AloneMarker))
           named.push_back(call);
+        else if (isMarker(callee, LendMarker))
+          lends.push_back(call);
+        else if (isMarker(callee, WholeMarker))
+          wholes.push_back(call);
       }
     for (llvm::CallInst *call : named)
       alone(*call);
@@ -251,11 +257,15 @@ public:
       for (llvm::CallInst *call : memory)
         untyped(*call);
     if (!typeChecks) {
-      for (const auto &calls : {casts, members, tags, memory})
+      for (const auto &calls : {casts, members, tags, memory, lends, wholes})
         for (llvm::CallInst *call : calls)
           eraseMarker(*call, call->getArgOperand(0));
       return;
     }
+    for (llvm::CallInst *call : lends)
+      lend(*call);
+    for (llvm::CallInst *call : wholes)
+      whole(*call);
     // The stores of a tag are found from its marker, before the others
     // change the blocks.
     for (llvm::CallInst *call : tags)
@@ -869,6 +879,93 @@ private:
     eraseMarker(call, structure);
   }
 
+  /// Amendment 35: before `at`, which writes `size` bytes at `address`, a
+  /// tagged union or a struct with one (all ones: to the end of its block): no
+  /// call that is running was lent it.
+  void unlent(llvm::Instruction *at,
+              llvm::function_ref<llvm::Value *(llvm::IRBuilder<> &)> address,
+              llvm::Value *size, const llvm::DebugLoc &location) {
+    llvm::IRBuilder<> builder(at);
+    builder.SetCurrentDebugLocation(location);
+    llvm::Value *lent = builder.CreateLoad(
+        module.i64, heldWord(module, builder, LentField), "lent");
+    llvm::Instruction *found = coldIf(
+        builder.CreateICmpNE(lent, llvm::ConstantInt::get(module.i64, 0)), at);
+    llvm::IRBuilder<> cold(found);
+    cold.SetCurrentDebugLocation(location);
+    cold.CreateCall(
+        module.runtime("lent_check",
+                       llvm::FunctionType::get(
+                           llvm::Type::getVoidTy(module.context),
+                           {module.ptr, module.i64, module.ptr}, false)),
+        {address(cold), cold.CreateZExtOrTrunc(size, module.i64),
+         module.site(location, 0)});
+  }
+
+  void whole(llvm::CallInst &call) {
+    llvm::Value *object = call.getArgOperand(0);
+    llvm::Value *size = call.getArgOperand(1);
+    llvm::Instruction *at = &call;
+    if (llvm::cast<llvm::ConstantInt>(size)->isZero()) {
+      // (What the C library writes: by its size, if that is known here.)
+      size = llvm::ConstantInt::getAllOnesValue(module.i64);
+      if (auto *copy =
+              llvm::dyn_cast_or_null<llvm::MemIntrinsic>(givenTo(call))) {
+        size = copy->getLength();
+        at = copy;
+      }
+    }
+    unlent(
+        at, [&](llvm::IRBuilder<> &) { return object; }, size,
+        call.getDebugLoc());
+    eraseMarker(call, object);
+  }
+
+  /// Amendment 35: the union is lent from here until the call that is given it
+  /// returns.
+  void lend(llvm::CallInst &mark) {
+    llvm::Value *member = mark.getArgOperand(0);
+    llvm::CallBase *given = givenTo(mark);
+    llvm::Instruction *after =
+        given == nullptr ? nullptr : given->getNextNode();
+    if (auto *invoke = llvm::dyn_cast_or_null<llvm::InvokeInst>(given))
+      after = &*llvm::SplitEdge(invoke->getParent(), invoke->getNormalDest())
+                    ->getFirstInsertionPt();
+    if (given != nullptr) {
+      llvm::IRBuilder<> builder(&mark);
+      builder.SetCurrentDebugLocation(mark.getDebugLoc());
+      llvm::Value *before = builder.CreateCall(
+          module.runtime("lend_union",
+                         llvm::FunctionType::get(
+                             module.i64, {module.ptr, module.ptr}, false)),
+          {member, module.site(mark.getDebugLoc(), 0)}, "lent");
+      // (A call that does not return leaves it: it is dropped with its frame.
+      // The first union that a call is lent is given back last.)
+      if (after != nullptr && !llvm::isa<llvm::UnreachableInst>(after)) {
+        llvm::IRBuilder<> restore(after);
+        restore.SetCurrentDebugLocation(given->getDebugLoc());
+        restore.CreateStore(before, heldWord(module, restore, LentField));
+      }
+    }
+    eraseMarker(mark, member);
+  }
+
+  /// The program's call that `mark`'s pointer is given to, through other marks.
+  static llvm::CallBase *givenTo(llvm::CallInst &mark) {
+    llvm::Value *value = &mark;
+    while (value->hasOneUse()) {
+      auto *call = llvm::dyn_cast<llvm::CallBase>(*value->user_begin());
+      if (call == nullptr || !call->isArgOperand(&*value->use_begin()))
+        return nullptr;
+      const llvm::Function *callee = call->getCalledFunction();
+      if (callee == nullptr ||
+          !callee->getName().ltrim('\1').starts_with("__weavec."))
+        return call;
+      value = call;
+    }
+    return nullptr;
+  }
+
   /// §3.3: a store of the tag that changes its value clears each union it is
   /// of.
   void tag(llvm::CallInst &call) {
@@ -918,6 +1015,15 @@ private:
             builder.CreateAnd(write->getValueOperand(), mask));
         llvm::Instruction *clear = llvm::SplitBlockAndInsertIfThen(
             changed, next->getIterator(), false);
+        if (each.lendable)
+          unlent(
+              clear,
+              [&](llvm::IRBuilder<> &cold) {
+                return cold.CreateGEP(
+                    module.i8, structure,
+                    llvm::ConstantInt::get(module.i64, each.offset));
+              },
+              llvm::ConstantInt::get(module.i64, each.size), location);
         llvm::IRBuilder<> zero(clear);
         zero.SetCurrentDebugLocation(location);
         zero.CreateMemSet(
@@ -942,7 +1048,7 @@ void dropTypeMarkerDeclarations(const llvm::Module &ir) {
   for (const llvm::StringRef name :
        {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker,
         UnlinksMarker, GivenMarker, TakenMarker, MemoryMarker, AloneMarker,
-        PartsMarker})
+        PartsMarker, LendMarker, WholeMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())

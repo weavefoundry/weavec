@@ -63,6 +63,7 @@ These come with the next version. The pages they changed say so. To use them now
 - **Macros may wrap ownership.** Parentheses change nothing, `memset` clears an owner as an assignment does, and `PUSH(p, t)`, which sets an error and gives 0 when it fails, tells the compiler as much as the function it calls.
 - **`weavec fix` tries again** a fix that it withdrew once you have changed the file.
 - **An annotation in the wrong place** says where it goes: `WEAVEC_DROPS` after the `*`, `WEAVEC_LIFETIMEBOUND` after the name.
+- **A function may work on a member of a tagged union**: `list_push(&v->as.list, item)`, `snprintf(v->as.text, …)`. The value cannot change to another kind until the call returns. See [tagged unions](/guides/safe-c/variants/).
 - **One tag may say what several unions hold**, each with a mask of its own, which a macro may name, and a test of the tag tells which members own nothing. See [tagged unions](/guides/safe-c/variants/).
 - **`const` holds for what a function returns.** A finder that takes a pointer to `const` and returns one without it may be called for either. What it returns from a `const` list cannot be used to free the list's nodes. See [`owner-path`](/reference/rules/owner-path/).
 - **`--coverage`, `-fprofile-generate`, `-fsanitize=undefined` and `-fsanitize=fuzzer`** link with a downloaded toolchain.

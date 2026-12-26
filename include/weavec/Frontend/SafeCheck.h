@@ -196,6 +196,14 @@ inline constexpr llvm::StringLiteral AloneMarker = "__weavec.alone";
 /// arrays that the struct says it has (SafeUnit::lentParts), which the program
 /// compares with those that running threads were lent (`overlap-while-shared`).
 inline constexpr llvm::StringLiteral PartsMarker = "__weavec.parts";
+/// RFC 0054 amendment 35: `ptr __weavec.lend(ptr member, i64 0)`, which the
+/// checker puts around `&v->as.list`, an argument of a call: the union is lent
+/// until the call returns. And `ptr
+/// __weavec.whole(ptr object, i64 size)`, around what an assignment of a whole
+/// struct with such a union (or, of size 0, a function of the C library)
+/// writes: no lent union is there (`union-member`).
+inline constexpr llvm::StringLiteral LendMarker = "__weavec.lend";
+inline constexpr llvm::StringLiteral WholeMarker = "__weavec.whole";
 /// RFC 0062: `ptr __weavec.change(ptr value, i64 index)`, which the checker
 /// puts on the called function of a call, or on the pointer it releases, and
 /// on a pointer that is read out of an owner's place: `SafeUnit::unfollowed`
@@ -876,6 +884,8 @@ struct SafeUnit {
       std::uint64_t mask = ~std::uint64_t{0};
       std::uint64_t offset = 0;
       std::uint64_t size = 0;
+      /// Its bytes can be a pointer: a call may be lent it (amendment 35).
+      bool lendable = false;
     };
     std::vector<Union> unions;
   };

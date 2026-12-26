@@ -145,9 +145,32 @@ struct GlobalAnswer {
   uint64_t generation;
   struct __weavec_rt_bounds bounds;
 };
+
+/* RFC 0054 amendment 35: what a call which is running was lent of a tagged
+ * union, the frame that lent it, and where. */
+struct LentUnion {
+  uintptr_t member;
+  uintptr_t frame;
+  const struct __weavec_rt_site *site;
+};
+/* `sets` says how many of the first `counted` are in each set of 16-byte
+ * granules (four sets for each place in the list), so that a function that
+ * calls itself with the unions of a tree looks at few. */
+enum { LentFew = 16 };
+struct LentUnions {
+  struct LentUnion *list;
+  uint32_t *sets;
+  uint64_t capacity;
+  uint64_t counted;
+};
+static size_t lentBytes(uint64_t capacity) {
+  return capacity * (sizeof(struct LentUnion) + 4 * sizeof(uint32_t));
+}
+
 struct ThreadRecords {
   struct FrameRecord frames[FrameRecords];
   struct GlobalAnswer answers[GlobalAnswers];
+  struct LentUnions lent;
 };
 static __thread uint32_t frameDepth;
 static pthread_key_t frameKey;
@@ -155,8 +178,12 @@ static pthread_once_t frameKeyOnce = PTHREAD_ONCE_INIT;
 static int frameKeyReady;
 
 static void dropThreadRecords(void *records) {
+  const struct LentUnions *const lent = &((struct ThreadRecords *)records)->lent;
   threadRecords = NULL;
   frameDepth = 0;
+  __weavec_rt_held.lent = 0;
+  if (lent->list != NULL)
+    (void)munmap(lent->list, lentBytes(lent->capacity));
   (void)munmap(records, sizeof(struct ThreadRecords));
 }
 
@@ -237,6 +264,9 @@ void weavecRtSettleFrames(uintptr_t frame) {
   while (top != 0 && threadRecords->frames[top - 1].address < frame)
     --top;
   frameDepth = top;
+  while (__weavec_rt_held.lent != 0 &&
+         threadRecords->lent.list[__weavec_rt_held.lent - 1].frame < frame)
+    --__weavec_rt_held.lent;
 }
 
 /* RFC 0067 section 6: the records of the thread that started this one, as
@@ -1399,4 +1429,97 @@ void __weavec_rt_union_fail(uint64_t tag,
                             const struct __weavec_rt_member *member,
                             const struct __weavec_rt_site *site) {
   badMember(tag, member, site);
+}
+
+/* Counts the unions of `lent` up to `count`, and no others. */
+static uint32_t *lentSet(const struct LentUnions *lent, uintptr_t address) {
+  const uintptr_t granule = address >> 4;
+  return &lent->sets[(granule ^ (granule >> 12)) & (lent->capacity * 4 - 1)];
+}
+static void countLent(struct LentUnions *lent, uint64_t count) {
+  while (lent->counted > count)
+    --*lentSet(lent, lent->list[--lent->counted].member);
+  while (lent->counted < count)
+    ++*lentSet(lent, lent->list[lent->counted++].member);
+}
+
+uint64_t __weavec_rt_lend_union(const void *member,
+                                const struct __weavec_rt_site *site) {
+  const uint64_t count = __weavec_rt_held.lent;
+  struct ThreadRecords *const records = ownRecords();
+  struct LentUnions *const lent = records == NULL ? NULL : &records->lent;
+  struct LentUnion *next;
+  if (lent == NULL)
+    weavecRtDie("a lent union: out of memory");
+  /* (Those that were counted and given back go before others take their
+   * place.) */
+  if (lent->counted > count)
+    countLent(lent, count);
+  if (count == lent->capacity) {
+    const uint64_t capacity = count == 0 ? 128 : count * 2;
+    void *map = mmap(NULL, lentBytes(capacity), PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (map == MAP_FAILED)
+      weavecRtDie("a lent union: out of memory");
+    if (count != 0) {
+      memcpy(map, lent->list, count * sizeof(struct LentUnion));
+      (void)munmap(lent->list, lentBytes(count));
+    }
+    lent->list = (struct LentUnion *)map;
+    lent->sets = (uint32_t *)(lent->list + capacity);
+    lent->capacity = capacity;
+    lent->counted = 0;
+  }
+  next = &lent->list[count];
+  next->member = (uintptr_t)member;
+  next->frame = (uintptr_t)__builtin_frame_address(0);
+  next->site = site;
+  __weavec_rt_held.lent = count + 1;
+  return count;
+}
+
+/* Whether no lent union can be in `size` bytes at `address`. */
+static int noneLent(struct LentUnions *lent, uint64_t count, uintptr_t address,
+                    uint64_t size) {
+  uintptr_t at;
+  if (count <= LentFew || size > LentFew * 16)
+    return 0;
+  countLent(lent, count);
+  for (at = address & ~(uintptr_t)15; at < address + size; at += 16)
+    if (*lentSet(lent, at) != 0)
+      return 0;
+  return 1;
+}
+
+void __weavec_rt_lent_check(const void *address, uint64_t size,
+                            const struct __weavec_rt_site *site) {
+  const uintptr_t start = (uintptr_t)address;
+  const uint64_t count = __weavec_rt_held.lent;
+  uint64_t i;
+  if (count == 0 || threadRecords == NULL)
+    return;
+  if (size == UINT64_MAX) {
+    const struct weavecRtHeapObject block = weavecRtHeapObjectAt(start);
+    const uintptr_t top = weavecRtStackTop();
+    size = block.found ? block.base + block.size - start
+           : start >= (uintptr_t)__builtin_frame_address(0) && start < top
+               ? top - start
+               : UINTPTR_MAX - start;
+  }
+  if (noneLent(&threadRecords->lent, count, start, size))
+    return;
+  for (i = count; i-- != 0;) {
+    const struct LentUnion *each = &threadRecords->lent.list[i];
+    if (each->member - start < size) {
+      const char *file = weavecRtSiteFile(each->site);
+      char message[320];
+      (void)snprintf(message, sizeof message,
+                     "a union changes while the call at %s:%u uses a member of "
+                     "it",
+                     file != NULL ? file : "?",
+                     each->site != NULL ? each->site->line : 0);
+      weavecRtFailTyped("union-member", message, each->member, site);
+      return;
+    }
+  }
 }

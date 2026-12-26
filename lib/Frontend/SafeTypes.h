@@ -310,6 +310,11 @@ public:
   /// arrays the program compares.
   void parts(clang::Stmt &statement);
   void apart(const SafeUnit::Lent &lent);
+  /// RFC 0054 amendment 35: marks `*slot`, `&v->as.list`, which a call is lent
+  /// until it returns, and `*slot`, where `size` bytes are written that may be
+  /// a tagged union and its tag.
+  void lends(clang::Stmt **slot);
+  void whole(clang::Stmt **slot, std::uint64_t size);
   /// The mark on the function that `call` calls.
   void around(clang::CallExpr &call, std::uint64_t index);
 

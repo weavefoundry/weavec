@@ -2622,6 +2622,48 @@ static void testUnionMember(void) {
                      "while 'kind' is 1\n") == 0);
 }
 
+/* RFC 0054 amendment 35: what a call was lent of a union. */
+static char lentPlaces[4096][32];
+static void lentChanges(void) {
+  (void)__weavec_rt_lend_union(lentPlaces[7] + 8, &trapSite);
+  __weavec_rt_lent_check(lentPlaces[7], 8, &trapSite);
+  __weavec_rt_lent_check(lentPlaces[8], sizeof lentPlaces[8], &trapSite);
+  __weavec_rt_lent_check(lentPlaces[7], 16, &trapSite);
+}
+static void lentOneOfMany(void) {
+  int i;
+  for (i = 0; i < 4096; ++i)
+    CHECK(__weavec_rt_lend_union(lentPlaces[i], &trapSite) == (uint64_t)i);
+  __weavec_rt_lent_check(lentPlaces[100], 32, &trapSite);
+}
+static void lentRest(void) {
+  (void)__weavec_rt_lend_union(lentPlaces[4000], &trapSite);
+  __weavec_rt_lent_check(lentPlaces[3], UINT64_MAX, &trapSite);
+}
+
+static void testLentUnions(void) {
+  const char *const expected =
+      "weavec: union-member at rt_test.c:1:2: a union changes while the call "
+      "at rt_test.c:1 uses a member of it\n";
+  char line[512];
+  int i;
+  firstLine(lentChanges, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  firstLine(lentOneOfMany, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  firstLine(lentRest, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  /* Given back, one after the other, with checks at every depth. */
+  for (i = 0; i < 2048; ++i)
+    (void)__weavec_rt_lend_union(lentPlaces[i], &trapSite);
+  while (i-- != 0) {
+    __weavec_rt_held.lent = (uint64_t)i;
+    __weavec_rt_lent_check(lentPlaces[i], 32, &trapSite);
+    __weavec_rt_lent_check(lentPlaces[i + 1], 32, &trapSite);
+  }
+  CHECK(__weavec_rt_held.lent == 0);
+}
+
 /*===-- RFC 0056: the bound of a pointer with no declaration --------------===*/
 
 /* Everything `body` printed on standard error. */
@@ -3419,6 +3461,7 @@ static const struct {
     {"type-at-untyped", testTypeAtUntyped},
     {"frame-records", testFrameRecords},
     {"union-member", testUnionMember},
+    {"lent-unions", testLentUnions},
     {"bound-heap", testBoundHeap},
     {"bound-short-path", testBoundShortPath},
     {"bound-members", testBoundMembers},

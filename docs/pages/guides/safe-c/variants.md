@@ -147,7 +147,35 @@ double number_in(const char *s) {
 
 A function that takes such a struct by value and only reads it declares the parameter `struct value WEAVEC_BORROWED v`.
 
-Copy the whole struct and not the union alone, and do not take the address of a member. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`. The mask may be a macro of your program. One field may be the tag of several unions of the struct, each with its own mask.
+Copy the whole struct and not the union alone. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`. The mask may be a macro of your program. One field may be the tag of several unions of the struct, each with its own mask.
+
+A function may work on one member. Give it the address in the call, and not through a variable:
+
+```c accepted
+enum kind { NUMBER, POINT };
+struct point { int x, y; const char *WEAVEC_NULL_TERMINATED name; };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    struct point point WEAVEC_WHEN(POINT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+void point_move(struct point *p, int dx, int dy);
+
+void value_move(struct value *v, int dx, int dy) {
+  if (v->kind == POINT)
+    point_move(&v->as.point, dx, dy);
+}
+```
+
+The function must not keep the pointer. If something changes `v->kind` before the call returns, the program stops with `union-member`.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% rejects the address of a member in a call.
+
+<!-- /since -->
 
 A union with no tag can still be read as any member that holds no pointer, as you would to see the bits of a `float`.
 

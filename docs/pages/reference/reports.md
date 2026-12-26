@@ -248,6 +248,18 @@ weavec: union-member at value.c:3:57: 'real' read while 'kind' is 0
 
 A safe function used a member of a [tagged union](/guides/safe-c/variants/) while its tag said another member was stored.
 
+```text
+weavec: union-member at value.c:41:11: a union changes while the call at value.c:67 uses a member of it
+```
+
+A call was given the address of a member, such as `&v->as.list`, and has not returned. Something it called stored another tag in the same value, or a whole new value.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not report the second one.
+
+<!-- /since -->
+
 ### `owner-leak`
 
 <!-- since 0.26.0 -->

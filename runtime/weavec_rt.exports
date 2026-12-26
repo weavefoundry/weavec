@@ -43,6 +43,8 @@ __weavec_rt_foreign_before
 __weavec_rt_found_fail
 __weavec_rt_fprintf
 __weavec_rt_frame_escape
+__weavec_rt_lend_union
+__weavec_rt_lent_check
 __weavec_rt_local_escape
 __weavec_rt_frame_pop
 __weavec_rt_frame_push

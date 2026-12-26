@@ -70,10 +70,12 @@ double peek(const struct value *v) {
 void touch(const char **p);
 void reslot(char *p);
 void slot(struct value *v) {
-  touch(&v->as.text); // expected-error {{the address of 'text' would outlive the check of 'kind' [weavec-safe:union-pointer]}} expected-error {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
+  touch(&v->as.text); // expected-error {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
 }
 void bytes(struct value *v) {
-  reslot(v->as.small); // expected-error {{the address of 'small' would outlive the check of 'kind' [weavec-safe:union-pointer]}}
+  reslot(v->as.small);
+  char *small = v->as.small; // expected-error {{the address of 'small' would outlive the check of 'kind' [weavec-safe:union-pointer]}}
+  small[0] = 0;
 }
 long apart(struct value *v) {
   long n = 0;

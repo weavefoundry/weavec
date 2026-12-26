@@ -341,6 +341,9 @@ struct __weavec_rt_held_t {
    * and after what may show it that another thread did. A bound found before
    * is not one now. */
   uint64_t ended;
+  /* RFC 0054 amendment 35: how many unions the calls that are running were
+   * lent. */
+  uint64_t lent;
 };
 WEAVEC_RT_API extern __thread struct __weavec_rt_held_t __weavec_rt_held;
 /* What each struct leads to, by the number of its type's bit, for the units
@@ -444,6 +447,16 @@ struct __weavec_rt_member {
 };
 WEAVEC_RT_API void __weavec_rt_union_fail(uint64_t tag,
                                           const struct __weavec_rt_member *member,
+                                          const struct __weavec_rt_site *site);
+/* Amendment 35: a call is lent `member`, a place in a tagged union: gives how
+ * many the thread's calls were lent before, which the caller puts back when the
+ * call has returned. */
+WEAVEC_RT_API uint64_t __weavec_rt_lend_union(const void *member,
+                                              const struct __weavec_rt_site *site);
+/* `size` bytes at `address` are written, a tagged union or a struct with one
+ * (all ones: what is left of its block): `union-member` when a union there is
+ * lent. */
+WEAVEC_RT_API void __weavec_rt_lent_check(const void *address, uint64_t size,
                                           const struct __weavec_rt_site *site);
 /* RFC 0043 amendment 49: `n->next = l->head`, where `n->next` still owns
  * `block` (`owner-leak`). Amendment 70: `l->head = n->next`, which takes `node`

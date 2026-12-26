@@ -1067,6 +1067,44 @@ building it and from what S0 and the gates found. They override the body.
     size (`WEAVEC_SIZED_BY`) is bytes, as before. The report for bytes written
     over a `bool` says so. Tests `test/Safe/handles.c`,
     `test/Guards/cast-handle.c`.
+35. **A call is lent a part of a tagged union (§3.2, §3.3).** `push(&o->as.list,
+    x)`, `parse(s, &v->as.number)`, `snprintf(v->as.text, …)`: functions that
+    work on what an object holds are how C is written, and Rust's `match &mut
+    o.kind { List(l) => l.push(x) }`. Each was `union-pointer`, and the way out
+    (copy the member out and back, or a checked struct for each kind) was a
+    rewrite. In C, an argument of a call may now be the address of a member, or
+    of a part of one (a field, an element, an array), if the callee does not
+    keep it: the parameter is not `WEAVEC_ESCAPES`, nor a `void *` of the
+    program's (nothing says what is behind one in a union), nor one that the
+    table says is kept, stored (`strtol`'s end) or handed to a thread; and what
+    the call returns does not point into the member's own bytes
+    (`WEAVEC_LIFETIMEBOUND` to a type that is not in them, as `at(&v->as.list,
+    i)`, whose result is in the list's block, is accepted). A variable that
+    holds the address, `?:` between two and a C++ reference stay errors.
+
+    The tag is compared where the address is computed, as for every use. What is
+    left is that the callee, or what it calls, may change the union through
+    another path while it uses the pointer. The rules see this when the object
+    is an argument of the same call (`call-alias`), and a release of the
+    object's block waits (RFC 0062). For the rest the union is *lent*: a thread
+    keeps a list of the places that its calls are lent, and where a safe
+    function stores a new value in a tag, assigns a struct with a tagged union,
+    or lets the C library write one, a place in the list that is written stops
+    the program (`union-member`, "a union changes while the call at f.c:12 uses
+    a member of it"). A union whose bytes can be no pointer and no `bool` is not
+    lent, since nothing depends on which member it holds.
+
+    The cost is a call of the runtime for a lent argument, and one load and a
+    test of a word of the thread where a tag changes. The list is looked up by
+    address, so that a function that calls itself for each node of a tree does
+    not pay for its depth. Alternatives: an error where the callee might change
+    the union, by types as in RFC 0062, would reject every interpreter whose
+    `list_push` can reach an allocator hook; a dynamic borrow flag in the object
+    (`RefCell`) would change its layout. The assignments that the C++ library
+    makes in its own code (`std::swap` of a C struct) are not compared.
+
+    Tests `test/Safe/tagged-union-lent.c`, `test/Guards/union-lent.c`,
+    `test/Convert/nested-lists.c`, `rt_test` `lent-unions`.
 
 ## Measured gates
 

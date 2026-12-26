@@ -292,6 +292,139 @@ static const clang::MemberExpr *unionAccess(const clang::MemberExpr &member) {
   return tagged && tagged->problem.empty() ? base : nullptr;
 }
 
+/// Amendment 35: whether the bytes of the tagged union `field` can be a pointer
+/// or a `bool`, so that one that a function was lent must stay what it is.
+static bool lendable(const clang::FieldDecl &field) {
+  return notPlain(field.getType());
+}
+
+/// Whether an object of `type` has such a union in its own bytes.
+static bool holdsLendable(clang::QualType type, unsigned depth = 0) {
+  type = type.getCanonicalType();
+  while (const auto *array =
+             llvm::dyn_cast<clang::ArrayType>(type.getTypePtr()))
+    type = array->getElementType().getCanonicalType();
+  const clang::RecordDecl *record = completeRecord(type);
+  if (record == nullptr || depth > 16)
+    return false;
+  return llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+    if (!field->getType()->isUnionType())
+      return holdsLendable(field->getType(), depth + 1);
+    const auto tagged = taggedUnion(*field);
+    return tagged && tagged->problem.empty() && lendable(*field);
+  });
+}
+
+/// Whether an object of `inside` may be in the own bytes of one of `type`.
+static bool mayBeWithin(clang::QualType inside, clang::QualType type,
+                        const clang::ASTContext &ast, unsigned depth = 0) {
+  while (const auto *array =
+             llvm::dyn_cast<clang::ArrayType>(type.getCanonicalType()))
+    type = array->getElementType();
+  if (inside->isVoidType() || inside->isIncompleteType() || depth > 16 ||
+      ast.hasSameUnqualifiedType(inside, type))
+    return true;
+  const clang::RecordDecl *record = completeRecord(type);
+  return record != nullptr &&
+         llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+           return mayBeWithin(inside, field->getType(), ast, depth + 1);
+         });
+}
+
+/// The member of a tagged union whose own bytes `argument` points to:
+/// `&v->as.list`, `v->as.text`, `&v->as.list.items`, `&v->as.text[i]`.
+static const clang::MemberExpr *partOfUnion(const clang::Expr &argument) {
+  const clang::Expr *at = argument.IgnoreParenImpCasts();
+  if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(at);
+      address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+    at = address->getSubExpr()->IgnoreParens();
+  else if (!at->isGLValue() || !at->getType()->isArrayType())
+    return nullptr;
+  while (true) {
+    if (const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(at)) {
+      at = element->getBase()->IgnoreParenImpCasts();
+      if (!at->getType()->isArrayType())
+        return nullptr;
+      continue;
+    }
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(at);
+    if (member == nullptr || unionAccess(*member) != nullptr)
+      return member;
+    if (member->isArrow())
+      return nullptr;
+    at = member->getBase()->IgnoreParens();
+  }
+}
+
+/// Whether `call`, of the row `match`, leaves a pointer into what argument
+/// `index` points to: its result, or what it stores (`strtol`'s end).
+static bool leavesPointer(const clang::CallExpr &call, unsigned index,
+                          const core::LibraryMatch &match) {
+  const int row = match.rowArgument(index);
+  const core::LibraryEntry &entry = *match.entry;
+  if (entry.spawns || entry.thread || entry.handler ||
+      (entry.resultOf && static_cast<int>(*entry.resultOf) == row))
+    return true;
+  if (const core::LibraryParam *parameter =
+          row < 0 ? nullptr : entry.param(static_cast<unsigned>(row));
+      parameter != nullptr && parameter->kept)
+    return true;
+  for (unsigned i = 0; i < entry.params.size(); ++i)
+    if (entry.params[i].into && static_cast<int>(*entry.params[i].into) == row)
+      if (const int end = match.callArgument(i);
+          end < 0 || static_cast<unsigned>(end) >= call.getNumArgs() ||
+          !llvm::isa<clang::GNUNullExpr, clang::IntegerLiteral>(
+              call.getArg(static_cast<unsigned>(end))->IgnoreParenCasts()))
+        return true;
+  return false;
+}
+
+/// Amendment 35: the member of a tagged union that argument `index` of `call`
+/// lends the callee for the call (`push(&v->as.list, x)`): the callee does not
+/// keep the pointer, and what the call returns does not point into the member
+/// itself.
+static const clang::MemberExpr *lentMember(const clang::CallExpr &call,
+                                           unsigned index,
+                                           const clang::ASTContext &ast) {
+  if (ast.getLangOpts().CPlusPlus || index >= call.getNumArgs())
+    return nullptr;
+  const clang::MemberExpr *member = partOfUnion(*call.getArg(index));
+  if (member == nullptr)
+    return nullptr;
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  const auto match = callee != nullptr && callee->getIdentifier() != nullptr
+                         ? libraryRowOf(*callee, call.getNumArgs())
+                         : std::nullopt;
+  if (match && match->entry != nullptr)
+    return leavesPointer(call, index, *match) ? nullptr : member;
+  const clang::QualType called = call.getCallee()->getType();
+  const auto *type =
+      called->isPointerType()
+          ? called->getPointeeType()->getAs<clang::FunctionProtoType>()
+          : nullptr;
+  if (type == nullptr)
+    return nullptr;
+  if (index >= type->getNumParams())
+    return callee != nullptr && callee->hasAttr<clang::FormatAttr>() ? member
+                                                                     : nullptr;
+  const clang::ParmVarDecl *parameter =
+      callee != nullptr && index < callee->getNumParams()
+          ? callee->getParamDecl(index)
+          : nullptr;
+  const clang::QualType given =
+      parameter != nullptr ? parameter->getType() : type->getParamType(index);
+  // (Nothing says what is behind a `void *` in a union.)
+  if (!given->isPointerType() || given->getPointeeType()->isVoidType() ||
+      hasAnnotation(annotationsOf(given, ast), EscapesAnnotation))
+    return nullptr;
+  const clang::QualType result = call.getType();
+  if (parameter != nullptr && parameter->hasAttr<clang::LifetimeBoundAttr>() &&
+      (!result->isPointerType() ||
+       mayBeWithin(result->getPointeeType(), member->getType(), ast)))
+    return nullptr;
+  return member;
+}
+
 bool programDefines(const clang::FunctionDecl &function,
                     const clang::ASTContext &ast) {
   const clang::FunctionDecl *definition = nullptr;
@@ -1613,6 +1746,25 @@ void TypeMarks::apart(const SafeUnit::Lent &lent) {
     unit.lentParts[at->second] = lent.parts;
 }
 
+void TypeMarks::lends(clang::Stmt **slot) {
+  auto *address = llvm::cast<clang::Expr>(*slot);
+  rewrites.push_back(
+      {.node = nullptr,
+       .original = address,
+       .replacement = call(LendMarker, address, 0, address->getExprLoc()),
+       .slot = slot});
+  rewrites.back().apply();
+}
+
+void TypeMarks::whole(clang::Stmt **slot, std::uint64_t size) {
+  auto *object = llvm::cast<clang::Expr>(*slot);
+  rewrites.push_back({.node = nullptr,
+                      .original = object,
+                      .replacement = wrap(WholeMarker, object, size),
+                      .slot = slot});
+  rewrites.back().apply();
+}
+
 void TypeMarks::around(clang::CallExpr &call, std::uint64_t index) {
   kept(&*call.child_begin(), index);
 }
@@ -1765,7 +1917,18 @@ public:
                 OwnedAnnotation))
           marks.startsSlot(*slot);
       markTagStore(*op->getLHS());
+      if (op->getType()->isRecordType() && holdsLendable(op->getType()))
+        marks.whole(&*op->child_begin(), sizeOf(op->getType()));
     }
+    return true;
+  }
+  /// (Amendment 35: `a = b` of a C++ class with a tagged union.)
+  bool VisitCXXOperatorCallExpr(clang::CXXOperatorCallExpr *call) {
+    if (call->getOperator() == clang::OO_Equal && call->getNumArgs() == 2 &&
+        call->getArg(0)->isGLValue() &&
+        holdsLendable(call->getArg(0)->getType()))
+      marks.whole(&*std::next(call->child_begin()),
+                  sizeOf(call->getArg(0)->getType()));
     return true;
   }
   bool VisitCompoundAssignOperator(clang::CompoundAssignOperator *op) {
@@ -1823,6 +1986,7 @@ public:
       marks.moved(*call, &*std::next(call->child_begin()));
     marks.drops(*call);
     lends(*call);
+    lendsUnions(*call);
     recordsPassed(*call);
     // (In C every address taken is recorded where it is taken.)
     if (!ast.getLangOpts().CPlusPlus)
@@ -1927,9 +2091,48 @@ private:
     for (const TaggedUnion &tagged : unions)
       store.unions.push_back({.mask = tagged.mask,
                               .offset = tagged.unionOffset,
-                              .size = tagged.unionSize});
+                              .size = tagged.unionSize,
+                              .lendable = lendable(*tagged.field)});
     marks.unit.tagStores.push_back(std::move(store));
     marks.add(member, base, marks.wrap(TagMarker, base, index));
+  }
+
+  [[nodiscard]] std::uint64_t sizeOf(clang::QualType type) const {
+    return static_cast<std::uint64_t>(
+        ast.getTypeSizeInChars(type.getNonReferenceType()).getQuantity());
+  }
+
+  /// Amendment 35: the unions that `call` is lent, and what a function of the C
+  /// library writes that may have such in it.
+  void lendsUnions(clang::CallExpr &call) {
+    const auto slot = [&](unsigned index) {
+      return &*std::next(call.child_begin(), index + 1);
+    };
+    for (unsigned i = 0; i < call.getNumArgs(); ++i)
+      if (const clang::MemberExpr *member = lentMember(call, i, ast);
+          member != nullptr && lendable(*llvm::cast<clang::FieldDecl>(
+                                   unionAccess(*member)->getMemberDecl())))
+        marks.lends(slot(i));
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    const auto match = callee != nullptr && callee->getIdentifier() != nullptr
+                           ? libraryRowOf(*callee, call.getNumArgs())
+                           : std::nullopt;
+    if (!match || match->entry == nullptr)
+      return;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const int row = match->rowArgument(i);
+      const clang::QualType given =
+          call.getArg(i)->IgnoreParenImpCasts()->getType();
+      if (row < 0 ||
+          static_cast<std::size_t>(row) >= match->entry->params.size() ||
+          !given->isPointerType() || !holdsLendable(given->getPointeeType()))
+        continue;
+      const core::LibraryParam &parameter =
+          match->entry->params[static_cast<std::size_t>(row)];
+      if (parameter.access == core::LibraryParam::Access::Write ||
+          parameter.access == core::LibraryParam::Access::ReadWrite)
+        marks.whole(slot(i), 0);
+    }
   }
 
   /// Whether a value of `type` is an array or holds one (a member, a base's
@@ -3775,6 +3978,17 @@ public:
     return RecursiveASTVisitor::TraverseMemberExpr(member);
   }
 
+  /// Amendment 35: a call may be lent a part of a member.
+  /// (What a fortified call asks of its argument reads nothing.)
+  bool VisitCallExpr(clang::CallExpr *call) {
+    if (asksObjectSize(*call) && call->getNumArgs() > 0)
+      lent.insert(partOfUnion(*call->getArg(0)));
+    for (unsigned i = 0; i < call->getNumArgs(); ++i)
+      if (const clang::MemberExpr *member = lentMember(*call, i, ast))
+        lent.insert(member);
+    return true;
+  }
+
   bool VisitMemberExpr(clang::MemberExpr *member) {
     // A tag is changed by an assignment, which clears its union; nothing
     // else may hold its address.
@@ -3792,7 +4006,7 @@ public:
     const clang::MemberExpr *field = unionAccess(*member);
     if (field == nullptr)
       return true;
-    if (escapes(*member, /*tag=*/false)) {
+    if (!lent.contains(member) && escapes(*member, /*tag=*/false)) {
       const auto *chosen =
           llvm::cast<clang::FieldDecl>(member->getMemberDecl());
       const auto *unionField =
@@ -3801,7 +4015,11 @@ public:
              "the address of '" + chosen->getNameAsString() +
                  "' would outlive the check of '" +
                  taggedUnion(*unionField)->tagName + "'",
-             "copy '" + chosen->getNameAsString() + "' out, or pass '" +
+             (ast.getLangOpts().CPlusPlus
+                  ? "copy '"
+                  : "give it to the call that uses it, which may not keep "
+                    "it, copy '") +
+                 chosen->getNameAsString() + "' out, or pass '" +
                  unionField->getParent()->getNameAsString() + "'");
     }
     const auto tagged =
@@ -3865,6 +4083,7 @@ private:
   const TypeRuleReport &report;
   FixPlanner *fixes;
   llvm::DenseSet<const clang::MemberExpr *> bases;
+  llvm::DenseSet<const clang::MemberExpr *> lent;
   llvm::DenseSet<const clang::InitListExpr *> lists;
 
   /// Whether the glvalue `at` (a tagged union's member, or a tag) is used

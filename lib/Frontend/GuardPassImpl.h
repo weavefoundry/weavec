@@ -670,6 +670,8 @@ inline constexpr llvm::StringLiteral LeadsName = "__weavec_rt_leads";
 llvm::Value *heldWord(ModuleContext &module, llvm::IRBuilder<> &builder,
                       unsigned field);
 constexpr unsigned EndedField = 2;
+/// RFC 0054 amendment 35: how many unions the thread's calls are lent.
+constexpr unsigned LentField = 3;
 /// Makes what the checker's `__weavec.change` marks stand for.
 void expandChanges(ModuleContext &module, llvm::Module &ir);
 /// Amendment 2: at the peephole points, before the function is inlined

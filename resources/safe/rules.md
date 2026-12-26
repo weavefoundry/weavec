@@ -643,7 +643,7 @@ If the union holds a `WEAVEC_OWNED` member, release it or move it out before you
 
 ### No pointer into the union
 
-The address of a member would outlive the check of the tag, so you cannot take it. You also cannot pass a member array where it could be written, or copy the union apart from its struct. Copy the struct.
+The address of a member would outlive the check of the tag, so you cannot keep it, return it or put it in a variable. You also cannot copy the union apart from its struct. Copy the struct.
 
 ```c rejected
 enum kind { KIND_NUMBER, KIND_TEXT };
@@ -657,7 +657,29 @@ struct value {
 char **slot(struct value *v) { return &v->as.text; }
 ```
 
-A pointer to `const` of a member without pointers is allowed.
+In C, a call may use the member directly, if the function does not keep the pointer:
+
+```c accepted
+enum kind { KIND_NUMBER, KIND_LIST };
+struct list {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(count) items;
+  size_t count;
+};
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(KIND_NUMBER);
+    struct list list WEAVEC_WHEN(KIND_LIST);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+int list_push(struct list *l, int item);
+
+int value_push(struct value *v, int item) {
+  return v->kind == KIND_LIST ? list_push(&v->as.list, item) : -1;
+}
+```
+
+Until the call returns, the program stops with `union-member` if anything stores another tag in that value. A pointer to `const` of a member without pointers is allowed anywhere.
 
 ### A `bool` that shares its bytes
 
