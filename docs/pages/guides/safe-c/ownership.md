@@ -191,7 +191,7 @@ void items_clear(struct items *v) {
 }
 ```
 
-**The count says what the array holds.** Where a function takes an element out and lowers the count, as `items_pop` does, the compiler clears the element for you. So `free(a[i]); a[i] = a[--n];`, a loop that moves the later elements up, and one that keeps only some of them (`a[kept++] = a[i];`) compile as they are written. See [`owner-slot`](/reference/rules/owner-slot/).
+**The count says what the array holds.** Where a function takes an element out and lowers the count, as `items_pop` does, the compiler clears the element for you. So `free(a[i]); a[i] = a[--n];`, a loop that moves the later elements up, and one that keeps only some of them (`a[kept++] = a[i];`) compile as they are written. The last element may fill the gap only when it is not the one that leaves: `if (i < l->n) l->a[i] = last;`. See [`owner-slot`](/reference/rules/owner-slot/).
 
 A local that you load from a field or an element only borrows. **To take the block out** of any other place, set the place to null, or to what comes next. The local owns the block from then on. You can also free it first, and clear its place in the next statement. A local that frees or gives away what it took is an owner, and you never have to say so. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
 

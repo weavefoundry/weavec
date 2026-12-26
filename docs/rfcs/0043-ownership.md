@@ -2444,3 +2444,48 @@ R is the Safe C sources with `clang -O2`; both print the same line.
 
      Found by mutating converted programs, with the leaks that RFC 0065 reports.
      What it does not find is left to that.
+
+138. **An element whose place the last one takes, unless it is the last** (O1,
+     amendment 136). A binary heap's pop and a removal from an array that has no
+     order take one element out and put the last in its place, and the element
+     that goes may be the last one itself:
+
+     ```c
+     struct item *top = h->a[0];
+     struct item *last = h->a[--h->n];
+     if (h->n > 0) {
+       h->a[0] = last;
+       sift_down(h, 0);
+     }
+     return top;
+     ```
+
+     It was rejected three times over: `top` still borrowed from `h->a[0]` where
+     nothing was stored, and `last` was lost there. Both are the same block then,
+     and `h->a[0]` is no element.
+
+     A test says which. For an element `a[i]` that is taken out, and the element
+     `a[k]` that is stored in its place (directly, or through a local that was
+     read from it), the test must say `i != k` where the store is and `i >= k`
+     where it is not: `i < k`, `i != k`, `i + 1 < n` for `k = n - 1`, `--n > 0`
+     and `n` for `i = 0`, and the same tests turned round, with the store in the
+     `else` or after an `if` that leaves. Both indexes are sums of variables and
+     constants (as in amendment 40), followed through the statements between that
+     step them. Nothing between the two may read the array but the read of
+     `a[k]`, and where the test fails neither the array nor the local that holds
+     `a[k]` may be named in the `if`.
+
+     The function then takes `a[i]` at once, as if it were assigned next, and the
+     compiler clears the element where it is read, with amendment 136's marker.
+     Where the store is not made the element is empty and past the end, and the
+     local that was read from it is null, which the flow knows on that edge
+     (`removedAt`, `removedTests`). `free(a[i]);` in place of the read is the
+     same.
+
+     The other order, `last = a[--n]; if (i < n) { free(a[i]); a[i] = last; }`,
+     failed too: what amendment 136 takes for a program that says itself what the
+     array holds is not one where the tests around say that `a[i]` is not the
+     element that was read (`testedApart`).
+
+     A test of the pointers, `if (top != last)`, is not read: the compiler's
+     clearing would change its answer.

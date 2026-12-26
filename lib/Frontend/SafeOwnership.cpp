@@ -4615,7 +4615,10 @@ private:
              });
     };
     if (link == nullptr &&
-        (llvm::any_of(slots, unsteady) || !llvm::all_of(gives, clearedBy)))
+        (llvm::any_of(slots, unsteady) || !llvm::all_of(gives, clearedBy) ||
+         llvm::any_of(slots, [&](const clang::Expr *slot) {
+           return removedAt(stripLoad(slot), statementOf(slot).second);
+         })))
       return;
     foundLocals.insert(&variable);
     // (Null went into the place it was read from, by a later statement of the
@@ -4967,6 +4970,10 @@ private:
     const clang::Expr *slot = nullptr;
   };
   llvm::DenseMap<const clang::BinaryOperator *, Compared> equalities;
+  /// Amendment 138: tests, and the local that holds no block where each is
+  /// true (or false): the element that it was read from had been taken out.
+  llvm::DenseMap<const clang::Expr *, std::pair<bool, const clang::VarDecl *>>
+      removedTests;
   [[nodiscard]] std::optional<Compared>
   comparedIn(const clang::BinaryOperator &equality,
              const clang::Stmt *body) const {
@@ -8398,7 +8405,8 @@ private:
       return false;
     const auto *it = llvm::find(compound->body(), statement);
     return it != compound->body_end() &&
-           assignedFrom(slot, *compound, std::next(it));
+           (assignedFrom(slot, *compound, std::next(it)) ||
+            removedAt(slot, from));
   }
 
   /// Amendment 134: the statement after `by` that assigns `node->link`,
@@ -11453,6 +11461,351 @@ private:
     return lowers;
   }
 
+  /// What `condition` says of two indexes where it is `holds`.
+  struct Order {
+    /// They are not the same.
+    bool apart = false;
+    /// The first is not below the second.
+    bool past = false;
+  };
+  /// The order of the indexes whose difference is `apart` (the first less the
+  /// second), of the values that they have after `condition`.
+  [[nodiscard]] Order orderIn(const clang::Expr *condition, bool holds,
+                              const Linear &apart) const {
+    condition = condition->IgnoreParenImpCasts();
+    if (const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(condition);
+        negated != nullptr && negated->getOpcode() == clang::UO_LNot)
+      return orderIn(negated->getSubExpr(), !holds, apart);
+    const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(condition);
+    if (binary != nullptr &&
+        binary->getOpcode() == (holds ? clang::BO_LAnd : clang::BO_LOr)) {
+      const Order first = orderIn(binary->getLHS(), holds, apart);
+      const Order second = orderIn(binary->getRHS(), holds, apart);
+      return {.apart = first.apart || second.apart,
+              .past = first.past || second.past};
+    }
+    // `condition` is `sum op 0`.
+    Linear sum;
+    clang::BinaryOperatorKind op = clang::BO_NE;
+    if (binary != nullptr && binary->isComparisonOp()) {
+      if (!binary->getLHS()->getType()->isIntegerType() ||
+          !addLinear(sum, binary->getLHS(), 1) ||
+          !addLinear(sum, binary->getRHS(), -1))
+        return {};
+      op = binary->getOpcode();
+    } else if (!condition->getType()->isIntegerType() ||
+               !addLinear(sum, condition, 1)) {
+      return {};
+    }
+    if (!holds)
+      op = clang::BinaryOperator::negateComparisonOp(op);
+    // (`--n > 0` is of what `n` is afterwards.)
+    changedIn(condition, sum);
+    const auto says = [&](const Linear &difference,
+                          clang::BinaryOperatorKind as) -> Order {
+      const Linear left = less(difference, apart);
+      if (!left.terms.empty())
+        return {};
+      // `apart + by as 0`
+      const std::int64_t by = left.constant;
+      switch (as) {
+      case clang::BO_LT:
+        return {.apart = by >= 0};
+      case clang::BO_LE:
+        return {.apart = by >= 1};
+      case clang::BO_GT:
+        return {.apart = by <= 0, .past = by <= 1};
+      case clang::BO_GE:
+        return {.apart = by <= -1, .past = by <= 0};
+      case clang::BO_EQ:
+        return {.apart = by != 0, .past = by <= 0};
+      case clang::BO_NE:
+        return {.apart = by == 0};
+      default:
+        return {};
+      }
+    };
+    const Order one = says(sum, op);
+    const Order other = says(less(Linear{}, sum),
+                             clang::BinaryOperator::reverseComparisonOp(op));
+    return {.apart = one.apart || other.apart, .past = one.past || other.past};
+  }
+
+  /// `index`, of the values that its variables had before `statement`, made
+  /// one of those that they have after it, if it only steps them.
+  bool changedIn(const clang::Stmt *statement, Linear &index) const {
+    bool plain = true;
+    forEachStatement(statement, [&](const clang::Stmt *each) {
+      const clang::Expr *changed = nullptr;
+      std::int64_t by = 0;
+      if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+          step != nullptr && step->isIncrementDecrementOp()) {
+        changed = step->getSubExpr();
+        by = step->isIncrementOp() ? 1 : -1;
+      } else if (const auto *assign =
+                     llvm::dyn_cast<clang::BinaryOperator>(each);
+                 assign != nullptr && assign->isAssignmentOp()) {
+        changed = assign->getLHS();
+        clang::Expr::EvalResult value;
+        if ((assign->getOpcode() == clang::BO_SubAssign ||
+             assign->getOpcode() == clang::BO_AddAssign) &&
+            assign->getRHS()->EvaluateAsInt(value, ast) &&
+            value.Val.getInt().getSignificantBits() <= 32)
+          by = assign->getOpcode() == clang::BO_SubAssign
+                   ? -value.Val.getInt().getExtValue()
+                   : value.Val.getInt().getExtValue();
+      }
+      if (changed == nullptr || !changed->getType()->isIntegerType())
+        return;
+      const clang::ValueDecl *name = lastName(changed);
+      for (const auto &[term, times] : index.terms) {
+        if (by != 0 && sameSlot(term, changed))
+          index.constant -= times * by;
+        else if (name == nullptr || lastName(term) == name)
+          plain = false;
+      }
+    });
+    return plain;
+  }
+
+  /// Amendment 138: whether the tests around `at`, or that left before it, say
+  /// that the element `other` is not `slot`, the last of its array, which `by`
+  /// took: `x = a[--n]; if (i < n) { free(a[i]); a[i] = x; }`.
+  [[nodiscard]] bool testedApart(const clang::Expr *other,
+                                 const clang::Expr *slot, const clang::Stmt *by,
+                                 const clang::Stmt *at) const {
+    const clang::Expr *index = elementOf(other)->getIdx();
+    const auto [compound, statement] = statementOf(by);
+    Linear first;
+    Linear last;
+    if (compound == nullptr || index->HasSideEffects(ast) ||
+        !addLinear(first, index, 1) ||
+        !addLinear(last, elementOf(slot)->getIdx(), 1) ||
+        !changedIn(statement, last))
+      return false;
+    const auto passes = [&](const clang::Stmt *each) {
+      Linear before = first;
+      return changedIn(each, last) && changedIn(each, before) &&
+             before.constant == first.constant;
+    };
+    const auto *next = std::next(llvm::find(compound->body(), statement));
+    const clang::Stmt *const *end = compound->body_end();
+    while (next != end) {
+      const clang::Stmt *each = *next++;
+      const auto *branch = llvm::dyn_cast<clang::IfStmt>(each);
+      if (!within(each, at)) {
+        // (`if (i == n) { free(x); return; }`)
+        const bool leaves = branch != nullptr && branch->getElse() == nullptr &&
+                            ends(branch->getThen(), /*leaves=*/true);
+        if (!passes(leaves ? branch->getCond() : each))
+          return false;
+        if (leaves &&
+            orderIn(branch->getCond(), /*holds=*/false, less(first, last))
+                .apart)
+          return true;
+        continue;
+      }
+      if (branch == nullptr || !passes(branch->getCond()))
+        return false;
+      const bool holds = within(branch->getThen(), at);
+      if (!holds && !within(branch->getElse(), at))
+        return false;
+      if (orderIn(branch->getCond(), holds, less(first, last)).apart) {
+        const clang::Stmt *taken =
+            holds ? branch->getThen() : branch->getElse();
+        Linear before = first;
+        return changedIn(taken, before) && before.constant == first.constant;
+      }
+      const auto *body = llvm::dyn_cast<clang::CompoundStmt>(
+          holds ? branch->getThen() : branch->getElse());
+      if (body == nullptr)
+        return false;
+      next = body->body_begin();
+      end = body->body_end();
+    }
+    return false;
+  }
+
+  /// Amendment 138: `x = a[i]; n--; if (i < n) a[i] = a[n];`, after which
+  /// `a[i]` was assigned or is no element: the test that says so.
+  struct Removed {
+    const clang::Expr *test = nullptr;
+    /// Where `test` is this, the element was the last one.
+    bool last = false;
+    /// The local that holds the last element's block. It holds none there: `x`
+    /// has it.
+    const clang::VarDecl *local = nullptr;
+  };
+  [[nodiscard]] std::optional<Removed> removedAt(const clang::Expr *slot,
+                                                 const clang::Stmt *by) const {
+    const clang::ArraySubscriptExpr *taken = elementOf(slot);
+    const auto [compound, statement] = statementOf(by);
+    Linear index;
+    if (ast.getLangOpts().CPlusPlus || taken == nullptr ||
+        compound == nullptr || taken->HasSideEffects(ast) ||
+        !llvm::isa<clang::Expr, clang::DeclStmt>(statement) ||
+        !addLinear(index, taken->getIdx(), 1))
+      return std::nullopt;
+    // What the locals set since hold, of the values that variables have now.
+    llvm::SmallVector<std::pair<const clang::VarDecl *, Linear>, 4> values;
+    const auto known = [&](Linear sum) {
+      for (const auto &[variable, value] : values)
+        if (const std::int64_t times = timesOf(sum, variable); times != 0) {
+          llvm::erase_if(sum.terms, [&, local = variable](const auto &term) {
+            return variableOf(term.first) == local;
+          });
+          sum.constant += times * value.constant;
+          for (const auto &[term, count] : value.terms)
+            addTerm(sum, term, times * count);
+        }
+      return sum;
+    };
+    Removed found;
+    // The index of the element that `found.local` was read from.
+    Linear moved;
+    // An index of the array of `slot` that `e` reads.
+    const auto elementIndex =
+        [&](const clang::Expr *e) -> std::optional<Linear> {
+      const auto *element =
+          llvm::dyn_cast<clang::ArraySubscriptExpr>(e->IgnoreParenCasts());
+      Linear at;
+      if (element == nullptr ||
+          !sameSlot(element->getBase(), taken->getBase()) ||
+          !addLinear(at, element->getIdx(), 1))
+        return std::nullopt;
+      return at;
+    };
+    const auto passes = [&](const clang::Stmt *each) {
+      Linear before = index;
+      if (!changedIn(each, before) || before.constant != index.constant ||
+          !changedIn(each, moved))
+        return false;
+      return llvm::all_of(
+          values, [&](auto &value) { return changedIn(each, value.second); });
+    };
+    // Whether `each` only sets `variable`, to a number or the last element.
+    const auto sets = [&](const clang::VarDecl *variable,
+                          const clang::Expr *value) {
+      if (variable == nullptr || !variable->hasLocalStorage() ||
+          addressed.contains(variable) || timesOf(index, variable) != 0)
+        return false;
+      if (const std::optional<Linear> at = elementIndex(value)) {
+        if (found.local != nullptr)
+          return false;
+        found.local = variable;
+        moved = known(*at);
+        return true;
+      }
+      if (!keepsAway(value, slot))
+        return false;
+      Linear made;
+      if (variable->getType()->isIntegerType() && !narrows(value) &&
+          addLinear(made, value, 1))
+        values.emplace_back(variable, known(std::move(made)));
+      return true;
+    };
+    // Whether `assign` puts the last element at `slot`, and what `test` says
+    // of the two where it is `holds`.
+    const auto fills = [&](const clang::Stmt *assign) -> std::optional<Linear> {
+      const auto *store = llvm::dyn_cast<clang::BinaryOperator>(assign);
+      if (store == nullptr || store->getOpcode() != clang::BO_Assign ||
+          !sameSlot(store->getLHS(), slotOrWhole(slot, store->getLHS())))
+        return std::nullopt;
+      if (const clang::VarDecl *local =
+              variableOf(store->getRHS()->IgnoreParenCasts());
+          local != nullptr && local == found.local)
+        return moved;
+      if (found.local != nullptr)
+        return std::nullopt;
+      const std::optional<Linear> at = elementIndex(store->getRHS());
+      return at ? std::optional(known(*at)) : std::nullopt;
+    };
+    // Whether `each` says nothing of the array, or of what was read from it.
+    const auto silent = [&](const clang::Stmt *each) {
+      bool names = false;
+      forEachStatement(each, [&](const clang::Stmt *part) {
+        const auto *e = llvm::dyn_cast<clang::Expr>(part);
+        names = names ||
+                (e != nullptr &&
+                 (sameSlot(e, taken->getBase()) ||
+                  (found.local != nullptr && variableOf(e) == found.local)));
+      });
+      return !names;
+    };
+    const auto decides = [&](const clang::Expr *test, bool last,
+                             const Linear &from) {
+      const Linear apart = less(known(index), from);
+      return orderIn(test, last, apart).past &&
+             orderIn(test, !last, apart).apart;
+    };
+    const clang::IfStmt *left = nullptr;
+    for (const clang::Stmt *next :
+         llvm::make_range(std::next(llvm::find(compound->body(), statement)),
+                          compound->body_end())) {
+      if (left != nullptr) {
+        // `if (n == 0) return x; a[0] = last;`
+        const std::optional<Linear> from = fills(next);
+        if (!from || !decides(left->getCond(), /*last=*/true, *from))
+          return std::nullopt;
+        found.test = left->getCond();
+        found.last = true;
+        return found;
+      }
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(next)) {
+        for (const clang::Decl *decl : declared->decls())
+          if (const auto *local = llvm::dyn_cast<clang::VarDecl>(decl);
+              local != nullptr && local->getInit() != nullptr &&
+              !sets(local, local->getInit()))
+            return std::nullopt;
+        if (!passes(next))
+          return std::nullopt;
+        continue;
+      }
+      const auto *branch = llvm::dyn_cast<clang::IfStmt>(next);
+      if (branch == nullptr) {
+        const auto *store = llvm::dyn_cast<clang::BinaryOperator>(next);
+        const bool set = store != nullptr &&
+                         store->getOpcode() == clang::BO_Assign &&
+                         variableOf(store->getLHS()) != nullptr;
+        if ((set ? !sets(variableOf(store->getLHS()), store->getRHS())
+                 : !keepsAway(next, slot)) ||
+            !passes(next))
+          return std::nullopt;
+        continue;
+      }
+      if (branch->getInit() != nullptr || !silent(branch->getCond()) ||
+          !passes(branch->getCond()))
+        return std::nullopt;
+      const auto first = [](const clang::Stmt *body) -> const clang::Stmt * {
+        const auto *block = llvm::dyn_cast_or_null<clang::CompoundStmt>(body);
+        if (block == nullptr)
+          return body;
+        return block->body_empty() ? nullptr : block->body_front();
+      };
+      for (const bool last : {false, true}) {
+        const clang::Stmt *filled =
+            last ? branch->getElse() : branch->getThen();
+        const clang::Stmt *other = last ? branch->getThen() : branch->getElse();
+        const clang::Stmt *store = first(filled);
+        const std::optional<Linear> from =
+            store == nullptr ? std::nullopt : fills(store);
+        if (!from)
+          continue;
+        if ((other != nullptr && !silent(other)) ||
+            !decides(branch->getCond(), last, *from))
+          return std::nullopt;
+        found.test = branch->getCond();
+        found.last = last;
+        return found;
+      }
+      if (branch->getElse() != nullptr || !silent(branch->getThen()) ||
+          !ends(branch->getThen(), /*leaves=*/true))
+        return std::nullopt;
+      left = branch;
+    }
+    return std::nullopt;
+  }
+
   /// Amendment 136: whether the program says itself what the elements of the
   /// array of `slot` hold after `by`: it assigns one what is no element of the
   /// array, gives up another in the same loop, or gives the array to a call,
@@ -11528,6 +11881,7 @@ private:
           found = argument->getType()->isPointerType() &&
                   effectOf(*call, i) != Effect::Borrow &&
                   !sameSlot(elementOf(argument), elementOf(slot)) &&
+                  !testedApart(argument, slot, by, call) &&
                   (filled == nullptr || !sameSlot(elementOf(argument), filled));
           continue;
         }
@@ -11751,6 +12105,15 @@ private:
   }
 
   void checkSlot(const clang::Expr *slot, const clang::Stmt *by, How how) {
+    if (const std::optional<Removed> removed = removedAt(slot, by)) {
+      if (removed->local != nullptr)
+        removedTests[removed->test] = {removed->last, removed->local};
+      if (emit && summary == nullptr)
+        unit.takes.push_back({.element = slot->IgnoreParenImpCasts(),
+                              .how = SafeUnit::Taken::Read,
+                              .after = nullptr});
+      return;
+    }
     if (const clang::Stmt *whole = dropAround(slot, by)) {
       // (Its count went down: where the block goes too says nothing new.)
       if (!givesShare(by))
@@ -20201,6 +20564,19 @@ private:
 
   void refine(Flow &flow, const clang::Expr *condition, bool truth) {
     here = &flow;
+    if (const auto removed = removedTests.find(condition);
+        removed != removedTests.end() && removed->second.first == truth) {
+      const Place local{.root = removed->second.second};
+      if (local.root->getType()->isRecordType()) {
+        llvm::SmallVector<Place, 8> fields;
+        ownerFields(local.root->getType(), local, fields, Members::Any);
+        for (const Place &field : fields)
+          flow.owners[field] = OwnerState{.bits = StateNull};
+      } else {
+        flow.owners[local] = OwnerState{.bits = StateNull};
+        flow.borrows.erase(local.root);
+      }
+    }
     refineOutcome(flow, condition, truth);
     const clang::Expr *e = condition->IgnoreParens();
     while (const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(e)) {
