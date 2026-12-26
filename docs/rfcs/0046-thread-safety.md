@@ -1478,6 +1478,16 @@ building it and from what the gates found. They override the body.
     where the object is reached through a `std::shared_ptr`. Only a call of the
     object's own member functions is meant; the pointer to it, and what stands
     beside it, are the holder's. Test: `test/Safe/cxx-locked-const.cpp`.
+41. **Containers of what may be shared (§2).** A `mutable
+    std::vector<std::atomic<int>>` behind a `std::shared_ptr<const Run>` was
+    told to be `const`, a `std::atomic`, or to be shared through the very
+    `std::shared_ptr<const Run>` it was. It is rightly not shareable: a `const`
+    function may clear the vector. The note says so, and names what is
+    accepted, a `const std::unique_ptr<std::atomic<int>[]>`. A `mutable` member
+    of an object that is shared as `const` is called that, and the note no
+    longer asks for the `const` that is there. A `std::array` has nothing but
+    its elements, so it is shareable if they are, as a built-in array is. Test:
+    `test/Safe/cxx-thread-elements.cpp`.
 
 ## Measured gates
 

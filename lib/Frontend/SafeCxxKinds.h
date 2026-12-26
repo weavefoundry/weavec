@@ -3488,7 +3488,11 @@ private:
     const bool synchronized =
         tableIs(type, "lock") || tableIs(type, "shareable");
     if (which == Fact::Shareable)
-      return synchronized && all(Fact::Sendable);
+      // (A `std::array` is its elements, as an array is: amendment 41.)
+      return synchronized ? all(Fact::Sendable)
+                          : tableIs(type, "values") && record.hasDefinition() &&
+                                record.isAggregate() && !arguments.empty() &&
+                                fact(which, arguments.front());
     if (synchronized)
       return freezes || all(Fact::Sendable);
     // RFC 0060 §4: its `const` functions change it.

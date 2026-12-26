@@ -9385,7 +9385,8 @@ private:
   [[nodiscard]] std::string why(clang::QualType type, bool toShare) {
     const clang::QualType object = subject(type);
     const bool viaShared = object != type.getNonReferenceType();
-    const std::string orConst = viaShared
+    // (One that shares it as `const` already is told what `const` leaves.)
+    const std::string orConst = viaShared && !object.isConstQualified()
                                     ? ", or share a 'std::shared_ptr<const " +
                                           shownType(object, ast) + ">'"
                                     : "";
@@ -9421,10 +9422,32 @@ private:
                "same time; own it, or share an object of a class that locks "
                "its members, a 'std::atomic', or a "
                "'std::shared_ptr<const T>'";
-      return name + " is a member with no lock; give " +
-             typeName(ast.getCanonicalTagType(field->getParent())) +
-             " a 'std::mutex' member, make " + name +
-             " 'const' or a 'std::atomic'" + orConst;
+      const std::string lock =
+          "give " + typeName(ast.getCanonicalTagType(field->getParent())) +
+          " a 'std::mutex' member";
+      // Amendment 41: a container of atomics, which itself could be changed.
+      const auto *container =
+          llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+              field->getType()->getAsCXXRecordDecl());
+      const llvm::SmallVector<clang::QualType, 4> elements =
+          container != nullptr && isLibrary(*container)
+              ? CxxKinds::typeArguments(*container)
+              : llvm::SmallVector<clang::QualType, 4>();
+      if (!elements.empty() && CxxKinds::tableIs(field->getType(), "values") &&
+          kinds.shareable(elements.front()))
+        return "two threads may use the elements of " + name +
+               ", and not add or remove one; hold them by a "
+               "'const std::unique_ptr<" +
+               shownType(elements.front(), ast) + "[]>', or " + lock;
+      return name + " is " +
+             (field->isMutable() && object.isConstQualified()
+                  ? "'mutable', and has no lock; "
+                  : "a member with no lock; ") +
+             lock + ", " +
+             (field->isMutable() && object.isConstQualified()
+                  ? "take 'mutable' away or make it a 'std::atomic'"
+                  : "make " + name + " 'const' or a 'std::atomic'") +
+             orConst;
     }
     if (const std::string moved = moveInstead(object); !moved.empty())
       return moved;
