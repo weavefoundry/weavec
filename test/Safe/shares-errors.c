@@ -116,7 +116,6 @@ void m17(struct obj *WEAVEC_OWNED o) {
   if (--o->refs != 0) {
     // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'o' is used after it was given up by '--o->refs' [weavec-safe:owner-moved]
     free(o->name);
-    // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'o' is released by 'free' while 'o->name' was moved out of it and not assigned [weavec-safe:owner-moved]
     free(o);
   }
 // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: returning while 'o' may still own its block [weavec-safe:owner-leak]

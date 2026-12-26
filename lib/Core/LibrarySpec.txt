@@ -38,6 +38,9 @@
 #              | 'wrapper(' NAME [ ',' 'limit' ] ')' | 'fills(' term ')'
 #              | 'permutes(' term ')' | 'copies(a' N ')'
 #              | 'exits' | 'unwinds' | 'typed(' NAME ',' INT ')'
+#              | 'spawns' [ '(a' N ',a' N ',a' N ')' ] | 'locks(a' N [ ',shared' ] ')'
+#              | 'trylocks(a' N [ ',shared' ] ')' | 'unlocks(a' N ')' | 'waits(a' N ')'
+#              | 'makeslock(a' N ')' | 'joins(a' N ')' | 'detaches(a' N ')'
 #   carg     ::= INT | '_' | 'size'
 #   term     ::= INT | 'a' N | '*a' N | 'strlen(a' N ')' | 'a' N '-' 'a' N
 #              | term '*' term | term '+' term | term '-' INT | term '/' INT
@@ -296,6 +299,17 @@
 #   row clause handler, the function registers code the system runs between
 #   any two instructions of the program (a signal handler), which a safe
 #   function does not call (but signal with SIG_IGN or SIG_DFL).
+#
+# LOCKS AND THREADS IN C (RFC 0067 section 1)
+#   entry    ::= 'type' NAME ':' ( 'lock' | 'shareable' | 'thread' ) ';'
+#   A type of the C library, by its typedef: a lock guards the struct it is a
+#   member of; several threads may use one shareable object; a thread is the
+#   handle of one. spawns(aH, aF, aG): the call starts a thread that calls aF
+#   with aG, and stores its handle in *aH. locks, trylocks (the result is zero
+#   if it did), unlocks, waits (it gives the lock back and takes it again) and
+#   makeslock (it initializes or destroys it): the lock that the argument
+#   points to; shared, several readers may hold it. joins and detaches: the
+#   thread whose handle the argument is.
 #
 # CONTRACTS (RFC 0057)
 #   A safe function calls a function that no code WeaveC compiled defines
@@ -934,9 +948,23 @@ cfsetospeed (w, int) -> int;
 # Threads, signals, non-local jumps (sections 5.3, 5.4)
 #============================================================================
 
+type pthread_mutex_t : lock;
+type pthread_rwlock_t : lock;
+type pthread_spinlock_t : lock;
+type mtx_t : lock;
+type pthread_cond_t : shareable;
+type pthread_barrier_t : shareable;
+type pthread_once_t : shareable;
+type cnd_t : shareable;
+type once_flag : shareable;
+type sem_t : shareable;
+# (Each call locks the stream.)
+type FILE : shareable;
+type pthread_t : thread;
+type thrd_t : thread;
 # pthread_t, thrd_t: an integer on glibc, a pointer on macOS ('other').
-pthread_create (w, r:null-ok, fn, none:null-ok) -> int spawns;
-pthread_join (other, w:null-ok) -> int;
+pthread_create (w, r:null-ok, fn, none:null-ok) -> int spawns(a0, a2, a3);
+pthread_join (other, w:null-ok) -> int joins(a0);
 pthread_setcancelstate (int, w:null-ok) -> int;
 pthread_setcanceltype (int, w:null-ok) -> int;
 pthread_attr_init (w) -> int;
@@ -947,12 +975,12 @@ pthread_attr_setstacksize (rw, int) -> int;
 pthread_attr_getstacksize (r, w) -> int;
 # The thread runs on the caller's stack memory.
 pthread_attr_setstack (rw, none, int) -> int;
-pthread_mutex_init (w, r:null-ok) -> int;
-pthread_mutex_destroy (rw) -> int;
-pthread_mutex_lock (rw) -> int;
-pthread_mutex_trylock (rw) -> int;
-pthread_mutex_timedlock (rw, r) -> int;
-pthread_mutex_unlock (rw) -> int;
+pthread_mutex_init (w, r:null-ok) -> int makeslock(a0);
+pthread_mutex_destroy (rw) -> int makeslock(a0);
+pthread_mutex_lock (rw) -> int locks(a0);
+pthread_mutex_trylock (rw) -> int trylocks(a0);
+pthread_mutex_timedlock (rw, r) -> int trylocks(a0);
+pthread_mutex_unlock (rw) -> int unlocks(a0);
 pthread_mutexattr_init (w) -> int;
 pthread_mutexattr_destroy (rw) -> int;
 pthread_mutexattr_settype (rw, int) -> int;
@@ -960,25 +988,25 @@ pthread_mutexattr_gettype (r, w) -> int;
 pthread_mutexattr_setpshared (rw, int) -> int;
 pthread_cond_init (w, r:null-ok) -> int;
 pthread_cond_destroy (rw) -> int;
-pthread_cond_wait (rw, rw) -> int;
-pthread_cond_timedwait (rw, rw, r:null-ok) -> int;
+pthread_cond_wait (rw, rw) -> int waits(a1);
+pthread_cond_timedwait (rw, rw, r:null-ok) -> int waits(a1);
 pthread_cond_signal (rw) -> int;
 pthread_cond_broadcast (rw) -> int;
 pthread_condattr_init (w) -> int;
 pthread_condattr_destroy (rw) -> int;
 pthread_condattr_setclock (rw, int) -> int;
-pthread_rwlock_init (w, r:null-ok) -> int;
-pthread_rwlock_destroy (rw) -> int;
-pthread_rwlock_rdlock (rw) -> int;
-pthread_rwlock_wrlock (rw) -> int;
-pthread_rwlock_tryrdlock (rw) -> int;
-pthread_rwlock_trywrlock (rw) -> int;
-pthread_rwlock_unlock (rw) -> int;
-pthread_spin_init (w, int) -> int;
-pthread_spin_destroy (rw) -> int;
-pthread_spin_lock (rw) -> int;
-pthread_spin_trylock (rw) -> int;
-pthread_spin_unlock (rw) -> int;
+pthread_rwlock_init (w, r:null-ok) -> int makeslock(a0);
+pthread_rwlock_destroy (rw) -> int makeslock(a0);
+pthread_rwlock_rdlock (rw) -> int locks(a0, shared);
+pthread_rwlock_wrlock (rw) -> int locks(a0);
+pthread_rwlock_tryrdlock (rw) -> int trylocks(a0, shared);
+pthread_rwlock_trywrlock (rw) -> int trylocks(a0);
+pthread_rwlock_unlock (rw) -> int unlocks(a0);
+pthread_spin_init (w, int) -> int makeslock(a0);
+pthread_spin_destroy (rw) -> int makeslock(a0);
+pthread_spin_lock (rw) -> int locks(a0);
+pthread_spin_trylock (rw) -> int trylocks(a0);
+pthread_spin_unlock (rw) -> int unlocks(a0);
 pthread_barrier_init (w, r:null-ok, int) -> int;
 pthread_barrier_wait (rw) -> int;
 pthread_barrier_destroy (rw) -> int;
@@ -991,25 +1019,25 @@ pthread_setname_np (other, r:str) -> int;
 pthread_setname_np (r:str) -> int;
 pthread_getname_np (other, w:bytes(a2), int) -> int;
 
-thrd_create (w, fn, none:null-ok) -> int spawns;
+thrd_create (w, fn, none:null-ok) -> int spawns(a0, a1, a2);
 # libdispatch (Darwin): the queue and the block or context are not read here.
 dispatch_async (none, none) -> void spawns;
 dispatch_async_f (none, none:null-ok, fn) -> void spawns;
 dispatch_apply (int, none, none) -> void spawns;
 dispatch_apply_f (int, none, none:null-ok, fn) -> void spawns;
-thrd_join (other, w:null-ok) -> int;
+thrd_join (other, w:null-ok) -> int joins(a0);
 thrd_sleep (r, w:null-ok) -> int;
-mtx_init (w, int) -> int;
-mtx_lock (rw) -> int;
-mtx_trylock (rw) -> int;
-mtx_timedlock (rw, r) -> int;
-mtx_unlock (rw) -> int;
-mtx_destroy (rw) -> void;
+mtx_init (w, int) -> int makeslock(a0);
+mtx_lock (rw) -> int locks(a0);
+mtx_trylock (rw) -> int trylocks(a0);
+mtx_timedlock (rw, r) -> int trylocks(a0);
+mtx_unlock (rw) -> int unlocks(a0);
+mtx_destroy (rw) -> void makeslock(a0);
 cnd_init (w) -> int;
 cnd_signal (rw) -> int;
 cnd_broadcast (rw) -> int;
-cnd_wait (rw, rw) -> int;
-cnd_timedwait (rw, rw, r) -> int;
+cnd_wait (rw, rw) -> int waits(a1);
+cnd_timedwait (rw, rw, r) -> int waits(a1);
 cnd_destroy (rw) -> void;
 tss_create (w, fn) -> int;
 call_once (rw, fn) -> void;
@@ -1565,7 +1593,7 @@ posix_spawnattr_setschedpolicy (rw, int) -> int;
 # thread.
 pthread_self () -> int;
 pthread_equal (other, other) -> int;
-pthread_detach (other) -> int;
+pthread_detach (other) -> int detaches(a0);
 pthread_cancel (other) -> int;
 pthread_kill (other, int) -> int;
 pthread_exit (handle:kept) -> void;
@@ -1605,8 +1633,8 @@ pthread_mutexattr_setprioceiling (rw, int) -> int;
 pthread_mutexattr_setprotocol (rw, int) -> int;
 pthread_mutexattr_setrobust (rw, int) -> int;
 pthread_mutexattr_setpolicy_np (rw, int) -> int;
-pthread_rwlock_timedrdlock (rw, r) -> int;
-pthread_rwlock_timedwrlock (rw, r) -> int;
+pthread_rwlock_timedrdlock (rw, r) -> int trylocks(a0, shared);
+pthread_rwlock_timedwrlock (rw, r) -> int trylocks(a0);
 pthread_rwlockattr_init (w) -> int;
 pthread_rwlockattr_destroy (rw) -> int;
 pthread_rwlockattr_getpshared (r, w:bytes(4)) -> int;

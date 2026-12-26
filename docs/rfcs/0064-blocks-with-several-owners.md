@@ -254,6 +254,16 @@ different program.
     (`obj_ref(get(list, 0))`) keeps nothing of `list`. Test
     `test/Safe/shares-in-base.c`.
 
+11. **What was given up is still there for a moment.** `bool last = --p->refs ==
+    0; pthread_mutex_unlock(&p->lock); if (last) free(p);` looks at `p` after
+    its share was given up, and is right: nothing has run that could give up
+    another. So a member that owns nothing may be read or written, and a lock
+    given back, until a function of the program runs, a block is released, or a
+    lock is given back, after which another thread may take the last share. A
+    count that is `_Atomic` says nothing of the next moment. What the test found
+    may be kept in a local (`last`, `left`). `weavec fix` finds a count that is
+    tested through a local too.
+
 ## Measured gates
 
 | Gate | Result |

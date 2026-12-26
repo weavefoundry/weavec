@@ -206,6 +206,20 @@
  */
 #define WEAVEC_PRESERVES WEAVEC_TYPE_ANNOTATE_("weavec.preserves")
 /**
+ * RFC 0067. After the `*` of a parameter that points to a struct with a lock:
+ * the caller holds the lock when it calls the function, and still does when
+ * the function returns
+ * (`struct job *WEAVEC_OWNED take(struct queue *WEAVEC_LOCKED q)`).
+ */
+#define WEAVEC_LOCKED WEAVEC_TYPE_ANNOTATE_("weavec.locked")
+/**
+ * RFC 0067. After the `*` of a parameter: no other thread has what it points
+ * to while the function runs, which needs no lock for it. A function that
+ * makes or destroys the lock of its parameter says so
+ * (`void queue_init(struct queue *WEAVEC_UNSHARED q)`).
+ */
+#define WEAVEC_UNSHARED WEAVEC_TYPE_ANNOTATE_("weavec.unshared")
+/**
  * RFC 0064. On an integer member of a struct (`int WEAVEC_REFCOUNT refs;`): it
  * counts the struct's owners. Each WEAVEC_OWNED pointer to such a struct is a
  * share of the block: `p->refs++` counts one more, which the next owner that is

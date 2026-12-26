@@ -470,6 +470,7 @@ Design: [RFC 0035](rfcs/0035-guard-by-default.md) §9 and amendment 10.
 | [`weavec_sweep.c`](../runtime/weavec_sweep.c) | The sweep: stopping threads, finding the roots, marking, recycling |
 | [`weavec_malloc.c`](../runtime/weavec_malloc.c) | `malloc` and its family, over the allocator |
 | [`weavec_guard.c`](../runtime/weavec_guard.c) | The guards' slow paths, frames, globals, and the watches on foreign calls |
+| [`weavec_threads.c`](../runtime/weavec_threads.c) | What a thread was started with, which is not released while it runs |
 | [`weavec_types.c`](../runtime/weavec_types.c) | The types of objects: checked conversions, tagged unions and found bounds |
 | [`weavec_libc.c`](../runtime/weavec_libc.c) | The checked library wrappers |
 | [`weavec_asan.c`](../runtime/weavec_asan.c) | The interface of AddressSanitizer and LeakSanitizer |

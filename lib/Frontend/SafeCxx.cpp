@@ -1209,7 +1209,9 @@ private:
     for (const TypeAnnotation &annotation : annotationsOf(type, ast))
       if (annotation.name == OwnedAnnotation ||
           annotation.name == DropsAnnotation ||
-          annotation.name == PreservesAnnotation) {
+          annotation.name == PreservesAnnotation ||
+          annotation.name == LockedAnnotation ||
+          annotation.name == UnsharedAnnotation) {
         error(at, rule::BadAnnotation,
               "'" + annotation.name.str() +
                   "' is Safe C's, and a safe C++ function does not use it",

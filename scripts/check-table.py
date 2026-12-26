@@ -176,7 +176,7 @@ def table_names(path: Path) -> tuple[set[str], set[str]]:
         if match:
             globals_.add(match.group(1))
             continue
-        if line.startswith(("class ", "function ")):
+        if line.startswith(("class ", "function ", "type ")):
             continue
         match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", line)
         if match:

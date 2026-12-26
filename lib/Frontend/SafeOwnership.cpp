@@ -32,6 +32,7 @@
 #include "SafePaths.h"
 #include "SafeRefills.h"
 #include "SafeTags.h"
+#include "SafeThreads.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
 
@@ -298,6 +299,10 @@ struct OwnerState {
   const clang::CallExpr *emptied = nullptr;
   /// Amendment 94: the local that named it when it was given up.
   const clang::VarDecl *by = nullptr;
+  /// RFC 0064 amendment 11: it was a share of a count that no other thread
+  /// changes now, and nothing that could give up another has run since: the
+  /// block is still there.
+  bool there = false;
 
   /// Whether it may have a block that is lost with it.
   [[nodiscard]] bool mayLeak() const {
@@ -537,6 +542,15 @@ struct Flow {
   std::set<Place> emptied;
   /// Amendment 26: the integer locals that hold what a call returned.
   std::map<const clang::VarDecl *, const clang::CallExpr *> results;
+  /// RFC 0064 amendment 11: what a local says of the result of a call: `bool
+  /// last = --p->refs == 0;`.
+  struct Verdict {
+    const clang::CallExpr *call = nullptr;
+    clang::BinaryOperatorKind op = clang::BO_NE;
+    std::int64_t against = 0;
+    bool operator==(const Verdict &other) const = default;
+  };
+  std::map<const clang::VarDecl *, Verdict> verdicts;
   /// Amendment 60: the member whose block the last thing that happened to any
   /// owner stored in another place, where it still is.
   std::optional<Place> stored;
@@ -603,7 +617,8 @@ bool OwnerState::operator==(const OwnerState &other) const {
          untold == other.untold && by == other.by && past == other.past &&
          givenTo == other.givenTo && backWith == other.backWith &&
          takenWith == other.takenWith && parts == other.parts &&
-         doubted == other.doubted && shared == other.shared;
+         doubted == other.doubted && shared == other.shared &&
+         there == other.there;
 }
 
 static bool saysOwned(clang::QualType type, const clang::ASTContext &ast) {
@@ -985,10 +1000,12 @@ join(Flow &into, const Flow &from,
     if ((mine.bits & StateMoved) == 0) {
       mine.by = theirs.by;
       mine.past = theirs.past;
+      mine.there = theirs.there;
     } else if ((theirs.bits & StateMoved) != 0) {
       if (mine.by != theirs.by)
         mine.by = nullptr;
       mine.past = mine.past && theirs.past;
+      mine.there = mine.there && theirs.there;
     }
     mine.bits |= theirs.bits;
     if ((theirs.bits & StatePending) != 0 && mine.pending == nullptr)
@@ -1094,13 +1111,17 @@ join(Flow &into, const Flow &from,
     into.stored.reset();
     changed = true;
   }
-  changed = std::erase_if(into.results,
-                          [&](const auto &each) {
-                            const auto found = from.results.find(each.first);
-                            return found == from.results.end() ||
-                                   found->second != each.second;
-                          }) != 0 ||
-            changed;
+  const auto joinKnown = [&](auto &mine, const auto &theirs) {
+    changed = std::erase_if(mine,
+                            [&](const auto &each) {
+                              const auto found = theirs.find(each.first);
+                              return found == theirs.end() ||
+                                     found->second != each.second;
+                            }) != 0 ||
+              changed;
+  };
+  joinKnown(into.results, from.results);
+  joinKnown(into.verdicts, from.verdicts);
   const auto joinBorrow = [&](BorrowState &mine, const BorrowState &state,
                               bool inserted) {
     const bool loose = mine.isLoose() || state.isLoose();
@@ -1817,8 +1838,12 @@ private:
 
   /// The declared type of parameter `index` of the called function, or
   /// null for a variadic argument.
-  [[nodiscard]] static clang::QualType
-  parameterType(const clang::CallExpr &call, unsigned index) {
+  [[nodiscard]] clang::QualType parameterType(const clang::CallExpr &call,
+                                              unsigned index) const {
+    // RFC 0067 §5: a thread that is given a block takes it where it was
+    // started.
+    if (givesThread(call, index))
+      return startedType(ast);
     if (const clang::FunctionDecl *callee = call.getDirectCallee();
         callee != nullptr && index < callee->getNumParams())
       return callee->getParamDecl(index)->getType();
@@ -3641,6 +3666,27 @@ private:
     return nullptr;
   }
 
+  /// `&place`.
+  [[nodiscard]] Value addressOf(const clang::Expr *place) const {
+    Value value;
+    value.place = placeOf(place);
+    value.kind = value.place.known ? Value::Kind::Address : Value::Kind::Other;
+    return value;
+  }
+
+  /// RFC 0067: the lock, a member of a struct that owns blocks, that `call`
+  /// gives back, or null.
+  [[nodiscard]] const clang::MemberExpr *
+  givenBack(const clang::CallExpr &call) const {
+    const clang::MemberExpr *lock = lockGivenBack(call);
+    if (lock == nullptr)
+      return nullptr;
+    const clang::QualType object =
+        lock->isArrow() ? lock->getBase()->getType()->getPointeeType()
+                        : lock->getBase()->getType();
+    return owns(object) ? lock : nullptr;
+  }
+
   [[nodiscard]] Value classify(const clang::Expr *expression) const {
     Value value;
     const clang::Expr *e = throughValue(expression);
@@ -4055,9 +4101,12 @@ private:
       } else if (const auto *call =
                      llvm::dyn_cast<clang::CallExpr>(statement)) {
         for (unsigned i = 0; i < call->getNumArgs(); ++i)
-          // (A library function that changes an owner says so in its row.)
+          // (A library function that changes an owner says so in its row. What
+          // a thread's function takes is what the thread is given.)
           if (rowOf(*call).entry == nullptr ||
-              effectOf(*call, i) == Effect::Borrow)
+              (effectOf(*call, i) == Effect::Borrow &&
+               !(rowOf(*call).entry->spawn &&
+                 rowOf(*call).entry->spawn->function == i)))
             then(parameterType(*call, i), call->getArg(i),
                  "parameter " + std::to_string(i + 1) + " of '" +
                      calleeName(*call) + "'",
@@ -6753,7 +6802,14 @@ private:
     std::string message;
     std::string note;
     std::optional<Want> wanted;
-    if (borrow.how == How::Call && call != nullptr) {
+    if (borrow.how == How::Call && call != nullptr &&
+        givenBack(*call) != nullptr) {
+      const clang::MemberExpr *lock = givenBack(*call);
+      message = cat("'", name, "' points into what '", text(lock),
+                    "' guards, which was given back");
+      note = "given back here: use it before this, copy what is needed, or "
+             "take the block out and own it";
+    } else if (borrow.how == How::Call && call != nullptr) {
       // (`inner = add(outer); add(inner);`: what `add` returned is below
       // `outer`, or, for all that its declaration says, above it.)
       const auto ended = here == nullptr || !borrow.endedAt.path.empty()
@@ -7129,6 +7185,22 @@ private:
     return loop != nullptr && loop->getCond() == below;
   }
 
+  /// `pthread_mutex_unlock(&p->lock)`, with `at` its `p`.
+  [[nodiscard]] bool givesLockBack(const clang::Expr *at) const {
+    for (const clang::Stmt *each = parents.getParent(at); each != nullptr;
+         each = parents.getParent(each)) {
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each)) {
+        const clang::MemberExpr *lock = lockGivenBack(*call);
+        return lock != nullptr && lock->isArrow() &&
+               lock->getBase()->IgnoreParenImpCasts() ==
+                   at->IgnoreParenImpCasts();
+      }
+      if (!llvm::isa<clang::Expr>(each))
+        return false;
+    }
+    return false;
+  }
+
   void useOwner(Flow &flow, const Located &located, const clang::Expr *at) {
     if ((!located.named || located.barrier == Barrier::Reference ||
          located.barrier == Barrier::Global) &&
@@ -7147,7 +7219,8 @@ private:
         looksAt(at))
       return;
     if ((state.bits & (StateMoved | StatePending)) == StateMoved &&
-        (onlyNullTest(at) || readsCount(state, at)))
+        (onlyNullTest(at) || readsCount(state, at) ||
+         (state.there && (looksAt(at) || givesLockBack(at)))))
       return;
     const std::string name = text(located.place);
     if ((state.bits & StatePending) != 0) {
@@ -7855,7 +7928,8 @@ private:
                 ") abort();'"),
             stoppedWant(state, field, by));
       }
-    } else {
+    } else if (stateOf(flow, located.place).bits != StateNull) {
+      // (Null after an error: that its owners were released is no other one.)
       checkWhole(flow, located.place, expr, [&] {
         return cat("'", text(located.place), "' is ", described(how, by));
       });
@@ -14453,6 +14527,8 @@ private:
       const clang::FunctionDecl *definition = definitionOf(*call);
       out.leaves = out.leaves || (definition == nullptr && !stays(*call) &&
                                   !preservedBy(*call));
+      if (const clang::MemberExpr *lock = givenBack(*call))
+        change(lock->getBase());
       if (definition != nullptr)
         out.callees.insert(definition);
       for (unsigned i = 0; i < call->getNumArgs(); ++i) {
@@ -16989,6 +17065,7 @@ private:
       bool changing = false;
       bool owners = false;
     };
+    const clang::MemberExpr *unlocked = givenBack(call);
     llvm::SmallVector<Argument, 6> arguments;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       Argument argument;
@@ -17016,6 +17093,14 @@ private:
       argument.changing = argument.effect == Effect::Update ||
                           argument.effect == Effect::Replace ||
                           changesThrough(call, i);
+      // RFC 0067 §3: once a lock is given back, another thread may change
+      // whatever the object owns.
+      if (unlocked != nullptr && i == rowOf(call).entry->thread->argument) {
+        argument.value = unlocked->isArrow() ? classify(unlocked->getBase())
+                                             : addressOf(unlocked->getBase());
+        argument.reach = reachOf(flow, argument.value);
+        argument.owners = argument.changing = true;
+      }
       arguments.push_back(std::move(argument));
     }
     // `call-alias`: one error per call.
@@ -17282,6 +17367,7 @@ private:
     lendKept(flow, call);
     endUnlinked(flow, call);
     countedBy(flow, call);
+    mayGiveUp(flow, call);
   }
 
   /// Amendment 75: the results (`Result…`) with which a function leaves the
@@ -18074,7 +18160,7 @@ private:
   /// which another thread does not change.
   [[nodiscard]] bool readsCount(const OwnerState &state,
                                 const clang::Expr *at) const {
-    if (state.givenTo == nullptr || !isGiven(*state.givenTo))
+    if (state.givenTo == nullptr || !state.there)
       return false;
     const clang::Stmt *parent = parents.getParentIgnoreParenCasts(at);
     while (const auto *member =
@@ -18196,8 +18282,15 @@ private:
       return;
     }
     const Place place = value.place.place;
+    const auto stays = [&] {
+      if (const auto found = flow.owners.find(place);
+          value.place.named && found != flow.owners.end() &&
+          (found->second.bits & StateMoved) != 0)
+        found->second.there = !count.step.atomic;
+    };
     if (value.place.named && stateOf(flow, place).shared == Shared::More) {
       moveOut(flow, value.place, stripCasts(object), How::Moved, count.call);
+      stays();
       return;
     }
     const OwnerState given = value.place.named
@@ -18205,6 +18298,21 @@ private:
                                  : OwnerState{};
     moveOut(flow, value.place, stripCasts(object), How::Moved, count.call);
     giveUnless(flow, place, given);
+    stays();
+  }
+
+  /// Amendment 11: `call` ran: another share of a block whose count went down
+  /// may be given up now, by it or, where it gives a lock back, by a thread.
+  static void mayGiveUp(Flow &flow, const clang::CallExpr &call) {
+    const core::LibraryMatch row = rowOf(call);
+    if (row.entry != nullptr && !row.entry->thread && !row.entry->spawn &&
+        llvm::none_of(row.entry->params, [](const core::LibraryParam &each) {
+          return each.effect != core::LibraryParam::Effect::Borrow ||
+                 each.type == core::LibraryParam::Type::Function;
+        }))
+      return;
+    for (auto &[place, state] : flow.owners)
+      state.there = false;
   }
 
   /// §3: `call` counted a share of an argument.
@@ -19810,6 +19918,65 @@ private:
     return llvm::dyn_cast<clang::CallExpr>(e);
   }
 
+  /// Amendment 11 of RFC 0064: what the truth of `condition` says of the result
+  /// of a call: `f(p) == 0`, or `p->refs == 0` right after `p->refs--;`.
+  [[nodiscard]] std::optional<Flow::Verdict>
+  verdictOf(const Flow &flow, const clang::Expr *condition) const {
+    const clang::Expr *given = condition->IgnoreParenImpCasts();
+    if (const clang::VarDecl *variable = variableOf(given))
+      if (const auto found = flow.verdicts.find(variable);
+          found != flow.verdicts.end())
+        return found->second;
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(given);
+        unary != nullptr && unary->getOpcode() == clang::UO_LNot) {
+      if (std::optional<Flow::Verdict> inner =
+              verdictOf(flow, unary->getSubExpr())) {
+        inner->op = clang::BinaryOperator::negateComparisonOp(inner->op);
+        return inner;
+      }
+      if (const clang::CallExpr *call = resultOf(flow, unary->getSubExpr());
+          call != nullptr && !countsBefore(*call))
+        return Flow::Verdict{.call = call, .op = clang::BO_EQ, .against = 0};
+      return std::nullopt;
+    }
+    const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(given);
+    if (binary == nullptr || !binary->isComparisonOp() ||
+        binary->getOpcode() == clang::BO_Cmp ||
+        !binary->getLHS()->getType()->isIntegralOrEnumerationType() ||
+        !binary->getRHS()->getType()->isIntegralOrEnumerationType())
+      return std::nullopt;
+    clang::BinaryOperatorKind op = binary->getOpcode();
+    const clang::Expr *tested = binary->getLHS();
+    clang::Expr::EvalResult value;
+    if (!binary->getRHS()->EvaluateAsInt(value, ast)) {
+      if (!tested->EvaluateAsInt(value, ast))
+        return std::nullopt;
+      tested = binary->getRHS();
+      op = clang::BinaryOperator::reverseComparisonOp(op);
+    }
+    const std::optional<std::int64_t> against =
+        value.Val.getInt().tryExtValue();
+    if (!against)
+      return std::nullopt;
+    if (const clang::CallExpr *call = resultOf(flow, tested))
+      // (`p->refs-- == 1`: the count is zero now.)
+      return Flow::Verdict{.call = call,
+                           .op = op,
+                           .against =
+                               countsBefore(*call) ? *against - 1 : *against};
+    const std::optional<CountPlace> place = countPlace(tested);
+    if (!place || place->field->getType()->isAtomicType())
+      return std::nullopt;
+    const Value counted = classify(place->object);
+    if (counted.kind != Value::Kind::Load || !counted.place.owner ||
+        !counted.place.named)
+      return std::nullopt;
+    const OwnerState state = stateOf(flow, counted.place.place);
+    if (!state.there || state.givenTo == nullptr || !isGiven(*state.givenTo))
+      return std::nullopt;
+    return Flow::Verdict{.call = state.givenTo, .op = op, .against = *against};
+  }
+
   /// `variable` was given `value` (none: another it was not told).
   void noteResult(Flow &flow, const clang::VarDecl *variable,
                   const clang::Expr *value) {
@@ -19825,6 +19992,15 @@ private:
       flow.results[variable] = call;
     else
       flow.results.erase(variable);
+    std::optional<Flow::Verdict> verdict;
+    if (call == nullptr && value != nullptr && variable->hasLocalStorage() &&
+        !addressed.contains(variable) &&
+        !variable->getType().isVolatileQualified())
+      verdict = verdictOf(flow, value);
+    if (verdict)
+      flow.verdicts[variable] = *verdict;
+    else
+      flow.verdicts.erase(variable);
   }
 
   /// Amendment 126: `p = node;` with `p` to walk the list from `node`, which
@@ -20032,6 +20208,20 @@ private:
   /// What the test of a call's result says of what the call left.
   void refineOutcome(Flow &flow, const clang::Expr *condition, bool truth) {
     refineCount(flow, condition, truth);
+    if (const clang::VarDecl *variable =
+            variableOf(condition->IgnoreParenImpCasts()))
+      if (const auto found = flow.verdicts.find(variable);
+          found != flow.verdicts.end()) {
+        const Flow::Verdict verdict = found->second;
+        refineResult(
+            flow, *verdict.call,
+            sharesWhere(
+                *verdict.call,
+                truth ? verdict.op
+                      : clang::BinaryOperator::negateComparisonOp(verdict.op),
+                llvm::APSInt::get(verdict.against)));
+        return;
+      }
     if (const clang::CallExpr *call = resultOf(flow, condition)) {
       if (countsBefore(*call))
         return;

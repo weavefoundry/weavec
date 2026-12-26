@@ -239,18 +239,94 @@ void weavecRtSettleFrames(uintptr_t frame) {
   frameDepth = top;
 }
 
-/* The recorded local of this thread that holds `address`, or null. */
-static const struct FrameRecord *recordAt(uintptr_t address) {
+/* RFC 0067 section 6: the records of the thread that started this one, as
+ * they were then: what this thread was lent lives until it was joined. */
+struct weavecRtInherited {
+  uint32_t count;
+  size_t bytes;
+  uintptr_t low;
+  uintptr_t high;
+  struct FrameRecord frames[];
+};
+static __thread const struct weavecRtInherited *inherited;
+
+struct weavecRtInherited *weavecRtCopyRecords(void) {
   const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
-  uint32_t i = frameDepth;
-  while (i != 0) {
-    const struct FrameRecord *record = &threadRecords->frames[--i];
-    if (record->address < sp)
+  const uint32_t before = inherited == NULL ? 0 : inherited->count;
+  const uint32_t count = before + frameDepth;
+  const size_t bytes = sizeof(struct weavecRtInherited) +
+                       count * sizeof(struct FrameRecord);
+  struct weavecRtInherited *copy;
+  uint32_t i;
+  void *map;
+  if (count == 0)
+    return NULL;
+  map = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1,
+             0);
+  if (map == MAP_FAILED)
+    return NULL;
+  copy = (struct weavecRtInherited *)map;
+  copy->bytes = bytes;
+  copy->low = UINTPTR_MAX;
+  copy->high = 0;
+  for (i = 0; i < count; ++i) {
+    const struct FrameRecord *record = i < before
+                                           ? &inherited->frames[i]
+                                           : &threadRecords->frames[i - before];
+    if (i >= before && record->address < sp)
       continue;
-    if (address >= record->address && address - record->address < record->size)
-      return record;
+    copy->frames[copy->count++] = *record;
+    if (record->address < copy->low)
+      copy->low = record->address;
+    if (record->address + record->size > copy->high)
+      copy->high = record->address + record->size;
   }
-  return NULL;
+  return copy;
+}
+
+void weavecRtDropRecords(struct weavecRtInherited *records) {
+  if (records != NULL)
+    (void)munmap(records, records->bytes);
+}
+
+void weavecRtInherit(const struct weavecRtInherited *records) {
+  inherited = records;
+}
+
+/* The recorded local that holds `address`, of this thread's or of those it
+ * was started from; or, with `end`, one that ends there when none holds it (a
+ * local may end where another begins); or null. */
+static const struct FrameRecord *localAt(uintptr_t address, int end) {
+  const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+  const int own = address >= sp && address < weavecRtStackTop();
+  const struct FrameRecord *ends = NULL;
+  const struct FrameRecord *records;
+  uint32_t i;
+  if (own) {
+    i = frameDepth;
+    records = threadRecords == NULL ? NULL : threadRecords->frames;
+  } else {
+    if (inherited == NULL || address < inherited->low ||
+        address > inherited->high)
+      return NULL;
+    i = inherited->count;
+    records = inherited->frames;
+  }
+  while (i != 0) {
+    const struct FrameRecord *record = &records[--i];
+    if ((own && record->address < sp) || address < record->address ||
+        address - record->address > record->size)
+      continue;
+    if (address - record->address != record->size)
+      return record;
+    if (end && ends == NULL)
+      ends = record;
+  }
+  return ends;
+}
+
+static const struct FrameRecord *recordAt(uintptr_t address) {
+  return localAt(address, 0);
 }
 
 /*===-- The question ------------------------------------------------------===*/
@@ -490,15 +566,10 @@ static enum Answer answer(uintptr_t address,
     }
   }
   {
-    uintptr_t low = 0;
-    uintptr_t high = 0;
-    weavecRtOwnStack(&low, &high);
-    if (address >= low && address < high) {
-      const struct FrameRecord *record = recordAt(address);
-      if (record != NULL)
-        return objectHolds(record->layout, address - record->address,
-                           record->size, target, run);
-    }
+    const struct FrameRecord *record = recordAt(address);
+    if (record != NULL)
+      return objectHolds(record->layout, address - record->address,
+                         record->size, target, run);
   }
   /* RFC 0054 amendment 29: what the program was started with is text, and
    * arrays of pointers to it. Nothing else that holds a pointer was made
@@ -572,13 +643,7 @@ static struct Holder holderOf(uintptr_t address) {
     }
   }
   {
-    uintptr_t low = 0;
-    uintptr_t high = 0;
-    const struct FrameRecord *record;
-    weavecRtOwnStack(&low, &high);
-    if (address < low || address >= high)
-      return holder;
-    record = recordAt(address);
+    const struct FrameRecord *record = recordAt(address);
     if (record != NULL) {
       holder.layout = record->layout;
       holder.offset = address - record->address;
@@ -1118,33 +1183,17 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
     /* (A live local is above the stack pointer, which most of what is not
      * on the stack is below.) */
     const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    const struct FrameRecord *holder = localAt(address, 1);
+    if (holder != NULL) {
+      run = runIn(holder->layout, holder->size, address - holder->address,
+                  element);
+      bounds.low = holder->address + run.low;
+      bounds.high = holder->address + run.high;
+      return bounds;
+    }
     if (address >= sp && address < weavecRtStackTop()) {
-      uint32_t i = frameDepth;
       uintptr_t base = 0;
       uint64_t size = 0;
-      const struct FrameRecord *holder = NULL;
-      /* A recorded local, or one past it when no recorded local holds the
-       * address: a local may end where another begins. */
-      while (i != 0) {
-        const struct FrameRecord *local = &threadRecords->frames[--i];
-        if (local->address < sp || address < local->address ||
-            address - local->address > local->size)
-          continue;
-        if (address - local->address == local->size) {
-          if (holder == NULL)
-            holder = local;
-          continue;
-        }
-        holder = local;
-        break;
-      }
-      if (holder != NULL) {
-        run = runIn(holder->layout, holder->size, address - holder->address,
-                    element);
-        bounds.low = holder->address + run.low;
-        bounds.high = holder->address + run.high;
-        return bounds;
-      }
       /* A local of a guarded frame, from the frame's descriptor or its
        * redzone. */
       if (weavecRtFrameLocalAt(address, &base, &size) ||
@@ -1284,10 +1333,11 @@ int weavecRtBoundRecord(uintptr_t address) {
   if (weavecRtDefinedAt(address, &base, &size, &global) ||
       weavecRtMappingAt(address, &base, &size))
     return 1;
+  if (recordAt(address) != NULL)
+    return 1;
   weavecRtOwnStack(&low, &high);
   if (address >= low && address < high) {
-    if (recordAt(address) != NULL ||
-        weavecRtFrameLocalAt(address, &base, &size) ||
+    if (weavecRtFrameLocalAt(address, &base, &size) ||
         weavecRtDynamicLocalAt(address, &base, &size))
       return 1;
   }

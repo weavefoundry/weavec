@@ -506,6 +506,33 @@ __weavec_rt_division(const struct __weavec_rt_site *site, unsigned bits);
 /* RFC 0051 section 7: the calling thread's alternate signal stack, on which
  * the fault handler reports a full stack (`stack-exhaustion`): made when
  * the thread has none, given back when it ends. */
+/* RFC 0067 section 6 (weavec_threads.c): safe code is about to start a thread
+ * that it lends `object` to, or shares it with. */
+WEAVEC_RT_API void __weavec_rt_lend(const void *object);
+/* The call that was to start it is back, with `status` (0: it runs). */
+WEAVEC_RT_API void __weavec_rt_lent(int status);
+/* The call that starts it (`handle`, where the platform tells of the thread
+ * apart from the call): a number for what it is given (0: nothing that is
+ * watched); the thread, as it begins; as it ends, or was not started. */
+unsigned weavecRtGive(uintptr_t handle);
+unsigned weavecRtGivenTo(uintptr_t handle);
+void weavecRtGiven(unsigned number);
+void weavecRtGiveBack(unsigned number);
+/* Whether another thread runs that was given something in the `size` bytes at
+ * `low`; how many run. */
+int weavecRtIsGiven(uintptr_t low, size_t size);
+/* The records of the locals of the calling thread and of those it was started
+ * from, copied for a thread that it starts (null: none); given back; and what
+ * the calling thread was started with (weavec_types.c). */
+struct weavecRtInherited;
+struct weavecRtInherited *weavecRtCopyRecords(void);
+void weavecRtDropRecords(struct weavecRtInherited *records);
+void weavecRtInherit(const struct weavecRtInherited *records);
+/* Around a fork, whose child has one thread. */
+void weavecRtThreadsLock(void);
+void weavecRtThreadsUnlock(int child);
+extern unsigned weavecRtThreadsGiven;
+
 void weavecRtAltStack(void);
 void weavecRtAltStackDrop(void);
 /* RFC 0045 section 9: called by each fast safe C++ unit's constructor: the
@@ -571,7 +598,12 @@ void weavecRtSetForm(void *p, unsigned form);
 /* RFC 0040 section 5.5: a bad release of `p` by `by` (free, realloc,
  * operator delete[...]): `why` it is no live block's start (null: inside
  * one); the allocation's form, or (`size`) a sized release's size. */
-enum { WeavecRtDoubleFree, WeavecRtInvalidFree, WeavecRtMismatch };
+enum {
+  WeavecRtDoubleFree,
+  WeavecRtInvalidFree,
+  WeavecRtMismatch,
+  WeavecRtShared /* RFC 0067: another thread was given it, and runs. */
+};
 struct weavecRtRelease {
   unsigned kind;
   const char *by;

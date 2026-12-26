@@ -1432,8 +1432,9 @@ const char *weavecRtReleaseName(unsigned form) {
 
 /* RFC 0040 section 5.5. */
 void weavecRtFailRelease(const struct weavecRtRelease *bad) {
-  static const char *const Kinds[3] = {"double-free", "invalid-free",
-                                       "alloc-release-mismatch"};
+  static const char *const Kinds[4] = {"double-free", "invalid-free",
+                                       "alloc-release-mismatch",
+                                       "release-while-shared"};
   if (begin(Kinds[bad->kind], bad->site)) {
     struct Line line = {report.what, report.what + sizeof report.what - 1};
     const uintptr_t address = (uintptr_t)bad->p;
@@ -1456,6 +1457,8 @@ void weavecRtFailRelease(const struct weavecRtRelease *bad) {
       }
       if (report.memory == NoMemory && !describeGlobal(address))
         (void)describeFrame(address);
+    } else if (bad->kind == WeavecRtShared) {
+      put(&line, ": a thread that was started with it still runs");
     } else if (bad->kind == WeavecRtMismatch) {
       if (bad->size == SIZE_MAX) {
         put(&line, ": allocated by ");
@@ -1618,11 +1621,18 @@ static pthread_introspection_hook_t previousHook;
 
 static void onThreadEvent(unsigned int event, pthread_t thread, void *address,
                           size_t size) {
+  /* (The thread that starts it is told first.) */
+  if (event == PTHREAD_INTROSPECTION_THREAD_CREATE)
+    (void)weavecRtGive((uintptr_t)thread);
   if (thread == pthread_self()) {
-    if (event == PTHREAD_INTROSPECTION_THREAD_START)
+    if (event == PTHREAD_INTROSPECTION_THREAD_START) {
       weavecRtAltStack();
-    else if (event == PTHREAD_INTROSPECTION_THREAD_TERMINATE)
+      weavecRtGiven(weavecRtGivenTo((uintptr_t)thread));
+    } else if (event == PTHREAD_INTROSPECTION_THREAD_TERMINATE) {
+      weavecRtInherit(NULL);
+      weavecRtGiveBack(weavecRtGivenTo((uintptr_t)thread));
       weavecRtAltStackDrop();
+    }
   }
   if (previousHook != NULL)
     previousHook(event, thread, address, size);
@@ -1635,10 +1645,12 @@ static void watchThreads(void) {
 struct weavecRtStart {
   void *(*routine)(void *);
   void *argument;
+  unsigned given;
 };
 
-static void dropAltStack(void *unused) {
-  (void)unused;
+static void endThread(void *given) {
+  weavecRtInherit(NULL);
+  weavecRtGiveBack((unsigned)(uintptr_t)given);
   weavecRtAltStackDrop();
 }
 
@@ -1647,7 +1659,8 @@ static void *startThread(void *start) {
   void *result;
   (void)munmap(start, sizeof copy);
   weavecRtAltStack();
-  pthread_cleanup_push(dropAltStack, NULL);
+  weavecRtGiven(copy.given);
+  pthread_cleanup_push(endThread, (void *)(uintptr_t)copy.given);
   result = copy.routine(copy.argument);
   pthread_cleanup_pop(1);
   return result;
@@ -1656,28 +1669,72 @@ static void *startThread(void *start) {
 typedef int (*weavecRtCreate)(pthread_t *, const pthread_attr_t *,
                               void *(*)(void *), void *);
 
-WEAVEC_RT_REPLACEABLE int pthread_create(pthread_t *thread,
-                                         const pthread_attr_t *attributes,
-                                         void *(*routine)(void *),
-                                         void *argument) {
+/* `given`: the number of what the thread is given. */
+static int createThread(pthread_t *thread, const pthread_attr_t *attributes,
+                        void *(*routine)(void *), void *argument,
+                        unsigned given) {
   static weavecRtCreate next;
   struct weavecRtStart *start;
-  int status;
+  int status = EAGAIN;
   if (next == NULL)
     next = (weavecRtCreate)dlsym(RTLD_NEXT, "pthread_create");
   if (next == NULL)
-    return EAGAIN;
+    return status;
   start = (struct weavecRtStart *)mmap(NULL, sizeof *start,
                                        PROT_READ | PROT_WRITE,
                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if ((void *)start == MAP_FAILED)
+  if ((void *)start == MAP_FAILED) {
+    /* (Nothing would say when it ends.) */
+    weavecRtGiveBack(given);
+    __weavec_rt_lent(0);
     return next(thread, attributes, routine, argument);
+  }
   start->routine = routine;
   start->argument = argument;
+  start->given = given;
   status = next(thread, attributes, startThread, start);
   if (status != 0)
     (void)munmap(start, sizeof *start);
   return status;
+}
+
+WEAVEC_RT_REPLACEABLE int pthread_create(pthread_t *thread,
+                                         const pthread_attr_t *attributes,
+                                         void *(*routine)(void *),
+                                         void *argument) {
+  return createThread(thread, attributes, routine, argument, weavecRtGive(0));
+}
+
+/* C11's threads are POSIX's here (thrd_t is pthread_t, and thrd_join gives
+ * back as an int what the start routine returned); the C library's own
+ * thrd_create does not call pthread_create by its name. */
+struct weavecRtStart11 {
+  int (*routine)(void *);
+  void *argument;
+};
+
+static void *startThread11(void *argument) {
+  struct weavecRtStart11 copy = *(struct weavecRtStart11 *)argument;
+  (void)munmap(argument, sizeof copy);
+  return (void *)(intptr_t)copy.routine(copy.argument);
+}
+
+WEAVEC_RT_REPLACEABLE int thrd_create(pthread_t *thread,
+                                      int (*routine)(void *), void *argument) {
+  enum { Success = 0, Failed = 2, NoMemory11 = 3 };
+  struct weavecRtStart11 *start = (struct weavecRtStart11 *)mmap(
+      NULL, sizeof *start, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+      -1, 0);
+  int status;
+  if ((void *)start == MAP_FAILED)
+    return NoMemory11;
+  start->routine = routine;
+  start->argument = argument;
+  status = createThread(thread, NULL, startThread11, start, weavecRtGive(0));
+  if (status == 0)
+    return Success;
+  (void)munmap(start, sizeof *start);
+  return status == ENOMEM || status == EAGAIN ? NoMemory11 : Failed;
 }
 
 static void watchThreads(void) {}

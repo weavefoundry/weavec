@@ -1,0 +1,357 @@
+# RFC 0067: Threads in safe C
+
+- **Status**: Accepted
+- **Authors**: WeaveC authors
+- **Created**: 2026-12-26
+- **Tracking issue**: TBD
+- **Supersedes / superseded by**: Carries out what
+  [RFC 0046](0046-thread-safety.md) left out of C (its D5 and §10): a safe C
+  function may start a thread. Uses the vocabulary and the four rules of that
+  RFC. Extends [RFC 0043](0043-ownership.md) §5 (what ends a borrow) and
+  [RFC 0058](0058-no-reuse-while-referenced.md) (the release of a marked
+  block). Adds two annotations and one report kind.
+
+## Summary
+
+A safe C function that calls `pthread_create` was `not-modeled`: the threaded
+part of a C program was written in functions that nothing checks, or in C++.
+Now it is checked, by three ideas:
+
+- **A lock guards the struct it is in.** The other members of a struct with a
+  `pthread_mutex_t` are used only while the function holds that lock. What they
+  point to stays behind when the lock is given back.
+- **What a thread is given is shared, given away or lent.** A pointer to a
+  struct with a lock may be shared. A block that the thread owns is its own. A
+  local struct is lent: the function keeps off it until it has joined the
+  thread.
+- **A global that two threads reach** is atomic, `const`, `_Thread_local`, or a
+  struct with a lock.
+
+```c
+struct queue {
+  pthread_mutex_t lock;
+  pthread_cond_t ready;
+  struct job *WEAVEC_OWNED head;
+  bool closed;
+};
+
+void queue_push(struct queue *q, struct job *WEAVEC_OWNED j) {
+  pthread_mutex_lock(&q->lock);
+  j->next = q->head;
+  q->head = j;
+  pthread_cond_signal(&q->ready);
+  pthread_mutex_unlock(&q->lock);
+}
+
+int queue_length(struct queue *q) {
+  return count(q->head);        // error: 'q->lock' is not held here
+}
+```
+
+Nothing is declared of which lock guards what, so nothing can be forgotten. A
+helper that is called with the lock held says `WEAVEC_LOCKED` on its parameter,
+and one that needs the object for itself (it initializes or destroys the lock)
+says `WEAVEC_UNSHARED`. `weavec fix` writes both where the calls show them.
+
+## Motivation
+
+A server, a build tool, a database and a video encoder all start threads. A
+team that rewrites one into Rust gets `Send`, `Sync` and `Mutex<T>`, and the
+agent that writes the code gets an error where it forgot the lock. RFC 0046 gave
+that to C++. C was left out for two reasons: the argument of a thread is a
+`void *`, and C programs keep their state in globals.
+
+The first has gone. Since RFC 0054 a `void *` that is converted to a struct asks
+the runtime whether that struct is there, so `struct queue *q = arg;` in the
+thread is as good as a typed parameter. Since RFC 0043 a pointer in C says
+whether it owns, which C++'s kinds had to find out. The second is smaller than
+it looked: a global that only the main thread's functions name needs nothing,
+and that is most of them, once somebody asks which functions a thread runs.
+
+What was left was the larger price. Three trials converted or wrote C programs
+until the compiler was silent, and none could have had a thread. The error for
+one said to write "the threaded part in safe C++", which is not an answer to
+someone who is writing C.
+
+## Soundness
+
+### The guarantee
+
+For a program that meets T-A1 to T-A4:
+
+- **(T1) A locked member is used under its lock.** A safe function reads, writes
+  or takes the address of a locked member of an object only while it holds that
+  object's lock, or while no other thread has the object: it is a local that no
+  thread was given, a block that the function made or owns, or a
+  `WEAVEC_UNSHARED` parameter.
+- **(T2) Nothing leaves a lock but by value or by owner.** A pointer into what a
+  lock guards is not used after the lock was given back, nor is it stored
+  outside the object. A block that was taken out of the object is the
+  function's.
+- **(T3) What crosses into a thread is safe to share, given away or lent.**
+- **(T4) What is lent is used by one side.** From the start of a thread to its
+  join, the function that lent it a local does not use the local.
+- **(T5) A global that two threads reach is safe to share.**
+- **(T6) An object outlives the threads it was given to**, or the program stops
+  with a report (`release-while-shared`) before the object's memory is anything
+  else.
+
+(T1) to (T5) are decided when the program compiles; (T5) across files, when
+`weavec check` or a link sees them together. (T6) is decided when it compiles
+where one function starts the thread and joins it, and when the program runs
+elsewhere.
+
+O-A3 ("no other thread moves, releases or replaces an owner while a safe
+function uses it") and S-A3 (one thread at a time for a tagged union) stop being
+assumptions about safe C code.
+
+### Assumptions
+
+| | Assumption |
+| --- | --- |
+| **T-A1** | Code that is not safe gives no other thread an object that safe code does not share, and uses what safe code shares under its lock. |
+| **T-A2** | What a thread reads through a pointer to `const` is not written while it runs. A function that starts the thread is checked for it (§5); who else may write is not known. |
+| **T-A3** | A pointer that is not an owner, in an object of a type that a lock guards, to another object of such a type (`prev`, `parent`, `tail`), points into what the same lock guards. |
+| **T-A4** | A library function with state of its own that the table does not mark is not called by two threads at once. |
+
+What T-A2 and T-A3 leave open is a data race, not a use of memory that is gone:
+a block that is read by a stale pointer is of its own type (RFC 0045), and is
+not reused while a pointer in memory leads to it (RFC 0058).
+
+### Bugs deliberately not caught
+
+- Deadlock by the order of two locks. Taking a lock twice, and returning while
+  it is held, are errors, since C has no destructor that would give it back.
+- Races that are not data races, as in RFC 0046.
+- Signal handlers (RFC 0051).
+
+### Accepted rejections
+
+- **A lock that is not beside its data.** `static pthread_mutex_t m; static
+  struct entry *table;` becomes one struct with both. So does a struct with two
+  locks: each lock gets a struct of its own.
+- **Threads that write parts of one array** (`&out[start]`): each gets a block of
+  its own, or the parts are taken in the thread's struct and copied after the
+  join.
+- **Lock-free structures**: an atomic pointer to a plain struct is not safe to
+  share. That is a `WEAVEC_GUARDED` function's work.
+- **Options that `main` parses into a global and threads read**: a
+  `const` pointer in what the thread is given, or a struct with a lock.
+
+## Detailed design
+
+### 1. The table
+
+The table names C's types by their typedefs, as it names C++'s classes:
+
+```text
+class pthread_mutex_t : lock;      class pthread_cond_t : shareable;
+class pthread_rwlock_t : lock;     class cnd_t : shareable;
+class pthread_spinlock_t : lock;   class sem_t : shareable;
+class mtx_t : lock;                class pthread_t : thread;
+```
+
+A function's row says what it does with a lock or a thread, by the argument:
+
+```text
+clause ::= ... | 'locks' '(' aN [ ',' 'shared' ] ')' | 'trylocks' '(' ... ')'
+         | 'unlocks' '(' aN ')' | 'waits' '(' aN ')'
+         | 'spawns' '(' aHANDLE ',' aFUNCTION ',' aARGUMENT ')'
+         | 'joins' '(' aN ')' | 'detaches' '(' aN ')'
+         | 'makeslock' '(' aN ')'
+```
+
+`pthread_cond_wait` `waits(a2)`: it gives the lock back and takes it again.
+`pthread_mutex_init` and `pthread_mutex_destroy` are `makeslock(a1)`.
+
+### 2. Kinds of types
+
+- A **locked struct** has exactly one member that the table calls a `lock`. Its
+  **locked members** are the others, but those that are safe to share by
+  themselves, that are declared `const`, and that are `thread` handles (§6).
+- A type is **shareable** if it is `_Atomic` of a scalar that is not a pointer to
+  something plain, a type that the table calls `lock` or `shareable`, an array of
+  a shareable type, or a struct each of whose members is shareable, `const` with
+  a frozen type, or a locked member of a sendable type.
+- A type is **frozen** if an object of it that is reached through `const` is not
+  written: scalars, and structs and arrays of them, owners of frozen types, and
+  pointers to `const` or to what is shareable.
+- A type is **sendable** if it is a scalar, a pointer to a function, an owner of
+  a sendable type, a pointer to a shareable type, a pointer to `const` of a
+  frozen type, or a struct or an array of sendable types. A pointer that is not
+  an owner is sendable too if what it points to is of a type that the object
+  owns some of (T-A3).
+
+A `void *` is not sendable, unless it is what a thread start is given.
+
+### 3. Locks
+
+A function **holds** the lock of an object from a call that `locks` it, on every
+path, to one that `unlocks` it. The object is named: `q`, `s->queue`,
+`table->shards[i]`; a change of a variable in the name ends what the function
+knows of it. After a call that `trylocks`, it holds the lock where the result was
+found to be zero (`thrd_success`).
+
+- **`lock-held`** is reported for a use of a locked member of an object whose
+  lock is not held (T1); for a write, or a borrow that can write, where the lock
+  is held `shared` (`pthread_rwlock_rdlock`); for a lock that is taken while it
+  is held; for one that is given back and is not held; and for a `return` while a
+  lock is held that the function took.
+- **What is not shared.** A local struct, until a thread is given it or its
+  address is kept; a block, from the call that made it or the parameter that is
+  `WEAVEC_OWNED`, `WEAVEC_DROPS` or `WEAVEC_UNSHARED`, for as long; and what such
+  an object holds itself or owns. A struct with a thread in it (§6) is shared
+  from the first thread that is started for it, and where it comes in as a
+  parameter that owns.
+- **Borrows end with the lock.** Giving a lock back, and waiting on it, may
+  change all that the object owns: every borrow into it is `stale-borrow`
+  afterwards. So is a pointer that was read from a member that does not own
+  (`q->current`), if what it points to is not safe to share. A pointer into the
+  object that is stored elsewhere is `escape`.
+- **What goes in.** A pointer that is stored in a locked member, or in what one
+  owns, is an owner that is given up, a pointer into the same object, or one to
+  what is safe to share: else `thread-share`.
+
+### 4. `WEAVEC_LOCKED` and `WEAVEC_UNSHARED`
+
+```c
+static struct job *take(struct queue *WEAVEC_LOCKED q);
+int queue_init(struct queue *WEAVEC_UNSHARED q, int limit);
+```
+
+- **`WEAVEC_LOCKED`** on a parameter: the caller holds the lock of the object.
+  In the body it is held at the entry and must be held at each `return`. A call
+  without it is `lock-held`.
+- **`WEAVEC_UNSHARED`** on a parameter: no other thread has the object while the
+  function runs. In the body its locked members are used without the lock. A
+  function that makes or destroys the lock of its parameter needs it. A call with
+  an object that may be shared is `thread-share`.
+
+Both are part of the function's type, as the other annotations are, and a link
+compares them (`definition-mismatch`). `weavec fix` writes the first where every
+call that the file has holds the lock, and the second where the function makes or
+destroys the lock, or every call has the object for itself.
+
+### 5. Starting a thread
+
+`pthread_create(&t, attributes, function, argument)` in a safe function names a
+function, and gives it one of:
+
+- **nothing**: a null pointer or a number;
+- **a pointer to what is safe to share**: a global, or an object that lives until
+  the thread ends (§6);
+- **an owner**, if the function's parameter is `void *WEAVEC_OWNED`: the block
+  goes with the thread if the call returns zero, and its type is sendable;
+- **a loan**: the address of a local struct or of an element of a local array, or
+  a block that the function owns, of a sendable type that is not safe to share.
+
+Anything else is `thread-send`, whose note names the member that cannot go.
+
+What is lent is not used until the thread was joined: `thread-lent`. The loan is
+tied to the handle that the call filled (`t`, `threads[i]`): `pthread_join(t, …)`
+ends it, a loop that joins each `threads[i]` ends those of `threads`, and where
+the call failed there is none. Of an array, the element that a loop lends is
+apart from the ones it fills later:
+
+```c
+for (int i = 0; i < 4; i++) {
+  parts[i] = (struct part){.data = data, .from = i * n / 4, .to = (i + 1) * n / 4};
+  if (pthread_create(&threads[i], NULL, sum_part, &parts[i]) != 0) abort();
+}
+for (int i = 0; i < 4; i++) pthread_join(threads[i], NULL);
+for (int i = 0; i < 4; i++) total += parts[i].total;
+```
+
+A local whose address the function put in what it lends (`data`) is lent to be
+read: a write to it before the join is `thread-lent` too.
+
+`pthread_detach` leaves a thread that nobody joins: what it was lent, or a local
+it shares, is `thread-lent`.
+
+The function that a thread runs is a safe function like any other. What it
+returns is no owner (`thread-send`): it stores its result in what it was given.
+
+### 6. How long an object lives
+
+A local that a thread shares is joined before the function returns, on every
+path; the error is `thread-lent`, at the `return`, with a note at the start. A
+block that a local owns is not released, returned or given away before that.
+
+**A struct that has its threads.** A pool holds its own handles, and its threads
+hold the pool:
+
+```c
+struct pool {
+  pthread_mutex_t lock;
+  struct job *WEAVEC_OWNED jobs;
+  bool stop;
+  pthread_t threads[4];
+};
+```
+
+A handle in the object that the thread was given ends the search: `pool_new` may
+return the pool with its threads running. `pool_free` takes the lock, says
+`stop`, gives it back and joins the threads; a struct with a handle in it is
+released only after a call that joins one of its handles, on every path
+(`thread-lent`).
+
+**When the program runs.** Whether each thread was joined is a matter of counts,
+and an object may be released by a function that knows of no thread. So a call
+that starts a thread in safe code tells the runtime the object that it gives, and
+a release of that object, or the end of a local's scope, while the thread runs is
+`release-while-shared`:
+
+```text
+weavec: release-while-shared at pool.c:88:3: free of 0x7739bc4a0000: a thread
+that was started with it still runs
+```
+
+The question costs nothing on the common path: what a thread was given is a block
+with a mark (RFC 0058), whose release is not the short one.
+
+### 7. Globals
+
+A global or a `static` local of a safe unit that is not `const`, `_Thread_local`
+or shareable is `thread-share` if a function that a thread may run names it. A
+thread may run the functions that safe code starts threads with, what those call,
+and, if one of them calls through a pointer, every function whose address is
+taken. The same goes for the library's functions that keep state between calls
+(`unshared` rows: `strtok`, `localtime`).
+
+A unit sees its own calls. Across files, the record that each safe unit leaves
+(RFC 0051 §5) lists for each function what it calls and which such globals it
+names, and the link and `weavec check` follow them from the threads' functions.
+
+### 8. The report and the fixes
+
+`release-while-shared` is the one new report. The rules are RFC 0046's:
+`lock-held`, `thread-share`, `thread-send` and `thread-lent`, whose pages get a
+part for C.
+
+### 9. The ledger
+
+A function that starts a thread is listed as in C++, with what it gives, and the
+audit no longer counts a thread as a reason to be `WEAVEC_GUARDED`.
+
+## Alternatives
+
+- **Naming the lock** (`guarded_by(lock)`, as Clang's analysis has it). It allows
+  two locks in a struct, and a global lock beside global data. It also allows a
+  member that says nothing, which is the bug to catch, and the agent that forgot
+  the lock writes the attribute. RFC 0046 decided this for C++ (D3).
+- **Reading the argument's type at the thread's function**, from its first
+  conversion, rather than asking the runtime. The conversion is checked already.
+- **Asking for a join when the program compiles, always.** Pools and servers join
+  in another function, after a flag, by a count. A rule that sees one function
+  either rejects them or believes them.
+- **No statement about C**, as before. It is what makes "rewrite it in safe C"
+  impossible for a program with threads.
+
+## Unresolved questions
+
+None.
+
+## Future work
+
+- Parts of one array for several threads (`chunks_mut`).
+- Lock wrappers of the program's own that are not macros (`queue_lock(q)`).

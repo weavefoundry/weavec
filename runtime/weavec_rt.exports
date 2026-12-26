@@ -192,6 +192,11 @@ __ubsan_handle_out_of_bounds_abort
 
 # RFC 0051 section 7: every thread's alternate signal stack (weavec_report.c).
 pthread_create linux
+thrd_create linux
+
+# RFC 0067 section 6: what a thread is given (weavec_threads.c).
+__weavec_rt_lend
+__weavec_rt_lent
 
 # The allocator (weavec_malloc.c).
 aligned_alloc

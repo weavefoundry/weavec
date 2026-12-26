@@ -460,7 +460,7 @@ struct Fixer {
     const llvm::StringRef kind = fact.rtrim('*');
     if (fix.edits.empty() || !fix.declaration.starts_with('|') ||
         (kind != "owned" && kind != "escapes" && kind != "drops" &&
-         kind != "preserves"))
+         kind != "preserves" && kind != "locked" && kind != "unshared"))
       return;
     const std::string macro = "WEAVEC_" + kind.upper();
     const std::string place = "place" + fact.drop_front(kind.size()).str();

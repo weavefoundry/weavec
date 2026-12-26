@@ -119,6 +119,14 @@ static std::string renderResult(const LibraryEntry &entry) {
   return "?";
 }
 
+static std::string renderThread(const weavec::core::LibThread &thread) {
+  static constexpr std::array<const char *, 7> Names{
+      "locks",     "trylocks", "unlocks", "waits",
+      "makeslock", "joins",    "detaches"};
+  return std::string(Names.at(static_cast<std::size_t>(thread.does))) + "=" +
+         std::to_string(thread.argument) + (thread.shared ? "/shared" : "");
+}
+
 static std::string renderClauses(const LibraryEntry &entry) {
   std::vector<std::string> clauses;
   clauses.reserve(entry.disjoint.size());
@@ -150,7 +158,14 @@ static std::string renderClauses(const LibraryEntry &entry) {
   if (entry.unwinds)
     clauses.emplace_back("unwinds");
   if (entry.spawns)
-    clauses.emplace_back("spawns");
+    clauses.push_back("spawns" +
+                      (entry.spawn
+                           ? "=" + std::to_string(entry.spawn->handle) + "/" +
+                                 std::to_string(entry.spawn->function) + "/" +
+                                 std::to_string(entry.spawn->argument)
+                           : ""));
+  if (entry.thread)
+    clauses.push_back(renderThread(*entry.thread));
   if (entry.unshared)
     clauses.emplace_back("unshared");
   if (entry.handler)
@@ -1355,8 +1370,9 @@ static constexpr auto UsersExpectations = std::to_array<Expectation>({
 // <pthread.h>, <threads.h> (§5.3: thread starts and destructors are entry
 // points; once-routines run synchronously).
 static constexpr auto ThreadExpectations = std::to_array<Expectation>({
-    {"pthread_create", "W, R nullable, fn, none nullable", "int", "spawns"},
-    {"pthread_join", "other, W nullable", "int", ""},
+    {"pthread_create", "W, R nullable, fn, none nullable", "int",
+     "spawns=0/2/3"},
+    {"pthread_join", "other, W nullable", "int", "joins=0"},
     {"pthread_setcancelstate", "int, W nullable", "int", ""},
     {"pthread_setcanceltype", "int, W nullable", "int", ""},
     {"pthread_attr_init", "W", "int", ""},
@@ -1366,12 +1382,12 @@ static constexpr auto ThreadExpectations = std::to_array<Expectation>({
     {"pthread_attr_setstacksize", "RW, int", "int", ""},
     {"pthread_attr_getstacksize", "R, W", "int", ""},
     {"pthread_attr_setstack", "RW, none, int", "int", ""},
-    {"pthread_mutex_init", "W, R nullable", "int", ""},
-    {"pthread_mutex_destroy", "RW", "int", ""},
-    {"pthread_mutex_lock", "RW", "int", ""},
-    {"pthread_mutex_trylock", "RW", "int", ""},
-    {"pthread_mutex_timedlock", "RW, R", "int", ""},
-    {"pthread_mutex_unlock", "RW", "int", ""},
+    {"pthread_mutex_init", "W, R nullable", "int", "makeslock=0"},
+    {"pthread_mutex_destroy", "RW", "int", "makeslock=0"},
+    {"pthread_mutex_lock", "RW", "int", "locks=0"},
+    {"pthread_mutex_trylock", "RW", "int", "trylocks=0"},
+    {"pthread_mutex_timedlock", "RW, R", "int", "trylocks=0"},
+    {"pthread_mutex_unlock", "RW", "int", "unlocks=0"},
     {"pthread_mutexattr_init", "W", "int", ""},
     {"pthread_mutexattr_destroy", "RW", "int", ""},
     {"pthread_mutexattr_settype", "RW, int", "int", ""},
@@ -1379,25 +1395,25 @@ static constexpr auto ThreadExpectations = std::to_array<Expectation>({
     {"pthread_mutexattr_setpshared", "RW, int", "int", ""},
     {"pthread_cond_init", "W, R nullable", "int", ""},
     {"pthread_cond_destroy", "RW", "int", ""},
-    {"pthread_cond_wait", "RW, RW", "int", ""},
-    {"pthread_cond_timedwait", "RW, RW, R nullable", "int", ""},
+    {"pthread_cond_wait", "RW, RW", "int", "waits=1"},
+    {"pthread_cond_timedwait", "RW, RW, R nullable", "int", "waits=1"},
     {"pthread_cond_signal", "RW", "int", ""},
     {"pthread_cond_broadcast", "RW", "int", ""},
     {"pthread_condattr_init", "W", "int", ""},
     {"pthread_condattr_destroy", "RW", "int", ""},
     {"pthread_condattr_setclock", "RW, int", "int", ""},
-    {"pthread_rwlock_init", "W, R nullable", "int", ""},
-    {"pthread_rwlock_destroy", "RW", "int", ""},
-    {"pthread_rwlock_rdlock", "RW", "int", ""},
-    {"pthread_rwlock_wrlock", "RW", "int", ""},
-    {"pthread_rwlock_tryrdlock", "RW", "int", ""},
-    {"pthread_rwlock_trywrlock", "RW", "int", ""},
-    {"pthread_rwlock_unlock", "RW", "int", ""},
-    {"pthread_spin_init", "W, int", "int", ""},
-    {"pthread_spin_destroy", "RW", "int", ""},
-    {"pthread_spin_lock", "RW", "int", ""},
-    {"pthread_spin_trylock", "RW", "int", ""},
-    {"pthread_spin_unlock", "RW", "int", ""},
+    {"pthread_rwlock_init", "W, R nullable", "int", "makeslock=0"},
+    {"pthread_rwlock_destroy", "RW", "int", "makeslock=0"},
+    {"pthread_rwlock_rdlock", "RW", "int", "locks=0/shared"},
+    {"pthread_rwlock_wrlock", "RW", "int", "locks=0"},
+    {"pthread_rwlock_tryrdlock", "RW", "int", "trylocks=0/shared"},
+    {"pthread_rwlock_trywrlock", "RW", "int", "trylocks=0"},
+    {"pthread_rwlock_unlock", "RW", "int", "unlocks=0"},
+    {"pthread_spin_init", "W, int", "int", "makeslock=0"},
+    {"pthread_spin_destroy", "RW", "int", "makeslock=0"},
+    {"pthread_spin_lock", "RW", "int", "locks=0"},
+    {"pthread_spin_trylock", "RW", "int", "trylocks=0"},
+    {"pthread_spin_unlock", "RW", "int", "unlocks=0"},
     {"pthread_barrier_init", "W, R nullable, int", "int", ""},
     {"pthread_barrier_wait", "RW", "int", ""},
     {"pthread_barrier_destroy", "RW", "int", ""},
@@ -1407,24 +1423,24 @@ static constexpr auto ThreadExpectations = std::to_array<Expectation>({
     {"pthread_setname_np", "other, R str", "int", ""},
     {"pthread_setname_np#2", "R str", "int", ""},
     {"pthread_getname_np", "other, W bytes=a2, int", "int", ""},
-    {"thrd_create", "W, fn, none nullable", "int", "spawns"},
+    {"thrd_create", "W, fn, none nullable", "int", "spawns=0/1/2"},
     {"dispatch_async", "none, none", "void", "spawns"},
     {"dispatch_async_f", "none, none nullable, fn", "void", "spawns"},
     {"dispatch_apply", "int, none, none", "void", "spawns"},
     {"dispatch_apply_f", "int, none, none nullable, fn", "void", "spawns"},
-    {"thrd_join", "other, W nullable", "int", ""},
+    {"thrd_join", "other, W nullable", "int", "joins=0"},
     {"thrd_sleep", "R, W nullable", "int", ""},
-    {"mtx_init", "W, int", "int", ""},
-    {"mtx_lock", "RW", "int", ""},
-    {"mtx_trylock", "RW", "int", ""},
-    {"mtx_timedlock", "RW, R", "int", ""},
-    {"mtx_unlock", "RW", "int", ""},
-    {"mtx_destroy", "RW", "void", ""},
+    {"mtx_init", "W, int", "int", "makeslock=0"},
+    {"mtx_lock", "RW", "int", "locks=0"},
+    {"mtx_trylock", "RW", "int", "trylocks=0"},
+    {"mtx_timedlock", "RW, R", "int", "trylocks=0"},
+    {"mtx_unlock", "RW", "int", "unlocks=0"},
+    {"mtx_destroy", "RW", "void", "makeslock=0"},
     {"cnd_init", "W", "int", ""},
     {"cnd_signal", "RW", "int", ""},
     {"cnd_broadcast", "RW", "int", ""},
-    {"cnd_wait", "RW, RW", "int", ""},
-    {"cnd_timedwait", "RW, RW, R", "int", ""},
+    {"cnd_wait", "RW, RW", "int", "waits=1"},
+    {"cnd_timedwait", "RW, RW, R", "int", "waits=1"},
     {"cnd_destroy", "RW", "void", ""},
     {"tss_create", "W, fn", "int", ""},
     {"call_once", "RW, fn", "void", ""},
@@ -2111,7 +2127,7 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"posix_spawnattr_setschedpolicy", "RW, int", "int", ""},
     {"pthread_self", "", "int", ""},
     {"pthread_equal", "other, other", "int", ""},
-    {"pthread_detach", "other", "int", ""},
+    {"pthread_detach", "other", "int", "detaches=0"},
     {"pthread_cancel", "other", "int", ""},
     {"pthread_kill", "other, int", "int", ""},
     {"pthread_exit", "handle kept", "void", ""},
@@ -2151,8 +2167,8 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"pthread_mutexattr_setprotocol", "RW, int", "int", ""},
     {"pthread_mutexattr_setrobust", "RW, int", "int", ""},
     {"pthread_mutexattr_setpolicy_np", "RW, int", "int", ""},
-    {"pthread_rwlock_timedrdlock", "RW, R", "int", ""},
-    {"pthread_rwlock_timedwrlock", "RW, R", "int", ""},
+    {"pthread_rwlock_timedrdlock", "RW, R", "int", "trylocks=0/shared"},
+    {"pthread_rwlock_timedwrlock", "RW, R", "int", "trylocks=0"},
     {"pthread_rwlockattr_init", "W", "int", ""},
     {"pthread_rwlockattr_destroy", "RW", "int", ""},
     {"pthread_rwlockattr_getpshared", "R, W bytes=4", "int", ""},
@@ -2214,6 +2230,30 @@ TEST(LibrarySpecTest, EveryGlobalRowMatchesItsExpectation) {
   }
   EXPECT_EQ(table.globalCount(), GlobalExpectations.size());
   EXPECT_FALSE(table.global("errno").has_value());
+}
+
+// RFC 0067 §1: what the grammar gained for locks and threads in C.
+TEST(LibrarySpecTest, ThreadGrammar) {
+  const LibrarySpec spec =
+      parseOk("start_it (w, fn, none) -> int spawns(a0, a1, a2);\n"
+              "take_it (rw) -> int trylocks(a0, shared);\n"
+              "type the_lock : lock;\n");
+  ASSERT_EQ(spec.entries().size(), 2U);
+  EXPECT_EQ(renderClauses(spec.entries()[0]), "spawns=0/1/2");
+  EXPECT_EQ(renderClauses(spec.entries()[1]), "trylocks=0/shared");
+  EXPECT_EQ(spec.type("the_lock"), "lock");
+  EXPECT_FALSE(spec.type("another").has_value());
+  EXPECT_EQ(LibrarySpec::shipped().type("pthread_mutex_t"), "lock");
+
+  EXPECT_NE(parseError("f (w) -> int locks(a1);\n").find("arguments"),
+            std::string::npos);
+  EXPECT_NE(parseError("f (w) -> int locks(a0, twice);\n").find("'shared'"),
+            std::string::npos);
+  EXPECT_NE(
+      parseError("f (w) -> int locks(a0) unlocks(a0);\n").find("one thing"),
+      std::string::npos);
+  EXPECT_NE(parseError("type t : guard;\n").find("'thread'"),
+            std::string::npos);
 }
 
 // RFC 0057 §4.2: what the grammar gained for contracts.

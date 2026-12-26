@@ -627,6 +627,10 @@ private:
 
   bool parseEntry();
   bool parseClass(bool function);
+  std::optional<unsigned> namedArgument(const LibraryEntry &entry);
+  bool parseSpawn(LibraryEntry &entry);
+  bool parseThread(LibraryEntry &entry, const std::string &clause,
+                   LibThread::Does does);
   std::optional<LibraryParam> parseParam();
   bool parseResult(LibraryEntry &entry);
   bool parseClause(LibraryEntry &entry, const std::string &clause);
@@ -817,6 +821,75 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
   return true;
 }
 
+/// RFC 0067 §1: what `clause` says a function does with a lock or a thread.
+static std::optional<LibThread::Does> threadClause(std::string_view clause) {
+  using Does = LibThread::Does;
+  static constexpr std::array<std::pair<std::string_view, Does>, 7> Clauses{{
+      {"locks", Does::Locks},
+      {"trylocks", Does::TryLocks},
+      {"unlocks", Does::Unlocks},
+      {"waits", Does::Waits},
+      {"makeslock", Does::MakesLock},
+      {"joins", Does::Joins},
+      {"detaches", Does::Detaches},
+  }};
+  for (const auto &[name, does] : Clauses)
+    if (name == clause)
+      return does;
+  return std::nullopt;
+}
+
+std::optional<unsigned>
+LibrarySpecParser::namedArgument(const LibraryEntry &entry) {
+  const std::optional<LibTerm> named = term("argument");
+  if (!named)
+    return std::nullopt;
+  if (named->kind != LibTerm::Kind::Argument ||
+      named->arg >= entry.params.size()) {
+    fail("expected one of the row's arguments ('aN')");
+    return std::nullopt;
+  }
+  return named->arg;
+}
+
+/// `spawns`, or `spawns(aH, aF, aG)`.
+bool LibrarySpecParser::parseSpawn(LibraryEntry &entry) {
+  if (!accept('('))
+    return true;
+  const auto handle = namedArgument(entry);
+  if (!handle || !expect(',', "in 'spawns'"))
+    return false;
+  const auto function = namedArgument(entry);
+  if (!function || !expect(',', "in 'spawns'"))
+    return false;
+  const auto argument = namedArgument(entry);
+  if (!argument || !expect(')', "after 'spawns(…'"))
+    return false;
+  entry.spawn =
+      LibSpawn{.handle = *handle, .function = *function, .argument = *argument};
+  return true;
+}
+
+bool LibrarySpecParser::parseThread(LibraryEntry &entry,
+                                    const std::string &clause,
+                                    LibThread::Does does) {
+  if (entry.thread)
+    return fail("a row does one thing with a lock or a thread");
+  if (!expect('(', "after '" + clause + "'"))
+    return false;
+  const auto argument = namedArgument(entry);
+  if (!argument)
+    return false;
+  entry.thread = LibThread{.does = does, .argument = *argument};
+  if ((does == LibThread::Does::Locks || does == LibThread::Does::TryLocks) &&
+      accept(',')) {
+    if (word() != "shared")
+      return fail("expected 'shared'");
+    entry.thread->shared = true;
+  }
+  return expect(')', "after '" + clause + "(…'");
+}
+
 bool LibrarySpecParser::parseClause(LibraryEntry &entry,
                                     const std::string &clause) {
   if (clause == "wide") {
@@ -835,8 +908,10 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     if (flag)
       return fail("duplicate clause '" + clause + "'");
     flag = true;
-    return true;
+    return clause != "spawns" || parseSpawn(entry);
   }
+  if (const std::optional<LibThread::Does> does = threadClause(clause))
+    return parseThread(entry, clause, *does);
   if (clause == "exits" || clause == "unwinds") {
     if (entry.exits || entry.unwinds)
       return fail("a row has at most one of 'exits' and 'unwinds'");
@@ -1256,6 +1331,23 @@ bool LibrarySpecParser::parseEntry() {
     entryName.clear();
     return true;
   }
+  // RFC 0067 §1: `type NAME : lock;` and the other kinds, for a type of the C
+  // library that a program names by a typedef.
+  if (*rowName == "type" && !accept('(')) {
+    auto type = name("a type's name");
+    if (!type || !expect(':', "after the name"))
+      return false;
+    entryName = *type;
+    const std::string kind = word();
+    if (kind != "lock" && kind != "shareable" && kind != "thread")
+      return fail("expected 'lock', 'shareable' or 'thread'");
+    if (!spec.types.emplace(*type, kind).second)
+      return fail("two rows for the type");
+    if (!expect(';', "at the end of the entry") || !atEnd())
+      return fail("unexpected text after the entry");
+    entryName.clear();
+    return true;
+  }
   entry.name = *rowName;
   entryName = entry.name;
   if (!expect('(', "after the function name"))
@@ -1377,6 +1469,13 @@ std::optional<std::string_view>
 LibrarySpec::global(std::string_view name) const {
   const auto found = globals.find(name);
   if (found == globals.end())
+    return std::nullopt;
+  return found->second;
+}
+
+std::optional<std::string_view> LibrarySpec::type(std::string_view name) const {
+  const auto found = types.find(name);
+  if (found == types.end())
     return std::nullopt;
   return found->second;
 }

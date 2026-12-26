@@ -19,6 +19,7 @@
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
+#include "SafeThreads.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/Command.h"
@@ -319,13 +320,16 @@ bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
   });
 }
 
+bool isParameters(llvm::StringRef name) {
+  return name == EscapesAnnotation || name == DropsAnnotation ||
+         name == PreservesAnnotation || name == SharesAnnotation ||
+         name == LockedAnnotation || name == UnsharedAnnotation;
+}
+
 /// Whether the annotations give the pointer bounds of more than one object.
 static bool boundedBy(llvm::ArrayRef<TypeAnnotation> annotations) {
   return llvm::any_of(annotations, [](const TypeAnnotation &annotation) {
-    return annotation.name != EscapesAnnotation &&
-           annotation.name != DropsAnnotation &&
-           annotation.name != PreservesAnnotation &&
-           annotation.name != SharesAnnotation &&
+    return !isParameters(annotation.name) &&
            annotation.name != BorrowedAnnotation &&
            annotation.name != OwnedAnnotation;
   });
@@ -1103,7 +1107,7 @@ public:
         bounds.escapes = true;
         continue;
       }
-      if (name == DropsAnnotation || name == PreservesAnnotation)
+      if (isParameters(name) && name != SharesAnnotation)
         continue;
       if (name == SharesAnnotation) {
         const auto *record = pointee->getAsRecordDecl();
@@ -1360,9 +1364,16 @@ public:
                  "struct and release nothing of it");
           continue;
         }
-        if (name == EscapesAnnotation || name == BorrowedAnnotation ||
-            name == OwnedAnnotation || name == DropsAnnotation ||
-            name == PreservesAnnotation || name == NullTerminatedAnnotation ||
+        if (name == LockedAnnotation || name == UnsharedAnnotation) {
+          report(field->getLocation(), rule::BadAnnotation,
+                 std::string(name == LockedAnnotation ? "WEAVEC_LOCKED"
+                                                      : "WEAVEC_UNSHARED") +
+                     " is for a parameter",
+                 "it says what the callers of a function did before the call");
+          continue;
+        }
+        if (isParameters(name) || name == BorrowedAnnotation ||
+            name == OwnedAnnotation || name == NullTerminatedAnnotation ||
             name == NullTerminatedOrNullAnnotation)
           continue;
         unsigned long long literal = 0;
@@ -1440,6 +1451,37 @@ public:
              "the parameter points to owns");
   }
 
+  /// RFC 0067 §4: where `WEAVEC_LOCKED` and `WEAVEC_UNSHARED` may stand.
+  void checkLocked(const clang::ParmVarDecl &parameter) {
+    ThreadKinds threads(ast);
+    const clang::QualType type = parameter.getType();
+    const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
+    const bool locked = hasAnnotation(annotations, LockedAnnotation);
+    const bool unshared = hasAnnotation(annotations, UnsharedAnnotation);
+    if (!locked && !unshared)
+      return;
+    const std::string macro = locked ? "WEAVEC_LOCKED" : "WEAVEC_UNSHARED";
+    if (locked && unshared)
+      report(parameter.getLocation(), rule::BadAnnotation,
+             "the parameter is WEAVEC_LOCKED and WEAVEC_UNSHARED",
+             "keep one: an object that no other thread has needs no lock");
+    else if (hasAnnotation(annotations, OwnedAnnotation))
+      report(parameter.getLocation(), rule::BadAnnotation,
+             macro + " is on a parameter whose block the function takes",
+             "remove it: an owner's block is the function's alone");
+    else if (!type->isPointerType() ||
+             (!type->getPointeeType()->isIncompleteType() &&
+              (type->getPointeeType()->isPointerType() ||
+               !(unshared
+                     ? threads.guards(type->getPointeeType()) ||
+                           threads.mayLoosen(type->getPointeeType())
+                     : threads.lockOf(type->getPointeeType()) != nullptr))))
+      report(parameter.getLocation(), rule::BadAnnotation,
+             macro + " is on a parameter that points to no struct with a lock",
+             "it is for a pointer to a struct with one 'pthread_mutex_t' (or "
+             "another lock) among its members");
+  }
+
   /// RFC 0064 §3 and §4: where its annotations may stand on a function.
   void checkShares(const clang::FunctionDecl &function) {
     if (hasAnnotation(annotationsOf(function.getReturnType(), ast),
@@ -1453,9 +1495,18 @@ public:
              "WEAVEC_PRESERVES is for a parameter",
              "a result that points into what a parameter owns says "
              "WEAVEC_LIFETIMEBOUND after that parameter's name");
+    for (const TypeAnnotation &each :
+         annotationsOf(function.getReturnType(), ast))
+      if (each.name == LockedAnnotation || each.name == UnsharedAnnotation)
+        report(function.getLocation(), rule::BadAnnotation,
+               std::string(each.name == LockedAnnotation ? "WEAVEC_LOCKED"
+                                                         : "WEAVEC_UNSHARED") +
+                   " is for a parameter",
+               "a function that takes a lock gives it back before it returns");
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       const clang::QualType type = parameter->getType();
       checkPreserves(*parameter);
+      checkLocked(*parameter);
       if (type->isPointerType())
         continue;
       const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
@@ -1652,8 +1703,7 @@ public:
       if (name == BorrowedAnnotation)
         bounds.flags |= FieldBounds::Borrowed;
       if (name == EscapesAnnotation || name == BorrowedAnnotation ||
-          name == OwnedAnnotation || name == DropsAnnotation ||
-          name == PreservesAnnotation || name == SharesAnnotation)
+          name == OwnedAnnotation || isParameters(name))
         continue;
       if (name == NullTerminatedAnnotation ||
           name == NullTerminatedOrNullAnnotation) {
@@ -1782,8 +1832,8 @@ public:
     std::string text;
     for (const TypeAnnotation &annotation : annotationsOf(stated, ast)) {
       const llvm::StringRef name = annotation.name;
-      if (name == EscapesAnnotation || name == DropsAnnotation ||
-          name == PreservesAnnotation || name == SendsAnnotation) {
+      if ((isParameters(name) && name != SharesAnnotation) ||
+          name == SendsAnnotation) {
         report(at, rule::BadAnnotation,
                "WEAVEC_FOREIGN_FIELD gives " + named +
                    " an annotation that is a parameter's",
@@ -6083,15 +6133,15 @@ private:
 
   void checkBuiltin(const clang::CallExpr &call,
                     const clang::FunctionDecl &callee) {
-    // RFC 0046 §10 (D5): Safe C does not follow what a thread it starts is
-    // given.
+    // RFC 0067 §5: what a thread is given is followed for the calls that the
+    // table describes (SafeThreads.cpp).
     if (const auto match = libraryRowOf(callee, call.getNumArgs());
-        match.has_value() && match->entry->spawns) {
+        match.has_value() && match->entry->spawns && !match->entry->spawn) {
       report(call.getExprLoc(), rule::NotModeled,
              "'" + callee.getName().str() +
-                 "' starts a thread, which Safe C does not check",
-             "start the thread in a WEAVEC_GUARDED function, which the audit "
-             "lists, or write the threaded part in safe C++");
+                 "' starts a thread, and nothing says with what",
+             "start it with 'pthread_create' or 'thrd_create', or in a "
+             "WEAVEC_GUARDED function, which the audit lists");
       return;
     }
     if (callee.hasAttr<clang::ReturnsTwiceAttr>()) {
@@ -6468,6 +6518,33 @@ public:
     if (!safe.empty())
       listFields(records, ast);
     OwnerSummaries summaries;
+    // RFC 0067: the calls first, for what they say of the parameters.
+    ThreadKinds threads(ast);
+    ThreadFacts facts;
+    const RuleReport threadReport =
+        [this](clang::SourceLocation at, llvm::StringRef rule,
+               llvm::StringRef message, clang::SourceLocation noteAt,
+               llvm::StringRef note) {
+          report(at, rule, message, note, noteAt);
+        };
+    if (!safe.empty() || out->survey) {
+      std::vector<const clang::FunctionDecl *> checked = safe;
+      if (out->survey)
+        for (const auto &[function, index] : guarded)
+          checked.push_back(function);
+      findThreadReach(ast, checked, threads, facts, *out);
+    }
+    // (Twice when it finds a struct to be shared all the same.)
+    for (std::size_t loose = 0;;) {
+      for (const clang::FunctionDecl *function : safe)
+        checkThreads(ast, *function, threads, facts, nullptr, nullptr);
+      if (out->survey)
+        for (const auto &[function, index] : guarded)
+          checkThreads(ast, *function, threads, facts, nullptr, nullptr);
+      if (threads.looseCount() == loose)
+        break;
+      loose = threads.looseCount();
+    }
     out->divided = std::make_shared<DividedMemory>(ast);
     for (const clang::FunctionDecl *function : safe) {
       owner = ownerOf(*function, false);
@@ -6488,6 +6565,8 @@ public:
             report(at, rule, message, note, noteAt);
           },
           summaries, &fixes());
+      checkThreads(ast, *function, threads, facts, &threadReport, &fixes());
+      checkThreadGlobals(*function, facts, threadReport, &fixes());
       // RFC 0054 §3.2: tagged unions' rules.
       checkTaggedUnions(ast, *function, typeReport(), &fixes());
       reportChecked(*function, before);
@@ -6520,6 +6599,8 @@ public:
               report(at, rule, message, note, noteAt);
             },
             summaries, &fixes());
+        checkThreads(ast, *function, threads, facts, &threadReport, &fixes());
+        checkThreadGlobals(*function, facts, threadReport, &fixes());
         checkTaggedUnions(ast, *function, typeReport(), &fixes());
         reportChecked(*function, before);
       }

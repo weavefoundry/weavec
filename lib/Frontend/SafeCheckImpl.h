@@ -229,6 +229,9 @@ struct Want {
     /// RFC 0066 §4: `declaration`, a parameter, is `WEAVEC_PRESERVES`, if the
     /// unit that defines the function shows it (`rests`).
     Preserves,
+    /// RFC 0067 §4: `declaration`, a parameter, is `annotation`
+    /// (`WEAVEC_LOCKED` or `WEAVEC_UNSHARED`), as `description` says.
+    Says,
     /// RFC 0051 §4.1: the text of `removal`, which only asserts, taken out
     /// (certain).
     Remove,
@@ -267,6 +270,7 @@ struct Want {
   std::string aspect = {};
   std::string fact = {};
   std::string description = {};
+  std::string annotation = {};
   /// Write: a header the text needs.
   std::string header = {};
   // NOLINTEND(readability-redundant-member-init)
@@ -356,6 +360,10 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 [[nodiscard]] bool holdsBorrowed(clang::QualType type,
                                  const clang::ASTContext &ast,
                                  unsigned depth = 0);
+
+/// Whether the annotation `name` says what a function does with a pointer, and
+/// nothing of where it may point.
+[[nodiscard]] bool isParameters(llvm::StringRef name);
 
 /// The library table's row for a direct call.
 core::LibraryMatch rowOf(const clang::CallExpr &call);

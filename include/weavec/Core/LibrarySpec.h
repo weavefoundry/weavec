@@ -138,6 +138,38 @@ struct LibWrapper {
   friend bool operator==(const LibWrapper &, const LibWrapper &) = default;
 };
 
+/// RFC 0067 §1: what a C function does with the lock, or the thread, that an
+/// argument names: `locks(aN)` and `trylocks(aN)`, each with `, shared` for a
+/// lock that several readers may hold, `unlocks(aN)`, `waits(aN)` (it gives
+/// the lock back and takes it again), `makeslock(aN)` (it initializes or
+/// destroys it), `joins(aN)` and `detaches(aN)`.
+struct LibThread {
+  enum class Does : std::uint8_t {
+    Locks,
+    TryLocks,
+    Unlocks,
+    Waits,
+    MakesLock,
+    Joins,
+    Detaches,
+  };
+  Does does = Does::Locks;
+  unsigned argument = 0;
+  bool shared = false;
+
+  friend bool operator==(const LibThread &, const LibThread &) = default;
+};
+
+/// RFC 0067 §1: `spawns(aH, aF, aG)`: the call fills the handle that argument
+/// H points to with a thread that calls argument F with argument G.
+struct LibSpawn {
+  unsigned handle = 0;
+  unsigned function = 0;
+  unsigned argument = 0;
+
+  friend bool operator==(const LibSpawn &, const LibSpawn &) = default;
+};
+
 /// The `printf(f, v)` / `scanf(f, v)` clause.
 struct LibFormat {
   enum class Kind : std::uint8_t { Printf, Scanf };
@@ -293,6 +325,8 @@ struct LibraryEntry {
   /// function keeps state of its own between calls (`strtok`, `localtime`).
   bool spawns = false;
   bool unshared = false;
+  std::optional<LibSpawn> spawn;
+  std::optional<LibThread> thread;
   /// RFC 0051 §4.3: `handler`, the call registers code the system runs
   /// between any two instructions of the program (a signal handler).
   bool handler = false;
@@ -412,6 +446,12 @@ public:
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
 
+  /// RFC 0067 §1: the kind of the table's row for the C type that the typedef
+  /// `name` names (`type NAME : KIND;`): `lock`, `shareable` or `thread` (a
+  /// handle); `std::nullopt` when the table has none.
+  [[nodiscard]] std::optional<std::string_view>
+  type(std::string_view name) const;
+
   /// RFC 0057 §3.4: the kind of the table's row for the global `name`
   /// (`global NAME : KIND;`): `handle` (a pointer safe code passes on and
   /// does not read through, `stdout`), `str` (a string or null, `optarg`),
@@ -445,6 +485,8 @@ private:
   std::set<std::pair<std::string, std::string>> functions;
   /// RFC 0057 §3.4: the global rows, each with its kind.
   std::map<std::string, std::string, std::less<>> globals;
+  /// RFC 0067 §1: the type rows, each with its kind.
+  std::map<std::string, std::string, std::less<>> types;
   /// RFC 0047: (class, member) to its count's member; to its arguments'
   /// bounds.
   std::map<std::pair<std::string, std::string>, std::string> counts;

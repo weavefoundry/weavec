@@ -59,6 +59,7 @@
 
 #include "llvm/Analysis/MemoryBuiltins.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -362,6 +363,46 @@ static void zeroLarge(const ModuleContext &module, llvm::Function &function) {
   }
 }
 
+/// RFC 0067 §6: before a thread is started with an object that it borrows, the
+/// runtime is told which; and after, whether it was started.
+static void lendToThreads(ModuleContext &module, llvm::Function &function) {
+  if (module.options.safe->threadBorrows.empty())
+    return;
+  std::vector<std::pair<llvm::CallInst *, llvm::Value *>> starts;
+  for (llvm::Instruction &instruction : llvm::instructions(function)) {
+    auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+    const llvm::Function *callee =
+        call == nullptr ? nullptr : call->getCalledFunction();
+    if (callee == nullptr || !callee->isDeclaration() ||
+        !call->getType()->isIntegerTy())
+      continue;
+    const std::optional<core::LibraryMatch> row =
+        libraryRow(module, callee->getName(), call->arg_size());
+    if (!row || row->entry == nullptr || !row->entry->spawn ||
+        row->entry->spawn->function >= call->arg_size() ||
+        row->entry->spawn->argument >= call->arg_size())
+      continue;
+    const llvm::Value *runs =
+        call->getArgOperand(row->entry->spawn->function)->stripPointerCasts();
+    if (llvm::isa<llvm::Function>(runs) &&
+        module.options.safe->threadBorrows.contains(runs->getName()))
+      starts.emplace_back(call,
+                          call->getArgOperand(row->entry->spawn->argument));
+  }
+  llvm::Type *none = llvm::Type::getVoidTy(module.context);
+  for (const auto &[call, object] : starts) {
+    llvm::IRBuilder<> before(call);
+    before.CreateCall(
+        module.module.getOrInsertFunction("__weavec_rt_lend", none, module.ptr),
+        {object});
+    llvm::IRBuilder<> after(call->getNextNode());
+    after.SetCurrentDebugLocation(call->getDebugLoc());
+    after.CreateCall(
+        module.module.getOrInsertFunction("__weavec_rt_lent", none, module.i32),
+        {after.CreateSExtOrTrunc(call, module.i32)});
+  }
+}
+
 void defineSafe(ModuleContext &module, llvm::Function &function) {
   LedgerDefined local;
   LedgerDefined &counts =
@@ -462,6 +503,7 @@ void defineSafe(ModuleContext &module, llvm::Function &function) {
     defineUnreachable(module, *end, counts);
   for (llvm::BinaryOperator *divide : divisions)
     defineDivision(module, *divide, counts);
+  lendToThreads(module, function);
   if (!module.options.safe->cxx)
     defineReturnsC(module, function, counts);
   if (!module.options.safe->defined)

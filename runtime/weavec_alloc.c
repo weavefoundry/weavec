@@ -2100,9 +2100,25 @@ void __weavec_rt_add_leads(const struct __weavec_rt_lead *leads, size_t count) {
 
 static int heldPool(uint32_t index);
 
+/* RFC 0067 section 6: no other thread runs that was given the block. */
+static void checkGiven(uintptr_t address, const char *by,
+                       const struct __weavec_rt_site *site) {
+  const struct weavecRtRelease bad = {
+      WeavecRtShared, by, (const void *)address, NULL, 0, 0, site};
+  struct weavecRtHeapObject object;
+  if (__builtin_expect(
+          __atomic_load_n(&weavecRtThreadsGiven, __ATOMIC_ACQUIRE) == 0, 1))
+    return;
+  object = weavecRtHeapObjectAt(address);
+  if (object.found && object.live &&
+      weavecRtIsGiven(object.base, object.size == 0 ? 1 : object.size))
+    weavecRtFailRelease(&bad);
+}
+
 static void release(void *p, unsigned form, size_t bytes, const void *caller,
                     uint32_t stack, const struct __weavec_rt_site *site) {
   const uintptr_t address = (uintptr_t)p;
+  checkGiven(address, weavecRtReleaseName(form), site);
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
     const uint32_t word = wordOf(ref);
@@ -3537,6 +3553,7 @@ void weavecRtUnlockAll(void) {
 /* The sweep's lock comes first, so that a fork never copies a sweep in
  * progress. */
 static void forkPrepare(void) {
+  weavecRtThreadsLock();
   weavecRtSweepLock();
   weavecRtLock(&cacheListLock);
   weavecRtLockAll();
@@ -3545,6 +3562,7 @@ static void forkParent(void) {
   weavecRtUnlockAll();
   weavecRtUnlock(&cacheListLock);
   weavecRtSweepUnlock();
+  weavecRtThreadsUnlock(0);
 }
 /* The child has one thread: the other threads' caches go back to the
  * shared lists (RFC 0037 section 2.1). */
@@ -3552,6 +3570,7 @@ static void forkChild(void) {
   ThreadCache *own = NULL;
   ThreadCache *cache;
   weavecRtUnlockAll();
+  weavecRtThreadsUnlock(1);
   if (__atomic_load_n(&cacheKeyReady, __ATOMIC_ACQUIRE))
     own = (ThreadCache *)pthread_getspecific(cacheKey);
   cache = caches;

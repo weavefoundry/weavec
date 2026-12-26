@@ -112,6 +112,10 @@ inline constexpr llvm::StringLiteral DropsAnnotation = "weavec.drops";
 /// RFC 0066: the function releases no block below the parameter, but tables of
 /// pointers.
 inline constexpr llvm::StringLiteral PreservesAnnotation = "weavec.preserves";
+/// RFC 0067 §4: on a parameter: the caller holds the lock of what it points
+/// to; no other thread has what it points to while the function runs.
+inline constexpr llvm::StringLiteral LockedAnnotation = "weavec.locked";
+inline constexpr llvm::StringLiteral UnsharedAnnotation = "weavec.unshared";
 /// RFC 0054 §3: a union in a struct whose members are used under a
 /// comparison of the struct's field the annotation names (and, with a
 /// second argument, a mask); the values of that field a member is for.
@@ -763,6 +767,24 @@ struct SafeUnit {
   std::vector<ForeignFunction> foreign;
   std::vector<ForeignUse> expects;
   std::vector<ForeignUse> uncrossed;
+  /// RFC 0067 §7: of the functions other units can call, and of those that a
+  /// thread starts with (`started`): what they, and the functions of this unit
+  /// that they call, call elsewhere, and the globals they use that are not safe
+  /// to share.
+  struct ThreadReach {
+    std::string name;
+    std::string place;
+    bool started = false;
+    std::vector<std::string> calls;
+    struct Use {
+      std::string message;
+      std::string place;
+    };
+    std::vector<Use> uses;
+  };
+  std::vector<ThreadReach> threadReach;
+  /// §6: the functions threads start with that borrow what they are given.
+  llvm::StringSet<> threadBorrows;
   std::vector<ForeignUse> unchecked;
   /// The globals the unit defines that other units can name (their
   /// symbols): the audit finds another unit's `expects` among them.

@@ -45,6 +45,13 @@
 //      (hash 1 for a declared contract), N one through which nothing
 //      crosses, U one that code that is not safe calls with no contract:
 //      what the link's summary counts
+//   S  RFC 0067 §7: a function that a thread runs: where one is started, and
+//      in `users`, separated by tabs, the functions it reaches that this unit
+//      does not define, or (`*` and a type) calls through a pointer
+//   R  the same of a function that other units can call, or whose address is
+//      taken (by its type)
+//   H  a use of a global that is not safe to share, by one of those: its name,
+//      the use's place, and what is wrong with it (the description)
 //
 // `key` is a hash of the kind and the name, `hash` of what the units must
 // agree on. Records follow one another with nothing between them (an ELF
@@ -338,6 +345,22 @@ public:
       listed('N', use.symbol, 0);
     for (const ForeignUse &use : unit.unchecked)
       listed('U', use.symbol, 0);
+    for (const SafeUnit::ThreadReach &each : unit.threadReach) {
+      add({.kind = each.started ? 'S' : 'R',
+           .name = each.name,
+           .hash = 0,
+           .place = each.place,
+           .description = {},
+           .users = {},
+           .usersText = llvm::join(each.calls, "\t")});
+      for (const SafeUnit::ThreadReach::Use &use : each.uses)
+        add({.kind = 'H',
+             .name = each.name,
+             .hash = 0,
+             .place = use.place,
+             .description = use.message,
+             .users = {}});
+    }
   }
 
   /// The record: its header, then the entries, and (C) the tags the
@@ -1017,6 +1040,10 @@ static ForeignChecked checkForeignUses(const std::vector<Records> &each,
                                        DefinedSymbol defined = nullptr);
 
 /// Compares one entry with those met before of its kind and name.
+static void checkThreadUses(const std::vector<Records> &each,
+                            llvm::ArrayRef<llvm::StringRef> names,
+                            DefinitionsCompared &found,
+                            std::vector<LinkError> &errors);
 static void compareEntry(
     const Recorded &entry, llvm::ArrayRef<const Recorded *> seen,
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
@@ -1352,7 +1379,80 @@ static DefinitionsCompared compareRecords(std::vector<Records> &each,
         seen.append(others->second.begin(), others->second.end());
       compareEntry(entry, seen, more, reported, names, found, errors);
     }
+  checkThreadUses(each, names, found, errors);
   return found;
+}
+
+/// RFC 0067 §7: the globals that a thread of one unit reaches through the
+/// functions of others.
+static void checkThreadUses(const std::vector<Records> &each,
+                            llvm::ArrayRef<llvm::StringRef> names,
+                            DefinitionsCompared &found,
+                            std::vector<LinkError> &errors) {
+  std::vector<const Recorded *> starts;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (entry.kind == 'S')
+        starts.push_back(&entry);
+  if (starts.empty())
+    return;
+  llvm::StringMap<llvm::SmallVector<const Recorded *, 1>> calls;
+  llvm::StringMap<llvm::SmallVector<const Recorded *, 1>> uses;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (entry.kind == 'R')
+        calls[entry.text(entry.name)].push_back(&entry);
+      else if (entry.kind == 'H')
+        uses[entry.text(entry.name)].push_back(&entry);
+  std::set<std::pair<std::string, std::string>> said;
+  for (const Recorded *start : starts) {
+    llvm::StringSet<> seen;
+    std::vector<llvm::StringRef> left;
+    const auto follow = [&](const Recorded &entry) {
+      llvm::SmallVector<llvm::StringRef, 8> next;
+      entry.text(entry.users).split(next, '\t', -1, /*KeepEmpty=*/false);
+      for (const llvm::StringRef name : next)
+        if (seen.insert(name).second)
+          left.push_back(name);
+    };
+    follow(*start);
+    while (!left.empty()) {
+      const llvm::StringRef name = left.back();
+      left.pop_back();
+      if (const auto there = calls.find(name); there != calls.end())
+        for (const Recorded *entry : there->second)
+          follow(*entry);
+      const auto there = uses.find(name);
+      if (there == uses.end())
+        continue;
+      for (const Recorded *use : there->second) {
+        const std::string place = use->text(use->place).str();
+        const std::string message = use->text(use->description).str();
+        if (!said.emplace(place, message).second)
+          continue;
+        ++found.mismatches;
+        LinkError error;
+        error.rule = "thread-share";
+        error.input = names[use->from].str();
+        error.message = message;
+        error.notes.push_back(
+            {.place = place, .message = "used here", .input = error.input});
+        error.notes.push_back(
+            {.place = start->text(start->place).str(),
+             .message = ("a thread that is started here runs '" +
+                         start->text(start->name) + "', which reaches it")
+                            .str(),
+             .input = names[start->from].str()});
+        error.notes.push_back(
+            {.place = "",
+             .message = "put it in a struct with the lock that guards it, make "
+                        "it '_Atomic' or 'const', or '_Thread_local' if each "
+                        "thread is to have its own",
+             .input = ""});
+        errors.push_back(std::move(error));
+      }
+    }
+  }
 }
 
 /// Compares one entry with those met before of its kind and name.

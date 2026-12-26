@@ -56,6 +56,7 @@ weavec_add_library(
           SafePaths.cpp
           SafeRefills.cpp
           SafeTags.cpp
+          SafeThreads.cpp
           SafeTypes.cpp
           GuardTypes.cpp
           # RFC 0040 §4.2: weavec symbolize.

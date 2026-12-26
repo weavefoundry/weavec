@@ -1149,10 +1149,8 @@ private:
   std::string boundOf(clang::QualType type, const Names &indexOf) const {
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
       const llvm::StringRef name = annotation.name;
-      if (name == EscapesAnnotation || name == BorrowedAnnotation ||
-          name == OwnedAnnotation || name == DropsAnnotation ||
-          name == PreservesAnnotation || name == SharesAnnotation ||
-          name == SendsAnnotation)
+      if (isParameters(name) || name == BorrowedAnnotation ||
+          name == OwnedAnnotation || name == SendsAnnotation)
         continue;
       const int index = indexOf(annotation.argument);
       return (name + "(" +

@@ -1904,6 +1904,12 @@ struct FixPlanner::Impl {
         test(branch->getCond());
         return true;
       }
+      // (`bool last = --o->refs == 0;`, tested once a lock was given back.)
+      bool VisitVarDecl(clang::VarDecl *variable) {
+        if (variable->hasLocalStorage() && variable->getType()->isIntegerType())
+          test(variable->getInit());
+        return true;
+      }
       // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     };
     std::set<const clang::FieldDecl *> ones;
@@ -3754,6 +3760,17 @@ struct FixPlanner::Impl {
         each->fix.rests = want.rests;
         planned.push_back(std::move(*each));
       }
+      return planned;
+    case Want::Kind::Says:
+      subject(want.declaration);
+      if (auto each =
+              plan(want.declaration,
+                   {.kind = want.annotation == "WEAVEC_LOCKED" ? "locked"
+                                                               : "unshared",
+                    .name = "",
+                    .parameter = -1},
+                   "likely", "calls", want.description))
+        planned.push_back(std::move(*each));
       return planned;
     case Want::Kind::Drops: {
       const auto *call =

@@ -192,6 +192,18 @@ weavec: alloc-release-mismatch at size.cpp:2:36: operator delete of 0x76af800000
 
 The block was freed with the wrong form: `delete` for `new[]`, `free` for `new`, or `delete` for `malloc`. A wrong size means an object was deleted through a base class with no virtual destructor.
 
+<!-- since 0.26.0 -->
+
+### `release-while-shared`
+
+```text
+weavec: release-while-shared at pool.c:88:3: free of 0x7739bc4a0000: a thread that was started with it still runs
+```
+
+The program freed a block that it had given to `pthread_create` or `thrd_create`, and the thread has not ended. Join the thread before the block is freed, or give the thread a block of its own. The rule [`thread-lent`](/reference/rules/#thread-lent) finds this when it compiles, where one function starts the thread and frees the block.
+
+<!-- /since -->
+
 ## Invalid pointers and values
 
 ### `null-dereference`
