@@ -17,6 +17,7 @@
 #include "SafeCheckImpl.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/Stmt.h"
@@ -164,6 +165,21 @@ llvm::StringRef sourceText(clang::CharSourceRange range,
                            const clang::LangOptions &options, bool *invalid) {
   return clang::Lexer::getSourceText(balanced(range, sources, options), sources,
                                      options, invalid);
+}
+
+const clang::Expr *unmarked(const clang::Expr *expression) {
+  while (true) {
+    expression = expression->IgnoreParenImpCasts();
+    const auto *mark = llvm::dyn_cast<clang::CallExpr>(expression);
+    const clang::FunctionDecl *marker =
+        mark != nullptr ? mark->getDirectCallee() : nullptr;
+    const auto *label =
+        marker != nullptr ? marker->getAttr<clang::AsmLabelAttr>() : nullptr;
+    if (label == nullptr || !label->getLabel().starts_with("__weavec.") ||
+        mark->getNumArgs() == 0)
+      return expression;
+    expression = mark->getArg(0);
+  }
 }
 
 } // namespace weavec::frontend

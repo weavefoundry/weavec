@@ -224,7 +224,7 @@ WEAVEC_FOREIGN extern const char *WEAVEC_NULL_TERMINATED library_version;
 
 ## Functions with variable arguments
 
-A function that takes a format, and is declared with a `format` attribute, is checked as `printf` is. Integers can go through `...` anywhere. A _pointer_ through `...` with no format, as in most uses of `ioctl`, cannot be described by a contract. Make that call in a small `WEAVEC_GUARDED` function.
+A function that takes a format, and is declared with a `format` attribute, is checked as `printf` is. Integers can go through `...` anywhere. A _pointer_ through `...` with no format cannot be described by a contract of yours. For `ioctl` and `fcntl`, WeaveC knows the common requests, such as `ioctl(fd, TIOCGWINSZ, &size)`, `FIONREAD` and `F_SETLK`. Make any other such call in a small `WEAVEC_GUARDED` function.
 
 ## Use contracts without editing code
 

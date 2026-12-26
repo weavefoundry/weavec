@@ -1488,6 +1488,12 @@ building it and from what the gates found. They override the body.
     longer asks for the `const` that is there. A `std::array` has nothing but
     its elements, so it is shareable if they are, as a built-in array is. Test:
     `test/Safe/cxx-thread-elements.cpp`.
+42. **What the table says of a call (§10, §9).** A `const` member function may
+    give a pointer it reads from a member to a parameter that the table says is
+    only read (`std::ferror(file_.get())`); one that is written is an error as
+    before. And a function that is not for a program with threads may name its
+    own replacement, `unshared(std::locale::global)` of `setlocale`, where the
+    note named the reentrant form of another function.
 
 ## Measured gates
 

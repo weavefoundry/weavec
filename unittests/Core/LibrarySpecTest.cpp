@@ -173,7 +173,16 @@ static std::string renderClauses(const LibraryEntry &entry) {
   if (entry.thread)
     clauses.push_back(renderThread(*entry.thread));
   if (entry.unshared)
-    clauses.emplace_back("unshared");
+    clauses.push_back("unshared" + (entry.unsharedForm.empty()
+                                        ? std::string()
+                                        : "=" + entry.unsharedForm));
+  if (!entry.requests.empty()) {
+    std::string text = "requests=a" + std::to_string(entry.requestArgument);
+    for (const LibraryEntry::Request &each : entry.requests)
+      text += (each.writes ? " w" : " ") + std::to_string(each.number) + ":" +
+              each.type;
+    clauses.push_back(std::move(text));
+  }
   if (entry.handler)
     clauses.emplace_back("handler");
   for (const LibraryChk &alias : entry.chk) {
@@ -499,6 +508,22 @@ TEST(LibrarySpecTest, OwnedResultsNameTheirRelease) {
                    .has_value());
 }
 
+TEST(LibrarySpecTest, RequestsNameTypes) {
+  std::string error;
+  const std::optional<LibrarySpec> parsed = LibrarySpec::parse(
+      "f (int, int, ...) -> int requests(a1, w 0x1F: size, 7: int);\n", error);
+  ASSERT_TRUE(parsed.has_value()) << error;
+  EXPECT_EQ(renderClauses(parsed->entries()[0]), "requests=a1 w31:size 7:int");
+  for (const char *row : {"f (int, int) -> int requests(a1, 7: int);\n",
+                          "f (int, int, ...) -> int requests(a2, 7: int);\n",
+                          "f (int, int, ...) -> int requests(a1);\n",
+                          "f (int, int, ...) -> int requests(a1, 7);\n",
+                          "f (int, int, ...) -> int requests(a1, 0x: int);\n",
+                          "f (int, int, ...) -> int requests(a1, w: int);\n",
+                          "f (int, int, ...) -> int requests(a1, 7: 3);\n"})
+    EXPECT_FALSE(LibrarySpec::parse(row, error).has_value()) << row;
+}
+
 // RFC 0044 section 2: the classes that erase the type of what they hold.
 TEST(LibrarySpecTest, ClassRowsNameErasedTypes) {
   const LibrarySpec &table = LibrarySpec::shipped();
@@ -620,6 +645,25 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   }
   EXPECT_FALSE(table.classIs("std::future", "thread"));
   EXPECT_TRUE(table.functionIs("std::async", "spawns"));
+  for (const char *name : {"_exit",        "_Exit",         "abort",
+                           "alarm",        "clock_gettime", "close",
+                           "dup",          "dup2",          "fsync",
+                           "ftruncate",    "getpid",        "getppid",
+                           "getpgrp",      "kill",          "lseek",
+                           "pause",        "pipe",          "poll",
+                           "pthread_kill", "pthread_self",  "pthread_sigmask",
+                           "raise",        "read",          "recv",
+                           "sem_post",     "send",          "sigaction",
+                           "sigaddset",    "sigdelset",     "sigemptyset",
+                           "sigfillset",   "sigismember",   "signal",
+                           "sigprocmask",  "sleep",         "strlen",
+                           "tcflush",      "tcgetattr",     "tcsetattr",
+                           "time",         "unlink",        "wait",
+                           "waitpid",      "write",         "__errno_location",
+                           "__error"})
+    EXPECT_TRUE(table.functionIs(name, "signal-safe")) << name;
+  EXPECT_FALSE(table.functionIs("exit", "signal-safe"));
+  EXPECT_FALSE(table.functionIs("malloc", "signal-safe"));
   EXPECT_FALSE(table.functionIs("std::invoke", "spawns"));
   EXPECT_TRUE(table.functionIs("std::make_shared", "fresh"));
   EXPECT_FALSE(table.functionIs("std::get", "fresh"));
@@ -957,11 +1001,11 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
     {"strpbrk", "R scan=1, R str", "ptr of=a0", ""},
     {"strspn", "R scan=1, R str", "int", ""},
     {"strcspn", "R scan=1, R str", "int", ""},
-    {"strtok", "RW str nullable, R str", "ptr of=a0", "unshared"},
+    {"strtok", "RW str nullable, R str", "ptr of=a0", "unshared=strtok_r"},
     {"strtok_r", "RW str nullable, R str, RW bytes=8 into=a0", "ptr of=a0",
      "chk=__strtok_r:0/1/2"},
     {"strsep", "RW, R str", "ptr of=a0", ""},
-    {"strerror", "int", "ptr str", "unshared"},
+    {"strerror", "int", "ptr str", "unshared=strerror_r"},
     {"strerror_r", "int, W bytes=a2 nullable-if=a2, int", "ptr of=a1", ""},
     {"strerror_r#2", "int, W bytes=a2 nullable-if=a2, int", "int", ""},
     {"explicit_bzero", "W bytes=a1 nullable-if=a1, int", "void",
@@ -1090,7 +1134,7 @@ static constexpr auto StdioExpectations = std::to_array<Expectation>({
     {"remove", "R str", "int", ""},
     {"rename", "R str, R str", "int", ""},
     {"renameat", "int, R str, int, R str", "int", ""},
-    {"tmpnam", "W nullable", "ptr of=a0", "unshared"},
+    {"tmpnam", "W nullable", "ptr of=a0", "unshared=mkstemp"},
     {"ctermid", "W nullable", "ptr of=a0", ""},
 });
 
@@ -1117,7 +1161,7 @@ static constexpr auto StdlibExpectations = std::to_array<Expectation>({
     {"strtoumax", "R str, W bytes=8 nullable into=a0, int", "int",
      "wrapper=strtoumax chk=__isoc23_strtoumax:0/1/2"},
     {"getenv", "R str nullable", "ptr str", ""},
-    {"rand", "", "int", "unshared"},
+    {"rand", "", "int", "unshared=std::mt19937"},
     {"secure_getenv", "R str", "ptr str", ""},
     {"setenv", "R str nullable, R str, int", "int", "unshared"},
     {"unsetenv", "R str nullable", "int", "unshared"},
@@ -1248,6 +1292,16 @@ static constexpr auto UnistdExpectations = std::to_array<Expectation>({
     {"open", "R str, int, ...", "int", "chk=__open_2:0/1"},
     {"openat", "int, R str, int, ...", "int", "chk=__openat_2:0/1/2"},
     {"creat", "R str, int", "int", ""},
+    {"fcntl", "int, int, ...", "int",
+     "requests=a1 w5:flock 6:flock w7:flock 8:flock 9:flock w36:flock "
+     "37:flock 38:flock"},
+    {"ioctl", "int, int, ...", "int",
+     "requests=a1 w21523:winsize w1074295912:winsize 21524:winsize "
+     "2148037735:winsize w21531:int w1074030207:int 21537:int "
+     "2147772030:int w21519:int w1074033783:int 21520:int 2147775606:int "
+     "w21521:int w1074033779:int w35077:int w1074033415:int w21545:int "
+     "w21525:int 21526:int 21527:int 21528:int w2147767344:int "
+     "1074025521:int"},
     {"stat", "R str, W", "int", "wrapper=stat"},
     {"fstat", "int, W", "int", "wrapper=fstat"},
     {"lstat", "R str, W", "int", "wrapper=lstat"},
@@ -1291,10 +1345,10 @@ static constexpr auto SystemExpectations = std::to_array<Expectation>({
     {"time", "W nullable", "int", ""},
     {"mktime", "RW", "int", ""},
     {"timegm", "RW", "int", ""},
-    {"asctime", "R", "ptr str", "unshared"},
-    {"ctime", "R", "ptr str", "unshared"},
-    {"gmtime", "R", "ptr", "unshared"},
-    {"localtime", "R", "ptr", "unshared"},
+    {"asctime", "R", "ptr str", "unshared=std::put_time"},
+    {"ctime", "R", "ptr str", "unshared=std::put_time"},
+    {"gmtime", "R", "ptr", "unshared=gmtime_r"},
+    {"localtime", "R", "ptr", "unshared=localtime_r"},
     {"asctime_r", "R, W bytes=26", "ptr of=a1", ""},
     {"ctime_r", "R, W bytes=26", "ptr of=a1", ""},
     {"gmtime_r", "R, W", "ptr of=a1", "wrapper=gmtime_r"},
@@ -1327,15 +1381,16 @@ static constexpr auto SystemExpectations = std::to_array<Expectation>({
 
 // Users and groups, locales, iconv, paths, patterns and messages.
 static constexpr auto UsersExpectations = std::to_array<Expectation>({
-    {"getpwnam", "R str", "ptr", "unshared"},
+    {"getpwnam", "R str", "ptr", "unshared=getpwnam_r"},
     {"getpwnam_r", "R str, W, W bytes=a3, int, W bytes=8", "int", ""},
     {"getpwuid_r", "int, W, W bytes=a3, int, W bytes=8", "int", ""},
-    {"getgrnam", "R str", "ptr", "unshared"},
+    {"getgrnam", "R str", "ptr", "unshared=getgrnam_r"},
     {"getgrnam_r", "R str, W, W bytes=a3, int, W bytes=8", "int", ""},
     {"getgrgid_r", "int, W, W bytes=a3, int, W bytes=8", "int", ""},
     {"setgroups", "int, R bytes=a0*4 nullable-if=a0", "int", ""},
     {"initgroups", "R str, int", "int", ""},
-    {"setlocale", "int, R str nullable", "ptr str", "unshared"},
+    {"setlocale", "int, R str nullable", "ptr str",
+     "unshared=std::locale::global"},
     {"newlocale", "int, R str nullable, none nullable reallocs", "ptr", ""},
     {"iconv_open", "R str, R str", "ptr", ""},
     {"iconv", "none, RW nullable, RW nullable, RW nullable, RW nullable", "int",
@@ -1563,10 +1618,10 @@ static constexpr auto NetworkExpectations = std::to_array<Expectation>({
      "R bytes=a1 nullable, int, W bytes=a3 nullable, int, W bytes=a5 nullable, "
      "int, int",
      "int", ""},
-    {"gethostbyname", "R str", "ptr", "unshared"},
-    {"gethostbyname2", "R str, int", "ptr", "unshared"},
-    {"gethostbyaddr", "R bytes=a1, int, int", "ptr", "unshared"},
-    {"getservbyname", "R str, R str nullable", "ptr", "unshared"},
+    {"gethostbyname", "R str", "ptr", "unshared=getaddrinfo"},
+    {"gethostbyname2", "R str, int", "ptr", "unshared=getaddrinfo"},
+    {"gethostbyaddr", "R bytes=a1, int, int", "ptr", "unshared=getnameinfo"},
+    {"getservbyname", "R str, R str nullable", "ptr", "unshared=getaddrinfo"},
     {"getservbyport", "int, R str nullable", "ptr", ""},
     {"getprotobyname", "R str", "ptr", ""},
     {"herror", "R str nullable", "void", ""},
@@ -1971,15 +2026,15 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"__overflow", "handle, int", "int", ""},
     {"atexit", "fn", "int", ""},
     {"at_quick_exit", "fn", "int", ""},
-    {"ecvt", "other, int, W bytes=4, W bytes=4", "ptr str", "unshared"},
-    {"fcvt", "other, int, W bytes=4, W bytes=4", "ptr str", "unshared"},
-    {"l64a", "int", "ptr str", "unshared"},
-    {"ptsname", "int", "ptr str", "unshared"},
+    {"ecvt", "other, int, W bytes=4, W bytes=4", "ptr str", "unshared=std::to_chars"},
+    {"fcvt", "other, int, W bytes=4, W bytes=4", "ptr str", "unshared=std::to_chars"},
+    {"l64a", "int", "ptr str", "unshared=std::to_chars"},
+    {"ptsname", "int", "ptr str", "unshared=ptsname_r"},
     {"setkey", "R bytes=64", "void", "unshared"},
     {"encrypt", "RW bytes=64, int", "void", "unshared"},
     {"crypt", "R str, R str", "ptr str", "unshared"},
-    {"getlogin", "", "ptr str", "unshared"},
-    {"ttyname", "int", "ptr str", "unshared"},
+    {"getlogin", "", "ptr str", "unshared=getlogin_r"},
+    {"ttyname", "int", "ptr str", "unshared=ttyname_r"},
     {"strsignal", "int", "ptr str", "unshared"},
     {"strerror_l", "int, handle", "ptr str", ""},
     {"strfromd", "W bytes=a1 nullable-if=a1, int, R str, other", "int", ""},
@@ -2013,11 +2068,11 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"canonicalize", "W, R", "int", ""},
     {"canonicalizef", "W, R", "int", ""},
     {"canonicalizel", "W, R", "int", ""},
-    {"localeconv", "", "ptr", "unshared"},
+    {"localeconv", "", "ptr", "unshared=std::numpunct"},
     {"duplocale", "handle", "ptr", ""},
     {"freelocale", "handle", "int", ""},
     {"uselocale", "handle", "ptr", ""},
-    {"nl_langinfo", "int", "ptr str", "unshared"},
+    {"nl_langinfo", "int", "ptr str", "unshared=nl_langinfo_l"},
     {"nl_langinfo_l", "int, handle", "ptr str", ""},
     {"catopen", "R str, int", "ptr", ""},
     {"catgets", "handle, int, int, R str", "ptr str", ""},
@@ -2074,15 +2129,15 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"msync", "handle, int, int", "int", ""},
     {"posix_madvise", "handle, int, int", "int", ""},
     {"iconv_close", "handle", "int", ""},
-    {"getdate", "R str", "ptr", "unshared"},
+    {"getdate", "R str", "ptr", "unshared=std::get_time"},
     {"times", "W nullable", "int", ""},
     {"clock_getcpuclockid", "int, W bytes=4", "int", ""},
     {"timer_delete", "handle", "int", ""},
     {"timer_getoverrun", "handle", "int", ""},
     {"getpwent", "", "ptr", "unshared"},
-    {"getpwuid", "int", "ptr", "unshared"},
+    {"getpwuid", "int", "ptr", "unshared=getpwuid_r"},
     {"getgrent", "", "ptr", "unshared"},
-    {"getgrgid", "int", "ptr", "unshared"},
+    {"getgrgid", "int", "ptr", "unshared=getgrgid_r"},
     {"freeaddrinfo", "handle releases", "void", ""},
     {"gai_strerror", "int", "ptr str", ""},
     {"gethostent", "", "ptr", "unshared"},
@@ -2092,14 +2147,14 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"getprotobynumber", "int", "ptr", "unshared"},
     {"getprotoent", "", "ptr", "unshared"},
     {"getservent", "", "ptr", "unshared"},
-    {"inet_ntoa", "other", "ptr str", "unshared"},
+    {"inet_ntoa", "other", "ptr str", "unshared=inet_ntop"},
     {"if_nameindex", "", "ptr owned=if_freenameindex", ""},
     {"if_freenameindex", "handle releases", "void", ""},
     {"freeifaddrs", "handle releases", "void", ""},
     {"getifmaddrs", "W bytes=8", "int", ""},
     {"freeifmaddrs", "handle", "void", ""},
     {"__cmsg_nxthdr", "R, R", "ptr of=a0", ""},
-    {"hsearch", "other, int", "ptr", "unshared"},
+    {"hsearch", "other, int", "ptr", "unshared=std::unordered_map"},
     {"insque", "handle kept, handle", "void", ""},
     {"remque", "handle", "void", ""},
     {"twalk", "handle, fn", "void", ""},

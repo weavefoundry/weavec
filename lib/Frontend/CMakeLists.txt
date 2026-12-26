@@ -32,6 +32,7 @@ weavec_add_library(
           GuardFast.cpp
           SafeCheck.cpp
           # RFC 0051 §4: what a safe function may not assert.
+          SafeHandlers.cpp
           SafeUndefined.cpp
           SafeVariadic.cpp
           # RFC 0057: contracts for code WeaveC did not compile.

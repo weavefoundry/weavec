@@ -62,6 +62,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace weavec::frontend {
 
@@ -322,7 +323,7 @@ static bool mayBeWithin(clang::QualType inside, clang::QualType type,
              llvm::dyn_cast<clang::ArrayType>(type.getCanonicalType()))
     type = array->getElementType();
   if (inside->isVoidType() || inside->isIncompleteType() || depth > 16 ||
-      ast.hasSameUnqualifiedType(inside, type))
+      clang::ASTContext::hasSameUnqualifiedType(inside, type))
     return true;
   const clang::RecordDecl *record = completeRecord(type);
   return record != nullptr &&
@@ -363,14 +364,14 @@ static bool leavesPointer(const clang::CallExpr &call, unsigned index,
   const int row = match.rowArgument(index);
   const core::LibraryEntry &entry = *match.entry;
   if (entry.spawns || entry.thread || entry.handler ||
-      (entry.resultOf && static_cast<int>(*entry.resultOf) == row))
+      (entry.resultOf && std::cmp_equal(*entry.resultOf, row)))
     return true;
   if (const core::LibraryParam *parameter =
           row < 0 ? nullptr : entry.param(static_cast<unsigned>(row));
       parameter != nullptr && parameter->kept)
     return true;
   for (unsigned i = 0; i < entry.params.size(); ++i)
-    if (entry.params[i].into && static_cast<int>(*entry.params[i].into) == row)
+    if (entry.params[i].into && std::cmp_equal(*entry.params[i].into, row))
       if (const int end = match.callArgument(i);
           end < 0 || static_cast<unsigned>(end) >= call.getNumArgs() ||
           !llvm::isa<clang::GNUNullExpr, clang::IntegerLiteral>(

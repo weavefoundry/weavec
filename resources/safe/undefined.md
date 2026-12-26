@@ -151,9 +151,9 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 125 | setjmp is invoked where it may not be | cannot | as row 124 | `test/Safe/forbidden.c` |
 | 126 | longjmp restores an environment that is gone | cannot | a safe function does not call longjmp (no-asm) | `test/Safe/forbidden.c` |
 | 127 | A changed automatic object is read after longjmp | cannot | as row 126 | `test/Safe/forbidden.c` |
-| 128 | A signal handler's pointer is invalid | rule | signal-handler: a safe function registers only a function its file defines that sets a flag | `test/Safe/signal-handler.cpp` |
+| 128 | A signal handler's pointer is invalid | rule | signal-handler: a safe function registers only a function its file defines, which does what a handler may | `test/Safe/signal-handler.cpp` |
 | 129 | A handler returns from a computational exception | rule | as row 128 | `test/Safe/signal-handler.cpp` |
-| 130 | A handler for SIGFPE, SIGILL or SIGSEGV returns | rule | signal-handler: a safe function registers none for the signals of a fault; the runtime's own fault handler reports and ends the program | `test/Safe/signal-handler.cpp` |
+| 130 | A handler for SIGFPE, SIGILL or SIGSEGV returns | rule | signal-handler: a safe function registers none for the signals of a fault, and one registered for a number that is not known then runs the instruction that faulted again; the runtime's own fault handler reports and ends the program | `test/Safe/signal-handler.cpp` |
 | 131 | A handler for abort or raise calls raise | rule | as row 128 | `test/Safe/signal-handler.cpp` |
 | 132 | An asynchronous handler reads a static object that is not lock-free atomic | rule | as row 128 | `test/Safe/signal-handler.cpp` |
 | 133 | errno is read after a handler's SIG_ERR | rule | as row 128 | `test/Safe/signal-handler.cpp` |

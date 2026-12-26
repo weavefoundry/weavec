@@ -342,6 +342,20 @@ struct LibraryEntry {
   /// function keeps state of its own between calls (`strtok`, `localtime`).
   bool spawns = false;
   bool unshared = false;
+  /// `unshared(NAME)`: what does the same and keeps no state (`localtime_r`).
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string unsharedForm = {};
+  /// `requests(aN, NUMBER: TYPE, ...)` (RFC 0057 amendment 26): argument N says
+  /// what the pointer that a call passes through `...` is to: with `NUMBER`, to
+  /// an object of `TYPE`, which `w NUMBER` stores into.
+  struct Request {
+    std::uint64_t number = 0;
+    bool writes = false;
+    std::string type;
+  };
+  std::uint8_t requestArgument = 0;
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::vector<Request> requests = {};
   std::optional<LibSpawn> spawn;
   std::optional<LibThread> thread;
   /// RFC 0051 §4.3: `handler`, the call registers code the system runs

@@ -594,8 +594,10 @@ public:
       error(call->getExprLoc(), rule::ThreadShare,
             "'" + callee->getNameAsString() +
                 "' keeps state of its own that every thread shares",
-            "use the reentrant form ('localtime_r', 'strtok_r', "
-            "'strerror_r'), or '<random>' and '<chrono>'",
+            row.unsharedForm.empty()
+                ? "make the call before the program starts a thread, in a "
+                  "WEAVEC_GUARDED function"
+                : "use '" + row.unsharedForm + "'",
             /*expanded=*/true);
       return true;
     }

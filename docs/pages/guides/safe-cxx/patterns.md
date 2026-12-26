@@ -611,7 +611,7 @@ std::size_t count_lines(const std::string &path) {
 
 ## A signal handler
 
-A handler can run between any two instructions, so it only sets an atomic, which the program's loop reads. One that does more is [`signal-handler`](/reference/rules/signal-handler/).
+A handler can run between any two instructions, so it sets an atomic, which the program's loop reads. It may also call what POSIX allows there, such as `write` and `_exit`. One that does more is [`signal-handler`](/reference/rules/signal-handler/).
 
 ```cpp accepted
 std::atomic<bool> stopping{false};

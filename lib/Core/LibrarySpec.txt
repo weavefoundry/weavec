@@ -166,6 +166,14 @@
 #                    which Clang does not infer; and a release by safe code
 #                    becomes give (the block, its size or all ones, the
 #                    form F, the site) in place of the row's wrapper.
+#   requests(aN, NUMBER: TYPE, ...)
+#                    (RFC 0057 amendment 26) argument N says what the pointer
+#                    is that a call passes through `...`: with the request
+#                    NUMBER, to an object of TYPE (a struct, or int), which a
+#                    `w` before the number says the call stores into. Safe code
+#                    may make a call with a request that a row names, given a
+#                    pointer to one object of that type. The numbers of Linux
+#                    and Darwin are in one list; none means two things.
 #   chk(A: c0, c1, ...)
 #                    A is an alias of the row (a fortified form): its k-th
 #                    argument is the row's argument c_k, dropped ('_', a
@@ -304,10 +312,13 @@
 #   or iterator it is given alone, the output (std::copy). A function that
 #   is given a range by iterators and does neither changes nothing of it.
 #   Row clauses spawns (the C function starts a thread) and unshared (it
-#   keeps state of its own between calls) are RFC 0046's too. RFC 0051: the
+#   keeps state of its own between calls; unshared(NAME) says what to use in
+#   its place) are RFC 0046's too. RFC 0051: the
 #   row clause handler, the function registers code the system runs between
-#   any two instructions of the program (a signal handler), which a safe
-#   function does not call (but signal with SIG_IGN or SIG_DFL).
+#   any two instructions of the program (a signal handler); a safe function
+#   registers SIG_IGN, SIG_DFL, or a handler of its own file that does only
+#   what a handler may. function NAME : signal-safe (RFC 0051 amendment 26):
+#   a function of C or POSIX that a handler may call.
 #
 # LOCKS AND THREADS IN C (RFC 0067 section 1)
 #   entry    ::= 'type' NAME ':' ( 'lock' | 'shareable' | 'thread' ) ';'
@@ -340,8 +351,7 @@
 # OVERLOADS
 #   A name may have several rows; a call uses the first whose arity it
 #   matches (a variadic row accepts more arguments), or else the first.
-#   Deliberately absent: ioctl (its third argument's layout depends on the
-#   request) and syscall. The buffers behind iovec and msghdr arrays are
+#   Deliberately absent: syscall (its arguments are what its number says). The buffers behind iovec and msghdr arrays are
 #   nested in the argument, where no term can name them.
 
 #============================================================================
@@ -494,12 +504,12 @@ strcasestr (r:scan(strlen(a1)), r:str) -> ptr:of(a0);
 strpbrk (r:scan, r:str) -> ptr:of(a0);
 strspn (r:scan, r:str) -> int;
 strcspn (r:scan, r:str) -> int;
-strtok (rw:str:null-ok, r:str) -> ptr:of(a0) unshared;
+strtok (rw:str:null-ok, r:str) -> ptr:of(a0) unshared(strtok_r);
 strtok_r (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) chk(__strtok_r:0,1,2);
 strsep (rw, r:str) -> ptr:of(a0);
 # GNU: the message is in buf or in static storage. XSI: an int result.
 # RFC 0046 section 1: strerror's result is a buffer every caller shares.
-strerror (int) -> ptr:str unshared;
+strerror (int) -> ptr:str unshared(strerror_r);
 strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> ptr:of(a1);
 strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> int;
 explicit_bzero (w:bytes(a1):null-if-zero(a1), int) -> void fills(0) \
@@ -622,7 +632,7 @@ vsscanf (r:str, r:str, other) -> int scanf(1,2) wrapper(vsscanf) \
 remove (r:str) -> int;
 rename (r:str, r:str) -> int;
 renameat (int, r:str, int, r:str) -> int;
-tmpnam (w:null-ok) -> ptr:of(a0) unshared;
+tmpnam (w:null-ok) -> ptr:of(a0) unshared(mkstemp);
 ctermid (w:null-ok) -> ptr:of(a0);
 
 #============================================================================
@@ -652,7 +662,7 @@ strtold (r:str, w:null-ok:bytes(8):into(a0)) -> int wrapper(strtold);
 gcvt (other, int, w) -> ptr:of(a2) wrapper(gcvt, limit);
 getenv (r:str:null-ok) -> ptr:str;
 # RFC 0046 section 1: one generator every caller shares.
-rand () -> int unshared;
+rand () -> int unshared(std::mt19937);
 secure_getenv (r:str) -> ptr:str;
 setenv (r:str:null-ok, r:str, int) -> int unshared;
 unsetenv (r:str:null-ok) -> int unshared;
@@ -789,6 +799,21 @@ getopt_long (int, rw:bytes(a0*8), r:str, r:null-ok, w:null-ok) -> int;
 getopt_long_only (int, rw:bytes(a0*8), r:str, r:null-ok, w:null-ok) -> int;
 
 open (r:str, int, ...) -> int chk(__open_2:0,1);
+# F_GETLK, F_SETLK, F_SETLKW: 5 to 7 (Linux), 7 to 9 (Darwin); Linux's
+# F_OFD_GETLK, F_OFD_SETLK and F_OFD_SETLKW.
+fcntl (int, int, ...) -> int requests(a1, w 5: flock, 6: flock, w 7: flock, \
+    8: flock, 9: flock, w 36: flock, 37: flock, 38: flock);
+# TIOCGWINSZ and TIOCSWINSZ, FIONREAD, FIONBIO, TIOCGPGRP, TIOCSPGRP, TIOCOUTQ,
+# SIOCATMARK: each Linux's, then Darwin's. Then Linux's TIOCGSID, TIOCMGET,
+# TIOCMBIS, TIOCMBIC, TIOCMSET, TIOCGPTN and TIOCSPTLCK.
+ioctl (int, int, ...) -> int requests(a1, \
+    w 0x5413: winsize, w 0x40087468: winsize, \
+    0x5414: winsize, 0x80087467: winsize, \
+    w 0x541b: int, w 0x4004667f: int, 0x5421: int, 0x8004667e: int, \
+    w 0x540f: int, w 0x40047477: int, 0x5410: int, 0x80047476: int, \
+    w 0x5411: int, w 0x40047473: int, w 0x8905: int, w 0x40047307: int, \
+    w 0x5429: int, w 0x5415: int, 0x5416: int, 0x5417: int, 0x5418: int, \
+    w 0x80045430: int, 0x40045431: int);
 openat (int, r:str, int, ...) -> int chk(__openat_2:0,1,2);
 creat (r:str, int) -> int;
 
@@ -844,10 +869,10 @@ time (w:null-ok) -> int;
 mktime (rw) -> int;
 timegm (rw) -> int;
 # asctime and ctime share one buffer, gmtime and localtime one struct tm.
-asctime (r) -> ptr:str unshared;
-ctime (r) -> ptr:str unshared;
-gmtime (r) -> ptr unshared;
-localtime (r) -> ptr unshared;
+asctime (r) -> ptr:str unshared(std::put_time);
+ctime (r) -> ptr:str unshared(std::put_time);
+gmtime (r) -> ptr unshared(gmtime_r);
+localtime (r) -> ptr unshared(localtime_r);
 asctime_r (r, w:bytes(26)) -> ptr:of(a1);
 ctime_r (r, w:bytes(26)) -> ptr:of(a1);
 gmtime_r (r, w) -> ptr:of(a1) wrapper(gmtime_r);
@@ -889,18 +914,18 @@ dladdr (none:null-ok, w) -> int;
 
 # The non-reentrant lookups return static storage that the next lookup of
 # the same database overwrites, and glibc may reallocate it.
-getpwnam (r:str) -> ptr unshared;
+getpwnam (r:str) -> ptr unshared(getpwnam_r);
 getpwnam_r (r:str, w, w:bytes(a3), int, w:bytes(8)) -> int;
 getpwuid_r (int, w, w:bytes(a3), int, w:bytes(8)) -> int;
 
-getgrnam (r:str) -> ptr unshared;
+getgrnam (r:str) -> ptr unshared(getgrnam_r);
 getgrnam_r (r:str, w, w:bytes(a3), int, w:bytes(8)) -> int;
 getgrgid_r (int, w, w:bytes(a3), int, w:bytes(8)) -> int;
 setgroups (int, r:bytes(a0*4):null-if-zero(a0)) -> int;
 initgroups (r:str, int) -> int;
 
 # The previous result's storage is freed by glibc when the locale changes.
-setlocale (int, r:str:null-ok) -> ptr:str unshared;
+setlocale (int, r:str:null-ok) -> ptr:str unshared(std::locale::global);
 # The base locale is reused for the result, or freed, on success only.
 newlocale (int, r:str:null-ok, none:null-ok:realloc) -> ptr;
 
@@ -1067,6 +1092,56 @@ sigfillset (w) -> int;
 sigaddset (rw, int) -> int;
 sigdelset (rw, int) -> int;
 sigismember (r, int) -> int;
+
+# What POSIX.1-2008 lets a signal handler call (its section 2.4.3), and where
+# errno is.
+function _exit : signal-safe;
+function _Exit : signal-safe;
+function abort : signal-safe;
+function alarm : signal-safe;
+function clock_gettime : signal-safe;
+function close : signal-safe;
+function dup : signal-safe;
+function dup2 : signal-safe;
+function fsync : signal-safe;
+function ftruncate : signal-safe;
+function getpid : signal-safe;
+function getppid : signal-safe;
+function getpgrp : signal-safe;
+function kill : signal-safe;
+function lseek : signal-safe;
+function pause : signal-safe;
+function pipe : signal-safe;
+function poll : signal-safe;
+function pthread_kill : signal-safe;
+function pthread_self : signal-safe;
+function pthread_sigmask : signal-safe;
+function raise : signal-safe;
+function read : signal-safe;
+function recv : signal-safe;
+function sem_post : signal-safe;
+function send : signal-safe;
+function sigaction : signal-safe;
+function sigaddset : signal-safe;
+function sigdelset : signal-safe;
+function sigemptyset : signal-safe;
+function sigfillset : signal-safe;
+function sigismember : signal-safe;
+function signal : signal-safe;
+function sigprocmask : signal-safe;
+function sleep : signal-safe;
+function strlen : signal-safe;
+function tcflush : signal-safe;
+function tcgetattr : signal-safe;
+function tcsetattr : signal-safe;
+function time : signal-safe;
+function unlink : signal-safe;
+function wait : signal-safe;
+function waitpid : signal-safe;
+function write : signal-safe;
+function __errno_location : signal-safe;
+function __error : signal-safe;
+
 sigprocmask (int, r:null-ok, w:null-ok) -> int;
 sigsuspend (r) -> int;
 sigwait (r, w) -> int;
@@ -1162,10 +1237,10 @@ getaddrinfo (r:str:null-ok, r:str:null-ok, r:null-ok, \
     w:bytes(8):owner(== 0, freeaddrinfo)) -> int;
 getnameinfo (r:bytes(a1):null-ok, int, w:bytes(a3):null-ok, int, \
     w:bytes(a5):null-ok, int, int) -> int;
-gethostbyname (r:str) -> ptr unshared;
-gethostbyname2 (r:str, int) -> ptr unshared;
-gethostbyaddr (r:bytes(a1), int, int) -> ptr unshared;
-getservbyname (r:str, r:str:null-ok) -> ptr unshared;
+gethostbyname (r:str) -> ptr unshared(getaddrinfo);
+gethostbyname2 (r:str, int) -> ptr unshared(getaddrinfo);
+gethostbyaddr (r:bytes(a1), int, int) -> ptr unshared(getnameinfo);
+getservbyname (r:str, r:str:null-ok) -> ptr unshared(getaddrinfo);
 getservbyport (int, r:str:null-ok) -> ptr;
 getprotobyname (r:str) -> ptr;
 herror (r:str:null-ok) -> void;
@@ -1402,15 +1477,15 @@ __overflow (handle, int) -> int;
 # <stdlib.h>, <unistd.h>, <string.h>, <malloc.h>
 atexit (fn) -> int;
 at_quick_exit (fn) -> int;
-ecvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared;
-fcvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared;
-l64a (int) -> ptr:str unshared;
-ptsname (int) -> ptr:str unshared;
+ecvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared(std::to_chars);
+fcvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared(std::to_chars);
+l64a (int) -> ptr:str unshared(std::to_chars);
+ptsname (int) -> ptr:str unshared(ptsname_r);
 setkey (r:bytes(64)) -> void unshared;
 encrypt (rw:bytes(64), int) -> void unshared;
 crypt (r:str, r:str) -> ptr:str unshared;
-getlogin () -> ptr:str unshared;
-ttyname (int) -> ptr:str unshared;
+getlogin () -> ptr:str unshared(getlogin_r);
+ttyname (int) -> ptr:str unshared(ttyname_r);
 strsignal (int) -> ptr:str unshared;
 strerror_l (int, handle) -> ptr:str;
 strfromd (w:bytes(a1):null-if-zero(a1), int, r:str, other) -> int;
@@ -1453,11 +1528,11 @@ canonicalizef (w, r) -> int;
 canonicalizel (w, r) -> int;
 
 # <locale.h>, <langinfo.h>, <nl_types.h>: a locale_t is a handle.
-localeconv () -> ptr unshared;
+localeconv () -> ptr unshared(std::numpunct);
 duplocale (handle) -> ptr;
 freelocale (handle) -> int;
 uselocale (handle) -> ptr;
-nl_langinfo (int) -> ptr:str unshared;
+nl_langinfo (int) -> ptr:str unshared(nl_langinfo_l);
 nl_langinfo_l (int, handle) -> ptr:str;
 catopen (r:str, int) -> ptr;
 catgets (handle, int, int, r:str) -> ptr:str;
@@ -1522,7 +1597,7 @@ mprotect (handle, int, int) -> int;
 msync (handle, int, int) -> int;
 posix_madvise (handle, int, int) -> int;
 iconv_close (handle) -> int;
-getdate (r:str) -> ptr unshared;
+getdate (r:str) -> ptr unshared(std::get_time);
 times (w:null-ok) -> int;
 clock_getcpuclockid (int, w:bytes(4)) -> int;
 timer_delete (handle) -> int;
@@ -1530,9 +1605,9 @@ timer_getoverrun (handle) -> int;
 
 # <pwd.h>, <grp.h>, <netdb.h>, <arpa/inet.h>, <net/if.h>, <ifaddrs.h>
 getpwent () -> ptr unshared;
-getpwuid (int) -> ptr unshared;
+getpwuid (int) -> ptr unshared(getpwuid_r);
 getgrent () -> ptr unshared;
-getgrgid (int) -> ptr unshared;
+getgrgid (int) -> ptr unshared(getgrgid_r);
 freeaddrinfo (handle:release) -> void;
 gai_strerror (int) -> ptr:str;
 gethostent () -> ptr unshared;
@@ -1542,7 +1617,7 @@ getnetent () -> ptr unshared;
 getprotobynumber (int) -> ptr unshared;
 getprotoent () -> ptr unshared;
 getservent () -> ptr unshared;
-inet_ntoa (other) -> ptr:str unshared;
+inet_ntoa (other) -> ptr:str unshared(inet_ntop);
 if_nameindex () -> ptr:owned(if_freenameindex);
 if_freenameindex (handle:release) -> void;
 freeifaddrs (handle:release) -> void;
@@ -1552,7 +1627,7 @@ freeifmaddrs (handle) -> void;
 __cmsg_nxthdr (r, r) -> ptr:of(a0);
 
 # <search.h>: insque links the element it is given into the caller's list.
-hsearch (other, int) -> ptr unshared;
+hsearch (other, int) -> ptr unshared(std::unordered_map);
 insque (handle:kept, handle) -> void;
 remque (handle) -> void;
 twalk (handle, fn) -> void;

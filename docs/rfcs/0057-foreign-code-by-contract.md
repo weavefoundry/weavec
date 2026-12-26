@@ -528,8 +528,8 @@ pointer crosses that ISO C's library declares, and that the POSIX headers
 the table already covers declare, on the two platforms. Most are one
 handle (`fclose (handle) -> int;`). `scripts/check-table.py` compares the
 table with the declarations of the platform's headers and lists what has
-no row; the hygiene gate runs it. `ioctl` and `syscall` stay absent
-(§3.6). Each new row has its unit test, as rule 9 requires.
+no row; the hygiene gate runs it. `syscall` stays absent (§3.6; `ioctl`:
+amendment 26). Each new row has its unit test, as rule 9 requires.
 
 ### 5. At the call
 
@@ -1276,6 +1276,21 @@ building it and from what S0 and the gates found. They override the body.
     such a result has those bounds (`libraryTable`, GuardSafe.cpp), so an
     index is compared with them like any other and one outside the table
     stops, where glibc itself reads past it. Test: `test/Guards/ctype.c`.
+26. **Requests** (§3.6). Every program that draws on a terminal asks for its
+    size with `ioctl(fd, TIOCGWINSZ, &size)`, and that was an error with no
+    way out but an exempt function. What a pointer through `...` is does have
+    an answer where the request is a constant: a row may say
+    `requests(aN, w 0x5413: winsize, 0x5421: int, …)`, the numbers that
+    argument N may be, the type of the object the pointer is then to, and
+    whether the call writes it. `ioctl` has a row for the requests of
+    terminals and sockets, and `fcntl` one for record locks, with the numbers
+    of both platforms in one list, as no number means two things. The type is
+    compared when the unit compiles (a `struct` of that name from a system
+    header, or `int`), an object of `const` is not written, and the guard
+    passes check that the object is there as they do for any argument. A
+    request that is not a constant, or that no row names, stays an error,
+    whose note says which types have a contract. Tests:
+    `test/Safe/foreign-request.c`, `test/Guards/foreign-request.c`.
 
 ## Measured gates
 

@@ -845,20 +845,6 @@ private:
     }
   }
 
-  /// What `call` calls, without the mark of a call that changes what is
-  /// borrowed (RFC 0062).
-  static const clang::Expr *calledIn(const clang::CallExpr &call) {
-    const clang::Expr *called = call.getCallee()->IgnoreParenImpCasts();
-    const auto *mark = llvm::dyn_cast<clang::CallExpr>(called);
-    const clang::FunctionDecl *marker =
-        mark != nullptr ? mark->getDirectCallee() : nullptr;
-    const auto *label =
-        marker != nullptr ? marker->getAttr<clang::AsmLabelAttr>() : nullptr;
-    return label != nullptr && label->getLabel() == ChangeMarker
-               ? mark->getArg(0)->IgnoreParenCasts()
-               : called;
-  }
-
   void usesOf(const Within &within) {
     struct Body final : clang::RecursiveASTVisitor<Body> {
       Foreign *self = nullptr;
@@ -873,7 +859,7 @@ private:
         return clang::RecursiveASTVisitor<Body>::TraverseDecl(declaration);
       }
       bool VisitCallExpr(clang::CallExpr *call) {
-        const clang::Expr *called = calledIn(*call);
+        const clang::Expr *called = unmarked(call->getCallee());
         callees.insert(called);
         const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(called);
         if (const auto *callee =
@@ -973,6 +959,38 @@ private:
     return false;
   }
 
+  /// Amendment 26: whether what `call`, to the function of `entry`, passes
+  /// through `...` is what its request takes: `ioctl(fd, TIOCGWINSZ, &size)`.
+  bool answersRequest(const core::LibraryEntry &entry,
+                      const clang::CallExpr &call) const {
+    if (call.getNumArgs() != entry.params.size() + 1)
+      return false;
+    const std::optional<llvm::APSInt> given =
+        call.getArg(entry.requestArgument)->getIntegerConstantExpr(ast);
+    if (!given)
+      return false;
+    const std::uint64_t number = given->extOrTrunc(32).getZExtValue();
+    const clang::Expr *pointer = unmarked(call.getArg(call.getNumArgs() - 1));
+    if (!pointer->getType()->isPointerType())
+      return false;
+    const clang::QualType pointee = pointer->getType()->getPointeeType();
+    const clang::RecordDecl *record = pointee->getAsRecordDecl();
+    return llvm::any_of(
+        entry.requests, [&](const core::LibraryEntry::Request &each) {
+          if (each.number != number ||
+              (each.writes && pointee.isConstQualified()))
+            return false;
+          return record != nullptr
+                     ? record->getName() == each.type &&
+                           ast.getSourceManager().isInSystemHeader(
+                               record->getLocation())
+                     : each.type == "int" &&
+                           clang::ASTContext::hasSameUnqualifiedType(
+                               ast.getCorrespondingSignedType(pointee),
+                               ast.IntTy);
+        });
+  }
+
   void use(const Within &within, const clang::FunctionDecl &callee,
            clang::SourceLocation at, Use kind, const clang::CallExpr *call) {
     if (callee.isDefined() || callee.isImplicit() || callee.isDeleted() ||
@@ -1010,7 +1028,10 @@ private:
     // header declares it; one the program's own headers declare may be
     // another unit's, and in C its call is `variadic`'s as it was (RFC
     // 0041): the link still asks for a contract if no unit defines it.
-    if (through && !row &&
+    const bool asked = row && row->entry != nullptr &&
+                       !row->entry->requests.empty() && through &&
+                       !answersRequest(*row->entry, *call);
+    if (through && (!row || asked) &&
         (contract == contracts.end() || !contract->second.format) &&
         !callee.hasAttr<clang::FormatAttr>() &&
         (within.safe || within.surveyed)) {
@@ -1023,8 +1044,13 @@ private:
                      "a pointer is passed to '" + name +
                          "' through '...', where no contract says what is "
                          "done with it",
-                     "make the call in a function that is not safe "
-                     "(WEAVEC_GUARDED), which the audit lists");
+                     asked ? "the requests with a contract take the address "
+                             "of an object of their type ('int', 'struct "
+                             "winsize', 'struct flock'); make any other in a "
+                             "function that is not safe (WEAVEC_GUARDED), "
+                             "which the audit lists"
+                           : "make the call in a function that is not safe "
+                             "(WEAVEC_GUARDED), which the audit lists");
       else
         rules.report(at, rule::Variadic,
                      "a pointer is passed to '" + name +

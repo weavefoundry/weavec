@@ -1501,6 +1501,25 @@ building it and from what the gates found. They override the body.
     silences `-Wformat`, `-Wformat-nonliteral` or `-Wunsequenced` is
     `assumed`. (`-Wreturn-type` and `-Winvalid-noreturn` need none: what they
     warn of stops the program.) Test `test/Safe/silenced.c`.
+26. **What a handler may do (§4.3).** Amendment 24 took a handler whose
+    body only assigns a flag. Agents write others: a test of the number, a
+    second Ctrl-C that ends the program, a byte to a pipe, `waitpid` until no
+    child is left. Each was one error, whose note told the program to write
+    what it had, and the way out was an exempt function. A handler is now read
+    as code that may use only what is whole between any two instructions: its
+    parameters and locals of a type with no code, `volatile sig_atomic_t` and
+    lock-free atomics (read and written), `errno`, what the system passed it
+    through a pointer, constants, calls of the file's functions that do no
+    more, and of the library's that POSIX lets a handler call. The table lists
+    those (`function write : signal-safe;`). Every statement is allowed; that
+    memory is safe is for the rules that check the handler as any function.
+    The note names the first part that is more, and its line.
+    A read of a `volatile sig_atomic_t` in a handler is undefined in C and
+    defined here, as one load. A number that is no constant is accepted too:
+    if it is a fault's, a handler that returns runs the instruction that
+    faulted again, and the program goes no further. A constant such as
+    `SIGSEGV` stays an error, as it is surely a mistake.
+    `lib/Frontend/SafeHandlers.cpp`; test `test/Safe/signal-body.c`.
 
 ## Measured gates
 

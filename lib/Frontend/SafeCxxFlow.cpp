@@ -274,6 +274,9 @@ struct MemberFacts {
   llvm::SmallVector<Change, 2> changes;
   /// Only parts of `*this` (or null); nothing when it is not known.
   std::optional<Value> returns;
+  /// The parts of `*this` it may return, beside what its arguments name
+  /// (`name.empty() ? name_ : name`); nothing when they are not known.
+  std::optional<Value> returnsPart;
   /// Amendment 93: its result, a reference, a pointer or a view, points only
   /// into `*this`, or where the views in it do (or is null).
   bool returnsOwn = false;
@@ -602,6 +605,7 @@ public:
     const clang::QualType type = function.getReturnType();
     if (CxxKinds::pointerLike(type) || kinds.pureView(type))
       found.returns.emplace();
+    found.returnsPart = found.returns;
     found.returnsOwn = found.returns.has_value();
     observed = &found;
     found.known = run();
@@ -1140,6 +1144,17 @@ private:
         if (loan.depth == 0 && loan.root.field == nullptr &&
             loan.root.except == nullptr)
           loan.root.field = field;
+      // (`command.print`, beside `Text &text`: a member that holds no view is
+      // no part of what the others refer to.)
+      if (!mayBorrowFrom(field->getType()) &&
+          llvm::any_of(base.loans, [&](const Loan &loan) {
+            return !loan.root.beyond && loan.root.field == field;
+          }))
+        llvm::erase_if(base.loans, [&](const Loan &loan) {
+          return loan.root.beyond && loan.root.variable() != nullptr &&
+                 !typeOf(*loan.root.variable())->isPointerType() &&
+                 (loan.root.field == nullptr || loan.root.field == field);
+        });
       // (Of an object reached through a pointer kept in memory, no more is
       // known than that a callable in it may use it: amendment 83.)
       if (base.loans.empty() && base.reference && kinds.ownCallable(*field))
@@ -2063,10 +2078,20 @@ private:
       // returns by value borrows its object only if its type could. (A
       // reference or a pointer to a base points into the object, as one to
       // any class does: `*p`, `p.get()`, `shapes[0]`.)
-      Value given =
-          through(flow, call.object, namesView,
-                  call.method != nullptr &&
-                      CxxKinds::givesApart(*call.method, pointerType(call)));
+      Value given;
+      if (own.has_value() && own->returnsPart.has_value()) {
+        // (`or_default(name)`: a member of the object, or the argument.)
+        const Value objects = objectOf(flow, call);
+        given.reference = objects.reference;
+        given.shared = objects.shared;
+        for (const Loan &each : own->returnsPart->loans)
+          given.add(placed(objects, each));
+      } else {
+        given =
+            through(flow, call.object, namesView,
+                    call.method != nullptr &&
+                        CxxKinds::givesApart(*call.method, pointerType(call)));
+      }
       // RFC 0052 §3: a view a member function returns by value, whose type
       // could name nothing the object owns (a token's text, of a parser that
       // owns none), points where the object's own views do.
@@ -2686,7 +2711,8 @@ private:
         !CxxKinds::typeArguments(*to).empty() &&
         CxxKinds::related(CxxKinds::typeArguments(*from)[0],
                           CxxKinds::typeArguments(*to)[0]);
-    const bool copies = constructs && (same || converts);
+    const bool copies =
+        constructs && (same || converts || CxxKinds::holdsCopy(type, given));
     const bool erases = kinds.erased(type) && !kinds.view(type);
     // RFC 0052 §6: an object no member of which could name the view, or what
     // it points to, copies it (a `std::string` made from a
@@ -3578,6 +3604,17 @@ private:
     };
     if (value.loans.empty() || llvm::any_of(value.loans, outside))
       observed->returnsOwn = false;
+    if (value.loans.empty() || llvm::any_of(value.loans, [](const Loan &loan) {
+          return loan.root.kind == RootKind::This
+                     ? loan.root.beyond
+                     : !llvm::isa_and_nonnull<clang::ParmVarDecl>(
+                           loan.root.variable());
+        }))
+      observed->returnsPart.reset();
+    if (observed->returnsPart.has_value())
+      for (const Loan &loan : value.loans)
+        if (loan.root.kind == RootKind::This)
+          observed->returnsPart->add(loan);
     if (!observed->returnsOwn ||
         llvm::any_of(value.loans,
                      [](const Loan &loan) { return loan.root.beyond; }))
@@ -6102,6 +6139,9 @@ private:
         else if (const clang::VarDecl *variable = loan.root.variable())
           kinds.nodeIterators(variable->getType().getNonReferenceType(),
                               iterators);
+        else if (loan.root.kind == RootKind::This && thisClass() != nullptr)
+          // (`last_ = find(name)`: of whichever of its members it is.)
+          kinds.nodeIterators(ast.getCanonicalTagType(thisClass()), iterators);
         if (!iterators.empty() && kinds.keepsOnly(type, iterators))
           continue;
       }
@@ -6534,7 +6574,9 @@ private:
                                        llvm::StringRef where) {
     const Root &part = loan.root;
     const std::string why =
-        "an object that points into itself breaks when it is moved: ";
+        CxxKinds::pinned(thisClass())
+            ? "a change of the object may release what the view is of: "
+            : "an object that points into itself breaks when it is moved: ";
     where.consume_front("'");
     where.consume_front("this->");
     const std::string kept =
@@ -9268,6 +9310,16 @@ private:
             }
             if (numbers && pointer && shift == 0 && keptUnread(*call, *at))
               return true;
+            // (`std::ferror(file_.get())`: the table says that it reads.)
+            if (pointer && callee != nullptr)
+              if (const auto row = libraryRowOf(*callee, call->getNumArgs()))
+                if (const core::LibraryParam *given =
+                        row->entry->param(static_cast<unsigned>(
+                            std::max(row->rowArgument(i), 0)));
+                    given != nullptr && !given->handle && !given->kept &&
+                    given->effect == core::LibraryParam::Effect::Borrow &&
+                    given->access == core::LibraryParam::Access::Read)
+                  return true;
             // `std::ranges::find(v, 3)`, `v | std::views::reverse`.
             if (!pointer && callee != nullptr && isStandard(*callee))
               if (const Call given = describe(*call);

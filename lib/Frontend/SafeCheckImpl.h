@@ -335,6 +335,15 @@ void checkUndefined(
                              llvm::StringRef, llvm::StringRef)> &report,
     FixPlanner *fixes);
 
+/// RFC 0051 amendment 26 (SafeHandlers.cpp): why a safe function may not make
+/// `call`, which registers a signal handler; null if it may.
+[[nodiscard]] std::optional<std::string>
+refusedHandler(const clang::CallExpr &call, clang::ASTContext &ast);
+
+/// `expression` as the program wrote it, without parentheses, implicit
+/// conversions and the compiler's marks (SafeSpelling.cpp).
+[[nodiscard]] const clang::Expr *unmarked(const clang::Expr *expression);
+
 /// RFC 0041 amendment 26 (SafeVariadic.cpp): `variadic` in the body of a
 /// safe function, C or C++: variadic arguments are only passed on, with the
 /// function's own format.

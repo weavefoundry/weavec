@@ -35,7 +35,7 @@ static void on_loop(int signal) {
 }
 void refused(void) {
   signal(SIGINT, on_count); // expected-error {{[weavec-safe:signal-handler]}}
-  signal(SIGINT, on_loop);  // expected-error {{[weavec-safe:signal-handler]}}
+  signal(SIGINT, on_loop);
   struct sigaction action = {.sa_handler = on_count};
   sigaction(SIGINT, &action, NULL); // expected-error {{[weavec-safe:signal-handler]}}
 }

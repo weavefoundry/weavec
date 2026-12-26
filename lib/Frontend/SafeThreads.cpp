@@ -1023,10 +1023,10 @@ private:
     return root == nullptr ? nullptr
                            : llvm::dyn_cast<clang::VarDecl>(root->getDecl());
   }
-  /// `field` is `member`, or what the program reads with it.
+  /// `read` is `member`, or what the program reads with it.
   /// Whether it may be used here.
   bool use(State &state, const clang::MemberExpr &member,
-           const clang::FieldDecl &field);
+           const clang::FieldDecl &read);
   void useWhole(State &state, const clang::Expr *place,
                 clang::SourceLocation at, bool changes);
   void behindShared(const State &state, const clang::Expr *place);
@@ -1732,9 +1732,9 @@ bool Threads::writes(const clang::Expr *place, bool behind) const {
       return false;
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(parent)) {
       if (cast->getCastKind() == clang::CK_LValueToRValue &&
-          !(behind && cast->getType()->isPointerType() &&
-            saysOwner(whole->getType(), ast) &&
-            !kinds.shareable(cast->getType()->getPointeeType())))
+          (!behind || !cast->getType()->isPointerType() ||
+           !saysOwner(whole->getType(), ast) ||
+           kinds.shareable(cast->getType()->getPointeeType())))
         return false;
       // (An array, as a pointer to its first element; `(const T *)p`.)
       if (cast->getType()->isPointerType() &&
@@ -4042,9 +4042,9 @@ void Threads::call(State &state, const clang::CallExpr &call) {
           !hasAnnotation(says, OwnedAnnotation)) {
         if (const std::optional<unsigned> table = tableOf(types, i);
             table && *table < call.getNumArgs() && !isNull(strip(given), ast) &&
-            !(object && isAlone(state, *object)))
+            !(object && isAlone(state, *object))) {
           oneOf(state, call, i, *table, parameter);
-        else if (const std::optional<Behind> behind = leads(state, given)) {
+        } else if (const std::optional<Behind> behind = leads(state, given)) {
           // (Kept in the object that it is in.)
           const bool same =
               llvm::any_of(call.arguments(), [&](const clang::Expr *other) {

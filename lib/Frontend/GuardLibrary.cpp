@@ -385,6 +385,7 @@ struct LibraryCall {
     module().insertRange(&call, pointer, bytes, flags, record("range"));
   }
 
+  void guardRequest(const core::LibraryEntry &entry) const;
   /// The arguments of a constant `printf` or `scanf` format (section 2.5).
   void guardFormat(const core::LibFormat &format) const;
 
@@ -644,6 +645,27 @@ void LibraryCall::guardArguments() const {
   }
   for (const unsigned index : scans)
     guardScan(index);
+  guardRequest(entry);
+}
+
+/// RFC 0057 amendment 26: what a request names is passed through `...`. The
+/// table says its type, not its size: every one has the bytes of an `int`, and
+/// where they are there, so is the object of a type.
+void LibraryCall::guardRequest(const core::LibraryEntry &entry) const {
+  const auto passed = static_cast<unsigned>(entry.params.size());
+  if (entry.requests.empty() || call.arg_size() <= passed)
+    return;
+  const auto *given = llvm::dyn_cast<llvm::ConstantInt>(
+      call.getArgOperand(entry.requestArgument));
+  llvm::Value *pointer = call.getArgOperand(passed);
+  if (given == nullptr || !pointer->getType()->isPointerTy())
+    return;
+  const std::uint64_t number = given->getValue().zextOrTrunc(32).getZExtValue();
+  for (const core::LibraryEntry::Request &each : entry.requests)
+    if (each.number == number) {
+      guardBytes(pointer, llvm::ConstantInt::get(module().i64, 4), each.writes);
+      return;
+    }
 }
 
 void LibraryCall::guardFormat(const core::LibFormat &format) const {

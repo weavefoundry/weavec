@@ -1799,7 +1799,7 @@ Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
 ## signal-handler
 
-A safe function registers a signal handler only if the handler does nothing but set a flag. A handler can run between any two instructions, when anything may be half changed.
+A safe function registers a signal handler only if the handler does what a handler may. It can run between any two instructions of the program, when anything may be half changed.
 
 ```c rejected
 int stops;
@@ -1807,7 +1807,7 @@ void on_stop(int signal) { (void)signal; stops++; }
 void watch(void) { signal(SIGINT, on_stop); }
 ```
 
-Let the handler set a global `volatile sig_atomic_t`, or an atomic integer, to a constant or to the signal's number. Let the program's loop read it. The handler is defined in the same file.
+Let the handler set a global `volatile sig_atomic_t`, or an atomic integer, and let the program's loop read it. The handler is defined in the same file.
 
 ```c accepted
 volatile sig_atomic_t stops;
@@ -1827,7 +1827,27 @@ void watch(void) {
 }
 ```
 
-A handler that does more, such as one that writes a byte to a pipe, is registered in a `WEAVEC_GUARDED` function. So is one for a signal that a fault sends, such as `SIGSEGV`. Or block the signal, and wait for it with `sigwait` on a thread.
+A handler may also use its own local variables, `errno`, what the system gave it (`info->si_pid`), functions of the same file that do no more than this, and the functions that POSIX lets a handler call, such as `write`, `_exit`, `waitpid`, `kill` and `signal`. So these work too: a second Ctrl-C that ends the program, a byte written to a pipe that wakes the loop, and children reaped as they end.
+
+```c accepted
+#include <errno.h>
+#include <unistd.h>
+static volatile sig_atomic_t stops, wake;
+static void on_stop(int number) {
+  if (++stops > 1)
+    _exit(130);
+  const int saved = errno;
+  const char byte = (char)number;
+  (void)!write(wake, &byte, 1);
+  errno = saved;
+}
+int watch(int pipe_end) {
+  wake = pipe_end;
+  return signal(SIGINT, on_stop) == SIG_ERR ? -1 : 0;
+}
+```
+
+The error's note names the first thing in the handler that is more than that. Do the rest in the loop that reads the flag. Or block the signal, and wait for it with `sigwait` on a thread. Or register the handler in a `WEAVEC_GUARDED` function. That is also where a handler for the signal of a fault goes, such as `SIGSEGV`: the runtime already reports what the program did wrong.
 
 Ignoring a signal, or restoring its default, registers no code and is allowed:
 
@@ -5042,7 +5062,7 @@ void listen(struct loop *loop, struct app *WEAVEC_ESCAPES app) {
 
 ### Pointers through `...`
 
-No contract can describe these, so this error comes when the file compiles. The call is fine if the function has a `format` attribute, or if no variadic argument holds a pointer. Otherwise make it from a `WEAVEC_GUARDED` function.
+No contract can describe these, so this error comes when the file compiles. The call is fine if the function has a `format` attribute, or if no variadic argument holds a pointer. So is a common request of `ioctl` or `fcntl` with the address of an object of its type, such as `ioctl(fd, TIOCGWINSZ, &size)`. Otherwise make it from a `WEAVEC_GUARDED` function.
 
 ```c rejected
 struct device;

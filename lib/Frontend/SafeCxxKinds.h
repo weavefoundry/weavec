@@ -353,6 +353,22 @@ public:
                    })));
         });
   }
+  /// Whether a library object of `type` that owns what it holds is made from an
+  /// object of `given` by a copy of it: one of its template's arguments (the
+  /// deleter of a `std::unique_ptr`, a half of a pair).
+  [[nodiscard]] static bool holdsCopy(clang::QualType type,
+                                      clang::QualType given) {
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+    return specialization != nullptr && given->isRecordType() &&
+           libraryOwner(specialization) &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          return clang::ASTContext::hasSameUnqualifiedType(
+                              argument, given);
+                        });
+  }
   /// As `frozenViews`, of one that holds callables (`std::function`) made from
   /// lambdas that keep nothing a call could change.
   [[nodiscard]] bool frozenCalls(clang::QualType type) {
@@ -3843,9 +3859,28 @@ private:
            });
   }
 
+  /// A struct of the C library that a program holds and cannot look into: one
+  /// that the headers only declare (`DIR`), or whose members all have reserved
+  /// names (`FILE`). What such a handle keeps, the table says (`kept`).
+  [[nodiscard]] static bool opaque(const clang::CXXRecordDecl &record) {
+    if (!isLibrary(record) ||
+        !record.getDeclContext()->getRedeclContext()->isTranslationUnit())
+      return false;
+    const clang::CXXRecordDecl *definition = record.getDefinition();
+    return definition == nullptr ||
+           (!definition->field_empty() &&
+            llvm::all_of(definition->fields(),
+                         [](const clang::FieldDecl *field) {
+                           return field->getIdentifier() != nullptr &&
+                                  field->getName().starts_with("_");
+                         }));
+  }
+
   [[nodiscard]] bool keepsBorrow(const clang::CXXRecordDecl *record,
                                  clang::QualType given, Seen &seen,
                                  unsigned depth, bool owned) {
+    if (record != nullptr && opaque(*record))
+      return false;
     if (record != nullptr)
       record = record->getDefinition();
     if (record == nullptr || depth > Deepest)

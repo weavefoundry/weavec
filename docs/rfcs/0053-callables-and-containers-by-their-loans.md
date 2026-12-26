@@ -1748,6 +1748,32 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     takes from a view that writes nothing cannot be used to write. A loan says
     so (`Loan::reads`), and amendment 109 skips it. One that was taken from a
     reference to what is not `const` counts as before.
+111. **What a program's own classes show.** Found by converting an editor and
+    its commands (GNU ed in Safe C++), each an error on correct code:
+    - *A member that holds no view* is no part of what a reference member beside
+      it refers to: in a `Command &` with `Text &text; Flags print;`, a change
+      of the text leaves a borrow of `command.print` alone, as it did in a
+      `Command` passed by value.
+    - *An accessor that returns a member or its argument*, `name.empty() ?
+      name_ : name`, pointed into the whole object, and the error named a
+      member that has nothing to do with it. Amendment 51's facts now keep the
+      parts of `*this` that such a function returns; what its argument names is
+      added where it is called, as before.
+    - *An iterator of a list that a member function finds* (`last_ = seek()`)
+      is what amendment 59 allows, as is one that the function gets itself.
+      The note of the error for other iterators no longer says that a class
+      which cannot be moved "breaks when it is moved".
+    - *A library object that owns what it holds* copies an argument of the type
+      of one of its template's arguments: the deleter of a `std::unique_ptr`,
+      which was taken for a borrow of the temporary it is made from. What the
+      deleter's own members point to is borrowed.
+    - *A handle of the C library* holds no borrow by its type: a struct that the
+      headers only declare (`DIR`), or whose members all have reserved names
+      (`FILE`, whose buffers are `char *`). A class with a file kept, by its
+      type, the name it was made with. What a handle does keep, the table says
+      (`kept`).
+
+    Test: `test/Safe/cxx-parts-apart.cpp`.
 
 ## Measured gates
 

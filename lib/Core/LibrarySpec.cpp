@@ -16,6 +16,7 @@
 #include "weavec/Core/LibrarySpec.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <limits>
 #include <set>
@@ -643,11 +644,49 @@ private:
   std::optional<LibraryParam> parseParam();
   bool parseResult(LibraryEntry &entry);
   bool ownerCondition(LibraryParam &param);
+  bool parseRequests(LibraryEntry &entry);
   bool parseClause(LibraryEntry &entry, const std::string &clause);
   bool validateTerm(const LibraryEntry &entry, const LibTerm &value,
                     std::string_view where);
   bool validateEntry(const LibraryEntry &entry);
 };
+
+/// `(a1, w 0x5413: winsize, 0x5414: winsize)`.
+bool LibrarySpecParser::parseRequests(LibraryEntry &entry) {
+  if (!entry.requests.empty())
+    return fail("duplicate clause 'requests'");
+  if (!expect('(', "after 'requests'") || !accept('a'))
+    return fail("expected 'requests(aN, ...)'");
+  const auto argument = index("an argument index");
+  if (!argument || !entry.variadic || *argument >= entry.params.size())
+    return fail("'requests' names an argument of a variadic row");
+  entry.requestArgument = *argument;
+  while (accept(',')) {
+    LibraryEntry::Request request;
+    std::string number = word();
+    if (number == "w") {
+      request.writes = true;
+      number = word();
+    }
+    const bool hex = number.starts_with("0x");
+    const char *first = number.data() + (hex ? 2 : 0);
+    const char *last = number.data() + number.size();
+    const auto [end, problem] =
+        std::from_chars(first, last, request.number, hex ? 16 : 10);
+    if (problem != std::errc() || end != last)
+      return fail("expected a request's number, found '" + number + "'");
+    if (!expect(':', "after a request's number"))
+      return false;
+    auto type = name("the type of what the request is given");
+    if (!type)
+      return false;
+    request.type = std::move(*type);
+    entry.requests.push_back(std::move(request));
+  }
+  if (entry.requests.empty())
+    return fail("'requests' names no request");
+  return expect(')', "after 'requests(…'");
+}
 
 /// `== 0`, `>= 0`, and the function that releases the block, up to the `)`
 /// of `owner(`.
@@ -956,6 +995,15 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     if (flag)
       return fail("duplicate clause '" + clause + "'");
     flag = true;
+    if (entry.unshared && clause == "unshared" && accept('(')) {
+      do {
+        const auto part = name("the name of what is used instead");
+        if (!part)
+          return false;
+        entry.unsharedForm += (entry.unsharedForm.empty() ? "" : "::") + *part;
+      } while (accept("::"));
+      return expect(')', "after 'unshared(NAME'");
+    }
     return clause != "spawns" || parseSpawn(entry);
   }
   if (const std::optional<LibThread::Does> does = threadClause(clause))
@@ -1049,6 +1097,8 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     entry.wrapper = LibWrapper{.name = std::move(*wrapped), .limit = limit};
     return true;
   }
+  if (clause == "requests")
+    return parseRequests(entry);
   if (clause == "fills") {
     if (entry.fills)
       return fail("duplicate clause 'fills'");
@@ -1264,9 +1314,10 @@ bool LibrarySpecParser::parseClass(bool function) {
       if (clause != "spawns" && clause != "fresh" && clause != "makes" &&
           clause != "reads" && clause != "moves" && clause != "writes" &&
           clause != "fills" && clause != "locks" && clause != "reaches" &&
-          clause != "swaps")
+          clause != "swaps" && clause != "signal-safe")
         return fail("expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
-                    "'writes', 'fills', 'locks', 'reaches' or 'swaps'");
+                    "'writes', 'fills', 'locks', 'reaches', 'swaps' or "
+                    "'signal-safe'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "reenters" ||
