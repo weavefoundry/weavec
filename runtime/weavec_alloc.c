@@ -207,6 +207,9 @@ typedef struct ThreadCache {
   uintptr_t stackLow;
   uintptr_t stackHigh;
   unsigned thread;
+  /* RFC 0065 section 3: how many `__lsan_disable` the thread is in. (Not a
+   * thread-local variable: Darwin allocates those at their first use.) */
+  unsigned staying;
 } ThreadCache;
 
 /* A thread whose cache has gone (its key's destructor ran) uses none. */
@@ -2186,9 +2189,6 @@ static void releaseDeferred(ThreadCache *self) {
   }
 }
 
-/* RFC 0065 section 3: how many `__lsan_disable` the thread is in. */
-static _Thread_local int staying;
-
 /* RFC 0040 section 3: the calling stack, taken before the thread is inside
  * the allocator; none in a nested call (a signal handler's) or when
  * recording is off. */
@@ -2196,7 +2196,7 @@ static inline __attribute__((always_inline)) uint32_t
 captureStack(ThreadCache *self, uintptr_t fp) {
   uintptr_t low;
   uintptr_t high;
-  if (__builtin_expect(staying != 0, 0))
+  if (__builtin_expect(self != NULL && self->staying != 0, 0))
     return WeavecRtStays;
   if (!weavecRtHeapStacks || allocStacks == NULL ||
       (self != NULL && self->depth != 0))
@@ -4025,6 +4025,10 @@ void weavecRtStay(uintptr_t address) {
 }
 
 void weavecRtStaying(int on) {
+  ThreadCache *self = threadCache();
+  if (self != NULL && (on || self->staying != 0))
+    self->staying += on ? 1u : ~0u;
+}
   staying += on ? 1 : staying != 0 ? -1 : 0;
 }
 
