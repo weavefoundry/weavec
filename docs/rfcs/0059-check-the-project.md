@@ -375,6 +375,10 @@ or a correct program rejected.
 | An interpreter, written in Rust (the baseline)             | 4      | 1    | 7     | 0                       |
 | The same, written in Safe C++                              | 14     | 1    | 5     | 12                      |
 | tree 2.3.2, 4,713 lines of C, converted to Safe C, no part exempt | 22     | 10   | 125   | 25 (and 6 errors made by `weavec fix`) |
+| cJSON 1.7.17, 5,266 lines of C, converted to Safe C, no part exempt | 18     | 5    | 15    | 9                       |
+| jansson, the whole library, converted to Safe C            | 22     | 3    | 11    | 17                      |
+| A key-value store, 3,270 lines, written in Safe C          | 17     | 0    | 13    | 14                      |
+| A spreadsheet, 3,783 lines with its tests, written in Safe C++ | 19     | 0    | 9     | 11                      |
 
 The converted tree prints what the original does on 2,285 command lines, once
 the original is given values for two variables that it reads uninitialized
@@ -383,3 +387,14 @@ the original compiled as it is by `weavec-cc`, with no annotation, stops at
 each of the seven that read or write out of bounds. The trials' rejections of
 correct code are fixed with a test each as they are found; the next trial says
 whether that was enough.
+
+In the later four, `weavec fix` wrote 16 lines, removed 12 and changed 150 of
+cJSON's, and the agent then wrote 472, removed 200 and changed 321. The
+converted cJSON behaves as the original does in 1,599 runs of its tests and of
+generated texts; the conversion found 12 bugs in it. In a fast build it parses,
+prints and copies in about three times the time of `cc -O2`, and deletes in the
+same. The two programs that were written from nothing made no real mistake that
+the compiler found, and one that a report found when the program ran. The
+trials also found three errors of memory that the rules had let through, one
+compiler crash and one hang. Each of these, and each correct program that was
+rejected, was fixed with a test, or is listed as a limit in the guides.

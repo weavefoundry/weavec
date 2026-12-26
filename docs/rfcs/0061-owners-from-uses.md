@@ -585,6 +585,9 @@ written by hand.
   226 left and 15 withdrawn; LZ4 had 73, with fewer owners written.) Reading what the first implementation wrote found an owner that
   is also given a literal (`scheme` in `tree`), an owner that walks a list,
   and results that are stored too; §2 excludes them now.
+
+  With the amendments to 38 (every rule counted, with those that came since):
+  cJSON 31 and 23, LZ4 93 and 65, zlib 71 and 43, `tree` 63 and 101.
 - **G3** Two rounds of the first implementation broke a compile, and were
   taken back. None does now.
 
