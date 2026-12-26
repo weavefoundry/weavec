@@ -634,6 +634,36 @@ core::LibraryMatch rowOf(const clang::CallExpr &call) {
       .value_or(core::LibraryMatch{});
 }
 
+bool givesBlock(const clang::CallExpr &call, const core::LibraryMatch &row) {
+  if (row.entry == nullptr)
+    return false;
+  if (!row.entry->ownedIfNull)
+    return row.entry->owned;
+  for (unsigned i = 0; i < call.getNumArgs(); ++i)
+    if (row.rowArgument(i) == static_cast<int>(*row.entry->ownedIfNull)) {
+      const clang::Expr *given = call.getArg(i)->IgnoreParenCasts();
+      const auto *number = llvm::dyn_cast<clang::IntegerLiteral>(given);
+      return llvm::isa<clang::GNUNullExpr, clang::CXXNullPtrLiteralExpr>(
+                 given) ||
+             (number != nullptr && number->getValue().isZero());
+    }
+  return false;
+}
+
+bool releasesHandle(const clang::FunctionDecl &callee, unsigned index,
+                    unsigned count, const clang::ASTContext &ast) {
+  if (callee.isExternC() && index < callee.getNumParams() &&
+      hasAnnotation(annotationsOf(callee.getParamDecl(index)->getType(), ast),
+                    OwnedAnnotation))
+    return true;
+  const auto row = libraryRowOf(callee, count);
+  const int at = row ? row->rowArgument(index) : -1;
+  const core::LibraryParam *parameter =
+      at < 0 ? nullptr : row->entry->param(static_cast<unsigned>(at));
+  return parameter != nullptr && parameter->handle &&
+         parameter->effect == core::LibraryParam::Effect::Release;
+}
+
 bool asksObjectSize(const clang::CallExpr &call) {
   const unsigned id = call.getBuiltinCallee();
   return id == clang::Builtin::BI__builtin_object_size ||
@@ -1180,7 +1210,8 @@ linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast) {
       argument < 0 ? nullptr
                    : row.entry->param(static_cast<unsigned>(argument));
   if (released == nullptr ||
-      released->effect != core::LibraryParam::Effect::Release)
+      released->effect != core::LibraryParam::Effect::Release ||
+      released->handle)
     return links;
   const auto *named =
       llvm::dyn_cast<clang::DeclRefExpr>(call.getArg(0)->IgnoreParenImpCasts());
@@ -3426,8 +3457,7 @@ private:
     }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
       const core::LibraryMatch row = rowOf(*call);
-      if (call->getDirectCallee() == nullptr ||
-          (row.entry != nullptr && row.entry->owned) ||
+      if (call->getDirectCallee() == nullptr || givesBlock(*call, row) ||
           hasAnnotation(
               annotationsOf(call->getDirectCallee()->getReturnType(), ast),
               OwnedAnnotation))

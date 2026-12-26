@@ -224,6 +224,13 @@ struct LibraryParam {
   /// `owner` (RFC 0043 §2): the pointer points to a place the call stores
   /// an owner in (`asprintf`'s first argument).
   bool owner = false;
+  /// `owner(== 0)` (RFC 0043 amendment 166): the results with which it does,
+  /// compared with zero (`== 0`, `>= 0`); empty for all.
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string ownerWith = {};
+  /// `owner(== 0, NAME)`: `NAME` releases the block, as in `releasedBy`.
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string releasedBy = {};
   /// `kept` (RFC 0057 §4.2): the callee keeps the pointer past its return
   /// (`WEAVEC_ESCAPES` to the rules).
   bool kept = false;
@@ -280,6 +287,9 @@ struct LibraryEntry {
   /// no other function of the library does (`mmap`'s is `munmap`).
   // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
   std::string releasedBy = {};
+  /// `ptr:owned-if-null(aN)` (RFC 0043 amendment 166): the same of a call
+  /// whose argument N is null (`realpath(path, NULL)`).
+  std::optional<std::uint8_t> ownedIfNull;
   /// `value(t)` (Int): the result equals `t` (`strlen` is `strlen(a0)`).
   std::optional<LibTerm> value;
   /// RFC 0057 §4.2: `ptr:str`, the result points to a terminated string;
@@ -342,6 +352,9 @@ struct LibraryEntry {
 
   /// The parameter for argument `index`, or null for a variadic argument.
   [[nodiscard]] const LibraryParam *param(unsigned index) const noexcept;
+  /// The function that releases the block the call returns, or stores behind
+  /// an argument (`fclose`, `freeaddrinfo`); empty for `free`, or no block.
+  [[nodiscard]] std::string_view releaser() const noexcept;
   /// The argument the call writes first: the one a field's limit and a
   /// fortified form's object size are of (and no other).
   [[nodiscard]] std::optional<unsigned> firstWritten() const noexcept;

@@ -75,6 +75,9 @@
 #                    the call consumes (realloc: when its result is not null).
 #   owner            the pointer points to a place the call stores an owner
 #                    in (RFC 0043 section 2): asprintf's first argument.
+#                    owner(== 0) and owner(>= 0): only with these results
+#                    (amendment 166); owner(== 0, N): N releases it, as in
+#                    ptr:owned(N).
 #   handle           (RFC 0057 section 4.2) the call accesses no byte of the
 #                    caller's through the pointer (a FILE *, a pointer to a
 #                    type the library keeps to itself, a locale): nothing is
@@ -90,7 +93,12 @@
 #                    0043 section 2); the allocations' blocks are zero.
 #   ptr:owned(N)     N, a row that releases its first argument, releases that
 #                    block, and `free` does not (mmap: munmap; RFC 0043
-#                    amendment 54). It may hold anything.
+#                    amendment 54). It may hold anything. So is a stream or a
+#                    directory (amendment 165): N closes it, and its argument
+#                    is handle:release.
+#   ptr:owned-if-null(aN)
+#                    (RFC 0043 amendment 166) the same of a call that gives
+#                    null for argument N: `realpath(path, NULL)`.
 #   ptr:str, ptr:bytes(t), ptr:of(aN)
 #                    (RFC 0057 section 4.2) the result points to a string,
 #                    to t bytes, or into what argument N points to or owns.
@@ -370,12 +378,13 @@ _ZdaPv (none:null-ok:release) -> void wrapper(delete_array_at) \
 _ZdaPvm (none:null-ok:release, int) -> void \
     wrapper(delete_array_sized_at) typed(give, 2);
 
-posix_memalign (w:bytes(8):owner, int, int) -> int;
+posix_memalign (w:bytes(8):owner(== 0), int, int) -> int;
 # glibc: allocates the result of realpath(path, NULL) in one call.
 canonicalize_file_name (r:str:null-ok) -> ptr:owned;
 # What realpath writes (up to PATH_MAX bytes, at most one terminated path)
 # only the call knows: its wrapper writes through a buffer of its own.
-realpath (r:str:null-ok, w:null-ok) -> ptr:of(a1) wrapper(realpath) \
+realpath (r:str:null-ok, w:null-ok) -> ptr:of(a1):owned-if-null(a1) \
+    wrapper(realpath) \
     chk(__realpath_chk:0,1,size);
 
 strdup (r:str) -> ptr:owned typed(strdup_typed, 8);
@@ -384,9 +393,9 @@ strndup (r:bytes(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> ptr:owned \
 
 wcsdup (r:str) -> ptr:owned wide;
 
-asprintf (w:bytes(8):owner, r:str, ...) -> int printf(1,2) \
+asprintf (w:bytes(8):owner(>= 0), r:str, ...) -> int printf(1,2) \
     chk(__asprintf_chk:0,_,1,2) wrapper(asprintf);
-vasprintf (w:bytes(8):owner, r:str, other) -> int printf(1,2) \
+vasprintf (w:bytes(8):owner(>= 0), r:str, other) -> int printf(1,2) \
     chk(__vasprintf_chk:0,_,1,2) wrapper(vasprintf);
 # The buffer is reallocated in place of the old one, and stays allocated
 # after a failed read: it is freed on every path.
@@ -396,10 +405,11 @@ getdelim (rw:null-ok:bytes(8):owner, rw:null-ok, int, rw) -> int \
 tempnam (r:str:null-ok, r:str:null-ok) -> ptr:owned;
 
 # getcwd(NULL, n) allocates (glibc, BSD, macOS).
-getcwd (w:null-ok:bytes(a1), int) -> ptr:of(a0) chk(__getcwd_chk:0,1,size);
+getcwd (w:null-ok:bytes(a1), int) -> ptr:of(a0):owned-if-null(a0) \
+    chk(__getcwd_chk:0,1,size);
 
 backtrace (w:bytes(a1*8), int) -> int;
-backtrace_symbols (r:bytes(a1*8), int) -> ptr;
+backtrace_symbols (r:bytes(a1*8), int) -> ptr:owned;
 backtrace_symbols_fd (r:bytes(a1*8), int, int) -> void;
 
 #============================================================================
@@ -517,12 +527,12 @@ strncasecmp_l (r:bytes(min(a2,strlen(a0)+1)):null-if-zero(a2), \
 # <stdio.h>
 #============================================================================
 
-fopen (r:str, r:str) -> ptr;
-fdopen (int, r:str) -> ptr;
-freopen (r:str:null-ok, r:str, rw) -> ptr;
-fmemopen (w:bytes(a1):null-ok, int, r:str) -> ptr;
-open_memstream (w:null-ok:bytes(8), w:null-ok) -> ptr;
-popen (r:str, r:str) -> ptr;
+fopen (r:str, r:str) -> ptr:owned(fclose);
+fdopen (int, r:str) -> ptr:owned(fclose);
+freopen (r:str:null-ok, r:str, rw) -> ptr:is(a2);
+fmemopen (w:bytes(a1):null-ok, int, r:str) -> ptr:owned(fclose);
+open_memstream (w:null-ok:bytes(8), w:null-ok) -> ptr:owned(fclose);
+popen (r:str, r:str) -> ptr:owned(pclose);
 fflush (rw:null-ok) -> int;
 fpurge (rw) -> int;
 # The stream keeps the buffer until it is closed or given another. setbuf's
@@ -817,7 +827,7 @@ setitimer (int, r:null-ok, w:null-ok) -> int;
 # <dirent.h>, <time.h>, <sys/mman.h>, <dlfcn.h>
 #============================================================================
 
-opendir (r:str) -> ptr;
+opendir (r:str) -> ptr:owned(closedir);
 # The entry lives in the stream: closedir ends it.
 readdir (rw) -> ptr;
 readdir_r (rw, w, w:bytes(8)) -> int;
@@ -826,7 +836,7 @@ seekdir (rw, int) -> void;
 telldir (r) -> int;
 dirfd (r) -> int;
 # The array and each entry in it are the caller's to free.
-scandir (r:str, w:bytes(8), fn, fn) -> int;
+scandir (r:str, w:bytes(8):owner(>= 0), fn, fn) -> int;
 alphasort (r, r) -> int;
 versionsort (r, r) -> int;
 
@@ -1148,7 +1158,8 @@ setsockopt (int, int, int, r:bytes(a4):null-ok, int) -> int;
 getsockname (int, w, rw) -> int wrapper(getsockname);
 getpeername (int, w, rw) -> int wrapper(getpeername);
 
-getaddrinfo (r:str:null-ok, r:str:null-ok, r:null-ok, w:bytes(8)) -> int;
+getaddrinfo (r:str:null-ok, r:str:null-ok, r:null-ok, \
+    w:bytes(8):owner(== 0, freeaddrinfo)) -> int;
 getnameinfo (r:bytes(a1):null-ok, int, w:bytes(a3):null-ok, int, \
     w:bytes(a5):null-ok, int, int) -> int;
 gethostbyname (r:str) -> ptr unshared;
@@ -1166,7 +1177,7 @@ inet_addr (r:str) -> int;
 inet_aton (r:str, w:null-ok) -> int;
 inet_network (r:str) -> int;
 
-getifaddrs (w:bytes(8)) -> int;
+getifaddrs (w:bytes(8):owner(== 0, freeifaddrs)) -> int;
 
 if_nametoindex (r:str) -> int;
 if_indextoname (int, w) -> ptr:of(a1) wrapper(if_indextoname);
@@ -1379,9 +1390,9 @@ lgamma_r (other, w) -> int;
 
 # <stdio.h>. Darwin's getc and putc call __srget and __swbuf, glibc's
 # __uflow and __overflow.
-fclose (handle) -> int;
-pclose (handle) -> int;
-tmpfile () -> ptr;
+fclose (handle:release) -> int;
+pclose (handle:release) -> int;
+tmpfile () -> ptr:owned(fclose);
 __srget (handle) -> int;
 __swbuf (int, handle) -> int;
 __svfscanf (handle, r:str, other) -> int scanf(1,2);
@@ -1501,8 +1512,8 @@ wcstoumax (r:str, w:null-ok:bytes(8):into(a0), int) -> int \
     chk(__isoc23_wcstoumax:0,1,2) wide;
 
 # <dirent.h>, <dlfcn.h>, <sys/mman.h>, <iconv.h>, <time.h>, <sys/times.h>
-closedir (handle) -> int;
-fdopendir (int) -> ptr;
+closedir (handle:release) -> int;
+fdopendir (int) -> ptr:owned(closedir);
 dlclose (handle) -> int;
 dlerror () -> ptr:str unshared;
 mlock (handle, int) -> int;
@@ -1522,7 +1533,7 @@ getpwent () -> ptr unshared;
 getpwuid (int) -> ptr unshared;
 getgrent () -> ptr unshared;
 getgrgid (int) -> ptr unshared;
-freeaddrinfo (handle) -> void;
+freeaddrinfo (handle:release) -> void;
 gai_strerror (int) -> ptr:str;
 gethostent () -> ptr unshared;
 getnetbyaddr (int, int) -> ptr unshared;
@@ -1532,9 +1543,9 @@ getprotobynumber (int) -> ptr unshared;
 getprotoent () -> ptr unshared;
 getservent () -> ptr unshared;
 inet_ntoa (other) -> ptr:str unshared;
-if_nameindex () -> ptr;
-if_freenameindex (handle) -> void;
-freeifaddrs (handle) -> void;
+if_nameindex () -> ptr:owned(if_freenameindex);
+if_freenameindex (handle:release) -> void;
+freeifaddrs (handle:release) -> void;
 getifmaddrs (w:bytes(8)) -> int;
 freeifmaddrs (handle) -> void;
 # CMSG_NXTHDR.
@@ -1548,7 +1559,7 @@ twalk (handle, fn) -> void;
 
 # <glob.h>, <dirent.h>: Darwin's forms that take blocks.
 glob_b (r:str, int, fn, rw) -> int;
-scandir_b (r:str, w:bytes(8), fn, fn) -> int;
+scandir_b (r:str, w:bytes(8):owner(>= 0), fn, fn) -> int;
 
 # <err.h>, <execinfo.h>, <sys/select.h>: Darwin's.
 errc (int, int, r:str:null-ok, ...) -> void printf(2,3) exits;

@@ -78,7 +78,9 @@ static std::string renderParam(const LibraryParam &param) {
   if (param.effect == LibraryParam::Effect::Realloc)
     text += " reallocs";
   if (param.owner)
-    text += " owner";
+    text += " owner" + param.ownerWith;
+  if (!param.releasedBy.empty())
+    text += "/" + param.releasedBy;
   if (param.kept)
     text += " kept";
   if (param.into)
@@ -108,7 +110,10 @@ static std::string renderResult(const LibraryEntry &entry) {
       return "ptr bytes=" + entry.resultBytes->str();
     if (entry.resultOf)
       return std::string(entry.resultIsArgument ? "ptr is=a" : "ptr of=a") +
-             std::to_string(*entry.resultOf);
+             std::to_string(*entry.resultOf) +
+             (entry.ownedIfNull
+                  ? " owned if a" + std::to_string(*entry.ownedIfNull) + "=null"
+                  : "");
     if (entry.resultTable)
       return "ptr table=" + std::to_string(entry.resultTable->below) + "," +
              std::to_string(entry.resultTable->from);
@@ -470,11 +475,11 @@ TEST(LibrarySpecTest, GlibcFortifiedSpellingsCarryTheObjectSize) {
 TEST(LibrarySpecTest, OwnedResultsNameTheirRelease) {
   const LibrarySpec &table = LibrarySpec::shipped();
   for (const LibraryEntry &entry : table.entries()) {
-    if (entry.releasedBy.empty())
+    if (entry.releaser().empty())
       continue;
     const LibraryEntry *releases = nullptr;
     for (const LibraryEntry &each : table.entries())
-      if (each.name == entry.releasedBy)
+      if (each.name == entry.releaser())
         releases = &each;
     ASSERT_NE(releases, nullptr) << entry.name;
     ASSERT_FALSE(releases->params.empty()) << entry.name;
@@ -486,6 +491,12 @@ TEST(LibrarySpecTest, OwnedResultsNameTheirRelease) {
       LibrarySpec::parse("f (int) -> ptr:owned(1);\n", error).has_value());
   EXPECT_NE(error.find("the function that releases"), std::string::npos)
       << error;
+  EXPECT_FALSE(
+      LibrarySpec::parse("f (w:owner(> 0)) -> int;\n", error).has_value());
+  EXPECT_FALSE(
+      LibrarySpec::parse("f (w:owner(== 0, )) -> int;\n", error).has_value());
+  EXPECT_FALSE(LibrarySpec::parse("f (w) -> ptr:owned-if-null(0);\n", error)
+                   .has_value());
 }
 
 // RFC 0044 section 2: the classes that erase the type of what they hold.
@@ -834,27 +845,27 @@ static constexpr auto HeapExpectations = std::to_array<Expectation>({
      "wrapper=delete_array_at typed=give/2"},
     {"_ZdaPvm", "none nullable releases, int", "void",
      "wrapper=delete_array_sized_at typed=give/2"},
-    {"posix_memalign", "W bytes=8 owner, int, int", "int", ""},
+    {"posix_memalign", "W bytes=8 owner== 0, int, int", "int", ""},
     {"canonicalize_file_name", "R str nullable", "ptr owned", ""},
-    {"realpath", "R str nullable, W nullable", "ptr of=a1",
+    {"realpath", "R str nullable, W nullable", "ptr of=a1 owned if a1=null",
      "wrapper=realpath chk=__realpath_chk:0/1/size"},
     {"strdup", "R str", "ptr owned", "typed=strdup_typed/8"},
     {"strndup", "R bytes=min(a1,strlen(a0)+1) nullable-if=a1, int", "ptr owned",
      "typed=strndup_typed/8"},
     {"wcsdup", "R str", "ptr owned", "wide"},
-    {"asprintf", "W bytes=8 owner, R str, ...", "int",
+    {"asprintf", "W bytes=8 owner>= 0, R str, ...", "int",
      "printf=1/2 wrapper=asprintf chk=__asprintf_chk:0/_/1/2"},
-    {"vasprintf", "W bytes=8 owner, R str, other", "int",
+    {"vasprintf", "W bytes=8 owner>= 0, R str, other", "int",
      "printf=1/2 wrapper=vasprintf chk=__vasprintf_chk:0/_/1/2"},
     {"getline", "RW bytes=8 nullable owner, RW nullable, RW", "int",
      "wrapper=getline"},
     {"getdelim", "RW bytes=8 nullable owner, RW nullable, int, RW", "int",
      "wrapper=getdelim chk=__getdelim:0/1/2/3"},
     {"tempnam", "R str nullable, R str nullable", "ptr owned", ""},
-    {"getcwd", "W bytes=a1 nullable, int", "ptr of=a0",
+    {"getcwd", "W bytes=a1 nullable, int", "ptr of=a0 owned if a0=null",
      "chk=__getcwd_chk:0/1/size"},
     {"backtrace", "W bytes=a1*8, int", "int", ""},
-    {"backtrace_symbols", "R bytes=a1*8, int", "ptr", ""},
+    {"backtrace_symbols", "R bytes=a1*8, int", "ptr owned", ""},
     {"backtrace_symbols_fd", "R bytes=a1*8, int, int", "void", ""},
 });
 
@@ -979,12 +990,13 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
 // <stdio.h>: C17 7.21, POSIX and glibc/BSD extensions. Streams are read and
 // written by every operation except the pure queries.
 static constexpr auto StdioExpectations = std::to_array<Expectation>({
-    {"fopen", "R str, R str", "ptr", ""},
-    {"fdopen", "int, R str", "ptr", ""},
-    {"freopen", "R str nullable, R str, RW", "ptr", ""},
-    {"fmemopen", "W bytes=a1 nullable, int, R str", "ptr", ""},
-    {"open_memstream", "W bytes=8 nullable, W nullable", "ptr", ""},
-    {"popen", "R str, R str", "ptr", ""},
+    {"fopen", "R str, R str", "ptr owned=fclose", ""},
+    {"fdopen", "int, R str", "ptr owned=fclose", ""},
+    {"freopen", "R str nullable, R str, RW", "ptr is=a2", ""},
+    {"fmemopen", "W bytes=a1 nullable, int, R str", "ptr owned=fclose", ""},
+    {"open_memstream", "W bytes=8 nullable, W nullable", "ptr owned=fclose",
+     ""},
+    {"popen", "R str, R str", "ptr owned=pclose", ""},
     {"fflush", "RW nullable", "int", ""},
     {"fpurge", "RW", "int", ""},
     {"setvbuf", "RW, W bytes=a3 nullable kept, int, int", "int", ""},
@@ -1266,14 +1278,14 @@ static constexpr auto UnistdExpectations = std::to_array<Expectation>({
 
 // <dirent.h>, <time.h>, <sys/mman.h>, <dlfcn.h>.
 static constexpr auto SystemExpectations = std::to_array<Expectation>({
-    {"opendir", "R str", "ptr", ""},
+    {"opendir", "R str", "ptr owned=closedir", ""},
     {"readdir", "RW", "ptr", ""},
     {"readdir_r", "RW, W, W bytes=8", "int", ""},
     {"rewinddir", "RW", "void", ""},
     {"seekdir", "RW, int", "void", ""},
     {"telldir", "R", "int", ""},
     {"dirfd", "R", "int", ""},
-    {"scandir", "R str, W bytes=8, fn, fn", "int", ""},
+    {"scandir", "R str, W bytes=8 owner>= 0, fn, fn", "int", ""},
     {"alphasort", "R, R", "int", ""},
     {"versionsort", "R, R", "int", ""},
     {"time", "W nullable", "int", ""},
@@ -1543,7 +1555,9 @@ static constexpr auto NetworkExpectations = std::to_array<Expectation>({
     {"setsockopt", "int, int, int, R bytes=a4 nullable, int", "int", ""},
     {"getsockname", "int, W, RW", "int", "wrapper=getsockname"},
     {"getpeername", "int, W, RW", "int", "wrapper=getpeername"},
-    {"getaddrinfo", "R str nullable, R str nullable, R nullable, W bytes=8",
+    {"getaddrinfo",
+     "R str nullable, R str nullable, R nullable, W bytes=8 owner== "
+     "0/freeaddrinfo",
      "int", ""},
     {"getnameinfo",
      "R bytes=a1 nullable, int, W bytes=a3 nullable, int, W bytes=a5 nullable, "
@@ -1561,7 +1575,7 @@ static constexpr auto NetworkExpectations = std::to_array<Expectation>({
     {"inet_addr", "R str", "int", ""},
     {"inet_aton", "R str, W nullable", "int", ""},
     {"inet_network", "R str", "int", ""},
-    {"getifaddrs", "W bytes=8", "int", ""},
+    {"getifaddrs", "W bytes=8 owner== 0/freeifaddrs", "int", ""},
     {"if_nametoindex", "R str", "int", ""},
     {"if_indextoname", "int, W", "ptr of=a1", "wrapper=if_indextoname"},
     {"readv", "int, R bytes=a2*16 nullable-if=a2, int", "int", "wrapper=readv"},
@@ -1947,9 +1961,9 @@ static constexpr auto CxxExpectations = std::to_array<Expectation>({
 // RFC 0057 §4.3: the functions no guard needed a row for.
 // clang-format off
 static constexpr auto ContractExpectations = std::to_array<Expectation>({
-    {"fclose", "handle", "int", ""},
-    {"pclose", "handle", "int", ""},
-    {"tmpfile", "", "ptr", ""},
+    {"fclose", "handle releases", "int", ""},
+    {"pclose", "handle releases", "int", ""},
+    {"tmpfile", "", "ptr owned=fclose", ""},
     {"__srget", "handle", "int", ""},
     {"__swbuf", "int, handle", "int", ""},
     {"__svfscanf", "handle, R str, other", "int", "scanf=1/2"},
@@ -2050,8 +2064,8 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"wcswcs", "R scan=strlen(a1), R str", "ptr of=a0", "wide"},
     {"wcstoimax", "R str, W bytes=8 nullable into=a0, int", "int", "wide chk=__isoc23_wcstoimax:0/1/2"},
     {"wcstoumax", "R str, W bytes=8 nullable into=a0, int", "int", "wide chk=__isoc23_wcstoumax:0/1/2"},
-    {"closedir", "handle", "int", ""},
-    {"fdopendir", "int", "ptr", ""},
+    {"closedir", "handle releases", "int", ""},
+    {"fdopendir", "int", "ptr owned=closedir", ""},
     {"dlclose", "handle", "int", ""},
     {"dlerror", "", "ptr str", "unshared"},
     {"mlock", "handle, int", "int", ""},
@@ -2069,7 +2083,7 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"getpwuid", "int", "ptr", "unshared"},
     {"getgrent", "", "ptr", "unshared"},
     {"getgrgid", "int", "ptr", "unshared"},
-    {"freeaddrinfo", "handle", "void", ""},
+    {"freeaddrinfo", "handle releases", "void", ""},
     {"gai_strerror", "int", "ptr str", ""},
     {"gethostent", "", "ptr", "unshared"},
     {"getnetbyaddr", "int, int", "ptr", "unshared"},
@@ -2079,9 +2093,9 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"getprotoent", "", "ptr", "unshared"},
     {"getservent", "", "ptr", "unshared"},
     {"inet_ntoa", "other", "ptr str", "unshared"},
-    {"if_nameindex", "", "ptr", ""},
-    {"if_freenameindex", "handle", "void", ""},
-    {"freeifaddrs", "handle", "void", ""},
+    {"if_nameindex", "", "ptr owned=if_freenameindex", ""},
+    {"if_freenameindex", "handle releases", "void", ""},
+    {"freeifaddrs", "handle releases", "void", ""},
     {"getifmaddrs", "W bytes=8", "int", ""},
     {"freeifmaddrs", "handle", "void", ""},
     {"__cmsg_nxthdr", "R, R", "ptr of=a0", ""},
@@ -2090,7 +2104,7 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"remque", "handle", "void", ""},
     {"twalk", "handle, fn", "void", ""},
     {"glob_b", "R str, int, fn, RW", "int", ""},
-    {"scandir_b", "R str, W bytes=8, fn, fn", "int", ""},
+    {"scandir_b", "R str, W bytes=8 owner>= 0, fn, fn", "int", ""},
     {"errc", "int, int, R str nullable, ...", "void", "printf=2/3 exits"},
     {"verrc", "int, int, R str nullable, other", "void", "printf=2/3 exits"},
     {"warnc", "int, R str nullable, ...", "void", "printf=1/2"},

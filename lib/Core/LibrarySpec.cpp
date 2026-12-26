@@ -205,6 +205,15 @@ const LibraryParam *LibraryEntry::param(unsigned index) const noexcept {
   return index < params.size() ? &params[index] : nullptr;
 }
 
+std::string_view LibraryEntry::releaser() const noexcept {
+  if (!releasedBy.empty())
+    return releasedBy;
+  for (const LibraryParam &param : params)
+    if (!param.releasedBy.empty())
+      return param.releasedBy;
+  return {};
+}
+
 std::optional<unsigned> LibraryEntry::firstWritten() const noexcept {
   for (unsigned index = 0; index < params.size(); ++index)
     if (params[index].type == LibraryParam::Type::Pointer &&
@@ -633,11 +642,33 @@ private:
                    LibThread::Does does);
   std::optional<LibraryParam> parseParam();
   bool parseResult(LibraryEntry &entry);
+  bool ownerCondition(LibraryParam &param);
   bool parseClause(LibraryEntry &entry, const std::string &clause);
   bool validateTerm(const LibraryEntry &entry, const LibTerm &value,
                     std::string_view where);
   bool validateEntry(const LibraryEntry &entry);
 };
+
+/// `== 0`, `>= 0`, and the function that releases the block, up to the `)`
+/// of `owner(`.
+bool LibrarySpecParser::ownerCondition(LibraryParam &param) {
+  skipSpace();
+  const std::string_view rest = std::string_view(line->text).substr(pos);
+  for (const std::string_view with : {"== 0", ">= 0"})
+    if (rest.starts_with(with)) {
+      param.ownerWith = with;
+      pos += with.size();
+    }
+  if (param.ownerWith.empty())
+    return fail("expected '== 0' or '>= 0' after 'owner('");
+  if (accept(',')) {
+    auto releases = name("the function that releases the block");
+    if (!releases)
+      return false;
+    param.releasedBy = std::move(*releases);
+  }
+  return expect(')', "after 'owner(== 0'");
+}
 
 std::optional<LibraryParam> LibrarySpecParser::parseParam() {
   LibraryParam param;
@@ -710,6 +741,8 @@ std::optional<LibraryParam> LibrarySpecParser::parseParam() {
       param.effect = LibraryParam::Effect::Realloc;
     } else if (flag == "owner") {
       param.owner = true;
+      if (accept('(') && !ownerCondition(param))
+        return std::nullopt;
     } else if (flag == "kept") {
       param.kept = true;
     } else if (flag == "into") {
@@ -773,6 +806,13 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
             return false;
           entry.releasedBy = std::move(*releases);
         }
+      } else if (flag == "owned-if-null") {
+        if (!expect('(', "after 'owned-if-null'") || !accept('a'))
+          return fail("expected 'owned-if-null(aN)' after 'ptr:'");
+        const auto argument = index("an argument index");
+        if (!argument || !expect(')', "after 'owned-if-null(aN'"))
+          return false;
+        entry.ownedIfNull = argument;
       } else if (flag == "str") {
         entry.resultString = true;
       } else if (flag == "bytes") {

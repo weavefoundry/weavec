@@ -3993,9 +3993,30 @@ Safe code has no `new`, `delete`, `malloc`, `free` or `strdup`, no explicit dest
 
 A `new` that goes straight into a smart pointer is fine: `std::unique_ptr<T>(new T(...))`, or `p.reset(new T)`.
 
+### A handle of C
+
+So is what a C function returns to its caller, `fopen` or one [declared](#foreign-call) `WEAVEC_OWNED`, in a smart pointer with a deleter of yours. `release()` may hand it to the function that closes it, which says whether everything was written:
+
+```cpp accepted
+struct Close {
+  void operator()(std::FILE *file) const { std::fclose(file); }
+};
+
+bool save(const std::string &path, const std::string &text) {
+  std::unique_ptr<std::FILE, Close> out(std::fopen(path.c_str(), "w"));
+  if (!out)
+    return false;
+  const bool all =
+      std::fwrite(text.data(), 1, text.size(), out.get()) == text.size();
+  return std::fclose(out.release()) == 0 && all;
+}
+```
+
+`std::fclose(out.get())` would close the file twice, and is an error.
+
 ### Classes that manage memory
 
-A container, an arena or a wrapper of a C handle is `WEAVEC_GUARDED`. Safe code uses it like a class of the standard library.
+A container or an arena is `WEAVEC_GUARDED`, and so may be a wrapper of a C handle. Safe code uses it like a class of the standard library.
 
 ```cpp accepted
 class WEAVEC_GUARDED File {  // owns a C library's handle

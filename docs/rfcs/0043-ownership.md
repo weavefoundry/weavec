@@ -1064,7 +1064,8 @@ The test's slow path is a new runtime entry point
   (an arena and what was allocated from it), if conversions need it.
 - **A leak report at exit**, from the sweep's mark, for the leaks §4
   does not see.
-- **Other resources**: `FILE *`, descriptors and locks as owners, by
+- **Other resources**: descriptors and locks as owners (`FILE *` is one since
+  amendment 165), by
   rows of the library table.
 - **Fix-its** for the notes that name the missing statement, and
   `defer` when C has it.
@@ -2848,3 +2849,35 @@ R is the Safe C sources with `clang -O2`; both print the same line.
        index or another member tells apart from the slot; a loop, a `break` or
        an index that is not a constant leaves the rule of §4 as it was.
      Test `test/Safe/ownership-elements-ended.c`.
+165. **Streams, directories and pipes (§2, amendment 54; _Future work_).** What
+     `fopen`, `fdopen`, `fmemopen`, `open_memstream` and `tmpfile` return is an
+     owner that `fclose` releases; what `popen` returns, `pclose`; what
+     `opendir` and `fdopendir` return, `closedir`; what `if_nameindex` returns,
+     `if_freenameindex`. The rows say so with `ptr:owned(N)`, which `mmap` had,
+     and the argument that is released is `handle:release`. So a file that is
+     not closed, is closed twice, is used afterwards or is closed by another
+     function's hand (`free(f)`, `pclose(f)`) is an error as it is for a block,
+     and a struct that keeps one says `FILE *WEAVEC_OWNED out`. The notes and
+     the fixer write the function that releases the type (`fclose` for a
+     `FILE *` of unknown origin, since most rows that give one name it).
+     - *Streams that are always there.* `stdin`, `stdout` and `stderr` (the
+       globals whose row is `handle`) are no block. An owner may be given one,
+       or may be null, in an assignment, an argument, a result or a branch of
+       `?:`, and need not release it. `f == stdin` and `f != stdout` tell the
+       paths apart, for a local and for a member. Closing one is allowed, as it
+       is in C.
+     - *`freopen`* returns its third argument, or null when it closed it.
+     Files are the resource an AI port from another language gets wrong most
+     often after memory, and the first finding of a trial that wrote `ed`. Tests
+     `test/Safe/ownership-files.c`, `test/Convert/log-files.c`.
+166. **With which results the library stores a block (§2, RFC 0063).**
+     `if (asprintf(&p, "%d", n) < 0) return -1;` was `owner-leak`: the row said
+     that a block is stored, and not that a call that fails stores none. A row
+     says `owner(>= 0)` (`asprintf`, `vasprintf`, `scandir`) or `owner(== 0)`
+     (`posix_memalign`), which reads as `WEAVEC_OWNED_IF(return >= 0)` does; and
+     `owner(== 0, freeaddrinfo)`, `owner(== 0, freeifaddrs)` name the function
+     that releases the block. A borrow of the list that `getaddrinfo` made ends
+     at `freeaddrinfo`. `ptr:owned-if-null(aN)` is the result of
+     `realpath(path, NULL)` and `getcwd(NULL, 0)`: a block of the caller's if
+     argument N is written as null, and otherwise a pointer to that argument.
+     Test `test/Safe/ownership-stored-results.c`.

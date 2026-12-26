@@ -14935,6 +14935,7 @@ private:
       }
     }
     consumes(flow, call);
+    closes(flow, call);
 
     // RFC 0052 §5.3: a callable stored in what erases its contents (a
     // `std::function`, a container of them) is kept.
@@ -15568,6 +15569,26 @@ private:
                part->getType());
   }
 
+  /// RFC 0044 amendment 22: `fclose(f)`: what `f` names is gone, as if it were
+  /// moved.
+  void closes(Flow &flow, const Call &call) {
+    if (call.callee == nullptr || call.method != nullptr)
+      return;
+    const auto count = static_cast<unsigned>(call.arguments.size());
+    for (unsigned i = 0; i < count; ++i) {
+      if (!releasesHandle(*call.callee, i, count, ast))
+        continue;
+      if (const std::optional<Place> place =
+              placeOf(call.arguments[i].expression)) {
+        flow.moved.emplace(*place, call.at);
+        closedBy.try_emplace(call.at.getRawEncoding(),
+                             call.callee->getNameAsString());
+      }
+    }
+  }
+  /// The function that released what is `moved` since a call of it, by where.
+  std::map<unsigned, std::string> closedBy;
+
   /// Amendment 21: reading through an iterator that moves its elements (the
   /// table's `consumes`: `std::move_iterator`), or a call that is given one,
   /// moves the elements from where they are.
@@ -15732,6 +15753,16 @@ private:
       }
       if (!(whole || same) && (place.second != nullptr || partUse))
         continue;
+      if (const auto closed = closedBy.find(where.getRawEncoding());
+          closed != closedBy.end()) {
+        if (emit && reportedMoves.emplace(moved, where.getRawEncoding()).second)
+          report(at, rule::OwnerMoved,
+                 "'" + name + "' is used after '" + closed->second +
+                     "' released it",
+                 where,
+                 "released here; use it before this, or assign to it first");
+        return;
+      }
       if (emit && reportedMoves.emplace(moved, where.getRawEncoding()).second)
         report(
             at, rule::OwnerMoved,
@@ -16744,6 +16775,9 @@ private:
         unmove(flow, {variable->getCanonicalDecl(), nullptr});
         return;
       }
+    // (What a member pointed to was closed.)
+    if (const std::optional<Place> place = placeOf(left))
+      unmove(flow, *place);
     // RFC 0053 §5: a pointer member of a local the flow follows (a struct
     // of a pointer) that is assigned the address of a local: the struct
     // does not outlive it. (Its pointer is a reference otherwise, RFC 0044
@@ -17684,6 +17718,17 @@ private:
         name = place.second->getNameAsString();
       else if (place.first != nullptr)
         name = place.first->getNameAsString();
+      if (const auto closed = closedBy.find(where.getRawEncoding());
+          closed != closedBy.end()) {
+        if (emit && reportedMoves.emplace(place, where.getRawEncoding()).second)
+          report(at, rule::OwnerMoved,
+                 "'" + name + "' still points to what '" + closed->second +
+                     "' released when the function returns",
+                 where,
+                 "released here; assign to it before returning ('" + name +
+                     " = nullptr;'), and test it before each use");
+        continue;
+      }
       if (emit && reportedMoves.emplace(place, where.getRawEncoding()).second)
         report(at, rule::OwnerMoved,
                "'" + name + "' is left moved when the function returns", where,

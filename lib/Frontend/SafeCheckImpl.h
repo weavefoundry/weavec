@@ -389,6 +389,14 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 
 /// The library table's row for a direct call.
 core::LibraryMatch rowOf(const clang::CallExpr &call);
+/// Whether `call`, to the function of `row`, returns a block that its caller
+/// owns (`realpath(path, NULL)` does, and `realpath(path, buffer)` does not).
+bool givesBlock(const clang::CallExpr &call, const core::LibraryMatch &row);
+/// Whether argument `index` of `count` that C++ code gives C's `callee` is
+/// released by it: a stream (`fclose`), or what a declaration says it takes
+/// (`WEAVEC_OWNED`).
+bool releasesHandle(const clang::FunctionDecl &callee, unsigned index,
+                    unsigned count, const clang::ASTContext &ast);
 /// Whether `call` asks for the size of an object, which evaluates nothing:
 /// Darwin's `memcpy` is a macro that passes `__builtin_object_size(d, 0)`.
 [[nodiscard]] bool asksObjectSize(const clang::CallExpr &call);

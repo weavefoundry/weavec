@@ -17,7 +17,7 @@ keywords: [WEAVEC_OWNED, WEAVEC_BORROWED, use after free, double free, memory le
 
 A local becomes an owner when it receives one, for example from `malloc`. Any other pointer _borrows_: it can be used while the owner still has the block. Pointer parameters without the annotation are borrows, so most functions need nothing.
 
-Ownership covers memory. A `FILE *` or a file descriptor has no owner yet, so nothing tells you that a file was never closed. Reading from a file that you closed is caught in [the checked build](/guides/builds/), and not always in the fast one.
+Files, pipes, directories and the lists of `getaddrinfo` are owned in the same way: see [Files and other handles](#files-and-other-handles). A file descriptor is a number, and has no owner.
 
 Here is a constructor and its destructor:
 
@@ -915,6 +915,60 @@ int set_scheme(const char *WEAVEC_NULL_TERMINATED text) {
 ```
 
 It is Rust's `Box::leak`, and as easy to search for.
+
+## Files and other handles
+
+What `fopen` returns has an owner too, and `fclose` releases it. The local that holds it needs nothing:
+
+```c accepted
+int first_byte(const char *path) {
+  FILE *in = path != NULL ? fopen(path, "rb") : stdin;
+  if (in == NULL)
+    return -1;
+  int c = getc(in);
+  if (in != stdin)
+    fclose(in);
+  return c;
+}
+```
+
+`stdin`, `stdout` and `stderr` are always there. An owner may hold one, and need not close it. A return without the `fclose` is [`owner-leak`](/reference/rules/owner-leak/), and `getc(in)` after it, or a second `fclose`, is [`owner-moved`](/reference/rules/owner-moved/).
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not follow files and other handles.
+
+<!-- /since -->
+
+A struct that keeps a file open says so, as it does for a block:
+
+```c accepted
+struct log {
+  FILE *WEAVEC_OWNED out;
+  int lines;
+};
+
+int log_close(struct log *l) {
+  int status = 0;
+  if (l->out != NULL && l->out != stderr)
+    status = fclose(l->out);
+  l->out = NULL;
+  return status;
+}
+```
+
+Each kind of handle goes back to its own function. The compiler knows these, and which calls make none when they fail:
+
+| Made by                                                    | Released by                                       |
+| ---------------------------------------------------------- | ------------------------------------------------- |
+| `fopen`, `fdopen`, `fmemopen`, `open_memstream`, `tmpfile` | `fclose`                                          |
+| `popen`                                                    | `pclose`                                          |
+| `opendir`, `fdopendir`                                     | `closedir`                                        |
+| `getaddrinfo`, `getifaddrs`, `if_nameindex`                | `freeaddrinfo`, `freeifaddrs`, `if_freenameindex` |
+| `mmap`                                                     | `munmap`                                          |
+| `asprintf`, `scandir`, `getline`, `realpath(path, NULL)`   | `free`                                            |
+
+A library of your own says it with `WEAVEC_OWNED` on the result and the parameter: see [foreign code](/guides/foreign-code/).
 
 ## Structs that hold owners
 

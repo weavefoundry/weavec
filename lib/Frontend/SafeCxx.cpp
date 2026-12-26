@@ -438,7 +438,8 @@ public:
     const clang::QualType result = method->getReturnType();
     if (CxxKinds::libraryOwner(method->getParent()) && !method->isConst() &&
         !method->isStatic() && result->isPointerType() &&
-        !result->isFunctionPointerType() && !kinds.accessor(*method))
+        !result->isFunctionPointerType() && !kinds.accessor(*method) &&
+        !handedOver.contains(call))
       error(call->getExprLoc(), rule::RawOwner,
             "'" + method->getNameAsString() +
                 "' takes a block away from the object that owns it",
@@ -477,13 +478,68 @@ public:
         (written == 1 ||
          !(second->isPointerType() || second->isIntegerType())) &&
         constructor->getParamDecl(0)->getType()->isPointerType() &&
-        !llvm::isa<clang::CXXNewExpr>(first))
+        !llvm::isa<clang::CXXNewExpr>(first) &&
+        !(closedByOwner(*record, written) && givesHandle(*first)))
       error(construct->getExprLoc(), rule::RawOwner,
             "a raw pointer is handed to '" + record->getNameAsString() +
                 "' to own",
             "make the block with its owner: 'std::make_unique', "
             "'std::make_shared'");
     return true;
+  }
+
+  /// RFC 0044 amendment 22: whether the smart pointer `record`, made with
+  /// `written` arguments, has a deleter of the program's.
+  [[nodiscard]] static bool closedByOwner(const clang::CXXRecordDecl &record,
+                                          unsigned written) {
+    if (written > 1)
+      return true;
+    const auto *made =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+    if (made == nullptr || made->getTemplateArgs().size() < 2 ||
+        made->getTemplateArgs()[1].getKind() != clang::TemplateArgument::Type)
+      return false;
+    const clang::CXXRecordDecl *deleter =
+        made->getTemplateArgs()[1].getAsType()->getAsCXXRecordDecl();
+    return deleter != nullptr && !isLibrary(*deleter);
+  }
+  /// Whether `given` is a call of C code whose result the caller owns, and
+  /// `delete` does not release (`fopen`, a function declared
+  /// `WEAVEC_OWNED`).
+  [[nodiscard]] bool givesHandle(const clang::Expr &given) const {
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(&given);
+    const clang::FunctionDecl *callee =
+        call == nullptr ? nullptr : call->getDirectCallee();
+    if (callee == nullptr || callee->getIdentifier() == nullptr)
+      return false;
+    if (callee->isExternC() &&
+        hasAnnotation(annotationsOf(callee->getReturnType(), ast),
+                      OwnedAnnotation))
+      return true;
+    const auto row = libraryRowOf(*callee, call->getNumArgs());
+    return row && row->entry->owned && !row->entry->releaser().empty();
+  }
+
+  /// `fclose(p.release())`: the block goes from its owner to the function that
+  /// releases it. `fclose(p.get())` releases what `p` releases too.
+  void closes(const clang::CallExpr &call, const clang::FunctionDecl &callee) {
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(
+          call.getArg(i)->IgnoreParenImpCasts());
+      if (member == nullptr ||
+          !releasesHandle(callee, i, call.getNumArgs(), ast))
+        continue;
+      const clang::CXXMethodDecl *method = member->getMethodDecl();
+      if (method == nullptr || !CxxKinds::libraryOwner(method->getParent()))
+        continue;
+      if (method->isConst())
+        error(member->getExprLoc(), rule::RawOwner,
+              "'" + call.getDirectCallee()->getNameAsString() +
+                  "' releases what another object owns and releases too",
+              "take it from its owner: 'release()'; or let the owner go");
+      else
+        handedOver.insert(member);
+    }
   }
 
   bool VisitCallExpr(clang::CallExpr *call) {
@@ -518,6 +574,7 @@ public:
                 "their part and collect the results");
           return true;
         }
+    closes(*call, *callee);
     if (!callee->isExternC() && !callee->isInStdNamespace() &&
         !isLibrary(*callee))
       return true;
@@ -544,7 +601,8 @@ public:
     }
     const bool releases =
         llvm::any_of(row.params, [](const core::LibraryParam &parameter) {
-          return parameter.effect != core::LibraryParam::Effect::Borrow;
+          return parameter.effect != core::LibraryParam::Effect::Borrow &&
+                 !parameter.handle;
         });
     if ((row.owned && row.releasedBy.empty()) || releases) {
       error(call->getExprLoc(), rule::RawOwner,
@@ -796,6 +854,8 @@ public:
 private:
   clang::ASTContext &ast;
   CxxKinds &kinds;
+  /// The calls of `release()` whose block another call releases (`closes`).
+  llvm::SmallPtrSet<const clang::CXXMemberCallExpr *, 2> handedOver;
   const RuleReport &report;
   const clang::SourceManager &sources;
 

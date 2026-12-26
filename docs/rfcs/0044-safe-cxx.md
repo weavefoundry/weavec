@@ -1379,6 +1379,21 @@ They override the body.
     reference or a pointer to an object that holds no borrow, or a view the
     table calls `checked`: a struct of iterators ends with them. What
     replaces an element (`insert_or_assign`) stays a change.
+22. **C's handles (§9).** A `FILE *` that was closed could be used again, or
+    closed twice, and no rule said so. What the library's `fclose`, `pclose`,
+    `closedir`, `freeaddrinfo` and their kin are given (RFC 0043, amendments 165
+    and 166), and a C function's parameter that is declared `WEAVEC_OWNED`, is
+    gone as if it were moved: a later use of the same local or member is
+    `owner-moved`, and so is a member function that returns while the member
+    still points there. Three things are accepted in turn: a smart pointer with
+    a deleter of the program's, made from the call that returns the handle
+    (`std::unique_ptr<std::FILE, Close> file(std::fopen(...))`, with no
+    `WEAVEC_GUARDED`); `release()` as the argument that such a function
+    releases, `std::fclose(file.release())`, which is how a program learns
+    whether what it wrote arrived; and the deleter itself. `fclose(p.get())`,
+    after which `p` closes the file again, is `raw-owner`. A copy of the pointer
+    is not followed, and a file that is never closed is no error. Test
+    `test/Safe/cxx-files.cpp`.
 
 ## Measured gates
 

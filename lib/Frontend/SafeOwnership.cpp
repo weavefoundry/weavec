@@ -905,9 +905,59 @@ static std::optional<llvm::StringRef> familyOf(const clang::Stmt *made) {
   if (call == nullptr || call->getDirectCallee() == nullptr)
     return std::nullopt;
   const core::LibraryMatch row = rowOf(*call);
-  if (row.entry == nullptr || !row.entry->owned)
+  if (row.entry == nullptr)
     return std::nullopt;
-  return llvm::StringRef(row.entry->releasedBy);
+  // (Amendment 166: `getaddrinfo` stores the block.)
+  if (!givesBlock(*call, row) &&
+      llvm::none_of(row.entry->params, [](const core::LibraryParam &param) {
+        return param.owner;
+      }))
+    return std::nullopt;
+  return llvm::StringRef(row.entry->releaser());
+}
+
+/// Amendment 165: the call that releases what `family`'s functions return,
+/// given `name` (`fclose(f)`), and only that: one that is given the size too
+/// (`munmap`) says so.
+static std::string releasedWith(llvm::StringRef family, llvm::StringRef name) {
+  const std::optional<core::LibraryMatch> row =
+      core::LibrarySpec::shipped().lookup(family, 1);
+  const bool alone =
+      row && row->entry != nullptr && row->entry->params.size() == 1;
+  return cat(family, "(", name, alone ? ")" : ", ...)");
+}
+
+/// Whether `value` is written as null.
+static bool isNullLiteral(const clang::Expr &value) {
+  const clang::Expr *e = value.IgnoreParenCasts();
+  const auto *number = llvm::dyn_cast<clang::IntegerLiteral>(e);
+  return llvm::isa<clang::GNUNullExpr, clang::CXXNullPtrLiteralExpr>(e) ||
+         (number != nullptr && number->getValue().isZero());
+}
+
+/// Amendment 165: whether `value` is a stream that is always there (`stdin`,
+/// `stdout`), or one of them or null: an owner may hold it, and need not
+/// release it.
+static bool alwaysThere(const clang::Expr *value) {
+  if (value == nullptr)
+    return false;
+  value = value->IgnoreParenCasts();
+  if (const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(value)) {
+    const clang::Expr *one = either->getTrueExpr();
+    const clang::Expr *other = either->getFalseExpr();
+    return (alwaysThere(one) &&
+            (alwaysThere(other) || isNullLiteral(*other))) ||
+           (alwaysThere(other) && isNullLiteral(*one));
+  }
+  const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value);
+  const auto *variable = named == nullptr
+                             ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+  if (variable == nullptr || !variable->hasExternalStorage() ||
+      variable->getIdentifier() == nullptr)
+    return false;
+  const auto kind = core::LibrarySpec::shipped().global(variable->getName());
+  return kind && *kind == "handle";
 }
 
 /// Amendment 115: the pairs of locals of which one at most owns a block where
@@ -1952,7 +2002,7 @@ private:
       if (isOwnerType(callee->getReturnType()))
         return true;
       const core::LibraryMatch row = rowOf(call);
-      return row.entry != nullptr && row.entry->owned;
+      return givesBlock(call, row);
     }
     const auto *prototype = prototypeOf(call);
     return prototype != nullptr && isOwnerType(prototype->getReturnType());
@@ -2397,6 +2447,12 @@ private:
                  releases->getName(), "(", name, ");");
     // What `free` leaves behind, or did not make, is not for it.
     const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
+    if (const std::optional<llvm::StringRef> own = familyOf(call);
+        own && !own->empty() && !state.mixed)
+      if (const std::string release = releasedWith(*own, name);
+          release.ends_with(cat(name, ")")))
+        return cat((state.bits & StateNull) != 0 ? cat("if (", name, ") ") : "",
+                   release, ";");
     if (pointee->isIncompleteType() || pointee->isFunctionType() ||
         (call != nullptr && call->getDirectCallee() != nullptr &&
          rowOf(*call).entry != nullptr && !freed(*call)) ||
@@ -2417,7 +2473,7 @@ private:
                                     const OwnerState &state) {
     if (const std::optional<llvm::StringRef> own = familyOf(state.since);
         own && !own->empty() && !state.mixed)
-      return cat(own->str(), "(", name, ", ...);");
+      return cat(releasedWith(*own, name), ";");
     const clang::QualType type = declaredType(place);
     bool others = false;
     const clang::FunctionDecl *releases =
@@ -2429,11 +2485,44 @@ private:
                     return isOwnerType(each.getParamDecl(0)->getType());
                   },
                   others);
-    return cat(releases != nullptr &&
-                       (walks(*releases) || !linked(type->getPointeeType()))
-                   ? releases->getName()
-                   : llvm::StringRef("free"),
-               "(", name, ");");
+    if (releases != nullptr &&
+        (walks(*releases) || !linked(type->getPointeeType())))
+      return cat(releases->getName(), "(", name, ");");
+    if (const llvm::StringRef family = familyFor(type); !family.empty())
+      return cat(releasedWith(family, name), ";");
+    return cat("free(", name, ");");
+  }
+
+  /// Amendment 165: the function of the library that releases what a pointer
+  /// of `type` points to, where the program includes its header: `fclose` for
+  /// a `FILE *` (most of the functions that return one say so). Empty for a
+  /// block that `free` releases.
+  [[nodiscard]] llvm::StringRef familyFor(clang::QualType type) const {
+    if (type.isNull() || !type->isPointerType() ||
+        !type->getPointeeType()->isRecordType())
+      return "";
+    std::map<llvm::StringRef, unsigned> found;
+    for (const core::LibraryEntry &row :
+         core::LibrarySpec::shipped().entries()) {
+      const llvm::StringRef name = row.releaser();
+      if (name.empty())
+        continue;
+      for (const clang::NamedDecl *each : ast.getTranslationUnitDecl()->lookup(
+               clang::DeclarationName(&ast.Idents.get(name))))
+        if (const auto *releases = llvm::dyn_cast<clang::FunctionDecl>(each);
+            releases != nullptr && releases->getNumParams() != 0 &&
+            clang::ASTContext::hasSameUnqualifiedType(
+                releases->getParamDecl(0)->getType(),
+                type.getUnqualifiedType())) {
+          ++found[name];
+          break;
+        }
+    }
+    const auto most =
+        llvm::max_element(found, [](const auto &one, const auto &other) {
+          return one.second < other.second;
+        });
+    return most == found.end() ? llvm::StringRef() : most->first;
   }
 
   /// Whether what a library call returns is a block for `free`.
@@ -2459,7 +2548,7 @@ private:
       return;
     const bool alone = llvm::any_of(core::LibrarySpec::shipped().entries(),
                                     [&](const core::LibraryEntry &each) {
-                                      return each.releasedBy == row.entry->name;
+                                      return each.releaser() == row.entry->name;
                                     });
     if (own->empty() ? !alone : *own == row.entry->name)
       return;
@@ -2468,9 +2557,9 @@ private:
               calleeName(*llvm::cast<clang::CallExpr>(made)), "', and '",
               calleeName(call), "' does not release it"),
           locationOf(made),
-          own->empty() ? std::string("release it with 'free'")
-                       : cat("release it with '", own->str(),
-                             "', with the size it was made with"));
+          own->empty()
+              ? std::string("release it with 'free'")
+              : cat("release it with '", releasedWith(*own, text(given)), "'"));
   }
 
   /// The local whose text is nowhere in the function: `result`.
@@ -3909,11 +3998,12 @@ private:
             llvm::dyn_cast<clang::ConditionalOperator>(e)) {
       const Value a = classify(conditional->getTrueExpr());
       const Value b = classify(conditional->getFalseExpr());
-      const auto owned = [](const Value &arm) {
+      const auto owned = [](const Value &arm, const clang::Expr *from) {
         return arm.kind == Value::Kind::OwnedCall ||
-               arm.kind == Value::Kind::Null;
+               arm.kind == Value::Kind::Null || alwaysThere(from);
       };
-      if (owned(a) && owned(b) &&
+      if (owned(a, conditional->getTrueExpr()) &&
+          owned(b, conditional->getFalseExpr()) &&
           (a.kind == Value::Kind::OwnedCall ||
            b.kind == Value::Kind::OwnedCall))
         return a.kind == Value::Kind::OwnedCall ? a : b;
@@ -4470,7 +4560,8 @@ private:
             init = assigned[variable].front();
           const bool startsBorrowed =
               init != nullptr && classify(init).kind != Value::Kind::Null &&
-              classify(init).kind != Value::Kind::OwnedCall;
+              classify(init).kind != Value::Kind::OwnedCall &&
+              !alwaysThere(init);
           bool makes = false;
           eachArm(*assign->getRHS(), [&](const clang::Expr &arm) {
             makes = makes || classify(&arm).kind == Value::Kind::OwnedCall;
@@ -8299,7 +8390,9 @@ private:
         endUnnamed(flow, located, how, by, expr);
       return;
     }
-    if ((stateOf(flow, located.place).bits & StateInside) != 0) {
+    if (located.place.path.empty() &&
+        insideLocals.contains(located.place.root) &&
+        (stateOf(flow, located.place).bits & StateInside) != 0) {
       const std::string name = text(located.place);
       const std::string array =
           insideLocals.lookup(located.place.root)->getName().str();
@@ -14160,6 +14253,14 @@ private:
       source = share;
     const Value value = classify(source);
     OwnerState next;
+    if (alwaysThere(source)) {
+      next.bits = StateInside;
+      eachArm(*source, [&](const clang::Expr &arm) {
+        if (isNullLiteral(arm))
+          next.bits |= StateNull;
+      });
+      return next;
+    }
     next.bits = StateHolds | StateNull;
     next.since = by;
     switch (value.kind) {
@@ -14171,6 +14272,8 @@ private:
       next.since = value.call;
       llvm::SmallVector<const clang::CallExpr *, 2> calls;
       ownedCalls(source, calls);
+      if (mayBeThere(source))
+        next.bits |= StateInside;
       next.mixed = llvm::any_of(calls, [&](const clang::CallExpr *each) {
         return familyOf(each) != familyOf(value.call);
       });
@@ -14208,6 +14311,16 @@ private:
       break;
     }
     return next;
+  }
+
+  /// Amendment 165: whether a branch of `c ? f() : stdin` is a stream that is
+  /// always there.
+  [[nodiscard]] static bool mayBeThere(const clang::Expr *expression) {
+    bool found = false;
+    eachArm(*expression, [&](const clang::Expr &arm) {
+      found = found || alwaysThere(&arm);
+    });
+    return found;
   }
 
   /// The calls that give an owned value: one, or those of `c ? f() : g()`.
@@ -15709,7 +15822,8 @@ private:
   bool lendLocal(Flow &flow, const Located &destination, const Value &value,
                  const clang::Expr *target, const clang::Expr *source,
                  const clang::Stmt *by, bool drop) {
-    if (!destination.named || !destination.place.path.empty())
+    if (!destination.named || !destination.place.path.empty() ||
+        alwaysThere(source))
       return false;
     const clang::VarDecl *variable = destination.place.root;
     const bool started =
@@ -18177,7 +18291,7 @@ private:
                 "keep it in a local first, and release that where the result "
                 "says so");
         if (value.kind == Value::Kind::Null ||
-            value.kind == Value::Kind::OwnedCall)
+            value.kind == Value::Kind::OwnedCall || alwaysThere(expression))
           break;
         if (value.kind == Value::Kind::Load && value.place.owner) {
           How how = How::Moved;
@@ -20864,7 +20978,7 @@ private:
   void leave(Flow &flow, const Place &owner, bool unknown,
              const clang::CallExpr &call, unsigned argument,
              llvm::ArrayRef<std::uintptr_t> path, const Before &before) {
-    const unsigned nulls = unknown ? 0
+    const unsigned nulls = unknown ? storesNone(call, argument)
                                    : leavesNull(call, argument, path,
                                                 before.empty.contains(owner));
     const unsigned kept = unknown || !before.unnamed.contains(owner)
@@ -20950,6 +21064,21 @@ private:
              return !outcome.seen || (found != outcome.blank.end() &&
                                       found->second.contains(path.vec()));
            });
+  }
+
+  /// Amendment 166: the results with which `call`, to the library, stores no
+  /// block behind its argument (`asprintf(&p, …) < 0`).
+  [[nodiscard]] unsigned storesNone(const clang::CallExpr &call,
+                                    unsigned argument) const {
+    const core::LibraryMatch row = rowOf(call);
+    const int at = row.entry == nullptr ? -1 : row.rowArgument(argument);
+    const core::LibraryParam *param =
+        at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+    if (param == nullptr || param->ownerWith.empty())
+      return 0;
+    const std::optional<unsigned> with =
+        resultsIf("return " + param->ownerWith, ast);
+    return with ? ResultAny & ~*with : 0;
   }
 
   /// The results with which `call` leaves the owner at `path` below its
@@ -22828,7 +22957,7 @@ private:
       return;
     const Value classified = classify(value);
     if (classified.kind == Value::Kind::Null ||
-        classified.kind == Value::Kind::OwnedCall)
+        classified.kind == Value::Kind::OwnedCall || alwaysThere(value))
       return;
     if (classified.kind == Value::Kind::Load && classified.place.owner) {
       moveOut(flow, classified.place, stripCasts(value), How::Returned, &ret);
@@ -23320,6 +23449,27 @@ private:
         const bool same = (binary->getOpcode() == clang::BO_EQ) == truth;
         state.bits &= same ? StateInside : ~StateInside;
         infeasible = infeasible || state.bits == 0;
+        return;
+      }
+      // Amendment 165: `f != stdin`.
+      for (const auto &[side, against] :
+           {std::pair{binary->getLHS(), binary->getRHS()},
+            std::pair{binary->getRHS(), binary->getLHS()}}) {
+        if (!alwaysThere(against))
+          continue;
+        const Located place = placeOf(side->IgnoreParenCasts());
+        if (!place.known || !place.named || !place.owner)
+          return;
+        OwnerState state = stateOf(flow, place.place);
+        if ((state.bits & (StateMoved | StatePending)) != 0)
+          return;
+        if ((binary->getOpcode() == clang::BO_EQ) == truth)
+          state.bits = StateInside;
+        else if (state.bits == StateInside)
+          infeasible = true;
+        else
+          state.bits &= ~StateInside;
+        flow.owners[place.place] = state;
         return;
       }
       const bool equal = (binary->getOpcode() == clang::BO_EQ) == truth;

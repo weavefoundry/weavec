@@ -3488,8 +3488,7 @@ struct FixPlanner::Impl {
     if (hasAnnotation(annotationsOf(callee->getReturnType(), ast),
                       OwnedAnnotation))
       return true;
-    const core::LibraryMatch row = rowOf(*call);
-    return row.entry != nullptr && row.entry->owned;
+    return givesBlock(*call, rowOf(*call));
   }
 
   /// Whether `parameter`'s block is released on every way to a return of
