@@ -732,15 +732,32 @@ union flag { bool on; unsigned char byte; };
 unsigned char byte(union flag *f) { return f->byte; }
 ```
 
+### A union of the system
+
+The unions of a system header, such as the `data` of an `epoll_event`, have no tag, and you cannot add one. Safe code uses their integers, and never reads a pointer from them. Keep your objects in an array or a table, and store the index of one:
+
+```c accepted
+#include <sys/epoll.h>
+
+int watch(int epoll, int fd, uint64_t index) {
+  struct epoll_event event = {.events = EPOLLIN, .data.u64 = index};
+  return epoll_ctl(epoll, EPOLL_CTL_ADD, fd, &event);
+}
+int64_t next(int epoll) {
+  struct epoll_event event;
+  return epoll_wait(epoll, &event, 1, -1) == 1 ? (int64_t)event.data.u64 : -1;
+}
+```
+
 **Fix:** the tag, when every read of the union in the file is under a comparison of the same field (likely). A tag stored after its member is moved before it (certain).
 
 ### In C++
 
-The same for a union of plain members. A union with a member that is a view, or that has a destructor, is not read at all. `std::variant` keeps track for you.
+The same for a union of plain members. With no tag, a member that holds a pointer or a view is not read, and the others are. A union with a member that has a destructor is not used at all. `std::variant` keeps track for you.
 
 ```cpp rejected
 union Either { long number; const char *text; };
-long number(Either e) { return e.number; }
+char first(Either e) { return e.text[0]; }
 ```
 
 ```cpp accepted
@@ -3403,7 +3420,7 @@ There are three ways to fix it:
 - keep an index in its place;
 - declare the called function's parameter `const`, if it changes nothing, or `WEAVEC_PRESERVES`, if it adds something and releases nothing.
 
-Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change. That includes a `void *`, such as the context of a callback.
+Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change. That includes a `void *`, such as the context of a callback, and a struct that the file only names (`struct db;`). It ends what a block that the argument owns may hold, by the types of its members: a call that is given a `struct log *` does not end a pointer to a `struct user` if a log owns none.
 
 A function that makes a node, adds an entry or interns a name leaves the others where they are. If it is in the same file, the compiler sees that. If not, its declaration says so:
 

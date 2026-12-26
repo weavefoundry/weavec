@@ -4471,7 +4471,8 @@ private:
               (type->isRecordType() && holdsOwners(type)) ||
               (type->isPointerType() &&
                (isOwnerType(type->getPointeeType()) ||
-                holdsOwners(type->getPointeeType())) &&
+                holdsOwners(type->getPointeeType()) ||
+                opaque(type->getPointeeType())) &&
                llvm::isa_and_nonnull<clang::CallExpr>(
                    parents.getParentIgnoreParenCasts(
                        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
@@ -14450,10 +14451,19 @@ private:
   [[nodiscard]] bool owns(clang::QualType type) const {
     return !type.isNull() && (isOwnerType(type) || holdsOwners(type));
   }
+  /// Amendment 168: `pointee` is a struct of the program that this unit does
+  /// not define: what it owns is not known.
+  [[nodiscard]] bool opaque(clang::QualType pointee) const {
+    const clang::RecordDecl *record =
+        pointee.isNull() ? nullptr : pointee->getAsRecordDecl();
+    return record != nullptr && record->getDefinition() == nullptr &&
+           !ast.getSourceManager().isInSystemHeader(record->getLocation());
+  }
+
   /// RFC 0062 amendment 5: what a pointer to a `pointee` points to, which may
   /// be a part of a larger struct.
   [[nodiscard]] bool ownsAt(clang::QualType pointee) const {
-    return owns(pointee) ||
+    return owns(pointee) || opaque(pointee) ||
            llvm::any_of(wholes(pointee),
                         [&](clang::QualType whole) { return owns(whole); });
   }
@@ -14475,8 +14485,10 @@ private:
     if (effectOf(call, index) != Effect::Borrow || !type->isPointerType() ||
         type->getPointeeType().isConstQualified())
       return false;
-    if (!ownsAt(type->isVoidPointerType() ? pointeeGiven(call.getArg(index))
-                                          : type->getPointeeType()))
+    const clang::QualType changed = type->isVoidPointerType()
+                                        ? pointeeGiven(call.getArg(index))
+                                        : type->getPointeeType();
+    if (!ownsAt(changed))
       return false;
     // (The C library changes no owner through what it reads or writes; nor
     // does `printf` through what `%p` prints.)
@@ -14861,6 +14873,130 @@ private:
       if (from != index)
         types.insert(released.begin(), released.end());
     return mayBeIn(pointeeGiven(call.getArg(index)), types);
+  }
+
+  /// Amendment 167: the blocks that an object of type `type` owns, by what its
+  /// members declare: `types` gets what each of them is a block of. False if
+  /// that is not known (an incomplete type, a `void *`).
+  [[nodiscard]] bool ownedUnder(clang::QualType type,
+                                std::set<const clang::Type *> &types,
+                                unsigned depth = 0) const {
+    type = ast.getBaseElementType(type);
+    if (depth > 16)
+      return false;
+    if (type->isPointerType()) {
+      if (!isOwnerType(type))
+        return true;
+      const clang::QualType block = type->getPointeeType();
+      return !block->isVoidType() && (!types
+                                           .insert(block.getCanonicalType()
+                                                       .getUnqualifiedType()
+                                                       .getTypePtr())
+                                           .second ||
+                                      ownedUnder(block, types, depth + 1));
+    }
+    const clang::RecordDecl *record = type->getAsRecordDecl();
+    if (record == nullptr)
+      return !type->isVoidType();
+    record = record->getDefinition();
+    return record != nullptr &&
+           llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return ownedUnder(field->getType(), types, depth + 1);
+           });
+  }
+
+  /// Amendment 167: the blocks that `call`, of a function whose body the unit
+  /// does not have, may release or move through its argument `index`: what the
+  /// argument owns by its type. (What it finds by a reference, or in a global,
+  /// is RFC 0062's.)
+  [[nodiscard]] bool reachesUnder(const clang::CallExpr &call, unsigned index,
+                                  std::set<const clang::Type *> &types) const {
+    const clang::QualType type = call.getArg(index)->getType();
+    if (!type->isPointerType())
+      return ownedUnder(type, types);
+    const clang::QualType pointee = pointeeGiven(call.getArg(index));
+    if (type->isFunctionPointerType() || pointee.isNull() ||
+        pointee->isFunctionType())
+      return pointee.isNull() || pointee->isFunctionType();
+    const auto *callee = call.getDirectCallee();
+    const clang::QualType parameter =
+        callee != nullptr && index < callee->getNumParams()
+            ? callee->getParamDecl(index)->getType()
+            : type;
+    if (pointee.isConstQualified() ||
+        (parameter->isPointerType() &&
+         parameter->getPointeeType().isConstQualified()))
+      return true;
+    if (effectOf(call, index) != Effect::Borrow)
+      types.insert(
+          pointee.getCanonicalType().getUnqualifiedType().getTypePtr());
+    // (What the struct is a part of, where the unit goes from one to the
+    // other.)
+    return !pointee->isVoidType() && ownedUnder(pointee, types) &&
+           llvm::all_of(wholes(pointee), [&](clang::QualType whole) {
+             return ownedUnder(whole, types);
+           });
+  }
+
+  /// Amendment 167: whether an object of type `to` may be in a block that is
+  /// declared as one of `types`: a struct is not in one of numbers or pointers.
+  [[nodiscard]] bool mayBeWithin(clang::QualType to,
+                                 std::set<const clang::Type *> types) const {
+    if (to->isRecordType())
+      std::erase_if(types, [](const clang::Type *type) {
+        return type->isScalarType() && !type->isCharType();
+      });
+    return mayBeIn(to, types);
+  }
+
+  /// Amendment 167: whether two arguments of a function whose body the unit
+  /// does not have are apart by their types: no block that one of them owns may
+  /// hold what the other points to, so that nothing one owns is the other's.
+  [[nodiscard]] bool apartByTypes(const clang::CallExpr &call, unsigned one,
+                                  unsigned other) const {
+    if (definitionOf(call) != nullptr || rowOf(call).entry != nullptr)
+      return false;
+    const auto outside = [&](unsigned owner, unsigned part) {
+      std::set<const clang::Type *> types;
+      const clang::QualType to = pointeeGiven(call.getArg(part));
+      const clang::QualType from = pointeeGiven(call.getArg(owner));
+      if (to.isNull() || from.isNull() || to->isPointerType() ||
+          !reachesUnder(call, owner, types))
+        return false;
+      types.insert(from.getCanonicalType().getUnqualifiedType().getTypePtr());
+      return !mayBeWithin(to, types);
+    };
+    return outside(one, other) && outside(other, one);
+  }
+
+  /// Amendment 167: whether no block that `call`, of a function whose body the
+  /// unit does not have, may release or move holds a `held`'s object. (Given
+  /// `variable`, which has that pointer, nothing below the object holds it.)
+  [[nodiscard]] bool outlastsByTypes(const clang::CallExpr &call,
+                                     clang::QualType held,
+                                     const clang::VarDecl *variable) const {
+    // (What a parameter that is `WEAVEC_DROPS` leaves holds owners that are
+    // gone, which another pointer to it would read.)
+    if (llvm::any_of(llvm::seq(call.getNumArgs()), [&](unsigned i) {
+          const clang::QualType type = parameterType(call, i);
+          return !type.isNull() &&
+                 hasAnnotation(annotationsOf(type, ast), DropsAnnotation);
+        }))
+      return false;
+    if (definitionOf(call) != nullptr || rowOf(call).entry != nullptr ||
+        call.getBuiltinCallee() != 0 || held.isNull() ||
+        !held->isPointerType() || held->getPointeeType()->isPointerType())
+      return false;
+    std::set<const clang::Type *> types;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i)
+      if ((variable == nullptr || effectOf(call, i) != Effect::Borrow ||
+           variableOf(call.getArg(i)->IgnoreParenImpCasts()) != variable) &&
+          !reachesUnder(call, i, types))
+        return false;
+    // (An owner that it returns came from somewhere.)
+    return (call.getType()->isVoidType() ||
+            ownedUnder(call.getType(), types)) &&
+           !mayBeWithin(held->getPointeeType(), types);
   }
 
   /// Amendment 142: whether the callee uses argument `index` as a reference:
@@ -18202,6 +18338,8 @@ private:
             unlinksIn(call, static_cast<unsigned>(i)) != nullptr ||
             unlinksIn(call, static_cast<unsigned>(j)) != nullptr ||
             !readsApart(call, static_cast<unsigned>(j)) ||
+            apartByTypes(call, static_cast<unsigned>(i),
+                         static_cast<unsigned>(j)) ||
             touchesApart(flow, call, static_cast<unsigned>(j),
                          arguments[i].reach) ||
             touchesApart(flow, call, static_cast<unsigned>(i),
@@ -20567,6 +20705,11 @@ private:
       held = declaredType(*view);
     else if (variable != nullptr)
       held = variable->getType();
+    if (outlastsByTypes(call, held, variable)) {
+      if (variable != nullptr)
+        stayed.insert(variable);
+      return true;
+    }
     const bool preserved =
         !held.isNull() && outlastsTables(held) && preservedBy(call);
     if (!preserved) {

@@ -2881,3 +2881,32 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      `realpath(path, NULL)` and `getcwd(NULL, 0)`: a block of the caller's if
      argument N is written as null, and otherwise a pointer to that argument.
      Test `test/Safe/ownership-stored-results.c`.
+167. **A function of another file releases what its arguments' types own (§4).**
+     `struct user *u = user_find(app, id); log_user(&app->log, u);` was
+     `call-alias`, and `u` was stale after the call: `user_find` returns a
+     pointer into `app`, and of `log_user`, defined elsewhere, nothing was
+     known. Its declaration says enough. Through an argument it may release or
+     move what the argument's type owns: the blocks of its `WEAVEC_OWNED`
+     members, and what those own. If no such block may hold a `struct user`, the
+     borrow is there after the call, and the two arguments are apart. A type
+     that is not complete, or a `void *` that owns, may hold anything; a block of
+     characters may hold what owns nothing; and an owner that the function
+     returns came from somewhere, so that its type counts too. A parameter that
+     is `WEAVEC_DROPS` leaves owners that are gone, which another pointer to the
+     object would read: there the borrows end as before. For a function of the
+     same file, its body is read, as before.
+
+     What the function reaches by another path, a reference in an argument or
+     a global, is RFC 0062's: the borrow is held while the call runs.
+     Test `test/Safe/ownership-other-files.c`.
+168. **A struct that is not defined here may own anything (§4).** Of a module
+     with an opaque handle, the rules knew only that the handle's type shows no
+     owner: `struct user *u = db_find(db, id); db_compact(db); return u->age;`
+     had no error in the files that use `db.h`, and had one in the file that
+     defines `struct db`. A pointer to a struct that the program declares and
+     this file does not define is now taken to lead to owners, wherever that is
+     asked: a call that is given one, not by a pointer to `const`, ends what
+     was borrowed from it, as with a type that is known. `db_find` may
+     take a `const struct db *`, and a function that releases nothing says
+     `WEAVEC_PRESERVES`. The system's own incomplete types (`DIR`) have their
+     contracts.

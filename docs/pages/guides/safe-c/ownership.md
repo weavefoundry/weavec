@@ -879,13 +879,14 @@ Version %VERSION% ends them at each call of a function in another file, unless t
 
 <!-- /since -->
 
-A call ends the pointers you hold into what its argument owns, because it may free that. The compiler knows better in three cases:
+A call ends the pointers you hold into what its argument owns, because it may free that. The compiler knows better in four cases:
 
 - **The function is in the same file.** The compiler reads its body, and sees whether it frees anything of that type.
+- **The argument cannot own such an object.** After `log_user(&app->log, user)` the user is still there, wherever `log_user` is defined, if no member of a `struct log` owns a `struct user`.
 - **The parameter points to `const`.** The function only reads.
 - **The parameter is `WEAVEC_PRESERVES`.** The function may add to what is there, and frees none of it.
 
-The third is for functions that make a node, add an entry or intern a name. Put it in the header, and callers keep what they hold:
+The last is for functions that make a node, add an entry or intern a name. Put it in the header, and callers keep what they hold:
 
 ```c accepted
 struct symbol { char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED name; int uses; };
@@ -904,6 +905,8 @@ int uses_of_both(struct symbols *t) {
 ```
 
 The compiler checks the function's body for it. The function may replace an array of pointers, such as `slots`, with a larger one: the symbols stay where they are, and only a pointer into the array itself ends. A function that frees or evicts an entry is an [`owner-path`](/reference/rules/owner-path/) error. `weavec fix` writes the annotation when it sees both files.
+
+A struct that a header only names (`struct db;`) may own anything, so a call that is given one ends what you got from it. Take `const struct db *` in the functions that change nothing.
 
 ### Changes through another pointer
 
