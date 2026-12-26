@@ -3934,7 +3934,8 @@ private:
                 reference == nullptr
                     ? nullptr
                     : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
-            if (own.contains(variable) && variable->hasLocalStorage() &&
+            if (variable != nullptr && own.contains(variable) &&
+                variable->hasLocalStorage() &&
                 !llvm::is_contained(used, variable))
               used.push_back(variable);
           });
@@ -20371,7 +20372,7 @@ private:
       if (kept || assign == nullptr || !assign->isAssignmentOp())
         return;
       const clang::Expr *to = assign->getLHS();
-      const auto *global = llvm::dyn_cast_or_null<clang::VarDecl>(baseOf(to));
+      const clang::VarDecl *global = baseOf(to);
       if (global != nullptr && global->hasGlobalStorage() &&
           isOwnerType(to->getType()) &&
           !assign->getRHS()->isNullPointerConstant(

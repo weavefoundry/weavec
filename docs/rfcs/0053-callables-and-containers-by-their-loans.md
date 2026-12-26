@@ -1628,6 +1628,18 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     callable can hold where it changes the local, a
     `std::shared_ptr<weavec::cell<int>>`, and that a function whose body the
     file has is read. Test: `test/Safe/cxx-observed-lent.cpp`.
+106. **A view of `const` that leads to a polymorphic object (§6, D5).** `struct
+    Context { const Source &cells; std::span<const Range> args; };` changes
+    nothing by its types, and a function given one may call `cells.read(i)`,
+    whose object the caller made from its vector. A direct call of `c.cells`
+    ended the caller's borrows of the vector already; a call given `c` did not,
+    nor did a lambda that captures `c`. A call of the program now reaches what
+    the objects that such a view leads to were made from, as far as the caller
+    knows them: a parameter's object has no loans, as before. A borrow into the
+    same thing passed in the call, in `c` itself (`evaluate(Context{e, all})`)
+    or beside it, is `call-alias`. A function whose body the unit has and which
+    calls none of them ends nothing, and neither does a lambda that uses only
+    the other members. Test: `test/Safe/cxx-polymorphic-named.cpp`.
 
 ## Measured gates
 

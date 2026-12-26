@@ -163,6 +163,9 @@ struct End {
     /// RFC 0052 §4.1: a call that reaches the root through a view it is
     /// given (`with`), or through its object.
     Reached,
+    /// RFC 0053 amendment 106: a call that reaches the root through a
+    /// polymorphic object that a view of `const` it is given leads to.
+    Object,
     /// RFC 0052 §5.1: a call of a lambda the function sees (`with`), or
     /// one it is passed to.
     Runs
@@ -846,6 +849,21 @@ private:
                   ? std::string("; or call through a 'final' class, whose "
                                 "override the rules see")
                   : std::string());
+      break;
+    }
+    case End::Why::Object: {
+      const std::string which =
+          end.with == nullptr
+              ? std::string("the call's object")
+              : (end.with->isPRValue() ? "what the call is given"
+                                       : spell(end.with, ast));
+      message = (loop ? "the loop over '" + *loop + "' continues after "
+                      : name + " points into " + owner + ", and ") +
+                callTo(end.by) + (loop ? ", which" : "") +
+                " may call an object that " + which + " refers to, made from " +
+                owner;
+      note = "called here; take " + name +
+             " again after the call, or make the object from what is 'const'";
       break;
     }
     case End::Why::Runs: {
@@ -2801,7 +2819,8 @@ private:
                                   const clang::VarDecl &borrow, End::Why why) {
     const clang::VarDecl *holder = object.root.variable();
     if (!object.root.beyond || holder == nullptr ||
-        (why != End::Why::Reached && why != End::Why::Runs))
+        (why != End::Why::Reached && why != End::Why::Object &&
+         why != End::Why::Runs))
       return false;
     clang::QualType type = typeOf(*holder).getNonReferenceType();
     if (type->isPointerType())
@@ -2905,7 +2924,8 @@ private:
       for (const Loan &loan : objects.loans)
         fills(flow, loan.root);
     const bool change = why == End::Why::Changed || why == End::Why::Called ||
-                        why == End::Why::Reached || why == End::Why::Runs;
+                        why == End::Why::Reached || why == End::Why::Object ||
+                        why == End::Why::Runs;
     endsKept(flow, objects, ends, why, at, by, type);
     for (auto &[variable, borrow] : flow.borrows) {
       if (borrow.end.why != End::Why::None ||
@@ -7400,6 +7420,81 @@ private:
     return value;
   }
 
+  /// Amendment 106: a borrow of this type leads to a polymorphic object, whose
+  /// functions may change what it was made from whatever its `const`.
+  [[nodiscard]] bool leadsToObjects(clang::QualType type) {
+    llvm::SmallVector<clang::QualType, 4> named;
+    if (type->isReferenceType())
+      named.push_back(type->getPointeeType());
+    else if (!kinds.pointees(type, named))
+      return false;
+    return llvm::any_of(named, [&](clang::QualType pointee) {
+      const clang::CXXRecordDecl *of = pointee->getAsCXXRecordDecl();
+      return (of != nullptr && of->hasDefinition() && of->isPolymorphic() &&
+              !isLibrary(*of)) ||
+             kinds.polymorphicHolder(pointee);
+    });
+  }
+
+  /// Amendment 106: a view of this type changes nothing by itself, and leads
+  /// to a polymorphic object (`struct Context { const Source &cells; }`).
+  [[nodiscard]] bool runsNamed(clang::QualType type) {
+    type = type.getNonReferenceType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    return record != nullptr && !record->isLambda() && !kinds.erased(type) &&
+           kinds.tracked(type) && !kinds.writesThrough(type) &&
+           leadsToObjects(type);
+  }
+
+  /// Amendment 106: what the polymorphic objects that `view`, for which
+  /// `runsNamed` holds, leads to were made from. Nothing for an object the
+  /// flow does not know (§6: none by default).
+  [[nodiscard]] Value namedObjects(const Flow &flow, const clang::Expr *view) {
+    Value value;
+    if (!runsNamed(view->getType()))
+      return value;
+    llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
+    Value named = points(flow, view);
+    for (std::size_t at = 0; at < named.loans.size(); ++at) {
+      const clang::VarDecl *variable = named.loans[at].root.variable();
+      if (variable == nullptr || named.loans[at].root.beyond ||
+          typeOf(*variable)->isReferenceType() ||
+          typeOf(*variable)->isPointerType() || !seen.insert(variable).second)
+        continue;
+      const auto found = flow.borrows.find(variable);
+      if (found == flow.borrows.end())
+        continue;
+      const clang::QualType type = typeOf(*variable);
+      const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+      const bool object = (record != nullptr && record->hasDefinition() &&
+                           record->isPolymorphic()) ||
+                          kinds.polymorphicHolder(type);
+      // (Another view of the kind, `Context{outer}`, leads where it does.)
+      if (!object && !runsNamed(type))
+        continue;
+      const Loans inner = found->second.loans;
+      for (const Loan &loan : inner)
+        if (!loan.root.beyond)
+          (object ? value : named).add(loan);
+    }
+    return value;
+  }
+
+  /// Amendment 106: `call` may call a polymorphic object that a view it is
+  /// given, or called on, leads to: a function of the program, but one whose
+  /// body the unit has and which calls none.
+  [[nodiscard]] bool mayRunNamed(const Call &call) {
+    if (call.callee == nullptr || isLibrary(*call.callee) ||
+        llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(
+            call.callee) ||
+        ((call.object == nullptr || !runsNamed(call.object->getType())) &&
+         llvm::none_of(call.arguments, [&](const Call::Argument &argument) {
+           return runsNamed(argument.expression->getType());
+         })))
+      return false;
+    return !leavesGiven(call);
+  }
+
   /// A view as RFC 0044 has it, or what erases its contents: not a class
   /// that borrows only through raw pointer members (RFC 0052 §6).
   [[nodiscard]] bool viewOrErased(clang::QualType type) {
@@ -8489,6 +8584,35 @@ private:
             }
       }
     }
+    // Amendment 106: a polymorphic object that a view of `const` leads to,
+    // passed with a borrow into what the object was made from.
+    if (mayRunNamed(call)) {
+      const auto runsInto = [&](const clang::Expr *view) {
+        const Value changes = deepen(flow, namedObjects(flow, view));
+        for (const Loan &mine : changes.loans)
+          for (const Passed &other : passed)
+            for (const Loan &theirs : other.value.loans)
+              if (mine.root.kind != RootKind::Guard &&
+                  theirs.depth > mine.depth &&
+                  mine.root.overlaps(theirs.root)) {
+                error(call.at, rule::CallAlias,
+                      spell(other.expression, ast) + " points into " +
+                          nameOf(mine.root) + ", which an object that " +
+                          spell(view, ast) + " refers to may change when " +
+                          called(call.callee) + " calls it",
+                      call.at,
+                      "pass a copy of what is read; or make the object from "
+                      "a reference to 'const'");
+                return true;
+              }
+        return false;
+      };
+      if ((call.object != nullptr && runsInto(call.object)) ||
+          llvm::any_of(call.arguments, [&](const Call::Argument &argument) {
+            return runsInto(argument.expression);
+          }))
+        return true;
+    }
     // An object and a part of it: a change of the one ends what a borrow of
     // the other holds, if the part owns something, unless the body the unit
     // has never names that part of the object (`sort(items_)`, a member
@@ -9263,6 +9387,33 @@ private:
     for (const clang::Stmt *instance : bodiesOf(capturing))
       visit(instance, visit);
     return reads;
+  }
+
+  /// Amendment 106: the lambda's body uses the captured view otherwise than by
+  /// members that lead to no polymorphic object (`c.args.size()`).
+  [[nodiscard]] bool namesObjects(const clang::LambdaExpr &capturing,
+                                  const clang::ValueDecl &captured) {
+    const auto names = [&](const clang::Stmt *statement,
+                           const auto &self) -> bool {
+      if (statement == nullptr)
+        return false;
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement);
+      if (named == nullptr || !named->refersToEnclosingVariableOrCapture() ||
+          named->getDecl()->getCanonicalDecl() != captured.getCanonicalDecl())
+        return llvm::any_of(
+            statement->children(),
+            [&](const clang::Stmt *child) { return self(child, self); });
+      const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(
+          parents.getParentIgnoreParens(named));
+      const auto *field =
+          member == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+      return field == nullptr || leadsToObjects(field->getType());
+    };
+    return llvm::any_of(bodiesOf(capturing), [&](const clang::Stmt *body) {
+      return names(body, names);
+    });
   }
 
   /// Amendment 94: the members of the captured variable that the lambda's body
@@ -11968,6 +12119,10 @@ private:
         continue;
       }
       addsToMaps = false;
+      // Amendment 106: (the objects behind a view of `const` too).
+      if (Value behind = namedObjects(flow, given);
+          !behind.loans.empty() && namesObjects(lambda, *variable))
+        reaches.push_back({.objects = std::move(behind), .held = kept});
       if (!view && !CxxKinds::anyCallable(variable->getType()) &&
           !kinds.mutableOwners(held) &&
           ((held.isConstQualified() && kinds.frozenViews(held)) ||
@@ -14694,8 +14849,9 @@ private:
     if (program)
       changesGlobals(flow, call.at, call.callee);
     const bool made = constructorChanges(call, constructs);
+    const bool runsViews = !constructs && mayRunNamed(call);
     if (observed != nullptr && !observed->runs &&
-        (made || (!constructs && runsHeld(call))))
+        (made || runsViews || (!constructs && runsHeld(call))))
       observed->runs = true;
     if (constructs && !made)
       return;
@@ -14726,6 +14882,14 @@ private:
                        : points(flow, argument.expression)),
             Ends::Into, End::Why::Reached, call.at, call.callee,
             argument.expression, through(argument.expression->getType()));
+      else if (runsViews)
+        invalidate(flow, deepen(flow, namedObjects(flow, argument.expression)),
+                   Ends::Into, End::Why::Object, call.at, call.callee,
+                   argument.expression);
+    if (runsViews && call.object != nullptr)
+      invalidate(flow, deepen(flow, namedObjects(flow, call.object)),
+                 Ends::Into, End::Why::Object, call.at, call.callee,
+                 call.object);
     if (writesThroughObject(call) && !leavesHeld(call)) {
       Value reached;
       if (llvm::isa<clang::CXXThisExpr>(call.object->IgnoreParenImpCasts())) {
