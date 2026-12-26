@@ -17,4 +17,4 @@ WEAVEC_SAFE int second(const int *p, int i) {
   // CHECK-NEXT: notes.c:[[@LINE+1]]:{{[0-9]+}}: note: give its declaration a bound: 'T *WEAVEC_COUNTED_BY(n) p'
   return p[i];
 }
-// CHECK: note: 1 of 2 errors carry a fix; 'weavec-cc --weavec-fix -- <this command>' applies them
+// CHECK: note: 1 of 2 errors carry a fix; 'weavec fix' applies them

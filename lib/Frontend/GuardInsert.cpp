@@ -53,6 +53,12 @@ static void collect(llvm::Instruction &instruction,
                  bool write, llvm::StringRef operation) {
     if (pointer->getType()->getPointerAddressSpace() != 0)
       return;
+    // (The runtime's own, RFC 0062 §4.)
+    if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(
+            pointer->stripInBoundsConstantOffsets());
+        global != nullptr &&
+        (global->getName() == HeldName || global->getName() == LeadsName))
+      return;
     const llvm::TypeSize size = layout.getTypeStoreSize(type);
     if (size.isScalable() || size.getFixedValue() == 0)
       return;
@@ -192,15 +198,11 @@ static void collect(llvm::Instruction &instruction,
   }
 }
 
-/// Whether `pointer` names a stack or global object, at a constant offset,
-/// with `width` bytes inside it; the object, or null.
-static const llvm::Value *namedObject(const llvm::Value *pointer,
-                                      std::uint64_t width,
-                                      const llvm::DataLayout &layout) {
+const llvm::Value *namedObject(const llvm::Value *pointer, std::uint64_t width,
+                               const llvm::DataLayout &layout) {
   llvm::APInt offset(layout.getIndexTypeSizeInBits(pointer->getType()), 0);
-  const llvm::Value *base = pointer->stripAndAccumulateConstantOffsets(
-      layout, offset, /*AllowNonInbounds=*/true);
-  if (offset.getSignificantBits() <= 63 &&
+  const llvm::Value *base = strippedBase(pointer, width, offset, layout);
+  if (base != nullptr && offset.getSignificantBits() <= 63 &&
       insideAt(base, offset.getSExtValue(), width, layout))
     return base;
   return nullptr;

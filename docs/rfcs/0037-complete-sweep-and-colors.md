@@ -987,6 +987,17 @@ override the body.
     array field as a string call's are. The other wrappers that write a
     buffer without a size (`if_indextoname`, `basename_r`, `dirname_r`)
     take no limit yet.
+17. **The field is the checker's, not LLVM's (§10; issue 98).** §10 read
+    the field off the `getelementptr` that names it. The address of a
+    global's field is a constant, an offset from the global with no type,
+    so `strcpy(g.name, s)` had no limit, nor had a pointer moved inside
+    the field (`p->name + n`, `&p->name[n]`). The checker, which every
+    unit runs, now marks the array field a call with a limit writes first,
+    in every function that is not a system header's (`WrittenFields` in
+    `SafeTypes.cpp`, with RFC 0056's `__weavec.extent`), and the limit is
+    the rest of the field from the pointer passed. The scope is §10's: a
+    struct's last field and a `memcpy` in guarded code are not limited.
+    Test `test/Guards/field-limits.c`.
 
 ## Measured gates
 

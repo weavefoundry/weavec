@@ -66,3 +66,25 @@ WEAVEC_SAFE void clear(struct message *m, char *to, const char *from) {
   memset(&m->id, 0, 8);           // expected-error {{[weavec-safe:call-args]}}
   memcpy(to, from, 2);
 }
+
+// Amendment 46: the bytes a library call reads through a `void *`, clears, or
+// writes to what a call has just returned have a found bound too. Bytes it
+// writes through a parameter or a member may be a pointer of the caller's
+// object, and their number is declared.
+void *plain(size_t size);
+struct opaque { void *bytes; };
+WEAVEC_SAFE void joined(const char *s) { strcpy(plain(4), s); }
+WEAVEC_SAFE void filled(const char *s, size_t n) { memcpy(plain(n), s, n); }
+WEAVEC_SAFE void cleared(void *p, size_t n) { memset(p, 0, n); }
+WEAVEC_SAFE int equal(const void *a, const struct opaque *b, size_t n) {
+  return memcmp(a, b->bytes, n);
+}
+WEAVEC_SAFE void sized(void *WEAVEC_SIZED_BY(n) p, const char *s, size_t n) {
+  memcpy(p, s, n);
+}
+WEAVEC_SAFE void unknown(void *p, const char *s) {
+  strcpy(p, s); // expected-error {{'strcpy' accesses bytes through 'p', and nothing says how many it has [weavec-safe:call-args]}}
+}
+WEAVEC_SAFE void through(struct opaque *b, int c, size_t n) {
+  memset(b->bytes, c, n); // (amendment 50: asked when it runs)
+}

@@ -9,9 +9,11 @@ keywords: [data race, mutex, 'std::thread', atomic, WEAVEC_SENDS]
 
 Every rule about threads comes down to two questions about a type.
 
-**Can it be handed to another thread?** Yes, if it owns what it holds: a `std::string`, a `std::vector` of them, a `std::unique_ptr<Job>`. No, if it holds a pointer or a view into something that stays behind. A type that can be handed over is _sendable_.
+**Can it be handed to another thread?** Yes, if it owns what it holds: a `std::string`, a `std::vector` of them, a `std::unique_ptr<Job>`. No, if it holds a pointer or a view into something that stays behind. A `std::unique_ptr<Job>` can hold any class derived from `Job`, so each one that the file defines has to be sendable too. A type that can be handed over is _sendable_.
 
-**Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. A type that two threads can use is _shareable_. What the mutex guards has to own its data: an index of `std::string_view` makes the whole class unfit to share, and the error does not say which member is to blame. A `const` object that really never changes will do as well.
+**Can two threads use one at the same time?** Yes, if it is an atomic, a mutex, a condition variable, or a class with a `std::mutex` that guards everything else in it. A type that two threads can use is _shareable_. What the mutex guards has to own its data: an index of `std::string_view` makes the whole class unfit to share, and the error does not say which member is to blame. A `const` object that really never changes will do as well. A `std::recursive_mutex` is a lock too, but a call of your own code while it is held may change what it guards, so copy what you need before the call.
+
+**What if a pointer names a base class?** The object may be of a class derived from it, so every derived class in the file has to pass as well. A `mutable` cache with no lock in one of them is enough to refuse a `std::shared_ptr<const Shape>`; the note names the class. A class that is `final` is judged alone.
 
 From those follow the rules:
 
@@ -248,9 +250,22 @@ void log_all(Pool &pool, std::vector<std::string> lines) {
 }
 ```
 
-:::caution[Mark these parameters yourself]
-The compiler asks for `WEAVEC_SENDS` when a class with a mutex puts a callable straight into a vector, and misses it when the callable goes into a struct first, or into a map ([issue 103](https://github.com/weavefoundry/weavec/issues/103)). Without the mark, a caller can capture a local by reference and have two threads change it. Put `WEAVEC_SENDS` on every callable that such a class keeps.
-:::
+The compiler asks for `WEAVEC_SENDS` wherever a class with a mutex keeps a callable it was given, also inside a struct, a map or a `std::any`. It goes on a struct that holds one too:
+
+```cpp accepted
+struct Job { int id; std::function<void()> run; };
+
+class Jobs {
+public:
+  void add(Job WEAVEC_SENDS job) {
+    const std::lock_guard lock(mu_);
+    jobs_[job.id] = std::move(job);
+  }
+private:
+  std::mutex mu_;
+  std::map<int, Job> jobs_;
+};
+```
 
 ## Snapshots, and `Locked<T>`
 
@@ -309,4 +324,4 @@ The rules know these patterns and no others. They turn down some correct code:
 
 Each error's note has the rewrite.
 
-Deadlocks and lock order are outside the rules, and so is code that checks something under a lock and acts on it under a second one. What threads do in guarded code is not checked either.
+A member function that locks a mutex its caller already holds is rejected, if both are in the same file. Other deadlocks and lock order are outside the rules, and so is code that checks something under a lock and acts on it under a second one. What threads do in guarded code is not checked either.

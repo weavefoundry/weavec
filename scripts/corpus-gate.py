@@ -118,7 +118,7 @@ MANIFEST_VERSION = 2
 INJECTIONS_VERSION = 2
 # The enforcement ledger (RFC 0035, section 9).
 LEDGER_SCHEMA = "weavec-ledger"
-LEDGER_VERSION = 18
+LEDGER_VERSION = 19
 LEDGER_COUNTS = ("accesses", "proven", "guarded", "unguarded")
 # The per-file compiles: the optimization real builds use (a config's own
 # -O in compile.args comes later and wins).
@@ -138,7 +138,7 @@ KINDS = (
     # (RFC 0056 G6) stops with one of these.
     "pointer-out-of-bounds", "stack-escape", "bounds-conversion",
     "unreachable", "missing-return", "division-by-zero", "division-overflow",
-    "stack-exhaustion", "bad-cast", "union-member",
+    "stack-exhaustion", "bad-cast", "union-member", "owner-leak",
 )
 # How shells, make and CTest describe a process that died by SIGTRAP or
 # SIGILL (a guard's trap), plus the 128+signal exit statuses. CTest 3.29

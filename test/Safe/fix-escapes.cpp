@@ -43,9 +43,28 @@ private:
   std::size_t size_;
 };
 // CHECK: error: the address of 'd' is kept by 'data_', and 'Slice' only borrows it [weavec-safe:escape]
-// CHECK: note: fix (likely): declare the member 'const char *WEAVEC_BORROWED data_', a view's; or (certain) the parameter 'const char *WEAVEC_ESCAPES d' if 'Slice' objects are kept
+// CHECK: note: fix (likely): declare the member 'const char *WEAVEC_BORROWED data_', a view's; 'Slice::data_' is a member of a class of plain values; or (certain) the parameter 'const char *WEAVEC_ESCAPES d' if 'Slice' objects are kept
 // CHECK: fix-it:"{{.*}}fix-escapes.cpp":{{[{][0-9]+}}:15-{{[0-9]+}}:15}:"WEAVEC_BORROWED "
 // CHECK-NOT: fix-it:{{.*}}WEAVEC_ESCAPES
+
+// And so is one over an object that it is given by reference.
+struct Sheet {
+  std::vector<int> cells;
+};
+struct Range {
+  int first;
+  int last;
+};
+class Rows {
+public:
+  Rows(const Sheet &sheet, Range range) : sheet_(&sheet), range_(range) {}
+
+private:
+  const Sheet *sheet_;
+  Range range_;
+};
+// CHECK: error: the address of 'sheet' is kept by 'sheet_', and 'Rows' only borrows it [weavec-safe:escape]
+// CHECK: note: fix (likely): declare the member 'const Sheet *WEAVEC_BORROWED sheet_', a view's; 'Rows::sheet_' is a member of a class of plain values; or (certain) the parameter 'const Sheet &WEAVEC_ESCAPES sheet' if 'Rows' objects are kept
 
 // C4: never assigned, so `const`; one that is assigned has no fix.
 static const char *greeting = "hello";
@@ -59,9 +78,10 @@ int called() { return ++calls; }
 // CHECK-NOT: fix (
 // CHECK: note: make it 'thread_local'
 
-// C2: what an earlier declaration states, written on the later one.
+// C2: what an earlier declaration states, written on a later one that says
+// something else.
 int first(const int *WEAVEC_COUNTED_BY(n) p, std::size_t n);
-int first(const int *values, std::size_t count) { return count != 0 ? values[0] : 0; }
+int first(const int *WEAVEC_ESCAPES values, std::size_t count) { return count != 0 ? values[0] : 0; }
 // CHECK: error: this declaration of 'first' gives its pointers other bounds than an earlier one [weavec-safe:bad-annotation]
 // CHECK: note: fix (certain): write WEAVEC_COUNTED_BY(count) on 'values'
 // CHECK: fix-it:"{{.*}}fix-escapes.cpp":{{[{][0-9]+}}:22-{{[0-9]+}}:22}:"WEAVEC_COUNTED_BY(count) "

@@ -1,4 +1,4 @@
-//===- Symbolizer.cpp - weavec-cc --weavec-symbolize ----------------------===//
+//===- Symbolizer.cpp - weavec symbolize ----------------------------------===//
 //
 // Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
 // See LICENSE for license information.
@@ -13,7 +13,7 @@
 // LLVM's Symbolize library: the runtime's symbolizer on Linux. With a log's
 // path it rewrites the report frames the runtime could only name by module
 // and offset, `#<n> <pc> in <function> (<module>+<offset>)`, on a machine
-// with the same binaries.
+// with the same binaries; and the frames of a JSON report that have no file.
 //
 //===----------------------------------------------------------------------===//
 
@@ -23,6 +23,8 @@
 #include "llvm/DebugInfo/Symbolize/Symbolize.h"
 #include "llvm/Object/MachO.h"
 #include "llvm/Object/ObjectFile.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Regex.h"
 #include "llvm/Support/raw_ostream.h"
@@ -57,8 +59,13 @@ static std::uint64_t textBase(const std::string &module) {
   return 0;
 }
 
+/// The place of an address with no line table, as llvm-symbolizer says it.
+static constexpr const char *Nowhere = "??:0:0";
+
 /// The frames of `address` in `module`, innermost first: each a function
-/// and a location, `??` when unknown.
+/// and a location, `??` when unknown. (Clang's trap messages are frames of a
+/// function of their own, whose name is a text of any number of lines, where
+/// the protocol has one for each name.)
 static std::vector<std::pair<std::string, std::string>>
 frames(LLVMSymbolizer &symbolizer, const std::string &module,
        std::uint64_t address) {
@@ -70,10 +77,12 @@ frames(LLVMSymbolizer &symbolizer, const std::string &module,
     for (std::uint32_t i = 0; i < inlined->getNumberOfFrames(); ++i) {
       const llvm::DILineInfo &frame = inlined->getFrame(i);
       std::string function = frame.FunctionName;
+      if (llvm::StringRef(function).starts_with("__clang_trap_msg"))
+        continue;
       if (function == llvm::DILineInfo::BadString)
         function = "??";
       std::string where = frame.FileName == llvm::DILineInfo::BadString
-                              ? std::string("??:0:0")
+                              ? std::string(Nowhere)
                               : frame.FileName + ":" +
                                     std::to_string(frame.Line) + ":" +
                                     std::to_string(frame.Column);
@@ -83,7 +92,7 @@ frames(LLVMSymbolizer &symbolizer, const std::string &module,
     llvm::consumeError(inlined.takeError());
   }
   if (out.empty())
-    out.emplace_back("??", "??:0:0");
+    out.emplace_back("??", Nowhere);
   return out;
 }
 
@@ -126,6 +135,112 @@ static int answer() {
   return 0;
 }
 
+namespace {
+/// Names the frames of a saved report.
+class Rewriter {
+public:
+  using Named = std::vector<std::pair<std::string, std::string>>;
+
+  /// The functions and places at `offset` in `module`: only a function, with
+  /// the place `Nowhere`, where it has symbols and no line table; none where
+  /// it has neither.
+  Named at(const std::string &module, std::uint64_t offset) {
+    const auto [base, added] = bases.try_emplace(module, 0);
+    if (added) {
+      // (Said once: a log from another machine names its system's libraries
+      // too.)
+      if (!llvm::sys::fs::exists(module))
+        llvm::errs() << "weavec: warning: no '" << module
+                     << "' here to name its frames from\n";
+      base->second = textBase(module);
+    }
+    Named found = frames(symbolizer, module, base->second + offset);
+    if (found.front() == std::pair<std::string, std::string>("??", Nowhere))
+      found.clear();
+    return found;
+  }
+
+  /// `line`, one line of a log, with the frames of its JSON report that have
+  /// no file named. The rest of the line, and the order of its members, stay
+  /// as they are.
+  std::string json(llvm::StringRef line) {
+    static constexpr llvm::StringLiteral Start = "{\"pc\":";
+    std::string out;
+    while (true) {
+      const std::size_t start = line.find(Start);
+      if (start == llvm::StringRef::npos)
+        return out + line.str();
+      out += line.take_front(start);
+      line = line.drop_front(start);
+      const llvm::StringRef text = line.take_front(objectEnd(line));
+      line = line.drop_front(text.size());
+      out += frame(text);
+    }
+  }
+
+private:
+  /// Where the JSON object `text` starts with ends: a frame has strings,
+  /// numbers and no other object.
+  static std::size_t objectEnd(llvm::StringRef text) {
+    bool quoted = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+      if (quoted && text[i] == '\\')
+        ++i;
+      else if (text[i] == '"')
+        quoted = !quoted;
+      else if (!quoted && text[i] == '}')
+        return i + 1;
+    }
+    return text.size();
+  }
+
+  /// The frame `text` holds, or as many as were inlined there.
+  std::string frame(llvm::StringRef text) {
+    auto value = llvm::json::parse(text);
+    if (!value) {
+      llvm::consumeError(value.takeError());
+      return text.str();
+    }
+    const llvm::json::Object &object = *value->getAsObject();
+    const auto module = object.getString("module");
+    const auto offset = object.getString("offset");
+    std::uint64_t at = 0;
+    if (object.getString("file") || !module || !offset ||
+        offset->getAsInteger(0, at))
+      return text.str();
+    const Named found = this->at(module->str(), at);
+    if (found.empty())
+      return text.str();
+    std::string out;
+    llvm::raw_string_ostream stream(out);
+    for (std::size_t i = 0; i < found.size(); ++i) {
+      const auto &[function, where] = found[i];
+      const auto [rest, column] = llvm::StringRef(where).rsplit(':');
+      const auto [file, row] = rest.rsplit(':');
+      stream << (i == 0 ? "" : ",") << "{\"pc\":" << quote(object, "pc")
+             << ",\"module\":" << quote(object, "module")
+             << ",\"offset\":" << quote(object, "offset")
+             << ",\"function\":" << llvm::json::Value(function) << ",\"file\":"
+             << (where == Nowhere ? llvm::json::Value(nullptr)
+                                  : llvm::json::Value(file))
+             << ",\"line\":" << row << ",\"column\":" << column
+             << ",\"inlined\":" << (i + 1 < found.size() ? "true" : "false")
+             << '}';
+    }
+    return out;
+  }
+
+  static llvm::json::Value quote(const llvm::json::Object &object,
+                                 llvm::StringRef key) {
+    const llvm::json::Value *value = object.get(key);
+    return value != nullptr ? *value : llvm::json::Value(nullptr);
+  }
+
+  LLVMSymbolizer symbolizer{symbolizerOptions()};
+  std::map<std::string, std::uint64_t> bases;
+};
+} // namespace
+
 /// Rewrites a saved report's unnamed frames.
 static int rewrite(llvm::StringRef path) {
   auto buffer = llvm::MemoryBuffer::getFileOrSTDIN(path, /*IsText=*/true);
@@ -134,29 +249,31 @@ static int rewrite(llvm::StringRef path) {
                  << "': " << buffer.getError().message() << '\n';
     return 1;
   }
-  LLVMSymbolizer symbolizer(symbolizerOptions());
-  std::map<std::string, std::uint64_t> bases;
+  Rewriter names;
   const llvm::Regex frame(
       R"(^( +#[0-9]+ 0x[0-9a-f]+ in )[^ ]+ \((.+)\+0x([0-9a-f]+)\)$)");
+  // (The runtime may know a function's name: `at(int const*, int)`.)
+  const llvm::Regex named(
+      R"(^( +#[0-9]+ 0x[0-9a-f]+ in ).+ \((.+)\+0x([0-9a-f]+)\)$)");
   llvm::SmallVector<llvm::StringRef, 0> lines;
   (*buffer)->getBuffer().split(lines, '\n');
   for (std::size_t i = 0; i < lines.size(); ++i) {
     const llvm::StringRef text = lines[i];
     llvm::SmallVector<llvm::StringRef, 4> parts;
     std::uint64_t offset = 0;
-    if (frame.match(text, &parts) && !parts[3].getAsInteger(16, offset)) {
-      const std::string module = parts[2].str();
-      const auto [base, added] = bases.try_emplace(module, 0);
-      if (added)
-        base->second = textBase(module);
-      const auto found = frames(symbolizer, module, base->second + offset);
-      if (found.front().second != "??:0:0") {
+    if ((frame.match(text, &parts) || named.match(text, &parts)) &&
+        !parts[3].getAsInteger(16, offset)) {
+      if (const auto found = names.at(parts[2].str(), offset); !found.empty()) {
         for (const auto &[function, where] : found)
-          llvm::outs() << parts[1] << function << ' ' << where << '\n';
+          if (where == Nowhere)
+            llvm::outs() << parts[1] << function << " (" << parts[2] << "+0x"
+                         << parts[3] << ")\n";
+          else
+            llvm::outs() << parts[1] << function << ' ' << where << '\n';
         continue;
       }
     }
-    llvm::outs() << text;
+    llvm::outs() << names.json(text);
     if (i + 1 < lines.size())
       llvm::outs() << '\n';
   }

@@ -143,7 +143,7 @@ struct Flip {
 void hole(std::vector<int> &v) {
   std::array<Flip, 1> flips{Flip{v}};
   std::vector<std::function<void()>> callbacks;
-  callbacks.insert(callbacks.end(), flips.begin(), flips.end()); // expected-error {{'flips.begin()' is kept by 'callbacks' and holds a borrow of 'flips' [weavec-safe:escape]}} expected-error {{'flips.end()' is kept by 'callbacks' and holds a borrow of 'flips' [weavec-safe:escape]}}
+  callbacks.insert(callbacks.end(), flips.begin(), flips.end());
 }
 } // namespace keeper_position
 

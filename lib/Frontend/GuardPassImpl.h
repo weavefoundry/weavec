@@ -59,6 +59,9 @@ inline constexpr unsigned SiteConvert = 64;
 /// RFC 0057 §5.1: a call of a function with a declared contract; a second
 /// record follows the site's, the place the contract is declared at.
 inline constexpr unsigned SiteContract = 128;
+/// RFC 0056 amendment 41: the flag of a question about a declared string,
+/// which with no record reaches to its zero byte.
+inline constexpr unsigned QuestionString = 4;
 
 /// The markers GuardInsert puts before accesses and GuardExpand turns into
 /// checks:
@@ -109,6 +112,9 @@ inline constexpr llvm::StringLiteral InHandMetadata = "weavec.inhand";
 /// is the limit of what the call writes (-1: none), so that GuardSafe can
 /// compare what the row accesses through a pointer whose bound was found.
 inline constexpr llvm::StringLiteral WrappedMetadata = "weavec.wrapped";
+/// RFC 0056 amendment 49: on a store or a call, the operands that the
+/// checker marked as positions (PositionMarker).
+inline constexpr llvm::StringLiteral PositionMetadata = "weavec.position";
 /// RFC 0048 §3: a string marker at a fast unit's entry: in constant time
 /// when the string is in a live heap block.
 inline constexpr unsigned MarkerHeapString = 1U << 19U;
@@ -122,6 +128,15 @@ inline constexpr unsigned MarkerHeapString = 1U << 19U;
 /// alloca, or a global defined here that no other definition can replace.
 [[nodiscard]] std::optional<std::uint64_t>
 exactSize(const llvm::Value *object, const llvm::DataLayout &layout);
+
+/// What `pointer` is a constant offset from, that offset added to `offset`;
+/// null when the `width` bytes at `pointer` do not lie inside an object of
+/// known size on the way (`checkedObject`: a checked conversion's, or the
+/// array member a pointer was made from).
+[[nodiscard]] const llvm::Value *strippedBase(const llvm::Value *pointer,
+                                              std::uint64_t width,
+                                              llvm::APInt &offset,
+                                              const llvm::DataLayout &layout);
 
 /// Whether `width` bytes at a constant `offset` lie inside `object`.
 [[nodiscard]] bool insideAt(const llvm::Value *object, std::int64_t offset,
@@ -293,6 +308,8 @@ public:
     unsigned column = 0;
   };
   [[nodiscard]] Position positionOf(const llvm::DebugLoc &location) const;
+  /// `location` as a report names it (`fileName`).
+  [[nodiscard]] Position namedPosition(const llvm::DebugLoc &location) const;
 
   /// Whether `location` lies in a `WEAVEC_UNSAFE` region.
   [[nodiscard]] bool isUnsafe(const llvm::DebugLoc &location) const;
@@ -368,6 +385,13 @@ inline void appendRun(ShadowRuns &runs, std::uint64_t count,
 /// RFC 0051 §2, §3: what `function`, a safe function, leaves undefined
 /// given one result or made a stop; run first, before GuardInsert.
 void defineSafe(ModuleContext &module, llvm::Function &function);
+/// RFC 0039 §6: the traps of the C++ library's checks are not made one by
+/// the optimizer: the message is their debug location's, which a merged trap
+/// does not have, and the program would stop without a word.
+void keepLibraryTraps(llvm::Function &function);
+/// RFC 0051: an access through a null pointer faults, in every function of
+/// a unit compiled with -fweavec-safe and in any other's safe functions.
+void defineNull(const ModuleContext &module, llvm::Module &ir);
 /// RFC 0051 §2.3: in a unit with a safe function, no allocation call says
 /// that its block's bytes are undefined (nor zeroes: a program's own
 /// allocator may serve it), so that the optimizer loads them.
@@ -421,6 +445,18 @@ const TypedField *typedFieldOf(const ModuleContext &module,
 void typedFieldsOf(const ModuleContext &module, const llvm::Value *address,
                    llvm::SmallVectorImpl<const TypedField *> &found,
                    bool &other);
+
+/// Whether `pointer` names a stack or global object, at a constant offset,
+/// with `width` bytes inside it; the object, or null.
+[[nodiscard]] const llvm::Value *namedObject(const llvm::Value *pointer,
+                                             std::uint64_t width,
+                                             const llvm::DataLayout &layout);
+
+/// The name a report gives `file`: as the command line gave it when the
+/// debug information says it relative to `unit`'s directory, else with the
+/// directory it is relative to (Clang splits the path of a file outside the
+/// compile's directory at the deepest directory the two share).
+std::string fileName(const llvm::DIFile *file, const llvm::DICompileUnit *unit);
 
 /// RFC 0037 §10: the size of the array field of a struct `pointer` names
 /// by its getelementptr, unless the field is the struct's last (a flexible
@@ -539,10 +575,27 @@ void thunkLibraryAddresses(ModuleContext &module, llvm::Module &ir);
 std::optional<core::LibraryMatch>
 libraryRow(const ModuleContext &module, llvm::StringRef name,
            std::optional<unsigned> arguments = std::nullopt);
+/// Whether a mangled name is a function's of the C++ standard library:
+/// namespace `std`'s, or a member's of one of the classes the Itanium ABI
+/// abbreviates (`std::string` before C++11's, the narrow streams).
+[[nodiscard]] bool namesStandardLibrary(llvm::StringRef name);
 /// The contract `name`'s row was lowered from, or null for a row of the
 /// table.
 const SafeUnit::Contract *contractOf(const ModuleContext &module,
                                      llvm::StringRef name);
+/// RFC 0054 amendment 32: what a call of the C library, or the intrinsic it
+/// became, writes through its operand `written`.
+struct WrittenBytes {
+  /// How many bytes; null when the table does not say.
+  llvm::Value *bytes = nullptr;
+  /// The pointer whose bytes they are, for a row that copies.
+  llvm::Value *from = nullptr;
+  /// The size of what a row that permutes moves.
+  llvm::Value *element = nullptr;
+};
+[[nodiscard]] WrittenBytes writtenBytes(ModuleContext &module,
+                                        llvm::Function &function,
+                                        llvm::CallBase &call, unsigned written);
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late);
 
@@ -605,6 +658,22 @@ llvm::Value *colorRoot(llvm::Value *base, RootCache *cache = nullptr);
 /// its mark: links and copied references from the checker's annotations,
 /// and in a fast C++ unit the library's moves and its own addresses.
 void recordReferences(ModuleContext &module, llvm::Module &ir);
+/// RFC 0058 amendment 20: a mark of `pointer`'s block, made before inlining.
+void markEarly(llvm::Instruction &before, llvm::Value *pointer);
+/// RFC 0062 §4: the runtime's words for what the thread's callers borrow, and
+/// its table of what the program's structs lead to.
+inline constexpr llvm::StringLiteral HeldName = "__weavec_rt_held";
+inline constexpr llvm::StringLiteral LeadsName = "__weavec_rt_leads";
+/// The calling thread's word `field` of `__weavec_rt_held`: 0, the types that
+/// are held whatever releases them; 1, those held from what a global leads to;
+/// 2, how many times a block may have ended (RFC 0056 amendment 51).
+llvm::Value *heldWord(ModuleContext &module, llvm::IRBuilder<> &builder,
+                      unsigned field);
+constexpr unsigned EndedField = 2;
+/// RFC 0054 amendment 35: how many unions the thread's calls are lent.
+constexpr unsigned LentField = 3;
+/// Makes what the checker's `__weavec.change` marks stand for.
+void expandChanges(ModuleContext &module, llvm::Module &ir);
 /// Amendment 2: at the peephole points, before the function is inlined
 /// into the program, a library function's scope on the library code
 /// inlined into it.
@@ -612,10 +681,11 @@ void widenScopes(llvm::Function &function);
 /// §3: at the vectorizers' start (or in GuardExpand), the marks of the
 /// pointers `function` stores into memory that is not a private local.
 void markReferences(ModuleContext &module, llvm::Function &function);
-/// RFC 0058 §3: the mark's call (`__weavec.mark`, of the stored address as
-/// an i64), which `expandMarks` makes the inline mark once every guard of
-/// the module is expanded.
-llvm::FunctionCallee markFunction(llvm::Module &ir);
+/// RFC 0058 amendment 22: `store`, in a C unit, stores a pointer that was
+/// compared with the bounds of the pointers it is made from.
+void staysInBlock(llvm::StoreInst &store);
+/// RFC 0058 §3: the marks' calls (`__weavec.mark`, of the stored address as
+/// an i64) made inline, once every guard of the module is expanded.
 void expandMarks(llvm::Module &ir);
 
 /// GuardExpand on one function.
@@ -695,7 +765,7 @@ void dropTypeMarkerDeclarations(const llvm::Module &ir);
 void readArrivals(ModuleContext &module, const llvm::Module &ir);
 /// In GuardExpand: each question is the runtime's call, or the bound a
 /// caller held.
-void expandBounds(ModuleContext &module, const llvm::Module &ir);
+void expandBounds(ModuleContext &module, llvm::Module &ir);
 /// §2.2: what a checked conversion gives, `__weavec.object(p, size,
 /// extent)`, is one object of `size` bytes: its size, when `value` is one.
 [[nodiscard]] std::optional<std::uint64_t>

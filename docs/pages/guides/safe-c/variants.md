@@ -82,7 +82,100 @@ void set_number(struct value *v, double number) {
 
 Steps 2 and 3 belong in one function. The compiler looks at one function at a time, so it does not know that a `value_new(TEXT)` you called has already set the tag. Set it again before the member: that is an assignment, and no more.
 
-Copy the whole struct and not the union alone, and do not take the address of a member. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`.
+Copying a struct whose union owns something moves the owner, so a `const` struct cannot be copied that way. Test the tag right before the copy, and make a new block for the kinds that own one:
+
+```c accepted
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+
+struct value value_copy(const struct value *v) {
+  if (v->kind == TEXT) {
+    struct value copy = {.kind = TEXT};
+    copy.as.text = strdup(v->as.text);
+    return copy;
+  }
+  return *v;  // a number: it owns nothing
+}
+```
+
+A local whose union may own something must be released before the function returns, unless a test of the tag says that nothing is there. A function that releases the struct is the simplest way:
+
+```c rejected owner-leak
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+struct value parse(const char *s);
+
+double number_in(const char *s) {
+  struct value v = parse(s);
+  if (v.kind == NUMBER)
+    return v.as.number;
+  return 0;  // the text is lost
+}
+```
+
+```c accepted
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+struct value parse(const char *s);
+void value_free(struct value *WEAVEC_DROPS v);
+
+double number_in(const char *s) {
+  struct value v = parse(s);
+  double n = v.kind == NUMBER ? v.as.number : 0;
+  value_free(&v);
+  return n;
+}
+```
+
+A function that takes such a struct by value and only reads it declares the parameter `struct value WEAVEC_BORROWED v`.
+
+Copy the whole struct and not the union alone. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`. The mask may be a macro of your program. One field may be the tag of several unions of the struct, each with its own mask.
+
+A function may work on one member. Give it the address in the call, and not through a variable:
+
+```c accepted
+enum kind { NUMBER, POINT };
+struct point { int x, y; const char *WEAVEC_NULL_TERMINATED name; };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    struct point point WEAVEC_WHEN(POINT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+void point_move(struct point *p, int dx, int dy);
+
+void value_move(struct value *v, int dx, int dy) {
+  if (v->kind == POINT)
+    point_move(&v->as.point, dx, dy);
+}
+```
+
+The function must not keep the pointer. If something changes `v->kind` before the call returns, the program stops with `union-member`.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% rejects the address of a member in a call.
+
+<!-- /since -->
 
 A union with no tag can still be read as any member that holds no pointer, as you would to see the bits of a `float`.
 

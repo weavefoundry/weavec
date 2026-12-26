@@ -20,7 +20,7 @@ A borrow is a reference, a pointer, an iterator, a `std::string_view`, a `std::s
 
 - **destroyed**, at the end of its scope or, for a temporary, of its statement;
 - **moved** or **assigned**;
-- **changed**, by calling a member function on it that is not `const`, or by passing it to a function that takes it by a reference that is not `const`.
+- **changed**, by calling a member function on it that is not `const`, or by passing it to a function that takes it by a reference that is not `const`. If the compiler sees the body of a member function of your class, only the members it changes count.
 
 Using it after that is [`stale-borrow`](/reference/rules/stale-borrow/):
 
@@ -32,9 +32,11 @@ void add_total(std::vector<int> &prices) {
 }
 ```
 
-Two things keep this from being as strict as it sounds.
+Three things keep this from being as strict as it sounds.
 
-**Looking is not changing.** `operator[]`, `at`, `front`, `begin`, `find` and `data` end nothing, although they are not `const` when the container is not. The compiler sees that each has a `const` version that does the same. `operator[]` of a `std::map` does not have one, because it can insert. It ends borrows, and `at` and `find` do not.
+**Looking is not changing.** `operator[]`, `at`, `front`, `begin`, `find` and `data` end nothing, although they are not `const` when the container is not. The compiler sees that each has a `const` version that does the same. `operator[]` of a `std::map` does not have one, because it can insert, and it counts as a change.
+
+**Adding to a map or a list moves nothing.** A reference or an iterator into a `std::map`, a `std::set` or a `std::list` stays valid when an element is added, so an insertion ends no borrow of the others. The same goes for references into a `std::unordered_map` or a `std::deque`, but not for their iterators, so you cannot insert into an `unordered_map` that you are looping over. `erase`, `clear` and `insert_or_assign` still end borrows.
 
 **Changing an element is not changing the container.** You can edit each item in a loop. You cannot push to the vector that you are looping over.
 
@@ -110,6 +112,20 @@ parse(std::string_view line WEAVEC_LIFETIMEBOUND) {
 }
 ```
 
+A `std::unique_ptr` to a base class does not show what a derived class borrows. If you make the derived object from a parameter, mark the parameter. An object you were given by value you may return as it is, or in another object. Your caller made it, and knows what it holds:
+
+```cpp accepted
+struct Node { virtual ~Node() = default; };
+struct Negate : Node {
+  explicit Negate(std::unique_ptr<Node> n) : inner(std::move(n)) {}
+  std::unique_ptr<Node> inner;
+};
+
+std::unique_ptr<Node> negate(std::unique_ptr<Node> n) {
+  return std::make_unique<Negate>(std::move(n));
+}
+```
+
 When there is more than one argument the result could point into, the compiler assumes any of them. `WEAVEC_LIFETIMEBOUND` narrows that to one:
 
 ```cpp accepted
@@ -140,7 +156,7 @@ struct Registry {
 
 From there on it is a [kept pointer](/guides/safe-cxx/#four-words), which the rules do not follow. To keep `this`, put the annotation after the parameter list: `void attach(Panel &panel) WEAVEC_ESCAPES;`.
 
-A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere. If its lexer is gone, the checked build stops at the use, and the fast build reads zeros. The fast build may read another live lexer instead when the object with the pointer is itself a local ([issue 104](https://github.com/weavefoundry/weavec/issues/104)).
+A class chooses which it wants when it declares the member. `Lexer &lexer_` is a borrow: it is checked when the program compiles, and ties the object to a scope. `Lexer *lexer_` can live anywhere. If its lexer is gone, the checked build stops at the use, and the fast build reads zeros.
 
 ## Two arguments that overlap
 
@@ -159,7 +175,13 @@ void repeat_first(Log &log) {
 
 `add` may change `lines` and then read `line`, which points into it. The compiler does not look inside `add`, so it rejects the call. Take the parameter by value instead, and move it in.
 
-A lambda counts too. Passing a vector together with a lambda that changes that vector is rejected.
+An object and one of its own members overlap too, if the member owns something: `f(log.lines, log)`. The exception is a function in the same file whose body leaves that member of the object alone, such as a `sort(items_)` that works only on what it is given. The same goes for an element: in a loop over `units_`, `unit.step(*this)` is accepted if `step`, and what it calls with the object, never name `units_`.
+
+Two reference members of one struct are like two arguments. `Merge{rows, rows[0]}` is an error where the struct is made, if one of them can change `rows`. A function that is given a `Merge` relies on it: a change through one member leaves what the others refer to alone.
+
+Two elements overlap if they may be the same one. `append(v[i], v[j])` is an error if the elements own something, and so is `append_all(v[i], v)`. `append(v[0], v[1])`, `append(v[i], v[i + 1])` and `std::swap(v[i], v[j])` are fine. An object overlaps with what it holds a reference to: do not pass a `Trimmer` together with the rows it trims. See [`call-alias`](/reference/rules/call-alias/#two-elements-of-one-container).
+
+A lambda counts too. Passing a vector together with a lambda that changes that vector is rejected. So is calling a callable that lies in the object it is given: `task_(*this)` may replace `task_` while it runs. [Command tables](/guides/safe-cxx/patterns/#a-table-of-commands) shows what to write.
 
 ## What a call may reach
 
@@ -167,10 +189,11 @@ The compiler looks at one function at a time, so it reads what a call could do f
 
 - A **`const` parameter** cannot change what it is given. That is the most useful annotation you can add, and it is not WeaveC's.
 - A **`std::span<T>`**, or a struct with a `T &` in it, still lets a function change the elements, whatever is `const` around it. `std::span<const T>` does not.
-- A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see, and one that only reads ends nothing.
+- A **virtual function** keeps no view that it is given, unless the parameter says `WEAVEC_ESCAPES`. An override that stores one is an error.
+- A **callable** can change whatever it captured by reference. The compiler looks inside a lambda it can see: one that only reads, or only changes numbers, ends nothing, and one that stores a view in a variable it captured makes that variable a borrow of what it stored. What the lambda's body makes ends with its call, so a view of it can't be stored there.
 - A **global** that is not `const` may be changed by any function of yours. A borrow from one does not survive a call.
 
-An **object with a reference or a view in it** may keep any other view that you pass to a member function which is not `const`. In a loop that shows up as an error at the second call. If the function keeps nothing, make it `const`, or take a `const std::string &`:
+An **object with a reference or a view in it** could keep any other view that you pass to it. If the member function's body is in the same file, the compiler looks whether it does. If it can't see the body, and the function is not `const`, it assumes that the view is kept, which shows up in a loop as an error at the second call. Then make the function `const`, take a `const std::string &`, or say that the function keeps nothing of the view, with `std::string_view WEAVEC_BORROWED line`:
 
 ```cpp accepted
 class Store {
@@ -192,25 +215,12 @@ void serve(Store &store, int requests) {
   const Session session(store);
   for (int i = 0; i < requests; ++i) {
     const std::string line = "put " + std::to_string(i);
-    session.handle(line);   // rejected if 'handle' is not const
+    session.handle(line);   // rejected if 'handle' is only declared and not const
   }
 }
 ```
 
 [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) give the full rules.
-
-## Correct code that is rejected today
-
-These are mistakes in the compiler. If an error makes no sense to you, look here first:
-
-| What is rejected                                                                                                                                      | Until it is fixed                                             |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| A borrow from a `std::vector`, after the vector was passed as a `std::span<const T>` ([issue 100](https://github.com/weavefoundry/weavec/issues/100)) | Pass `std::as_const(v)`                                       |
-| The result of `m["key"]`, in a map whose keys and values have one type ([issue 101](https://github.com/weavefoundry/weavec/issues/101))               | Put the key in a local first                                  |
-| A vector of views or pointers, after `erase` or `insert` with an iterator ([issue 105](https://github.com/weavefoundry/weavec/issues/105))            | Use `std::erase_if`, or build a new vector                    |
-| A borrow from one member, after another changed under the same lock ([issue 106](https://github.com/weavefoundry/weavec/issues/106))                  | Put both in a struct, and change them in its member functions |
-| `return Error{…}` from a `std::variant` whose other type has a `std::span` of views ([issue 107](https://github.com/weavefoundry/weavec/issues/107))  | `result.emplace<Error>()`, then fill it in                    |
-| A second call on an object that refers to a class with a mutex or a callable ([issue 108](https://github.com/weavefoundry/weavec/issues/108))         | Pass the class as an argument, and not as a member            |
 
 ## Pointers with a length
 

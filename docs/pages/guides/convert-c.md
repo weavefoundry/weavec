@@ -2,12 +2,12 @@
 title: Convert existing C
 description: Take a C file from its first Safe C error to a clean audit, one step at a time, with a real leak found on the way.
 lead: Convert one file at a time. The program builds, runs and stays guarded the whole way, and you can stop whenever you like.
-keywords: [migrate, port, '--weavec-fix']
+keywords: [migrate, port, 'weavec fix']
 ---
 
 <!-- since 0.26.0 -->
 
-Version %VERSION% rejects more of the code on this page: there, every pointer you index needs a declared bound. The steps are the same, and the errors and counts you see will differ.
+Version %VERSION% does not have the `weavec` command, and does not write who owns what. There, check a file with `weavec-cc -fsyntax-only -fweavec-safe names.c`, and write the annotations yourself. It also wants a declared bound on every pointer you index.
 <!-- /since -->
 
 This guide converts a small file that collects names. It works, it is guarded, and it has a leak that no test has noticed:
@@ -67,66 +67,77 @@ int main(int argc, char **argv) {
 
 ## 1. Read the errors
 
-Check the file as safe code. This generates nothing, so it takes a moment:
+[`weavec check`](/reference/weavec/#weavec-check) checks a file as safe code. It builds nothing, so it takes a moment. The flags after `--` are those the file is compiled with, and there are none here:
 
 ```console run
-$ weavec-cc -fsyntax-only -fweavec-safe names.c 2>&1 | grep error:
+$ weavec check --limit=1 names.c --
 names.c:16:10: error: 'copy' owns a block and 'copy_text' does not return an owner [weavec-safe:owner-leak]
-names.c:22:27: error: 'names->data' is released by 'realloc' and is not an owner [weavec-safe:owner-source]
-names.c:27:3: error: 'data' goes out of scope while it may still own its block [weavec-safe:owner-leak]
-names.c:38:8: error: 'names->data' is released by 'free' and is not an owner [weavec-safe:owner-source]
-names.c:37:10: error: 'names->data[i]' is released by 'free' and is not an owner [weavec-safe:owner-source]
+   16 |   return copy;
+      |          ^
+names.c:11:14: note: fix (likely): declare it 'static char *WEAVEC_OWNED copy_text'; it returns a block that nothing else owns
+   11 | static char *copy_text(const char *text) {
+      |              ^
+
+weavec: 3 more causes (--limit=0 prints all)
+...
+weavec: 'weavec fix' can write 4 of them
+...
 ```
 
-Clang stops after 20 errors. `-ferror-limit=0` shows them all.
+In existing C, nearly all of the first errors are about ownership, because that is what C has no way to say. `WEAVEC_OWNED` says it: this pointer is responsible for its block. Each error has a note that says where it goes.
 
-In existing C, nearly all of the first errors are about ownership, because that is what C has no way to say. Each error comes with a note that says what to write.
+## 2. Let the compiler say who owns what
 
-## 2. Say who owns what
-
-Go through the declarations, not the code. For each pointer to heap memory, ask who frees it, and mark:
-
-- each struct field that is responsible for its block;
-- each result that the caller has to free;
-- each parameter that the function frees or keeps.
-
-Leave the rest alone. Here that comes to two declarations:
-
-```diff lang="c" title="names.c"
- #include <string.h>
-+#include <weavec.h>
-
- struct names {
--  char **data;
-+  char *WEAVEC_OWNED *WEAVEC_OWNED data;   // owns the array, and each name in it
-```
-
-```diff lang="c" title="names.c"
--static char *copy_text(const char *text) {
-+static char *WEAVEC_OWNED copy_text(const char *text) {
-```
-
-The first five errors are gone, and the compiler can now follow the blocks:
+[`weavec fix`](/reference/weavec/#weavec-fix) writes those changes, checks the file again, and goes on until there is nothing left to write. It edits your files, so commit first:
 
 ```console run
-$ weavec-cc -fsyntax-only -fweavec-safe names.c 2>&1 | grep error:
-names.c:40:1: error: 'names->data' is left moved when 'names_free' returns [weavec-safe:owner-moved]
-names.c:38:10: error: 'names->data[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]
-names.c:50:3: error: returning while 'names.data' may still own its block [weavec-safe:owner-leak]
-names.c:46:7: error: returning while 'names.data' may still own its block [weavec-safe:owner-leak]
+$ weavec fix names.c --
+weavec: fix: round 1: 3 edits in 1 file (0 certain, 3 likely); 3 errors after
+weavec: fix: round 2: 4 edits in 1 file (1 certain, 2 likely); no errors after
+weavec: fix: round 3: nothing to apply
+weavec: fix: marked 1 file WEAVEC_SAFE_FILE
+weavec: fix: 9 edits in 1 file; 5 errors before, 0 after
+...
 ```
 
-## 3. Fix what that shows
+It read who frees what, and wrote it down:
 
-The last error, on line 46, is the leak. When `names_add` fails, `main` returns and forgets every name it had added. An `owner-leak` or `owner-moved` in code that has always worked is often a real bug on an error path, so read each one before you write around it.
+```console run
+$ grep -n 'WEAVEC\|= NULL' names.c
+5:WEAVEC_SAFE_FILE
+8:  char *WEAVEC_OWNED *WEAVEC_OWNED data;
+13:static char *WEAVEC_OWNED copy_text(const char *text) {
+37:static void names_free(struct names *WEAVEC_DROPS names) {
+41:  names->data = NULL;
+```
 
-So `main` has to clean up on that path too:
+- `data` owns the array, and each name in it.
+- `copy_text` returns a block that its caller has to free.
+- `names_free` is `WEAVEC_DROPS`: it frees what is inside the struct, and leaves it null. That is why the compiler added a line that clears `data`.
+- `WEAVEC_SAFE_FILE` says that no error is left, and that from now on the file is always checked as safe code, whatever the command line says.
+
+Read what it wrote as you would a colleague's change. It is taken from what the code does, so if the code frees the wrong pointer, that is what it says.
+
+## 3. Look at what it changed
+
+Not every line it wrote is an annotation. Once the compiler could follow every block, it found one that nothing frees, and wrote this:
+
+```console run
+$ grep -n -B 2 'return 1' names.c
+46-  for (int i = 1; i < argc; i++)
+47-    if (names_add(&names, argv[i]))
+48:      { names_free(&names); return 1; }
+```
+
+When `names_add` failed, `main` returned and forgot every name it had added. An `owner-leak` or `owner-moved` in code that has always worked is often a real bug on an error path. `weavec fix` writes the release where nothing can still need the block, and leaves the others to you, so read them all.
+
+This one reads better when the clean-up is in one place:
 
 ```diff lang="c" title="names.c"
    struct names names = {0};
 -  for (int i = 1; i < argc; i++)
 -    if (names_add(&names, argv[i]))
--      return 1;
+-      { names_free(&names); return 1; }
 +  int failed = 0;
 +  for (int i = 1; i < argc && !failed; i++)
 +    failed = names_add(&names, argv[i]) != 0;
@@ -138,23 +149,7 @@ So `main` has to clean up on that path too:
  }
 ```
 
-The other three are about `names_free`. It frees the blocks but leaves their addresses behind, and nothing tells its caller that it frees them. Set the pointers to null, and mark the parameter `WEAVEC_DROPS`, which says that the function releases what is inside:
-
-```diff lang="c" title="names.c"
--static void names_free(struct names *names) {
--  for (size_t i = 0; i < names->length; i++)
-+static void names_free(struct names *WEAVEC_DROPS names) {
-+  for (size_t i = 0; i < names->length; i++) {
-     free(names->data[i]);
-+    names->data[i] = NULL;
-+  }
-   free(names->data);
-+  names->data = NULL;
-+  names->length = names->capacity = 0;
- }
-```
-
-Now it compiles as safe code, and runs as before:
+It compiles as safe code, and runs as before:
 
 ```console run
 $ weavec-cc -O2 -fweavec-safe names.c -o names
@@ -169,13 +164,13 @@ Nothing so far said how long `data` is. The program is safe without it, because 
 
 ```console run
 $ weavec-cc -c -fweavec-safe -Rpass=weavec-safe names.c 2>&1 | grep names_add
-names.c:32:10: remark: the bound of 'names->data' is found when 'names_add' runs; 'char *WEAVEC_OWNED *WEAVEC_COUNTED_BY(length) WEAVEC_OWNED data' compares with a count instead [-Rpass=weavec-safe]
+names.c:33:10: remark: the bound of 'names->data' is found when 'names_add' runs; 'char *WEAVEC_OWNED *WEAVEC_COUNTED_BY(length) WEAVEC_OWNED data' compares with a count instead [-Rpass=weavec-safe]
 ```
 
 Read a suggestion before you take it. This one says `length`, since that is what the loops compare with. But the block has room for `capacity` names, and `names_add` writes at `length`, so `capacity` is the right count:
 
 ```diff lang="c" title="names.c"
--  char *WEAVEC_OWNED *WEAVEC_OWNED data;   // owns the array, and each name in it
+-  char *WEAVEC_OWNED *WEAVEC_OWNED data;
 +  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) data;
 ```
 
@@ -189,28 +184,30 @@ Barbara
 Donald
 ```
 
-[`--weavec-fix-bounds`](/reference/cli/#--weavec-fix-bounds) writes the suggestions into your files. On its own it writes those that are certain. With `=likely` it writes guesses like this one too, so run the tests after it. A bound that is too small stops the program, and never makes it unsafe.
+[`weavec fix --bounds`](/reference/weavec/#weavec-fix) writes the suggestions into your files. On its own it writes those that are certain. With `=likely` it writes guesses like this one too, so run the tests after it. A bound that is too small stops the program, and never makes it unsafe.
 
 ## 5. Make it stay
 
-Put `WEAVEC_SAFE_FILE` below the includes, so that the file is always checked as safe code, whatever the command line says. Then test it [in a checked build](/guides/builds/), and read [its audit](/guides/audit/) to see what it trusts.
+`WEAVEC_SAFE_FILE` below the includes keeps the file safe. Test it [in a checked build](/guides/builds/), and read [its audit](/guides/audit/) to see what it trusts.
 
 ## A whole project
 
-Survey it first. A survey builds the program as usual, and writes down what the rules would have said:
+If the build writes a `compile_commands.json`, as CMake and Meson can, run the same two commands with no arguments: `weavec check`, then `weavec fix`. Both find the files and their flags there. With another build, let the build itself write down what the rules would have said, and give that to the commands:
 
 ```sh
 make CC=weavec-cc CFLAGS="-O2 -g -fweavec-safe-survey -fweavec-ledger=$PWD/ledger/"
-weavec-cc --weavec-audit ledger/
+weavec audit ledger/
 ```
 
-The audit lists the files closest to being safe, and the declarations behind the most errors. Then let the compiler write what it can. It edits your files, so commit first:
+The audit lists the files closest to being safe, and the declarations behind the most errors. Then let the compiler write what it can:
 
 ```sh
-weavec-cc --weavec-fix ledger/
+weavec fix ledger/
 ```
 
-It writes `WEAVEC_ESCAPES` on parameters a function keeps, `WEAVEC_LIFETIMEBOUND` on those it returns, and the tags of unions that are always read under a test. It marks each file with no errors left `WEAVEC_SAFE_FILE`. `--dry-run` shows the changes and writes none. Who owns what is up to you: it does not write `WEAVEC_OWNED`.
+Besides owners, it writes `WEAVEC_ESCAPES` on parameters a function keeps, `WEAVEC_LIFETIMEBOUND` on those it returns, and the tags of unions that are always read under a test. It marks each file with no errors left `WEAVEC_SAFE_FILE`. `--dry-run` shows the changes and writes none.
+
+The number of errors can go up. Once the compiler knows the owners, it follows them through code that it could say nothing about before.
 
 **Run the tests again after this.** `WEAVEC_ESCAPES` is a promise that callers have to keep, and guarded callers are only checked when they run. One that passes the address of a local now stops with [`stack-escape`](/reference/reports/#stack-escape), even if the local lives long enough.
 
@@ -220,15 +217,21 @@ Start with the files that the rest of the program is built on and that call litt
 
 **Inline assembly, `setjmp`, or a pointer from an integer.** Move it to a small `WEAVEC_GUARDED` function.
 
-**Ownership that depends on a flag, or a release through a back pointer.** Also a `WEAVEC_GUARDED` function. Keep it small, because the rest of the file trusts it.
+**Ownership that depends on a flag.** A flag in a local needs nothing: the compiler [follows it](/guides/safe-c/ownership/#a-flag-that-says-who-owns). A flag in a struct (`bool owned;` beside a pointer) is the tag of a [tagged union](/guides/safe-c/variants/) with an owner in one member and a reference in the other.
+
+**A function that takes a block, or fails.** `weavec fix` writes [`WEAVEC_OWNED_IF`](/guides/safe-c/ownership/#functions-that-can-fail) where the body shows which results mean which. If it offers to remove a release after a failed call as a choice, look at the function first: it may leave the block to you.
+
+**Reference counts.** `weavec fix` finds the member that counts, and marks it and every pointer that holds a share. What it leaves is worth a look: it is often a share that is never given up. See [blocks with several owners](/guides/safe-c/ownership/#blocks-with-several-owners).
+
+**Lists from `<sys/queue.h>`.** <!-- since 0.26.0 -->`weavec fix` includes [`<weavec/queue.h>`](/guides/safe-c/ownership/#the-lists-of-sysqueueh) in its place, or in place of your own copy. The macros are the same, and the lists own their nodes.<!-- /since -->
+
+**A release through a back pointer.** Move it to a small `WEAVEC_GUARDED` function, because the rest of the file trusts it.
 
 **Functions that edit a string in place.** Give them a counted buffer. A `WEAVEC_NULL_TERMINATED` string is read only.
 
-**An error that makes no sense.** A few correct patterns [are rejected today](/guides/safe-c/#correct-code-that-is-rejected-today). The list has a way around each.
+**An error that makes no sense.** Print its rule's page with `weavec explain <rule>`: it says what the rule protects, and how to write the code it accepts. If the code is right and there is no reasonable way to write it, [report it](/reference/troubleshooting/#report-a-problem).
 
-**An `init` function that sets each field to null.** It is `owner-leak`, because the struct might already own something. Write `= {0}` where the struct is defined, or have the function return the struct.
-
-**A block taken out of a field.** `struct node *n = list->head;` only borrows. Declare `n` as `WEAVEC_OWNED` and set `list->head` to null in the next statement.
+**A node that is freed alone.** `free(n)` in a `node_free` that leaves `n->next` is `owner-leak`, because the rest of the list would be lost. Free the rest first, or say that the caller has taken it out: `if (n->next) abort();`, which `weavec fix` writes where every caller has.
 
 **A header other compilers read.** `weavec.h` comes with WeaveC. Copy it into your project, or include it only when it is there:
 

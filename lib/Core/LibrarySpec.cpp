@@ -16,6 +16,7 @@
 #include "weavec/Core/LibrarySpec.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <limits>
 #include <set>
@@ -203,6 +204,53 @@ std::optional<std::int64_t> LibTerm::evaluate(const Values &values) const {
 
 const LibraryParam *LibraryEntry::param(unsigned index) const noexcept {
   return index < params.size() ? &params[index] : nullptr;
+}
+
+std::string_view LibraryEntry::releaser() const noexcept {
+  if (!releasedBy.empty())
+    return releasedBy;
+  for (const LibraryParam &param : params)
+    if (!param.releasedBy.empty())
+      return param.releasedBy;
+  return {};
+}
+
+std::optional<unsigned> LibraryEntry::firstWritten() const noexcept {
+  for (unsigned index = 0; index < params.size(); ++index)
+    if (params[index].type == LibraryParam::Type::Pointer &&
+        (params[index].access == LibraryParam::Access::Write ||
+         params[index].access == LibraryParam::Access::ReadWrite))
+      return index;
+  return std::nullopt;
+}
+
+std::optional<unsigned> LibraryEntry::stopsWithin() const noexcept {
+  if (result != Result::Int)
+    return std::nullopt;
+  const auto length = [](const LibTerm &term) -> std::optional<unsigned> {
+    return term.kind == LibTerm::Kind::StringLength
+               ? std::optional<unsigned>(term.arg)
+               : std::nullopt;
+  };
+  if (value) {
+    if (value->kind != LibTerm::Kind::Min)
+      return length(*value);
+    const std::optional<unsigned> first = length(value->operands[0]);
+    return first ? first : length(value->operands[1]);
+  }
+  // An integer result is where the scan stopped; with no `bytes` or `count`,
+  // it is the string's.
+  for (unsigned index = 0; index < params.size(); ++index)
+    if (params[index].scan && !params[index].bytes && !params[index].count)
+      return index;
+  return std::nullopt;
+}
+
+bool LibraryEntry::wrapperTakesLimit() const noexcept {
+  return (wrapper && wrapper->limit) ||
+         std::ranges::any_of(chk, [](const LibraryChk &each) {
+           return each.sizeArgument >= 0;
+         });
 }
 
 int LibraryMatch::rowArgument(unsigned callArgument) const noexcept {
@@ -546,21 +594,29 @@ private:
     }
     return text;
   }
-  std::optional<std::uint8_t> index(std::string_view what) {
+  std::optional<std::uint32_t> integer(std::string_view what,
+                                       std::uint32_t limit) {
     skipSpace();
     const std::size_t begin = pos;
-    unsigned value = 0;
-    while (pos < line->text.size() && isDigit(line->text[pos]) && value < 1000)
+    std::uint64_t value = 0;
+    while (pos < line->text.size() && isDigit(line->text[pos]) &&
+           value <= limit)
       value = (value * 10) + static_cast<unsigned>(line->text[pos++] - '0');
     if (pos == begin) {
       fail("expected " + std::string(what));
       return std::nullopt;
     }
-    if (value > 255) {
+    if (value > limit) {
       fail(std::string(what) + " out of range");
       return std::nullopt;
     }
-    return static_cast<std::uint8_t>(value);
+    return static_cast<std::uint32_t>(value);
+  }
+  std::optional<std::uint8_t> index(std::string_view what) {
+    const auto value = integer(what, 255);
+    if (!value)
+      return std::nullopt;
+    return static_cast<std::uint8_t>(*value);
   }
   std::optional<LibTerm> term(std::string_view where) {
     TermReader reader(line->text, pos);
@@ -581,13 +637,77 @@ private:
 
   bool parseEntry();
   bool parseClass(bool function);
+  std::optional<unsigned> namedArgument(const LibraryEntry &entry);
+  bool parseSpawn(LibraryEntry &entry);
+  bool parseThread(LibraryEntry &entry, const std::string &clause,
+                   LibThread::Does does);
   std::optional<LibraryParam> parseParam();
   bool parseResult(LibraryEntry &entry);
+  bool ownerCondition(LibraryParam &param);
+  bool parseRequests(LibraryEntry &entry);
   bool parseClause(LibraryEntry &entry, const std::string &clause);
   bool validateTerm(const LibraryEntry &entry, const LibTerm &value,
                     std::string_view where);
   bool validateEntry(const LibraryEntry &entry);
 };
+
+/// `(a1, w 0x5413: winsize, 0x5414: winsize)`.
+bool LibrarySpecParser::parseRequests(LibraryEntry &entry) {
+  if (!entry.requests.empty())
+    return fail("duplicate clause 'requests'");
+  if (!expect('(', "after 'requests'") || !accept('a'))
+    return fail("expected 'requests(aN, ...)'");
+  const auto argument = index("an argument index");
+  if (!argument || !entry.variadic || *argument >= entry.params.size())
+    return fail("'requests' names an argument of a variadic row");
+  entry.requestArgument = *argument;
+  while (accept(',')) {
+    LibraryEntry::Request request;
+    std::string number = word();
+    if (number == "w") {
+      request.writes = true;
+      number = word();
+    }
+    const bool hex = number.starts_with("0x");
+    const char *first = number.data() + (hex ? 2 : 0);
+    const char *last = number.data() + number.size();
+    const auto [end, problem] =
+        std::from_chars(first, last, request.number, hex ? 16 : 10);
+    if (problem != std::errc() || end != last)
+      return fail("expected a request's number, found '" + number + "'");
+    if (!expect(':', "after a request's number"))
+      return false;
+    auto type = name("the type of what the request is given");
+    if (!type)
+      return false;
+    request.type = std::move(*type);
+    entry.requests.push_back(std::move(request));
+  }
+  if (entry.requests.empty())
+    return fail("'requests' names no request");
+  return expect(')', "after 'requests(…'");
+}
+
+/// `== 0`, `>= 0`, and the function that releases the block, up to the `)`
+/// of `owner(`.
+bool LibrarySpecParser::ownerCondition(LibraryParam &param) {
+  skipSpace();
+  const std::string_view rest = std::string_view(line->text).substr(pos);
+  for (const std::string_view with : {"== 0", ">= 0"})
+    if (rest.starts_with(with)) {
+      param.ownerWith = with;
+      pos += with.size();
+    }
+  if (param.ownerWith.empty())
+    return fail("expected '== 0' or '>= 0' after 'owner('");
+  if (accept(',')) {
+    auto releases = name("the function that releases the block");
+    if (!releases)
+      return false;
+    param.releasedBy = std::move(*releases);
+  }
+  return expect(')', "after 'owner(== 0'");
+}
 
 std::optional<LibraryParam> LibrarySpecParser::parseParam() {
   LibraryParam param;
@@ -660,8 +780,19 @@ std::optional<LibraryParam> LibrarySpecParser::parseParam() {
       param.effect = LibraryParam::Effect::Realloc;
     } else if (flag == "owner") {
       param.owner = true;
+      if (accept('(') && !ownerCondition(param))
+        return std::nullopt;
     } else if (flag == "kept") {
       param.kept = true;
+    } else if (flag == "into") {
+      if (!expect('(', "after 'into'") || !accept('a')) {
+        fail("expected 'into(aN)'");
+        return std::nullopt;
+      }
+      const auto argument = index("an argument index");
+      if (!argument || !expect(')', "after 'into(aN'"))
+        return std::nullopt;
+      param.into = argument;
     } else {
       fail("unknown parameter flag '" + flag + "'");
       return std::nullopt;
@@ -708,22 +839,46 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
         return fail("duplicate result flag '" + flag + "'");
       if (flag == "owned") {
         entry.owned = true;
+        if (accept('(')) {
+          auto releases = name("the function that releases the block");
+          if (!releases || !expect(')', "after 'owned(NAME'"))
+            return false;
+          entry.releasedBy = std::move(*releases);
+        }
+      } else if (flag == "owned-if-null") {
+        if (!expect('(', "after 'owned-if-null'") || !accept('a'))
+          return fail("expected 'owned-if-null(aN)' after 'ptr:'");
+        const auto argument = index("an argument index");
+        if (!argument || !expect(')', "after 'owned-if-null(aN'"))
+          return false;
+        entry.ownedIfNull = argument;
       } else if (flag == "str") {
         entry.resultString = true;
       } else if (flag == "bytes") {
         entry.resultBytes = parenthesisedTerm("bytes");
         if (!entry.resultBytes)
           return false;
-      } else if (flag == "of") {
-        if (!expect('(', "after 'of'") || !accept('a'))
-          return fail("expected 'of(aN)' after 'ptr:'");
+      } else if (flag == "of" || flag == "is") {
+        if (!expect('(', "after '" + flag + "'") || !accept('a'))
+          return fail("expected '" + flag + "(aN)' after 'ptr:'");
         const auto argument = index("an argument index");
-        if (!argument || !expect(')', "after 'of(aN'"))
+        if (!argument || !expect(')', "after '" + flag + "(aN'"))
           return false;
         entry.resultOf = argument;
+        entry.resultIsArgument = flag == "is";
+      } else if (flag == "table") {
+        if (!expect('(', "after 'table'"))
+          return false;
+        const auto below = integer("the bytes before the table's zero", 65536);
+        if (!below || !expect(',', "after the bytes before the table's zero"))
+          return false;
+        const auto from = integer("the bytes from the table's zero on", 65536);
+        if (!from || !expect(')', "after 'table(M, N'"))
+          return false;
+        entry.resultTable = LibTable{.below = *below, .from = *from};
       } else {
-        return fail("expected 'owned', 'str', 'bytes(…)' or 'of(aN)' after "
-                    "'ptr:'");
+        return fail("expected 'owned', 'str', 'bytes(…)', 'of(aN)', "
+                    "'is(aN)' or 'table(M, N)' after 'ptr:'");
       }
     }
     if (entry.resultString && entry.resultBytes)
@@ -745,6 +900,83 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
   return true;
 }
 
+/// RFC 0067 §1: what `clause` says a function does with a lock or a thread.
+static std::optional<LibThread::Does> threadClause(std::string_view clause) {
+  using Does = LibThread::Does;
+  static constexpr std::array<std::pair<std::string_view, Does>, 9> Clauses{{
+      {"locks", Does::Locks},
+      {"trylocks", Does::TryLocks},
+      {"unlocks", Does::Unlocks},
+      {"waits", Does::Waits},
+      {"makeslock", Does::MakesLock},
+      {"joins", Does::Joins},
+      {"detaches", Does::Detaches},
+      {"quits", Does::Quits},
+      {"once", Does::Once},
+  }};
+  for (const auto &[name, does] : Clauses)
+    if (name == clause)
+      return does;
+  return std::nullopt;
+}
+
+std::optional<unsigned>
+LibrarySpecParser::namedArgument(const LibraryEntry &entry) {
+  const std::optional<LibTerm> named = term("argument");
+  if (!named)
+    return std::nullopt;
+  if (named->kind != LibTerm::Kind::Argument ||
+      named->arg >= entry.params.size()) {
+    fail("expected one of the row's arguments ('aN')");
+    return std::nullopt;
+  }
+  return named->arg;
+}
+
+/// `spawns`, or `spawns(aH, aF, aG)`.
+bool LibrarySpecParser::parseSpawn(LibraryEntry &entry) {
+  if (!accept('('))
+    return true;
+  const auto handle = namedArgument(entry);
+  if (!handle || !expect(',', "in 'spawns'"))
+    return false;
+  const auto function = namedArgument(entry);
+  if (!function || !expect(',', "in 'spawns'"))
+    return false;
+  const auto argument = namedArgument(entry);
+  if (!argument || !expect(')', "after 'spawns(…'"))
+    return false;
+  entry.spawn =
+      LibSpawn{.handle = *handle, .function = *function, .argument = *argument};
+  return true;
+}
+
+bool LibrarySpecParser::parseThread(LibraryEntry &entry,
+                                    const std::string &clause,
+                                    LibThread::Does does) {
+  if (entry.thread)
+    return fail("a row does one thing with a lock or a thread");
+  if (!expect('(', "after '" + clause + "'"))
+    return false;
+  const auto argument = namedArgument(entry);
+  if (!argument)
+    return false;
+  entry.thread = LibThread{.does = does, .argument = *argument};
+  if ((does == LibThread::Does::Locks || does == LibThread::Does::TryLocks) &&
+      accept(',')) {
+    if (word() != "shared")
+      return fail("expected 'shared'");
+    entry.thread->shared = true;
+  }
+  if (does == LibThread::Does::Joins && accept(',')) {
+    const auto result = namedArgument(entry);
+    if (!result)
+      return false;
+    entry.thread->result = result;
+  }
+  return expect(')', "after '" + clause + "(…'");
+}
+
 bool LibrarySpecParser::parseClause(LibraryEntry &entry,
                                     const std::string &clause) {
   if (clause == "wide") {
@@ -753,21 +985,29 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     entry.wide = true;
     return true;
   }
-  if (clause == "spawns" || clause == "unshared" || clause == "handler" ||
-      clause == "permutes") {
+  if (clause == "spawns" || clause == "unshared" || clause == "handler") {
     bool *chosen = &entry.handler;
     if (clause == "spawns")
       chosen = &entry.spawns;
     else if (clause == "unshared")
       chosen = &entry.unshared;
-    else if (clause == "permutes")
-      chosen = &entry.permutes;
     bool &flag = *chosen;
     if (flag)
       return fail("duplicate clause '" + clause + "'");
     flag = true;
-    return true;
+    if (entry.unshared && clause == "unshared" && accept('(')) {
+      do {
+        const auto part = name("the name of what is used instead");
+        if (!part)
+          return false;
+        entry.unsharedForm += (entry.unsharedForm.empty() ? "" : "::") + *part;
+      } while (accept("::"));
+      return expect(')', "after 'unshared(NAME'");
+    }
+    return clause != "spawns" || parseSpawn(entry);
   }
+  if (const std::optional<LibThread::Does> does = threadClause(clause))
+    return parseThread(entry, clause, *does);
   if (clause == "exits" || clause == "unwinds") {
     if (entry.exits || entry.unwinds)
       return fail("a row has at most one of 'exits' and 'unwinds'");
@@ -818,8 +1058,10 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     if (!entryPoint || !expect(',', "in 'typed'"))
       return false;
     if (*entryPoint != "take" && *entryPoint != "calloc_typed" &&
-        *entryPoint != "realloc_typed" && *entryPoint != "give")
-      return fail("'typed' names take, calloc_typed, realloc_typed or give");
+        *entryPoint != "realloc_typed" && *entryPoint != "strdup_typed" &&
+        *entryPoint != "strndup_typed" && *entryPoint != "give")
+      return fail("'typed' names take, calloc_typed, realloc_typed, "
+                  "strdup_typed, strndup_typed or give");
     // RFC 0055 §7: a typed release takes the block its first argument
     // releases; an allocation gives an owner.
     if (*entryPoint == "give"
@@ -855,11 +1097,30 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     entry.wrapper = LibWrapper{.name = std::move(*wrapped), .limit = limit};
     return true;
   }
+  if (clause == "requests")
+    return parseRequests(entry);
   if (clause == "fills") {
     if (entry.fills)
       return fail("duplicate clause 'fills'");
     entry.fills = parenthesisedTerm("fills");
     return entry.fills.has_value();
+  }
+  if (clause == "permutes") {
+    if (entry.permutes)
+      return fail("duplicate clause 'permutes'");
+    entry.permutes = parenthesisedTerm("permutes");
+    return entry.permutes.has_value();
+  }
+  if (clause == "copies") {
+    if (entry.copies)
+      return fail("duplicate clause 'copies'");
+    const std::optional<LibTerm> from = parenthesisedTerm("copies");
+    if (!from)
+      return false;
+    if (from->kind != LibTerm::Kind::Argument)
+      return fail("'copies' names an argument");
+    entry.copies = from->arg;
+    return true;
   }
   if (clause == "chk") {
     if (!expect('(', "after 'chk'"))
@@ -961,16 +1222,37 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
        entry.params[*entry.resultOf].type != LibraryParam::Type::Pointer))
     return fail("'ptr:of(a" + std::to_string(*entry.resultOf) +
                 ")' names no pointer parameter");
+  for (const LibraryParam &param : entry.params)
+    if (param.into &&
+        ((param.access != LibraryParam::Access::Write &&
+          param.access != LibraryParam::Access::ReadWrite) ||
+         *param.into >= entry.params.size() ||
+         entry.params[*param.into].type != LibraryParam::Type::Pointer))
+      return fail("'into(a" + std::to_string(*param.into) +
+                  ")' needs a written parameter and names a pointer one");
   if (entry.fills && !validateTerm(entry, *entry.fills, "'fills'"))
     return false;
-  if ((entry.fills || entry.permutes) &&
+  if (entry.permutes && !validateTerm(entry, *entry.permutes, "'permutes'"))
+    return false;
+  if (entry.copies &&
+      (*entry.copies >= entry.params.size() ||
+       entry.params[*entry.copies].type != LibraryParam::Type::Pointer ||
+       entry.params[*entry.copies].access != LibraryParam::Access::Read))
+    return fail("'copies(a" + std::to_string(*entry.copies) +
+                ")' names no pointer the call reads through");
+  if ((entry.fills || entry.permutes || entry.copies) &&
       std::ranges::none_of(entry.params, [](const LibraryParam &param) {
         return param.type == LibraryParam::Type::Pointer &&
                (param.access == LibraryParam::Access::Write ||
                 param.access == LibraryParam::Access::ReadWrite);
-      }))
-    return fail(std::string(entry.fills ? "'fills'" : "'permutes'") +
-                " needs a written argument");
+      })) {
+    std::string clause = "'copies'";
+    if (entry.fills)
+      clause = "'fills'";
+    else if (entry.permutes)
+      clause = "'permutes'";
+    return fail(clause + " needs a written argument");
+  }
   for (const LibDisjoint &disjoint : entry.disjoint)
     if (disjoint.first >= entry.params.size() ||
         disjoint.second >= entry.params.size() ||
@@ -1013,7 +1295,8 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
 
 /// RFC 0044 §2, §5, RFC 0046 §1: `class NAME : erased;`, `class NAME :
 /// resets(f, g);` and the other class clauses, NAME qualified with `::`;
-/// `function NAME : spawns;` and `: fresh;`.
+/// `function NAME : spawns;`, `: fresh`, `: makes`, `: reads`, `: moves`,
+/// `: writes`, `: fills`, `: locks`, `: reaches` and `: swaps`.
 bool LibrarySpecParser::parseClass(bool function) {
   std::string qualified;
   do {
@@ -1028,12 +1311,22 @@ bool LibrarySpecParser::parseClass(bool function) {
   do {
     std::string clause = word();
     if (function) {
-      if (clause != "spawns" && clause != "fresh")
-        return fail("expected 'spawns' or 'fresh'");
+      if (clause != "spawns" && clause != "fresh" && clause != "makes" &&
+          clause != "reads" && clause != "moves" && clause != "writes" &&
+          clause != "fills" && clause != "locks" && clause != "reaches" &&
+          clause != "swaps" && clause != "signal-safe")
+        return fail("expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
+                    "'writes', 'fills', 'locks', 'reaches', 'swaps' or "
+                    "'signal-safe'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
-               clause == "lock" || clause == "shareable" ||
-               clause == "spawns" || clause == "checked") {
+               clause == "lock" || clause == "reenters" ||
+               clause == "shareable" || clause == "unsynchronized" ||
+               clause == "spawns" || clause == "checked" ||
+               clause == "inserts" || clause == "caches" ||
+               clause == "flattens" || clause == "apart" ||
+               clause == "nullable" || clause == "deferred" ||
+               clause == "consumes" || clause == "cut" || clause == "values") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1075,23 +1368,33 @@ bool LibrarySpecParser::parseClass(bool function) {
                                         .ended = clause == "ended"});
     } else if (clause == "resets" || clause == "joins" ||
                clause == "detaches" || clause == "locks" || clause == "makes" ||
-               clause == "strings") {
+               clause == "moves" || clause == "takes" || clause == "strings" ||
+               clause == "adds" || clause == "rehashes" || clause == "holds") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {
         auto member = name("a member function's name");
         if (!member)
           return false;
+        if (*member == "operator") {
+          if (!expect('[', "after 'operator'") ||
+              !expect(']', "after 'operator['"))
+            return false;
+          *member += "[]";
+        }
         spec.members.emplace(qualified, clause, std::move(*member));
       } while (accept(','));
       if (!expect(')', "after the member functions"))
         return false;
     } else {
-      return fail("expected 'erased', 'shared', 'thread', 'lock', 'guard', "
-                  "'shareable', 'checked', 'resets(...)', 'joins(...)', "
-                  "'detaches(...)', "
-                  "'locks(...)', 'makes(...)', 'counts(...)', 'counted(...)', "
-                  "'ended(...)' or 'strings(...)'");
+      return fail(
+          "expected 'erased', 'shared', 'thread', 'lock', 'reenters', 'guard', "
+          "'shareable', 'checked', 'inserts', 'caches', 'flattens', 'apart', "
+          "'nullable', 'deferred', 'consumes', 'cut', 'values', "
+          "'resets(...)', 'joins(...)', 'detaches(...)', 'locks(...)', "
+          "'makes(...)', 'moves(...)', 'takes(...)', 'counts(...)', "
+          "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)', "
+          "'rehashes(...)' or 'holds(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())
@@ -1122,6 +1425,23 @@ bool LibrarySpecParser::parseEntry() {
       return fail("expected 'handle', 'str', 'strings' or 'object'");
     if (!spec.globals.emplace(*global, kind).second)
       return fail("two rows for the global");
+    if (!expect(';', "at the end of the entry") || !atEnd())
+      return fail("unexpected text after the entry");
+    entryName.clear();
+    return true;
+  }
+  // RFC 0067 §1: `type NAME : lock;` and the other kinds, for a type of the C
+  // library that a program names by a typedef.
+  if (*rowName == "type" && !accept('(')) {
+    auto type = name("a type's name");
+    if (!type || !expect(':', "after the name"))
+      return false;
+    entryName = *type;
+    const std::string kind = word();
+    if (kind != "lock" && kind != "shareable" && kind != "thread")
+      return fail("expected 'lock', 'shareable' or 'thread'");
+    if (!spec.types.emplace(*type, kind).second)
+      return fail("two rows for the type");
     if (!expect(';', "at the end of the entry") || !atEnd())
       return fail("unexpected text after the entry");
     entryName.clear();
@@ -1248,6 +1568,13 @@ std::optional<std::string_view>
 LibrarySpec::global(std::string_view name) const {
   const auto found = globals.find(name);
   if (found == globals.end())
+    return std::nullopt;
+  return found->second;
+}
+
+std::optional<std::string_view> LibrarySpec::type(std::string_view name) const {
+  const auto found = types.find(name);
+  if (found == types.end())
     return std::nullopt;
   return found->second;
 }

@@ -30,8 +30,8 @@ import tempfile
 
 DOCS = Path(__file__).resolve().parent.parent
 RULES = DOCS.parent / "resources" / "safe" / "rules.md"
-C_HEADERS = ("weavec.h", "signal.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h",
-             "string.h")
+C_HEADERS = ("weavec.h", "pthread.h", "signal.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h",
+             "stdlib.h", "string.h")
 CXX_HEADERS = ("weavec.h", "algorithm", "array", "atomic", "bit", "condition_variable", "csignal",
                "signal.h", "cstdarg", "cstdint", "deque", "cstdio", "cstdlib", "cstring",
                "functional", "future", "initializer_list", "map", "memory", "mutex", "optional",

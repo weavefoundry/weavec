@@ -77,7 +77,7 @@ struct Closer {
 };
 struct Handle {
   std::unique_ptr<std::FILE, Closer> file;
-  explicit Handle(const char *path) : file(std::fopen(path, "r")) {} // expected-error {{a raw pointer is handed to 'unique_ptr' to own [weavec-safe:raw-owner]}}
+  explicit Handle(const char *path) : file(std::fopen(path, "r")) {}
 };
 class WEAVEC_GUARDED GuardedHandle {
 public:

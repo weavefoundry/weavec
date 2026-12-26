@@ -218,20 +218,23 @@ static size_t storeEntries;
 
 unsigned weavecRtHeapStacks = WeavecRtHeapFrames;
 
-/* Whether WEAVEC_RT_HEAP_STACKS set the depth (RFC 0042 section 9: a typed
- * program's default does not override it). */
-static int heapStacksSet;
+/* (RFC 0042 section 9: a typed program's default does not override it.) */
+int weavecRtHeapStacksSet;
 
 void __weavec_rt_typed_program(void) {
   weavecRtTypedProgram = 1;
-  if (!heapStacksSet)
+  if (!weavecRtHeapStacksSet)
     weavecRtHeapStacks = 0;
 }
 
+int weavecRtLeaks;
+
 /* WEAVEC_RT_HEAP_STACKS=<frames> (0: none), read before the program's
- * constructors. */
+ * constructors. RFC 0065: WEAVEC_RT_LEAKS=1 needs them, in a typed program
+ * too. */
 __attribute__((constructor(101))) static void readStackSettings(void) {
   const char *value = getenv("WEAVEC_RT_HEAP_STACKS");
+  const char *leaks = getenv("WEAVEC_RT_LEAKS");
 #if defined(__APPLE__)
   if (pthread_key_create(&threadKey, NULL) == 0)
     __atomic_store_n(&threadKeyReady, 1, __ATOMIC_RELEASE);
@@ -239,9 +242,16 @@ __attribute__((constructor(101))) static void readStackSettings(void) {
   (void)weavecRtThread();
   if (value != NULL && *value >= '0' && *value <= '9') {
     const unsigned long frames = strtoul(value, NULL, 10);
-    heapStacksSet = 1;
+    weavecRtHeapStacksSet = 1;
     weavecRtHeapStacks = frames < WeavecRtHeapFramesMax ? (unsigned)frames
                                                         : WeavecRtHeapFramesMax;
+  }
+  if (leaks != NULL && strcmp(leaks, "1") == 0) {
+    weavecRtLeaks = 1;
+    /* (From here: Darwin runs the files' constructors in no other order than
+     * the one they were linked in, whatever their priorities.) */
+    weavecRtReadyLeaks();
+    weavecRtHeapStacksSet = 1;
   }
   (void)inRuntime(0);
 }

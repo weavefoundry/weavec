@@ -7,6 +7,7 @@
 
 # The entry points of weavec_rt.h.
 __weavec_rt_accept
+__weavec_rt_add_leads
 __weavec_rt_alloc
 __weavec_rt_alloc_typed
 __weavec_rt_alloca_poison
@@ -30,6 +31,7 @@ __weavec_rt_delete_array_sized_at
 __weavec_rt_delete_at
 __weavec_rt_delete_sized_at
 __weavec_rt_dirname_r
+__weavec_rt_divides
 __weavec_rt_division
 __weavec_rt_dprintf
 __weavec_rt_escape_check
@@ -41,6 +43,9 @@ __weavec_rt_foreign_before
 __weavec_rt_found_fail
 __weavec_rt_fprintf
 __weavec_rt_frame_escape
+__weavec_rt_lend_union
+__weavec_rt_lent_check
+__weavec_rt_local_escape
 __weavec_rt_frame_pop
 __weavec_rt_frame_push
 __weavec_rt_frame_shadow
@@ -64,22 +69,28 @@ __weavec_rt_gmtime_r
 __weavec_rt_guard
 __weavec_rt_guard_jump
 __weavec_rt_heap
+__weavec_rt_held
 __weavec_rt_if_indextoname
 __weavec_rt_inet_ntop
 __weavec_rt_inet_pton
 __weavec_rt_jump
 __weavec_rt_landed
+__weavec_rt_leads
 __weavec_rt_libcpp_verbose_abort
 __weavec_rt_library_assertion
 __weavec_rt_limit_fail
+__weavec_rt_link_fail
 __weavec_rt_localtime_r
 __weavec_rt_lstat
 __weavec_rt_missing_return
 __weavec_rt_mmap
 __weavec_rt_munmap
 __weavec_rt_new_typed
+__weavec_rt_not_alone
+__weavec_rt_parts
 __weavec_rt_note_type
 __weavec_rt_null
+__weavec_rt_opens
 __weavec_rt_overlap
 __weavec_rt_preadv
 __weavec_rt_printf
@@ -95,6 +106,7 @@ __weavec_rt_reallocf_at
 __weavec_rt_realpath
 __weavec_rt_recvfrom
 __weavec_rt_recvmsg
+__weavec_rt_running
 __weavec_rt_scanf
 __weavec_rt_sendmsg
 __weavec_rt_shadow
@@ -110,10 +122,12 @@ __weavec_rt_strcasecmp
 __weavec_rt_strcat
 __weavec_rt_strcmp
 __weavec_rt_strcpy
+__weavec_rt_strdup_typed
 __weavec_rt_string_entry
 __weavec_rt_strlen
 __weavec_rt_strncasecmp
 __weavec_rt_strncmp
+__weavec_rt_strndup_typed
 __weavec_rt_strtod
 __weavec_rt_strtof
 __weavec_rt_strtoimax
@@ -145,6 +159,7 @@ __weavec_rt_vsprintf
 __weavec_rt_vsscanf
 __weavec_rt_wcslen
 __weavec_rt_writev
+__weavec_rt_written
 
 # AddressSanitizer's, LeakSanitizer's and UBSan's interfaces
 # (weavec_asan.c, weavec_guard.c).
@@ -182,6 +197,12 @@ __ubsan_handle_out_of_bounds_abort
 
 # RFC 0051 section 7: every thread's alternate signal stack (weavec_report.c).
 pthread_create linux
+thrd_create linux
+
+# RFC 0067 section 6: what a thread is given (weavec_threads.c).
+__weavec_rt_lend
+__weavec_rt_lent
+__weavec_rt_joined
 
 # The allocator (weavec_malloc.c).
 aligned_alloc

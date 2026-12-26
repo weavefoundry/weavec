@@ -37,7 +37,7 @@ Keeping them costs a program that allocates constantly some CPU time, so `0` is 
 
 ### `WEAVEC_RT_SYMBOLIZE`
 
-`WEAVEC_RT_SYMBOLIZE=0` leaves addresses in a report as a module and an offset. `weavec-cc --weavec-symbolize <log>` can name them later. A set-user-ID program always does this.
+`WEAVEC_RT_SYMBOLIZE=0` leaves addresses in a report as a module and an offset. `weavec symbolize <log>` can name them later. A set-user-ID program always does this.
 
 ### `WEAVEC_RT_SYMBOLIZER`
 
@@ -71,6 +71,29 @@ Keeping them costs a program that allocates constantly some CPU time, so `0` is 
 
 `WEAVEC_RT_FAULTS=0` installs no handlers for `SIGSEGV` and `SIGBUS`, so there are no `memory-fault` reports.
 
+### `WEAVEC_RT_LEAKS`
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have this variable.
+
+<!-- /since -->
+
+`WEAVEC_RT_LEAKS=1` reports, when the program ends, each heap block that was not freed and that nothing points to any more, by the place that allocated it. If there is one, the program exits with status 23 in place of its own:
+
+```text
+weavec: leak at todo.c:27:14: 2 blocks (12 bytes) are never released
+    #0 0x55d0c1a2f1c4 in xstrdup todo.c:27:14
+    #1 0x55d0c1a2f3f0 in todo_add todo.c:44:15
+    #2 0x55d0c1a2f8a1 in main todo.c:80:3
+weavec: summary: leak at todo.c:27:14 in xstrdup (thread T0)
+weavec: 2 blocks (12 bytes) leaked, from 1 place
+```
+
+A block that a global, a local of a running function or another reachable block points to is not a leak. So a program that ends with `exit(1)` from the middle of its work, or that keeps a table until the end, reports nothing for them. A program that a signal or a report ends is not checked.
+
+This is for tests: the program keeps a stack for each allocation, and safe code's [fast allocator](/guides/builds/) is off. `__lsan_ignore_object(p)`, from `<sanitizer/lsan_interface.h>`, says that a block is meant to stay, and so does [`weavec_leak(p)`](/guides/safe-c/ownership/#blocks-that-live-until-the-program-ends). `__lsan_disable()`, `__lsan_enable()` and `__lsan_do_recoverable_leak_check()` do what they do under LeakSanitizer.
+
 ## When a sweep runs
 
 A freed block is reused once a _sweep_ finds no pointer to it. A sweep stops the program's threads, looks through their registers and stacks, the program's writable memory and every live heap block, and returns the freed blocks that nothing points to. Blocks something still points to wait for a later one.
@@ -97,18 +120,19 @@ weavec: runtime: 4 stacks recorded (0 KiB)
 weavec: runtime: 1 MiB of writable memory the runtime does not track (mappings the program or its libraries made: objects an allocator of their own carves from them are not checked)
 ```
 
-| Counter                       | Tells you                                                                                                                               |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| recycled slots                | Freed blocks that a sweep cleared for reuse                                                                                             |
-| slow guards                   | Guards the inline check could not decide, each of which took a call. Compare it between runs                                            |
-| range guards, string guards   | Checks of a run of memory or of a string                                                                                                |
-| sweeps took …                 | The total and longest pause                                                                                                             |
-| the last retained …           | Freed blocks something still points to. A number that grows is memory held by stale pointers                                            |
-| at most … waiting for a sweep | The memory that delayed reuse cost                                                                                                      |
-| does not track                | Memory the program mapped itself. A large number means it has an allocator of its own, whose objects are not checked against each other |
-| pools, typed allocations      | [Fast safe code's](/guides/builds/) allocations                                                                                         |
-| typed releases referenced     | Safe code's freed blocks that another object still pointed to, so they had to wait for a sweep                                          |
-| bounds found                  | How often safe code looked up [the bound of a pointer](/guides/safe-c/bounds/) that declares none, with the places that asked most      |
+| Counter                                       | Tells you                                                                                                                               |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| recycled slots                                | Freed blocks that a sweep cleared for reuse                                                                                             |
+| slow guards                                   | Guards the inline check could not decide, each of which took a call. Compare it between runs                                            |
+| range guards, string guards                   | Checks of a run of memory or of a string                                                                                                |
+| sweeps took …                                 | The total and longest pause                                                                                                             |
+| the last retained …                           | Freed blocks something still points to. A number that grows is memory held by stale pointers                                            |
+| at most … waiting for a sweep                 | The memory that delayed reuse cost                                                                                                      |
+| does not track                                | Memory the program mapped itself. A large number means it has an allocator of its own, whose objects are not checked against each other |
+| pools, typed allocations                      | [Fast safe code's](/guides/builds/) allocations                                                                                         |
+| typed releases referenced                     | Safe code's freed blocks that another object still pointed to, so they had to wait for a sweep                                          |
+| typed releases that a caller's borrow may see | Safe code's freed blocks of a type that a function further up still held a pointer to, so they had to wait for a sweep                  |
+| bounds found                                  | How often safe code looked up [the bound of a pointer](/guides/safe-c/bounds/) that declares none, with the places that asked most      |
 
 The counters are not synchronized between threads, so treat them as estimates. In a program with fast safe code, counting also turns off its shortest allocation paths.
 

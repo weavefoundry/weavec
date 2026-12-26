@@ -510,7 +510,7 @@ So that a row can say what a contract can:
 - the term `*aN`: the integer argument `N` points to, read before the call,
   of the width the parameter's `bytes(W)` gives;
 - results `ptr:str`, `ptr:bytes(t)` and `ptr:of(aN)`: a string, `t` bytes,
-  a borrow of argument `N`;
+  a borrow of argument `N` (amendment 25 adds `ptr:table(M, N)`);
 - the parameter flag `kept`: the callee keeps the pointer (`WEAVEC_ESCAPES`
   to the rules);
 - the parameter access `handle`: no byte of the caller's is accessed, and
@@ -528,8 +528,8 @@ pointer crosses that ISO C's library declares, and that the POSIX headers
 the table already covers declare, on the two platforms. Most are one
 handle (`fclose (handle) -> int;`). `scripts/check-table.py` compares the
 table with the declarations of the platform's headers and lists what has
-no row; the hygiene gate runs it. `ioctl` and `syscall` stay absent
-(§3.6). Each new row has its unit test, as rule 9 requires.
+no row; the hygiene gate runs it. `syscall` stays absent (§3.6; `ioctl`:
+amendment 26). Each new row has its unit test, as rule 9 requires.
 
 ### 5. At the call
 
@@ -1262,6 +1262,35 @@ building it and from what S0 and the gates found. They override the body.
     records' reader skips the padding a partial link puts between its
     inputs' sections; the Linux run of `test/Driver/foreign-link.c` found
     both.
+25. **A pointer into a table of the library's** (§4.2; issue 110). glibc's
+    macros of `<ctype.h>` index a table from what `__ctype_b_loc` points to:
+    `(*__ctype_b_loc())[c]`, with an entry for each of -128 to 255. No
+    declaration of the program's bounds the pointer they load, so RFC 0056
+    asked the records for its bound; the table is in the library's
+    read-only data, which has none, so it was one entry long and every
+    `isspace` of a safe function stopped. A row's result may now be
+    `ptr:table(M, N)`: it points to a pointer into a table of the library's
+    that has `M` bytes before what it points to and `N` from there on.
+    `__ctype_b_loc` is `table(256, 512)`, `__ctype_tolower_loc` and
+    `__ctype_toupper_loc` `table(512, 1024)`. A pointer safe code loads from
+    such a result has those bounds (`libraryTable`, GuardSafe.cpp), so an
+    index is compared with them like any other and one outside the table
+    stops, where glibc itself reads past it. Test: `test/Guards/ctype.c`.
+26. **Requests** (§3.6). Every program that draws on a terminal asks for its
+    size with `ioctl(fd, TIOCGWINSZ, &size)`, and that was an error with no
+    way out but an exempt function. What a pointer through `...` is does have
+    an answer where the request is a constant: a row may say
+    `requests(aN, w 0x5413: winsize, 0x5421: int, …)`, the numbers that
+    argument N may be, the type of the object the pointer is then to, and
+    whether the call writes it. `ioctl` has a row for the requests of
+    terminals and sockets, and `fcntl` one for record locks, with the numbers
+    of both platforms in one list, as no number means two things. The type is
+    compared when the unit compiles (a `struct` of that name from a system
+    header, or `int`), an object of `const` is not written, and the guard
+    passes check that the object is there as they do for any argument. A
+    request that is not a constant, or that no row names, stays an error,
+    whose note says which types have a contract. Tests:
+    `test/Safe/foreign-request.c`, `test/Guards/foreign-request.c`.
 
 ## Measured gates
 

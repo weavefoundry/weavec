@@ -71,10 +71,10 @@ If your own frames have no lines:
 - On a machine without the toolchain, the runtime has nothing to look the lines up with. Save the report and name the frames later, where the same binaries and the toolchain are:
 
   ```sh
-  weavec-cc --weavec-symbolize report.log
+  weavec symbolize report.log
   ```
 
-If a heap report says a stack was `not recorded`, stacks are turned off, or the program has safe code. Run it with `WEAVEC_RT_HEAP_STACKS=8`.
+If a heap report says a stack was `not recorded`, the program has safe code, or stacks are turned off. Run it with `WEAVEC_RT_HEAP_STACKS=8`.
 
 ## In a debugger
 

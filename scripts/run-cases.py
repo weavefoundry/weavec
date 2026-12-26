@@ -60,7 +60,7 @@ RESOURCE_INCLUDE = ROOT / "resources" / "include"
 # ---------------------------------------------------------------------------
 
 # The `version` of the enforcement ledger this runner reads.
-LEDGER_VERSION = 18
+LEDGER_VERSION = 19
 # Run-time report kinds (runtime/weavec_report.c).
 KINDS = (
     "heap-buffer-overflow", "heap-use-after-free", "stack-buffer-overflow",
@@ -74,7 +74,10 @@ KINDS = (
     "unreachable", "missing-return", "division-by-zero", "division-overflow",
     "stack-exhaustion",
     # RFC 0054: one of several types, checked where it is chosen.
-    "bad-cast", "union-member",
+    "bad-cast", "union-member", "owner-leak", "owner-count",
+    "release-while-shared", "use-while-shared", "overlap-while-shared",
+    # RFC 0065: under WEAVEC_RT_LEAKS=1, when the program ends.
+    "leak",
     # RFC 0057 section 6: a foreign function wrote past what its contract gives.
     "foreign-overflow",
     # RFC 0058 section 8: verify found a reference stored with no mark.

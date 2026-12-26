@@ -74,7 +74,7 @@ public:
     return first.size(); // expected-error {{'first' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}}
   }
   void deferred() {
-    std::unique_lock lock(mu_, std::defer_lock); // expected-error {{a guard constructed with a tag or from another guard is not followed by the rules [weavec-safe:not-modeled]}}
+    std::unique_lock lock(mu_, std::adopt_lock); // expected-error {{a guard constructed with a tag or from another guard is not followed by the rules [weavec-safe:not-modeled]}}
   }
   void otherQueue(Queue &other) {
     const std::lock_guard lock(other.mu_);
@@ -164,5 +164,43 @@ public:
     const std::lock_guard lock(p->mu_);
     std::swap(p, q);
     p->value_ += 1; // expected-error {{'value_' is reached through an expression the rules do not follow to its lock [weavec-safe:lock-held]}}
+  }
+};
+
+// A borrow from one member is ended by a change of that member, or of the
+// whole object, and not by a change of another under the same lock.
+class Sessions {
+  struct Session {
+    std::string user;
+  };
+  mutable std::mutex mu_;
+  std::map<int, Session> sessions_;
+  std::map<std::string, int> byUser_;
+
+public:
+  bool rename(int id, const std::string &name) {
+    const std::scoped_lock lock(mu_);
+    const auto it = sessions_.find(id);
+    if (it == sessions_.end())
+      return false;
+    byUser_.erase(it->second.user);
+    byUser_.emplace(name, id);
+    it->second.user = name;
+    return true;
+  }
+  void both(int id) {
+    const std::scoped_lock lock(mu_);
+    Session &session = sessions_[id];
+    byUser_.clear();
+    session.user = "a";
+    sessions_.erase(id);
+    session.user = "b"; // expected-error {{'session' points into 'sessions_', which 'erase' may have changed [weavec-safe:stale-borrow]}}
+  }
+  void released(int id) {
+    std::unique_lock lock(mu_);
+    Session &session = sessions_[id];
+    byUser_.clear();
+    lock.unlock();
+    session.user = "a"; // expected-error {{'session' was taken under the lock 'lock', which was released here [weavec-safe:stale-borrow]}}
   }
 };

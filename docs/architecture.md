@@ -292,7 +292,7 @@ Some calls cannot be checked from their arguments alone. A row's `wrapper(NAME)`
 | `strcmp`, `strncmp`, `strcasecmp`, `strncasecmp` | Only the bytes the call read, up to where it stopped |
 | `strtol` to `strtold`, `atoi` and the other number parsers | The bytes the library read, after the call |
 | `free`, `realloc`, `operator delete` | Nothing more: they pass the call's place on to the allocator, for its report |
-| `mmap`, `munmap` | Nothing: they clear the shadow of what they map |
+| `mmap`, `munmap` | That what is unmapped is no memory of the heap. They clear the shadow of what they map |
 
 `GuardExpand` redirects the ones that write through no pointer, late, so that the optimizer can still fold a `strcmp` of constants.
 
@@ -310,15 +310,25 @@ Design: [RFC 0035](rfcs/0035-guard-by-default.md) §2.6 and amendment 8.
 
 A function marked `WEAVEC_SAFE`, and every function of a unit compiled with `-fweavec-safe`, is _safe_. The rules check it when it compiles, and its guards become cheaper checks. [Safe C](/guides/safe-c/) and [Safe C++](/guides/safe-cxx/) describe the language; this is how it is built.
 
-`createSafeChecker` (`lib/Frontend/SafeCheck.cpp`) adds a consumer of the AST that runs before code is made, and under `-fsyntax-only` too. Each error ends in `[weavec-safe:<rule>]`. The rules' pages, [`resources/safe/rules.md`](../resources/safe/rules.md), are embedded in the compiler for `--weavec-explain`.
+`createSafeChecker` (`lib/Frontend/SafeCheck.cpp`) adds a consumer of the AST that runs before code is made, and under `-fsyntax-only` too. Each error ends in `[weavec-safe:<rule>]`. The rules' pages, [`resources/safe/rules.md`](../resources/safe/rules.md), are embedded in the compiler for `weavec explain`.
 
 ### The rules of Safe C
 
 `SafeCheck.cpp` has the rules about bounds and types. It also writes each pointer field's bound and kind (owner, reference or borrowed) where the passes and the ledger can read them.
 
-`checkOwnership` (`SafeOwnership.cpp`) has the rules about owners. It is one forward dataflow over Clang's control-flow graph of the function. For each owner the function names it knows whether it is null, holds a block, or was moved, in part or whole. For each borrow in a local, it knows the owner it points into.
+`checkOwnership` (`SafeOwnership.cpp`) has the rules about owners. It is one forward dataflow over Clang's control-flow graph of the function. For each owner the function names it knows whether it is null, holds a block, or was moved, in part or whole. For each borrow in a local, it knows the owner it points into. Of a struct that counts its owners (`SafeCounts.cpp`), an owner is one share of the block, and the dataflow knows how many shares the function has counted that no owner took yet.
 
 Design: [RFC 0041](rfcs/0041-safe-c.md), [RFC 0042](rfcs/0042-typed-memory.md), [RFC 0043](rfcs/0043-ownership.md).
+
+### Threads in Safe C
+
+`SafeThreads.cpp` has the rules about threads. `ThreadKinds` says by its type whether several threads may use an object, one after another or at once. `checkThreads` is a second dataflow over the control-flow graph. It knows which locks are held, which locals a thread that is not joined yet was lent, and which objects no other thread has. A `static` helper that is called with a lock held needs no annotation: `ThreadFacts` holds what each function of the file asks for and leaves behind, and is computed in rounds until nothing changes.
+
+`SafeGlobals.cpp` decides, once every function was looked at, how the uses of each global keep it safe: under one lock, set before any thread runs, or by one thread alone. What one file cannot see is written to its object file, and compared before the link (`checkThreadUses` in `Definitions.cpp`).
+
+Three things are asked when the program runs, by `runtime/weavec_threads.c`: that no thread runs when a global is changed that others read without a lock (`__weavec.alone`), that the parts of an array that threads were given are apart (`__weavec.parts`), and that a block a thread was started with is not released before the thread ends.
+
+Design: [RFC 0067](rfcs/0067-threads-in-safe-c.md).
 
 ### The rules of Safe C++
 
@@ -333,7 +343,7 @@ Design: [RFC 0044](rfcs/0044-safe-cxx.md), [RFC 0046](rfcs/0046-thread-safety.md
 
 ### Fixes
 
-Where a rule reports an error, it also says what it wants (`want(...)`). `FixPlanner` (`SafeFix.cpp`) turns that into edits. It is certain of an edit only when the function's own code shows it is right. `Fixer.cpp` is `--weavec-fix`: it applies the edits over a whole build, runs the rules again, and repeats.
+Where a rule reports an error, it also says what it wants (`want(...)`). `FixPlanner` (`SafeFix.cpp`) turns that into edits. It is certain of an edit only when the function's own code shows it is right. `Fixer.cpp` is `weavec fix`: it applies the edits over a whole build, runs the rules again, and repeats.
 
 Design: [RFC 0049](rfcs/0049-errors-that-carry-their-fix.md).
 
@@ -406,6 +416,16 @@ It notes them as alias scopes of the domain `weavec.refs`, because the optimizer
 
 `release` and `poolGive` (`runtime/weavec_alloc.c`) test the block's marks with one or two loads. A block without one goes to its pool. A block with one is zeroed and waits in the quarantine, until a sweep finds no pointer to it. A stale reference then reads its own dead block, zeroed, and never another object.
 
+### What a caller still borrows
+
+A call may release a block by a path that no rule follows, while a function further up has a pointer to it in a local. `lib/Frontend/SafeChanges.cpp` finds the calls where that can happen. For each, it works out the types of the blocks that the caller borrows and the call may release. Each type has one bit of 64, from a hash of its name.
+
+`lib/Frontend/GuardChanges.cpp` sets those bits in `__weavec_rt_held`, a pair of words of the thread, before the call, and puts the old words back after it. `release` and `poolGive` compare the words with the types that the block holds, and send a block that matches to the quarantine.
+
+A caller may not see what a struct of another file owns. Each file therefore tells the runtime, when the program starts, what its structs lead to (`__weavec_rt_leads`), and the caller reads the entry of the struct it names.
+
+Design: [RFC 0062](rfcs/0062-changes-no-rule-follows.md).
+
 ### How the exemptions are checked
 
 Under verify mode, a released block without a mark is _watched_ instead of pooled. If a sweep finds a pointer to it, the runtime reports `weavec.proven: unmarked-reference`.
@@ -442,7 +462,7 @@ The ledger records what became of each access. `GuardInsert` adds a row for ever
 
 The outcomes and their reasons, the lists that come with them and the audit's format are in [Ledger and audit](/reference/ledger/).
 
-`EnforcementLedger.cpp` writes the JSON, prints the summary line, and is also `--weavec-audit`. Raise `EnforcementLedgerVersion` when you change the format.
+`EnforcementLedger.cpp` writes the JSON, prints the summary line, and is also `weavec audit`. Raise `EnforcementLedgerVersion` when you change the format.
 
 A path that ends in `/`, or an existing directory, gets one file for each unit. Files are written beside their place and renamed into it, so a build that runs in parallel never leaves half a ledger.
 
@@ -460,6 +480,7 @@ Design: [RFC 0035](rfcs/0035-guard-by-default.md) §9 and amendment 10.
 | [`weavec_sweep.c`](../runtime/weavec_sweep.c) | The sweep: stopping threads, finding the roots, marking, recycling |
 | [`weavec_malloc.c`](../runtime/weavec_malloc.c) | `malloc` and its family, over the allocator |
 | [`weavec_guard.c`](../runtime/weavec_guard.c) | The guards' slow paths, frames, globals, and the watches on foreign calls |
+| [`weavec_threads.c`](../runtime/weavec_threads.c) | What each thread was started with: not released while it runs, and apart from what others have |
 | [`weavec_types.c`](../runtime/weavec_types.c) | The types of objects: checked conversions, tagged unions and found bounds |
 | [`weavec_libc.c`](../runtime/weavec_libc.c) | The checked library wrappers |
 | [`weavec_asan.c`](../runtime/weavec_asan.c) | The interface of AddressSanitizer and LeakSanitizer |
@@ -583,7 +604,7 @@ The runtime does not read debug information. It asks another program, started on
 - On Linux, `weavec-cc --weavec-symbolize` (`lib/Frontend/Symbolizer.cpp`), found beside the runtime.
 - On Darwin, `atos`, or `weavec-cc` if that fails.
 
-It has five seconds for each report. If it cannot run, a frame is printed as a module and an offset, which `weavec-cc --weavec-symbolize <log>` can name later.
+It has five seconds for each report. If it cannot run, a frame is printed as a module and an offset, which `weavec symbolize <log>` can name later.
 
 Design: [RFC 0040](rfcs/0040-actionable-reports.md) §4.
 
@@ -636,19 +657,22 @@ CMake embeds the text, and `LibrarySpec::shipped()` parses it once. How a librar
 | `GuardFrames.cpp`, `GuardGlobals.cpp` | [Stack and global objects](#stack-and-global-objects) |
 | `GuardRefs.cpp` | [References](#references) |
 | `GuardSafe.cpp`, `GuardTyped.cpp`, `GuardTypes.cpp`, `GuardFast.cpp`, `GuardDefine.cpp` | What safe functions compile to |
-| `SafeCheck.cpp`, `SafeOwnership.cpp`, `SafeTypes.cpp`, `SafeUndefined.cpp`, `SafeForeign.cpp` | The rules of Safe C, and those that both languages share |
+| `SafeCheck.cpp`, `SafeOwnership.cpp`, `SafeCounts.cpp`, `SafeTypes.cpp`, `SafeUndefined.cpp`, `SafeForeign.cpp`, `SafeThreads.cpp`, `SafeGlobals.cpp` | The rules of Safe C, and those that both languages share |
 | `SafeCxx.cpp`, `SafeCxxFlow.cpp`, `SafeCxxKinds.h` | The rules of Safe C++ |
-| `SafeFix.cpp`, `Fixer.cpp` | The fixes that errors carry, and `--weavec-fix` |
+| `SafeFix.cpp`, `Fixer.cpp` | The fixes that errors carry, and `weavec fix` |
 | `Definitions.cpp` | What safe units record for the link, and the comparison |
 | `EnforcementLedger.cpp` | The ledger, the summary line and the audit |
+| `Command.cpp`, `Project.cpp`, `Check.cpp`, `Collector.cpp`, `New.cpp` | [`weavec`](#toolsweavec-cc), the command |
 | `UnsafeRegions.cpp` | [Unsafe regions](#unsafe-regions) |
-| `Symbolizer.cpp` | `--weavec-symbolize` |
+| `Symbolizer.cpp` | `weavec symbolize` |
 
 ## `tools/weavec-cc`
 
-`main.cpp` calls the driver, and there is no other tool. Invoked as `weavec-c++`, a link that the build and the installation make, it is in Clang's `g++` mode.
+`main.cpp` calls the driver, and there is no other tool. Invoked as `weavec-c++`, a link that the build and the installation make, it is in Clang's `g++` mode. Invoked as `weavec`, another link, it runs a [command](/reference/weavec/) (`Command.cpp`).
 
-`DriverOptions::consume` splits WeaveC's own options from Clang's. An unknown `-fweavec-*` option is an error, and everything else is Clang's. [Command line](/reference/cli/) describes them all, and `driverFlagsHelp` is what `--help-weavec` prints. Change both together.
+A command that works on a project finds its units in a compile database (`Project.cpp`) and starts one `weavec-cc` for each, with the unit's flags. For `weavec check` that compile is `-fsyntax-only` with `-fweavec-check`, an internal flag: a `DiagnosticCollector` replaces Clang's printer, and the ledger receives each diagnostic as data, with the files the unit read. `Check.cpp` keeps those ledgers in the user's cache, merges what they say, and prints it.
+
+`DriverOptions::consume` splits WeaveC's own options from Clang's. An unknown `-fweavec-*` option is an error, and everything else is Clang's. [Compiler options](/reference/cli/) describes them all, and `driverFlagsHelp` is what `--help-weavec` prints. Change both together.
 
 When WeaveC is on, the driver defines `__WEAVEC__` and adds the directory of `weavec.h` with `-isystem`.
 

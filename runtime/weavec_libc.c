@@ -698,15 +698,31 @@ void *__weavec_rt_mmap(void *address, size_t length, int protection,
                        const struct __weavec_rt_site *site) {
   void *mapped = mmap(address, length, protection, flags, fd, (off_t)offset);
   (void)site;
-  if (mapped != MAP_FAILED)
+  if (mapped != MAP_FAILED) {
     weavecRtShadowClear((uintptr_t)mapped, (uintptr_t)mapped + length);
+    weavecRtAddMapping((uintptr_t)mapped, length);
+  }
   return mapped;
 }
 
 int __weavec_rt_munmap(void *address, size_t length,
                        const struct __weavec_rt_site *site) {
-  const int result = munmap(address, length);
-  (void)site;
+  int result;
+  /* (A block of the heap, or a length that reaches into it: what is mapped
+   * there next would be two things at once.) */
+  const uintptr_t low = (uintptr_t)address;
+  const uintptr_t heap = __weavec_rt_heap.base;
+  if (length != 0 && __weavec_rt_heap.bytes != 0 &&
+      low < heap + __weavec_rt_heap.bytes &&
+      (low >= heap || length > heap - low)) {
+    const struct weavecRtRelease bad = {
+        WeavecRtInvalidFree, "munmap", address, "memory of the heap", 0, 0,
+        site};
+    weavecRtFailRelease(&bad);
+  }
+  /* (Before: what is unmapped may be mapped again at once.) */
+  weavecRtDropMapping((uintptr_t)address, length);
+  result = munmap(address, length);
   if (result == 0)
     weavecRtShadowClear((uintptr_t)address, (uintptr_t)address + length);
   return result;

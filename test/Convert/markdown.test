@@ -1,0 +1,2 @@
+# A Markdown to HTML renderer: a tree of blocks, inline spans and link references.
+# RUN: %convert %S/Inputs/markdown

@@ -859,8 +859,13 @@ private:
         return clang::RecursiveASTVisitor<Body>::TraverseDecl(declaration);
       }
       bool VisitCallExpr(clang::CallExpr *call) {
-        callees.insert(call->getCallee()->IgnoreParenImpCasts());
-        if (const clang::FunctionDecl *callee = call->getDirectCallee())
+        const clang::Expr *called = unmarked(call->getCallee());
+        callees.insert(called);
+        const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(called);
+        if (const auto *callee =
+                named == nullptr
+                    ? nullptr
+                    : llvm::dyn_cast<clang::FunctionDecl>(named->getDecl()))
           self->use(*within, *callee, call->getExprLoc(), Use::Call, call);
         return true;
       }
@@ -954,6 +959,38 @@ private:
     return false;
   }
 
+  /// Amendment 26: whether what `call`, to the function of `entry`, passes
+  /// through `...` is what its request takes: `ioctl(fd, TIOCGWINSZ, &size)`.
+  bool answersRequest(const core::LibraryEntry &entry,
+                      const clang::CallExpr &call) const {
+    if (call.getNumArgs() != entry.params.size() + 1)
+      return false;
+    const std::optional<llvm::APSInt> given =
+        call.getArg(entry.requestArgument)->getIntegerConstantExpr(ast);
+    if (!given)
+      return false;
+    const std::uint64_t number = given->extOrTrunc(32).getZExtValue();
+    const clang::Expr *pointer = unmarked(call.getArg(call.getNumArgs() - 1));
+    if (!pointer->getType()->isPointerType())
+      return false;
+    const clang::QualType pointee = pointer->getType()->getPointeeType();
+    const clang::RecordDecl *record = pointee->getAsRecordDecl();
+    return llvm::any_of(
+        entry.requests, [&](const core::LibraryEntry::Request &each) {
+          if (each.number != number ||
+              (each.writes && pointee.isConstQualified()))
+            return false;
+          return record != nullptr
+                     ? record->getName() == each.type &&
+                           ast.getSourceManager().isInSystemHeader(
+                               record->getLocation())
+                     : each.type == "int" &&
+                           clang::ASTContext::hasSameUnqualifiedType(
+                               ast.getCorrespondingSignedType(pointee),
+                               ast.IntTy);
+        });
+  }
+
   void use(const Within &within, const clang::FunctionDecl &callee,
            clang::SourceLocation at, Use kind, const clang::CallExpr *call) {
     if (callee.isDefined() || callee.isImplicit() || callee.isDeleted() ||
@@ -968,8 +1005,12 @@ private:
     const std::string key = rowName(callee);
     const unsigned arguments =
         call != nullptr ? call->getNumArgs() : callee.getNumParams();
-    const std::optional<core::LibraryMatch> row =
+    std::optional<core::LibraryMatch> row =
         core::LibrarySpec::shipped().lookup(key, arguments);
+    if (row && isProgramsOwn(callee)) {
+      unit.ownFunctions.insert(key);
+      row = std::nullopt;
+    }
     // A builtin with no row is the compiler's own (`__builtin_expect`).
     if (const unsigned builtin = callee.getBuiltinID(); builtin != 0 && !row) {
       const llvm::StringRef spelled =
@@ -987,7 +1028,10 @@ private:
     // header declares it; one the program's own headers declare may be
     // another unit's, and in C its call is `variadic`'s as it was (RFC
     // 0041): the link still asks for a contract if no unit defines it.
-    if (through && !row &&
+    const bool asked = row && row->entry != nullptr &&
+                       !row->entry->requests.empty() && through &&
+                       !answersRequest(*row->entry, *call);
+    if (through && (!row || asked) &&
         (contract == contracts.end() || !contract->second.format) &&
         !callee.hasAttr<clang::FormatAttr>() &&
         (within.safe || within.surveyed)) {
@@ -1000,8 +1044,13 @@ private:
                      "a pointer is passed to '" + name +
                          "' through '...', where no contract says what is "
                          "done with it",
-                     "make the call in a function that is not safe "
-                     "(WEAVEC_GUARDED), which the audit lists");
+                     asked ? "the requests with a contract take the address "
+                             "of an object of their type ('int', 'struct "
+                             "winsize', 'struct flock'); make any other in a "
+                             "function that is not safe (WEAVEC_GUARDED), "
+                             "which the audit lists"
+                           : "make the call in a function that is not safe "
+                             "(WEAVEC_GUARDED), which the audit lists");
       else
         rules.report(at, rule::Variadic,
                      "a pointer is passed to '" + name +
@@ -1126,9 +1175,8 @@ private:
   std::string boundOf(clang::QualType type, const Names &indexOf) const {
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
       const llvm::StringRef name = annotation.name;
-      if (name == EscapesAnnotation || name == BorrowedAnnotation ||
-          name == OwnedAnnotation || name == DropsAnnotation ||
-          name == SendsAnnotation)
+      if (isParameters(name) || name == BorrowedAnnotation ||
+          name == OwnedAnnotation || name == SendsAnnotation)
         continue;
       const int index = indexOf(annotation.argument);
       return (name + "(" +

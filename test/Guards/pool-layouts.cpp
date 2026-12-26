@@ -5,9 +5,9 @@
 // pool: a stale pointer of one cannot read a pointer the other forged from
 // an integer. A definition that differs only in its members' names is the
 // same layout, and the same pool.
-// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | grep -o '@__weavec.type = private global { i64, i64, ptr, i64 } { i64 [-0-9]*' > %t.pointer
-// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -DINTEGERS -S -emit-llvm %s -o - | grep -o '@__weavec.type = private global { i64, i64, ptr, i64 } { i64 [-0-9]*' > %t.integers
-// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -DRENAMED -S -emit-llvm %s -o - | grep -o '@__weavec.type = private global { i64, i64, ptr, i64 } { i64 [-0-9]*' > %t.renamed
+// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | grep -o '@__weavec.type = private global { i64, i64, ptr, i64, i64 } { i64 [-0-9]*' > %t.pointer
+// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -DINTEGERS -S -emit-llvm %s -o - | grep -o '@__weavec.type = private global { i64, i64, ptr, i64, i64 } { i64 [-0-9]*' > %t.integers
+// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -DRENAMED -S -emit-llvm %s -o - | grep -o '@__weavec.type = private global { i64, i64, ptr, i64, i64 } { i64 [-0-9]*' > %t.renamed
 // RUN: not diff %t.pointer %t.integers
 // RUN: diff %t.pointer %t.renamed
 #include <memory>

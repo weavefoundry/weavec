@@ -3,7 +3,7 @@
 // field-address, and pointer-cast and pointer-bytes tightened.
 // The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
 // where a pointer with no declared bound is one object.
-// RUN: %weavec_cc -fsyntax-only -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// RUN: %weavec_cc -fsyntax-only -ferror-limit=0 -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +49,56 @@ void steps(struct vec *v) {
   v->cap = 0;
 }
 
+// A struct that starts as zero: its count is set once, after its pointer was
+// tested or before it is allocated (each is checked at run time).
+struct vec *WEAVEC_OWNED vecNew(size_t cap) {
+  struct vec *v = malloc(sizeof *v);
+  if (v == NULL)
+    return NULL;
+  v->len = 0;
+  v->data = calloc(cap, sizeof *v->data);
+  if (v->data == NULL) {
+    free(v);
+    return NULL;
+  }
+  v->cap = cap;
+  return v;
+}
+struct vec vecMake(size_t cap) {
+  struct vec v = {0};
+  v.cap = cap;
+  v.data = calloc(v.cap, sizeof *v.data);
+  if (v.data == NULL)
+    v.cap = 0;
+  return v;
+}
+int vecAgain(struct vec *v, size_t cap) {
+  free(v->data);
+  v->data = calloc(cap, sizeof *v->data);
+  if (v->data == NULL)
+    return -1;
+  v->cap = cap; // expected-error {{'cap' bounds 'data' and is assigned without it [weavec-safe:counted-pair]}}
+  return 0;
+}
+struct vec vecTwice(size_t cap) {
+  struct vec v = {0};
+  v.data = calloc(cap, sizeof *v.data);
+  if (v.data == NULL)
+    return v;
+  v.cap = cap;     // expected-error {{counted-pair}}
+  v.len = 1;
+  v.cap = 2 * cap; // expected-error {{counted-pair}}
+  return v;
+}
+struct vec vecCopy(struct vec from, size_t cap) {
+  struct vec v = from;
+  if (v.data == NULL)
+    v.data = calloc(cap, sizeof *v.data);
+  v.len = 0;
+  v.cap = cap; // expected-error {{counted-pair}}
+  return v;
+}
+
 static int four[4];
 struct vec fixed = {four, 0, 4};
 struct vec over = {four, 0, 8}; // expected-error {{'data' is initialized with fewer bytes than 'cap' gives it [weavec-safe:counted-pair]}}
@@ -66,6 +116,20 @@ void trimCounted(char *WEAVEC_COUNTED_BY(cap) s, size_t cap) {
 
 void pass(char *WEAVEC_NULL_TERMINATED s) {
   edit(s); // expected-error {{'s' points into a string, and 'p' of 'edit' may write through it: safe code only reads a string [weavec-safe:string-write]}}
+}
+
+// Who takes the block over may do with it what it likes.
+struct named { char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED name; };
+void keep(void *WEAVEC_OWNED block);
+void look(void *block);
+void hand_over(struct named *n) {
+  look(n->name); // expected-error {{'n->name' points into a string, and 'block' of 'look' may write through it: safe code only reads a string [weavec-safe:string-write]}}
+  keep(n->name);
+  n->name = NULL;
+}
+void name_free(struct named *n) {
+  free(n->name);
+  n->name = NULL;
 }
 
 size_t count(const char *WEAVEC_NULL_TERMINATED s) {
@@ -91,14 +155,18 @@ char back(const char *WEAVEC_NULL_TERMINATED s) {
   return s[1];
 }
 
-// field-address
-struct node **link(struct node *n WEAVEC_LIFETIMEBOUND) {
-  return &n->next; // expected-error {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
+// field-address (test/Safe/returned-link.c has what may be returned)
+const struct node **link(struct node *n WEAVEC_LIFETIMEBOUND) {
+  return (const struct node **)&n->next; // expected-error {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
 }
 
 void unlink(struct node **head);
 void unlinkFirst(struct node *list) {
-  unlink(&list->next); // expected-error {{[weavec-safe:field-address]}}
+  unlink(&list->next); // (amendment 27: the parameter declares the same)
+}
+void unlinkOwned(struct node *WEAVEC_OWNED *head);
+void unlinkTaken(struct node *list) {
+  unlinkOwned(&list->next); // expected-error {{[weavec-safe:field-address]}} expected-error {{what '&list->next' points to are references}}
 }
 
 int last(struct node *list) {
@@ -167,7 +235,8 @@ void labeled(struct desc *d, struct vec *o, int k) {
   }
 }
 void nested(struct outer *o) {
-  o->d.p = o->arr;
+  static int arr[10];
+  o->d.p = arr;
   o->d.n = 10;
 }
 

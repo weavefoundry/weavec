@@ -286,14 +286,28 @@ void __sanitizer_finish_switch_fiber(void *save, const void **bottom,
                                      size_t *size) {
   (void)save, (void)bottom, (void)size;
 }
-void __lsan_ignore_object(const void *p) { (void)p; }
-void __lsan_disable(void) {}
-void __lsan_enable(void) {}
+/* RFC 0065 section 3. */
+void __lsan_ignore_object(const void *p) {
+  weavecRtStay((uintptr_t)p);
+}
+void __lsan_disable(void) {
+  weavecRtStaying(1);
+}
+void __lsan_enable(void) {
+  weavecRtStaying(0);
+}
+/* (Every writable mapping is a root.) */
 void __lsan_register_root_region(const void *p, size_t size) {
   (void)p, (void)size;
 }
 void __lsan_unregister_root_region(const void *p, size_t size) {
   (void)p, (void)size;
 }
-void __lsan_do_leak_check(void) {}
-int __lsan_do_recoverable_leak_check(void) { return 0; }
+void __lsan_do_leak_check(void) {
+  weavecRtLeaks = 0;
+  if (weavecRtFindLeaks() == 1)
+    weavecRtLeaksExit();
+}
+int __lsan_do_recoverable_leak_check(void) {
+  return weavecRtFindLeaks() == 1;
+}

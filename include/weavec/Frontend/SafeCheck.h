@@ -40,12 +40,24 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace clang {
 class ASTConsumer;
 class CompilerInstance;
+class DiagnosticsEngine;
+class FunctionDecl;
+class BinaryOperator;
+class CallExpr;
+class DeclRefExpr;
+class Expr;
+class FieldDecl;
+class MemberExpr;
+class VarDecl;
+class Stmt;
+class Type;
 } // namespace clang
 
 namespace weavec::core {
@@ -85,6 +97,10 @@ inline constexpr llvm::StringLiteral SafeFilePragmaNamespace = "weavec";
 inline constexpr llvm::StringLiteral SafeFilePragmaWord = "safe";
 /// RFC 0043 §2: the one pointer responsible for releasing its block.
 inline constexpr llvm::StringLiteral OwnedAnnotation = "weavec.owned";
+/// RFC 0064: on a member of a struct, that it counts the struct's owners; on a
+/// parameter, that the function counts one more, for its caller.
+inline constexpr llvm::StringLiteral RefcountAnnotation = "weavec.refcount";
+inline constexpr llvm::StringLiteral SharesAnnotation = "weavec.shares";
 /// RFC 0057 §3: `WEAVEC_FOREIGN`, on a declaration with no body: the
 /// contract of a function or a global that code WeaveC did not compile
 /// defines. `WEAVEC_FOREIGN_FIELD(type, field, annotations)`: a typedef,
@@ -96,6 +112,13 @@ inline constexpr llvm::StringLiteral ForeignFieldAnnotation =
 /// RFC 0043 amendment: the function leaves every owner below the parameter
 /// null (a destructor of a struct the caller keeps).
 inline constexpr llvm::StringLiteral DropsAnnotation = "weavec.drops";
+/// RFC 0066: the function releases no block below the parameter, but tables of
+/// pointers.
+inline constexpr llvm::StringLiteral PreservesAnnotation = "weavec.preserves";
+/// RFC 0067 §4: on a parameter: the caller holds the lock of what it points
+/// to; no other thread has what it points to while the function runs.
+inline constexpr llvm::StringLiteral LockedAnnotation = "weavec.locked";
+inline constexpr llvm::StringLiteral UnsharedAnnotation = "weavec.unshared";
 /// RFC 0054 §3: a union in a struct whose members are used under a
 /// comparison of the struct's field the annotation names (and, with a
 /// second argument, a mask); the values of that field a member is for.
@@ -124,6 +147,10 @@ inline constexpr llvm::StringLiteral ObjectMarker = "__weavec.object";
 /// (SafeUnit::arrivals: its element's layout and its text). GuardInsert
 /// reads the marks and takes them out before anything else sees the code.
 inline constexpr llvm::StringLiteral ArrivalMarker = "__weavec.arrival";
+/// RFC 0056 amendment 49: the marker of a pointer that goes, as a position,
+/// where no declaration of a parameter or a member says that it may be one:
+/// a variable, `*end`, an element, an argument of an indirect call.
+inline constexpr llvm::StringLiteral PositionMarker = "__weavec.position";
 /// RFC 0056 §3 (B2), amendment 29: `ptr __weavec.extent(ptr value, i64
 /// bytes)`, which the checker puts around an array a safe function converts
 /// to a pointer when the array is a member (not one its struct may extend)
@@ -131,6 +158,70 @@ inline constexpr llvm::StringLiteral ArrivalMarker = "__weavec.arrival";
 /// makes it a checked object (`__weavec.object`), so that the function's
 /// accesses and the bound it passes on are the array's, not its struct's.
 inline constexpr llvm::StringLiteral ExtentMarker = "__weavec.extent";
+
+/// RFC 0043 amendment 29: `ptr __weavec.moved(ptr destination, i64 element)`,
+/// which the checker puts around the destination of a `memmove` within one
+/// array of owners: the call moves them, and GuardInsert clears what it leaves
+/// of its source.
+inline constexpr llvm::StringLiteral MovedMarker = "__weavec.moved";
+/// RFC 0043 amendment 49: `ptr __weavec.starts(ptr node, i64 index)`, which
+/// the checker puts around `n` in `n->next = l->head`, an assignment of a
+/// link: where the rules then find that nothing is known of what it holds
+/// (SafeUnit::startedLinks), GuardInsert compares it with null first
+/// (`owner-leak`).
+inline constexpr llvm::StringLiteral StartsMarker = "__weavec.starts";
+/// RFC 0043 amendment 70: `ptr __weavec.unlinks(ptr node, i64 index, ptr
+/// place)`, which the checker puts around `n` in `l->head = n->next`: where
+/// the rules find that this takes `n` out of `l->head` (SafeUnit::unlinked),
+/// GuardInsert compares the two first (`owner-leak`).
+inline constexpr llvm::StringLiteral UnlinksMarker = "__weavec.unlinks";
+/// RFC 0058 amendment 23: `ptr __weavec.given(ptr value, i64 index)`, which
+/// the checker puts around `p` in `a[i] = p` and `*link = p`: where the rules
+/// find that the place is an owner (SafeUnit::given), the store is a link's.
+inline constexpr llvm::StringLiteral GivenMarker = "__weavec.given";
+/// The metadata of such a store, until its fact is recorded.
+inline constexpr llvm::StringLiteral GivenMetadata = "weavec.given";
+/// RFC 0043 amendment 136: `ptr __weavec.taken(ptr element, i64 index)`, which
+/// the checker puts around the place of `a[i]`, an owner that a statement
+/// reads to give it on: where the rules find that the function does not look
+/// at the element again (SafeUnit::takenElements), GuardInsert clears it.
+inline constexpr llvm::StringLiteral TakenMarker = "__weavec.taken";
+/// RFC 0067 §7: `ptr __weavec.alone(ptr global, i64 index)`, which the checker
+/// puts around a global that a function names: where the rules find that no
+/// other thread may run then (SafeUnit::aloneUses), the program asks the
+/// runtime, before the use and after a call that is given it
+/// (`use-while-shared`).
+inline constexpr llvm::StringLiteral AloneMarker = "__weavec.alone";
+/// RFC 0067 §5: `ptr __weavec.parts(ptr struct, i64 index)`: the parts of
+/// arrays that the struct says it has (SafeUnit::lentParts), which the program
+/// compares with those that running threads were lent (`overlap-while-shared`).
+inline constexpr llvm::StringLiteral PartsMarker = "__weavec.parts";
+/// RFC 0054 amendment 35: `ptr __weavec.lend(ptr member, i64 0)`, which the
+/// checker puts around `&v->as.list`, an argument of a call: the union is lent
+/// until the call returns. And `ptr
+/// __weavec.whole(ptr object, i64 size)`, around what an assignment of a whole
+/// struct with such a union (or, of size 0, a function of the C library)
+/// writes: no lent union is there (`union-member`).
+inline constexpr llvm::StringLiteral LendMarker = "__weavec.lend";
+inline constexpr llvm::StringLiteral WholeMarker = "__weavec.whole";
+/// RFC 0062: `ptr __weavec.change(ptr value, i64 index)`, which the checker
+/// puts on the called function of a call, or on the pointer it releases, and
+/// on a pointer that is read out of an owner's place: `SafeUnit::unfollowed`
+/// says what each does.
+inline constexpr llvm::StringLiteral ChangeMarker = "__weavec.change";
+/// `ptr __weavec.empty(ptr place, i64 index)`, after a call that gives up the
+/// block of `place`: null is stored there if the mark is needed.
+inline constexpr llvm::StringLiteral EmptyMarker = "__weavec.empty";
+/// RFC 0054 amendment 32: `ptr __weavec.memory(ptr pointer, i64 index)`: what
+/// the use of a pointer says of memory whose type nothing records yet
+/// (SafeUnit::memory): around a pointer converted to `void *`, around what a
+/// library call writes bytes through a `void *` to, and around an allocation
+/// that is to have no type.
+inline constexpr llvm::StringLiteral MemoryMarker = "__weavec.memory";
+/// RFC 0054 amendment 32: `ptr __weavec.divides(ptr pointer, i64 0)`, around a
+/// pointer into bytes that a function that is not safe returns as a `void *`:
+/// the block it is in is divided among objects.
+inline constexpr llvm::StringLiteral DividesMarker = "__weavec.divides";
 /// RFC 0056 §2: `{ptr, ptr} __weavec.bound(ptr pointer, ptr element, ptr
 /// question, i64 low, i64 high)`: the question GuardSafe places for an
 /// arrival whose bound is needed. `low` and `high` are the bound a safe
@@ -146,6 +237,11 @@ inline constexpr llvm::StringLiteral CountAnnotation = "weavec.count";
 /// library owner (a pointer the library keeps to a block its object owns:
 /// a container's buffer, a node's links); a store into it is a link.
 inline constexpr llvm::StringLiteral LinkAnnotation = "weavec.link";
+/// RFC 0058 amendment 20: the compiler's mark on a local of a class of the
+/// program with a member of a library's class that holds pointers of the
+/// program's (`std::pair<const User *, int>`): it stays in memory until the
+/// marks are made.
+inline constexpr llvm::StringLiteral HolderAnnotation = "weavec.holder";
 /// RFC 0058 amendment 3: the compiler's mark on a parameter of a library
 /// function that is a pointer or a reference to a class of the library,
 /// which the function's template does not write as one of its type
@@ -177,6 +273,9 @@ struct FieldBounds {
   /// RFC 0058 §4.1: the field points to an array of `WEAVEC_OWNED` pointers
   /// (`struct item *WEAVEC_OWNED *items`): a store into an element is a link.
   static constexpr std::uint64_t ElementOwner = 32;
+  /// RFC 0056 amendment 49: a position (PointerBounds::position): `Single`,
+  /// but not believed to point to an object.
+  static constexpr std::uint64_t Position = 64;
 
   Kind kind = Kind::Single;
   std::int64_t elementSize = 0;
@@ -241,11 +340,18 @@ struct PointerBounds {
   /// RFC 0043 §2: `WEAVEC_OWNED` (a parameter that takes its block, a
   /// result that gives one).
   bool owned = false;
+  /// RFC 0063: the results for which a `WEAVEC_OWNED_IF` holds, a bit each,
+  /// and, three bits on, for what the pointer points to; 0: none is said.
+  std::uint8_t ownedIf = 0;
   /// RFC 0047 §1.1: a member function's result counted by a data member of
   /// its object: the integer of `memberWidth` bytes at `memberOffset` from
   /// the first argument (`this`); -1 when the count is not a member.
   std::int64_t memberOffset = -1;
   std::uint64_t memberWidth = 0;
+  /// RFC 0056 amendment 49: the pointer is a position: with no declared
+  /// bound, it may be where its object's elements end, and is not believed to
+  /// point to one (isPositionType).
+  bool position = false;
   /// RFC 0056 §6: a parameter with no declared bound that points to an
   /// object type: its function's body takes the bound a safe caller holds
   /// for it. (From the declaration alone, in every mode.)
@@ -254,6 +360,10 @@ struct PointerBounds {
   /// left to the pointer's guards. RFC 0056: not a pointer whose bound is
   /// found (amendment 37).
   bool guarded = false;
+  /// A parameter: how many arguments of the compiled function it is, when it
+  /// is not passed as a pointer to a copy. A struct of up to 16 bytes is one
+  /// or two on x86-64. 0 when the checker cannot tell.
+  unsigned slots = 1;
 
   [[nodiscard]] bool bounded() const {
     return kind == Kind::Counted || kind == Kind::Ended ||
@@ -276,6 +386,50 @@ struct FunctionBounds {
     return parameters == other.parameters && result == other.result;
   }
 };
+
+/// RFC 0062 §2: some types of blocks, a bit each.
+struct TypeSet {
+  static constexpr std::uint64_t All = ~std::uint64_t{0};
+  std::uint64_t bits = 0;
+  /// And the structs, not defined in this unit, of which belong here the
+  /// types of the blocks they own; all that they and those blocks hold; all
+  /// that is changed through what they refer to.
+  std::uint64_t owned = 0;
+  std::uint64_t below = 0;
+  std::uint64_t beyond = 0;
+
+  [[nodiscard]] bool empty() const {
+    return (bits | owned | below | beyond) == 0;
+  }
+  /// Whether it says all its types.
+  [[nodiscard]] bool known() const { return (owned | below | beyond) == 0; }
+  void add(const TypeSet &other) {
+    bits |= other.bits;
+    owned |= other.owned;
+    below |= other.below;
+    beyond |= other.beyond;
+  }
+  /// What is in both, or more.
+  [[nodiscard]] TypeSet within(const TypeSet &other) const {
+    if (!other.known())
+      return *this;
+    return known() ? TypeSet{.bits = bits & other.bits} : other;
+  }
+  /// Whether a type may be in both.
+  [[nodiscard]] bool meets(const TypeSet &other) const {
+    return known() && other.known() ? (bits & other.bits) != 0
+                                    : !empty() && !other.empty();
+  }
+  bool operator==(const TypeSet &other) const = default;
+};
+
+/// RFC 0062 §4: the types that are both borrowed and may be released.
+struct HeldTypes {
+  TypeSet borrowed;
+  TypeSet released;
+};
+
+class DividedMemory;
 
 /// The unit's table (§8), filled at the end of the unit, before the guard
 /// passes run.
@@ -313,6 +467,11 @@ struct SafeUnit {
   /// the rest of its code too.
   llvm::StringSet<> definedSafe;
   bool defined = false;
+  /// RFC 0041 amendment 20: for each safe C function the unit defines whose
+  /// result is a struct or a union, the offsets of its pointers (the first
+  /// ones; a union's in every member): the ABI may return it in integer
+  /// registers, whose types do not say.
+  llvm::StringMap<std::vector<std::uint64_t>> resultPointers;
   /// RFC 0051 §5: what the unit's safe code believes of the types,
   /// functions and globals it shares with other units (Definitions.cpp);
   /// empty for a unit with no safe function.
@@ -345,9 +504,26 @@ struct SafeUnit {
   bool annotates = false;
   /// RFC 0047 §7: `-fweavec-safe-survey`.
   bool survey = false;
+  /// RFC 0059 §4: `weavec check` runs the compile: what the errors say is
+  /// recorded, not printed, and so are the unit's files and its record.
+  bool check = false;
   /// RFC 0047 §6: the files that say WEAVEC_SAFE_FILE (by the hash of
   /// their FileID), and the offset where they say it.
   std::map<unsigned, unsigned> safeFiles;
+  /// Whether the unit's own source is one.
+  bool safeSource = false;
+  /// RFC 0041 amendment 29: a function that reads arguments by a format its
+  /// callers give, and has no attribute that says so: what Clang said, where
+  /// (a location of the unit's).
+  struct MissingFormat {
+    const clang::FunctionDecl *function = nullptr;
+    unsigned at = 0;
+    /// `format(printf, 2, 3)`, and its numbers.
+    std::string attribute;
+    unsigned format = 0;
+    unsigned first = 0;
+  };
+  std::vector<MissingFormat> missingFormats;
   /// RFC 0042 §10: each function the unit defines outside system headers,
   /// its tier (`safe`, `guarded`, `unsafe`; RFC 0043 amendment 17:
   /// `unsettled`), file and line.
@@ -412,6 +588,8 @@ struct SafeUnit {
     /// The type's name, size and the offsets of its pointers, hashed.
     std::uint64_t identity = 0;
     std::uint64_t size = 0;
+    /// RFC 0062 §2: the types that a block of it holds, by value.
+    std::uint64_t holds = ~std::uint64_t{0};
     /// 1: plain (no pointer, no `bool`); 2: a scalar.
     std::uint32_t flags = 0;
     /// As a report names it (`struct circle`).
@@ -442,11 +620,135 @@ struct SafeUnit {
     std::string baseInfo;
   };
   std::vector<CheckedCast> casts;
+  /// RFC 0043 amendment 49: each member that a `__weavec.starts` mark names,
+  /// and whether it is compared; `starts`, the member expressions that the
+  /// rules found to need it.
+  struct StartedLink {
+    std::string member;
+    std::uint64_t offset = 0;
+    bool compared = false;
+    /// Amendment 117: the local, as written, whose block is released with it.
+    std::string released;
+    /// RFC 0064 §2: the bytes of the member, if it counts the owners of the
+    /// block that is released, and is compared with one.
+    unsigned count = 0;
+  };
+  std::vector<StartedLink> startedLinks;
+  std::vector<const clang::Expr *> starts;
+  std::vector<std::pair<const clang::CallExpr *, const clang::FieldDecl *>>
+      dropped;
+  /// Amendment 70: the same for `__weavec.unlinks`: the place and the node, as
+  /// written; `unlinks`, the assignments that need the comparison.
+  struct Unlinked {
+    std::string place;
+    std::string node;
+    bool compared = false;
+  };
+  std::vector<Unlinked> unlinked;
+  /// Amendment 29: the same for `__weavec.moved`: the size of an element, and
+  /// whether the first one written was released, which a `memmove` of no
+  /// elements leaves; `closes`, the calls that the rules found to be such.
+  struct MovedElements {
+    std::uint64_t size = 0;
+    bool released = false;
+  };
+  std::vector<MovedElements> movedElements;
+  /// RFC 0054 amendment 32: the same for `__weavec.memory`.
+  struct Memory {
+    enum class Kind : std::uint8_t {
+      /// A pointer to `layout` becomes a `void *`.
+      Opens,
+      /// A call writes bytes there: of any value; those another argument
+      /// points to, an object of `layout` if the call names one; the object's
+      /// own elements in another order; or zero.
+      Text,
+      Copies,
+      Permutes,
+      Zeroes,
+      /// An allocation that is to have no type.
+      Untyped,
+    };
+    Kind kind = Kind::Opens;
+    std::string layout;
+  };
+  std::vector<Memory> memory;
+  /// Amendment 32: the C unit's memory that is given out as bytes.
+  std::shared_ptr<DividedMemory> divided;
+  /// The layout of `char`, by its key, once a call writes such bytes.
+  std::string textLayout;
+  std::vector<const clang::CallExpr *> closes;
+  /// Amendment 136: the same for `__weavec.taken`; `takes`, the elements that
+  /// the rules found to be given away.
+  enum class Taken : std::uint8_t {
+    No,
+    /// Cleared once it was read: `a[w++] = a[r];` may put it back.
+    Read,
+    /// Cleared once it was stored: a local has the block that was there.
+    Stored,
+  };
+  struct TakenElement {
+    std::uint64_t size = 0;
+    Taken taken = Taken::No;
+    /// Stored by a later assignment, whose mark in `given` this is, plus one:
+    /// `last = a[n - 1]; a[0] = last;`.
+    std::size_t after = 0;
+  };
+  std::vector<TakenElement> takenElements;
+  struct Takes {
+    const clang::Expr *element = nullptr;
+    Taken how = Taken::No;
+    const clang::BinaryOperator *after = nullptr;
+
+    bool operator==(const Takes &) const = default;
+  };
+  std::vector<Takes> takes;
+  std::vector<const clang::BinaryOperator *> unlinks;
+  /// RFC 0058 amendment 23: for each `__weavec.given` mark, whether the place
+  /// is an owner; `gives`, the assignments that the rules found to be such.
+  std::vector<std::uint8_t> given;
+  std::vector<const clang::BinaryOperator *> gives;
+  /// RFC 0062: what a `__weavec.change` mark names. Nothing held nor
+  /// `kept`: the mark is taken out.
+  struct Unfollowed {
+    /// What is held while the call runs, whatever releases it (each: what is
+    /// borrowed, as far as it is of the types that the call may release so),
+    /// and what is held if a global leads to it.
+    std::vector<HeldTypes> held;
+    TypeSet globals;
+    /// §5: the pointer's block is kept from reuse, or the place emptied.
+    bool kept = false;
+
+    void hold(const TypeSet &borrowed, const TypeSet &released);
+  };
+  std::vector<Unfollowed> unfollowed;
+  /// §4: the types that the unit's globals lead to, and what the structs that
+  /// it defines hold, own and refer to, for the units that do not.
+  TypeSet globals;
+  struct Leads {
+    std::uint64_t type = 0;
+    TypeSet owned;
+    TypeSet below;
+    TypeSet beyond;
+  };
+  std::vector<Leads> leads;
+  /// RFC 0062 §5: `cause` gave up the block of a place that still holds the
+  /// pointer, to a `pointee`, when `call` runs (null: when something is read
+  /// by a path the rules do not follow). `whole`: `cause` took it whatever it
+  /// returned, by the place's own name.
+  struct LeftPlace {
+    const clang::Stmt *cause = nullptr;
+    const clang::CallExpr *call = nullptr;
+    const clang::Type *pointee = nullptr;
+    bool whole = false;
+  };
+  std::vector<LeftPlace> left;
   /// RFC 0056 §9: `-fweavec-safe-bounds=found` (the default): a pointer
   /// with no declared bound is bounded by what the runtime's records show
   /// where a safe function indexes or steps it; `declared` (false) keeps
   /// `index-single` and `call-args` for it.
   bool foundBounds = true;
+  /// RFC 0067: a function of the unit starts a thread.
+  bool startsThreads = false;
   /// RFC 0056 §2: what a `__weavec.arrival` mark names: the layout of the
   /// pointer's element (a key of `layouts`) and the text of the expression
   /// (`p`, `b->data`), which a report and the statistics print.
@@ -459,6 +761,8 @@ struct SafeUnit {
     // A designated initializer may leave it out.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string declared = {};
+    /// Amendment 49: the pointer may be a position (isPositionType).
+    bool position = false;
   };
   std::vector<Arrival> arrivals;
   /// RFC 0056 §8: the declarations with no bound whose bound a safe
@@ -471,6 +775,10 @@ struct SafeUnit {
   /// its row's name (the function's symbol as the IR names it, without
   /// Darwin's variant suffix) with where it is declared.
   std::shared_ptr<const core::LibrarySpec> contractRows;
+  /// The functions of the program, which another unit defines, whose names
+  /// the library table has too (`int stat(struct sample *s, int x)`): their
+  /// calls are no library calls.
+  llvm::StringSet<> ownFunctions;
   struct Contract {
     std::string file;
     unsigned line = 0;
@@ -482,6 +790,88 @@ struct SafeUnit {
   std::vector<ForeignFunction> foreign;
   std::vector<ForeignUse> expects;
   std::vector<ForeignUse> uncrossed;
+  /// RFC 0067 §7: of the functions other units can call, and of those that a
+  /// thread starts with (`started`): what they, and the functions of this unit
+  /// that they call, call elsewhere, and the globals they use that are not safe
+  /// to share.
+  struct ThreadReach {
+    std::string name;
+    std::string place;
+    bool started = false;
+    std::vector<std::string> calls;
+    struct Use {
+      std::string message;
+      std::string place;
+      /// A global that other files can name and that is only read here: it is
+      /// wrong only if one of them keeps its address (`threadKept`).
+      std::string global;
+    };
+    std::vector<Use> uses;
+  };
+  std::vector<ThreadReach> threadReach;
+  std::vector<ThreadReach::Use> threadKept;
+  /// RFC 0067 amendment 23, of the structs that a header declares, for the link
+  /// to compare with other units: the members that the unit changes where
+  /// threads may have the object, those that it reads without their lock, and
+  /// the structs with no lock whose objects its threads share.
+  struct ThreadMember {
+    std::string subject;
+    /// `job.id`, or `job`.
+    std::string key;
+    std::string place;
+    std::string message;
+  };
+  std::vector<ThreadMember> memberChanges;
+  std::vector<ThreadMember> memberReads;
+  std::vector<ThreadMember> sharedStructs;
+  /// §7: what safe code asks when it runs: that no other thread does, where it
+  /// changes a global that threads read (`changed`), or uses one that a lock
+  /// guards without it. By the index of an `__weavec.alone` mark; `alone`, the
+  /// uses that the rules found to need it.
+  struct AloneUse {
+    std::string text;
+    bool asked = false;
+  };
+  std::vector<AloneUse> aloneUses;
+  std::vector<std::pair<const clang::DeclRefExpr *, std::string>> alone;
+  /// The globals that a lock of the file guards, each by one of its uses.
+  std::map<const clang::VarDecl *, std::vector<const clang::DeclRefExpr *>>
+      lockGuards;
+  /// §5: a pointer in a struct that a thread is given, and how much of what it
+  /// points to it says it reaches: the bytes from `offset` on in the struct.
+  struct LentPart {
+    std::string name;
+    std::uint64_t offset = 0;
+    /// The member that has the count (or the end, if `ended`); -1: `constant`.
+    std::int64_t countOffset = -1;
+    unsigned countWidth = 0;
+    bool countSigned = false;
+    bool ended = false;
+    std::uint64_t constant = 1;
+    std::uint64_t elementSize = 0;
+    bool writes = false;
+  };
+  /// What the program compares with the parts of the threads that run: the
+  /// parts that it lends to a thread it `starts`, or passes to a function.
+  struct LentParts {
+    std::vector<LentPart> parts;
+    bool starts = false;
+  };
+  struct Lent {
+    const clang::CallExpr *call = nullptr;
+    unsigned index = 0;
+    LentParts parts;
+  };
+  std::vector<Lent> lent;
+  /// The same, by the index of an `__weavec.parts` mark.
+  std::vector<LentParts> lentParts;
+  /// §5: the functions threads start with that take a number for what they are
+  /// given (`(void *)(intptr_t)index`), and those whose result is only read as
+  /// one.
+  std::set<const clang::FunctionDecl *> takesNumber;
+  std::set<const clang::FunctionDecl *> givesNumber;
+  /// §6: the functions threads start with that borrow what they are given.
+  llvm::StringSet<> threadBorrows;
   std::vector<ForeignUse> unchecked;
   /// The globals the unit defines that other units can name (their
   /// symbols): the audit finds another unit's `expects` among them.
@@ -498,14 +888,20 @@ struct SafeUnit {
     bool write = false;
   };
   std::vector<TaggedAccess> taggedAccesses;
-  /// RFC 0054 §3.3: each store of a tag in safe code, which clears the
-  /// union when the value changes.
+  /// RFC 0054 §3.3: each store of a tag in safe code, which clears its
+  /// unions when the value changes.
   struct TagStore {
     std::uint64_t tagOffset = 0;
     unsigned tagWidth = 0;
-    std::uint64_t mask = ~std::uint64_t{0};
-    std::uint64_t unionOffset = 0;
-    std::uint64_t unionSize = 0;
+    /// Each union it is the tag of (amendment 26).
+    struct Union {
+      std::uint64_t mask = ~std::uint64_t{0};
+      std::uint64_t offset = 0;
+      std::uint64_t size = 0;
+      /// Its bytes can be a pointer: a call may be lent it (amendment 35).
+      bool lendable = false;
+    };
+    std::vector<Union> unions;
   };
   std::vector<TagStore> tagStores;
   /// RFC 0054 §1.2: the layouts of the unit's globals, by symbol, and of
@@ -543,9 +939,11 @@ createSafeChecker(clang::CompilerInstance &compiler,
 void addSafeFilePragma(const clang::CompilerInstance &compiler,
                        std::shared_ptr<SafeUnit> unit);
 
-/// RFC 0043 §12: `weavec-cc --weavec-explain [<rule>... | all]`: the
-/// rules' explanations (resources/safe/rules.md); alone, their list.
-int runExplain(llvm::ArrayRef<const char *> operands);
+/// RFC 0041 amendment 29: from here on, what Clang says of a function that
+/// takes a format and does not declare it goes to `unit`, for the rule
+/// `variadic` to report with its fix.
+void collectMissingFormats(clang::DiagnosticsEngine &diagnostics,
+                           SafeUnit &unit);
 
 } // namespace weavec::frontend
 

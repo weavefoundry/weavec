@@ -4,7 +4,7 @@ C and C++ leave the result of many mistakes undefined, and compilers optimize as
 
 One exception remains, and only in the fast build: a stale pointer that the rules did not follow may reach another object of its own type ((X6), (Y1) to (Y6) in [the guarantees](/reference/specification/)).
 
-The lists are C23's (Annex J.2 of the draft N3220, by its item numbers) and C++'s (the draft's annex of core undefined behavior, by its labels). The design is [RFC 0051](/rfcs/0051-nothing-undefined/). `weavec-cc --weavec-explain undefined` prints this page, and `scripts/check-undefined.py` checks that every row has a disposition and a test that exists.
+The lists are C23's (Annex J.2 of the draft N3220, by its item numbers) and C++'s (the draft's annex of core undefined behavior, by its labels). The design is [RFC 0051](/rfcs/0051-nothing-undefined/). `weavec explain undefined` prints this page, and `scripts/check-undefined.py` checks that every row has a disposition and a test that exists.
 
 | Disposition | Meaning |
 | --- | --- |
@@ -41,7 +41,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 15 | A composite VLA type's size expression is not evaluated | translation | Clang evaluates or rejects it | `test/Safe/undefined-translation.c` |
 | 16 | A conversion to or from an integer type is out of range | defined | floating to integer saturates (§2); integer to floating rounds; integer to integer is defined by Clang | `test/Guards/ir-defined.c` |
 | 17 | Demoting a floating value is out of range | defined | the targets' IEEE arithmetic gives an infinity | `test/Guards/ir-defined.c` |
-| 18 | An lvalue designates no object | stops | a null base stops (null-dereference); a wild one by the guards and bounds | `test/Guards/null-base.c` |
+| 18 | An lvalue designates no object | stops | a null base stops (null-dereference); a wild one by the guards and bounds | `test/Guards/null-safe.c` |
 | 19 | An incomplete non-array lvalue's value is used | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 20 | An uninitialized register-able automatic object is read | defined | zeroed (§2.3) | `test/Guards/ir-defined.c` |
 | 21 | A register array decays to a pointer | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
@@ -62,7 +62,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 36 | An object is accessed through an lvalue of a type it may not be | rule | pointer-cast, union-pointer and pointer-bytes keep a safe function from reading memory as another type | `test/Safe/casts.c` |
 | 37 | A function is defined with a type incompatible with the call's | compared | pointer-cast in a unit; the link compares declarations | `test/Driver/definitions.cpp` |
 | 38 | A member of an atomic struct or union is accessed | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
-| 39 | The unary * operand has an invalid value | stops | null-dereference, the guards and the bounds; a stale pointer as row 10 | `test/Guards/null-base.c` |
+| 39 | The unary * operand has an invalid value | stops | null-dereference, the guards and the bounds; a stale pointer as row 10 | `test/Guards/null-safe.c` |
 | 40 | A pointer is converted to a type other than integer or pointer | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 41 | The divisor of / or % is zero | stops | division-by-zero (§3.2) | `test/Guards/division.c` |
 | 42 | The quotient of / or % is not representable | stops | division-overflow (§3.2) | `test/Guards/division.c` |
@@ -84,7 +84,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 58 | A struct or union has no named member | translation | Clang accepts it as an extension with a size of zero | `test/Safe/undefined-translation.c` |
 | 59 | A flexible array member is read where it has no elements | stops | the guards and the bounds (the object has no bytes there) | `test/Guards/heap-overflow.c` |
 | 60 | An incomplete struct is not completed where it is needed | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
-| 61 | A const object is changed | rule | pointer-cast rejects a cast that removes const; a const global is read-only memory (memory-fault) | `test/Safe/cxx-expressions.cpp` |
+| 61 | A const object is changed | rule | pointer-cast rejects a cast that removes const from the address of a member or a local that is declared const, and in C++ each one; a const global is read-only memory (memory-fault) | `test/Safe/const-objects.c` |
 | 62 | A volatile object is accessed through a non-volatile lvalue | defined | the access is an ordinary one Clang emits; the object is where it is | `test/Guards/ir-defined.c` |
 | 63 | A function type has qualifiers | translation | Clang rejects or ignores them | `test/Safe/undefined-translation.c` |
 | 64 | Compatible qualified types differ in qualification | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
@@ -135,7 +135,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 109 | assert's macro is suppressed | translation | Clang compiles the call it names | `test/Safe/undefined-translation.c` |
 | 110 | assert's argument is not scalar | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
 | 111 | A floating pragma is placed where it may not be | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
-| 112 | A character function's argument is out of range | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
+| 112 | A character function's argument is out of range | library | a call is assumed of the library (A2); a macro of glibc's `<ctype.h>` stops outside its table (pointer-out-of-bounds) | `test/Guards/ctype.c` |
 | 113 | errno's macro is suppressed or errno defined | translation | Clang compiles it as written; a clash fails to link | `test/Safe/undefined-translation.c` |
 | 114 | Floating status is used with FENV_ACCESS off | library | Clang's floating code is the target's; assumed of the library | `test/Guards/ir-defined.c` |
 | 115 | A floating exception mask is invalid | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
@@ -151,22 +151,22 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 125 | setjmp is invoked where it may not be | cannot | as row 124 | `test/Safe/forbidden.c` |
 | 126 | longjmp restores an environment that is gone | cannot | a safe function does not call longjmp (no-asm) | `test/Safe/forbidden.c` |
 | 127 | A changed automatic object is read after longjmp | cannot | as row 126 | `test/Safe/forbidden.c` |
-| 128 | A signal handler's pointer is invalid | rule | signal-handler: a safe function registers none | `test/Safe/signal-handler.cpp` |
+| 128 | A signal handler's pointer is invalid | rule | signal-handler: a safe function registers only a function its file defines, which does what a handler may | `test/Safe/signal-handler.cpp` |
 | 129 | A handler returns from a computational exception | rule | as row 128 | `test/Safe/signal-handler.cpp` |
-| 130 | A handler for SIGFPE, SIGILL or SIGSEGV returns | rule | as row 128; the runtime's own fault handler reports and ends the program | `test/Safe/signal-handler.cpp` |
+| 130 | A handler for SIGFPE, SIGILL or SIGSEGV returns | rule | signal-handler: a safe function registers none for the signals of a fault, and one registered for a number that is not known then runs the instruction that faulted again; the runtime's own fault handler reports and ends the program | `test/Safe/signal-handler.cpp` |
 | 131 | A handler for abort or raise calls raise | rule | as row 128 | `test/Safe/signal-handler.cpp` |
 | 132 | An asynchronous handler reads a static object that is not lock-free atomic | rule | as row 128 | `test/Safe/signal-handler.cpp` |
 | 133 | errno is read after a handler's SIG_ERR | rule | as row 128 | `test/Safe/signal-handler.cpp` |
 | 134 | An asynchronous handler raises a signal | rule | as row 128 | `test/Safe/signal-handler.cpp` |
-| 135 | signal is used in a multi-threaded program | rule | as row 128; SIG_IGN and SIG_DFL register no code | `test/Safe/signal-handler.cpp` |
-| 136 | Variadic arguments are read without a proper va_list | rule | variadic: a safe function reads none | `test/Safe/calls.c` |
-| 137 | va_arg is used on a va_list another function used | rule | variadic | `test/Safe/calls.c` |
+| 135 | signal is used in a multi-threaded program | rule | as row 128: the flag is a volatile sig_atomic_t or an atomic, whichever thread runs the handler, and POSIX defines the call; SIG_IGN and SIG_DFL register no code | `test/Safe/signal-handler.cpp` |
+| 136 | Variadic arguments are read without a proper va_list | rule | variadic: a safe function reads none, and passes them on with its own format | `test/Safe/variadic-format.c` |
+| 137 | va_arg is used on a va_list another function used | rule | variadic | `test/Safe/variadic-format.c` |
 | 138 | A va_ macro is suppressed or va_copy defined | rule | variadic | `test/Safe/calls.c` |
-| 139 | va_start and va_end are unpaired | rule | variadic | `test/Safe/calls.c` |
+| 139 | va_start and va_end are unpaired | rule | variadic | `test/Safe/variadic-format.c` |
 | 140 | va_arg reads a missing or mistyped argument | rule | variadic | `test/Safe/calls.c` |
 | 141 | va_arg's type is not an object type | rule | variadic | `test/Safe/calls.c` |
 | 142 | An integer null pointer constant is read as a pointer by va_arg | rule | variadic | `test/Safe/calls.c` |
-| 143 | A va_list is initialized twice without va_end | rule | variadic | `test/Safe/calls.c` |
+| 143 | A va_list is initialized twice without va_end | rule | variadic | `test/Safe/variadic-format.c` |
 | 144 | va_start gets unbalanced or unknown tokens | translation | Clang rejects them | `test/Safe/undefined-translation.c` |
 | 145 | A generic function's macro is suppressed | translation | Clang compiles the function it names | `test/Safe/undefined-translation.c` |
 | 146 | offsetof's type defines a new type | translation | Clang rejects or accepts it as an extension; offsetof is a constant | `test/Safe/undefined-translation.c` |
@@ -197,7 +197,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 171 | A %c, %s or %[ target is too small | stops | the scanned arguments are guarded after the call (RFC 0038 §2) | `test/Guards/scanf.c` |
 | 172 | A wide %c, %s or %[ input is invalid | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
 | 173 | A scanned %p was not printed by this execution | rule | int-to-pointer: a pointer is not made from a value in a safe function; %p's target is guarded | `test/Safe/casts.c` |
-| 174 | A v*printf function gets an uninitialized va_list | rule | variadic | `test/Safe/calls.c` |
+| 174 | A v*printf function gets an uninitialized va_list | rule | variadic | `test/Safe/variadic-format.c` |
 | 175 | fgets's array is used after a read error | defined | its bytes are the zeroed or earlier ones | `test/Guards/ir-defined.c` |
 | 176 | fgets is given n of zero or less | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |
 | 177 | A binary stream's position is used after ungetc at zero | library | assumed of the library (A2) | `test/Guards/checked-calls.c` |

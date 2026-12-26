@@ -10,7 +10,7 @@
 // data: where it is, what it says, the declarations whose stated facts the
 // rule read (its subjects), and the fixes the compiler can write. The
 // checker fills them, the enforcement ledger carries them, and
-// `weavec-cc --weavec-fix` and `--weavec-audit` read them.
+// `weavec check`, `weavec fix` and `weavec audit` read them.
 //
 //===----------------------------------------------------------------------===//
 
@@ -37,6 +37,10 @@ struct FixEdit {
   /// The file does not define WeaveC's macros where the edit is (no
   /// `weavec.h` before it): the fixer adds the include with it.
   bool needsInclude = false;
+  /// Another header the text needs (`weavec/cell.h`), or none.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::string header = {};
 };
 
 /// A fix of an error, or (§5) what a unit's evidence says about a
@@ -52,7 +56,8 @@ struct RuleFix {
   std::string name;
   /// What the fix states of the declaration, for merging: `bound`,
   /// `escapes`, `borrowed`, `const`, `lifetimebound`, `aliased`, `copy`;
-  /// and the fact itself (`counted_by(size_)`, `escapes`).
+  /// and the fact itself (`counted_by(size_)`, `escapes`). `place`: no fix,
+  /// but where one goes in a unit's own declaration (RFC 0061 §2).
   std::string aspect;
   std::string fact;
   /// What to write, for the note.
@@ -60,6 +65,41 @@ struct RuleFix {
   /// A likely fix's evidence (§3.2): its kind and where.
   std::string evidence;
   /// Applied together, or not at all; empty for a choice.
+  std::vector<FixEdit> edits;
+  /// The declarations whose owners it was written for, as `declaration` says
+  /// them: `weavec fix` takes it out with any of theirs.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<std::string> because = {};
+  /// RFC 0061 amendment 20: of a choice, what would make it a likely fix that
+  /// this unit cannot see: facts that other units may report. With all of
+  /// them, `weavec fix` writes it.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<std::string> rests = {};
+};
+
+/// RFC 0059 §4: a note under an error or a warning, where it points.
+struct RuleNote {
+  std::string file;
+  unsigned line = 0;
+  unsigned column = 0;
+  std::string message;
+};
+
+/// RFC 0059 §4: an error or a warning of the compile that is not a rule's.
+struct CompileDiagnostic {
+  /// `error` or `warning`.
+  std::string level;
+  /// The warning group (`unused-variable`), of a warning and of an error
+  /// that is a promoted one; else empty.
+  std::string option;
+  std::string file;
+  unsigned line = 0;
+  unsigned column = 0;
+  std::string message;
+  std::vector<RuleNote> notes;
+  /// What Clang proposes to write.
   std::vector<FixEdit> edits;
 };
 
@@ -80,6 +120,10 @@ struct RuleError {
   /// The declarations whose stated facts the rule read.
   std::vector<std::string> subjects;
   std::vector<RuleFix> fixes;
+  /// RFC 0059 §4, under `weavec check`: the notes printed below it.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<RuleNote> notes = {};
 };
 
 /// RFC 0056 §8: a declaration with no bound whose bound safe functions
@@ -159,6 +203,14 @@ struct ReadFile {
   std::string path;
   std::uint64_t size = 0;
   std::string hash;
+};
+
+/// RFC 0059 §5: a file of the system's a unit read, by its size and its time
+/// of change (nanoseconds).
+struct SystemFile {
+  std::string path;
+  std::uint64_t size = 0;
+  std::int64_t changed = 0;
 };
 
 } // namespace weavec::frontend

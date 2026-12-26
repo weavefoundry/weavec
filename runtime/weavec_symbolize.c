@@ -397,8 +397,15 @@ static void readAnswer(struct Reader *reader, int atos, uint64_t deadline,
     if (atos) {
       const char *in = strstr(line, " (in ");
       const size_t length = strlen(line);
-      /* (An address it cannot name, and the rest of a trap message that
-       * held a newline.) */
+      /* (A trap message is a frame whose name may hold newlines, and so blank
+       * lines, which end no answer: up to what follows a name.) */
+      if (in == NULL && strncmp(line, "__clang_trap_msg", 16) == 0) {
+        while (readLine(reader, line, sizeof line, deadline) &&
+               strstr(line, " (in ") == NULL)
+          ;
+        continue;
+      }
+      /* (An address it cannot name.) */
       if (in == NULL || in == line || strncmp(line, "0x", 2) == 0)
         continue;
       symbol.function = keep(line, (size_t)(in - line));

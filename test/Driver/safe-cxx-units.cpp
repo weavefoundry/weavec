@@ -14,8 +14,8 @@
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -fweavec-safe-checks=bounds -c %s -o %t/bounds.o
 // RUN: not cmp -s %t/bounds.o %t/plain.o
 // RUN: FileCheck %s --check-prefix=LEDGER < %t/ledger/safe.o.ledger.json
-// RUN: %weavec_cc --weavec-audit %t/ledger | FileCheck %s --check-prefix=AUDIT
-// RUN: %weavec_cc --weavec-audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
+// RUN: %weavec audit %t/ledger | FileCheck %s --check-prefix=AUDIT
+// RUN: %weavec audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -fweavec-safe-checks=full %s -o %t/program
 // RUN: not --crash %t/program 2>&1 | FileCheck %s --check-prefix=REPORT
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t/fast
@@ -93,7 +93,7 @@ int main() {
 // LEDGER: "tier": "safe"
 // LEDGER: "function": "main"
 // LEDGER: "tier": "safe"
-// LEDGER: "version": 18
+// LEDGER: "version": 19
 // AUDIT: 4 of 5 functions safe
 // AUDIT: guarded functions (safe code that calls them trusts them
 // AUDIT-NEXT: safe-cxx-units.cpp:{{[0-9]+}}: raw (guarded)

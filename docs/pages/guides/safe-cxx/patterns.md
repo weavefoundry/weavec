@@ -192,85 +192,89 @@ private:
 
 ## An LRU cache
 
-The map owns the entries. The order is a list of links between them that own nothing, so they can be changed through plain pointers. If a link owned something, such as a string, you could not change it through a pointer kept in a member: that is [`owner-path`](/reference/rules/owner-path/).
+The list owns the entries, in the order they were used, and the map finds an entry's place in it. An iterator of a `std::list`, a `std::map` or a `std::set` can be kept in the same object as the container: each element has its own block, which stays where it is while others come and go, and when the cache moves.
 
 ```cpp accepted
-struct Link {                              // owns nothing
-  int key = 0;
-  Link *newer = nullptr;
-  Link *older = nullptr;
-};
-struct Entry {
-  std::string value;
-  Link link;
-};
-
-struct Order {
-  Link *newest = nullptr;
-  Link *oldest = nullptr;
-  void unlink(Link *link) {
-    if (link->newer != nullptr)
-      link->newer->older = link->older;
-    else
-      newest = link->older;
-    if (link->older != nullptr)
-      link->older->newer = link->newer;
-    else
-      oldest = link->newer;
-    link->newer = nullptr;
-    link->older = nullptr;
-  }
-  void push(Link *WEAVEC_ESCAPES link) { // keeps the link
-    link->older = newest;
-    if (newest != nullptr) newest->newer = link; else oldest = link;
-    newest = link;
-  }
-};
+#include <list>
 
 class Cache {
 public:
   explicit Cache(std::size_t capacity) : capacity_(capacity) {}
   const std::string *get(int key) {
-    const auto found = entries_.find(key);
-    if (found == entries_.end())
+    const auto found = places_.find(key);
+    if (found == places_.end())
       return nullptr;
-    Entry &entry = *found->second;
-    order_.unlink(&entry.link);
-    order_.push(&entry.link);
-    return &entry.value;
+    entries_.splice(entries_.begin(), entries_, found->second);
+    return &found->second->second;
   }
   void put(int key, std::string value) {
-    if (const auto found = entries_.find(key); found != entries_.end()) {
-      Entry &entry = *found->second;
-      entry.value = std::move(value);
-      order_.unlink(&entry.link);
-      order_.push(&entry.link);
+    if (const auto found = places_.find(key); found != places_.end()) {
+      found->second->second = std::move(value);
+      entries_.splice(entries_.begin(), entries_, found->second);
       return;
     }
-    if (entries_.size() == capacity_ && order_.oldest != nullptr) {
-      const int evicted = order_.oldest->key;
-      order_.unlink(order_.oldest);
-      entries_.erase(evicted);
+    if (entries_.size() == capacity_) {
+      places_.erase(entries_.back().first);
+      entries_.pop_back();
     }
-    auto entry = std::make_unique<Entry>();
-    entry->value = std::move(value);
-    entry->link.key = key;
-    const auto placed = entries_.emplace(key, std::move(entry)).first;
-    order_.push(&placed->second->link);    // taken from the owner
+    entries_.emplace_front(key, std::move(value));
+    places_[key] = entries_.begin();
   }
 private:
+  using Entries = std::list<std::pair<int, std::string>>; // newest first
   std::size_t capacity_;
-  std::unordered_map<int, std::unique_ptr<Entry>> entries_;
-  Order order_;
+  Entries entries_;
+  std::unordered_map<int, Entries::iterator> places_;
 };
 ```
+
+A `std::vector` moves its elements when it grows, and a `std::string` can hold its characters in itself, so an iterator or a view of one is not kept beside it in an object that may be copied or moved. Keep an index, or an offset and a length:
+
+```cpp rejected escape
+struct Line {
+  std::string text;
+  std::string_view word;
+  void first() { word = std::string_view(text).substr(0, text.find(' ')); }
+};
+```
+
+### A lexer that owns its text
+
+A class that is never copied or moved can keep views of its own parts, if none of its functions changes a part that a view points into ([the exact rules](/reference/rules/escape/#a-view-beside-what-it-points-into)). To load another text, empty the view first:
+
+```cpp accepted
+class Words {
+public:
+  explicit Words(std::string text) : text_(std::move(text)), rest_(text_) {}
+  Words(const Words &) = delete;
+  Words &operator=(const Words &) = delete;
+
+  std::string_view next() {
+    const std::string_view word = rest_.substr(0, rest_.find(' '));
+    rest_.remove_prefix(std::min(word.size() + 1, rest_.size()));
+    return word;
+  }
+  void load(std::string text) {
+    rest_ = {};
+    text_ = std::move(text);
+    rest_ = text_;
+  }
+
+private:
+  std::string text_;
+  std::string_view rest_;
+};
+```
+
+A table of interned names works in the same way: a `std::deque<std::string>` that only grows, and a map with `std::string_view` keys into it.
 
 ## Callbacks
 
 Whether a callable is _used_ or _kept_ decides how it captures.
 
 - **Used during the call:** take it as a template parameter, or as a `const std::function<…> &`. It can capture by reference.
-- **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference, `this` or a pointer.
+- **Held by a local:** a `std::function` variable, or a local container of them, can also capture by reference, since both end with the function. That covers a recursive lambda and a local table of commands.
+- **Kept for later:** take a `std::function` by value. It captures by value: copies, moved objects, or a `std::shared_ptr`. It cannot capture a reference or a pointer, and it can capture `this` only if it is kept in a member of the same object, whose class has no copies.
 
 ```cpp accepted
 template <typename F>
@@ -314,7 +318,186 @@ void wire(Button &button, std::shared_ptr<int> clicks) {
 }
 ```
 
-If a kept callback needs the object it belongs to, pass that object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
+A recursive lambda is a `std::function` that captures itself:
+
+```cpp accepted
+struct Item {
+  int weight = 0;
+  std::vector<Item> parts;
+};
+
+int total_weight(const Item &root) {
+  int total = 0;
+  std::function<void(const Item &)> visit = [&](const Item &item) {
+    total += item.weight;
+    for (const Item &part : item.parts)
+      visit(part);
+  };
+  visit(root);
+  return total;
+}
+```
+
+If a kept callback needs the object it belongs to, capture `this` and delete the copy operations of the class (see [A table of commands](#a-table-of-commands)), or pass the object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
+
+### An event loop
+
+The callbacks of an event loop post more work, or stop the loop. The loop gives itself to each callback, so none captures it. What else a callback changes is a `weavec::cell` that it shares:
+
+```cpp accepted
+#include <iostream>
+#include <weavec/cell.h>
+
+class EventLoop {
+public:
+  using Callback = std::function<void(EventLoop &)>;
+  void post(Callback callback) { ready_.push_back(std::move(callback)); }
+  void stop() { stopped_ = true; }
+  void run() {
+    while (!ready_.empty() && !stopped_) {
+      Callback next = std::move(ready_.front());
+      ready_.pop_front();
+      next(*this);
+    }
+  }
+
+private:
+  std::deque<Callback> ready_;
+  bool stopped_ = false;
+};
+
+int main() {
+  EventLoop loop;
+  const auto log = std::make_shared<weavec::cell<std::vector<std::string>>>();
+  loop.post([log](EventLoop &l) {
+    log->write()->push_back("first");
+    l.post([log](EventLoop &again) {
+      log->write()->push_back("second");
+      again.stop();
+    });
+  });
+  loop.run();
+  std::cout << log->read()->size() << '\n';
+}
+```
+
+## A table of commands
+
+The commands of an object can capture `this` when the table is a member of the object. A copy of the object would call back into the original, so the class deletes its copy operations; if they are missing, `weavec fix` writes them:
+
+```cpp accepted
+class Shell {
+public:
+  Shell() {
+    commands_["add"] = [this] { ++count_; };
+    commands_["reset"] = [this] { count_ = 0; };
+    commands_["quit"] = [this] { running_ = false; };
+  }
+  Shell(const Shell &) = delete;
+  Shell &operator=(const Shell &) = delete;
+
+  bool run(const std::string &command) {
+    const auto it = commands_.find(command);
+    if (it == commands_.end())
+      return false;
+    it->second();
+    return running_;
+  }
+
+private:
+  int count_ = 0;
+  bool running_ = true;
+  std::map<std::string, std::function<void()>> commands_;
+};
+```
+
+No command changes the table itself: the callable that runs would be destroyed. And a command may change every other member, so a reference into one is taken again after the call.
+
+If objects of the class are copied or moved, the commands take the object as an argument. The table is then `static const`, one for all objects:
+
+```cpp accepted
+class Editor {
+public:
+  bool run(const std::string &command) {
+    static const std::map<std::string, std::function<void(Editor &)>> commands =
+        {{"clear", [](Editor &self) { self.text_.clear(); }},
+         {"save", &Editor::save}};
+    const auto it = commands.find(command);
+    if (it == commands.end())
+      return false;
+    it->second(*this);
+    return true;
+  }
+  void save() { saved_ = text_; }
+
+private:
+  std::string text_, saved_;
+};
+```
+
+If the table changes while the program runs, make it a member, and call a copy of the command: `const auto command = it->second; command(*this);`.
+
+## A pool that returns results
+
+The task is a local that its future comes from, and is then moved into the queue. `submit` is a template, so the compiler reads what each callable captured from its type; for a pool that takes a `std::function`, see [A pool](/guides/safe-cxx/threads/#a-pool).
+
+```cpp accepted
+class Pool {
+public:
+  explicit Pool(int threads) {
+    for (int i = 0; i < threads; ++i)
+      workers_.emplace_back([this] { run(); });
+  }
+  Pool(const Pool &) = delete;
+  Pool &operator=(const Pool &) = delete;
+  ~Pool() {
+    {
+      const std::lock_guard lock(mu_);
+      stop_ = true;
+    }
+    ready_.notify_all();
+  }
+  template <typename F>
+  auto submit(F f) -> std::future<decltype(f())> {
+    std::packaged_task<decltype(f())()> task(std::move(f));
+    auto result = task.get_future();
+    {
+      const std::lock_guard lock(mu_);
+      jobs_.emplace_back(std::move(task));
+    }
+    ready_.notify_one();
+    return result;
+  }
+private:
+  void run() {
+    for (;;) {
+      std::packaged_task<void()> job;
+      {
+        std::unique_lock lock(mu_);
+        ready_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
+        if (jobs_.empty())
+          return;
+        job = std::move(jobs_.front());
+        jobs_.pop_front();
+      }
+      job();
+    }
+  }
+  std::mutex mu_;
+  std::condition_variable ready_;
+  std::deque<std::packaged_task<void()>> jobs_;
+  bool stop_ = false;
+  std::vector<std::jthread> workers_;
+};
+
+int length(Pool &pool, std::string text) {
+  auto result = pool.submit(
+      [text = std::move(text)] { return static_cast<int>(text.size()); });
+  return result.get();
+}
+```
+
+The queue holds `std::packaged_task<void()>` or C++23's `std::move_only_function<void()>`, which take a callable that can only be moved. A `std::function` copies what it holds, and so needs a `std::make_shared<std::packaged_task<…>>`, whose two owners could run the task at once: that is `owner-path` and `thread-send`.
 
 ## Shared objects
 
@@ -341,7 +524,36 @@ std::vector<Service> start(std::size_t count, Config config) {
 }
 ```
 
-An object that changes while it is shared needs more care, because the other holders are out of sight. Say so on the class:
+A value that changes while one thread shares it goes in a `weavec::cell`, which is Rust's `RefCell`:
+
+```cpp accepted
+#include <weavec/cell.h>
+
+struct Scope {
+  std::map<std::string, double> names;
+  std::shared_ptr<weavec::cell<Scope>> outer;
+};
+using ScopePtr = std::shared_ptr<weavec::cell<Scope>>;
+
+void assign(const ScopePtr &scope, std::string name, double value) {
+  scope->write()->names.insert_or_assign(std::move(name), value);
+}
+
+std::optional<double> find(ScopePtr scope, const std::string &name) {
+  while (scope != nullptr) {
+    const auto here = scope->read();
+    if (const auto at = here->names.find(name); at != here->names.end())
+      return at->second;
+    ScopePtr outer = here->outer;
+    scope = std::move(outer);
+  }
+  return std::nullopt;
+}
+```
+
+`read()` and `write()` return a view of the value. Many views may read, or one may write, and the program stops at one more that the others exclude. A cycle of `std::shared_ptr`s is never freed: make one side a `std::weak_ptr`.
+
+An object that others change through a plain pointer they keep needs more care, because they are out of sight. Say so on the class:
 
 ```cpp accepted
 class WEAVEC_ALIASED Environment {
@@ -399,14 +611,14 @@ std::size_t count_lines(const std::string &path) {
 
 ## A signal handler
 
-A handler can run between any two instructions, so safe code does not install one. A small guarded function does, and the handler sets an atomic that safe code reads.
+A handler can run between any two instructions, so it sets an atomic, which the program's loop reads. It may also call what POSIX allows there, such as `write` and `_exit`. One that does more is [`signal-handler`](/reference/rules/signal-handler/).
 
 ```cpp accepted
 std::atomic<bool> stopping{false};
 
 void onStop(int) { stopping.store(true); }
 
-WEAVEC_GUARDED void installStop() {
+void installStop() {
   struct sigaction action {};
   action.sa_handler = onStop;
   sigaction(SIGINT, &action, nullptr);
@@ -438,8 +650,8 @@ Most of what Rust says in types, Safe C++ says with the standard library:
 | Cannot borrow as mutable                  | [`stale-borrow`](/reference/rules/stale-borrow/), at the later use, or [`call-alias`](/reference/rules/call-alias/) |
 | Does not live long enough                 | [`escape`](/reference/rules/escape/)                                                                                |
 | `Rc<T>`, `Arc<T>`                         | `std::shared_ptr<const T>`                                                                                          |
-| `Rc<RefCell<T>>`                          | `std::shared_ptr<T>` to a `WEAVEC_ALIASED` class                                                                    |
-| `Weak<T>` to a parent                     | A plain pointer member, or an index                                                                                 |
+| `Rc<RefCell<T>>`                          | `std::shared_ptr<weavec::cell<T>>`, from `<weavec/cell.h>`                                                          |
+| `Weak<T>` to a parent                     | `std::weak_ptr<T>`, a plain pointer member, or an index                                                             |
 | `enum` and `match`                        | `std::variant` and `std::visit`, or a class hierarchy                                                               |
 | A panic on a bad index or `unwrap`        | A report, and the program stops                                                                                     |
 | `unsafe`                                  | `WEAVEC_GUARDED`, which is still checked when it runs, or `WEAVEC_UNSAFE`, which is not                             |

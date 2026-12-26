@@ -1889,6 +1889,100 @@ static void testMarksReferencedWaits(void) {
   shortPathsBack(saved);
 }
 
+static struct __weavec_rt_type poolHeld = {0x0058005800580053ULL, 0, NULL, 0,
+                                           0x30};
+
+static void giveHeld(void *p) {
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+}
+
+static void *takeHeld(void) {
+  return opaque(__weavec_rt_take(40, &poolHeld, WeavecRtFormMalloc));
+}
+
+/* Whether a block released now is the next of its type. */
+static int reusedNow(void) {
+  void *p = takeHeld();
+  void *q;
+  memset(p, 0x5a, 40);
+  giveHeld(p);
+  if (((unsigned char *)p)[0] != 0 || ((unsigned char *)p)[39] != 0)
+    return -1;
+  q = takeHeld();
+  giveHeld(q);
+  return q == p;
+}
+
+static void *lookElsewhere(void *result) {
+  *(int *)result = reusedNow();
+  return NULL;
+}
+
+static void testHeldTypes(void) {
+  /* RFC 0062 section 4: a typed block that holds a type the thread's callers
+   * borrow is zeroed and waits for a sweep; any other is reused at once. */
+  const ShortPaths saved = shortPathsOn();
+  const uint64_t before = __weavec_rt_held.types;
+  /* The globals lead to a struct that owns another, which other units
+   * define. */
+  static const struct __weavec_rt_lead leads[] = {
+      {0, {0, 0, 0, 0}, {0, 0, 1ULL << 40, 0}, {0, 0, 0, 0}},
+      {1ULL << 40,
+       {1ULL << 41, 1ULL << 41, 0, 0},
+       {1ULL << 40, 0, 1ULL << 41, 0},
+       {0, 0, 0, 1ULL << 41}},
+      {1ULL << 41,
+       {0x20, 0, 0, 0},
+       {(1ULL << 41) | 0x22, 0, 0, 0},
+       {0x100, 0, 0, 0}},
+  };
+  pthread_t thread;
+  int elsewhere = 0;
+  CHECK(before == 0 && __weavec_rt_held.globals == 0);
+  CHECK(reusedNow() == 1);
+  __weavec_rt_held.types = 0x40;
+  CHECK(reusedNow() == 1);
+  __weavec_rt_held.types = 0x50;
+  CHECK(reusedNow() == 0);
+  /* (Another thread's callers are others.) */
+  CHECK(pthread_create(&thread, NULL, lookElsewhere, &elsewhere) == 0);
+  CHECK(pthread_join(thread, NULL) == 0);
+  CHECK(elsewhere == 1);
+  __weavec_rt_held.types = before;
+  CHECK(reusedNow() == 1);
+  /* What a global leads to counts for those a caller holds from globals. */
+  __weavec_rt_held.globals = 0x20;
+  CHECK(reusedNow() == 1);
+  __weavec_rt_add_leads(leads, 3);
+  CHECK(__weavec_rt_leads.owned[40] == ((1ULL << 41) | 0x20));
+  CHECK(__weavec_rt_leads.below[40] == ((1ULL << 40) | (1ULL << 41) | 0x22));
+  CHECK(__weavec_rt_leads.beyond[40] == 0x100);
+  CHECK(reusedNow() == 0);
+  __weavec_rt_held.globals = 0;
+  CHECK(reusedNow() == 1);
+  shortPathsBack(saved);
+}
+
+static void testHeldRelease(void) {
+  /* The same through the checked entry, and for a block that `realloc`
+   * moves, which keeps what its pool says it holds. */
+  const ShortPaths saved = shortPathsOn();
+  void *p = opaque(__weavec_rt_alloc_typed(40, WeavecRtFormMalloc, &poolHeld));
+  void *q;
+  __weavec_rt_held.types = 0x10;
+  __weavec_rt_free_at(p, &typedRelease);
+  CHECK(takeHeld() != p);
+  __weavec_rt_held.types = 0;
+  p = takeHeld();
+  q = opaque(weavecRtReallocTyped(p, 400, NULL, &typedRelease));
+  CHECK(q != NULL && q != p);
+  __weavec_rt_held.types = 0x10;
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  __weavec_rt_held.types = 0;
+  CHECK(opaque(__weavec_rt_take(400, &poolHeld, WeavecRtFormMalloc)) != q);
+  shortPathsBack(saved);
+}
+
 static void testMarksLargeBlocks(void) {
   /* A block of more than eight granules is tested in words: a mark in any
    * granule of it, the last included, and none past its end. */
@@ -2036,6 +2130,24 @@ static void testReallocKeepsType(void) {
   r = (unsigned char *)opaque(__weavec_rt_take(40, &poolE, WeavecRtFormMalloc));
   CHECK(r == q);
   __weavec_rt_give(r, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  shortPathsBack(saved);
+}
+
+static void testTypedStrings(void) {
+  /* RFC 0045 amendment 23: the typed `strdup` and `strndup` give blocks of
+   * their pool, of the string's size and its zero. */
+  const ShortPaths saved = shortPathsOn();
+  char *p = (char *)opaque(__weavec_rt_strdup_typed("a longer string", &poolD));
+  char *q;
+  CHECK(p != NULL && strcmp(p, "a longer string") == 0);
+  CHECK(addressable(p, 16) && !addressable(p, 17));
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  q = (char *)opaque(__weavec_rt_strndup_typed("a longer string!", 15, &poolD));
+  CHECK(q == p && strcmp(q, "a longer string") == 0 && !addressable(q, 17));
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  q = (char *)opaque(__weavec_rt_strndup_typed("ab", SIZE_MAX, &poolD));
+  CHECK(q != NULL && strcmp(q, "ab") == 0 && !addressable(q, 4));
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
   shortPathsBack(saved);
 }
 
@@ -2510,6 +2622,48 @@ static void testUnionMember(void) {
                      "while 'kind' is 1\n") == 0);
 }
 
+/* RFC 0054 amendment 35: what a call was lent of a union. */
+static char lentPlaces[4096][32];
+static void lentChanges(void) {
+  (void)__weavec_rt_lend_union(lentPlaces[7] + 8, &trapSite);
+  __weavec_rt_lent_check(lentPlaces[7], 8, &trapSite);
+  __weavec_rt_lent_check(lentPlaces[8], sizeof lentPlaces[8], &trapSite);
+  __weavec_rt_lent_check(lentPlaces[7], 16, &trapSite);
+}
+static void lentOneOfMany(void) {
+  int i;
+  for (i = 0; i < 4096; ++i)
+    CHECK(__weavec_rt_lend_union(lentPlaces[i], &trapSite) == (uint64_t)i);
+  __weavec_rt_lent_check(lentPlaces[100], 32, &trapSite);
+}
+static void lentRest(void) {
+  (void)__weavec_rt_lend_union(lentPlaces[4000], &trapSite);
+  __weavec_rt_lent_check(lentPlaces[3], UINT64_MAX, &trapSite);
+}
+
+static void testLentUnions(void) {
+  const char *const expected =
+      "weavec: union-member at rt_test.c:1:2: a union changes while the call "
+      "at rt_test.c:1 uses a member of it\n";
+  char line[512];
+  int i;
+  firstLine(lentChanges, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  firstLine(lentOneOfMany, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  firstLine(lentRest, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  /* Given back, one after the other, with checks at every depth. */
+  for (i = 0; i < 2048; ++i)
+    (void)__weavec_rt_lend_union(lentPlaces[i], &trapSite);
+  while (i-- != 0) {
+    __weavec_rt_held.lent = (uint64_t)i;
+    __weavec_rt_lent_check(lentPlaces[i], 32, &trapSite);
+    __weavec_rt_lent_check(lentPlaces[i + 1], 32, &trapSite);
+  }
+  CHECK(__weavec_rt_held.lent == 0);
+}
+
 /*===-- RFC 0056: the bound of a pointer with no declaration --------------===*/
 
 /* Everything `body` printed on standard error. */
@@ -2806,7 +2960,8 @@ static void testBoundDefined(void) {
   someExtents[1].address =
       (int64_t)((intptr_t)extentWords - (intptr_t)&someExtents[1]);
   someExtents[1].size = sizeof extentWords;
-  CHECK(boundIs(extentText + 4, &byteLayout, extentText + 4, 1));
+  CHECK(boundIs(extentText + 4, &byteLayout, extentText + 4,
+                strlen(extentText) - 3));
   __weavec_rt_extents_register(someExtents, 2);
   CHECK(boundIs(extentText + 4, &byteLayout, extentText, sizeof extentText));
   CHECK(boundIs(extentText + sizeof extentText, &byteLayout, extentText,
@@ -2979,6 +3134,47 @@ static void foundReleased(void) {
                          (uintptr_t)foundBlock, &trapSite, &aQuestion);
 }
 
+static void testBoundForeignString(void) {
+  /* Bytes with no record: a string reaches to its zero byte, across pages;
+   * what does not end before memory that is not mapped is one byte, and
+   * any other element is one object. */
+  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  char *base = (char *)mmap(NULL, 3 * page, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  makeBoundLayouts();
+  CHECK(base != MAP_FAILED);
+  /* (Not unmapped: the runtime may map a table there.) */
+  CHECK(mprotect(base + 2 * page, page, PROT_NONE) == 0);
+  memset(base, 'x', 2 * page);
+  CHECK(boundIs(base + 7, &byteLayout, base + 7, 1));
+  base[page + 9] = 0;
+  CHECK(boundIs(base + 7, &byteLayout, base + 7, page + 3));
+  CHECK(boundIs(base + 8, &packetLayout.head, base + 8, 8));
+  CHECK(munmap(base, 3 * page) == 0);
+}
+
+static void testBoundMappings(void) {
+  /* What the program maps: whole, cut by an unmap in the middle, and one
+   * range where pages were mapped again inside what it reserved. */
+  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  char *base = (char *)__weavec_rt_mmap(NULL, 5 * page, PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0,
+                                        &trapSite);
+  makeBoundLayouts();
+  CHECK(base != MAP_FAILED);
+  CHECK(boundIs(base + 7, &byteLayout, base, 5 * page));
+  CHECK(boundIs(base + 9, &packetLayout.head, base + 1, 5 * page - 8));
+  CHECK(__weavec_rt_mmap(base + page, page, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0,
+                         &trapSite) == base + page);
+  CHECK(boundIs(base + page, &byteLayout, base, 5 * page));
+  CHECK(__weavec_rt_munmap(base + 2 * page, page, &trapSite) == 0);
+  CHECK(boundIs(base + 7, &byteLayout, base, 2 * page));
+  CHECK(boundIs(base + 3 * page, &byteLayout, base + 3 * page, 2 * page));
+  CHECK(__weavec_rt_munmap(base, 2 * page, &trapSite) == 0);
+  CHECK(__weavec_rt_munmap(base + 3 * page, 2 * page, &trapSite) == 0);
+}
+
 static void testBoundReports(void) {
   /* The three forms of a found bound's report: the object the records
    * gave, memory with no record and the declaration to bound, a released
@@ -2998,7 +3194,7 @@ static void testBoundReports(void) {
   CHECK(strstr(text, "weavec: the pointer has no declared bound and 0x") !=
         NULL);
   CHECK(strstr(text, " has no record (memory WeaveC did not allocate or "
-                     "define): one object; declare the bound of 'p'\n") !=
+                     "define): one object, or one string; declare the bound of 'p'\n") !=
         NULL);
   free(foundBlock);
   outputOf(foundReleased, text, sizeof text);
@@ -3248,8 +3444,11 @@ static const struct {
     {"entries-odd-room", testEntriesOddRoom},
     {"entries-across-threads", testEntriesAcrossThreads},
     {"realloc-keeps-type", testReallocKeepsType},
+    {"typed-strings", testTypedStrings},
     {"marks-referenced-waits", testMarksReferencedWaits},
     {"marks-large-blocks", testMarksLargeBlocks},
+    {"held-types", testHeldTypes},
+    {"held-release", testHeldRelease},
     {"marks-cleared-by-sweep", testMarksClearedBySweep},
     {"fork", testFork},
     {"fault-handler-restored", testFaultHandlerRestored},
@@ -3262,6 +3461,7 @@ static const struct {
     {"type-at-untyped", testTypeAtUntyped},
     {"frame-records", testFrameRecords},
     {"union-member", testUnionMember},
+    {"lent-unions", testLentUnions},
     {"bound-heap", testBoundHeap},
     {"bound-short-path", testBoundShortPath},
     {"bound-members", testBoundMembers},
@@ -3272,6 +3472,8 @@ static const struct {
     {"bound-guarded-frames", testBoundGuardedFrames},
     {"bound-shared-frames", testBoundSharedFrames},
     {"bound-empty-element", testBoundEmptyElement},
+    {"bound-foreign-string", testBoundForeignString},
+    {"bound-mappings", testBoundMappings},
     {"bound-reports", testBoundReports},
     {"foreign-watch", testForeignWatch},
     {"foreign-watch-nested", testForeignWatchNested},

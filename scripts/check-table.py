@@ -63,6 +63,7 @@ HEADERS = [
     "unistd.h",
     "fcntl.h",
     "sys/stat.h",
+    "sys/xattr.h",
     "dirent.h",
     "sys/mman.h",
     "dlfcn.h",
@@ -132,7 +133,6 @@ OUTSIDE = ("/uuid/", "/mach/", "/mach-o/", "/libkern/", "/os/", "/bsm/")
 # Deliberately absent (RFC 0057 §3.6): no row can say what the pointer a
 # call passes through `...` is, or what the memory an integer names is.
 ABSENT = {
-    "ioctl": "its third argument is whatever the request says",
     "syscall": "its arguments are whatever the call number says",
     "__syscall": "its arguments are whatever the call number says",
     "prctl": "its arguments are whatever the option says",
@@ -175,7 +175,7 @@ def table_names(path: Path) -> tuple[set[str], set[str]]:
         if match:
             globals_.add(match.group(1))
             continue
-        if line.startswith(("class ", "function ")):
+        if line.startswith(("class ", "function ", "type ")):
             continue
         match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", line)
         if match:

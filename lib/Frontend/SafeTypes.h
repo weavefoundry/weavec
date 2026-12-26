@@ -73,7 +73,10 @@ struct TaggedUnion {
 /// The tagged union `field` is, if it is one.
 [[nodiscard]] std::optional<TaggedUnion>
 taggedUnion(const clang::FieldDecl &field);
-/// The union field whose tag `field` is, if it is one.
+/// The tagged unions whose tag `field` is.
+[[nodiscard]] llvm::SmallVector<TaggedUnion, 1>
+taggedBy(const clang::FieldDecl &field);
+/// The first union field whose tag `field` is, if it is one.
 [[nodiscard]] const clang::FieldDecl *tagOf(const clang::FieldDecl &field);
 /// Whether `member` uses a member of a tagged union (its base selects one).
 [[nodiscard]] bool taggedMember(const clang::MemberExpr &member);
@@ -101,6 +104,63 @@ struct Conversion {
   /// (c): the subtraction of the field's offset.
   const clang::BinaryOperator *arithmetic = nullptr;
 };
+/// Whether the program defines `function`: a C library function with a body
+/// (glibc's fortified inlines) is the library's all the same.
+[[nodiscard]] bool programDefines(const clang::FunctionDecl &function,
+                                  const clang::ASTContext &ast);
+/// Whether `size` counts whole objects of `type`: a multiple of its size, or
+/// `n * sizeof(T)` for a T of that size.
+[[nodiscard]] bool wholeObjects(const clang::Expr &size, clang::QualType type,
+                                const clang::ASTContext &ast);
+/// Whether a call only reorders elements (the table's `permutes`) that are
+/// whole objects of `type`: two halves of an object changed places would
+/// forge a pointer.
+[[nodiscard]] bool permutesWhole(const clang::CallExpr &call,
+                                 const core::LibraryMatch &match,
+                                 clang::QualType type,
+                                 const clang::ASTContext &ast);
+/// Whether `expression` calls an allocator (`alloc_size`).
+[[nodiscard]] bool allocationCall(const clang::Expr &expression);
+
+/// RFC 0054 amendment 32 (SafeDivided.cpp): the bytes that a function gives
+/// out as memory for objects.
+class DividedMemory final {
+public:
+  explicit DividedMemory(clang::ASTContext &ast) : ast(ast) {}
+
+  /// Whether `value`, which a function with `body` returns as a `void *`,
+  /// points into bytes (`char`, or another integer): a part of a block that
+  /// the function divides among objects, or a block of bytes. Followed
+  /// through the function's locals.
+  [[nodiscard]] static bool divides(const clang::Expr &value,
+                                    const clang::Stmt &body);
+
+  /// The bytes `value` points into in `function`, when nothing but bytes is
+  /// there: an array of them, or a block that is allocated as them.
+  [[nodiscard]] const clang::ValueDecl *
+  bytesOf(const clang::Expr &value, const clang::FunctionDecl &function);
+
+private:
+  clang::ASTContext &ast;
+  /// The members of the unit that only ever hold a block allocated as bytes.
+  llvm::SmallPtrSet<const clang::ValueDecl *, 8> blocks;
+  bool looked = false;
+};
+
+/// RFC 0056 amendment 46: how a call of a C library function accesses the
+/// bytes behind `argument`, a `void *` written in the call.
+enum class VoidAccess : std::uint8_t {
+  /// It does not, or the row does not say which.
+  None,
+  /// It reads them, or sets them all to zero: no pointer among them is
+  /// forged.
+  Read,
+  /// It writes them.
+  Write
+};
+[[nodiscard]] VoidAccess voidAccess(const clang::CallExpr &call,
+                                    unsigned argument,
+                                    const clang::ASTContext &ast);
 [[nodiscard]] std::optional<Conversion>
 checkedConversion(const clang::CastExpr &cast, const clang::ASTContext &ast);
 /// §2.1: `D *` to the type of `D`'s first member (C), which needs no check.
@@ -118,6 +178,9 @@ public:
   /// The layout of `type` (an array's: its element's), made once; its key,
   /// or empty when the type has none (void, incomplete, a function).
   std::string layoutOf(clang::QualType type);
+  /// RFC 0056 amendment 46: bytes of no type, which a library call reads or
+  /// writes through a `void *`.
+  std::string layoutOfBytes(bool written);
   /// The layouts of the unit's allocated types and its globals.
   void collect(clang::TranslationUnitDecl &unitDecl);
   /// One site of `collect`'s walk, for a walk that is made anyway.
@@ -137,6 +200,8 @@ private:
   [[nodiscard]] std::string keyOf(clang::QualType type) const;
   std::string shape(clang::QualType type, unsigned depth);
   std::uint64_t identityOf(clang::QualType type);
+  /// A pointer's, by what it points to; 0 for what is no plain pointer.
+  std::uint64_t pointerIdentity(clang::QualType type);
   void flatten(clang::QualType type, std::uint64_t offset, std::uint32_t stride,
                std::uint32_t elements, std::uint32_t flags, unsigned depth,
                SafeUnit::TypeLayout &out);
@@ -157,6 +222,10 @@ public:
 
   /// Marks one safe function's checked forms (once).
   void mark(clang::FunctionDecl &function);
+  /// RFC 0037 amendment 17: marks the array fields the string and formatting
+  /// calls of any function write, and (RFC 0058 amendment 20) its locals
+  /// that hold pointers in a library's class (once).
+  void limitCalls(clang::FunctionDecl &function, bool safe);
   void undo();
   void redo();
   /// The layouts of the unit's allocated types and globals.
@@ -173,11 +242,81 @@ public:
   clang::Expr *wrap(llvm::StringRef name, clang::Expr *expression,
                     std::uint64_t index);
   /// RFC 0056 §2: marks `*slot`, a pointer its parent reads, as an arrival
-  /// of the pointee's type (once; nothing for a pointee with no layout).
-  void arrive(clang::Stmt **slot);
+  /// at an object of `type` (once; nothing for a type with no layout).
+  void arrive(clang::Stmt **slot, clang::QualType type,
+              VoidAccess bytes = VoidAccess::None);
+  /// RFC 0056 amendment 45: `*slot` is `s->p++`, `*p -= n` or the like, a
+  /// step of a pointer in memory: the value it reads is marked as an arrival
+  /// and the step made from that.
+  void step(clang::Stmt **slot);
+  /// Amendment 49: marks `*slot`, a pointer, as one that may be a position
+  /// where it goes.
+  void position(clang::Stmt **slot);
   /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
   /// object of `bytes`.
   void extent(clang::Stmt **slot, std::uint64_t bytes);
+  /// RFC 0043 amendment 29: marks the destination of `copy`, a `memmove` of
+  /// owners; `closes`, that its first element was released before it.
+  void moved(const clang::CallExpr &copy, clang::Stmt **slot);
+  void closes(const clang::CallExpr &copy);
+  /// RFC 0054 amendment 32: marks `*slot`, a part of a block that is given out.
+  void divides(clang::Stmt **slot);
+  /// RFC 0056 §2: marks the pointers that arrive in `function`.
+  void arrivalsOf(clang::FunctionDecl &function);
+  /// RFC 0054 amendment 32: marks `expression`, where `cast` converts it, or
+  /// `*slot`.
+  void memory(clang::CastExpr &cast, SafeUnit::Memory::Kind kind,
+              clang::QualType type);
+  void memory(clang::Stmt **slot, SafeUnit::Memory::Kind kind,
+              clang::QualType type);
+  /// RFC 0043 amendment 49: marks the pointer in `n->next`, a link the
+  /// statement assigns; `compare`, that it must be null then.
+  void starts(clang::MemberExpr &member);
+  /// Amendment 148: `*q->tail = job`, with the address of a link in memory.
+  void startsSlot(clang::UnaryOperator &slot);
+  /// Amendment 153: the same for `l->head = n`, the first of a list, whose
+  /// place is given as it is.
+  void startsList(clang::BinaryOperator &assign);
+  void compare(const clang::Expr &member);
+  /// Amendment 117: the same for `free(n)`, of each link of what `n` points
+  /// to.
+  void drops(clang::CallExpr &call);
+  void compare(const clang::CallExpr &call, const clang::FieldDecl &link);
+  /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
+  void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
+  /// `P = v`, as `P = (compared, v)`.
+  void before(clang::BinaryOperator &assign, clang::Expr &compared);
+  /// RFC 0043 amendment 136: marks each element of an array of owners that
+  /// `value` reads to give it on; `taken`, that it is cleared.
+  void takes(clang::Expr *value);
+  void taken(const SafeUnit::Takes &each);
+  /// RFC 0058 amendment 23: `assign`'s value is marked; `given`, once the
+  /// rules find that its place is an owner.
+  void gives(clang::BinaryOperator &assign);
+  void given(const clang::BinaryOperator &assign);
+  void compare(const clang::BinaryOperator &assign);
+  /// RFC 0062: `*slot` is a pointer: `mark(pointer)`.
+  void kept(clang::Stmt **slot, std::uint64_t index);
+  /// `*slot` is a call that gives up the block of `place`:
+  /// `(call, mark(&place))`.
+  void emptied(clang::Stmt **slot, const clang::Expr &place,
+               std::uint64_t index);
+  /// RFC 0067 §7: marks each global that a safe function of C names; `asks`,
+  /// that no thread may run where it does.
+  void globals(clang::Stmt &statement);
+  void asks(const clang::DeclRefExpr &name, const std::string &text);
+  /// RFC 0067 §5: the marks on the structs that `statement`, of a function that
+  /// starts a thread, gives a thread or a function, and one whose parts of
+  /// arrays the program compares.
+  void parts(clang::Stmt &statement);
+  void apart(const SafeUnit::Lent &lent);
+  /// RFC 0054 amendment 35: marks `*slot`, `&v->as.list`, which a call is lent
+  /// until it returns, and `*slot`, where `size` bytes are written that may be
+  /// a tagged union and its tag.
+  void lends(clang::Stmt **slot);
+  void whole(clang::Stmt **slot, std::uint64_t size);
+  /// The mark on the function that `call` calls.
+  void around(clang::CallExpr &call, std::uint64_t index);
 
   clang::ASTContext &ast;
   SafeUnit &unit;
@@ -202,17 +341,50 @@ private:
   llvm::StringMap<std::uint64_t> arrivalIndex;
   /// The pointers already marked as arrivals.
   llvm::DenseSet<const clang::Expr *> arrived;
+  /// The indexes of the links marked (SafeUnit::startedLinks).
+  llvm::DenseMap<const clang::Expr *, std::size_t> links;
+  std::map<std::pair<const clang::CallExpr *, const clang::FieldDecl *>,
+           std::size_t>
+      droppedLinks;
+  /// The same of `SafeUnit::unlinked`.
+  llvm::DenseMap<const clang::BinaryOperator *, std::size_t> unlinked;
+  /// The index in SafeUnit::given of an assignment's mark.
+  llvm::DenseMap<const clang::BinaryOperator *, std::size_t> giving;
+  /// The same of `SafeUnit::takenElements`.
+  llvm::DenseMap<const clang::Expr *, std::size_t> taking;
+  /// The same of `SafeUnit::aloneUses`.
+  llvm::DenseMap<const clang::DeclRefExpr *, std::size_t> globalNames;
+  /// The same of `SafeUnit::lentParts`: a call, and which argument.
+  llvm::DenseMap<std::pair<const clang::CallExpr *, unsigned>, std::size_t>
+      lentCalls;
+  /// The same of `SafeUnit::movedElements`.
+  llvm::DenseMap<const clang::CallExpr *, std::size_t> copies;
   clang::FunctionDecl *marker(llvm::StringRef name);
   /// RFC 0056 §2: an arrival's mark where the compiler may evaluate the
   /// code that holds it, and the builtin that tells the two apart.
   clang::Expr *unlessConstant(clang::Expr *plain, clang::Expr *arrival);
   clang::FunctionDecl *constantEvaluated = nullptr;
+  /// The arrival's mark on `value`, a pointer `origin` holds; null for a
+  /// pointee with no layout.
+  clang::Expr *arrivalMark(clang::Expr *value, clang::QualType type,
+                           const clang::Expr &origin,
+                           VoidAccess bytes = VoidAccess::None);
   clang::Expr *call(llvm::StringRef name, clang::Expr *pointer,
-                    std::uint64_t index, clang::SourceLocation at);
+                    std::uint64_t index, clang::SourceLocation at,
+                    clang::Expr *place = nullptr);
   llvm::StringMap<clang::FunctionDecl *> markers;
   std::vector<Rewrite> rewrites;
+
+public:
+  /// Amendment 32: the conversions of a `void *` that say nothing of what the
+  /// memory holds: to a local that is only compared, cleared, released and
+  /// returned as a `void *`.
+  llvm::DenseSet<const clang::CastExpr *> passing;
+
+private:
   llvm::DenseSet<const clang::Expr *> rewritten;
   llvm::DenseSet<const clang::FunctionDecl *> marked;
+  llvm::DenseSet<const clang::FunctionDecl *> limited;
   llvm::DenseSet<const clang::CXXRecordDecl *> knownBases;
   /// The last of the unit's top-level declarations `bases` has read.
   const clang::Decl *basesRead = nullptr;

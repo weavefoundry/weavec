@@ -8,8 +8,8 @@
 // RUN: not --crash %t.report past 2>&1 | FileCheck %s
 // libc++'s trap becomes the runtime's call; libstdc++'s assertion
 // function is redirected to the runtime's.
-// RUN: %if host-darwin %{ %weavec_cxx -O1 -S -emit-llvm %s -o - | FileCheck --check-prefix=LIBCXX %s %}
-// RUN: %if host-linux %{ %weavec_cxx -O1 -S -emit-llvm %s -o - | FileCheck --check-prefix=LIBSTDCXX %s %}
+// RUN: %if libcxx %{ %weavec_cxx -O1 -S -emit-llvm %s -o - | FileCheck --check-prefix=LIBCXX %s %}
+// RUN: %if libstdcxx %{ %weavec_cxx -O1 -S -emit-llvm %s -o - | FileCheck --check-prefix=LIBSTDCXX %s %}
 // LIBCXX: call void @__weavec_rt_library_assertion(ptr @__weavec.message
 // LIBSTDCXX: call void @__weavec_rt_glibcxx_assert_fail(
 #include <span>

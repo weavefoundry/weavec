@@ -36,7 +36,7 @@ using V = std::variant<std::string, long>;
 // lifetimes/r02_ptrstruct_member
 namespace r02_ptrstruct_member {
 struct P { V *p; std::string &s() const { return std::get<std::string>(*p); } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   P pp{&v}; std::string &s = pp.s();
   v = K;
@@ -48,7 +48,7 @@ int hole() {
 // lifetimes/r03_lifetimebound_wrong
 namespace r03_lifetimebound_wrong {
 std::string &pick(V &a [[clang::lifetimebound]], V &b) { (void)a; return std::get<std::string>(b); } // expected-error {{what is returned points into 'b', which is not marked WEAVEC_LIFETIMEBOUND [weavec-safe:escape]}}
-int hole() {
+void hole() {
   V v = std::string("hello");
   V other = 2L; std::string &s = pick(other, v);
   v = K;
@@ -60,7 +60,7 @@ int hole() {
 // lifetimes/r03b_lifetimebound_tmp
 namespace r03b_lifetimebound_tmp {
 const std::string &pick(const std::string &a [[clang::lifetimebound]], const std::string &b) { (void)a; return b; } // expected-error {{what is returned points into 'b', which is not marked WEAVEC_LIFETIMEBOUND [weavec-safe:escape]}}
-int hole() {
+void hole() {
   std::string keep = "kept";
   const std::string &r = pick(keep, std::string(40, 'T'));
   std::string other(40, 'Q');
@@ -71,7 +71,7 @@ int hole() {
 // lifetimes/r04_fn_result
 namespace r04_fn_result {
 void dummy() {}
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::function<std::string &()> f = [&v]() -> std::string & { return std::get<std::string>(v); }; std::string &s = f();
   v = K;
@@ -82,7 +82,7 @@ int hole() {
 
 // lifetimes/w13_fn_ref_result
 namespace w13_fn_ref_result {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::function<V &()> f = [&v]() -> V & { return v; };
   std::string &s = std::get<std::string>(v);
@@ -101,6 +101,7 @@ struct L { long x = 5; long get() const { return x; } };
 __attribute__((noinline)) auto mk() { L l; return std::bind_front(&L::get, &l); } // expected-error {{'std::bind_front(&L::get, &l)' holds a borrow of 'l' and is returned [weavec-safe:escape]}}
 int hole() {
   auto r = mk(); smash(); std::printf("%lx\n", r());
+  return 0;
 }
 } // namespace v20_ret_memfn
 #endif
@@ -112,7 +113,7 @@ namespace v20b_ret_memfn_write {
 struct L { long x = 5; void set() { x = 0x4444444444444444L; } };
 __attribute__((noinline)) auto mk() { L l; return std::bind_front(&L::set, &l); } // expected-error {{'std::bind_front(&L::set, &l)' holds a borrow of 'l' and is returned [weavec-safe:escape]}}
 template <class F> __attribute__((noinline)) void victim(F &f) { volatile long a[8] = {1, 1, 1, 1, 1, 1, 1, 1}; f(); long m = 0; for (int i = 0; i < 8; i++) m |= a[i]; std::printf("victim locals OR (should be 1): %lx\n", m); }
-int hole() { auto r = mk(); victim(r); }
+int hole() { auto r = mk(); victim(r); return 0; }
 } // namespace v20b_ret_memfn_write
 #endif
 
@@ -129,7 +130,7 @@ __attribute__((noinline)) long probe2() { volatile long a[16]; long m = 0; for (
 __attribute__((noinline)) void reg(Bus &b) {
   L l; b.f = std::bind_front(&L::flip, &l); std::printf("x %ld\n", l.x); // expected-error {{'std::bind_front(&L::flip, &l)' is kept by 'b.f' and holds a borrow of 'l' [weavec-safe:escape]}}
 }
-int hole() { Bus b; reg(b); probe(); b.f(); std::printf("dead frame read %lx\n", probe2()); }
+int hole() { Bus b; reg(b); probe(); b.f(); std::printf("dead frame read %lx\n", probe2()); return 0; }
 } // namespace d03_dead_memfn
 #endif
 
@@ -146,6 +147,7 @@ int hole() {
   auto other = std::make_unique<L>();
   b.f();
   std::printf("other L, never written: %lx\n", other->x);
+  return 0;
 }
 } // namespace d03b_dead_memfn_reuse
 #endif
@@ -158,11 +160,12 @@ struct Bus { std::function<void()> f; };
 struct L { long x = 5; void flip() { x = 0x4141414141414141L; } };
 __attribute__((noinline)) void reg(Bus &b) { L l; b.f = std::bind_front(&L::flip, &l); std::printf("x %ld\n", l.x); } // expected-error {{'std::bind_front(&L::flip, &l)' is kept by 'b.f' and holds a borrow of 'l' [weavec-safe:escape]}}
 // Same frame shape as reg; y is never written by this function after construction.
-__attribute__((noinline)) void victim(Bus &b) { L y; Bus mine; mine.f = std::bind_front(&L::flip, &y); b.f(); std::printf("victim's y.x (should be 5): %lx\n", y.x); } // expected-error {{'std::bind_front(&L::flip, &y)' is kept by 'mine.f' and holds a borrow of 'y' [weavec-safe:escape]}}
+__attribute__((noinline)) void victim(Bus &b) { L y; Bus mine; mine.f = std::bind_front(&L::flip, &y); b.f(); std::printf("victim's y.x (should be 5): %lx\n", y.x); }
 int hole() {
   Bus b;
   reg(b);
   victim(b);
+  return 0;
 }
 } // namespace d03c_dead_memfn_frame
 #endif

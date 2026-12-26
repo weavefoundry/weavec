@@ -2,6 +2,13 @@
 weavec_add_library(
   Frontend
   SOURCES Driver.cpp
+          # RFC 0059: a compile's diagnostics as data, for weavec check.
+          Collector.cpp
+          Project.cpp
+          Check.cpp
+          Command.cpp
+          New.cpp
+          Explain.cpp
           ResourceDir.cpp
           # RFC 0035, RFC 0036: the guard passes, their frames, globals and
           # library calls, the unsafe regions and the enforcement ledger.
@@ -25,21 +32,37 @@ weavec_add_library(
           GuardFast.cpp
           SafeCheck.cpp
           # RFC 0051 §4: what a safe function may not assert.
+          SafeHandlers.cpp
           SafeUndefined.cpp
+          SafeVariadic.cpp
           # RFC 0057: contracts for code WeaveC did not compile.
           SafeForeign.cpp
-          # RFC 0049: the fixes of the rules' errors, and --weavec-fix.
+          SafeGlobals.cpp
+          # RFC 0049: the fixes of the rules' errors, and weavec fix.
           SafeFix.cpp
           Fixer.cpp
           # RFC 0043: ownership's rules.
           SafeOwnership.cpp
+          SafeElements.cpp
+          SafeConst.cpp
+          SafeChanges.cpp
+          SafeChanges.h
+          GuardChanges.cpp
           # RFC 0044: Safe C++.
           SafeCxx.cpp
           SafeCxxFlow.cpp
           # RFC 0054: one of several types.
+          SafeCounts.cpp
+          SafeDivided.cpp
+          SafeInherit.cpp
+          SafePaths.cpp
+          SafeRefills.cpp
+          SafeSpelling.cpp
+          SafeTags.cpp
+          SafeThreads.cpp
           SafeTypes.cpp
           GuardTypes.cpp
-          # RFC 0040 §4.2: weavec-cc --weavec-symbolize.
+          # RFC 0040 §4.2: weavec symbolize.
           Symbolizer.cpp
           UnsafeRegions.cpp
   PUBLIC_DEPS weavec::Core
@@ -78,47 +101,59 @@ weavec_link_clang(
   clangBasic
   clangLex)
 
-# RFC 0043 §12: the rules' explanations, embedded for --weavec-explain as the
-# library table is in Core.
-set(_weavec_safe_rules "${PROJECT_SOURCE_DIR}/resources/safe/rules.md")
-set_property(
-  DIRECTORY
-  APPEND
-  PROPERTY CMAKE_CONFIGURE_DEPENDS "${_weavec_safe_rules}")
-file(READ "${_weavec_safe_rules}" _weavec_safe_rules_hex HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "'\\\\x\\1',"
-                     _weavec_safe_rules_bytes "${_weavec_safe_rules_hex}")
-file(
-  CONFIGURE
-  OUTPUT
-  "${CMAKE_CURRENT_BINARY_DIR}/SafeRulesText.inc"
-  CONTENT
-  "// Generated from resources/safe/rules.md by lib/Frontend/CMakeLists.txt.
+# Texts of the resources, embedded as the library table is in Core: each is
+# `static constexpr char <name>Data[]` and `<name>Size` in <name>.inc.
+function(weavec_embed_text NAME)
+  set(_text "")
+  foreach(_file IN LISTS ARGN)
+    set(_path "${PROJECT_SOURCE_DIR}/resources/${_file}")
+    set_property(
+      DIRECTORY
+      APPEND
+      PROPERTY CMAKE_CONFIGURE_DEPENDS "${_path}")
+    file(READ "${_path}" _hex HEX)
+    # Several files: each after a line with its path, and a zero byte.
+    list(LENGTH ARGN _count)
+    if(_count GREATER 1)
+      string(HEX "${_file}" _name)
+      string(APPEND _text "${_name}0a${_hex}00")
+    else()
+      string(APPEND _text "${_hex}")
+    endif()
+  endforeach()
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "'\\\\x\\1'," _bytes "${_text}")
+  file(
+    CONFIGURE
+    OUTPUT
+    "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.inc"
+    CONTENT
+    "// Generated from resources/ by lib/Frontend/CMakeLists.txt.
 // NOLINTNEXTLINE(*-avoid-c-arrays)
-static constexpr char SafeRulesTextData[] = {@_weavec_safe_rules_bytes@ '\\0'};
-static constexpr std::size_t SafeRulesTextSize = sizeof(SafeRulesTextData) - 1;
+static constexpr char @NAME@Data[] = {@_bytes@ '\\0'};
+static constexpr std::size_t @NAME@Size = sizeof(@NAME@Data) - 1;
 "
-  @ONLY)
-# RFC 0051 §10: the list of undefined behavior, for --weavec-explain
-# undefined.
-set(_weavec_undefined "${PROJECT_SOURCE_DIR}/resources/safe/undefined.md")
-set_property(
-  DIRECTORY
-  APPEND
-  PROPERTY CMAKE_CONFIGURE_DEPENDS "${_weavec_undefined}")
-file(READ "${_weavec_undefined}" _weavec_undefined_hex HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "'\\\\x\\1'," _weavec_undefined_bytes
-                     "${_weavec_undefined_hex}")
-file(
-  CONFIGURE
-  OUTPUT
-  "${CMAKE_CURRENT_BINARY_DIR}/SafeUndefinedText.inc"
-  CONTENT
-  "// Generated from resources/safe/undefined.md by lib/Frontend/CMakeLists.txt.
-// NOLINTNEXTLINE(*-avoid-c-arrays)
-static constexpr char SafeUndefinedTextData[] = {@_weavec_undefined_bytes@ '\\0'};
-static constexpr std::size_t SafeUndefinedTextSize =
-    sizeof(SafeUndefinedTextData) - 1;
-"
-  @ONLY)
+    @ONLY)
+endfunction()
+
+# RFC 0043 §12, RFC 0051 §10: the rules' explanations and the list of
+# undefined behavior, for weavec explain.
+weavec_embed_text(SafeRulesText safe/rules.md)
+weavec_embed_text(SafeUndefinedText safe/undefined.md)
+# RFC 0059 §9: weavec agents, and the files weavec new writes.
+weavec_embed_text(AgentsText safe/agents.md)
+weavec_embed_text(
+  NewProjectText
+  new/instructions.md
+  new/presets.json
+  new/ignore
+  new/c/CMakeLists.txt
+  new/c/src/main.c
+  new/c/src/words.c
+  new/c/src/words.h
+  new/c/test/words_test.c
+  new/c++/CMakeLists.txt
+  new/c++/src/main.cpp
+  new/c++/src/words.cpp
+  new/c++/src/words.h
+  new/c++/test/words_test.cpp)
 target_include_directories(weavecFrontend PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

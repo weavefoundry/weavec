@@ -133,7 +133,7 @@ int called(const char *p) {
 
 // bad-annotation: declarations and overrides agree.
 int counted(const int *WEAVEC_COUNTED_BY(n) p, std::size_t n);
-int counted(const int *p, std::size_t n) { // expected-error {{this declaration of 'counted' gives its pointers other bounds than an earlier one [weavec-safe:bad-annotation]}}
+int counted(const int *WEAVEC_ESCAPES p, std::size_t n) { // expected-error {{this declaration of 'counted' gives its pointers other bounds than an earlier one [weavec-safe:bad-annotation]}}
   return n != 0 ? *p : 0;
 }
 struct Reader {

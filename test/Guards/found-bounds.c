@@ -34,6 +34,8 @@
 // RUN: not --crash %t.fast norecord 2>&1 | FileCheck %s --check-prefix=NORECORD
 // RUN: not --crash %t.fast released 2>&1 | FileCheck %s --check-prefix=RELEASED
 // RUN: not --crash %t.full released 2>&1 | FileCheck %s --check-prefix=RELEASED
+#define _GNU_SOURCE 1 // RTLD_DEFAULT
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,7 +125,7 @@ WEAVEC_GUARDED __attribute__((noinline)) char dynamic(long n, long i) {
 // NORECORD: weavec: pointer-out-of-bounds at {{.*}}found-bounds.c:[[@LINE-63]]:{{[0-9]+}}: read of 4 bytes at
 // NORECORD-NEXT: #0 {{.*}} in element
 // NORECORD: is 0 bytes after the 4-byte bounds of the pointer at
-// NORECORD-NEXT: weavec: the pointer has no declared bound and 0x{{[0-9a-f]+}} has no record (memory WeaveC did not allocate or define): one object; declare the bound of 'p'
+// NORECORD-NEXT: weavec: the pointer has no declared bound and 0x{{[0-9a-f]+}} has no record (memory WeaveC did not allocate or define): one object, or one string; declare the bound of 'p'
 
 // RELEASED: weavec: pointer-out-of-bounds at {{.*}}found-bounds.c:[[@LINE+5]]:{{[0-9]+}}: read of 4 bytes at
 // RELEASED: bounds of the pointer at
@@ -140,7 +142,10 @@ WEAVEC_GUARDED int main(int argc, char **argv) {
   struct header *h = calloc(1, sizeof *h + 4 * sizeof(long));
   double *numbers = block(5 * sizeof(double));
   struct range r = {three, three + 3};
-  int *page = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  // (The library's own `mmap`, which keeps no record of what it maps.)
+  void *(*map)(void *, size_t, int, int, int, off_t) =
+      (void *(*)(void *, size_t, int, int, int, off_t))dlsym(RTLD_DEFAULT, "mmap");
+  int *page = map(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
   if (!three || !m || !p || !h || !numbers || page == MAP_FAILED)
     return 2;
   memset(p, 0, sizeof *p + 3 * sizeof(long));

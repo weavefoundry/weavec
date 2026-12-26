@@ -1052,6 +1052,71 @@ building it and from what S0 and the gates found. They override the body.
       carry a pointer; the mark of each float lane was an invalid cast, and
       stopped the compiler. Only lanes that are pointers or 64-bit integers
       are marked. `refs-vectors.c`.
+20. **A member of a local is memory, whatever the optimizer makes of it**
+    (§1, §3; issue 104). A mark was made at the end, for the stores that
+    survive. A local object whose member functions were inlined survives as
+    nothing: `cache.see()`, which keeps `current.get()` in `cache.last`,
+    became a value of `main`, a private local's, and made no mark; the
+    block went back to its pool and `cache.last->id` read the next `User`.
+    The rules do not follow that pointer, since it is a reference, a member
+    the checker says nothing owns. Now each store of a pointer that may
+    lose its memory is recorded before the inliner runs
+    (`__weavec.mark.early`, `markEarly` in `GuardRefs.cpp`): one into an
+    object of another function (through `this`, a reference or a pointer),
+    into a structure or an array of the function itself that something else
+    is given the address of, and, in Safe C, whose rules follow no member,
+    into any structure or array. At the end the record is dropped when its
+    store is still there, which is then marked as before, or when what it
+    stored is exempt (§4); else the mark is made where the store was. A
+    pointer variable stays a value: what it holds is a borrow. Of the
+    library's stores, those into an object it was given the address of are
+    recorded (`std::exchange(last, p)`), not those into its own structures,
+    which are its iterators and views; where a class of the library made for
+    a pointer is a member of a class of the program
+    (`std::pair<const User *, int>`), a local of that class stays in memory
+    until the marks are made (`HolderAnnotation`, `keepHolders`).
+    Tests `test/Guards/refs-inlined.c`, `refs-inlined.cpp`.
+    A mark writes the map of marks, which no guard reads, and says so (it is
+    in a part of the memory the program cannot name that is not the shadow's),
+    so that the guards of a loop that stores pointers still move out of it.
+21. **A vector's growth in libc++ 23 marks** (§4.2). That libc++ keeps a
+    vector's and its split buffer's pointers in a class of layouts, which it
+    swaps by reference one at a time (`__vector/layout.h`): the ends it
+    stores are computed, so they are no address moved, and the buffer a
+    growth releases goes through the quarantine, not back to its pool
+    (`refs-moves.cpp`: 400 of 8200 typed releases). It is safe, and slower
+    where vectors grow. Not in an SDK of Apple's yet; the exemption to add is
+    a swap between two objects that the library alone names.
+22. **A cursor that is stepped makes no mark, in Safe C** (§4.4). `l->p++`
+    stores a pointer computed from one that a reference member held. A safe
+    function's arithmetic wraps (RFC 0051), so the step was no step within a
+    block as far as the exemption could tell, and an interpreter marked its
+    instruction pointer's block at each instruction. A safe function compares
+    what it stores with the bounds of the pointer it is made from: it is into
+    that block, or at its end, and the block is marked already. The pass that
+    compares records it on the store (`weavec.inside`), and the exemption
+    follows the step back to the pointer it starts at. In C only: safe C++
+    steps no reference. The mark recorded before inlining (amendment 20) is
+    also found to have its store when the comparison is between the two; both
+    were made. Test `test/Guards/ir-refs.c`.
+23. **An owner that no member names is a link, in Safe C** (§4.1).
+    `items[n++] = p`, with `items` a local array of owners, and `*link = p`,
+    with `link` the address of one, marked `p`'s block: only the annotation of
+    a member said that a place is an owner. The rules know it of every place
+    they follow, and tell the code generator, by a mark around the value
+    (`__weavec.given`), that this store is an owner's. A bound that a call
+    passes beside its argument (RFC 0056 §5) is not a reference either, and
+    is not marked.
+
+    The monitor had the same gap from the other side. The type of an array of
+    pointers does not say whether it is one of owners, so that
+    `for (…) free(a[i]); free(a);` reported `unmarked-reference` when a sweep
+    came between, although nothing was wrong. Under `verify`, a store of an
+    owner in a unit of C now leaves a note of its own in the map (4, where no
+    mark is). It is no reference; a block released with it is watched, and an
+    element of an array of pointers that points to it is taken for the owner.
+    A member is still judged by its declaration. Tests
+    `test/Guards/ir-refs.c`, `refs-owned-array.c`.
 
 ## Measured gates
 

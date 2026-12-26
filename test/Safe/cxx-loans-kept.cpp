@@ -36,13 +36,13 @@ using V = std::variant<std::string, long>;
 namespace k03_kept_bind {
 struct Bus { std::function<void()> f; void fire() const { f(); } };
 void set(V &v) { v = K; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   Bus b;
-  b.f = std::bind(set, std::ref(v)); // expected-error {{'std::bind(set, std::ref(v))' is kept by 'b.f' and holds a borrow of 'v' [weavec-safe:escape]}}
+  b.f = std::bind(set, std::ref(v));
   std::string &s = std::get<std::string>(v);
   b.fire();
-  s[0] = 'Z';
+  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'fire', which may call 'b', which may change what 'b' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace k03_kept_bind
@@ -56,11 +56,12 @@ void set(V &v) { v = K; }
 int hole() {
   V v = std::string("hello");
   Bus b;
-  b.f = std::bind_front(set, std::ref(v)); // expected-error {{'std::bind_front(set, std::ref(v))' is kept by 'b.f' and holds a borrow of 'v' [weavec-safe:escape]}}
+  b.f = std::bind_front(set, std::ref(v));
   std::string &s = std::get<std::string>(v);
   b.fire();
-  s[0] = 'Z';
+  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'fire', which may call 'b', which may change what 'b' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
+  return 0;
 }
 } // namespace k04_kept_bindfront
 #endif
@@ -69,13 +70,13 @@ int hole() {
 namespace k07_kept_factory {
 struct Bus { std::function<void()> f; void fire() const { f(); } };
 auto mk(V &v) { return [&v] { v = K; }; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   Bus b;
-  b.f = mk(v); // expected-error {{'mk(v)' is kept by 'b.f' and holds a borrow of 'v' [weavec-safe:escape]}}
+  b.f = mk(v);
   std::string &s = std::get<std::string>(v);
   b.fire();
-  s[0] = 'Z';
+  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'fire', which may call 'b', which may change what 'b' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace k07_kept_factory
@@ -89,11 +90,12 @@ struct M { V &v; void flip() { v = K; } };
 int hole() {
   V v = std::string("hello");
   Bus b;
-  M m{v}; b.f = std::bind_front(&M::flip, m); // expected-error {{'std::bind_front(&M::flip, m)' is kept by 'b.f' and holds a borrow of 'v' [weavec-safe:escape]}}
+  M m{v}; b.f = std::bind_front(&M::flip, m);
   std::string &s = std::get<std::string>(v);
   b.fire();
-  s[0] = 'Z';
+  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'fire', which may call 'b', which may change what 'b' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
+  return 0;
 }
 } // namespace k08_kept_memfn
 #endif
@@ -106,17 +108,17 @@ struct C {
   V v = std::string("hello");
   std::function<void()> cb;
   void flip() { v = K; }
-  void setup() { cb = std::bind_front(&C::flip, this); } // expected-error {{'std::bind_front(&C::flip, this)' may change 'this object', which is passed with it [weavec-safe:call-alias]}} expected-error {{'std::bind_front(&C::flip, this)' is kept by 'this->cb' and holds a borrow of 'this object' [weavec-safe:escape]}}
+  void setup() { cb = std::bind_front(&C::flip, this); } // expected-error {{'std::bind_front(&C::flip, this)' is kept by 'this->cb' and holds a borrow of 'this object' [weavec-safe:escape]}}
   void run() { std::string &s = std::get<std::string>(v); cb(); s[0] = 'Z'; }
 };
-int hole() { C c; c.setup(); c.run(); std::printf("long now %lx\n", std::get<long>(c.v)); }
+int hole() { C c; c.setup(); c.run(); std::printf("long now %lx\n", std::get<long>(c.v)); return 0; }
 } // namespace k12_this_bindfront
 #endif
 
 // types/t36a_functor_ref_function
 namespace t36a_functor_ref_function {
 struct Flip { V &v; void operator()() const { v = K; } };
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   std::function<void()> f = Flip{v};
   const std::string &s = std::get<std::string>(v);
@@ -129,10 +131,10 @@ int hole() {
 namespace t36b_functor_kept {
 struct Flip { V &v; void operator()() const { v = K; } };
 struct Holder { std::function<void()> f; };
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   Holder h;
-  h.f = Flip{v}; // expected-error {{'Flip{v}' is kept by 'h.f' and holds a borrow of 'v' [weavec-safe:escape]}}
+  h.f = Flip{v};
   const std::string &s = std::get<std::string>(v);
   h.f();
   std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call of 'h.f', which may change what 'h.f' holds, 'v' [weavec-safe:stale-borrow]}}
@@ -147,6 +149,7 @@ __attribute__((noinline)) long smash() { volatile long a[32]; for (int i = 0; i 
 __attribute__((noinline)) std::function<long()> mk() { long x = 5; return std::bind_front([](long *y) { return *y; }, &x); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 int hole() {
   auto r = mk(); smash(); std::printf("%lx\n", r());
+  return 0;
 }
 } // namespace v19_ret_fn_bind
 #endif

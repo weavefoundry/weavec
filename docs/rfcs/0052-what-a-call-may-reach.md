@@ -816,6 +816,142 @@ building it and from what S0 and the gates found. They override the body.
     switch of alternative: RFC 0044 ends borrows only at changes of objects
     that hold owners. Found while writing the tests; future work with the
     other storage that changes type in place.
+13. **A copy of a view is a view of the same (§6, §4.1).** A value a member
+    function of the program returns whose class cannot name what the object
+    owns, but can name what the object's own views do, holds those views'
+    loans and none of the object (`Token next() const` of a lexer over a
+    `std::string_view`; `Line line() const { return line_; }`). A call that
+    may write through a view it reaches ends only the borrows of what such a
+    view could name and an object of a type that is not `const` could own.
+    A view given by reference to a member function of the program, its
+    implicit assignment included, is stored: `token = Token{text, 1}` gave
+    `token` nothing, and a use after `text` died was accepted.
+14. **A lambda the function wrote, capture by capture (§5.1).** A call of one
+    ends the borrows into what it changes through a capture, but not the
+    borrow the capture itself holds, nor the lambda's: `run` that calls
+    `engine->print()`, on an engine that borrows `out`, can be called twice,
+    as `engine->print()` can. A borrow another capture holds of the same
+    object ends (`[&] { v.push_back(1); return view[0]; }`). A lambda one
+    captures is read the same way. A write of a number (`frame.next += 2`)
+    changes no owner and ends no borrow, and what a view of `const` points
+    to is not changed through it.
+15. **A lambda that stores a view (§5.1).** `[&] { last = names[0]; }` gave
+    `last` nothing, and a use after `names` was cleared was accepted. A view
+    the body assigns, or passes where a callee may store one (a member
+    function that is not `const`, an out parameter), holds after each call
+    what the storing expression names: the other captures, through the
+    body's locals, `*this`, and, for a parameter of the lambda, what the
+    call gives it or the library function it is passed to is given. A
+    function of the program it is passed to may give it a view of its own
+    local, so a lambda that stores its parameter is `escape` there, as one
+    is in Rust: keep a copy, or return what was found.
+16. **A reference to a temporary is an object (§3).** The range of `for (auto
+    &s : std::span(v))`, and `r` of `const auto &r = std::span(v)`, are
+    references to a view that lives as long as they do, and the flow kept no
+    loans for the view: `v.push_back(...)` in such a loop was accepted. Such a
+    local is now followed as if it were declared by value. A structured
+    binding to a member or an element that is a reference (`auto [s, n] =
+    std::tie(v[0], count)`) names what the reference does.
+17. **What a pointer owns stays where it is (§4).** A `std::vector` that
+    grows moves its `std::unique_ptr`s, not the objects they own, so an
+    index of `User *` beside a `std::vector<std::unique_ptr<User>>` that
+    grows is correct, and was rejected. A loan now says at which of its
+    levels it goes through a pointer whose object lies apart (the table's
+    `apart`: `std::unique_ptr`, `std::shared_ptr`; by `*p`, `p->` and
+    `p.get()`, not by a part of the pointer, `p.get_deleter()`). A member
+    function that only adds elements or moves them to other storage (the
+    table's `moves(...)`: `push_back`, `insert`, `reserve`, a map's
+    `try_emplace`) ends the borrows of the elements and of what they hold
+    themselves, a string's characters among it, and not those that go through
+    such a pointer in an element; everything else (`erase`, `clear`,
+    `pop_back`, `resize`, an assignment, `reset`, a function of the program)
+    ends them as before. Not when moving an element runs a copy or a move the
+    program wrote, which may clone the object. A pointer, or a library object
+    that holds some, that is moved takes the borrows of what it owns with it:
+    into the local it initializes, the object it is assigned to, or the
+    sequence it is added to (the table's `takes(...)`, which a map's
+    `emplace` is not in: it destroys what it is given when the key is
+    there). `raw = u.get(); users.push_back(std::move(u));` leaves `raw` a
+    borrow of `users`. Moved anywhere else, it ends them.
+18. **What an algorithm writes (§4, D4).** `std::fill(v.begin(), v.end(), "")`,
+    `std::remove`, `std::sort` and `std::copy` into `v` were trusted to change
+    nothing, and a `std::string_view` of an element's characters stayed good.
+    The table's `writes` (every range it is given), `fills` (the last, its
+    output) and `moves` (within the range, which leaves what the elements'
+    pointers own, amendment 17) end the borrows of what the elements own,
+    not those of the elements. An algorithm the table lists as one of these
+    or as `reads` changes nothing else when no callable it is given takes an
+    element it could change; before, any callable ended every borrow.
+19. **A lambda that keeps an address (§5.1).** `for (auto &e : v)` in a
+    lambda counted as a change of `v` unless `e` was `const`, so a lambda
+    that stores `&e` in a pointer or a list it captured ended the borrow it
+    had just made. What the body does with a reference or a pointer of its
+    own is now followed: `v` is only read when nothing they name is changed
+    but a number, a pointer the address is stored in is not written through,
+    and a list it is added to is not read in the lambda. In the other
+    direction, a lambda that writes through a pointer it captured by
+    reference (`[&] { q->name = ""; }`) ends the borrows of what `q` points
+    to, which it did not.
+20. **What a borrow is stored in (§5, §6).** Four places kept a borrow of
+    what ends with the function, or with a block, unseen:
+    - a variable a lambda captured by reference (`[&] { std::string s;
+      last = s; }`): in the lambda's body it is there after the call, as a
+      member is;
+    - an out parameter that is not a local: `std::swap(view_, w)`,
+      `w.swap(view_)`, `put(out, s)` store in a member or in a parameter
+      what they are given, and `reader.next(token)` what the reader names
+      or owns;
+    - the elements an algorithm assigns (`std::fill(views.begin(),
+      views.end(), s)`);
+    - an exception: it is caught where the rules do not follow it, so it
+      holds a borrow of nothing but literals and globals.
+    A parameter that the library's template forwards (`T &&`) is what
+    something is made from, and takes nothing.
+21. **Elements moved from, and views in temporaries (§5).** `std::move(v[0])`
+    given to what takes it ended no borrow of `v[0]`'s characters, since
+    only a name's object was tracked as moved. It ends the borrows into the
+    element's owner (all elements': the flow does not tell them apart), or,
+    for a class whose move only hands a pointer on (`std::unique_ptr`),
+    those of the pointer itself. The table's `consumes` marks an iterator
+    whose reading moves (`std::move_iterator`): its `*`, and a call given
+    one, do the same. And `std::swap(view, *std::make_unique<std::string_view>(s))`
+    gave `view` a borrow of the temporary, not of what the temporary's view
+    points to; what a temporary holds is read from what it is made from.
+    Test `test/Safe/cxx-moved-elements.cpp`.
+22. **Lambdas that keep what their parameter refers to (§5.1, RFC 0048 §4).**
+    `[&](User &e) { out.push_back(&e); }` was `escape` (the parameter does
+    not say `WEAVEC_ESCAPES`), and with a `std::reference_wrapper`
+    `call-alias` (the lambda reaches, through what `out` holds, the vector
+    whose elements it is given). The parameter needs no annotation if the
+    lambda stores it in a variable captured by reference, by its name, and
+    the function only calls the lambda, or gives it to a function of the
+    standard library that runs it and keeps it in nothing it returns: the
+    flow then makes the variable a borrow of what each call gives. A lambda
+    given to anything else, stored, or returned is `escape` as before. Where
+    a function of the program's own template, or a lambda, keeps what it is
+    given without saying so, its body is read, so that the caller's local is
+    placed (RFC 0048 §5.1). And a lambda that only adds to a captured
+    container, or counts its elements, changes the container, not what its
+    elements point to. Test `test/Safe/cxx-lambda-parameters.cpp`.
+23. **Lambdas that store in what they are given (§5.1).** `names[0] = s` and
+    `for (auto &each : names) each = s` in a lambda that captured `names`,
+    and `[&](std::string_view &each) { each = s; }` given to an algorithm or
+    called with `names[0]`, stored a borrow of `s` in `names` unseen: only a
+    store in a captured variable by its name was followed. The place a store
+    names is now followed through library accessors, iterators and reference
+    locals to the captured variable or the lambda's parameter; a store in a
+    parameter's referent is one in the argument a direct call gives for it,
+    or in everything that could hold it that a function which runs the
+    lambda is given. Test `test/Safe/cxx-lambda-stores-out.cpp`.
+24. **Local arrays of views and pointers (§6).** `std::string_view names[2];
+    { std::string s = "x"; names[0] = s; } return names[0][0];` was
+    accepted, though the same with a `std::array` was not: no rule read what
+    an array's elements hold. A local array of views, pointers or objects
+    that hold them is now followed as a `std::array` is, one set of borrows
+    for all its elements. And an algorithm of `std::ranges` that writes a
+    range (`std::ranges::fill(names, s)`) stores in its elements what it is
+    given; only one given iterators did. Test
+    `test/Safe/cxx-arrays-of-views.cpp`.
 
 ## Measured gates
 

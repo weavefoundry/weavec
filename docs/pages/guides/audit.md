@@ -51,7 +51,7 @@ int main(void) {
     head = push(head, id);
   while (head) {
     printf("%d %u\n", head->id, checksum(&head->id, sizeof head->id));
-    struct job *WEAVEC_OWNED next = head->next;
+    struct job *next = head->next;
     head->next = NULL;
     free(head);
     head = next;
@@ -63,7 +63,7 @@ int main(void) {
 ```console run
 $ weavec-cc -O2 -fweavec-safe -fweavec-ledger=ledger/ jobs.c -o jobs
 ...
-$ weavec-cc --weavec-audit ledger/
+$ weavec audit ledger/
 closed: every call that leaves the code WeaveC compiled has a contract (0 declared, 3 of the table)
 2 of 3 functions safe
 
@@ -74,6 +74,8 @@ reference fields (a pointer stored into one marks its target, which waits for a 
   jobs.c:7: job.previous (2 marks)
 ...
 ```
+
+A project with a `compile_commands.json` needs no ledgers: `weavec audit` alone [compiles each file once](/reference/weavec/#weavec-audit) and reads those.
 
 The slash at the end of `ledger/` matters: it makes a directory, with one file for each object. When you compile and link in one command, as here, the object has a new name each time, so empty the directory before you build again. An empty section is good news.
 
@@ -106,7 +108,7 @@ A `.weavec.safe` at the end of a function's name is the body that safe callers u
 Trust grows one helper at a time. The JSON form makes that visible in a pull request:
 
 ```sh
-weavec-cc --weavec-audit --format=json ledger/ > audit.json
+weavec audit --format=json ledger/ > audit.json
 jq '.trusted | length' audit.json
 ```
 

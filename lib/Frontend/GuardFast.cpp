@@ -30,6 +30,8 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
@@ -166,7 +168,7 @@ std::uint64_t typeKey(const ModuleContext &module, llvm::StringRef name,
 /// one with a `typed` clause, called with its row's arguments.
 static const core::LibraryEntry *typedRow(const llvm::CallBase &call) {
   const llvm::Function *callee = call.getCalledFunction();
-  if (callee == nullptr)
+  if (callee == nullptr || !callee->isDeclarationForLinker())
     return nullptr;
   const std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(libraryName(callee->getName()),
@@ -185,11 +187,18 @@ bool arrayNew(const llvm::CallBase &call) {
          (row->typedFlags & 3U) == 2;
 }
 
+/// Whether `call`'s row says that it gives blocks of `char` (`strdup`).
+static bool charBlocks(const llvm::CallBase &call) {
+  const core::LibraryEntry *row = typedRow(call);
+  return row != nullptr &&
+         (row->typedFlags & core::LibraryEntry::CharBlocks) != 0;
+}
+
 /// Why an allocation a fast unit's code makes is not typed: a row that
 /// gives an owner without a typed form.
 static llvm::StringRef untypedReason(const llvm::CallBase &call) {
   const llvm::Function *callee = call.getCalledFunction();
-  if (callee == nullptr)
+  if (callee == nullptr || !callee->isDeclarationForLinker())
     return {};
   const std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(libraryName(callee->getName()),
@@ -199,9 +208,12 @@ static llvm::StringRef untypedReason(const llvm::CallBase &call) {
   const core::LibraryEntry &entry = *match->entry;
   // (RFC 0055 §3: a `realloc` is typed; `reallocf` and `reallocarray` have
   // no typed form.)
+  // A release's typed form is the redirection's (GuardLibrary.cpp), and it
+  // allocates nothing.
   if (entry.typed)
-    return "no type";
-  return entry.owned ? "no typed form" : llvm::StringRef();
+    return entry.typed->name == "give" ? "" : "no type";
+  return entry.owned && entry.releasedBy.empty() ? "no typed form"
+                                                 : llvm::StringRef();
 }
 
 /// RFC 0045 §10: what the ledger says of a fast unit beyond its accesses.
@@ -211,19 +223,29 @@ static void noteLibrary(const ModuleContext &module, llvm::StringRef kind,
                         llvm::StringRef reason) {
   if (!module.options.ledger)
     return;
+  // (A safe function's body, under the name the program gives it.)
+  name.consume_back(".weavec.safe");
   LedgerLibrary entry{.kind = kind.str(),
                       .function = llvm::demangle(name),
                       .file = {},
                       .line = 0,
                       .reason = reason.str()};
   if (location) {
-    const ModuleContext::Position at = module.positionOf(location);
+    const ModuleContext::Position at = module.namedPosition(location);
     entry.file = at.file;
     entry.line = at.line;
   } else if (const llvm::DISubprogram *program = function.getSubprogram()) {
-    entry.file = program->getFilename().str();
+    entry.file = fileName(program->getFile(), program->getUnit());
     entry.line = program->getLine();
   }
+  // (An entry its body was inlined into makes the body's calls again.)
+  if (llvm::any_of(
+          module.options.ledger->library, [&](const LedgerLibrary &each) {
+            return each.kind == entry.kind && each.function == entry.function &&
+                   each.file == entry.file && each.line == entry.line &&
+                   each.reason == entry.reason;
+          }))
+    return;
   module.options.ledger->library.push_back(std::move(entry));
 }
 
@@ -248,31 +270,34 @@ static void markAllocations(ModuleContext &module, llvm::Module &ir) {
       for (llvm::Instruction &instruction : block)
         if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
             call != nullptr &&
-            call->hasMetadata(llvm::LLVMContext::MD_alloc_token))
+            (call->hasMetadata(llvm::LLVMContext::MD_alloc_token) ||
+             charBlocks(*call)))
           calls.push_back(call);
   for (llvm::CallBase *call : calls) {
     const llvm::MDNode *token =
         call->getMetadata(llvm::LLVMContext::MD_alloc_token);
     call->setMetadata(llvm::LLVMContext::MD_alloc_token, nullptr);
     const core::LibraryEntry *row = typedRow(*call);
-    const auto *name =
-        token->getNumOperands() != 0
-            ? llvm::dyn_cast<llvm::MDString>(token->getOperand(0))
-            : nullptr;
+    llvm::StringRef type;
+    if (charBlocks(*call))
+      type = "char";
+    else if (token->getNumOperands() != 0)
+      if (const auto *name =
+              llvm::dyn_cast<llvm::MDString>(token->getOperand(0)))
+        type = name->getString();
     // A type the name does not tell from another of the unit's stays
     // untyped: its block never goes back to a pool.
-    if (row == nullptr || name == nullptr ||
-        !typeIdentified(module, name->getString()))
+    if (row == nullptr || !typeIdentified(module, type))
       continue;
     // An array `new`, which may put a cookie before its elements, apart.
     const bool array = arrayNew(*call);
     // RFC 0054 §1.2: with the type's layout, which the block records,
     // unless a cookie comes before its elements.
-    llvm::GlobalVariable *record = typeRecord(
-        module, typeKey(module, name->getString(), array),
-        array && module.options.safe->cookieTypes.contains(name->getString())
-            ? llvm::StringRef()
-            : name->getString());
+    llvm::GlobalVariable *record =
+        typeRecord(module, typeKey(module, type, array),
+                   array && module.options.safe->cookieTypes.contains(type)
+                       ? llvm::StringRef()
+                       : type);
     llvm::CallBase *marked = llvm::CallBase::addOperandBundle(
         call, module.context.getOrInsertBundleTag(TypeBundle)->getValue(),
         llvm::OperandBundleDef(TypeBundle.str(),
@@ -314,16 +339,19 @@ void typeAllocations(ModuleContext &module, llvm::Function &function) {
     const llvm::StringRef name = row->typed->name;
     llvm::Value *flags = llvm::ConstantInt::get(module.i32, row->typedFlags);
     llvm::SmallVector<llvm::Value *, 3> arguments;
-    if (name == "calloc_typed")
-      arguments = {call->getArgOperand(0), call->getArgOperand(1), record};
-    // RFC 0055 §3: a `realloc` its row's wrapper did not take (one in an
-    // unsafe region), with its site.
-    else if (name == "realloc_typed")
+    if (name == "calloc_typed" ||
+        (row->typedFlags & core::LibraryEntry::CharBlocks) != 0) {
+      arguments.append(call->arg_begin(), call->arg_end());
+      arguments.push_back(record);
+    } else if (name == "realloc_typed") {
+      // RFC 0055 §3: a `realloc` its row's wrapper did not take (one in an
+      // unsafe region), with its site.
       arguments = {call->getArgOperand(0), call->getArgOperand(1), record,
                    module.site(call->getDebugLoc(),
                                typedRelease(module, function) ? SiteTyped : 0)};
-    else
+    } else {
       arguments = {call->getArgOperand(0), record, flags};
+    }
     llvm::SmallVector<llvm::Type *, 3> types;
     for (const llvm::Value *argument : arguments)
       types.push_back(argument->getType());
@@ -449,9 +477,8 @@ bool believedAccess(const ModuleContext &module, const llvm::Function &function,
     return false;
   const llvm::DataLayout &layout = module.layout;
   llvm::APInt offset(layout.getIndexTypeSizeInBits(pointer->getType()), 0);
-  const llvm::Value *base = pointer->stripAndAccumulateConstantOffsets(
-      layout, offset, /*AllowNonInbounds=*/true);
-  if (offset.isNegative() || offset.getActiveBits() > 32)
+  const llvm::Value *base = strippedBase(pointer, width, offset, layout);
+  if (base == nullptr || offset.isNegative() || offset.getActiveBits() > 32)
     return false;
   const std::uint64_t end = offset.getZExtValue() + width;
   return end <= BelievedLimit && end <= believedBytes(module, base);
@@ -487,9 +514,38 @@ void dropUntrackedLifetimes(const ModuleContext &module,
     marker->eraseFromParent();
 }
 
+/// Safe C: whether `value`, a safe function's result, may point into its
+/// frame: a local's own address, or what a call or a local gave it. (What
+/// memory holds is no local's: one whose address is stored is on the heap,
+/// RFC 0041 §6.)
+static bool mayBeOwn(const llvm::Function &function, const llvm::Value *value) {
+  llvm::SmallVector<const llvm::Value *, 4> objects;
+  llvm::getUnderlyingObjects(value, objects);
+  return llvm::any_of(objects, [&](const llvm::Value *object) {
+    if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(object))
+      return llvm::isa<llvm::AllocaInst>(
+          llvm::getUnderlyingObject(load->getPointerOperand()));
+    const auto *call = llvm::dyn_cast<llvm::CallBase>(object);
+    // (An entry's body has looked at its result.)
+    if (const llvm::Function *callee =
+            call != nullptr ? call->getCalledFunction() : nullptr;
+        callee != nullptr &&
+        callee->getName() == (function.getName() + ".weavec.safe").str())
+      return false;
+    return call != nullptr ? !llvm::isNoAliasCall(call)
+                           : !llvm::isa<llvm::Argument, llvm::Constant>(object);
+  });
+}
+
 void checkResults(ModuleContext &module, llvm::Function &function) {
-  if (!fastCxxUnit(module) || !function.getReturnType()->isPointerTy() ||
-      fastCodeOf(module, function) != FastCode::Safe)
+  const SafeUnit *safe = module.options.safe.get();
+  if (safe == nullptr || !function.getReturnType()->isPointerTy())
+    return;
+  // (A checked C++ unit is compiled as a guarded one.)
+  if (safe->cxx ? !fastCxxUnit(module) ||
+                      fastCodeOf(module, function) != FastCode::Safe
+                : !isSafe(module, function) &&
+                      !function.hasFnAttribute("weavec-safe-entry"))
     return;
   std::vector<llvm::ReturnInst *> returns;
   // (Nothing goes between a `musttail` call and its `ret`.)
@@ -497,6 +553,7 @@ void checkResults(ModuleContext &module, llvm::Function &function) {
     if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator());
         ret != nullptr && ret->getReturnValue() != nullptr &&
         !llvm::isa<llvm::Constant>(ret->getReturnValue()) &&
+        (safe->cxx || mayBeOwn(function, ret->getReturnValue())) &&
         block.getTerminatingMustTailCall() == nullptr)
       returns.push_back(ret);
   if (returns.empty())
@@ -509,6 +566,8 @@ void checkResults(ModuleContext &module, llvm::Function &function) {
       "frame_escape",
       llvm::FunctionType::get(llvm::Type::getVoidTy(module.context),
                               {module.i64, module.ptr, module.ptr}, false));
+  llvm::StringRef name = function.getName();
+  name.consume_back(".weavec.safe");
   for (llvm::ReturnInst *ret : returns) {
     llvm::IRBuilder<> builder(ret);
     // [sp - 64 KiB, the frame record's end): the function's own frame and
@@ -529,9 +588,8 @@ void checkResults(ModuleContext &module, llvm::Function &function) {
         inside, ret->getIterator(), /*Unreachable=*/false,
         llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
     llvm::IRBuilder<> slow(then);
-    slow.CreateCall(fail,
-                    {address, module.text(llvm::demangle(function.getName())),
-                     module.site(ret->getDebugLoc(), 0)});
+    slow.CreateCall(fail, {address, module.text(llvm::demangle(name)),
+                           module.site(ret->getDebugLoc(), 0)});
   }
 }
 

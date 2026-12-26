@@ -2,9 +2,9 @@
 
 A safe function is checked against these rules when it compiles. A function is safe when it is marked `WEAVEC_SAFE`, and so is every function in a file compiled with `-fweavec-safe`.
 
-Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec-cc --weavec-explain owner-leak` prints that rule's section of this page, and `--weavec-explain all` prints everything.
+Each error ends with the name of its rule, such as `[weavec-safe:owner-leak]`. `weavec explain owner-leak` prints that rule's section of this page, and `weavec explain all` prints everything.
 
-The rules look at one function at a time, with the declarations it can see. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec-cc --weavec-audit` lists.
+The rules look at one function at a time, with the declarations it can see. From the bodies of the safe functions of the same file they read two things: what a function leaves in the owners it returns and, in C++, which members a member function changes. They reject a construct and say what to write instead. None of them tries to prove that code it does not accept is correct. Code that cannot be written this way goes in a small `WEAVEC_GUARDED` helper, which `weavec audit` lists.
 
 Where C and C++ share a rule, the C part comes first and _In C++_ follows. Before you write Safe C++, read [`safe-cxx`](#safe-cxx).
 
@@ -91,23 +91,23 @@ slice.h:24:15: note: fix (likely): declare it 'const char *WEAVEC_COUNTED_BY(siz
 - **likely:** every use that the compiler read agrees. For example, a library call pairs the pointer with a count. The note names the use.
 - **choice:** the uses disagree, or it is a design decision. The compiler prints it and never writes it.
 
+In C, the compiler also writes who owns what: `WEAVEC_OWNED` on what a block that is freed, returned or stored comes from, `WEAVEC_DROPS` on the parameter of a function that frees what a struct holds, and null in a pointer whose block was freed. A bug in the code becomes a bug in the annotation, so read them: a `free` of the wrong pointer makes the wrong pointer an owner.
+
 A fix is only text in your source. The rules check an annotation that the compiler wrote like one that you wrote.
 
 ### Apply them all
 
-Survey the build first, with `-fweavec-safe-survey -fweavec-ledger=ledger/`. Then:
-
 ```text
-$ weavec-c++ --weavec-fix -j8 ledger/
+$ weavec fix
 weavec: fix: round 1: 212 edits in 9 files (171 certain, 41 likely), 2 withdrawn; 388 errors after
 weavec: fix: round 2: nothing to apply
 weavec: fix: marked 14 files WEAVEC_SAFE_FILE
-weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 have a choice or a fix withdrawn, 266 have no fix
+weavec: fix: 214 edits in 11 files; 807 errors before, 388 after: 122 with a choice or a withdrawn fix, 266 with no fix
 ```
 
-For a single file, give it the compile command: `weavec-c++ --weavec-fix -- weavec-c++ -std=c++20 -c parser.cpp`.
+It finds the files and their flags in `compile_commands.json`. For a file without one, give the flags: `weavec fix parser.cpp -- -std=c++20`. It also reads the ledgers of a build with `-fweavec-safe-survey -fweavec-ledger=ledger/`: `weavec fix ledger/`.
 
-Each round writes the certain fixes, and the likely ones that every file agrees on. It then checks the files again, and takes back a likely fix that led to an error without a fix. When nothing is left to apply, it marks the files that have no errors with `WEAVEC_SAFE_FILE`.
+Each round writes the certain fixes, and the likely ones that every file agrees on. It then checks the files again, and takes back a likely fix that led to an error without a fix. When nothing is left to apply, it marks the files that have no errors with `WEAVEC_SAFE_FILE`. The number of errors can go up on the way: once the owners are written, the compiler follows them.
 
 | Option | Effect |
 | --- | --- |
@@ -116,9 +116,9 @@ Each round writes the certain fixes, and the likely ones that every file agrees 
 | `--only=<dir>,…` | Edits only files in these directories |
 | `--no-mark` | Marks no file |
 
-`weavec-fix/weavec-fix.json` logs every fix with its evidence. `weavec-cc --weavec-audit weavec-fix/ledger` prints what is left. Review the changes as you would a colleague's: a likely bound is what the uses agree on, and nobody proved it.
+`weavec-fix/weavec-fix.json` logs every fix with its evidence. `weavec audit weavec-fix/ledger` prints what is left. Review the changes as you would a colleague's: a likely bound is what the uses agree on, and nobody proved it.
 
-Design: [RFC 0049](/rfcs/0049-errors-that-carry-their-fix/).
+Design: [RFC 0049](/rfcs/0049-errors-that-carry-their-fix/), [RFC 0061](/rfcs/0061-owners-from-uses/).
 
 ## index-single
 
@@ -140,7 +140,23 @@ You can index them. The function finds the bound when it runs, from the runtime'
 int third(const int *p) { return p[2]; }
 ```
 
-A declared bound is still better. It costs less to check, and it stops at the end of what you meant and not at the end of the block. The audit lists the declarations without one, and `weavec-cc --weavec-fix-bounds` writes the bounds that their uses suggest.
+A declared bound is still better. It costs less to check, and it stops at the end of what you meant and not at the end of the block. The audit lists the declarations without one, and `weavec fix --bounds` writes the bounds that their uses suggest.
+
+### Structs that run on
+
+A struct that ends in a flexible array (`char bytes[]`, or `char bytes[1]` in older code) may be followed by more of the array. If the struct also holds a pointer, you cannot index or step a pointer to it: the array's bytes would be read as a pointer.
+
+```c rejected
+struct text { struct text *next; char bytes[]; };
+struct text *second(struct text *t) { return &t[1]; }
+```
+
+```c accepted
+struct text { struct text *next; char bytes[]; };
+struct text *second(struct text **t) { return t[1]; }
+```
+
+**Fix:** put each struct in a block of its own, and keep an array of pointers to them. If the last member always has one element, declare it without the array.
 
 ### With declared bounds only
 
@@ -203,7 +219,7 @@ private:
 
 #### Ends
 
-An end points to no element. Declare it `WEAVEC_COUNTED_BY(0)`. You can compare it and subtract it, but not read it.
+An end points to no element. You can keep it, compare it and subtract it, but a read through it stops the program. For numbers and characters it needs no annotation. For a struct, declare it `WEAVEC_COUNTED_BY(0)`. Any end so declared is one the compiler knows, so a read is an error when it compiles:
 
 ```cpp rejected
 struct Range {
@@ -214,7 +230,7 @@ struct Range {
 int past(const Range &r) { return *r.end(); }
 ```
 
-A pointer that moves toward an end is `WEAVEC_ENDED_BY`:
+A pointer that moves toward an end is `WEAVEC_ENDED_BY`. A `char` needs no annotation for this either, but with one the bound is not looked up:
 
 ```cpp accepted
 unsigned digits(const char *WEAVEC_ENDED_BY(end) p, const char *end) {
@@ -229,7 +245,7 @@ Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/).
 
 ## int-to-pointer
 
-An integer does not become a pointer. The one exception is a constant null.
+An integer does not become a pointer. The exceptions are a constant null, and an integer that is only compared with a pointer, as in `mmap(…) == MAP_FAILED`. In C, a thread may also be given a number, or return one, where the other side [only reads it as a number](/guides/safe-c/threads/#take-what-a-thread-returns).
 
 ```c rejected
 int *at(unsigned long address) { return (int *)address; }
@@ -274,11 +290,90 @@ double radius(struct shape *s) {
 }
 ```
 
+From `void *` to a pointer to pointers, as a comparator does with the elements of an array of strings:
+
+```c accepted
+static int by_text(const void *a, const void *b) {
+  // checked: is a 'char *' there?
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+void sort(const char **WEAVEC_COUNTED_BY(n) names, size_t n) {
+  qsort(names, n, sizeof *names, by_text);
+}
+```
+
+In C++ the pointers are `const`: `*static_cast<const char *const *>(a)`.
+
 Two more are checked: `container_of`, written `(struct d *)((char *)m - offsetof(struct d, f))`, and `void *` to a plain type such as `int *`, whose object must hold no pointer.
 
 Going the other way, from a struct to its first member, needs no check.
 
 Memory that has no record of its type is believed. That is a block from another allocator, or a local of code that another compiler built. `WEAVEC_RT_STATS=1` counts these.
+
+### What is declared `const`
+
+A cast cannot make a `const` member or local change. The compiler goes by the `const`, and other threads read such a member without a lock.
+
+```c rejected
+struct job { const int id; int state; };
+void renumber(struct job *j, int id) { *(int *)&j->id = id; }
+```
+
+Leave out the `const` if the member is set after the object was made. Under a lock, a member that nothing changes once other threads have the object can be read without the lock anyway.
+
+### Memory that a function divides
+
+An arena gives out parts of one block of bytes. Safe code can write any value in those bytes, so a struct that holds a pointer (or a `bool`) cannot be read from them:
+
+```c rejected
+struct arena { size_t used; char data[4096]; };
+struct word { struct word *next; int count; };
+static void *arena_alloc(struct arena *a, size_t size) {
+  void *part = a->data + a->used;
+  a->used += (size + 15) & ~(size_t)15;
+  return part;
+}
+struct word *new_word(struct arena *a) {
+  return arena_alloc(a, sizeof(struct word));
+}
+```
+
+Use the arena that comes with WeaveC. Its objects are zeroed, live until the arena is freed, and point to one another freely:
+
+```c accepted
+#include <weavec/arena.h>
+struct word { const char *text; struct word *next; };
+static struct word *new_word(struct weavec_arena *a, struct word *WEAVEC_ESCAPES next) {
+  struct word *w = weavec_arena_new(a, struct word);
+  w->next = next;
+  return w;
+}
+```
+
+`weavec_arena_array(a, int, n)` makes an array, `weavec_arena_strdup(a, text)` copies a string, and `weavec_arena_free(a)` releases everything. Start with `struct weavec_arena a = {0};`. No result is null: without memory, the program stops.
+
+Or allocate each struct on its own, or keep them in one array and refer to them by index. If you need an arena of your own, declare the function that divides the block `WEAVEC_GUARDED`. It is trusted to give out each part once, and `weavec audit` lists it. The rest of the program stays safe:
+
+```c accepted
+struct arena { size_t used; _Alignas(16) char data[4096]; };
+struct word { struct word *next; int count; };
+WEAVEC_GUARDED static void *arena_alloc(struct arena *a, size_t size) {
+  size = (size + 15) & ~(size_t)15;
+  if (size > sizeof a->data - a->used)
+    return NULL;
+  void *part = a->data + a->used;
+  a->used += size;
+  return part;
+}
+struct word *new_word(struct arena *a) {
+  struct word *w = arena_alloc(a, sizeof *w);
+  if (w)
+    *w = (struct word){0};
+  return w;
+}
+```
+
+An arena of text only, or of numbers, needs nothing.
 
 ### Between unrelated types
 
@@ -320,6 +415,23 @@ Safe code has no `reinterpret_cast` and no `const_cast`, nor a C cast that amoun
 struct Header { std::uint32_t magic; std::uint32_t size; };
 Header *peek(char *bytes) { return reinterpret_cast<Header *>(bytes); }
 ```
+
+#### Socket addresses
+
+A C library function that is told how many bytes it may read or write takes them as bytes, whatever type its parameter has. So a cast to that type compiles where you pass the argument, and the call checks that the object has that many bytes.
+
+```cpp accepted
+#include <netinet/in.h>
+#include <sys/socket.h>
+bool bind_any(int fd) {
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  return bind(fd, reinterpret_cast<const sockaddr *>(&address),
+              sizeof address) == 0;
+}
+```
+
+To read what `accept` or `getsockname` wrote into a `sockaddr_storage`, copy it with `std::memcpy` into an object of the type that its family names.
 
 #### Downcasts
 
@@ -392,7 +504,7 @@ void clear(struct item *it) {
 }
 ```
 
-Copy whole objects with `*d = *s`, and clear them with `memset(p, 0, n * sizeof *p)`.
+Copy whole objects with `*d = *s`, clear them with `memset(p, 0, n * sizeof *p)`, and sort them with `qsort(p, n, sizeof *p, compare)`.
 
 ### Objects with a `bool`
 
@@ -414,6 +526,22 @@ int load(FILE *file, struct header *h) {
   h->length = (unsigned)bytes[0] | (unsigned)bytes[1] << 8;
   h->compressed = bytes[4] != 0;
   return 1;
+}
+```
+
+### A `void *` that names an object
+
+A plain `void *` may hold any object: a callback's context, a value in a table. What reads it converts it back, and that is checked when it runs. One that states a size, such as `WEAVEC_SIZED_BY(n)`, means the bytes, and so does a `char *`.
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int v; };
+int seen(void *context) {
+  struct item *it = context;
+  return it->v;
+}
+int visit(struct item *it, int (*callback)(void *context)) {
+  void *context = it;
+  return callback(context);
 }
 ```
 
@@ -501,7 +629,7 @@ void set(struct value *v,
 
 The compiler compares the tag before each use of a member, and the program stops with `union-member` when it says another one. Storing a different tag clears the union.
 
-If the tag shares its field with other bits, use `WEAVEC_TAGGED_BY(tag, mask)`. A member without `WEAVEC_WHEN` cannot be used.
+If the tag shares its field with other bits, use `WEAVEC_TAGGED_BY(tag, mask)`. The mask is a constant, which a macro may name. Several unions of a struct may have the same tag. A member without `WEAVEC_WHEN` cannot be used.
 
 ### Store the tag first
 
@@ -526,7 +654,7 @@ If the union holds a `WEAVEC_OWNED` member, release it or move it out before you
 
 ### No pointer into the union
 
-The address of a member would outlive the check of the tag, so you cannot take it. You also cannot pass a member array where it could be written, or copy the union apart from its struct. Copy the struct.
+The address of a member would outlive the check of the tag, so you cannot keep it, return it or put it in a variable. You also cannot copy the union apart from its struct. Copy the struct.
 
 ```c rejected
 enum kind { KIND_NUMBER, KIND_TEXT };
@@ -540,7 +668,29 @@ struct value {
 char **slot(struct value *v) { return &v->as.text; }
 ```
 
-A pointer to `const` of a member without pointers is allowed.
+In C, a call may use the member directly, if the function does not keep the pointer:
+
+```c accepted
+enum kind { KIND_NUMBER, KIND_LIST };
+struct list {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(count) items;
+  size_t count;
+};
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(KIND_NUMBER);
+    struct list list WEAVEC_WHEN(KIND_LIST);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+int list_push(struct list *l, int item);
+
+int value_push(struct value *v, int item) {
+  return v->kind == KIND_LIST ? list_push(&v->as.list, item) : -1;
+}
+```
+
+Until the call returns, the program stops with `union-member` if anything stores another tag in that value. A pointer to `const` of a member without pointers is allowed anywhere.
 
 ### A `bool` that shares its bytes
 
@@ -597,7 +747,59 @@ Say what the function does with it:
 | Keeps the pointer | `T *WEAVEC_ESCAPES p` |
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
-| Puts it in a local struct, to pass on | A `WEAVEC_BORROWED` field in that struct |
+| Takes over the block and always stores it below another argument | `T *WEAVEC_OWNED WEAVEC_ESCAPES p` |
+| Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
+| Copies a `WEAVEC_BORROWED` field into another field of the same struct | `WEAVEC_BORROWED` on both fields |
+| Puts it in a local array of pointers | Nothing: `cols[n++] = p` stays in the function |
+
+What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
+
+```c rejected
+static const char *last;
+void remember(const char *WEAVEC_NULL_TERMINATED path) {
+  last = strrchr(path, '.');
+}
+```
+
+A struct may move a borrowed pointer among its own fields, as a lexer does with its place and its token:
+
+```c accepted
+struct token { const char *WEAVEC_BORROWED start; size_t length; };
+struct lexer { const char *WEAVEC_BORROWED at; struct token token; };
+void begin(struct lexer *l) { l->token.start = l->at; }
+```
+
+A function that no header declares needs no `WEAVEC_LIFETIMEBOUND`. All its callers are in the same file, so the compiler reads from the body what the result points into.
+
+```c accepted
+static const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
+  return strrchr(path, '.');
+}
+```
+
+A function in a header says it in its declaration, since other files see only that.
+
+### The address of a local
+
+A local is gone when its function returns, so its address is not returned. Return the value, let the caller pass the place to write it, or allocate it.
+
+```c rejected
+struct point { int x, y; };
+struct point *make(int x, int y) {
+  struct point p = {x, y};
+  return &p;
+}
+```
+
+```c accepted
+struct point { int x, y; };
+struct point make(int x, int y) {
+  struct point p = {x, y};
+  return p;
+}
+```
+
+The compiler sees this in the `return` itself, and in a pointer variable that only ever holds such an address. The rest is compared when the program runs: it stops at the `return` with `stack-escape`.
 
 ### Locals that a library keeps
 
@@ -627,7 +829,7 @@ void listen(void) {
 
 You can give the address to a function of your own that keeps it. The local is then placed in memory that only ever holds its type, and later uses of the pointer are checked.
 
-**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the member of a class that only holds plain values (likely).
+**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the field of a local struct in C, or on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
 
 ### In C++
 
@@ -686,6 +888,128 @@ Span numbers(const std::vector<long> &values) {
 std::vector<int> defaults() { return {1, 2, 3}; }
 ```
 
+#### A view beside what it points into
+
+An object does not keep a view of its own part: the view still points into the old object after a move or a copy. Keep where the part is, and make the view when it is asked for. In a vector, keep an index. In a map, let the key own its text.
+
+```cpp rejected
+struct Parsed {
+  std::string text;
+  std::string_view first;
+};
+Parsed parse(std::string text) {
+  Parsed p;
+  p.text = std::move(text);
+  p.first = std::string_view(p.text).substr(0, p.text.find(' '));
+  return p;
+}
+```
+
+```cpp accepted
+struct Parsed {
+  std::string text;
+  std::size_t at = 0, size = 0;  // where the first word is
+  std::string_view first() const {
+    return std::string_view(text).substr(at, size);
+  }
+};
+Parsed parse(std::string text) {
+  Parsed p;
+  p.text = std::move(text);
+  p.size = std::min(p.text.find(' '), p.text.size());
+  return p;
+}
+```
+
+If the object is never copied or moved, it may keep views of its own parts: in a class that deletes its copy operations, whose functions change no part while a view points into it. `weavec fix` writes the two deleted operations, if that is all that is missing.
+
+```cpp accepted
+#include <deque>
+#include <unordered_set>
+class Names {
+public:
+  Names() = default;
+  Names(const Names &) = delete;
+  Names &operator=(const Names &) = delete;
+  int id(std::string_view name) {
+    if (const auto it = ids_.find(name); it != ids_.end())
+      return it->second;
+    names_.emplace_back(name);  // no element of a 'std::deque' moves
+    const int id = static_cast<int>(ids_.size());
+    ids_.emplace(names_.back(), id);
+    return id;
+  }
+  void clear() {
+    ids_.clear();  // first the views, then what they point into
+    names_.clear();
+  }
+private:
+  std::deque<std::string> names_;
+  std::unordered_map<std::string_view, int> ids_;
+};
+```
+
+An iterator into a list, a map or a set of the same object needs none of this, since an element stays where it is when the object moves. Only a copy, member by member, is rejected: it would keep iterators into the original.
+
+```cpp rejected
+#include <list>
+
+class Recent {
+  std::list<std::string> items_;
+  std::unordered_map<std::string, std::list<std::string>::iterator> where_;
+public:
+  void add(const std::string &item) {
+    items_.push_front(item);
+    where_[item] = items_.begin();
+  }
+};
+Recent copy(const Recent &from) { return from; }
+```
+
+```cpp accepted
+#include <list>
+
+class Recent {
+  std::list<std::string> items_;
+  std::unordered_map<std::string, std::list<std::string>::iterator> where_;
+public:
+  void add(const std::string &item) {
+    items_.push_front(item);
+    where_[item] = items_.begin();
+  }
+};
+Recent one(const std::string &item) {
+  Recent made;
+  made.add(item);
+  return made;  // moved
+}
+```
+
+What the compiler looks for in a class that keeps views:
+
+- The two members are private, the class has no friends, and the file has the body of each of its functions.
+- The views are of `const` objects: a `std::string_view`, a `std::span<const T>`, a `const T *`, or a container or a struct of them. An iterator is not one, but that of a list, a map or a set may be kept.
+- No function ends what a view points into. A `std::deque`, a list, a map and a set may grow, and so may a `std::vector` of `std::unique_ptr`, for a view of what the pointers own. A function that clears or replaces a part empties the views first (`ids_.clear()`, `rest_ = {}`).
+- No function lets others change the part, or stores a view of it outside the object. It may return one.
+
+```cpp rejected
+#include <deque>
+#include <unordered_set>
+class Names {
+public:
+  Names() = default;
+  Names(const Names &) = delete;
+  Names &operator=(const Names &) = delete;
+  void add(std::string_view name) {
+    names_.emplace_back(name);  // moves the names that are there
+    order_.push_back(names_.back());
+  }
+private:
+  std::vector<std::string> names_;
+  std::vector<std::string_view> order_;
+};
+```
+
 #### Returning a borrow that the type does not show
 
 Callers read what a result may borrow from its type. A `std::unique_ptr<Task>` does not say that the task inside refers to `count`, so mark the parameter.
@@ -737,9 +1061,24 @@ thread_local std::vector<long> history;
 long latest() { return history.back(); }
 ```
 
+#### A borrow of a `thread_local`
+
+A `thread_local` ends with its thread. Another thread may still read what this one stored or returned, so return a copy. A function that takes no reference may return the object itself, as a reference that is not `const`: callers can tell from the type that it is the thread's own.
+
+```cpp rejected
+thread_local std::string buffer;
+std::string_view text() { return buffer; }
+```
+
+```cpp accepted
+thread_local std::string buffer;
+std::string text() { return buffer; }
+std::string &own() { return buffer; }
+```
+
 #### Lambdas that are kept or returned
 
-A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`.
+A callable that outlives the function captures values and owners. It captures no reference, no pointer, no view and no `this`. (One in a local variable, or in a local container, may: they end with the function.)
 
 ```cpp rejected
 std::function<std::size_t()> length_of(const std::string &text) {
@@ -769,7 +1108,9 @@ struct Button {
 };
 ```
 
-In place of `this`, let the callable take the object as an argument. If the class derives from `std::enable_shared_from_this`, capture `[weak = weak_from_this()]` and lock it in the body.
+#### Callables that capture `this`
+
+A callable that captures `this` may be kept in a member of the same object: they end together. A copy of the object would hold a callable that uses the original, so the class must have no copies. `weavec fix` writes the two lines:
 
 ```cpp rejected
 struct Panel {
@@ -780,12 +1121,63 @@ struct Panel {
 
 ```cpp accepted
 struct Panel {
+  Panel() = default;
+  Panel(const Panel &) = delete;
+  Panel &operator=(const Panel &) = delete;
   int clicks = 0;
-  std::function<void(Panel &)> on_click = [](Panel &self) {
-    ++self.clicks;
-  };
+  std::function<void()> on_click = [this] { ++clicks; };
 };
 ```
+
+It works for a `std::function`, a container of them, and a container of structs with one, as in a table of commands. Three things follow:
+
+- Such a callable changes no member that keeps callables, since it would replace or destroy itself while it runs. Have it set a member that the object looks at after the call.
+- A call of one changes the object, so a borrow into another member ends at the call.
+- A copy of one stays in the object, or in a local that ends before it.
+
+```cpp rejected
+class Menu {
+public:
+  Menu() {
+    items_.push_back([this] { items_.clear(); });  // destroys itself
+  }
+  Menu(const Menu &) = delete;
+  Menu &operator=(const Menu &) = delete;
+private:
+  std::vector<std::function<void()>> items_;
+};
+```
+
+```cpp accepted
+class Menu {
+public:
+  Menu() {
+    items_.push_back([this] { closed_ = true; });
+  }
+  Menu(const Menu &) = delete;
+  Menu &operator=(const Menu &) = delete;
+  void run() {
+    for (const auto &item : items_)
+      item();
+    if (closed_)
+      items_.clear();
+  }
+private:
+  bool closed_ = false;
+  std::vector<std::function<void()>> items_;
+};
+```
+
+If objects of the class are copied or moved, let the callable take the object as an argument:
+
+```cpp accepted
+struct Dial {
+  int turns = 0;
+  std::function<void(Dial &)> on_turn = [](Dial &self) { ++self.turns; };
+};
+```
+
+If the class derives from `std::enable_shared_from_this`, capture `[weak = weak_from_this()]` and lock it in the body.
 
 #### Functions that keep a callable
 
@@ -859,7 +1251,7 @@ struct Document {
 
 #### Functions that keep an address
 
-As in C, a function that keeps the address of what a parameter refers to says `WEAVEC_ESCAPES`. For `this`, write it after the parameter list. Handing the address to something else that keeps it, such as `push_back`, counts.
+As in C, a function that keeps the address of what a parameter refers to says `WEAVEC_ESCAPES`. For `this`, write it after the parameter list. Handing the address to something else that keeps it, such as `push_back`, counts. So does an address inside the object, such as an element of a `std::array` or the characters of a `std::string`, and an address in a struct that you store.
 
 ```cpp rejected
 struct Counter { long hits = 0; };
@@ -899,6 +1291,65 @@ struct Listener {
 - A constructor that keeps the address of its own object says it too, and so does one that makes a member which is kept.
 - A `WEAVEC_ALIASED` class needs no mark. Its pointers are kept by declaration.
 - Temporaries, parameters taken by value and `thread_local` objects are never kept.
+
+#### Views given to a virtual function
+
+Who calls a virtual function does not see which class runs, so an override that keeps a view it is given has to say so. The function it overrides says it too, or the override stores a copy.
+
+```cpp rejected
+struct Observer {
+  virtual ~Observer() = default;
+  virtual void message(std::string_view text) = 0;
+};
+struct Last : Observer {
+  void message(std::string_view text) override { last = text; }
+  std::string_view last;
+};
+```
+
+```cpp accepted
+struct Observer {
+  virtual ~Observer() = default;
+  virtual void message(std::string_view text) = 0;
+};
+struct Last : Observer {
+  void message(std::string_view text) override { last = text; }  // a copy
+  std::string last;
+};
+void done(Observer &observer, int id) {
+  observer.message("done: " + std::to_string(id));  // only lent
+}
+```
+
+#### Functions that keep nothing of a view
+
+A class with views in it may keep any view that a member function is given. If the caller does not see the body, say that the function does not:
+
+```cpp rejected
+#include <deque>
+#include <unordered_set>
+class Names {
+  std::deque<std::string> text_;
+  std::unordered_set<std::string_view> index_;
+public:
+  std::string_view intern(std::string_view name);
+};
+void add(Names &names, int id) { names.intern(std::to_string(id)); }
+```
+
+```cpp accepted
+#include <deque>
+#include <unordered_set>
+class Names {
+  std::deque<std::string> text_;
+  std::unordered_set<std::string_view> index_;
+public:
+  std::string_view intern(std::string_view WEAVEC_BORROWED name);
+};
+void add(Names &names, int id) { names.intern(std::to_string(id)); }
+```
+
+The body of `intern` is checked for it.
 
 #### Pointers into storage that changes type
 
@@ -1019,6 +1470,18 @@ An argument reaches at least as far as the parameter says it does.
 
 A pointer with no declared bound has its bound found when the call runs, and compared with what the parameter asks for. So `memcpy(out, in, n)` compiles, and stops if `n` is more than either block holds.
 
+That includes a `void *` whose bytes a library call reads, clears, or writes where a function has just returned it, as in `strcpy(xmalloc(n), s)`. A `void *` parameter or member that the call writes through needs its size declared, because the bytes could land on a pointer:
+
+```c rejected
+void put(void *to, const char *from, size_t n) { memcpy(to, from, n); }
+```
+
+```c accepted
+void put(void *WEAVEC_SIZED_BY(n) to, const char *from, size_t n) {
+  memcpy(to, from, n);
+}
+```
+
 With declared bounds only, under `-fweavec-safe-bounds=declared`, both sides need an annotation:
 
 ```c rejected declared
@@ -1106,9 +1569,23 @@ std::string_view view(const char *WEAVEC_COUNTED_BY(n) p, std::size_t n) {
 }
 ```
 
+#### A position in the same container
+
+A member function that takes an iterator takes one into its own container:
+
+```cpp rejected
+void drop_first(std::vector<int> &done, std::vector<int> &queue) {
+  done.erase(queue.begin());
+}
+```
+
+```cpp accepted
+void drop_first(std::vector<int> &queue) { queue.erase(queue.begin()); }
+```
+
 #### Returning a position
 
-A pointer that you compute and return has to point to an element. An end does not, so declare it `WEAVEC_COUNTED_BY(0)`. Without the annotation it stops with `bounds-conversion` when it runs, or is rejected with declared bounds only.
+A pointer that you compute and return stays with its object, or stops with `bounds-conversion` when it runs. To a number or a character, it may also be the object's end. To a struct it has to point to one, so declare an end `WEAVEC_COUNTED_BY(0)`. With declared bounds only, every end is declared.
 
 ```cpp rejected declared
 class Buffer {
@@ -1133,7 +1610,7 @@ Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/), [RFC 0048](/rfcs/00
 
 ## variadic
 
-A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C does not call a variadic function that the file defines either.
+A safe function does not read variadic arguments. Nothing tells it how many there are, or their types. So Safe C calls a variadic function that the file defines only if a `format` attribute describes its arguments.
 
 ```c rejected
 int total(int count, ...) { return count; }
@@ -1150,6 +1627,50 @@ int total(const int *WEAVEC_COUNTED_BY(count) values, int count) {
 int call(void) {
   const int values[] = {1, 2};
   return total(values, 2);
+}
+```
+
+### Passing them on
+
+A function that formats a message may pass its arguments on, if a `format` attribute says that they are read by its own format. Then the compiler checks the arguments of each call, and the program checks the strings among them.
+
+```c accepted
+#include <stdarg.h>
+__attribute__((format(printf, 1, 2)))
+void message(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  va_end(args);
+}
+void done(int files) { message("%d files\n", files); }
+```
+
+Without the attribute, nothing compares the format with what a caller gives:
+
+```c rejected
+#include <stdarg.h>
+void message(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  va_end(args);
+}
+```
+
+`weavec fix` writes it. If your function has a format but no `...`, GCC does not accept the attribute, so choose: pass a string literal to `printf` instead, or keep to Clang and add the attribute.
+
+Pass the list to a `v` function of `<stdio.h>`, or to your own function with `format(printf, 1, 0)`. Such a call uses the list up. To format twice, copy it with `va_copy` before the first use. End each list with `va_end` on every path.
+
+```c rejected
+#include <stdarg.h>
+__attribute__((format(printf, 1, 2)))
+void twice(const char *WEAVEC_NULL_TERMINATED format, ...) {
+  va_list args;
+  va_start(args, format);
+  vfprintf(stderr, format, args);
+  vfprintf(stdout, format, args);
+  va_end(args);
 }
 ```
 
@@ -1180,7 +1701,7 @@ If a system header or a contract declares the function, the error is [`foreign-c
 
 ### In C++
 
-A safe function may call a variadic function, but it does not read the arguments of one. Use a parameter pack, a `std::initializer_list` or a `std::span`.
+A safe function may call a variadic function, and pass its own arguments on as above, but it does not read them. Use a parameter pack, a `std::initializer_list` or a `std::span`.
 
 ```cpp rejected
 int sum(int count, ...) {
@@ -1246,7 +1767,8 @@ These are rejected:
 - `[[assume(e)]]`, `__builtin_assume` and its relatives;
 - `restrict`, and `static` in an array parameter such as `int a[static 4]`;
 - the attributes `pure`, `const`, `malloc`, `returns_nonnull`, `nonnull`, `alloc_size`, `alloc_align` and `assume_aligned`;
-- `#pragma clang loop vectorize(assume_safety)`, and the same for `interleave`.
+- `#pragma clang loop vectorize(assume_safety)`, and the same for `interleave`;
+- `#pragma clang diagnostic ignored` for `-Wformat`, `-Wformat-nonliteral` or `-Wunsequenced`, around a call with a format string or an assignment. These warnings are errors of safe code.
 
 An attribute counts on a function that you call too, if your own files declare it. The three about allocations are the exception, since a project's own allocator needs them.
 
@@ -1277,21 +1799,55 @@ Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
 
 ## signal-handler
 
-A safe function does not register a signal handler. A handler can run between any two instructions, when anything may be half changed.
+A safe function registers a signal handler only if the handler does what a handler may. It can run between any two instructions of the program, when anything may be half changed.
 
 ```c rejected
+int stops;
+void on_stop(int signal) { (void)signal; stops++; }
+void watch(void) { signal(SIGINT, on_stop); }
+```
+
+Let the handler set a global `volatile sig_atomic_t`, or an atomic integer, and let the program's loop read it. The handler is defined in the same file.
+
+```c accepted
 volatile sig_atomic_t stops;
 void on_stop(int signal) { (void)signal; stops = 1; }
 void watch(void) { signal(SIGINT, on_stop); }
 ```
 
+With `sigaction`, fill in a local `struct sigaction` and pass its address.
+
 ```c accepted
 volatile sig_atomic_t stops;
-void on_stop(int signal) { (void)signal; stops = 1; }
-WEAVEC_GUARDED void watch(void) { signal(SIGINT, on_stop); }
+void on_stop(int signal) { stops = signal; }
+void watch(void) {
+  struct sigaction action = {.sa_handler = on_stop};
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGTERM, &action, NULL);
+}
 ```
 
-Let the handler only set a `volatile sig_atomic_t`, or write a byte to a pipe. Or block the signal, and wait for it with `sigwait` on a thread.
+A handler may also use its own local variables, `errno`, what the system gave it (`info->si_pid`), functions of the same file that do no more than this, and the functions that POSIX lets a handler call, such as `write`, `_exit`, `waitpid`, `kill` and `signal`. So these work too: a second Ctrl-C that ends the program, a byte written to a pipe that wakes the loop, and children reaped as they end.
+
+```c accepted
+#include <errno.h>
+#include <unistd.h>
+static volatile sig_atomic_t stops, wake;
+static void on_stop(int number) {
+  if (++stops > 1)
+    _exit(130);
+  const int saved = errno;
+  const char byte = (char)number;
+  (void)!write(wake, &byte, 1);
+  errno = saved;
+}
+int watch(int pipe_end) {
+  wake = pipe_end;
+  return signal(SIGINT, on_stop) == SIG_ERR ? -1 : 0;
+}
+```
+
+The error's note names the first thing in the handler that is more than that. Do the rest in the loop that reads the flag. Or block the signal, and wait for it with `sigwait` on a thread. Or register the handler in a `WEAVEC_GUARDED` function. That is also where a handler for the signal of a fault goes, such as `SIGSEGV`: the runtime already reports what the program did wrong.
 
 Ignoring a signal, or restoring its default, registers no code and is allowed:
 
@@ -1303,9 +1859,14 @@ void quiet(void) { signal(SIGPIPE, SIG_IGN); }
 
 The same. The handler may set a `std::atomic`.
 
-```cpp rejected
+```cpp accepted
 std::atomic<int> stops{0};
 void onStop(int) { stops.fetch_add(1); }
+void watch() { std::signal(SIGINT, onStop); }
+```
+
+```cpp rejected
+void onStop(int) { std::puts("stopped"); }
 void watch() { std::signal(SIGINT, onStop); }
 ```
 
@@ -1349,6 +1910,16 @@ int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
 ```
 
 Every declaration of a function gives it the same bounds.
+
+`WEAVEC_OWNED_IF` compares the function's result with zero, and is for a parameter or for what one points to, a block or a struct:
+
+```c rejected
+int list_add(struct item *WEAVEC_OWNED_IF(return == 7) it);
+```
+
+```c accepted
+int list_add(struct item *WEAVEC_OWNED_IF(return == 0) it);
+```
 
 ### Tagged unions
 
@@ -1437,6 +2008,27 @@ int grow(struct vec *v) {
 
 Allocate into a local first and test it. Then assign the pointer and its count, in either order, with nothing in between.
 
+A new struct is all zeros, so its count can be set once at any point in the block that makes it. The test can stay where it belongs:
+
+```c accepted
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) data;
+  size_t len, cap;
+};
+struct vec *WEAVEC_OWNED vec_new(size_t cap) {
+  struct vec *v = malloc(sizeof *v);
+  if (v == NULL)
+    return NULL;
+  v->data = calloc(cap, sizeof *v->data);
+  if (v->data == NULL) {
+    free(v);
+    return NULL;
+  }
+  v->cap = cap;
+  return v;
+}
+```
+
 A count can change alone by a step, as in `n++`, `n -= k` or `n = 0`. That is checked when it runs.
 
 ### In C++
@@ -1470,52 +2062,52 @@ private:
 
 ## string-index
 
-A string ends at its zero byte, and only reading it tells you where that is. So you can read the current byte and step forward. To jump to an index, get the length first.
+A string ends at its zero byte. You can index it and move through it as you like: its bound is found when the function runs, and an access past the end of its object stops the program.
 
-```c rejected
+```c accepted
 char at(const char *WEAVEC_NULL_TERMINATED s, size_t i) { return s[i]; }
-```
 
-```c accepted
-char at(const char *WEAVEC_NULL_TERMINATED s, size_t i) {
-  size_t n = strlen(s);
-  return i < n ? s[i] : 0;
+const char *WEAVEC_NULL_TERMINATED skip(const char *WEAVEC_NULL_TERMINATED s WEAVEC_LIFETIMEBOUND) {
+  s += strspn(s, " ");
+  return s;
 }
 ```
 
-After `size_t n = strlen(s);`, `s` has that length until you assign it again. When you step over a byte, do it in the branch that tested it:
+After `size_t n = strlen(s);` nothing has to be found: `s` has that length until you change it, and so does a pointer you step from it, such as `const char *end = s + n;`. A step to where a library call stopped in the same string, such as `s += strcspn(s, ",")`, needs nothing either.
 
-```c accepted
-size_t spaces(const char *WEAVEC_NULL_TERMINATED s) {
-  size_t n = 0;
-  while (*s != 0) {
-    n += *s == ' ';
-    s++;
-  }
-  return n;
+It is an error in two places. Under `-fweavec-safe-bounds=declared` no bound is found, so an index needs one of those. And in C++, a pointer that `c_str()` returned points inside the library's object, where no bound is found: index the `std::string` or make a `std::string_view`.
+
+```cpp rejected
+#include <string>
+char last(const std::string &s) {
+  const char *p = s.c_str();
+  return p[s.size() - 1];
 }
 ```
 
-### In C++
-
-The same for a `WEAVEC_NULL_TERMINATED` pointer, and for what `c_str()` returns. To index it, make a `std::string_view` from it.
+```cpp accepted
+#include <string>
+char last(const std::string &s) { return s.back(); }
+```
 
 ## string-write
 
-A string is read-only in safe code. If you overwrite its zero byte, everyone who reads it runs past the end. If you write to a buffer, declare its count.
+A string is read-only in safe code. If you overwrite its zero byte, everyone who reads it runs past the end. A pointer you write through is a buffer: leave the annotation out, and its bound is found when the function runs, or declare its count.
 
 ```c rejected
 void trim(char *WEAVEC_NULL_TERMINATED s) { s[0] = 0; }
 ```
 
 ```c accepted
+void cut(char *s) { s[0] = 0; }
+
 void trim(char *WEAVEC_COUNTED_BY(cap) s, size_t cap) {
   if (cap > 0)
     s[0] = 0;
 }
 ```
 
-This includes passing a string to a function that may write it.
+This includes passing a string to a function that may write it, unless the function takes the string over (`free`, or a parameter declared `void *WEAVEC_OWNED`).
 
 ### In C++
 
@@ -1523,14 +2115,69 @@ The same. The `data()` of a `std::string` is counted, so you can write through i
 
 ## field-address
 
-The address of a pointer field does not leave the function, as an argument, a result or a stored value. Through it, someone could change the pointer without its count, or without its owner knowing.
+The address of a pointer field is stored in memory, or is an argument, only where a declaration says of the pointer what the field's does. The address of a field with a count does not leave at all. Through it, someone could change the pointer without its count, or without its owner knowing.
 
 ```c rejected
-struct node { struct node *WEAVEC_OWNED next; };
-struct node *WEAVEC_OWNED *link(struct node *n) { return &n->next; }
+struct text { char *WEAVEC_COUNTED_BY(size) bytes; size_t size; };
+struct editor { char **current; };
+void edit(struct editor *e, struct text *WEAVEC_ESCAPES t) { e->current = &t->bytes; }
 ```
 
 Pass the struct that holds the field. Or read the field into a local, pass that, and assign the field afterwards.
+
+A queue may keep the address of its last link. `tail` points to an owner, and says so:
+
+```c accepted
+struct job { int id; struct job *WEAVEC_OWNED next; };
+struct queue { struct job *WEAVEC_OWNED head; struct job *WEAVEC_OWNED *tail; };
+void init(struct queue *WEAVEC_ESCAPES q) {
+  q->head = NULL;
+  q->tail = &q->head;
+}
+void push(struct queue *q, struct job *WEAVEC_OWNED job) {
+  job->next = NULL;
+  *q->tail = job;         // the program checks that the last link was null
+  q->tail = &job->next;
+}
+```
+
+A field without a count can be passed for a call to fill in, if the parameter is declared as the field is:
+
+```c accepted
+struct entry { const char *error; int size; };
+static int parse(const char *WEAVEC_NULL_TERMINATED text, const char **error) {
+  *error = *text == '-' ? "negative" : NULL;
+  return atoi(text);
+}
+void fill(struct entry *e, const char *WEAVEC_NULL_TERMINATED text) {
+  e->size = parse(text, &e->error);
+}
+```
+
+So can an owner, for a function that takes what is there and puts another block in its place:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; };
+struct list { struct node *WEAVEC_OWNED head; };
+static void push(struct node *WEAVEC_OWNED *head, struct node *WEAVEC_OWNED n) {
+  n->next = *head;
+  *head = n;
+}
+void add(struct list *l, struct node *WEAVEC_OWNED n) { push(&l->head, n); }
+```
+
+A function may return the address of an owner, as a lookup in a hash table does with the link that it found. Its caller then releases or replaces what is there. A declaration in a header says `WEAVEC_LIFETIMEBOUND` after the name of the parameter that the result points into:
+
+```c accepted
+struct node { int key; struct node *WEAVEC_OWNED next; };
+struct list { struct node *WEAVEC_OWNED head; };
+struct node *WEAVEC_OWNED *find(struct list *l WEAVEC_LIFETIMEBOUND, int key) {
+  struct node *WEAVEC_OWNED *link = &l->head;
+  while (*link && (*link)->key != key)
+    link = &(*link)->next;
+  return link;
+}
+```
 
 ### In C++
 
@@ -1580,7 +2227,23 @@ int last(struct item *WEAVEC_OWNED it) {
 }
 ```
 
-Passing an owner to a `WEAVEC_OWNED` parameter gives it away. So does returning it, or storing it in another owner. Assign it, as in `p = NULL`, and you can use it again.
+Passing an owner to a `WEAVEC_OWNED` parameter gives it away. So does returning it. Assign it, as in `p = NULL`, and you can use it again.
+
+Storing it in another owner moves the block there. You can go on using the local, which now points to what that place owns, but not free it or store it again:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+int push(struct list *l, int v) {
+  struct node *n = calloc(1, sizeof *n);
+  if (n == NULL)
+    return -1;
+  n->next = l->head;
+  l->head = n;
+  n->v = v;
+  return 0;
+}
+```
 
 ### Fields
 
@@ -1598,6 +2261,36 @@ void forget(struct item *it) {
   it->name = NULL;
 }
 ```
+
+### Functions that may not take it
+
+A call that takes the block only if it succeeds leaves it to you otherwise. Say so where the function is declared, or the release after a failure is a second one:
+
+```c rejected
+struct item { char *WEAVEC_OWNED name; int v; };
+int list_add(struct item *WEAVEC_OWNED it);
+int add(struct item *WEAVEC_OWNED it) {
+  if (list_add(it) == 0)
+    return 0;
+  free(it->name);
+  free(it);
+  return -1;
+}
+```
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int v; };
+int list_add(struct item *WEAVEC_OWNED_IF(return == 0) it);
+int add(struct item *WEAVEC_OWNED it) {
+  if (list_add(it) == 0)
+    return 0;
+  free(it->name);
+  free(it);
+  return -1;
+}
+```
+
+The compiler knows this of a `static` function without being told. In the function, a `return` that says that the block was not taken is an error after the block was given away.
 
 ### `realloc`
 
@@ -1665,39 +2358,169 @@ int check(int c) {
 }
 ```
 
-Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count.
+Release the block on every path, give it away, or test that it is null. Paths that end in `exit` or `abort` do not count. `weavec fix` writes the release before a `return` and at the end of a scope, unless something may still need the block.
 
-A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
+A function that fills in a struct may leave nothing in it when it fails. A caller in the same file knows this from the result that it tests:
 
-### Taking a block out of a field
-
-A local that is loaded from a field only borrows. So here `head` still counts as the owner when it is overwritten:
-
-```c rejected
-struct node { struct node *WEAVEC_OWNED next; int v; };
-struct list { struct node *WEAVEC_OWNED head; };
-struct node *WEAVEC_OWNED take(struct list *l) {
-  struct node *n = l->head;
-  l->head = NULL;
+```c accepted
+struct doc { char *WEAVEC_OWNED title; char *WEAVEC_OWNED body; };
+static int doc_open(struct doc *d, const char *WEAVEC_NULL_TERMINATED title) {
+  *d = (struct doc){0};
+  d->title = strdup(title);
+  d->body = strdup("");
+  if (d->title != NULL && d->body != NULL)
+    return 0;
+  free(d->title);
+  free(d->body);
+  *d = (struct doc){0};
+  return -1;
+}
+int title_length(const char *WEAVEC_NULL_TERMINATED title) {
+  struct doc d;
+  if (doc_open(&d, title) != 0)
+    return -1;
+  int n = (int)strlen(d.title);
+  free(d.title);
+  free(d.body);
   return n;
 }
 ```
 
-Declare the local as the owner, and clear the field in the next statement:
+From another file, release the struct on both paths. What it does not own is null, so that does nothing.
+
+A function of another file that takes or makes one block says with which results it does. Its caller frees nothing where there is nothing, and frees what was not taken:
+
+```c accepted
+int read_line(FILE *f, char *WEAVEC_OWNED_IF(return == 0) *line);
+int queue_add(char *WEAVEC_OWNED_IF(return == 0) line);
+int queue_from(FILE *f) {
+  char *line = NULL;
+  if (read_line(f, &line) != 0)
+    return -1;
+  if (queue_add(line) != 0) {
+    free(line);
+    return -1;
+  }
+  return 0;
+}
+```
+
+The function itself is checked for it: with a result that says the block was taken, no path may still hold it.
+
+A function that fills in a struct says it before the `*`. Its caller has nothing to release where it failed:
+
+```c accepted
+struct doc { char *WEAVEC_OWNED title; char *WEAVEC_OWNED body; };
+int doc_open(struct doc WEAVEC_OWNED_IF(return != 0) *d, const char *path);
+void doc_close(struct doc *WEAVEC_DROPS d);
+int doc_check(const char *path) {
+  struct doc d;
+  if (!doc_open(&d, path))
+    return 1;
+  doc_close(&d);
+  return 0;
+}
+```
+
+A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
+
+A struct with a tagged union may own what the union holds. Release it on every path where the tag may say so:
+
+```c rejected
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+struct value parse(const char *s);
+double number_in(const char *s) {
+  struct value v = parse(s);
+  return v.kind == NUMBER ? v.as.number : 0;
+}
+```
+
+```c accepted
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+struct value parse(const char *s);
+double number_in(const char *s) {
+  struct value v = parse(s);
+  if (v.kind == NUMBER)
+    return v.as.number;
+  if (v.kind == TEXT)
+    free(v.as.text);
+  return 0;
+}
+```
+
+A block may also live until the program ends. Say so with `weavec_leak`, which gives a plain pointer that any place may hold:
+
+```c accepted
+static const char *scheme = "file://";
+int set_scheme(const char *WEAVEC_NULL_TERMINATED text) {
+  char *copy = strdup(text);
+  if (copy == NULL)
+    return -1;
+  scheme = weavec_leak(copy);
+  return 0;
+}
+```
+
+A global that always owns its block needs none of this: declare it `WEAVEC_OWNED`. Nothing asks you to free it before the program ends.
+
+### Taking a block out of a field
+
+A local that is loaded from a field only borrows. If the field is then overwritten and nothing takes the block, the block leaks:
+
+```c rejected
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+int take(struct list *l) {
+  struct node *n = l->head;
+  int v = n ? n->v : 0;
+  l->head = NULL;
+  return v;
+}
+```
+
+Once the field is assigned, the block is the local's. Free it, return it or store it somewhere else:
 
 ```c accepted
 struct node { struct node *WEAVEC_OWNED next; int v; };
 struct list { struct node *WEAVEC_OWNED head; };
-struct node *WEAVEC_OWNED take(struct list *l) {
-  struct node *WEAVEC_OWNED n = l->head;
-  l->head = NULL;
+struct node *WEAVEC_OWNED pop(struct list *l) {
+  struct node *n = l->head;
+  if (n) {
+    l->head = n->next;
+    n->next = NULL;
+  }
   return n;
 }
 ```
 
 ### Starting a struct
 
-A function that sets the fields of someone else's struct to null is rejected, since they might own something already. Define the struct with `= {0}`, or return it by value:
+A function may start the struct it is given, by clearing it or by setting every member:
+
+```c accepted
+struct stack { int *WEAVEC_OWNED data; size_t len, cap; };
+void stack_init(struct stack *s) {
+  s->data = NULL;
+  s->len = 0;
+  s->cap = 0;
+}
+```
+
+A function that sets only some members is rejected if one of them is an owner, since it might own something already. So is a call that starts a struct again while it still owns a block. Or define the struct with `= {0}`, or return it by value:
 
 ```c accepted
 struct vec {
@@ -1708,6 +2531,23 @@ struct vec vec_new(void) { return (struct vec){0}; }
 ```
 
 In a tagged union, set the tag before the member, in the same function, even if a function that you called has set it already. That clears the union.
+
+A caller knows which owners a safe function of the same file left null in what it returns. So it sets the fields of a new node without releasing anything first:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; char *WEAVEC_OWNED text; };
+static struct node *WEAVEC_OWNED node_new(void) {
+  struct node *n = calloc(1, sizeof *n);
+  if (n == NULL)
+    exit(1);
+  return n;
+}
+struct node *WEAVEC_OWNED text_node(const char *WEAVEC_NULL_TERMINATED s) {
+  struct node *n = node_new();
+  n->text = strdup(s);
+  return n;
+}
+```
 
 ### Freeing a struct
 
@@ -1722,6 +2562,8 @@ void item_free(struct item *WEAVEC_OWNED it) {
   free(it);
 }
 ```
+
+In an array of structs, free what each element owns in a loop, and then the array. A loop that stops too early is a leak that the compiler does not see.
 
 For a struct that the caller keeps, such as a local, mark the parameter `WEAVEC_DROPS`. The function then has to release every owner inside and leave them null:
 
@@ -1739,7 +2581,7 @@ void vec_free(struct vec *WEAVEC_DROPS v) {
 
 ### Replacing a value
 
-Release the old block before you store the new one. `p = realloc(p, n)` loses the block when `realloc` fails, so assign the result to another local, test it, and then assign `p`.
+Release the old block before you store the new one. `p = realloc(p, n)` loses the block when `realloc` fails, so assign the result to another local, test it, and then assign `p`. If the next statement ends the program when `p` is null (`if (!p) abort();`), nothing is lost and there is no error.
 
 ## owner-source
 
@@ -1769,37 +2611,291 @@ A borrowed parameter, the address of a local or a global, a string literal and a
 
 Assign a struct that holds owners as a struct, `*a = *b`, which moves them.
 
-## owner-path
-
-What an object owns is changed only from the pointer that owns the object. Other pointers to it, such as a `prev` or `parent` field, can only read.
+The elements of an array are owners where the pointer to it goes and where it comes from, or in neither:
 
 ```c rejected
-struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
-void node_free(struct node *WEAVEC_OWNED n);
-void drop_next(struct node *n) {
-  struct node *WEAVEC_OWNED next = n->prev->next;
-  n->prev->next = NULL;
-  node_free(next);
+struct entry { int id; };
+void drop_all(struct entry *WEAVEC_OWNED *WEAVEC_COUNTED_BY(n) list, int n);
+struct index { struct entry **WEAVEC_COUNTED_BY(n) found; int n; };
+void index_clear(struct index *x) {
+  drop_all(x->found, x->n);
+}
+```
+
+Here `found` holds references to entries that something else releases. If it owned them, its declaration would say `struct entry *WEAVEC_OWNED *`. A function that only reads the elements takes `struct entry *const *`, which accepts both. A local that does not say, `struct entry **p = list;`, is what it is given.
+
+A block goes back to what made it: what `malloc`, `strdup` and the like return to `free`, and a mapping to `munmap`. A mapping is an owner like any other, and holds nothing where it is equal to `MAP_FAILED`:
+
+```c accepted
+#include <sys/mman.h>
+struct file { unsigned char *WEAVEC_OWNED WEAVEC_COUNTED_BY(size) bytes; size_t size; };
+int file_map(struct file *f, int fd, size_t size) {
+  unsigned char *p = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  if (p == MAP_FAILED)
+    return -1;
+  if (f->bytes)
+    munmap(f->bytes, f->size);
+  f->bytes = p;
+  f->size = size;
+  return 0;
+}
+```
+
+A function pointer's type says what its functions take over:
+
+```c rejected
+struct entry { int id; };
+void entry_free(struct entry *WEAVEC_OWNED e);
+struct ops { void (*done)(struct entry *e); };
+void finish(struct entry *WEAVEC_OWNED e) {
+  struct ops heap = {entry_free};
+  heap.done(e);
 }
 ```
 
 ```c accepted
-struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
-void node_free(struct node *WEAVEC_OWNED n);
-void drop_next(struct node *n) {
-  struct node *WEAVEC_OWNED next = n->next;
-  n->next = NULL;
-  node_free(next);
+struct entry { int id; };
+void entry_free(struct entry *WEAVEC_OWNED e);
+struct ops { void (*done)(struct entry *WEAVEC_OWNED e); };
+void finish(struct entry *WEAVEC_OWNED e) {
+  struct ops heap = {entry_free};
+  heap.done(e);
 }
 ```
 
-Start from the pointer that owns the structure, such as the list's head or the tree's root. A pointer that a function like `map_find` returned is not such a pointer, so search again in the function that makes the change. If that is not possible, make the function `WEAVEC_GUARDED`.
+## owner-count
 
-A pointer to `const` does not change owners either.
+A member marked `WEAVEC_REFCOUNT` counts the owners of a struct. Each `WEAVEC_OWNED` pointer to that struct is one of them, a _share_. Count a share for each new owner, and give one up for each that goes away:
 
-### Globals
+```c accepted
+struct obj { int WEAVEC_REFCOUNT refs; char *WEAVEC_OWNED name; };
 
-Take a global owner into a local, change it there, and put it back: `T *WEAVEC_OWNED s = g; g = NULL;`.
+struct obj *WEAVEC_OWNED obj_new(const char *WEAVEC_NULL_TERMINATED name) {
+  struct obj *o = calloc(1, sizeof *o);
+  if (!o)
+    return NULL;
+  o->refs = 1;
+  o->name = strdup(name);
+  return o;
+}
+
+struct obj *WEAVEC_OWNED obj_ref(struct obj *o) {
+  o->refs++; // one more share, which the result takes
+  return o;
+}
+
+void obj_unref(struct obj *WEAVEC_OWNED o) {
+  if (--o->refs == 0) { // it was the last: 'o' owns the whole block
+    free(o->name);
+    free(o);
+  }
+}
+```
+
+Callers see an ordinary owner. A share that is never given up is [`owner-leak`](#owner-leak), and one used after `obj_unref` is [`owner-moved`](#owner-moved).
+
+### A share that nobody takes
+
+The next owner that is given the pointer takes the share. If there is none, the block is never released:
+
+```c rejected
+struct obj { int WEAVEC_REFCOUNT refs; };
+struct cache { struct obj *last; };
+void cache_set(struct cache *c, struct obj *o) {
+  o->refs++;
+  c->last = o;
+}
+```
+
+`last` is a plain pointer here, a reference. Make it an owner, or do not count:
+
+```c accepted
+struct obj { int WEAVEC_REFCOUNT refs; };
+struct cache { struct obj *WEAVEC_OWNED last; };
+void obj_unref(struct obj *WEAVEC_OWNED o);
+void cache_set(struct cache *c, struct obj *o) {
+  o->refs++;
+  if (c->last)
+    obj_unref(c->last);
+  c->last = o;
+}
+```
+
+A function that only counts leaves the share to its caller. If it is not `static`, its declaration says so with `WEAVEC_SHARES`:
+
+```c accepted
+struct obj { int WEAVEC_REFCOUNT refs; };
+struct cache { struct obj *WEAVEC_OWNED last; };
+void obj_incref(struct obj *WEAVEC_SHARES o) { o->refs++; }
+void cache_start(struct cache *WEAVEC_ESCAPES c, struct obj *o) {
+  obj_incref(o);
+  *c = (struct cache){o};
+}
+```
+
+### The last share
+
+Test the count when you give a share up. Without a test, nothing would release the block:
+
+```c rejected
+struct obj { int WEAVEC_REFCOUNT refs; };
+void obj_unref(struct obj *WEAVEC_OWNED o) {
+  o->refs--;
+}
+```
+
+`if (--o->refs == 0)`, `if (o->refs-- == 1)`, `if (--o->refs > 0) return;` and `if (atomic_fetch_sub(&o->refs, 1) == 1)` are all fine. With an atomic count, test the result of the operation. Another thread may change the count before you read it again.
+
+`free` takes a whole block, and so it does not take a share that may not be the last:
+
+```c rejected
+struct obj { int WEAVEC_REFCOUNT refs; };
+struct cache { struct obj *WEAVEC_OWNED last; };
+void cache_clear(struct cache *c) {
+  free(c->last);
+  c->last = NULL;
+}
+```
+
+A function that frees the object it is given, without a test, is for the last owner to call. The compiler adds the test, and the program stops with [`owner-count`](/reference/reports/#owner-count) if the count is above one.
+
+### Nothing else changes the count
+
+A new block starts with a constant, `o->refs = 1`. After that the count goes up and down in steps, as above. Any other assignment is an error, and so is a pointer to the count, other than for an atomic operation.
+
+## owner-path
+
+A function that takes a pointer to `const` leaves alone what the object owns, and what those blocks own in turn. In C++, the rule is about shared objects too: see below.
+
+```c rejected
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+void cut_after(struct node *n);
+void shorten(const struct list *l) {
+  if (l->head) cut_after(l->head);
+}
+```
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct list { struct node *WEAVEC_OWNED head; };
+void cut_after(struct node *n);
+void shorten(struct list *l) {
+  if (l->head) cut_after(l->head);
+}
+```
+
+Callers rely on that `const`. They keep what they borrowed from the list while the function runs. A cast does not change it.
+
+**Fix:** no `const` on the parameter, or `const` on the parameter of the function that is called, if that one only reads. For a function in the same file the compiler reads the body instead: one that only marks the nodes it visits changes no owner, and needs no `const`. A call through a function pointer runs any function, so the pointer's type says it: `int (*run)(const struct entry *e)` in a table of commands that only read. `weavec fix` writes that `const`, in the table and in its functions, where it sees all of them.
+
+The same holds for what a function returns. `find` below may be called for a list that changes and for one that does not. For the second, its result is a pointer to `const` too:
+
+```c rejected
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct node *find(const struct node *n, int v);
+void cut_after(struct node *n);
+void shorten(const struct node *n) {
+  struct node *at = find(n, 3);
+  if (at) cut_after(at);
+}
+```
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct node *find(const struct node *n, int v);
+void cut_after(struct node *n);
+void shorten(struct node *n) {
+  struct node *at = find(n, 3);
+  if (at) cut_after(at);
+}
+int value_after(const struct node *n) {
+  const struct node *at = find(n, 3);
+  return at && at->next ? at->next->v : 0;
+}
+```
+
+The rule is the same for a parameter that is `WEAVEC_PRESERVES`: the function may add to what the object owns, and releases none of it. An array of pointers may move to a larger block.
+
+```c rejected
+struct cache { char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) names; size_t n; };
+void cache_drop(struct cache *WEAVEC_PRESERVES c, size_t i) {
+  if (i < c->n) {
+    free(c->names[i]);
+    c->names[i] = NULL;
+  }
+}
+```
+
+The `const` is for what the object owns. What it only refers to may change:
+
+```c accepted
+struct table { char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED text; };
+struct app { struct table *table; };
+void reset(const struct app *a) {
+  free(a->table->text);
+  a->table->text = NULL;
+}
+```
+
+### Changes through other pointers
+
+A pointer without `const` may change what it leads to, wherever it came from: a context that every function is given, a `parent` or `tail` link, a global.
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
+void drop_next(struct node *n) {
+  struct node *next = n->prev->next;
+  n->prev->next = next->next;
+  next->next = NULL;
+  free(next);
+}
+```
+
+The compiler cannot always tell what such a change ends. If your function still holds a pointer to a block that was freed this way, it reads its own block, cleared, and never another object. The checked build stops there with `heap-use-after-free`. See [What a call may free](/guides/safe-c/ownership/#what-a-call-may-free).
+
+If an owner that you assign over still holds a block, the block is leaked, and the compiler does not always see it.
+
+### Lists linked both ways
+
+One link owns the next node, and the link back only refers to a node. A node leaves the list through its link back. The compiler tests that the place that is assigned owned this node, and the program stops with `owner-leak` if it did not. From then on `n` owns the block:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; struct node *prev; int v; };
+struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
+struct node *WEAVEC_OWNED take(struct list *l, struct node *n) {
+  if (n->prev)
+    n->prev->next = n->next;
+  else
+    l->head = n->next;
+  if (n->next)
+    n->next->prev = n->prev;
+  else
+    l->tail = n->prev;
+  n->next = n->prev = NULL;
+  return n;
+}
+void drop_last(struct list *l) {
+  if (l->tail)
+    free(take(l, l->tail));
+}
+```
+
+With a fixed capacity, one array may own all nodes. Every link is then a plain pointer into it:
+
+```c accepted
+struct slot { struct slot *prev, *next; int v; };
+struct cache {
+  struct slot *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) slots;
+  int cap;
+  struct slot *first, *last;
+};
+void unlink_slot(struct cache *c, struct slot *s) {
+  if (s->prev) s->prev->next = s->next; else c->first = s->next;
+  if (s->next) s->next->prev = s->prev; else c->last = s->prev;
+  s->prev = s->next = NULL;
+}
+```
 
 ### In C++
 
@@ -1819,7 +2915,29 @@ struct Doc { std::variant<std::vector<long>, std::string> data; };
 void replace(std::shared_ptr<Doc> &doc) { doc = std::make_shared<Doc>(); }
 ```
 
-There are four ways out: own the object, take it as a parameter, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`.
+There are five ways out: own the object, take it as a parameter, put what changes in a `weavec::cell`, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`. For an object that you share with `std::shared_ptr`, choose the cell. `WEAVEC_ALIASED` is for objects that others reach through plain pointers.
+
+#### Shared by one thread
+
+`weavec::cell<T>`, from `<weavec/cell.h>`, is a value that any of its owners may change. It is Rust's `RefCell`:
+
+```cpp accepted
+#include <weavec/cell.h>
+struct Doc { std::variant<std::vector<long>, std::string> data; };
+using Shared = std::shared_ptr<weavec::cell<Doc>>;
+void clobber(const Shared &doc) { doc->write()->data = std::string("A"); }
+std::size_t size(const Shared &doc) {
+  const auto now = doc->read();
+  const auto *text = std::get_if<std::string>(&now->data);
+  return text != nullptr ? text->size() : 0;
+}
+```
+
+`read()` and `write()` return a view of the value. Many may read at once, or one may write. The cell counts them when the program runs, and a `write()` while another function still reads stops it: `library-assertion … a weavec::cell is written while it is read`. So keep the view in a local for as long as you use what you take from it, and no longer. `get()` copies the value and `set(v)` replaces it.
+
+**Fix:** the cell, for a local `auto log = std::make_shared<T>();` that is only used through `->` and `*`: `write()` where it is changed, `read()` where it is read, and the `#include` (likely). For a parameter or a member, you change its type yourself.
+
+A cell is for one thread. Between threads, use a class that locks its members ([`lock-held`](#lock-held)).
 
 #### Classes that are shared on purpose
 
@@ -1922,6 +3040,20 @@ public:
 };
 ```
 
+Reading is fine, also through a function that is not `const`, such as `find`. If the compiler does not see that a use only reads, take what the pointer holds as `const` with `const auto &` or `std::as_const(*impl_)`:
+
+```cpp accepted
+class Table {
+  std::unique_ptr<std::map<std::string, int>> rows_ =
+      std::make_unique<std::map<std::string, int>>();
+public:
+  int find(const std::string &key) const {
+    const auto row = rows_->find(key);
+    return row == rows_->end() ? 0 : row->second;
+  }
+};
+```
+
 Design: [RFC 0043](/rfcs/0043-ownership/), [RFC 0044](/rfcs/0044-safe-cxx/) and [RFC 0047](/rfcs/0047-conversion-in-place/).
 
 ## owner-slot
@@ -1947,7 +3079,177 @@ void drop(struct bag *b, size_t i) {
 }
 ```
 
-The same goes for `*pp`, and for a field that you reach through a borrow. Taking the last element, `x = a[--n]; a[n] = NULL;`, and swapping through a local are fine.
+The same goes for `*pp`, and for a field that you reach through a borrow. Swapping two elements through a local is fine.
+
+Where the function also lowers the array's count, you write nothing. The compiler clears the element that is past the end from then on:
+
+```c accepted
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  size_t len, cap;
+};
+char *WEAVEC_OWNED pop(struct bag *b) {
+  return b->len ? b->items[--b->len] : NULL;
+}
+void drop(struct bag *b, size_t i) {
+  free(b->items[i]);
+  b->items[i] = b->items[--b->len];   // the last one takes its place
+}
+void drop_empty(struct bag *b) {
+  size_t kept = 0;
+  for (size_t i = 0; i < b->len; i++) {
+    if (b->items[i][0])
+      b->items[kept++] = b->items[i];
+    else
+      free(b->items[i]);
+  }
+  b->len = kept;
+}
+```
+
+If you clear an element of the array yourself, clear every one that you take: the compiler then adds nothing.
+
+You can free several fields of an element first and then set them to null, as long as nothing else happens in between:
+
+```c accepted
+struct entry { char *WEAVEC_OWNED key, *WEAVEC_OWNED value; };
+void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
+  free(e[i].key);
+  free(e[i].value);
+  e[i].key = NULL;
+  e[i].value = NULL;
+}
+```
+
+**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead. For `return s->items[i];`, the fix takes the element into a local first, clears the element, and returns the local.
+
+A loop that shifts the elements by one assigns each element that it moved from in its next turn. If the count does not go down, assign the last one in the statement after the loop:
+
+```c accepted
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) items;
+  size_t len, capacity;
+};
+void insert(struct bag *b, size_t i, char *WEAVEC_OWNED text) {
+  for (size_t j = b->len; j > i; j--)
+    b->items[j] = b->items[j - 1];
+  b->items[i] = text;
+  b->len++;
+}
+void remove_at(struct bag *b, size_t i) {
+  free(b->items[i]);
+  for (size_t j = i; j + 1 < b->len; j++)
+    b->items[j] = b->items[j + 1];
+  b->len--;
+}
+```
+
+A loop that moves a gap through an array, as a binary heap or an insertion sort does, works the same way. The statement after the move sets the index to the element that was moved from, and the statement after the loop fills that element:
+
+```c accepted
+struct job { int due; };
+struct heap {
+  struct job *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  int len, cap;
+};
+void push(struct heap *h, struct job *WEAVEC_OWNED job) {
+  if (h->len == h->cap) abort();
+  int i = h->len++;
+  while (i > 0 && h->items[(i - 1) / 2]->due > job->due) {
+    h->items[i] = h->items[(i - 1) / 2];
+    i = (i - 1) / 2;
+  }
+  h->items[i] = job;
+}
+```
+
+The loop may leave with `break`, but not with `return`, and it must not use the element at the gap. It can pass other elements to a function that compares them, if the parameters are pointers to `const`.
+
+A loop that starts with the slot's block assigns the slot first in its body:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; int v; };
+struct map { struct node *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) slots; size_t n; };
+void clear(struct map *m) {
+  for (size_t i = 0; i < m->n; i++)
+    for (struct node *WEAVEC_OWNED e = m->slots[i], *WEAVEC_OWNED next; e; e = next) {
+      m->slots[i] = NULL;
+      next = e->next;
+      e->next = NULL;
+      free(e);
+    }
+}
+```
+
+A loop that frees every element needs no assignment if the next statement frees the array:
+
+```c accepted
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len;
+};
+void bag_free(struct bag *WEAVEC_DROPS b) {
+  for (size_t i = 0; i < b->len; i++)
+    free(b->items[i]);
+  free(b->items);
+  b->items = NULL;
+  b->len = 0;
+}
+```
+
+### Elements that are structs
+
+Copying a struct moves what it owns, so the element it came from is assigned next, too:
+
+```c rejected
+struct item { char *WEAVEC_OWNED name; int count; };
+struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
+  return items[n - 1];
+}
+```
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct item last(struct item *WEAVEC_COUNTED_BY(n) items, size_t n) {
+  struct item it = items[n - 1];
+  items[n - 1] = (struct item){0};
+  return it;
+}
+```
+
+### Remove or insert in the middle
+
+`memmove` within one array moves the elements, and the compiler clears the ones it leaves behind:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct items {
+  struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) at;
+  size_t len, cap;
+};
+void items_remove(struct items *v, size_t i) {
+  free(v->at[i].name);
+  v->at[i].name = NULL;
+  memmove(&v->at[i], &v->at[i + 1], (v->len - i - 1) * sizeof v->at[i]);
+  v->len--;
+}
+```
+
+Write the size as a number of elements times `sizeof`. If the order does not matter, put the last element in the place of the removed one and clear the last:
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int count; };
+struct items {
+  struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) at;
+  size_t len, cap;
+};
+void items_swap_remove(struct items *v, size_t i) {
+  free(v->at[i].name);
+  v->len--;
+  v->at[i] = v->at[v->len];
+  v->at[v->len] = (struct item){0};
+}
+```
 
 ## stale-borrow
 
@@ -1985,15 +3287,59 @@ There are three ways to fix it:
 
 - take the pointer again after the change;
 - keep an index in its place;
-- declare the called function's parameter `const`, if it changes nothing.
+- declare the called function's parameter `const`, if it changes nothing, or `WEAVEC_PRESERVES`, if it adds something and releases nothing.
 
-Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change.
+Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change. That includes a `void *`, such as the context of a callback.
+
+A function that makes a node, adds an entry or interns a name leaves the others where they are. If it is in the same file, the compiler sees that. If not, its declaration says so:
+
+```c accepted
+struct node { int op; struct node *left, *right; };
+struct tree { struct node *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(room) nodes; size_t used, room; };
+struct node *node_new(struct tree *WEAVEC_PRESERVES t WEAVEC_LIFETIMEBOUND, int op);
+struct node *sum(struct tree *t WEAVEC_LIFETIMEBOUND) {
+  struct node *left = node_new(t, 1);
+  struct node *both = node_new(t, 2);
+  both->left = left;
+  return both;
+}
+```
+
+The function is checked: it may not release what the parameter owns, except an array of pointers (`nodes` may move to a larger block). `weavec fix` writes `WEAVEC_PRESERVES` where it sees the function. For nodes that live and die together, `<weavec/arena.h>` has such functions ready: see [`pointer-cast`](#pointer-cast).
+
+Two elements of one array are told apart when their indexes differ by a constant and are made of locals and constants. Taking out `x->kids[i + 1]` leaves what you hold of `x->kids[i]` alone:
+
+```c accepted
+struct node { int n; struct node *WEAVEC_OWNED kids[8]; };
+void node_free(struct node *WEAVEC_OWNED x);
+void merge(struct node *x, int i) {
+  struct node *left = x->kids[i];
+  struct node *right = x->kids[i + 1];
+  x->kids[i + 1] = NULL;
+  left->n += right->n;
+  node_free(right);
+}
+```
+
+With an index that may be the same one, such as `x->kids[j]`, `left` ends.
+
+A local struct is followed in the same way, by its `WEAVEC_BORROWED` fields:
+
+```c rejected
+struct part { const char *WEAVEC_BORROWED text; };
+int first_byte(const char *WEAVEC_NULL_TERMINATED line) {
+  char *copy = strdup(line);
+  struct part part = {copy};
+  free(copy);
+  return part.text ? part.text[0] : 0;
+}
+```
 
 ### In C++
 
 The same goes for references, iterators, `std::string_view`, `std::span`, and objects that hold one. A borrow ends when what it points into is destroyed, moved, assigned, or changed.
 
-A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change.
+A change is a call of a member function that is not `const`, such as `push_back` or `erase`, or passing the object to a function by a reference that is not `const`. Functions with a `const` twin, such as `at`, `begin` or a vector's `operator[]`, only give access. A map's `operator[]` may insert, so it is a change. An insertion into a `std::map`, a `std::set` or a `std::list` leaves the other elements where they are and ends no borrow of them; an insertion into a `std::unordered_map` or at the end of a `std::deque` ends iterators, and not references.
 
 ```cpp rejected
 int first_after_growing(std::vector<int> &v) {
@@ -2008,6 +3354,25 @@ int first_after_growing(std::vector<int> &v) {
   v.push_back(1);
   int &first = v[0];  // taken after the change
   return first;
+}
+```
+
+A member function of your own class changes what its body changes, if the compiler sees the body. Without it, or if the function is virtual, it may change every member:
+
+```cpp accepted
+class Shapes {
+public:
+  std::string &add(std::string name) {
+    names_.push_back(std::make_unique<std::string>(std::move(name)));
+    return *names_.back();
+  }
+private:
+  std::vector<std::unique_ptr<std::string>> names_;
+};
+std::string both(Shapes &shapes) {
+  std::string &first = shapes.add("a");
+  std::string &second = shapes.add("b");  // moves pointers, not strings
+  return first + second;
 }
 ```
 
@@ -2131,6 +3496,27 @@ void reset(Value &v) {
   convert();  // may change what 'convert' holds, 'v'
   text += "!";
 }
+```
+
+#### Constructors that change what they took a view of
+
+A constructor may keep a view of a parameter, and the caller then sees that the object borrows it. The parameter does not change after the view was taken, since the object would be stale from the start:
+
+```cpp rejected
+struct Line {
+  std::string_view text;
+  explicit Line(std::string &from) : text(from) { from += '\n'; }
+};
+```
+
+```cpp accepted
+struct Line {
+  std::string_view text;
+  explicit Line(std::string &from) {
+    from += '\n';
+    text = from;
+  }
+};
 ```
 
 #### Objects that hold a reference
@@ -2288,11 +3674,54 @@ void again(struct bag *b) {
 }
 ```
 
-Pass only the object and an index into it. Or make the other parameter `const`, if the function does not change it.
+Pass only the object and an index into it. Or make the parameter for the object `const`, if the function does not change it.
+
+It is the same where the pointer leads into a block that the object owns, such as an element of its array, or its text. If the function lets the array grow, the element is gone before it is read:
+
+```c rejected
+struct longs {
+  long *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  size_t cap;
+};
+void longs_put(struct longs *v, const long *x);
+void put_again(struct longs *v) {
+  if (v->cap > 0)
+    longs_put(v, &v->items[0]);
+}
+```
+
+Give it a copy: `long x = v->items[0]; longs_put(v, &x);`. If the function is in the same file, the compiler sees what it releases, and the rest is accepted. If it is in another and releases nothing of `*v`, declare the parameter `WEAVEC_PRESERVES`.
+
+A function in the same file that only compares the other pointer, or stores it in a member, does not read through it, and is given both:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED next; };
+struct list { struct node *WEAVEC_OWNED head; struct node *tail; };
+// Goes from the head to the link that owns `n`, and takes the node out.
+struct node *WEAVEC_OWNED take(struct list *l, const struct node *n) {
+  struct node **link = &l->head;
+  while (*link && *link != n)
+    link = &(*link)->next;
+  struct node *taken = *link;
+  if (!taken)
+    return NULL;
+  *link = taken->next;
+  taken->next = NULL;
+  return taken;
+}
+void drop(struct list *l) {
+  free(take(l, l->tail));
+  l->tail = NULL;
+}
+```
+
+So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
 ### In C++
 
 This applies to functions of your program. The standard library copes with such arguments, so `v.push_back(v[0])` is fine.
+
+An object and a member of it that owns something are not passed together either, as in `f(log.lines, log)`, unless the function is in the same file and its body leaves that member of the object alone. An element of the member is the same: `for (Unit &unit : units_) unit.step(*this);` is accepted if `step`, and what it gives the object to, never name `units_`.
 
 ```cpp rejected
 void append(std::vector<std::string> &to, const std::string &s);
@@ -2306,6 +3735,93 @@ void repeat_first(std::vector<std::string> &v) {
   append(v, first);
 }
 ```
+
+#### Two members of one struct
+
+The members of a struct of references are apart, as two arguments are. A function that is given one relies on that, so it is checked where the struct is made:
+
+```cpp rejected
+struct Merge { std::vector<std::string> &into; const std::string &line; };
+void merge(Merge m);
+void repeat_first(std::vector<std::string> &v) { merge({v, v[0]}); }
+```
+
+```cpp accepted
+struct Merge { std::vector<std::string> &into; const std::string &line; };
+void merge(Merge m) {
+  m.into.clear();
+  m.into.push_back(m.line);  // 'line' is not in 'into'
+}
+void repeat_first(std::vector<std::string> &v) {
+  const std::string first = v[0];
+  merge({v, first});
+}
+```
+
+A class whose constructor binds two reference members is the same.
+
+#### An object beside what it refers to
+
+An object with a reference in it is a way to change what that names. Do not pass it together with the thing itself:
+
+```cpp rejected
+struct Trimmer {
+  std::vector<int> &rows;
+  void run() { rows.pop_back(); }
+};
+int total(Trimmer &trimmer, const std::vector<int> &rows);
+int trimmed(std::vector<int> &rows) {
+  Trimmer trimmer{rows};
+  return total(trimmer, rows);
+}
+```
+
+```cpp accepted
+struct Trimmer {
+  std::vector<int> &rows;
+  void run() { rows.pop_back(); }
+};
+int total(Trimmer &trimmer);  // finds the rows through 'trimmer'
+int trimmed(std::vector<int> &rows) {
+  Trimmer trimmer{rows};
+  return total(trimmer);
+}
+```
+
+Two objects that refer to the same thing may be passed together: a parser and a checker, each with an `Errors &`. The function that is given both then takes a change through one to be a change of what the other refers to:
+
+```cpp rejected stale-borrow
+struct Errors { std::vector<std::string> items; };
+struct Parser { Errors &errors; };
+struct Checker { Errors &errors; void check(); };
+std::size_t run(Parser &parser, Checker &checker) {
+  const std::string &first = parser.errors.items[0];
+  checker.check();
+  return first.size();
+}
+```
+
+#### Two elements of one container
+
+`v[i]` and `v[j]` are one element if `i` is `j`. A function that may change the first while it reads the second is not given both. Pass a copy of what is only read, or take the element out for the call:
+
+```cpp rejected
+void append(std::string &to, const std::string &from);
+void join(std::vector<std::string> &v, std::size_t i, std::size_t j) {
+  append(v[i], v[j]);
+}
+```
+
+```cpp accepted
+void append(std::string &to, const std::string &from);
+void join(std::vector<std::string> &v, std::size_t i, std::size_t j) {
+  append(v[i], std::string(v[j]));
+  append(v[0], v[1]);       // two elements
+  std::swap(v[i], v[j]);    // the standard library copes with one
+}
+```
+
+An element and its container are the same: `append_all(v[i], v)`. Elements that own nothing, such as an `int` or a struct of numbers, may be passed freely.
 
 #### Callables that change the object
 
@@ -2342,7 +3858,140 @@ void count(Value &v) {
 }
 ```
 
+A lambda may look into the object, or change another member of the struct the object is in. Where the callee's body is in the file, it may also add to a map of the object, if what the callee does after the call still stands: a reference to an element of a `std::map` or `std::unordered_map` does, and an iterator of a `std::unordered_map`, which a range-based `for` holds, does not.
+
+```cpp accepted
+struct Pool { std::vector<int> items; int total = 0; };
+class Registry {
+  std::unordered_map<std::string, Pool> pools_;
+public:
+  Pool &pool(const std::string &name) { return pools_[name]; }  // may add one
+  template <class Fn> void each(const std::string &name, Fn &&fn) {
+    Pool &pool = pools_[name];
+    for (std::size_t i = 0; i < pool.items.size(); ++i) fn(pool.items[i]);
+  }
+};
+void sum_all(Registry &registry) {
+  registry.each("in", [&](int item) { registry.pool("sum").total += item; });
+}
+```
+
+A callable is not given the object it lies in, since it could replace itself while it runs. Call a copy, or keep it where nothing changes: in a `const` member, or in a `static const` table.
+
+```cpp rejected
+class Shell {
+  std::map<std::string, std::function<void(Shell &)>> commands_;
+public:
+  void run(const std::string &name) {
+    if (auto it = commands_.find(name); it != commands_.end())
+      it->second(*this);
+  }
+};
+```
+
+```cpp accepted
+class Shell {
+  std::string text_;
+public:
+  void run(const std::string &name) {
+    static const std::map<std::string, std::function<void(Shell &)>> commands = {
+        {"clear", [](Shell &self) { self.text_.clear(); }}};
+    if (auto it = commands.find(name); it != commands.end())
+      it->second(*this);
+  }
+};
+```
+
+The same goes for a callable in a local variable: what it runs does not assign to the variable, or add to the container, that holds it. Let the lambda put new work in a second container.
+
+```cpp rejected
+void run_all() {
+  std::vector<std::function<void()>> todo;
+  todo.push_back([&] { todo.push_back([] {}); });
+  for (std::size_t i = 0; i < todo.size(); ++i)
+    todo[i]();  // may move the callable that runs
+}
+```
+
+```cpp accepted
+void run_all() {
+  std::vector<std::function<void()>> todo;
+  std::vector<std::function<void()>> more;
+  todo.push_back([&] { more.push_back([] {}); });
+  for (const auto &run : todo)
+    run();
+  for (const auto &run : more)
+    run();
+}
+```
+
 In return, a function that takes a callable can rely on it not to touch its other parameters. So a visitor can loop over its own container and call the function it was given.
+
+An object that keeps callbacks, such as an event loop, gives itself to them. The callback takes a parameter where it would capture:
+
+```cpp rejected
+class Loop {
+public:
+  void post(std::function<void()> f) { ready.push_back(std::move(f)); }
+  void stop() { stopped = true; }
+private:
+  std::vector<std::function<void()>> ready;
+  bool stopped = false;
+};
+void start(Loop &loop) {
+  loop.post([&loop] { loop.stop(); });
+}
+```
+
+```cpp accepted
+class Loop {
+public:
+  void post(std::function<void(Loop &)> f) { ready.push_back(std::move(f)); }
+  void stop() { stopped = true; }
+  void run() {
+    const auto now = std::move(ready);
+    ready.clear();
+    for (const auto &f : now)
+      f(*this);  // each callback is given the loop
+  }
+private:
+  std::vector<std::function<void(Loop &)>> ready;
+  bool stopped = false;
+};
+void start(Loop &loop) {
+  loop.post([](Loop &l) { l.stop(); });
+}
+```
+
+#### An iterator into the object
+
+A member function that may change a container is not given an iterator into it. Give it the key, or the index, and let it look again.
+
+```cpp rejected
+class Sessions {
+  std::unordered_map<std::string, int> all;
+  void remove(std::unordered_map<std::string, int>::iterator it) { all.erase(it); }
+public:
+  void end(const std::string &id) {
+    if (const auto it = all.find(id); it != all.end())
+      remove(it);
+  }
+};
+```
+
+```cpp accepted
+class Sessions {
+  std::unordered_map<std::string, int> all;
+  void remove(const std::string &id) { all.erase(id); }
+public:
+  void end(const std::string &id) {
+    if (all.contains(id))
+      remove(id);
+  }
+};
+```
+
+**Fix:** a copy, `std::string(v[0])`, where the function only reads the argument and a copy owns all that it holds (likely).
 
 Design: [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/).
 
@@ -2364,9 +4013,30 @@ Safe code has no `new`, `delete`, `malloc`, `free` or `strdup`, no explicit dest
 
 A `new` that goes straight into a smart pointer is fine: `std::unique_ptr<T>(new T(...))`, or `p.reset(new T)`.
 
+### A handle of C
+
+So is what a C function returns to its caller, `fopen` or one [declared](#foreign-call) `WEAVEC_OWNED`, in a smart pointer with a deleter of yours. `release()` may hand it to the function that closes it, which says whether everything was written:
+
+```cpp accepted
+struct Close {
+  void operator()(std::FILE *file) const { std::fclose(file); }
+};
+
+bool save(const std::string &path, const std::string &text) {
+  std::unique_ptr<std::FILE, Close> out(std::fopen(path.c_str(), "w"));
+  if (!out)
+    return false;
+  const bool all =
+      std::fwrite(text.data(), 1, text.size(), out.get()) == text.size();
+  return std::fclose(out.release()) == 0 && all;
+}
+```
+
+`std::fclose(out.get())` would close the file twice, and is an error.
+
 ### Classes that manage memory
 
-A container, an arena or a wrapper of a C handle is `WEAVEC_GUARDED`. Safe code uses it like a class of the standard library.
+A container or an arena is `WEAVEC_GUARDED`, and so may be a wrapper of a C handle. Safe code uses it like a class of the standard library.
 
 ```cpp accepted
 class WEAVEC_GUARDED File {  // owns a C library's handle
@@ -2385,14 +4055,14 @@ private:
 
 The rules do not follow some constructs. They reject them, since a guess could be wrong. Write it another way, or make the function `WEAVEC_GUARDED`.
 
-In C, that is a call that starts a thread, such as `pthread_create`. Safe C does not check what a thread is given.
+In C, that is a thread whose function the call does not name: write `pthread_create(&t, NULL, worker, &work)`, and put what it is to do in `work`.
 
 ### In C++
 
 - Coroutines, `goto`, GNU statement expressions and `setjmp`.
 - The C functions that start threads. Use `std::jthread`.
 - Algorithms with a parallel execution policy, and OpenMP.
-- A guard made with a tag such as `std::defer_lock`, or moved, and `std::lock` and `try_lock`.
+- A guard made with `std::adopt_lock` or from another guard.
 
 ```cpp rejected
 int count_down(int n) {
@@ -2415,8 +4085,9 @@ To take two locks, use a `std::scoped_lock`, which takes them in a safe order:
 
 ```cpp rejected
 void both(std::mutex &a, std::mutex &b) {
-  std::unique_lock first(a, std::defer_lock);
-  std::unique_lock second(b, std::defer_lock);
+  std::lock(a, b);
+  std::unique_lock first(a, std::adopt_lock);
+  std::unique_lock second(b, std::adopt_lock);
 }
 ```
 
@@ -2428,7 +4099,7 @@ void both(std::mutex &a, std::mutex &b) {
 
 ## thread-send
 
-This rule is for C++. What you give a thread by value has to be _sendable_: it owns what it holds, and every pointer in it points to something that two threads can use. This covers the arguments of `std::thread`, `std::jthread` and `std::async`, and what the lambda captures by copy.
+What you give a thread by value has to be _sendable_: it owns what it holds, and every pointer in it points to something that two threads can use. This covers the arguments of `std::thread`, `std::jthread` and `std::async`, and what the lambda captures by copy.
 
 ```cpp rejected
 struct State { std::map<int, std::string> names; };
@@ -2475,13 +4146,99 @@ void run(std::function<void()> WEAVEC_SENDS task) {
 }
 ```
 
-A function that queues work for another thread, such as a pool's `submit`, takes it the same way.
+A function that queues work for another thread, such as a pool's `submit`, takes it the same way. So does one that keeps a callable in a class with a mutex, which any thread may run, whether it is kept as it is or inside a struct or a map:
 
-Design: [RFC 0046](/rfcs/0046-thread-safety/).
+```cpp rejected
+struct Entry { int id; std::function<void()> run; };
+class Bus {
+  std::mutex mu_;
+  std::vector<Entry> entries_;
+public:
+  void add(int id, std::function<void()> f) {
+    const std::lock_guard lock(mu_);
+    entries_.push_back(Entry{id, std::move(f)});
+  }
+};
+```
+
+### In C
+
+A thread is given one pointer. It may point to:
+
+- something that two threads may use: a struct with a lock, or one whose members are atomic;
+- a block that goes with the thread, where the thread's function takes a `void *WEAVEC_OWNED`;
+- a local that the function lends until it has joined the thread ([`thread-lent`](#thread-lent)).
+
+A block that goes with the thread may hold no plain pointer to something that this thread goes on using. A local that is lent may, if this function put it there: what it points to is lent too. This one is the caller's:
+
+```c rejected
+struct work { int *WEAVEC_BORROWED counts; int n; };
+static void *count(void *given) {
+  struct work *work = given;
+  work->counts[work->n]++;
+  return NULL;
+}
+int start(struct work *work) {
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, count, work) != 0)
+    return 1;
+  return pthread_join(thread, NULL);
+}
+```
+
+Own what it points to, make it a pointer to `const`, or put the counts in the struct:
+
+```c accepted
+struct work { const int *WEAVEC_BORROWED in; int n; long total; };
+static void *sum(void *given) {
+  struct work *work = given;
+  for (int i = 0; i < work->n; i++)
+    work->total += work->in[i];
+  return NULL;
+}
+long start(const int *in, int n) {
+  struct work work = {in, n, 0};
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, sum, &work) != 0)
+    return -1;
+  pthread_join(thread, NULL);
+  return work.total;
+}
+```
+
+A block that a thread returns is taken where the thread is joined, in the function that started it: declare the thread's function `void *WEAVEC_OWNED`, and write `pthread_join(thread, &result)`. See [the guide](/guides/safe-c/threads/#take-what-a-thread-returns).
+
+A connection that its thread closes and frees is given away:
+
+```c accepted
+struct connection { int fd; };
+static void *serve(void *WEAVEC_OWNED given) {
+  struct connection *c = given;
+  printf("%d\n", c->fd);
+  free(c);
+  return NULL;
+}
+int accept_one(int fd) {
+  struct connection *c = malloc(sizeof *c);
+  if (c == NULL)
+    return -1;
+  c->fd = fd;
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, serve, c) != 0) {
+    free(c);
+    return -1;
+  }
+  return pthread_detach(thread);
+}
+```
+
+Store a result in what the thread is given. What `pthread_join` gives back has no owner, so a thread does not return a block.
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
 ## thread-share
 
-This rule is for C++. What several threads can reach has to be _shareable_, or never change.
+What several threads can reach has to be _shareable_, or never change. The first part is for C++. The part for C follows it.
 
 Shareable means an atomic, a mutex, or a class whose one mutex guards its other members. Never changing means `const`, with no `mutable` member behind it.
 
@@ -2497,6 +4254,21 @@ static std::vector<std::string> Log;
 thread_local std::vector<std::string> Log;
 const std::vector<int> Primes{2, 3, 5};
 static std::atomic<int> Requests{0};
+```
+
+A `const` global may hold views, such as `std::string_view`, if they come from string literals or from other globals:
+
+```cpp accepted
+struct Case { std::string_view source, expected; };
+const std::vector<Case> Cases{{"1 + 1", "2"}, {"2 * 3", "6"}};
+```
+
+It may hold callables, if they are written where it is initialized: functions, and lambdas that are not `mutable` and capture only values that never change.
+
+```cpp accepted
+const std::map<char, std::function<double(double, double)>> Operators{
+    {'+', [](double a, double b) { return a + b; }},
+    {'*', [](double a, double b) { return a * b; }}};
 ```
 
 If code outside the rules looks after a global, mark it `WEAVEC_GUARDED`. The audit lists who uses it.
@@ -2559,11 +4331,75 @@ Make a `std::shared_ptr<const T>` with `std::make_shared<const T>`. You can also
 
 `strtok`, `localtime`, `rand`, `strerror`, `setenv` and `putenv` share state between calls, so safe code does not call them. Use the `_r` forms, `<random>` or `<chrono>`.
 
-Design: [RFC 0046](/rfcs/0046-thread-safety/).
+### In C
+
+#### Globals
+
+A global that only the first thread uses needs nothing. If a function that a thread may run uses it too, one of these has to be so:
+
+- It is `_Atomic`, `const` or `_Thread_local`.
+- It is a struct with a lock ([`lock-held`](#lock-held)).
+- It is `static`, and each use of it is under one lock of the file.
+- Only the function that `pthread_once` calls sets it, and each use comes after such a call.
+- Threads only read it, and nobody keeps its address. The other functions change it before a thread starts or after it was joined: options that `main` parses, for example. The program checks that when it runs ([`use-while-shared`](/reference/reports/#use-while-shared)).
+
+```c rejected
+static int requests;
+static void *serve(void *unused) {
+  requests++;
+  return NULL;
+}
+int start(void) {
+  pthread_t thread;
+  return pthread_create(&thread, NULL, serve, NULL);
+}
+```
+
+```c accepted
+static _Atomic int requests;
+static bool verbose;
+static void *serve(void *unused) {
+  requests++;
+  if (verbose)
+    puts("served");
+  return NULL;
+}
+int main(int argc, char **argv) {
+  verbose = argc > 1;
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, serve, NULL) != 0)
+    return 1;
+  pthread_join(thread, NULL);
+  return 0;
+}
+```
+
+An option of another file is declared in a header that both include. A link and `weavec check` compare the files, and name the one that keeps the address of such a global.
+
+#### A lock that is made or destroyed
+
+`pthread_mutex_init` and `pthread_mutex_destroy` are for an object that no other thread has. A function that calls one for its parameter says `WEAVEC_UNSHARED`, and its callers have to have the object for themselves. `weavec fix` writes it.
+
+```c accepted
+struct counter {
+  pthread_mutex_t lock;
+  long value;
+};
+int counter_init(struct counter *WEAVEC_UNSHARED c) {
+  c->value = 0;
+  return pthread_mutex_init(&c->lock, NULL);
+}
+```
+
+#### C functions with hidden state
+
+`strtok`, `localtime`, `rand` and `strerror` keep a state of their own between calls. In a function that a thread may run, use `strtok_r`, `localtime_r`, `rand_r` and `strerror_r`.
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
 ## thread-lent
 
-This rule is for C++. While a thread borrows a local, the function leaves it alone.
+While a thread borrows a local, the function leaves it alone.
 
 ```cpp rejected
 std::size_t used_meanwhile() {
@@ -2621,11 +4457,104 @@ int slots() {
 
 This does not work for `std::vector<bool>`, which packs several elements into a byte.
 
-Design: [RFC 0046](/rfcs/0046-thread-safety/).
+### In C
+
+A local that `pthread_create` was given is the thread's until it is joined, on every path to a `return`.
+
+```c rejected
+struct sum { int from, to; long total; };
+static void *add(void *given) {
+  struct sum *sum = given;
+  for (int i = sum->from; i < sum->to; i++)
+    sum->total += i;
+  return NULL;
+}
+long early(void) {
+  struct sum sum = {0, 10, 0};
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, add, &sum) != 0)
+    return -1;
+  return sum.total;
+}
+```
+
+In a loop, each thread gets an element of its own, and another loop joins them:
+
+```c accepted
+struct sum { int from, to; long total; };
+static void *add(void *given) {
+  struct sum *sum = given;
+  for (int i = sum->from; i < sum->to; i++)
+    sum->total += i;
+  return NULL;
+}
+long all(void) {
+  struct sum sums[4] = {0};
+  pthread_t threads[4];
+  int started = 0;
+  for (; started < 4; started++) {
+    sums[started] = (struct sum){10 * started, 10 * started + 10, 0};
+    if (pthread_create(&threads[started], NULL, add, &sums[started]) != 0)
+      break;
+  }
+  long total = 0;
+  for (int i = 0; i < started; i++)
+    pthread_join(threads[i], NULL);
+  for (int i = 0; i < started; i++)
+    total += sums[i].total;
+  return total;
+}
+```
+
+If the thread only reads the local, other threads may be given it too, and the function may read it.
+
+What the struct points to is lent with it, by whatever name the function reaches it. To give several threads parts of one array, say in the struct how long each part is:
+
+```c rejected
+struct part { int *WEAVEC_BORROWED data; };
+static void *mark(void *given) {
+  struct part *part = given;
+  part->data[0] = 1;
+  return NULL;
+}
+void both(int *WEAVEC_COUNTED_BY(8) data) {
+  struct part left = {data}, right = {data + 4};
+  pthread_t a, b;
+  if (pthread_create(&a, NULL, mark, &left) != 0)
+    return;
+  if (pthread_create(&b, NULL, mark, &right) == 0)
+    pthread_join(b, NULL);
+  pthread_join(a, NULL);
+}
+```
+
+```c accepted
+struct part { int *WEAVEC_BORROWED WEAVEC_COUNTED_BY(n) data; size_t n; };
+static void *mark(void *given) {
+  struct part *part = given;
+  for (size_t i = 0; i < part->n; i++)
+    part->data[i] = 1;
+  return NULL;
+}
+void both(int *WEAVEC_COUNTED_BY(8) data) {
+  struct part left = {data, 4}, right = {data + 4, 4};
+  pthread_t a;
+  if (pthread_create(&a, NULL, mark, &left) != 0)
+    return;
+  mark(&right);
+  pthread_join(a, NULL);
+}
+```
+
+The program compares the parts when a thread starts, and when a function is called with one while a thread runs ([`overlap-while-shared`](/reference/reports/#overlap-while-shared)). While the thread runs, use the array only through such a function.
+
+A struct that holds the handles of its threads, such as a pool, may leave the function while they run. It is released after a call that joins them. If a thread still runs when an object that it was given is released, the program stops ([`release-while-shared`](/reference/reports/#release-while-shared)).
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
 ## lock-held
 
-This rule is for C++. In a class with one mutex, the mutex guards every other member. Take the lock before you use them.
+In a class or a struct with one mutex, the mutex guards every other member. Take the lock before you use them. The first part is for C++. The part for C follows it.
 
 ```cpp rejected
 class Queue {
@@ -2712,9 +4641,30 @@ public:
 };
 ```
 
+The same goes for a lambda with a name, if the lock is held at each place where it is called or passed.
+
+### Trying to lock
+
+After `std::try_to_lock`, `try_lock()` or a wait with a timeout, the guard may not hold the lock. Test it. The members can be used where the test says that it does.
+
+```cpp accepted
+class Queue {
+  std::mutex mu_;
+  std::vector<std::string> items_;
+public:
+  bool try_push(std::string item) {
+    const std::unique_lock lock(mu_, std::try_to_lock);
+    if (!lock)
+      return false;
+    items_.push_back(std::move(item));
+    return true;
+  }
+};
+```
+
 ### Helpers that expect the lock
 
-Take the guard by reference. Callers then have to hold it.
+Take the guard by reference. Callers then have to hold it. A lock of its own in the helper would wait forever for the one that its caller holds, and the compiler rejects the call where it can see both.
 
 ```cpp accepted
 class Queue {
@@ -2729,6 +4679,30 @@ public:
     std::unique_lock lock(mu_);
     items_.push_back(std::move(item));
     trim(lock);
+  }
+};
+```
+
+In a class with many helpers, put what the lock guards into a struct of its own, and let the helpers take that struct. No helper can forget the lock, and none can take it twice, which would stop the program for good.
+
+```cpp accepted
+class Queue {
+  struct State {
+    std::vector<std::string> items;
+    std::size_t pushed = 0;
+  };
+  std::mutex mu_;
+  State state_;
+  static void trim(State &state) {
+    if (state.items.size() > 100)
+      state.items.clear();
+  }
+public:
+  void push(std::string item) {
+    const std::lock_guard lock(mu_);
+    state_.items.push_back(std::move(item));
+    ++state_.pushed;
+    trim(state_);
   }
 };
 ```
@@ -2750,7 +4724,131 @@ public:
 };
 ```
 
-Design: [RFC 0046](/rfcs/0046-thread-safety/).
+### In C
+
+A struct with one `pthread_mutex_t`, `pthread_rwlock_t`, `pthread_spinlock_t` or `mtx_t` is guarded by it, member by member.
+
+```c rejected
+struct counter {
+  pthread_mutex_t lock;
+  long value;
+};
+void counter_add(struct counter *c) { c->value++; }
+```
+
+```c accepted
+struct counter {
+  pthread_mutex_t lock;
+  long value;
+};
+void counter_add(struct counter *c) {
+  pthread_mutex_lock(&c->lock);
+  c->value++;
+  pthread_mutex_unlock(&c->lock);
+}
+```
+
+No lock is needed for an atomic or a `const` member, for one that nothing changes once other threads have the object, or for an object that no other thread has: a local, a block that the function just made, or one that it owns.
+
+The last kind of member is found by what the file does with it. For one that owns a block, such as a name, that includes the text: read it as `const char *`. If the struct is in a header, the link and `weavec check` compare the files. A member that one of them reads without the lock and another changes is this error too, with both places.
+
+An access reads more than its text shows. `p->items[i]` also reads the count that bounds `items`, and a member of a tagged union reads the tag. If those change under the lock, the access needs it.
+
+C has no guard that unlocks on every path, so these are errors too: taking the lock twice, giving it back twice, and returning while it is held.
+
+#### A lock of the file
+
+A `static` global that one function changes under a `static` lock is guarded by that lock. The other uses are the ones to look at:
+
+```c rejected
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static long total;
+static void *add(void *unused) {
+  pthread_mutex_lock(&lock);
+  total++;
+  pthread_mutex_unlock(&lock);
+  return NULL;
+}
+long current(void) { return total; }
+int start(void) {
+  pthread_t thread;
+  return pthread_create(&thread, NULL, add, NULL);
+}
+```
+
+`main` needs no lock before it starts a thread and after it has joined each. The program checks that when it runs ([`use-while-shared`](/reference/reports/#use-while-shared)).
+
+#### Helpers that expect the lock
+
+Say so with `WEAVEC_LOCKED` on the parameter. The callers then have to hold the lock. `weavec fix` writes it where every call in the file does.
+
+```c accepted
+struct job { struct job *WEAVEC_OWNED next; int id; };
+struct queue {
+  pthread_mutex_t lock;
+  struct job *WEAVEC_OWNED head;
+};
+static struct job *WEAVEC_OWNED take(struct queue *WEAVEC_LOCKED q) {
+  struct job *job = q->head;
+  if (job != NULL) {
+    q->head = job->next;
+    job->next = NULL;
+  }
+  return job;
+}
+struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
+  pthread_mutex_lock(&q->lock);
+  struct job *job = take(q);
+  pthread_mutex_unlock(&q->lock);
+  return job;
+}
+```
+
+A `static` function that takes the lock and leaves it to its caller, or gives it back, needs nothing: `static void enter(struct queue *q) { pthread_mutex_lock(&q->lock); }`. The address of the lock may go to such a function, and to those of the library. It may not be stored, or go to a function of another file.
+
+If the helper also gets one of the nodes that the lock guards, and links it, mark that parameter `WEAVEC_ESCAPES`. Callers then give it a node that they found while they hold the lock, or one of their own:
+
+```c accepted
+struct entry { struct entry *WEAVEC_OWNED next; struct entry *older; int id; };
+struct cache {
+  pthread_mutex_t lock;
+  struct entry *WEAVEC_OWNED all;
+  struct entry *newest;
+};
+static void make_newest(struct cache *WEAVEC_LOCKED c,
+                        struct entry *WEAVEC_ESCAPES e) {
+  if (e != c->newest)
+    e->older = c->newest;
+  c->newest = e;
+}
+void use_first(struct cache *c) {
+  pthread_mutex_lock(&c->lock);
+  if (c->all != NULL)
+    make_newest(c, c->all);
+  pthread_mutex_unlock(&c->lock);
+}
+```
+
+#### What you took out
+
+A pointer into what the lock guards ends when the lock is given back. Copy what you need, or take the block out and own it, as `queue_pop` does.
+
+```c rejected stale-borrow
+struct user { int id; char name[32]; };
+struct users {
+  pthread_mutex_t lock;
+  struct user *WEAVEC_OWNED WEAVEC_COUNTED_BY(count) all;
+  int count;
+};
+int first_id(struct users *u) {
+  pthread_mutex_lock(&u->lock);
+  struct user *first = u->count > 0 ? &u->all[0] : NULL;
+  pthread_mutex_unlock(&u->lock);
+  return first != NULL ? first->id : -1;
+}
+```
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
 ## defined
 
@@ -2780,7 +4878,7 @@ In a file compiled with `-fweavec-safe`, these warnings of Clang's are errors:
 | --- | --- |
 | `-Wreturn-type` | A path returns no value |
 | `-Winvalid-noreturn` | A `noreturn` function returns |
-| `-Wformat`, `-Wformat-security` | A format does not match its arguments, or is not a literal |
+| `-Wformat`, `-Wformat-security`, `-Wformat-nonliteral` | A format does not match its arguments, or is not a literal, so nothing can compare them. A function that takes a format says `__attribute__((format(printf, 1, 2)))`; without it the error is [`variadic`](#variadic) |
 | `-Wunsequenced` | One expression changes an object twice, in no fixed order |
 | `-Wdeprecated-non-prototype` | In C, a call of a function declared without parameters |
 
@@ -2790,9 +4888,28 @@ They keep Clang's own name:
 sign.c:5:1: error: non-void function does not return a value in all control paths [-Werror,-Wreturn-type]
 ```
 
-`weavec-cc --weavec-explain undefined` goes through every item in the standards' lists of undefined behavior.
+`weavec explain undefined` goes through every item in the standards' lists of undefined behavior.
 
 Design: [RFC 0051](/rfcs/0051-nothing-undefined/).
+
+## exempt
+
+`weavec check --deny-exempt` reports each part of the project that the rules do not cover. The compiler has no such error: these parts compile.
+
+```text
+src/platform.c:14: error: 'read_registers' is exempt from the rules (WEAVEC_GUARDED) [weavec-safe:exempt]
+```
+
+It reports:
+
+- A function marked `WEAVEC_GUARDED` or `WEAVEC_UNSAFE`. Write it as safe code. If only some of it cannot be safe, move that part to a function of its own.
+- A function that nothing marks as safe. Compile the file with `-fweavec-safe`, or write `WEAVEC_SAFE_FILE` after its includes.
+- A file built with `-fno-weavec`.
+- A `WEAVEC_FOREIGN` contract. Nothing compares it with the library it describes, so somebody has to have read both. Put your contracts in one header, or compile the library with WeaveC, which needs none.
+
+Allow what has to stay by its file or directory, so that the check rejects the next one: `weavec check --allow-exempt=src/platform`.
+
+Design: [RFC 0059](/rfcs/0059-check-the-project/).
 
 ## definition-mismatch
 
@@ -2826,7 +4943,7 @@ The error comes from the link, since only then is it known who defines the funct
 main.o: error: 'lib_fill' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
 main.c:10:24: note: called here, in 'main'
 main.c:10:24: note: say what it does with what it is given: 'WEAVEC_FOREIGN int lib_fill(char *WEAVEC_COUNTED_BY(n) out, int n);'; or compile its library with weavec-cc; or call it from a function that is not safe
-note: 'weavec-cc --weavec-explain foreign-call' explains this rule
+note: 'weavec explain foreign-call' explains this rule
 ```
 
 A function that neither takes nor returns a pointer needs no contract.
@@ -2945,7 +5062,7 @@ void listen(struct loop *loop, struct app *WEAVEC_ESCAPES app) {
 
 ### Pointers through `...`
 
-No contract can describe these, so this error comes when the file compiles. The call is fine if the function has a `format` attribute, or if no variadic argument holds a pointer. Otherwise make it from a `WEAVEC_GUARDED` function.
+No contract can describe these, so this error comes when the file compiles. The call is fine if the function has a `format` attribute, or if no variadic argument holds a pointer. So is a common request of `ioctl` or `fcntl` with the address of an object of its type, such as `ioctl(fd, TIOCGWINSZ, &size)`. Otherwise make it from a `WEAVEC_GUARDED` function.
 
 ```c rejected
 struct device;
@@ -2971,7 +5088,7 @@ WEAVEC_GUARDED int name(struct device *device,
 
 Before each call, the bytes that the contract mentions are compared with what the caller really has. A call that asks for too much stops with `pointer-out-of-bounds`, and the report names the contract.
 
-A contract is trusted: nothing proves that the library keeps to it. The checked build watches the bytes after each buffer, and stops with `foreign-overflow` if the library wrote past the end. `weavec-cc --weavec-audit` lists every contract and who relies on it.
+A contract is trusted: nothing proves that the library keeps to it. The checked build watches the bytes after each buffer, and stops with `foreign-overflow` if the library wrote past the end. `weavec audit` lists every contract and who relies on it.
 
 ### In C++
 

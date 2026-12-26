@@ -36,7 +36,7 @@ using V = std::variant<std::string, long>;
 // types/p04_functor_const_function_ptr
 namespace p04_functor_const_function_ptr {
 struct Call { const std::function<void()> *f; void operator()() const { (*f)(); } };
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   std::function<void()> fn = [&v] { v = K; };
   Call c{&fn};
@@ -48,7 +48,7 @@ int hole() {
 
 // types/p06_any_refwrap_cast_copy
 namespace p06_any_refwrap_cast_copy {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   std::any a = std::ref(v);
   const std::string &s = std::get<std::string>(v);
@@ -61,7 +61,7 @@ int hole() {
 namespace p09_mutable_in_optional {
 struct In { mutable V v; };
 static void f(const std::optional<In> &o) { o->v = K; }
-int hole() {
+void hole() {
   std::optional<In> o = In{std::string(48, 'x')};
   const std::string &s = std::get<std::string>(o->v);
   f(o);
@@ -74,7 +74,7 @@ namespace p10_mutable_in_base {
 struct B { mutable V v; };
 struct D : B {};
 static void f(const D &d) { d.v = K; }
-int hole() {
+void hole() {
   D d;
   d.v = std::string(48, 'x');
   const std::string &s = std::get<std::string>(d.v);
@@ -87,7 +87,7 @@ int hole() {
 namespace p11_mutable_in_vector {
 struct In { mutable V v; };
 static void f(const std::vector<In> &o) { o[0].v = K; }
-int hole() {
+void hole() {
   std::vector<In> o;
   o.push_back(In{std::string(48, 'x')});
   const std::string &s = std::get<std::string>(o[0].v);
@@ -100,7 +100,7 @@ int hole() {
 namespace p12_mutable_in_pair {
 struct In { mutable V v; };
 static void f(const std::pair<In, int> &o) { o.first.v = K; }
-int hole() {
+void hole() {
   std::pair<In, int> o{In{std::string(48, 'x')}, 1};
   const std::string &s = std::get<std::string>(o.first.v);
   f(o);
@@ -112,7 +112,7 @@ int hole() {
 namespace p13_lambda_asconst_mutable {
 struct Box { mutable V v; };
 static void touch(const Box &b) { b.v = K; }
-int hole() {
+void hole() {
   Box box{std::string(48, 'x')};
   auto l = [&b = std::as_const(box)] { touch(b); };
   const std::string &s = std::get<std::string>(box.v);
@@ -127,7 +127,7 @@ struct Call {
   const std::optional<std::function<void()>> *f;
   void operator()() const { (**f)(); }
 };
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   std::function<void()> fn = [&v] { v = K; };
   std::optional<std::function<void()>> o = fn;
@@ -142,7 +142,7 @@ int hole() {
 namespace p25_ctor_changes_global {
 thread_local V g = std::string(48, 'x');
 struct T { T() { g = K; } };
-int hole() {
+void hole() {
   const std::string &s = std::get<std::string>(g);
   T t;
   std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to 'T' may change [weavec-safe:stale-borrow]}}
@@ -153,7 +153,7 @@ int hole() {
 namespace p26_dtor_changes_global {
 thread_local V g = std::string(48, 'x');
 struct T { int x = 0; ~T() { g = K; } };
-int hole() {
+void hole() {
   const std::string &s = std::get<std::string>(g);
   { T t; }
   std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to 'T' may change [weavec-safe:stale-borrow]}}
@@ -165,7 +165,7 @@ namespace p28_const_global_mutable {
 struct Box { mutable V v; };
 thread_local const Box gb{std::string(48, 'x')};
 static void flip() { gb.v = K; } // expected-error {{'gb.v' is a global, which every function can reach, and 'operator=' may change what it owns [weavec-safe:owner-path]}}
-int hole() {
+void hole() {
   const std::string &s = std::get<std::string>(gb.v);
   flip();
   std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'gb', which the call to 'flip' may change [weavec-safe:stale-borrow]}}
@@ -176,11 +176,11 @@ int hole() {
 namespace p29_fnptr_global {
 thread_local V g = std::string(48, 'x');
 static void flip() { g = K; }
-int hole() {
+void hole() {
   void (*fp)() = flip;
   const std::string &s = std::get<std::string>(g);
   fp();
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to a call may change [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which a call may change [weavec-safe:stale-borrow]}}
 }
 } // namespace p29_fnptr_global
 
@@ -188,7 +188,7 @@ int hole() {
 namespace p30_invoke_global {
 thread_local V g = std::string(48, 'x');
 static void flip() { g = K; }
-int hole() {
+void hole() {
   const std::string &s = std::get<std::string>(g);
   std::invoke(flip);
   std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to 'invoke' may change [weavec-safe:stale-borrow]}}
@@ -197,7 +197,7 @@ int hole() {
 
 // types/p38_any_span
 namespace p38_any_span {
-int hole() {
+void hole() {
   std::array<V, 1> arr{std::string(48, 'x')};
   std::any a = std::span<V>(arr);
   const std::string &s = std::get<std::string>(arr[0]);
@@ -211,7 +211,7 @@ namespace p43_bind_cref_mutable_base {
 struct B { mutable V v; };
 struct D : B {};
 static void touch(const D &d) { d.v = K; }
-int hole() {
+void hole() {
   D d;
   d.v = std::string(48, 'x');
   auto b = std::bind(touch, std::cref(d));
@@ -224,8 +224,8 @@ int hole() {
 // types/p44_global_view_struct_result
 namespace p44_global_view_struct_result {
 struct R { V &r; };
-static R get() { thread_local V g = std::string(48, 'x'); return R{g}; }
-int hole() {
+static R get() { thread_local V g = std::string(48, 'x'); return R{g}; } // expected-error {{a borrow of 'g', which is thread_local, is returned, and its type 'R' does not show it [weavec-safe:escape]}}
+void hole() {
   R a = get();
   const std::string &s = std::get<std::string>(a.r);
   R b = get();
@@ -238,7 +238,7 @@ int hole() {
 namespace p46_optional_reset_dtor_global {
 thread_local V g = std::string(48, 'x');
 struct T { int x = 0; ~T() { g = K; } };
-int hole() {
+void hole() {
   std::optional<T> o;
   o.emplace();
   const std::string &s = std::get<std::string>(g);
@@ -255,7 +255,7 @@ struct T {
   T() = default;
   T(const T &o) : x(o.x) { g = K; }
 };
-int hole() {
+void hole() {
   std::vector<T> ts;
   T t;
   const std::string &s = std::get<std::string>(g);
@@ -268,17 +268,17 @@ int hole() {
 namespace p48_static_member_global {
 struct S { static thread_local V g; static void flip() { g = K; } };
 thread_local V S::g = std::string(48, 'x');
-int hole() {
+void hole() {
   void (*fp)() = &S::flip;
   const std::string &s = std::get<std::string>(S::g);
   fp();
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to a call may change [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which a call may change [weavec-safe:stale-borrow]}}
 }
 } // namespace p48_static_member_global
 
 // types/p61_any_refwrap_copy_local
 namespace p61_any_refwrap_copy_local {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   std::any a = std::ref(v);
   const std::string &s = std::get<std::string>(v);
@@ -290,13 +290,13 @@ int hole() {
 
 // types/p63_span_of_lambdas
 namespace p63_span_of_lambdas {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   std::array<decltype(l), 1> ls{l};
   std::span<decltype(l)> sp(ls);
   const std::string &s = std::get<std::string>(v);
   sp[0]();
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call to 'operator[]', which may call 'sp', which may change what 'sp' holds, 'v' [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call of 'sp[0]', which may change what 'sp[0]' holds, 'v' [weavec-safe:stale-borrow]}}
 }
 } // namespace p63_span_of_lambdas

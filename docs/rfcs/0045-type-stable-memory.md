@@ -1041,6 +1041,41 @@ building it and from what the gates found. They override the body.
     rule is by name, so a type in a namespace whose name a local type
     shares is not typed either (`test/Guards/typed-local-types.c`,
     `.cpp`).
+20. **Storage said as bytes (§7).** Before C++20, libstdc++'s
+    `std::variant` of a class with a destructor keeps its alternatives in
+    aligned bytes, in which the structural test of storage that changes type
+    found no alternative: `name = std::get_if<std::string>(&value)` was
+    accepted in a member, and a later number in `value` was then read as a
+    string's pointer. A member of the union that is a library template's
+    object of bytes holds what the template's arguments name. Test
+    `test/Safe/cxx-switching-bytes.cpp`.
+21. **A string's size and capacity (§7).** `hot = &counts[word]` with a
+    `std::unordered_map<std::string, std::size_t>` was `escape`: in
+    libstdc++, the union in a string's bytes has the capacity, a
+    `std::size_t`, beside the short characters. No function of a string gives
+    a pointer to its capacity, so a `std::size_t *` that safe code holds does
+    not point there. It points to the mapped value, which is a `std::size_t`
+    from when its node is made until the node is erased; an erased node that
+    a kept pointer refers to is zeroed and not reused (RFC 0058). In a
+    string, only its characters are in storage that changes type. A mapped
+    `std::variant`, or a union of the program that a string is a member of,
+    is as before. Test `test/Safe/cxx-switching-parts.cpp`.
+22. **A pointer in a struct (§7).** `t = Text{std::get_if<std::string>(&v)}`
+    and `all.push_back(Text{&*found})` keep a pointer into storage that
+    changes type as `t = std::get_if<std::string>(&v)` does, and were
+    accepted: a number stored in the variant later was read as the string's
+    pointer. What the pointers of the stored struct can point to is asked as
+    a plain pointer's pointee is. Test
+    `test/Safe/cxx-switching-structs.cpp`.
+23. **`strdup` and `strndup` are typed (§2).** Clang infers no type for a call
+    that names no size, so each copy of a string came from the shared arena
+    and went back through the quarantine: three of four releases of a
+    key-value store. Their rows now say that their blocks are of `char`
+    (`typed(strdup_typed, 8)`), and the runtime copies the string into a block
+    of the unit's pool of `char`, which is the one that its
+    `malloc(length + 1)` takes from. `asprintf`, `getline` and `wcsdup` stay
+    untyped. Tests `test/Guards/ir-pools-strings.c`, `rt_test`
+    `typed-strings`.
 
 ## Measured gates
 

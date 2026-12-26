@@ -1,0 +1,2 @@
+# A key-value store in several files: buffers, a protocol and a store.
+# RUN: %convert %S/Inputs/key-value-store

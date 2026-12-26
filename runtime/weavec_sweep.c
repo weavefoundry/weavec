@@ -300,8 +300,11 @@ static void startWorkers(void) {
 #if !defined(__APPLE__)
       workerThreads[workerCount] = 0;
 #endif
+      /* (What the C library allocates for the thread is no leak.) */
+      weavecRtStaying(1);
       ok = ok && pthread_create(&thread, &attributes, markWorker,
                                 (void *)(uintptr_t)workerCount) == 0;
+      weavecRtStaying(0);
       (void)pthread_attr_destroy(&attributes);
     }
     if (!ok) {
@@ -1395,6 +1398,71 @@ void weavecRtSweep(void) {
   if (marked)
     weavecRtReportWatched();
   weavecRtSweepUnlock();
+}
+
+/* Clears the dead stack below its caller, so that nothing a frame of the
+ * check does not write holds an old pointer. */
+__attribute__((noinline)) static void clearDeadStack(void) {
+  volatile uintptr_t dead[1024];
+  size_t i;
+  for (i = 0; i < sizeof dead / sizeof dead[0]; ++i)
+    dead[i] = 0;
+}
+
+/* RFC 0065: the same roots, and a mark that follows them through the live
+ * blocks. */
+__attribute__((noinline)) static int findLeaks(void) {
+  sigset_t every;
+  sigset_t saved;
+  int checked = 0;
+  volatile uintptr_t here = 0;
+  __builtin_unwind_init();
+  if (weavecRtAllocatorNested())
+    return -1;
+  weavecRtFlushThread();
+  weavecRtSweepLock();
+  if (!mapWorld()) {
+    weavecRtSweepUnlock();
+    return -1;
+  }
+  sigfillset(&every);
+  (void)pthread_sigmask(SIG_BLOCK, &every, &saved);
+  lockImages();
+  weavecRtLockAll();
+  world->stackCount = 0;
+  world->registerCount = 0;
+  world->tsdCount = 0;
+  if (stopThreads() && weavecRtLeaksBegin()) {
+    unsigned i;
+    world->stacks[world->stackCount] = (uintptr_t)&here;
+    ++world->stackCount;
+    sortInternal();
+    for (i = 0; i < world->registerCount; ++i)
+      weavecRtMarkWords((uintptr_t)world->registers[i],
+                        (uintptr_t)(world->registers[i] + Registers));
+    checked = scanMappings() && !threadsChanged();
+    weavecRtLeaksEnd(checked);
+  }
+  resumeThreads();
+  weavecRtUnlockAll();
+  unlockImages();
+  (void)pthread_sigmask(SIG_SETMASK, &saved, NULL);
+  if (checked) {
+    size_t count;
+    const struct weavecRtLeak *found = weavecRtLeaksFound(&count);
+    if (count != 0)
+      weavecRtReportLeaks(found, count);
+    checked = count != 0;
+  } else {
+    checked = -1;
+  }
+  weavecRtSweepUnlock();
+  return checked;
+}
+
+int weavecRtFindLeaks(void) {
+  clearDeadStack();
+  return findLeaks();
 }
 
 void weavecRtLastSweep(struct weavecRtSweepCounts *out) { *out = lastCounts; }

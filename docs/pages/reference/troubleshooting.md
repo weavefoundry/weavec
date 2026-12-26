@@ -124,7 +124,7 @@ A limit on virtual memory, usually `ulimit -v`, is smaller than the range of add
 weavec: pointer-out-of-bounds at lexer.c:7:18: read of 2 bytes at 0x7fe8efbb2912
 ```
 
-On Linux, the macros of `<ctype.h>` index a table inside the C library, and `main` [does not know its size](https://github.com/weavefoundry/weavec/issues/110). Compile with `-D__NO_CTYPE`, which makes them function calls. Version 0.25.0 and guarded code are not affected.
+The character is not one. On Linux, the macros of `<ctype.h>` index a table with one entry for each value from -128 to 255, and the C standard only defines them for `EOF` and the values of an `unsigned char`. A larger number, such as a Unicode code point, reads outside the table. Compare it with 127 first.
 
 ### The program holds more memory than before
 

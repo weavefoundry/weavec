@@ -17,6 +17,7 @@
 
 #include "clang/Basic/CodeGenOptions.h"
 
+#include "llvm/ADT/SmallString.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -24,6 +25,7 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/Path.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
@@ -68,6 +70,44 @@ bool insideAt(const llvm::Value *object, std::int64_t offset,
   const std::optional<std::uint64_t> size = exactSize(object, layout);
   return size && offset >= 0 && std::cmp_less_equal(offset, *size) &&
          width <= *size - static_cast<std::uint64_t>(offset);
+}
+
+const llvm::Value *strippedBase(const llvm::Value *pointer, std::uint64_t width,
+                                llvm::APInt &offset,
+                                const llvm::DataLayout &layout) {
+  const unsigned bits = offset.getBitWidth();
+  while (true) {
+    // One step at a time: LLVM's own walk goes through the marker, whose
+    // argument is `returned`, and forgets its size.
+    llvm::APInt from(bits, 0);
+    if (const auto *gep = llvm::dyn_cast<llvm::GEPOperator>(pointer)) {
+      if (gep->getType()->isVectorTy() ||
+          !gep->accumulateConstantOffset(layout, from))
+        return pointer;
+      offset += from;
+      pointer = gep->getPointerOperand();
+      continue;
+    }
+    if (const auto size = checkedObject(*pointer)) {
+      if (offset.isNegative() || offset.getActiveBits() > 63 ||
+          offset.getZExtValue() > *size ||
+          width > *size - offset.getZExtValue())
+        return nullptr;
+      pointer = llvm::cast<llvm::CallInst>(pointer)->getArgOperand(0);
+      continue;
+    }
+    const llvm::Value *next = nullptr;
+    if (const auto *call = llvm::dyn_cast<llvm::CallBase>(pointer))
+      next = call->getReturnedArgOperand();
+    else if (const auto *cast = llvm::dyn_cast<llvm::BitCastOperator>(pointer))
+      next = cast->getOperand(0);
+    else if (const auto *alias = llvm::dyn_cast<llvm::GlobalAlias>(pointer);
+             alias != nullptr && !alias->isInterposable())
+      next = alias->getAliasee();
+    if (next == nullptr)
+      return pointer;
+    pointer = next;
+  }
 }
 
 /// The lifetime marker `instruction` is of `alloca`: +1 a start, -1 an end,
@@ -182,6 +222,12 @@ ModuleContext::ModuleContext(llvm::Module &module, const GuardOptions &options)
       i64(llvm::Type::getInt64Ty(context)),
       ptr(llvm::PointerType::getUnqual(context)) {}
 
+/// Whether the inliner prices the guards of the unit as instructions.
+static bool cheap(const GuardOptions &options) {
+  return options.cheapMarkers ||
+         (options.safe != nullptr && options.safe->fast);
+}
+
 /// The attributes that keep a marker: no unwinding, no memory but what the
 /// runtime owns (and the string a string marker scans), not `willreturn`.
 static void keep(llvm::FunctionCallee callee, llvm::MemoryEffects effects,
@@ -193,11 +239,14 @@ static void keep(llvm::FunctionCallee callee, llvm::MemoryEffects effects,
   function->setMemoryEffects(effects);
   // Two guards of different accesses stay two, each with its location.
   function->addFnAttr(llvm::Attribute::NoMerge);
+  function->setDoesNotFreeMemory();
   // In C++ the inliner prices a marker as one instruction, not as a call
   // (RFC 0039, amendment 13): priced as a call, markers keep small members
-  // (an iterator's operator*, vector::push_back) out of line. C keeps the
-  // call's price, and so v0.19.0's inlining and build time.
-  if (options.cheapMarkers)
+  // (an iterator's operator*, vector::push_back) out of line. So it does in
+  // a fast C unit (RFC 0056, amendment 51), where a stack's push is one.
+  // Guarded C keeps the call's price, and so v0.19.0's inlining and build
+  // time.
+  if (cheap(options))
     function->addFnAttr("call-inline-cost", "5");
   for (llvm::Argument &argument : function->args())
     if (argument.getType()->isPointerTy())
@@ -327,6 +376,9 @@ llvm::FunctionCallee ModuleContext::runtime(llvm::StringRef name,
     // its caller every register: every call goes through the GOT, bound at
     // load time.
     function->addFnAttr(llvm::Attribute::NonLazyBind);
+    // (What a function was told of its blocks' bounds outlives the call.)
+    if (name != "give")
+      function->setDoesNotFreeMemory();
   }
   return callee;
 }
@@ -334,11 +386,14 @@ llvm::FunctionCallee ModuleContext::runtime(llvm::StringRef name,
 /// A slow path: cold, and on AArch64 and x86-64 called with preserve_all
 /// (the runtime declares it so), so that the inline guard costs the code
 /// around it no spills and the register allocator no splits.
-static void slowPath(llvm::FunctionCallee callee, const llvm::Module &module) {
+static void slowPath(llvm::FunctionCallee callee, const llvm::Module &module,
+                     const GuardOptions &options) {
   auto *function = llvm::dyn_cast<llvm::Function>(callee.getCallee());
   if (function == nullptr)
     return;
   function->addFnAttr(llvm::Attribute::Cold);
+  if (cheap(options))
+    function->addFnAttr("call-inline-cost", "5");
   const llvm::Triple &triple(module.getTargetTriple());
   if (triple.isAArch64() || triple.getArch() == llvm::Triple::x86_64)
     function->setCallingConv(llvm::CallingConv::PreserveAll);
@@ -357,7 +412,7 @@ llvm::FunctionCallee ModuleContext::guardFunction() {
   llvm::FunctionCallee callee =
       runtime("guard", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                                {i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -365,7 +420,7 @@ llvm::FunctionCallee ModuleContext::nullFunction() {
   llvm::FunctionCallee callee =
       runtime("null", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                               {i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -373,7 +428,7 @@ llvm::FunctionCallee ModuleContext::jumpFunction() {
   llvm::FunctionCallee callee = runtime(
       "jump", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                       {i64, i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -381,7 +436,7 @@ llvm::FunctionCallee ModuleContext::guardJumpFunction() {
   llvm::FunctionCallee callee = runtime(
       "guard_jump", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                             {i64, i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -404,7 +459,7 @@ llvm::FunctionCallee ModuleContext::limitFailFunction() {
   llvm::FunctionCallee callee = runtime(
       "limit_fail", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                             {i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -412,7 +467,7 @@ llvm::FunctionCallee ModuleContext::boundsFailFunction() {
   llvm::FunctionCallee callee = runtime(
       "bounds_fail", llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                              {i64, i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -421,7 +476,7 @@ llvm::FunctionCallee ModuleContext::convertFailFunction() {
       runtime("convert_fail",
               llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                       {i64, i64, i64, i64, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -442,7 +497,7 @@ llvm::FunctionCallee ModuleContext::markerBound() {
     function->setMemoryEffects(
         llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::Ref));
     function->addFnAttr(llvm::Attribute::WillReturn);
-    if (options.cheapMarkers)
+    if (cheap(options))
       function->addFnAttr("call-inline-cost", "5");
     for (llvm::Argument &argument : function->args())
       if (argument.getType()->isPointerTy())
@@ -463,7 +518,7 @@ llvm::FunctionCallee ModuleContext::foundFailFunction() {
       runtime("found_fail",
               llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                       {i64, i64, i64, i64, ptr, ptr}, false));
-  slowPath(callee, module);
+  slowPath(callee, module, options);
   return callee;
 }
 
@@ -502,6 +557,32 @@ ModuleContext::reportedAt(const llvm::DILocation *at) const {
   return at;
 }
 
+std::string fileName(const llvm::DIFile *file,
+                     const llvm::DICompileUnit *unit) {
+  if (file == nullptr)
+    return {};
+  const llvm::StringRef name = file->getFilename();
+  const llvm::StringRef directory = file->getDirectory();
+  if (directory.empty() || llvm::sys::path::is_absolute(name) ||
+      (unit != nullptr && directory == unit->getDirectory()))
+    return name.str();
+  llvm::SmallString<256> path(directory);
+  llvm::sys::path::append(path, name);
+  return std::string(path);
+}
+
+ModuleContext::Position
+ModuleContext::namedPosition(const llvm::DebugLoc &location) const {
+  if (!location)
+    return {};
+  const llvm::DILocation *at = reportedAt(location.get());
+  const llvm::DISubprogram *function = at->getScope()->getSubprogram();
+  return {.file = fileName(at->getFile(),
+                           function != nullptr ? function->getUnit() : nullptr),
+          .line = at->getLine(),
+          .column = at->getColumn()};
+}
+
 ModuleContext::Position
 ModuleContext::positionOf(const llvm::DebugLoc &location) const {
   Position position;
@@ -531,10 +612,10 @@ llvm::Constant *ModuleContext::site(const llvm::DebugLoc &location,
   unsigned line = 0;
   unsigned column = 0;
   if (location) {
-    const llvm::DILocation *at = reportedAt(location.get());
-    line = at->getLine();
-    column = at->getColumn();
-    file = text(at->getFilename());
+    const Position at = namedPosition(location);
+    line = at.line;
+    column = at.column;
+    file = text(at.file);
   }
   // RFC 0057 §5.1: a site at a call of a function with a declared contract
   // is followed by the place of the contract.
@@ -592,9 +673,8 @@ void ModuleContext::contractAt(const llvm::DebugLoc &location,
                                const SafeUnit::Contract &contract) {
   if (!location)
     return;
-  const llvm::DILocation *at = reportedAt(location.get());
-  contractSites[{text(at->getFilename()), at->getLine(), at->getColumn()}] =
-      &contract;
+  const Position at = namedPosition(location);
+  contractSites[{text(at.file), at.line, at.column}] = &contract;
 }
 
 llvm::FunctionCallee ModuleContext::foreignBeforeFunction() {
@@ -1191,15 +1271,26 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
                                              llvm::ModuleAnalysisManager &) {
   if (module.getDataLayout().getPointerSizeInBits() != 64)
     return llvm::PreservedAnalyses::all();
+  // Code that no path reaches (what follows a label that no `goto` names) is
+  // still there without optimization. It needs no guard, and it has no place
+  // in the dominator trees that the passes ask.
+  for (llvm::Function &function : module)
+    if (!function.isDeclaration())
+      llvm::EliminateUnreachableBlocks(function);
   guard::ModuleContext context(module, options);
   // RFC 0056 §2: the checker's arrival marks, before anything replaces the
   // values they name.
   guard::readArrivals(context, module);
+  // RFC 0062: before anything looks for the functions that calls name.
+  guard::expandChanges(context, module);
   // RFC 0051: nothing undefined in a safe function, before anything else
   // reads its code.
   for (llvm::Function &function : module)
     if (!guard::skips(function) && guard::definesSafe(context, function))
       guard::defineSafe(context, function);
+  for (llvm::Function &function : module)
+    guard::keepLibraryTraps(function);
+  guard::defineNull(context, module);
   guard::defineAllocations(context, module);
   guard::emitDefinitions(context);
   guard::thunkLibraryAddresses(context, module);

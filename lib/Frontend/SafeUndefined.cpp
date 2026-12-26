@@ -22,8 +22,8 @@
 //   union-pointer   a `bool` member read from a union whose other members
 //                   share its bytes
 //   signal-handler  a call that registers code the system runs between any
-//                   two instructions (the table's `handler` rows), but
-//                   `signal` with SIG_IGN or SIG_DFL
+//                   two instructions (the table's `handler` rows), if that
+//                   does more than a handler may (SafeHandlers.cpp)
 //
 //===----------------------------------------------------------------------===//
 
@@ -40,6 +40,8 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/Builtins.h"
+#include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 
@@ -47,6 +49,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <optional>
 #include <set>
 #include <string>
@@ -232,6 +235,11 @@ public:
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr)
       return true;
+    if (callee->hasAttr<clang::FormatAttr>())
+      silenced(call->getExprLoc(), "-Wformat",
+               {clang::diag::warn_format_conversion_argument_type_mismatch,
+                clang::diag::warn_format_nonliteral,
+                clang::diag::warn_format_nonliteral_noargs});
     switch (callee->getBuiltinID()) {
     case clang::Builtin::BI__builtin_assume:
     case clang::Builtin::BI__builtin_assume_separate_storage:
@@ -332,6 +340,13 @@ public:
       if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(
               op->getLHS()->IgnoreParenImpCasts()))
         assigned.insert(member);
+    if (op->isAssignmentOp())
+      unsequenced(op->getExprLoc());
+    return true;
+  }
+  bool VisitUnaryOperator(clang::UnaryOperator *op) {
+    if (op->isIncrementDecrementOp())
+      unsequenced(op->getExprLoc());
     return true;
   }
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
@@ -342,13 +357,44 @@ private:
   const Report &report;
   FixPlanner *fixes;
   std::set<const clang::Decl *> attributed;
+  std::set<std::string> said;
+
+  void unsequenced(clang::SourceLocation at) {
+    silenced(at, "-Wunsequenced",
+             {clang::diag::warn_unsequenced_mod_mod,
+              clang::diag::warn_unsequenced_mod_use});
+  }
+
+  /// Amendment 25: a pragma keeps one of `diagnostics`, which are errors of a
+  /// safe unit, from being one at `at`. Once for each `flag`.
+  void silenced(clang::SourceLocation at, const char *flag,
+                std::initializer_list<unsigned> diagnostics) {
+    const clang::DiagnosticsEngine &engine = ast.getDiagnostics();
+    const clang::SourceLocation start =
+        sources.getLocForStartOfFile(sources.getMainFileID());
+    if (at.isInvalid() || sources.isInSystemMacro(at) ||
+        llvm::none_of(diagnostics,
+                      [&](unsigned each) {
+                        // (Not in a unit that is not compiled as safe.)
+                        return engine.getDiagnosticLevel(each, start) >=
+                                   clang::DiagnosticsEngine::Error &&
+                               engine.getDiagnosticLevel(each, at) <
+                                   clang::DiagnosticsEngine::Error;
+                      }) ||
+        !said.insert(flag).second)
+      return;
+    report(at, rule::Assumed,
+           std::string("a pragma silences '") + flag +
+               "' here, whose errors are rules of a safe function",
+           "delete the pragma, or put what needs it in a WEAVEC_GUARDED "
+           "function");
+  }
   llvm::DenseSet<const clang::MemberExpr *> assigned;
 
   /// The file's text of `range`.
   std::string text(clang::SourceRange range) const {
-    return clang::Lexer::getSourceText(
-               clang::CharSourceRange::getTokenRange(range), sources,
-               ast.getLangOpts())
+    return sourceText(clang::CharSourceRange::getTokenRange(range), sources,
+                      ast.getLangOpts())
         .str();
   }
 
@@ -515,8 +561,7 @@ private:
 
   void boolBytes(clang::SourceLocation at, clang::QualType type) {
     const std::string member = boolMember(type, ast);
-    const std::string name =
-        type.getUnqualifiedType().getAsString(ast.getPrintingPolicy());
+    const std::string name = shownType(type, ast);
     report(at, rule::PointerBytes,
            type->isBooleanType()
                ? "bytes are written into a 'bool'"
@@ -544,8 +589,7 @@ private:
         record != nullptr && sources.isInSystemHeader(record->getLocation())
             ? std::string()
             : pointerMember(type);
-    const std::string name =
-        type.getUnqualifiedType().getAsString(ast.getPrintingPolicy());
+    const std::string name = shownType(type, ast);
     report(at, rule::PointerBytes,
            type->isAnyPointerType() || type->isMemberPointerType()
                ? "bytes are written into a pointer, which they would forge"
@@ -570,25 +614,21 @@ private:
   void library(const clang::CallExpr &call, const clang::FunctionDecl &callee) {
     if (callee.getIdentifier() == nullptr)
       return;
-    const auto match = core::LibrarySpec::shipped().lookup(
-        callee.getName().str(), call.getNumArgs());
+    const auto match = libraryRowOf(callee, call.getNumArgs());
     if (!match.has_value())
       return;
-    if (match->entry->handler && registers(call)) {
-      report(call.getExprLoc(), rule::SignalHandler,
-             "'" + callee.getName().str() +
-                 "' registers a handler that runs between any two "
-                 "instructions of the program",
-             ast.getLangOpts().CPlusPlus
-                 ? "register it in a WEAVEC_GUARDED function and let it only "
-                   "set a 'std::atomic' or write to a pipe; or block the "
-                   "signal and wait for it with 'sigwait' on a thread"
-                 : "register it in a WEAVEC_GUARDED function and let it only "
-                   "set a 'volatile sig_atomic_t' or write to a pipe; or "
-                   "block the signal and wait for it with 'sigwait' on a "
-                   "thread");
+    if (match->entry->handler)
+      if (const std::optional<std::string> refused =
+              refusedHandler(call, ast)) {
+        report(call.getExprLoc(), rule::SignalHandler,
+               "'" + callee.getName().str() +
+                   "' registers a handler that runs between any two "
+                   "instructions of the program",
+               *refused);
+        return;
+      }
+    if (match->entry->handler)
       return;
-    }
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       const int row = match->rowArgument(i);
       if (row < 0 ||
@@ -642,7 +682,8 @@ private:
     if (written.bytes && written.bytes->evaluate(values) == 0)
       return true;
     if (firstWritten(entry) == row &&
-        (entry.permutes || (entry.fills && entry.fills->evaluate(values) == 0)))
+        (permutesWhole(call, match, type, ast) ||
+         (entry.fills && entry.fills->evaluate(values) == 0)))
       return true;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       if (i == index)
@@ -673,26 +714,6 @@ private:
            entry.params[index].access == core::LibraryParam::Access::ReadWrite))
         return index;
     return std::nullopt;
-  }
-
-  /// Whether a `handler` call registers code: a function pointer that is
-  /// not a constant (SIG_IGN, SIG_DFL), or a description that is not null.
-  bool registers(const clang::CallExpr &call) const {
-    return llvm::any_of(call.arguments(), [&](const clang::Expr *argument) {
-      const clang::QualType type = argument->getType();
-      const bool null = argument->isNullPointerConstant(
-                            ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
-                        clang::Expr::NPCK_NotNull;
-      if (type->isFunctionPointerType())
-        return !llvm::isa<clang::IntegerLiteral>(
-                   argument->IgnoreParenCasts()) &&
-               !null;
-      // The old action, written, registers nothing.
-      if (type->isPointerType() && !type->getPointeeType().isConstQualified() &&
-          type->getPointeeType()->isRecordType())
-        return false;
-      return type->isPointerType() && !null;
-    });
   }
 
   /// `to` and `from` are specializations of one class template that owns
@@ -774,8 +795,7 @@ unsigned countHandlers(const clang::FunctionDecl &function) {
     bool VisitCallExpr(clang::CallExpr *call) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
       if (callee != nullptr && callee->getIdentifier() != nullptr)
-        if (const auto match = core::LibrarySpec::shipped().lookup(
-                callee->getName().str(), call->getNumArgs());
+        if (const auto match = libraryRowOf(*callee, call->getNumArgs());
             match.has_value() && match->entry->handler)
           ++count;
       return true;

@@ -138,6 +138,45 @@ struct LibWrapper {
   friend bool operator==(const LibWrapper &, const LibWrapper &) = default;
 };
 
+/// RFC 0067 §1: what a C function does with the lock, or the thread, that an
+/// argument names: `locks(aN)` and `trylocks(aN)`, each with `, shared` for a
+/// lock that several readers may hold, `unlocks(aN)`, `waits(aN)` (it gives
+/// the lock back and takes it again), `makeslock(aN)` (it initializes or
+/// destroys it), `joins(aN)`, `detaches(aN)`, `quits(aN)` (the
+/// calling thread ends, and returns it), and `once(aN)` (of the calls with
+/// that argument, the first calls the row's function, and the others wait).
+struct LibThread {
+  enum class Does : std::uint8_t {
+    Locks,
+    TryLocks,
+    Unlocks,
+    Waits,
+    MakesLock,
+    Joins,
+    Detaches,
+    Quits,
+    Once,
+  };
+  Does does = Does::Locks;
+  unsigned argument = 0;
+  bool shared = false;
+  /// `joins(aH, aR)`: where the pointer goes that the thread's function
+  /// returned.
+  std::optional<unsigned> result = std::nullopt;
+
+  friend bool operator==(const LibThread &, const LibThread &) = default;
+};
+
+/// RFC 0067 §1: `spawns(aH, aF, aG)`: the call fills the handle that argument
+/// H points to with a thread that calls argument F with argument G.
+struct LibSpawn {
+  unsigned handle = 0;
+  unsigned function = 0;
+  unsigned argument = 0;
+
+  friend bool operator==(const LibSpawn &, const LibSpawn &) = default;
+};
+
 /// The `printf(f, v)` / `scanf(f, v)` clause.
 struct LibFormat {
   enum class Kind : std::uint8_t { Printf, Scanf };
@@ -185,6 +224,13 @@ struct LibraryParam {
   /// `owner` (RFC 0043 §2): the pointer points to a place the call stores
   /// an owner in (`asprintf`'s first argument).
   bool owner = false;
+  /// `owner(== 0)` (RFC 0043 amendment 166): the results with which it does,
+  /// compared with zero (`== 0`, `>= 0`); empty for all.
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string ownerWith = {};
+  /// `owner(== 0, NAME)`: `NAME` releases the block, as in `releasedBy`.
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string releasedBy = {};
   /// `kept` (RFC 0057 §4.2): the callee keeps the pointer past its return
   /// (`WEAVEC_ESCAPES` to the rules).
   bool kept = false;
@@ -192,6 +238,9 @@ struct LibraryParam {
   /// callee is given no byte of the caller's (a `FILE *`, a pointer to an
   /// incomplete type). Its `access` is `None` and null is allowed.
   bool handle = false;
+  /// `into(aN)`: the pointer the call stores behind this one points into
+  /// what argument N points to (`strtol`'s end pointer).
+  std::optional<std::uint8_t> into;
 
   friend bool operator==(const LibraryParam &, const LibraryParam &) = default;
 };
@@ -212,6 +261,14 @@ struct LibraryChk {
   friend bool operator==(const LibraryChk &, const LibraryChk &) = default;
 };
 
+/// `ptr:table(M, N)`: the bytes a table's pointer may be indexed over.
+struct LibTable {
+  std::uint32_t below = 0;
+  std::uint32_t from = 0;
+
+  friend bool operator==(const LibTable &, const LibTable &) = default;
+};
+
 /// One row of the table.
 struct LibraryEntry {
   std::string name;
@@ -226,6 +283,13 @@ struct LibraryEntry {
   /// `ptr:owned` (RFC 0043 §2): the caller owns the block the result
   /// points to.
   bool owned = false;
+  /// `ptr:owned(NAME)` (RFC 0043 amendment 54): `NAME` releases the block, and
+  /// no other function of the library does (`mmap`'s is `munmap`).
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string releasedBy = {};
+  /// `ptr:owned-if-null(aN)` (RFC 0043 amendment 166): the same of a call
+  /// whose argument N is null (`realpath(path, NULL)`).
+  std::optional<std::uint8_t> ownedIfNull;
   /// `value(t)` (Int): the result equals `t` (`strlen` is `strlen(a0)`).
   std::optional<LibTerm> value;
   /// RFC 0057 §4.2: `ptr:str`, the result points to a terminated string;
@@ -234,14 +298,26 @@ struct LibraryEntry {
   bool resultString = false;
   std::optional<LibTerm> resultBytes;
   std::optional<std::uint8_t> resultOf;
+  /// `ptr:is(aN)`: the result is argument N itself, always.
+  bool resultIsArgument = false;
+  /// `ptr:table(M, N)`: the result points to a pointer into a table of the
+  /// library's, which has M bytes before what it points to and N from
+  /// there on (glibc's `__ctype_b_loc`, indexed from -128 to 255).
+  std::optional<LibTable> resultTable;
   /// `fills(t)` (RFC 0051 amendment 18): every byte the call writes into its
   /// first written argument is `t` (`memset`'s `fills(a1)`, `bzero`'s
   /// `fills(0)`), so that a fill with zero is known for one.
   std::optional<LibTerm> fills;
-  /// `permutes` (RFC 0051 amendment 18): the call only reorders the
-  /// elements of its first written argument (`qsort`): what it writes was
-  /// the object's own.
-  bool permutes = false;
+  /// `permutes(t)` (RFC 0051 amendment 18): the call only reorders the
+  /// elements, of `t` bytes each, of its first written argument (`qsort`'s
+  /// `permutes(a2)`): what it writes was the object's own, and whole objects
+  /// where the element is one (RFC 0054 amendment 23).
+  std::optional<LibTerm> permutes;
+  /// `copies(aN)` (RFC 0054 amendment 32): what the call writes into its first
+  /// written argument are the bytes that argument N points to, each at the
+  /// place it had there (`memcpy`'s `copies(a1)`): a pointer among them stays
+  /// one.
+  std::optional<unsigned> copies;
   // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
   std::vector<LibDisjoint> disjoint = {};
   /// `wide`: the row's strings end in a zero `wchar_t`, and `count` and
@@ -250,11 +326,13 @@ struct LibraryEntry {
   std::optional<LibFormat> format;
   std::optional<LibWrapper> wrapper;
   /// RFC 0045 §2, RFC 0055 §7: `typed(N, F)`, the runtime's typed entry
-  /// point `__weavec_rt_N` (`take`, `calloc_typed`, `realloc_typed`, and
-  /// `give` for a release) and its
-  /// flags.
+  /// point `__weavec_rt_N` (`take`, `calloc_typed`, `realloc_typed`,
+  /// `strdup_typed`, `strndup_typed`, and `give` for a release) and its flags;
+  /// CharBlocks: the row's blocks are of `char`, which Clang infers for no
+  /// call without a size.
   std::optional<LibWrapper> typed;
   unsigned typedFlags = 0;
+  static constexpr unsigned CharBlocks = 8;
   /// RFC 0039 §3: `exits`, the call ends the process; `unwinds`, it unwinds
   /// the stack (a throw). Nothing is cleared of the stack's shadow before
   /// either.
@@ -264,6 +342,22 @@ struct LibraryEntry {
   /// function keeps state of its own between calls (`strtok`, `localtime`).
   bool spawns = false;
   bool unshared = false;
+  /// `unshared(NAME)`: what does the same and keeps no state (`localtime_r`).
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string unsharedForm = {};
+  /// `requests(aN, NUMBER: TYPE, ...)` (RFC 0057 amendment 26): argument N says
+  /// what the pointer that a call passes through `...` is to: with `NUMBER`, to
+  /// an object of `TYPE`, which `w NUMBER` stores into.
+  struct Request {
+    std::uint64_t number = 0;
+    bool writes = false;
+    std::string type;
+  };
+  std::uint8_t requestArgument = 0;
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::vector<Request> requests = {};
+  std::optional<LibSpawn> spawn;
+  std::optional<LibThread> thread;
   /// RFC 0051 §4.3: `handler`, the call registers code the system runs
   /// between any two instructions of the program (a signal handler).
   bool handler = false;
@@ -272,6 +366,20 @@ struct LibraryEntry {
 
   /// The parameter for argument `index`, or null for a variadic argument.
   [[nodiscard]] const LibraryParam *param(unsigned index) const noexcept;
+  /// The function that releases the block the call returns, or stores behind
+  /// an argument (`fclose`, `freeaddrinfo`); empty for `free`, or no block.
+  [[nodiscard]] std::string_view releaser() const noexcept;
+  /// The argument the call writes first: the one a field's limit and a
+  /// fortified form's object size are of (and no other).
+  [[nodiscard]] std::optional<unsigned> firstWritten() const noexcept;
+  /// The string argument the result, an integer, is a position in: no more
+  /// than its length (`strlen`, `strnlen`, and what a scan of the string
+  /// stopped at, `strcspn`), in the row's elements.
+  [[nodiscard]] std::optional<unsigned> stopsWithin() const noexcept;
+  /// Whether the row's wrapper takes a limit: some fortified form of the
+  /// row passes an object size, or the row says so (`wrapper(N, limit)`, a
+  /// buffer its caller gives without a size).
+  [[nodiscard]] bool wrapperTakesLimit() const noexcept;
 
   friend bool operator==(const LibraryEntry &, const LibraryEntry &) = default;
 };
@@ -324,16 +432,31 @@ public:
   /// RFC 0044 §2, §8, RFC 0046 §1: whether the table's row for the class
   /// `qualified` has the clause `trait`: `erased` (it can hold an object of
   /// a type its own type does not name), `shared` (a pointer whose object
-  /// has other owners), `thread`, `lock`, `guard` (exclusive or shared),
+  /// has other owners), `thread`, `lock`, `reenters` (a lock the thread that
+  /// holds it may take again), `guard` (exclusive or shared),
   /// `guard(shared)`, `shareable`, `checked` (a view whose element access
-  /// and slicing the library's hardening checks: RFC 0050 §2).
+  /// and slicing the library's hardening checks: RFC 0050 §2), `inserts`
+  /// (what is assigned through it is added to a container), `caches` (a
+  /// part of a view that keeps a position in the range), `flattens` (a view
+  /// of the elements of a range's elements), `apart` (a pointer whose object
+  /// stays where it is when the pointer is moved: RFC 0052, amendment 17),
+  /// `nullable` (an object that converts to `false`, or equals `nullptr`,
+  /// holds nothing: RFC 0053, amendment 51), `deferred` (a tag that makes a
+  /// guard without taking its lock: RFC 0046, amendment 33), `consumes` (an
+  /// iterator whose elements are moved from where it is read: RFC 0052,
+  /// amendment 21), `values` (an object that holds objects of
+  /// its type arguments and is no place in another object: RFC 0053,
+  /// amendment 94).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
   /// lists `member` under `clause`: `resets` (it leaves the object in a
   /// known state, as an assignment does), `joins`, `detaches`, `locks`,
-  /// `makes` (it constructs an element from its arguments), `strings` (it
-  /// returns a string: RFC 0047).
+  /// `makes` (it constructs an element from its arguments), `moves` (it
+  /// adds elements or moves them, and destroys none), `takes` (what it is
+  /// given is an element afterwards), `strings` (it returns a string: RFC
+  /// 0047), `adds` and `rehashes` (it adds elements and ends no borrow of the
+  /// others, or only iterators).
   [[nodiscard]] bool classMember(std::string_view qualified,
                                  std::string_view clause,
                                  std::string_view member) const;
@@ -346,9 +469,22 @@ public:
   [[nodiscard]] std::vector<ArgumentBound>
   argumentBounds(std::string_view qualified, std::string_view member) const;
   /// RFC 0046 §1: whether the table has `function <qualified> : <trait>;`:
-  /// `spawns` (it starts a thread), `fresh` (its result shares no state).
+  /// `spawns` (it starts a thread), `fresh` (its result shares no state),
+  /// `makes` (its result's parts are made from its arguments, one for one),
+  /// `reads` (it changes nothing it is given), `moves` (it moves the
+  /// elements of a range within it), `writes` (it assigns the elements of
+  /// every range it is given), `fills` (those of the last alone), `reaches`
+  /// (it returns a place in what it is given, or a number, and runs no code
+  /// of the elements' class: RFC 0053, amendment 55), `swaps` (it moves
+  /// two objects, by their class's own moves).
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
+
+  /// RFC 0067 §1: the kind of the table's row for the C type that the typedef
+  /// `name` names (`type NAME : KIND;`): `lock`, `shareable` or `thread` (a
+  /// handle); `std::nullopt` when the table has none.
+  [[nodiscard]] std::optional<std::string_view>
+  type(std::string_view name) const;
 
   /// RFC 0057 §3.4: the kind of the table's row for the global `name`
   /// (`global NAME : KIND;`): `handle` (a pointer safe code passes on and
@@ -383,6 +519,8 @@ private:
   std::set<std::pair<std::string, std::string>> functions;
   /// RFC 0057 §3.4: the global rows, each with its kind.
   std::map<std::string, std::string, std::less<>> globals;
+  /// RFC 0067 §1: the type rows, each with its kind.
+  std::map<std::string, std::string, std::less<>> types;
   /// RFC 0047: (class, member) to its count's member; to its arguments'
   /// bounds.
   std::map<std::pair<std::string, std::string>, std::string> counts;

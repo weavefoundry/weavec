@@ -6,6 +6,7 @@ substitutions:
 
   %weavec_cc      the weavec-cc compiler driver
   %weavec_cxx     weavec-c++, its C++ driver (RFC 0039)
+  %weavec         weavec, the command (RFC 0059)
   %resource_dir   directory containing weavec.h
   %cxx_threads    the flags under which the C++ library has std::jthread
   FileCheck, not, count   LLVM test utilities
@@ -13,6 +14,7 @@ substitutions:
 
 import os
 import platform
+import shutil
 import subprocess
 
 import lit.formats
@@ -35,6 +37,7 @@ if not os.path.exists(weavec_cc):
 
 config.substitutions.append(("%weavec_cxx", os.path.join(config.weavec_tools_dir, "weavec-c++")))
 config.substitutions.append(("%weavec_cc", weavec_cc))
+config.substitutions.append((r"%weavec\b(?!_)", os.path.join(config.weavec_tools_dir, "weavec")))
 # RFC 0038: the runtime's library, the extension of shared libraries, and
 # the reference compiler's flags for one.
 shared = ".dylib" if platform.system() == "Darwin" else ".so"
@@ -61,6 +64,11 @@ config.environment["PATH"] = path
 for var in ("ASAN_OPTIONS", "UBSAN_OPTIONS", "MSAN_OPTIONS", "TSAN_OPTIONS"):
     if var in os.environ:
         config.environment[var] = os.environ[var]
+
+# What `weavec` remembers of a project (RFC 0059): nothing of an earlier run.
+cache = os.path.join(config.test_exec_root, "Cache")
+shutil.rmtree(cache, ignore_errors=True)
+config.environment["WEAVEC_CACHE_DIR"] = cache
 
 # Features -----------------------------------------------------------------
 
@@ -95,8 +103,9 @@ config.substitutions.append(("%cxx_threads", jthread_flags()))
 # align)`, so they have no type and go through the sweep, not a pool, and
 # keeps a std::unique_ptr's pointer in a `__compressed_pair` element, which is
 # no link; the tests of typed library blocks and their marks need a newer one
-# (or libstdc++).
-def libcxx_before_20():
+# (or libstdc++). What a test expects of one library is under `libcxx` or
+# `libstdcxx`.
+def libcxx_version():
     probe = "#include <cstddef>\n"
     defined = subprocess.run(
         [os.path.join(config.weavec_tools_dir, "weavec-c++"), "-std=c++20", "-E", "-dM",
@@ -106,9 +115,11 @@ def libcxx_before_20():
     for line in defined.stdout.splitlines():
         words = line.split()
         if len(words) == 3 and words[:2] == ["#define", "_LIBCPP_VERSION"]:
-            return words[2].isdigit() and int(words[2]) < 200000
-    return False
+            return int(words[2]) if words[2].isdigit() else 0
+    return None
 
 
-if libcxx_before_20():
+libcxx = libcxx_version()
+config.available_features.add("libstdcxx" if libcxx is None else "libcxx")
+if libcxx is not None and libcxx < 200000:
     config.available_features.add("libcxx-before-20")

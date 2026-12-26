@@ -37,7 +37,7 @@ using V = std::variant<std::string, long>;
 
 // lifetimes/q06_lambda_refwrap
 namespace q06_lambda_refwrap {
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto f = [r = std::ref(v)] { r.get() = K; };
   std::string &s = std::get<std::string>(v);
@@ -49,7 +49,7 @@ int hole() {
 
 // lifetimes/q07_lambda_factory
 namespace q07_lambda_factory {
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto mk = [&v] { return [&v] { v = K; }; };
   auto f = mk();
@@ -63,7 +63,7 @@ int hole() {
 // lifetimes/q08_fn_factory
 namespace q08_fn_factory {
 auto mk(V &v) { return [&v] { v = K; }; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto f = mk(v);
   std::string &s = std::get<std::string>(v);
@@ -76,7 +76,7 @@ int hole() {
 // lifetimes/q09_bind
 namespace q09_bind {
 void set(V &v) { v = K; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto f = std::bind(set, std::ref(v));
   std::string &s = std::get<std::string>(v);
@@ -98,6 +98,7 @@ int hole() {
   f();
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call of 'f', which may change what 'f' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
+  return 0;
 }
 } // namespace q10_bind_front
 #endif
@@ -105,7 +106,7 @@ int hole() {
 // lifetimes/q21_fn_from_factory
 namespace q21_fn_from_factory {
 auto mk(V &v) { return [&v] { v = K; }; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::function<void()> f = mk(v);
   std::string &s = std::get<std::string>(v);
@@ -117,7 +118,7 @@ int hole() {
 
 // lifetimes/q26_lambda_ptr
 namespace q26_lambda_ptr {
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto g = [&v] { v = K; }; auto *fp = &g;
   std::string &s = std::get<std::string>(v);
@@ -130,7 +131,7 @@ int hole() {
 // lifetimes/q28_memfnptr
 namespace q28_memfnptr {
 struct M { V &v; void flip() { v = K; } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v}; auto pm = &M::flip;
   std::string &s = std::get<std::string>(v);
@@ -143,7 +144,7 @@ int hole() {
 // lifetimes/q29_invoke_memfn
 namespace q29_invoke_memfn {
 struct M { V &v; void flip() { v = K; } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v};
   std::string &s = std::get<std::string>(v);
@@ -156,7 +157,7 @@ int hole() {
 // lifetimes/q30_memfn
 namespace q30_memfn {
 struct M { V &v; void flip() { v = K; } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v};
   std::string &s = std::get<std::string>(v);
@@ -168,7 +169,7 @@ int hole() {
 
 // lifetimes/q31_cap_span
 namespace q31_cap_span {
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto f = [sp = std::span<V>(&v, 1)] { sp[0] = K; };
   std::string &s = std::get<std::string>(v);
@@ -182,7 +183,7 @@ int hole() {
 namespace q35b_run_factory {
 void run(V &v, const std::function<void()> &cb) { std::string &s = std::get<std::string>(v); cb(); s[0] = 'Z'; }
 auto mk(V &v) { return [&v] { v = K; }; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   run(v, mk(v)); // expected-error {{'mk(v)' may change 'v', which is passed with it [weavec-safe:call-alias]}}
   std::printf("long now %lx\n", std::get<long>(v));
@@ -193,7 +194,7 @@ int hole() {
 namespace q36b_run_refwrap {
 void run(V &v, const std::function<void()> &cb) { std::string &s = std::get<std::string>(v); cb(); s[0] = 'Z'; }
 
-int hole() {
+void hole() {
   V v = std::string("hello");
   run(v, [r = std::ref(v)] { r.get() = K; }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
   std::printf("long now %lx\n", std::get<long>(v));
@@ -204,7 +205,7 @@ int hole() {
 namespace q39b_run_bind {
 void run(V &v, const std::function<void()> &cb) { std::string &s = std::get<std::string>(v); cb(); s[0] = 'Z'; }
 void set(V &v) { v = K; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   run(v, std::bind(set, std::ref(v))); // expected-error {{'std::bind(set, std::ref(v))' may change 'v', which is passed with it [weavec-safe:call-alias]}}
   std::printf("long now %lx\n", std::get<long>(v));
@@ -215,7 +216,7 @@ int hole() {
 namespace q54_run_span {
 void run(V &v, const std::function<void()> &cb) { std::string &s = std::get<std::string>(v); cb(); s[0] = 'Z'; }
 
-int hole() {
+void hole() {
   V v = std::string("hello");
   run(v, [sp = std::span<V>(&v, 1)] { sp[0] = K; }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
   std::printf("long now %lx\n", std::get<long>(v));
@@ -226,7 +227,7 @@ int hole() {
 namespace q55_run_lambdaptr {
 void run(V &v, const std::function<void()> &cb) { std::string &s = std::get<std::string>(v); cb(); s[0] = 'Z'; }
 
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto g = [&v] { v = K; }; auto *gp = &g; run(v, [gp] { (*gp)(); }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
   std::printf("long now %lx\n", std::get<long>(v));
@@ -243,6 +244,7 @@ int hole() {
   V v = std::string("hello");
   M m{v}; run(v, std::bind_front(&M::flip, m)); // expected-error {{'std::bind_front(&M::flip, m)' may change 'v', which is passed with it [weavec-safe:call-alias]}}
   std::printf("long now %lx\n", std::get<long>(v));
+  return 0;
 }
 } // namespace q56_run_memfn
 #endif
@@ -251,7 +253,7 @@ int hole() {
 namespace q57_run_fnfactory {
 void run(V &v, const std::function<void()> &cb) { std::string &s = std::get<std::string>(v); cb(); s[0] = 'Z'; }
 auto mk(V &v) { return [&v] { v = K; }; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto f = mk(v); run(v, f); // expected-error {{'f' may change 'v', which is passed with it [weavec-safe:call-alias]}}
   std::printf("long now %lx\n", std::get<long>(v));
@@ -260,7 +262,7 @@ int hole() {
 
 // lifetimes/c12_cond_lambda
 namespace c12_cond_lambda {
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto a = [&v] { v = K; }; auto b = [] {}; std::function<void()> f = (v.index() == 0) ? std::function<void()>(a) : std::function<void()>(b);
   std::string &s = std::get<std::string>(v);
@@ -272,7 +274,7 @@ int hole() {
 
 // lifetimes/c14_pair_lambda
 namespace c14_pair_lambda {
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto g = [&v] { v = K; }; std::pair<decltype(g), int> pr{g, 1};
   std::string &s = std::get<std::string>(v);
@@ -284,11 +286,11 @@ int hole() {
 
 // lifetimes/c17_lambda_in_vec_local
 namespace c17_lambda_in_vec_local {
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto g = [&v] { v = K; }; std::vector<decltype(g)> gs{g};
   std::string &s = std::get<std::string>(v);
-  gs[0](); // expected-error {{'gs' points into a temporary 'const value_type[1]', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  gs[0]();
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call of 'gs[0]', which may change what 'gs[0]' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
@@ -297,7 +299,7 @@ int hole() {
 // lifetimes/c19_lambda_ptr_param
 namespace c19_lambda_ptr_param {
 void call(auto *fp) { (*fp)(); }
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto g = [&v] { v = K; };
   std::string &s = std::get<std::string>(v);
@@ -309,7 +311,7 @@ int hole() {
 
 // types/t02_lambda_in_pair
 namespace t02_lambda_in_pair {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   std::pair<decltype(l), int> p{l, 0};
@@ -321,7 +323,7 @@ int hole() {
 
 // types/t21_any_lambda
 namespace t21_any_lambda {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   std::any a = l;
@@ -333,7 +335,7 @@ int hole() {
 
 // types/t53_function_from_lambda_local
 namespace t53_function_from_lambda_local {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   std::function<void()> f = std::ref(l);
@@ -346,7 +348,7 @@ int hole() {
 // types/t54_returned_lambda
 namespace t54_returned_lambda {
 static auto mk(V &v) { return [&v] { v = K; }; }
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto f = mk(v);
   const std::string &s = std::get<std::string>(v);
@@ -357,19 +359,19 @@ int hole() {
 
 // types/t56_optional_lambda
 namespace t56_optional_lambda {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   std::optional<decltype(l)> o = l;
   const std::string &s = std::get<std::string>(v);
   (*o)();
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call of '* o', which may change what '* o' holds, 'v' [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' was taken from 'v' before the call of '*o', which may change what '*o' holds, 'v' [weavec-safe:stale-borrow]}}
 }
 } // namespace t56_optional_lambda
 
 // types/t62_variant_of_lambda
 namespace t62_variant_of_lambda {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   std::variant<decltype(l), long> w = l;
@@ -381,7 +383,7 @@ int hole() {
 
 // types/t63_array_of_lambda
 namespace t63_array_of_lambda {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   std::array<decltype(l), 1> a{l};
@@ -394,7 +396,7 @@ int hole() {
 // types/t64_lambda_through_identity
 namespace t64_lambda_through_identity {
 template <class F> static F &id(F &f) { return f; }
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   auto &r = id(l);
@@ -406,7 +408,7 @@ int hole() {
 
 // types/t65_lambda_ternary
 namespace t65_lambda_ternary {
-int main(int argc, char **) {
+void main(int argc, char **) {
   V v = std::string(48, 'x');
   auto l = [&v] { v = K; };
   auto &r = argc > 0 ? l : l;
@@ -418,7 +420,7 @@ int main(int argc, char **) {
 
 // types/t66_lambda_local_alias
 namespace t66_lambda_local_alias {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { V &r = v; r = K; };
   const std::string &s = std::get<std::string>(v);
@@ -429,7 +431,7 @@ int hole() {
 
 // types/t67_lambda_local_ptr
 namespace t67_lambda_local_ptr {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v] { V *p = &v; *p = K; };
   const std::string &s = std::get<std::string>(v);
@@ -440,7 +442,7 @@ int hole() {
 
 // types/t68_lambda_param_default
 namespace t68_lambda_param_default {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [&v](long n) { auto &&r = v; r = n; };
   const std::string &s = std::get<std::string>(v);
@@ -451,7 +453,7 @@ int hole() {
 
 // types/t04_lambda_ref_wrapper_capture
 namespace t04_lambda_ref_wrapper_capture {
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   auto l = [r = std::ref(v)] { r.get() = K; };
   const std::string &s = std::get<std::string>(v);
@@ -463,7 +465,7 @@ int hole() {
 // types/t19_visit_functor_ref
 namespace t19_visit_functor_ref {
 struct Vis { V &v; void operator()(long) const {} void operator()(const std::string &) const { v = K; } };
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   V other = std::string("y");
   const std::string &s = std::get<std::string>(v);

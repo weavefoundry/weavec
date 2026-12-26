@@ -1197,6 +1197,108 @@ building it and from what the gates found. They override the body.
     so a wrong bound is an error or a trap, not a hole; holding back the
     likely fixes on a header's declarations to round 2, or surveying once
     with the wants, is future work.
+20. **Notes that can be followed.** The choice WEAVEC_ALIASED is offered
+    only where the class can have it: for an object reached through a plain
+    pointer kept in memory, of a class of the program that owns no storage
+    that changes type in place. For one reached through a
+    `std::shared_ptr`, the note proposes a `weavec::cell<...>` for what
+    changes (RFC 0060), whose `write()` checks when it runs. "or keep this
+    function WEAVEC_GUARDED" is gone from the notes of Safe C++'s rules but
+    the coroutine's, which has no other way. The loop over a range that is
+    no variable is named as it is written (`the loop over 'holder.rows'`).
+21. **(D5) in C (§3.3).** A borrowed parameter stored in a pointer field of a
+    local struct carries `WEAVEC_BORROWED` for the field (likely), and no
+    `WEAVEC_ESCAPES`: nothing outlives the call. Where a call keeps the
+    parameter and is given the address of a local struct as well,
+    `WEAVEC_ESCAPES` is likely, not certain.
+22. **What a return gives, read further (E7, §3.2).** `return d ? d + 1 : "";`
+    with `d = strrchr(p, '.')` is how C returns a part of a string, and its
+    error carried advice and no fix. Both arms of a conditional are read now,
+    a string literal and a null say nothing of either kind, and a library
+    function's result is what its row says it points into (`ptr:of(aN)`).
+    Test `test/Safe/fix-lifetime.c`.
+23. **A declaration that a macro writes (§3.3).** A generic vector is a macro
+    in C (`#define VEC(T) struct { T *data; size_t len, cap; }`), and an
+    error on `data` had no fix, as its `*` is in no declaration of a file.
+    The edit is made where the macro writes the `*`, which holds for each use
+    of it, unless the fact names something (`WEAVEC_COUNTED_BY(len)`). Test
+    `test/Driver/safe-fix-macro.c`.
+24. **`call-alias` says what to pass (§3.3).** The rejections by design were
+    read by an agent that wrote ordinary C++ (an event loop, a cache, an
+    observer) and did not know the form the rules accept, as "copy what the
+    call needs into a local first" is no help for a callback that captures
+    the loop it is posted to. The note is now made from the call:
+    - A callable that reaches the object it is passed beside, or to: the
+      parameter that takes the capture's place, the type the keeper takes
+      then, and who calls it with what (`give the callback a parameter
+      'EventLoop &' in place of the capture: 'post' takes a
+      'std::function<void(EventLoop &)>', …`). The kept callable's `escape`
+      names the same parameter. The follow-on error that the object then
+      points into its own member is not reported after it.
+    - An iterator: the element's key (`it->first`) in a container with keys,
+      its index in one without.
+    - A reference or a view that the callee only reads, of a type whose copy
+      owns all it holds: the fix is that copy, `std::string(v[0])`, likely, as
+      the program may have wanted the changed value.
+    - Anything else: leave the argument out and find it again, or take less
+      than the whole object.
+    Tests `test/Safe/cxx-accepted-forms.cpp` (the notes),
+    `cxx-accepted-forms-used.cpp` (each form, accepted and run),
+    `test/Driver/safe-fix-cell.cpp`.
+25. **`owner-path` through a `std::shared_ptr` says the cell (§3.3).** The
+    note spells the shared type with the cell (RFC 0060) and the expression
+    with `write()` and `read()`. For a class that makes pointers to itself
+    (`std::enable_shared_from_this`), whose object cannot be in a cell, it
+    names the members to make cells instead. For a local that
+    `std::make_shared<T>()` made and `auto` declares, every use of which, in
+    the function and in the lambdas that copy it, is a `->` or a `*`, the
+    whole edit is a fix, likely, as a `write()` during a `read()` stops the
+    program: the cell in the type, `->write()` where the value is changed,
+    `->read()` where it is read (a `const` member, an accessor whose result
+    is read, a member that is loaded), a reader in the `init` of a range-based
+    `for`. None is proposed where a borrow of the value outlives its statement
+    (`const auto &n = t->name;`), where one statement writes it and uses it
+    again, or where a loop over it writes it. An edit may say a header it
+    needs beside `weavec.h` (`header`, in the ledger too, where there is one),
+    which the fixer includes once. Test `test/Driver/safe-fix-cell.cpp`.
+26. **A view kept beside its owner (`escape`).** What to keep instead, from
+    what the view points into: where the text is, and the view made when it
+    is asked for, in a string (the table's `strings`); an index, or a start
+    and a size, in what counts its elements (`counts`); a copy that owns its
+    text, for a view of an element's string; a key in anything else; what the
+    callable needs by value, for a callable. A local returned with such a
+    view in it gets the same note, not "take it as a parameter". Test
+    `test/Safe/cxx-accepted-forms.cpp`.
+
+    _Measured._ Five programs that the rules reject by design (an event
+    loop, an observer, a tree with weak parents, a cache with statistics, a
+    text adventure), changed only as their notes say, have no error and print
+    what they printed; `weavec fix` alone does it for the observer.
+27. **(D5) reads what a view is made from (§3.3), and a chain of
+    `WEAVEC_ESCAPES` is judged (§6).** A spreadsheet's `RowView(const Sheet
+    &sheet, CellRange range, int row) : sheet_(&sheet)` got only the certain
+    fix, since (D5) read parameters that are pointers and members that are
+    scalars. Its `const Sheet *sheet_` is a view's as much as one that is given
+    a pointer: a parameter that is a reference counts, and a member of a class
+    that is trivially copyable (a range of cells) is as plain as its scalars.
+
+    `WEAVEC_ESCAPES` on a parameter asks for the same on those of the callers
+    that pass their own, each one certain; there, 32 edits in nine files left
+    twelve errors where there were nine. Each statement is right if what the
+    chain began with is kept, and that is what the last errors deny. So when
+    nothing is left to write and there are more errors than at first, the fixer
+    runs the rules once without what it wrote as `WEAVEC_ESCAPES` (the
+    agreements of overriding functions too), and withdraws all of it if there
+    are fewer. A chain that ends well stays, and so does one that is followed
+    by more errors of other rules, if they are there without it.
+28. **What was withdrawn rests on what was read (§6; amendment 6).** The next
+    run in the same place did not try a withdrawn fix again, whatever had
+    happened since. `weavec fix --level=certain` wrote a `WEAVEC_ESCAPES` whose
+    callers need a likely one, withdrew it, and a plain `weavec fix` afterwards
+    had "nothing to apply" to a file that it repairs. So did a second run after
+    the program was edited. The log now has the `state` it was written in, a
+    hash of the files that the units read and the level, and what was withdrawn
+    is read back only in that state. Test `test/Driver/safe-fix-again.c`.
 
 ## Measured gates
 

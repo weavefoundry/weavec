@@ -26,6 +26,17 @@ const cmake = await read('CMakeLists.txt');
 const version = cmake.match(/VERSION\s+(\d+\.\d+\.\d+)/)?.[1] || 'development';
 const cleanTitle = (text) => text.replaceAll('`', '');
 
+// `<!-- include <file> -->`: a Markdown file of the repository, to be read and
+// copied as it is (RFC 0059 §9: what `weavec agents` prints).
+async function included(markdown) {
+  let out = markdown;
+  for (const [marker, source] of markdown.matchAll(/^<!-- include (\S+) -->$/gm)) {
+    const text = await read(source);
+    out = out.replace(marker, () => '````md\n' + text.trimEnd() + '\n````');
+  }
+  return out;
+}
+
 async function writeChanged(destination, content) {
   const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content);
   try {
@@ -98,7 +109,7 @@ const stale = new Set(
 routes['docs/annotations.md'] = '/reference/annotations/';
 routes['docs/roadmap.md'] = '/project/roadmap/';
 
-// RFC 0043 §12: the rules' explanations, which weavec-cc --weavec-explain prints.
+// RFC 0043 §12: the rules' explanations, which weavec explain prints.
 const rulesSource = 'resources/safe/rules.md';
 const ruleEntries = ruleGroups.flatMap((group) => group.rules);
 const rules = await split(
@@ -136,7 +147,7 @@ const rules = await split(
 for (const name of ruleNames)
   if (!rules.parts.some((part) => part.title === name))
     throw new Error(`${rulesSource} has no section for the rule ${name}`);
-// RFC 0051 §10: the list of undefined behavior (--weavec-explain undefined).
+// RFC 0051 §10: the list of undefined behavior (weavec explain undefined).
 await whole('resources/safe/undefined.md', 'reference/undefined');
 
 await whole('docs/development.md', 'contributing/development');
@@ -238,7 +249,7 @@ for (const page of pages) {
   await mkdir(path.dirname(destination), { recursive: true });
   let content;
   if (page.raw) {
-    let raw = newer(page.raw, version).replaceAll('%VERSION%', version);
+    let raw = newer(await included(page.raw), version).replaceAll('%VERSION%', version);
     if (!/^lastUpdated:/m.test(raw))
       raw = raw.replace(/^---\n/, `---\nlastUpdated: ${commitDate(page.source)}\n`);
     if (!/^editUrl:/m.test(raw))

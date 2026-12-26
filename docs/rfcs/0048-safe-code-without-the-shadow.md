@@ -1223,6 +1223,63 @@ building it and from what the gates found. They override the body.
     `ir-strings.c`; `rt_test`'s `placed-slots` and `pool-pairs` are
     `pool-keeps-many` and `string-entry` (the pair benchmark is not a
     test); `cxx-bounds.cpp` gained no case.
+18. **What is not kept (§4).** A view made from a pointer
+    (`std::span(argv, argc)`) keeps nothing: the flow follows what it points
+    to. A container keeps a pointer it stores, not a pointer to the elements
+    it copies (`std::vector<char *>(argv, argv + argc)`). A function's
+    address outlives everything, and what `main` is given too.
+19. **The process's arguments are not a frame (§7, issue 95).** The escape
+    check took every address between the main thread's stack's ends, and
+    glibc gives a top rounded up to a page: the strings of `argv` and of the
+    environment, which the kernel puts above the first frame, were below it
+    or not by their length and by where the stack began, so `o->input =
+    argv[2]` stopped in some runs. The runtime's constructor notes where the
+    arrays begin, and the check ends there.
+20. **An address an accessor returns (§4).** `at = &cells[1]` of a
+    `std::array` member, `at = text.data()`, `at = &*maybe` and `at =
+    begin()`, a function of the program that returns one, kept an address in
+    the object's own bytes with no error, and the object was not placed: a
+    copy of it, or a caller's vector, read a dead frame in the default mode
+    (the checked mode stops). A pointer or reference that a call returns is
+    now an address in the object or the argument that holds one of its type
+    in its own bytes: read from the class (its members, bases, arrays and
+    unions; for a library class that says its storage as bytes, or erases
+    it, from its arguments), but for a class with an allocator only from its
+    unions, as a short string's characters are. Of a function of the program
+    with a body, from what it returns; of the C library's, from the table's
+    `ptr:of`. A pointer into a block an object owns stays a reference
+    (RFC 0058). What a local container of pointers, or a local struct,
+    stores is followed (RFC 0052 §7, RFC 0053), and kept nowhere.
+21. **An address in a struct (§4).** `v.push_back(Number{&n})`, `u =
+    Number{&n_}`, `list = {&n_}` and a local struct whose member was assigned
+    keep the address as `v.push_back(&n)` does. The flow (RFC 0052 §7)
+    follows what such a value borrows, and where it is stored outside the
+    function, a borrow of the own bytes of a parameter that does not say
+    `WEAVEC_ESCAPES`, or of `this`, is the same error with the same fix; a
+    caller is then told of its local. Tests `test/Safe/cxx-kept-inside.cpp`,
+    `test/Guards/kept-inside.cpp`.
+22. **Kept in a struct, from what is not seen (§4).** Amendment 21 found an
+    address in the object by the member it is in, and so missed `number =
+    Number{&cell(1)}` where `int &cell(int)` is declared and has no body
+    here, or is given another object (`Number{&pick(grid)}`). As amendment 20
+    does for a plain pointer, the class is now asked whether an object of it
+    holds, in its own bytes, what a pointer of the stored struct can point
+    to. A lambda's stores are asked too, by what it stores in: what it
+    captured by reference, and what its caller gives it, the flow follows at
+    each call (RFC 0053, amendments 23 and 39); a struct with the address of
+    what a parameter refers to, stored through `this` or through a pointer
+    the lambda captured, is `escape`, as the address itself was. Tests
+    `test/Safe/cxx-kept-inside-parts.cpp`, `cxx-kept-inside-lambdas.cpp`.
+23. **Reference members have no annotation (§2.1).** Amendment 1 gave every
+    reference member of a fast unit's classes RFC 0042's field annotation.
+    Clang puts the annotation of a reference member at the object it refers to,
+    not at the member, so it was read as what is true of that object's first
+    pointer. If the object has virtual functions, that is its vtable pointer,
+    which was then bounded by the size of the class: every virtual call through
+    a reference member, but of the first virtual function, stopped with
+    `pointer-out-of-bounds`. Reference members are no longer annotated. What
+    they refer to is believed by the type tag, as amendment 1 says of any
+    loaded pointer. Test `test/Guards/virtual-through-reference.cpp`.
 
 ## Measured gates
 

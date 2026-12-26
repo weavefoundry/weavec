@@ -929,6 +929,182 @@ building it and from what S0 and the gates found. They override the body.
     `test/cases/sum/cast-grown*.c` (`nested` stops at the second copy,
     `scalars` past a `long` array member beside a pointer, which the
     layout records as a part for this) and `rt_test` `type-at-run`.
+23. **`void *` to a pointer to pointers (§2.1; the Safe C trials).** A
+    comparator of strings (`*(const char *const *)a`) and an allocation's
+    wrapper (`l->items = xrealloc(l->items, …)`) were `pointer-cast`
+    errors, while the same conversion to a struct of one pointer was
+    checked. It is checked now, as (a) is: a layout's pointer parts carry
+    the identity of the pointer, which is what it points to, without the
+    qualifiers at any level (`char **` read as `const char *const *`; a
+    unit's C may write such an element as `char *`, which `const` never
+    stopped in C). `long *` elements read as `char *` are `bad-cast`, as is
+    memory of a pointer inside a union. C++ takes only a target of `const`
+    pointers.
+    - `qsort` over elements that hold pointers is accepted in C too, and the
+      row says the elements' size (`permutes(a2)`), which must be the
+      object's, or a constant multiple: C++ accepted `qsort(v, 2 * n, 4,
+      f)`, which swaps halves of pointers. An array member of pointers may
+      be given to such a call (`field-address`).
+    - A block of a type with a flexible array member was read as an array of
+      the type when its size divided (`struct { size_t n; struct item v[]; }`
+      with items of 16 bytes), so that a comparator's correct conversion of
+      `v[i]` was `bad-cast`. Past the member's offset it is the member's
+      elements; a part inside one that is no pointer, and an object past the
+      first of a type whose last member has one element, have no record and
+      are believed.
+    Tests: `test/Safe/sorted-pointers.c`, `cxx-sorted-pointers.cpp`,
+    `test/Guards/sorted-pointers.c`.
+24. **A plain struct in an array of bytes (§2.1).** An arena is a block or a
+    global of `unsigned char` whose pieces a function returns as `void *`.
+    `int *` made from a piece passed as a view of plain bytes, and `struct
+    point *`, which holds no pointer either, was `bad-cast`. Any type without
+    a pointer or a `bool` is accepted there. One with a pointer is not: bytes
+    a program can write must not be read as one. Such an arena is made of
+    blocks from `malloc`, which take the type of what is put in them. Test
+    `test/Guards/cast-arena.c`.
+25. **A tag with no member (§3.2).** `(Value){.type = VAL_NIL, .as = {.number =
+    0}}` was `union-pointer`, since `number` is for another tag. No member is
+    for `VAL_NIL`: nothing reads the bytes, and a store of the tag clears them.
+    A member that is neither a pointer nor a struct may be initialized there.
+    Test `test/Safe/tagged-union-empty.c`.
+26. **One tag of several unions, and its mask (§3.1, §3.2; the cJSON trial).**
+    cJSON's `type` says of two of an item's pointers whether they are owned.
+    A field may be the tag of several unions of its struct, each with a mask of
+    its own, and a store of it clears each. Only the last one was cleared
+    before, and a member of the other kept another's bytes. The mask is any
+    integer constant, a macro's too (it was dropped if the preprocessor
+    replaced it). `v->type |= F` and `v->type &= ~F` clear the unions whose
+    masks have a bit of `F`. A message calls a union with no name _the union_,
+    and spells its member as the program does. An owner that the function stored
+    in a member and that a store of the tag then clears is `owner-leak`, wherever
+    the block came from; only one the function had made was. Tests
+    `test/Safe/tagged-union-uses.c`, `test/Guards/union-shared-tag.c`.
+27. **A tested tag says what a union does not hold (§3.3, RFC 0043).** After
+    `if (!(i->type & REFERENCE)) free(i->text);`, the member `text` holds
+    nothing on the other path: the union has another member there. `i->text =
+    NULL;` after both, or the return, is no `owner-leak`. What a function of
+    the file leaves in the members of a union is known to its callers, as it is
+    of fields. Test `test/Guards/union-shared-tag.c`.
+28. **A block of no bytes (§2.1).** `(unsigned char *)hooks.allocate(0)` stopped
+    with `bad-cast`: an empty block holds no `unsigned char`. For a scalar or a
+    pointer the runtime now answers 0 bytes, with which every access is
+    compared. A struct is still asked for whole. Test
+    `test/Guards/cast-empty.c`.
+29. **The arguments and the environment are text (D5).** They have no record, so
+    `container_of` from a character of `argv[1]` was believed, and a struct with
+    a pointer in it was read from what the user typed: a forged pointer, from
+    safe code. The runtime knows where the kernel put both (their extents are
+    recorded for found bounds). A conversion there to a type that holds a
+    pointer is `bad-cast`, but for a pointer itself in the two arrays. Types
+    with no pointer in them only view bytes and are believed as before. Test
+    `test/Guards/cast-arguments.c`.
+31. **A block of a wrapper's that is one struct and its last member's elements
+    (D5).** `struct pair *p = xmalloc(sizeof *p + n + 1);` took the type at its
+    first conversion, and the conversion gave one `struct pair`, so a correct
+    `memcpy(p->key, …)` into the flexible member stopped at the struct's padding
+    (`intra-object-overflow`). The conversion now gives the whole block when the
+    struct's last member may run on. RFC 0056's amendment 56 keeps safe code from
+    indexing such structs; and a conversion of the address of one of the last
+    member's elements to the struct itself is `bad-cast`. Test
+    `test/Guards/cast-trailing.c`.
+32. **What a block with no type holds (D5).** D5 let such a block take the type of
+    its first checked conversion, whatever it held. Safe code could write text
+    in it first (`memcpy(p, text, n)` through the `void *`, `strdup`,
+    `getline`, the bytes after a header, a `memdup` of a string) and convert it
+    to a struct with a pointer: a forged pointer, in every build. Now:
+
+    - a block takes a type also from what safe code does with it before. A
+      pointer to a type without pointers that becomes a `void *` gives it that
+      type (`__weavec_rt_opens`; a pointer to a struct does when the block has
+      its size). What the C library writes through a `void *`
+      (`__weavec_rt_written`) makes it text, except a copy of an object of a
+      known type (the new row clause `copies(aN)`: `memcpy`, `memmove`,
+      `mempcpy`, `bcopy`), which makes it an array of that type, and zeroes,
+      which leave it without one. In a block that has a type with pointers, a
+      write that covers one is `bad-cast`, unless it copies the same members of
+      the same type, permutes whole elements or clears whole pointers;
+    - the bytes after a block's first object, and those of a last member that
+      runs on, are believed only for a type without a pointer or a `bool`;
+    - a wrapper's local that only passes the block on (`char *block =
+      hook(n); if (!block) abort(); return block;`, a `memset` to zero
+      included) says nothing of it, and its allocation gets no type (it stopped
+      a correct program with `bad-cast`);
+    - **a function that is not safe may divide a block.** When it returns, as a
+      `void *`, a pointer into bytes (`return arena->base + at;`, `size_t *head
+      = malloc(n + 8); return head + 1;`), the block is _divided_
+      (`__weavec_rt_divides`): it leaves its pool, and conversions in it are
+      believed (S-A1). At the start of a block of plain bytes the block has no
+      type again.
+
+    A safe function that divides a block of bytes among objects with pointers
+    stopped nowhere before and stops at run time now. Where the unit shows it
+    (the value, or a `return` of the safe function called, is followed through
+    locals to an array of bytes, or to a member that is only ever given blocks
+    allocated as bytes), it is a `pointer-cast` error, with a choice: that
+    function `WEAVEC_GUARDED`. The fixer does not write it, since it is trust.
+    An arena in safe code could not be sound: nothing tells the parts it gave
+    out from those that it writes as text. What stays believed: memory that is
+    no block of the heap and has no record, and a block given out by code that
+    is not safe. Tests `test/Guards/cast-untyped.c`,
+    `test/Safe/bytes-given-out.c`, `test/Convert/string-intern.c`.
+33. **`container_of` from an array and through a cast (§2.1 (c)).** `(struct text
+    *)(key - offsetof(struct text, bytes))`, where `bytes` is `char[]` and `key`
+    a `const char *`, was a view of plain bytes, bounded by the array, and
+    stopped with `pointer-out-of-bounds` when the struct was a member of the
+    block's type; for a struct with a pointer it was `pointer-cast`. The member
+    may now be an array whose element the pointer points to, and any cast around
+    the pointer may give it the member's type (`(char *)(struct link *)p`). The
+    runtime answers as for every `container_of`. Test
+    `test/Guards/cast-container-array.c`.
+34. **A `void *` that states no bound is a handle everywhere (§2.1,
+    `pointer-bytes`).** Amendment 18 let a struct that holds pointers be passed
+    as a plain `void *`, since its bytes are reached only through a conversion
+    that is checked, or a library call whose written bytes are (amendment 32).
+    Both are true of any other plain `void *`: a function that returns one
+    (`void *iter(const struct list *l)`), a local, and a member
+    (`s.data = &context;`), which were `pointer-bytes`. They are accepted, for
+    a value, an initializer and the operands of `?:`. A `void *` that states a
+    size (`WEAVEC_SIZED_BY`) is bytes, as before. The report for bytes written
+    over a `bool` says so. Tests `test/Safe/handles.c`,
+    `test/Guards/cast-handle.c`.
+35. **A call is lent a part of a tagged union (§3.2, §3.3).** `push(&o->as.list,
+    x)`, `parse(s, &v->as.number)`, `snprintf(v->as.text, …)`: functions that
+    work on what an object holds are how C is written, and Rust's `match &mut
+    o.kind { List(l) => l.push(x) }`. Each was `union-pointer`, and the way out
+    (copy the member out and back, or a checked struct for each kind) was a
+    rewrite. In C, an argument of a call may now be the address of a member, or
+    of a part of one (a field, an element, an array), if the callee does not
+    keep it: the parameter is not `WEAVEC_ESCAPES`, nor a `void *` of the
+    program's (nothing says what is behind one in a union), nor one that the
+    table says is kept, stored (`strtol`'s end) or handed to a thread; and what
+    the call returns does not point into the member's own bytes
+    (`WEAVEC_LIFETIMEBOUND` to a type that is not in them, as `at(&v->as.list,
+    i)`, whose result is in the list's block, is accepted). A variable that
+    holds the address, `?:` between two and a C++ reference stay errors.
+
+    The tag is compared where the address is computed, as for every use. What is
+    left is that the callee, or what it calls, may change the union through
+    another path while it uses the pointer. The rules see this when the object
+    is an argument of the same call (`call-alias`), and a release of the
+    object's block waits (RFC 0062). For the rest the union is *lent*: a thread
+    keeps a list of the places that its calls are lent, and where a safe
+    function stores a new value in a tag, assigns a struct with a tagged union,
+    or lets the C library write one, a place in the list that is written stops
+    the program (`union-member`, "a union changes while the call at f.c:12 uses
+    a member of it"). A union whose bytes can be no pointer and no `bool` is not
+    lent, since nothing depends on which member it holds.
+
+    The cost is a call of the runtime for a lent argument, and one load and a
+    test of a word of the thread where a tag changes. The list is looked up by
+    address, so that a function that calls itself for each node of a tree does
+    not pay for its depth. Alternatives: an error where the callee might change
+    the union, by types as in RFC 0062, would reject every interpreter whose
+    `list_push` can reach an allocator hook; a dynamic borrow flag in the object
+    (`RefCell`) would change its layout. The assignments that the C++ library
+    makes in its own code (`std::swap` of a C struct) are not compared.
+
+    Tests `test/Safe/tagged-union-lent.c`, `test/Guards/union-lent.c`,
+    `test/Convert/nested-lists.c`, `rt_test` `lent-unions`.
 
 ## Measured gates
 

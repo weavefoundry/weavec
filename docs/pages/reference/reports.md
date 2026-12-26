@@ -59,9 +59,7 @@ An index is outside an array whose size its type declares. Inner bounds count to
 weavec: intra-object-overflow at f.c:10:5: write of 12 bytes at 0x7ffeeba5ebe4
 ```
 
-A library call wrote past the field or the object it was given, into something else that the program may use. `strcpy`, `sprintf` and their relatives are held to the field, unless it is the last one in its struct. `memcpy` and `memset` are held to the whole struct, since code often copies several fields at once.
-
-A field of a global struct is [not checked this way yet](https://github.com/weavefoundry/weavec/issues/98).
+A library call wrote past the field or the object it was given, into something else that the program may use. `strcpy`, `sprintf` and their relatives are held to the field, unless it is the last one in its struct. `memcpy` and `memset` are held to the whole struct, since code often copies several fields at once. In safe code they are held to the field too.
 
 ### `container-overflow`
 
@@ -96,6 +94,8 @@ weavec: bounds-conversion at vec.c:12:10: needs 20 bytes at 0x76dd80000000
 ```
 
 A safe function stored, passed or returned a pointer to fewer elements than the destination declares. Look for a count that was updated before its pointer, or the reverse.
+
+`0x76be80000020 is outside the object it was made from` in place of `needs …` means that the pointer was moved past the end of its object, or before its start, and then stored, passed or returned.
 
 ### `unterminated-string`
 
@@ -158,7 +158,7 @@ The program marked these bytes off limits with AddressSanitizer's interface, usu
 weavec: stack-escape at stack.cpp:7:3: result of 'worst()' points into its own frame at 0x7ffd587630a0
 ```
 
-A safe function was about to return a pointer to its own local (there is [a case it misses](https://github.com/weavefoundry/weavec/issues/111)), or was given the address of a local for a parameter it keeps, one marked `WEAVEC_ESCAPES`.
+A safe function was about to return a pointer to its own local, or was given the address of a local for a parameter it keeps, one marked `WEAVEC_ESCAPES`.
 
 In the second case the caller is guarded code, and it is stopped even when the local would have lived long enough. Make the caller safe, and the compiler puts the local on the heap by itself. Or allocate the object, or leave the function that keeps it `WEAVEC_GUARDED`.
 
@@ -181,7 +181,7 @@ weavec: invalid-free at inv.c:2:38: free of 0x76b880000001: inside the 8-byte he
 weavec: invalid-free at inv2.c:2:46: free of 0x7ffeebbbcf80: not heap memory
 ```
 
-The address is not the start of a live block: a pointer that was advanced since `malloc` returned it, or a local, a global, or memory from another allocator.
+The address is not the start of a live block: a pointer that was advanced since `malloc` returned it, or a local, a global, or memory from another allocator. `munmap` of memory of the heap is an `invalid-free` too.
 
 ### `alloc-release-mismatch`
 
@@ -191,6 +191,36 @@ weavec: alloc-release-mismatch at size.cpp:2:36: operator delete of 0x76af800000
 ```
 
 The block was freed with the wrong form: `delete` for `new[]`, `free` for `new`, or `delete` for `malloc`. A wrong size means an object was deleted through a base class with no virtual destructor.
+
+### `release-while-shared`
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not report this.
+
+<!-- /since -->
+
+```text
+weavec: release-while-shared at pool.c:88:3: free of 0x7739bc4a0000: a thread that was started with it still runs
+```
+
+The program freed a block that it had given to `pthread_create` or `thrd_create`, and the thread has not ended. Join the thread before the block is freed, or give the thread a block of its own. The rule [`thread-lent`](/reference/rules/#thread-lent) finds this when it compiles, where one function starts the thread and frees the block.
+
+### `use-while-shared`
+
+```text
+weavec: use-while-shared at main.c:18:5: 'verbose' is changed while another thread runs
+```
+
+Safe code changed a global that threads read, or used one that a lock guards without that lock, and a thread that safe code started has not ended. Do it before the thread is started or after it is joined, or take the lock. See [globals and threads](/guides/safe-c/threads/#globals).
+
+### `overlap-while-shared`
+
+```text
+weavec: overlap-while-shared at sort.c:27:7: 'data' reaches into what another thread was given as 'data'
+```
+
+Safe code gave a thread, or a function that it called while a thread ran, a part of an array that overlaps the part of another thread that was not joined yet, and one of the two may write it. The names are those of the members that point to the parts. Check where each part begins and its count, or join the other thread first. If both only read, make the members pointers to `const`. See [parts of one array](/guides/safe-c/threads/#give-a-thread-something-to-work-on).
 
 ## Invalid pointers and values
 
@@ -217,6 +247,66 @@ weavec: union-member at value.c:3:57: 'real' read while 'kind' is 0
 ```
 
 A safe function used a member of a [tagged union](/guides/safe-c/variants/) while its tag said another member was stored.
+
+```text
+weavec: union-member at value.c:41:11: a union changes while the call at value.c:67 uses a member of it
+```
+
+A call was given the address of a member, such as `&v->as.list`, and has not returned. Something it called stored another tag in the same value, or a whole new value.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not report the second one.
+
+<!-- /since -->
+
+### `owner-leak`
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not report this.
+
+<!-- /since -->
+
+```text
+weavec: owner-leak at queue.c:14:11: 'next' is assigned over while it owns a block
+```
+
+A safe function assigned a link from one node to another, such as `n->next = l->head;` or `last->next = n;`, but the link still owned a node, which nothing would release any more. Take that node out first, or release it. The next line is the block that would be lost.
+
+```text
+weavec: owner-leak at list.c:30:3: 'n' is released while 'n->next' owns a block
+```
+
+`free(n);` releases a node whose link still owns the rest of the list. Release that first, or take the node out and clear its link: `l->head = n->next; n->next = NULL;`.
+
+```text
+weavec: owner-leak at queue.c:21:16: 'n' is taken out of 'l->head', which owns another block
+```
+
+`l->head = n->next;` takes `n` out of a list, but `l->head` is not `n`: the node is in another list, was taken out before, or the list's links are wrong. See [Lists linked both ways](/guides/safe-c/ownership/#lists-linked-both-ways).
+
+### `owner-count`
+
+```text
+weavec: owner-count at object.c:12:3: 'o' is released while 'o->refs' counts 2 owners
+```
+
+A safe function freed a struct whose [count](/guides/safe-c/ownership/#blocks-with-several-owners) says that others still own it. Give the share up instead, with the function that counts down, and free the block only when the count is zero.
+
+### `leak`
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not report this.
+
+<!-- /since -->
+
+```text
+weavec: leak at list.c:14:20: 1 block (16 bytes) of type 'struct node' is never released, and 7 blocks (64 bytes) that only it points to
+```
+
+Nothing pointed to the block any more when the program ended, and it was never freed. The place is where it was allocated. Only a program that runs with [`WEAVEC_RT_LEAKS=1`](/reference/runtime/#weavec_rt_leaks) looks for leaks. When a whole list or tree is lost, the report is of the block at its head.
 
 ### `overlapping-copy`
 

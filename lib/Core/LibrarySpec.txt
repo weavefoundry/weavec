@@ -27,15 +27,21 @@
 #   pflag    ::= 'bytes(' term ')' | 'count(' term ')' | 'str' | 'null-ok'
 #              | 'null-if-zero(' term ')' | 'release' | 'realloc'
 #              | 'scan' | 'scan(' term ')' | 'owner' | 'kept'
+#              | 'into(a' N ')'
 #   result   ::= 'void' | 'int' [ ':value(' term ')' ]
-#              | 'ptr' [ ':owned' | ':str' | ':bytes(' term ')' | ':of(a' N ')' ]
+#              | 'ptr' [ ':owned' [ '(' NAME ')' ] | ':str' | ':bytes(' term ')' | ':of(a' N ')'
+#                      | ':table(' INT ',' INT ')' ]
 #   gkind    ::= 'handle' | 'str' | 'strings' | 'object'
 #   clause   ::= 'disjoint(' INT ',' INT ',' term ')' | 'wide'
 #              | 'printf(' INT ',' INT ')' | 'scanf(' INT ',' INT ')'
 #              | 'chk(' NAME ':' carg { ',' carg } ')'
 #              | 'wrapper(' NAME [ ',' 'limit' ] ')' | 'fills(' term ')'
-#              | 'permutes'
+#              | 'permutes(' term ')' | 'copies(a' N ')'
 #              | 'exits' | 'unwinds' | 'typed(' NAME ',' INT ')'
+#              | 'spawns' [ '(a' N ',a' N ',a' N ')' ] | 'locks(a' N [ ',shared' ] ')'
+#              | 'trylocks(a' N [ ',shared' ] ')' | 'unlocks(a' N ')' | 'waits(a' N ')'
+#              | 'makeslock(a' N ')' | 'joins(a' N [ ',a' N ] ')' | 'detaches(a' N ')' | 'quits(a' N ')'
+#              | 'once(a' N ')'
 #   carg     ::= INT | '_' | 'size'
 #   term     ::= INT | 'a' N | '*a' N | 'strlen(a' N ')' | 'a' N '-' 'a' N
 #              | term '*' term | term '+' term | term '-' INT | term '/' INT
@@ -69,23 +75,43 @@
 #                    the call consumes (realloc: when its result is not null).
 #   owner            the pointer points to a place the call stores an owner
 #                    in (RFC 0043 section 2): asprintf's first argument.
+#                    owner(== 0) and owner(>= 0): only with these results
+#                    (amendment 166); owner(== 0, N): N releases it, as in
+#                    ptr:owned(N).
 #   handle           (RFC 0057 section 4.2) the call accesses no byte of the
 #                    caller's through the pointer (a FILE *, a pointer to a
 #                    type the library keeps to itself, a locale): nothing is
 #                    guarded and null is allowed.
 #   kept             (RFC 0057 section 4.2) the callee keeps the pointer past
 #                    its return, as a parameter declared WEAVEC_ESCAPES does.
+#   into(aN)         the pointer the call stores behind this one points into
+#                    what argument N points to (strtol's end pointer).
 #
 # RESULTS
 #   void, int, ptr   no result, any non-pointer result, a pointer.
 #   ptr:owned        the caller owns the block the result points to (RFC
 #                    0043 section 2); the allocations' blocks are zero.
+#   ptr:owned(N)     N, a row that releases its first argument, releases that
+#                    block, and `free` does not (mmap: munmap; RFC 0043
+#                    amendment 54). It may hold anything. So is a stream or a
+#                    directory (amendment 165): N closes it, and its argument
+#                    is handle:release.
+#   ptr:owned-if-null(aN)
+#                    (RFC 0043 amendment 166) the same of a call that gives
+#                    null for argument N: `realpath(path, NULL)`.
 #   ptr:str, ptr:bytes(t), ptr:of(aN)
 #                    (RFC 0057 section 4.2) the result points to a string,
 #                    to t bytes, or into what argument N points to or owns.
 #                    These are what a declared contract's result lowers to
 #                    (WEAVEC_FOREIGN, section 4.1); a row of this file says
 #                    them where they hold.
+#   ptr:is(aN)       the result is argument N itself: a block it owns goes
+#                    where the result goes (`strcpy(malloc(n), s)`, RFC 0043
+#                    section 2). It is ptr:of(aN) too.
+#   ptr:table(M,N)   the result points to a pointer into a table of the
+#                    library's, which has M bytes before the place it points
+#                    to and N from there on. Safe code that indexes the table
+#                    (the macros of <ctype.h>) is compared with them.
 #   value(t)         the result equals t (strlen: strlen(a0)); a call whose
 #                    result only a value computes from what it reads is
 #                    replaced by the guards that compute t.
@@ -114,9 +140,14 @@
 #   fills(t)         (RFC 0051 amendment 18) every byte the call writes into
 #                    its first written argument is t: a fill with zero of a
 #                    whole object is not bytes that could forge a pointer.
-#   permutes         (RFC 0051 amendment 18) the call only reorders the
-#                    elements of its first written argument: what it writes
-#                    was the object's own, and forges nothing.
+#   permutes(t)      (RFC 0051 amendment 18) the call only reorders the
+#                    elements of its first written argument, t bytes each:
+#                    what it writes was the object's own, and forges nothing
+#                    when the elements are whole objects.
+#   copies(aN)       (RFC 0054 amendment 32) what the call writes into its
+#                    first written argument are the bytes argument N points
+#                    to, each at the place it had there: the pointers among
+#                    them stay pointers.
 #   exits, unwinds   (RFC 0039 section 3) the call ends the process, or
 #                    unwinds the stack (a throw): the stack's shadow is not
 #                    cleared before it, as it is before any other call that
@@ -129,9 +160,20 @@
 #                    malloc, 1 new, 2 new[], and 4 nothrow), calloc_typed
 #                    (count, size, record), realloc_typed (section 3: the
 #                    block, size, record and the site of the row's wrapper,
-#                    in place of the wrapper); and a release by safe code
+#                    in place of the wrapper), strdup_typed (the string,
+#                    record) and strndup_typed (the string, the count,
+#                    record), whose F, 8, says that the blocks are `char`s,
+#                    which Clang does not infer; and a release by safe code
 #                    becomes give (the block, its size or all ones, the
 #                    form F, the site) in place of the row's wrapper.
+#   requests(aN, NUMBER: TYPE, ...)
+#                    (RFC 0057 amendment 26) argument N says what the pointer
+#                    is that a call passes through `...`: with the request
+#                    NUMBER, to an object of TYPE (a struct, or int), which a
+#                    `w` before the number says the call stores into. Safe code
+#                    may make a call with a request that a row names, given a
+#                    pointer to one object of that type. The numbers of Linux
+#                    and Darwin are in one list; none means two things.
 #   chk(A: c0, c1, ...)
 #                    A is an alias of the row (a fortified form): its k-th
 #                    argument is the row's argument c_k, dropped ('_', a
@@ -182,12 +224,19 @@
 #
 # CLASSES
 #   entry    ::= 'class' NAME { '::' NAME } ':' cclause { ',' cclause } ';'
-#              | 'function' NAME { '::' NAME } ':' ( 'spawns' | 'fresh' ) ';'
+#              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
+#   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks' | 'reaches'
+#              | 'swaps'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
-#              | 'lock' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
-#              | 'spawns' | 'makes' '(' NAME { ',' NAME } ')'
+#              | 'lock' | 'reenters' | 'guard' [ '(' 'shared' ')' ] | 'shareable'
+#              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
+#              | 'cut' | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
+#              | 'caches' | 'flattens' | 'nullable' | 'deferred' | 'consumes' | 'values'
+#              | 'adds' '(' MEMBER { ',' MEMBER } ')'
+#              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
+#   MEMBER   ::= NAME | 'operator' '[' ']'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
 #   Safe C++ treats one made from a view as a view. shared (section 8): a
@@ -199,23 +248,92 @@
 #   not std::__1::function).
 #   RFC 0046. thread: an object of the class runs its callable on another
 #   thread, which joins(...) waits for and detaches(...) lets go. lock: a
-#   mutex. guard: an object that holds a lock from its construction until
+#   mutex; reenters: one that the thread that holds it may take again.
+#   guard: an object that holds a lock from its construction until
 #   it is destroyed or reset; guard(shared) holds it to read; locks(...),
 #   the member functions that take it again after a reset. shareable:
 #   two threads may use one object of the class at once (an atomic, a
-#   condition variable). spawns, on a class: an argument of it makes a
+#   condition variable). unsynchronized: its const functions change what
+#   it holds, so that not even two readers may (RFC 0060). spawns, on a
+#   class: an argument of it makes a
 #   library function run its callable on several threads at once (an
 #   execution policy). makes(...): the member functions of a container
 #   that construct an element from their arguments (emplace_back), which
-#   start a thread in a container of thread objects. function NAME :
-#   spawns: a library function that runs a callable on another thread
-#   (std::async); fresh: one whose result shares its object with no other
-#   handle (std::make_shared).
+#   start a thread in a container of thread objects. inserts: an iterator
+#   that adds what it is assigned to the container its type names, which
+#   changes then and not when the iterator is made. caches: a part of a
+#   view of a range (std::views::filter) that keeps the position the view's
+#   begin() found, in the range. flattens: a view of the elements of each
+#   element of a range (std::views::join). adds(...): the member functions of a
+#   container that add elements and neither move nor change one that is
+#   there, so that references and iterators to those stay valid;
+#   rehashes(...): the same, but iterators do not. function NAME : spawns: a library function
+#   that runs a callable on another thread (std::async); fresh: one whose
+#   result shares its object with no other handle (std::make_shared).
+#   cut: a struct of the C library whose objects may end before its last
+#   member does (struct dirent, only as long as its name; RFC 0042 amendment
+#   27), so that a pointer to one does not have the type's bytes.
+#   function NAME : makes: the function makes the parts of its result from
+#   its arguments, one for one, or by the constructor they are given to
+#   (std::make_pair, std::make_unique); reads: a function template that
+#   takes what it is given by a forwarding reference, or by one that is not
+#   const, and changes nothing of it itself (std::format, std::ref, an
+#   algorithm of std::ranges that does not modify its range).
+#   reaches (RFC 0053, amendment 55): the function returns a place in the
+#   container, array or iterator it is given, another position, or a number,
+#   and makes, copies, compares and destroys no element (std::begin,
+#   std::next).
+#   swaps (RFC 0053, amendment 61): the function exchanges its two objects
+#   by the moves and the destructor of their class, and runs nothing else.
+#   RFC 0052, amendment 17. apart: a pointer that owns an object which
+#   stays where it is when the pointer is moved (std::unique_ptr).
+#   nullable (RFC 0053, amendment 51): an object that converts to false, or
+#   equals nullptr, holds nothing (std::unique_ptr, std::optional).
+#   values (RFC 0053, amendment 94): an object that holds objects of its type
+#   arguments, and nothing of another object that these do not (std::tuple);
+#   an iterator holds a place in its container.
+#   consumes (RFC 0052, amendment 21): an iterator that gives its elements
+#   to be moved from (std::move_iterator).
+#   deferred (RFC 0046, amendment 33): a tag with which a guard is made
+#   without taking its lock, which it takes later by locks(...), or by a
+#   function NAME : locks (std::lock); and one, or a time, with which it may
+#   take it or not. holds(...) (RFC 0046, amendment 37): the member functions
+#   of a guard that return whether it holds its lock, which some try to take
+#   first; its conversion to bool does too.
+#   moves(...): the member functions of a container that add elements or
+#   move them to other storage and destroy none, so that what a pointer in
+#   the container owns stays where it is (operator[] too).
+#   takes(...): those that make what they are given an element, always
+#   (push_back; not a map's insert, which destroys what it is given when the
+#   key is there). function NAME :
+#   moves: the function moves the elements of a range within it
+#   (std::sort); writes: it assigns or destroys what the elements of every
+#   range it is given own (std::remove, std::fill); fills: of the last range
+#   or iterator it is given alone, the output (std::copy). A function that
+#   is given a range by iterators and does neither changes nothing of it.
 #   Row clauses spawns (the C function starts a thread) and unshared (it
-#   keeps state of its own between calls) are RFC 0046's too. RFC 0051: the
+#   keeps state of its own between calls; unshared(NAME) says what to use in
+#   its place) are RFC 0046's too. RFC 0051: the
 #   row clause handler, the function registers code the system runs between
-#   any two instructions of the program (a signal handler), which a safe
-#   function does not call (but signal with SIG_IGN or SIG_DFL).
+#   any two instructions of the program (a signal handler); a safe function
+#   registers SIG_IGN, SIG_DFL, or a handler of its own file that does only
+#   what a handler may. function NAME : signal-safe (RFC 0051 amendment 26):
+#   a function of C or POSIX that a handler may call.
+#
+# LOCKS AND THREADS IN C (RFC 0067 section 1)
+#   entry    ::= 'type' NAME ':' ( 'lock' | 'shareable' | 'thread' ) ';'
+#   A type of the C library, by its typedef: a lock guards the struct it is a
+#   member of; several threads may use one shareable object; a thread is the
+#   handle of one. spawns(aH, aF, aG): the call starts a thread that calls aF
+#   with aG, and stores its handle in *aH. locks, trylocks (the result is zero
+#   if it did), unlocks, waits (it gives the lock back and takes it again) and
+#   makeslock (it initializes or destroys it): the lock that the argument
+#   points to; shared, several readers may hold it. joins and detaches: the
+#   thread whose handle the argument is; joins(aH, aR) stores the pointer that
+#   the thread's function returned in *aR. quits: the calling thread ends, and
+#   that is what its function returns. once: the first call with the object
+#   that the argument points to calls the row's function, and each other call
+#   returns after that did.
 #
 # CONTRACTS (RFC 0057)
 #   A safe function calls a function that no code WeaveC compiled defines
@@ -233,8 +351,7 @@
 # OVERLOADS
 #   A name may have several rows; a call uses the first whose arity it
 #   matches (a variadic row accepts more arguments), or else the first.
-#   Deliberately absent: ioctl (its third argument's layout depends on the
-#   request) and syscall. The buffers behind iovec and msghdr arrays are
+#   Deliberately absent: syscall (its arguments are what its number says). The buffers behind iovec and msghdr arrays are
 #   nested in the argument, where no term can name them.
 
 #============================================================================
@@ -271,22 +388,24 @@ _ZdaPv (none:null-ok:release) -> void wrapper(delete_array_at) \
 _ZdaPvm (none:null-ok:release, int) -> void \
     wrapper(delete_array_sized_at) typed(give, 2);
 
-posix_memalign (w:bytes(8):owner, int, int) -> int;
+posix_memalign (w:bytes(8):owner(== 0), int, int) -> int;
 # glibc: allocates the result of realpath(path, NULL) in one call.
 canonicalize_file_name (r:str:null-ok) -> ptr:owned;
 # What realpath writes (up to PATH_MAX bytes, at most one terminated path)
 # only the call knows: its wrapper writes through a buffer of its own.
-realpath (r:str:null-ok, w:null-ok) -> ptr wrapper(realpath) \
+realpath (r:str:null-ok, w:null-ok) -> ptr:of(a1):owned-if-null(a1) \
+    wrapper(realpath) \
     chk(__realpath_chk:0,1,size);
 
-strdup (r:str) -> ptr:owned;
-strndup (r:bytes(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> ptr:owned;
+strdup (r:str) -> ptr:owned typed(strdup_typed, 8);
+strndup (r:bytes(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> ptr:owned \
+    typed(strndup_typed, 8);
 
 wcsdup (r:str) -> ptr:owned wide;
 
-asprintf (w:bytes(8):owner, r:str, ...) -> int printf(1,2) \
+asprintf (w:bytes(8):owner(>= 0), r:str, ...) -> int printf(1,2) \
     chk(__asprintf_chk:0,_,1,2) wrapper(asprintf);
-vasprintf (w:bytes(8):owner, r:str, other) -> int printf(1,2) \
+vasprintf (w:bytes(8):owner(>= 0), r:str, other) -> int printf(1,2) \
     chk(__vasprintf_chk:0,_,1,2) wrapper(vasprintf);
 # The buffer is reallocated in place of the old one, and stays allocated
 # after a failed read: it is freed on every path.
@@ -296,10 +415,11 @@ getdelim (rw:null-ok:bytes(8):owner, rw:null-ok, int, rw) -> int \
 tempnam (r:str:null-ok, r:str:null-ok) -> ptr:owned;
 
 # getcwd(NULL, n) allocates (glibc, BSD, macOS).
-getcwd (w:null-ok:bytes(a1), int) -> ptr chk(__getcwd_chk:0,1,size);
+getcwd (w:null-ok:bytes(a1), int) -> ptr:of(a0):owned-if-null(a0) \
+    chk(__getcwd_chk:0,1,size);
 
 backtrace (w:bytes(a1*8), int) -> int;
-backtrace_symbols (r:bytes(a1*8), int) -> ptr;
+backtrace_symbols (r:bytes(a1*8), int) -> ptr:owned;
 backtrace_symbols_fd (r:bytes(a1*8), int, int) -> void;
 
 #============================================================================
@@ -307,52 +427,52 @@ backtrace_symbols_fd (r:bytes(a1*8), int, int) -> void;
 #============================================================================
 
 memcpy (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr disjoint(0,1,a2) chk(__builtin___memcpy_chk:0,1,2,size) \
+    ptr:is(a0) copies(a1) disjoint(0,1,a2) chk(__builtin___memcpy_chk:0,1,2,size) \
     chk(__memcpy_chk:0,1,2,size);
 memmove (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr chk(__builtin___memmove_chk:0,1,2,size) \
+    ptr:is(a0) copies(a1) chk(__builtin___memmove_chk:0,1,2,size) \
     chk(__memmove_chk:0,1,2,size);
-memset (w:bytes(a2):null-if-zero(a2), int, int) -> ptr fills(a1) \
+memset (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:is(a0) fills(a1) \
     chk(__builtin___memset_chk:0,1,2,size) chk(__memset_chk:0,1,2,size);
-memset_explicit (w:bytes(a2):null-if-zero(a2), int, int) -> ptr fills(a1);
+memset_explicit (w:bytes(a2):null-if-zero(a2), int, int) -> ptr:is(a0) fills(a1);
 memcmp (r:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
     int;
 # RFC 0038 section 2: memchr reads up to the match, or all n bytes.
-memchr (r:scan:bytes(a2):null-if-zero(a2), int, int) -> ptr;
-memrchr (r:bytes(a2):null-if-zero(a2), int, int) -> ptr;
+memchr (r:scan:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0);
+memrchr (r:bytes(a2):null-if-zero(a2), int, int) -> ptr:of(a0);
 # GNU: searches without a bound for a byte the caller promises is there.
-rawmemchr (r:scan, int) -> ptr;
+rawmemchr (r:scan, int) -> ptr:of(a0);
 memmem (r:bytes(a1):null-if-zero(a1), int, r:bytes(a3):null-if-zero(a3), int) \
-    -> ptr;
+    -> ptr:of(a0);
 mempcpy (w:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
-    ptr disjoint(0,1,a2) chk(__builtin___mempcpy_chk:0,1,2,size) \
+    ptr:of(a0) copies(a1) disjoint(0,1,a2) chk(__builtin___mempcpy_chk:0,1,2,size) \
     chk(__mempcpy_chk:0,1,2,size);
 # memccpy stops after the byte c; a NUL-terminated source bounds the read for
 # the common c == 0 use, and a source without c or NUL is read for n bytes.
 memccpy (w:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), \
-    r:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), int, int) -> ptr \
+    r:bytes(min(a3,strlen(a1)+1)):null-if-zero(a3), int, int) -> ptr:of(a0) \
     disjoint(0,1,min(a3,strlen(a1)+1)) \
     chk(__builtin___memccpy_chk:0,1,2,3,size);
-strcpy (w:bytes(strlen(a1)+1), r:str) -> ptr disjoint(0,1,strlen(a1)+1) \
+strcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:is(a0) disjoint(0,1,strlen(a1)+1) \
     wrapper(strcpy) chk(__builtin___strcpy_chk:0,1,size) \
     chk(__strcpy_chk:0,1,size);
 strncpy (w:bytes(a2):null-if-zero(a2), \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
     chk(__builtin___strncpy_chk:0,1,2,size) chk(__strncpy_chk:0,1,2,size);
-stpcpy (w:bytes(strlen(a1)+1), r:str) -> ptr disjoint(0,1,strlen(a1)+1) \
+stpcpy (w:bytes(strlen(a1)+1), r:str) -> ptr:of(a0) disjoint(0,1,strlen(a1)+1) \
     wrapper(stpcpy) chk(__builtin___stpcpy_chk:0,1,size) \
     chk(__stpcpy_chk:0,1,size) chk(__stpcpy:0,1);
 stpncpy (w:bytes(a2):null-if-zero(a2), \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     disjoint(0,1,min(a2,strlen(a1)+1)) \
     chk(__builtin___stpncpy_chk:0,1,2,size) chk(__stpncpy_chk:0,1,2,size) \
     chk(__stpncpy:0,1,2);
-strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr \
+strcat (rw:bytes(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:is(a0) \
     disjoint(0,1,strlen(a0)+strlen(a1)+1) wrapper(strcat) \
     chk(__builtin___strcat_chk:0,1,size) chk(__strcat_chk:0,1,size);
 strncat (rw:bytes(strlen(a0)+min(a2,strlen(a1))+1):str, \
-    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     disjoint(0,1,strlen(a0)+min(a2,strlen(a1))+1) \
     chk(__builtin___strncat_chk:0,1,2,size) chk(__strncat_chk:0,1,2,size);
 # BSD, glibc 2.38: the whole source is read to compute the result.
@@ -376,21 +496,21 @@ strverscmp (r:str, r:str) -> int;
 # RFC 0038 section 2: a search reads the string up to where it stopped (the
 # match, or the terminator when the result is null); strstr also reads the
 # needle's length from the match. strrchr reads the whole string.
-strchr (r:str:scan, int) -> ptr;
-strrchr (r:str, int) -> ptr;
-strchrnul (r:str:scan, int) -> ptr;
-strstr (r:scan(strlen(a1)), r:str) -> ptr;
-strcasestr (r:scan(strlen(a1)), r:str) -> ptr;
-strpbrk (r:scan, r:str) -> ptr;
+strchr (r:str:scan, int) -> ptr:of(a0);
+strrchr (r:str, int) -> ptr:of(a0);
+strchrnul (r:str:scan, int) -> ptr:of(a0);
+strstr (r:scan(strlen(a1)), r:str) -> ptr:of(a0);
+strcasestr (r:scan(strlen(a1)), r:str) -> ptr:of(a0);
+strpbrk (r:scan, r:str) -> ptr:of(a0);
 strspn (r:scan, r:str) -> int;
 strcspn (r:scan, r:str) -> int;
-strtok (rw:str:null-ok, r:str) -> ptr unshared;
-strtok_r (rw:str:null-ok, r:str, rw:bytes(8)) -> ptr chk(__strtok_r:0,1,2);
-strsep (rw, r:str) -> ptr;
+strtok (rw:str:null-ok, r:str) -> ptr:of(a0) unshared(strtok_r);
+strtok_r (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) chk(__strtok_r:0,1,2);
+strsep (rw, r:str) -> ptr:of(a0);
 # GNU: the message is in buf or in static storage. XSI: an int result.
 # RFC 0046 section 1: strerror's result is a buffer every caller shares.
-strerror (int) -> ptr unshared;
-strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> ptr;
+strerror (int) -> ptr:str unshared(strerror_r);
+strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> ptr:of(a1);
 strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> int;
 explicit_bzero (w:bytes(a1):null-if-zero(a1), int) -> void fills(0) \
     chk(__explicit_bzero_chk:0,1,size);
@@ -399,11 +519,11 @@ memset_s (w:bytes(min(a1,a3)):null-ok, int, int, int) -> int fills(a2);
 
 bzero (w:bytes(a1):null-if-zero(a1), int) -> void fills(0);
 bcopy (r:bytes(a2):null-if-zero(a2), w:bytes(a2):null-if-zero(a2), int) -> \
-    void;
+    void copies(a0);
 bcmp (r:bytes(a2):null-if-zero(a2), r:bytes(a2):null-if-zero(a2), int) -> \
     int chk(__memcmpeq:0,1,2);
-index (r:str:scan, int) -> ptr;
-rindex (r:str, int) -> ptr;
+index (r:str:scan, int) -> ptr:of(a0);
+rindex (r:str, int) -> ptr:of(a0);
 strcasecmp (r:str, r:str) -> int wrapper(strcasecmp);
 strncasecmp (r:bytes(min(a2,strlen(a0)+1)):null-if-zero(a2), \
     r:bytes(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> int \
@@ -417,12 +537,12 @@ strncasecmp_l (r:bytes(min(a2,strlen(a0)+1)):null-if-zero(a2), \
 # <stdio.h>
 #============================================================================
 
-fopen (r:str, r:str) -> ptr;
-fdopen (int, r:str) -> ptr;
-freopen (r:str:null-ok, r:str, rw) -> ptr;
-fmemopen (w:bytes(a1):null-ok, int, r:str) -> ptr;
-open_memstream (w:null-ok:bytes(8), w:null-ok) -> ptr;
-popen (r:str, r:str) -> ptr;
+fopen (r:str, r:str) -> ptr:owned(fclose);
+fdopen (int, r:str) -> ptr:owned(fclose);
+freopen (r:str:null-ok, r:str, rw) -> ptr:is(a2);
+fmemopen (w:bytes(a1):null-ok, int, r:str) -> ptr:owned(fclose);
+open_memstream (w:null-ok:bytes(8), w:null-ok) -> ptr:owned(fclose);
+popen (r:str, r:str) -> ptr:owned(pclose);
 fflush (rw:null-ok) -> int;
 fpurge (rw) -> int;
 # The stream keeps the buffer until it is closed or given another. setbuf's
@@ -453,11 +573,11 @@ ungetc (int, rw) -> int;
 fputc (int, rw) -> int;
 putc (int, rw) -> int;
 putc_unlocked (int, rw) -> int;
-fgets (w:bytes(a1):null-if-zero(a1), int, rw) -> ptr \
+fgets (w:bytes(a1):null-if-zero(a1), int, rw) -> ptr:of(a0) \
     chk(__fgets_chk:0,size,1,2);
 # gets has no bound: its wrapper checks each byte before it writes it (C11
 # removed gets).
-gets (w) -> ptr wrapper(gets) chk(__gets_chk:0,size);
+gets (w) -> ptr:of(a0) wrapper(gets) chk(__gets_chk:0,size);
 # BSD: the line is in the stream's buffer, not terminated.
 fgetln (rw, w) -> ptr;
 fread (w:bytes(a1*a2):null-if-zero(a1*a2), int, int, rw) -> int \
@@ -512,8 +632,8 @@ vsscanf (r:str, r:str, other) -> int scanf(1,2) wrapper(vsscanf) \
 remove (r:str) -> int;
 rename (r:str, r:str) -> int;
 renameat (int, r:str, int, r:str) -> int;
-tmpnam (w:null-ok) -> ptr unshared;
-ctermid (w:null-ok) -> ptr;
+tmpnam (w:null-ok) -> ptr:of(a0) unshared(mkstemp);
+ctermid (w:null-ok) -> ptr:of(a0);
 
 #============================================================================
 # <stdlib.h>, <inttypes.h>: conversions, environment, sorting, exit
@@ -525,39 +645,39 @@ atoll (r:str) -> int wrapper(atoll);
 atof (r:str) -> int wrapper(atof);
 # The end pointer points into the string; glibc renames the integer forms
 # for C23 semantics.
-strtol (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtol) \
+strtol (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtol) \
     chk(__isoc23_strtol:0,1,2);
-strtoll (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoll) \
+strtoll (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoll) \
     chk(__isoc23_strtoll:0,1,2);
-strtoul (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoul) \
+strtoul (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoul) \
     chk(__isoc23_strtoul:0,1,2);
-strtoull (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoull) \
+strtoull (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoull) \
     chk(__isoc23_strtoull:0,1,2);
-strtod (r:str, w:null-ok:bytes(8)) -> int wrapper(strtod);
-strtof (r:str, w:null-ok:bytes(8)) -> int wrapper(strtof);
-strtold (r:str, w:null-ok:bytes(8)) -> int wrapper(strtold);
+strtod (r:str, w:null-ok:bytes(8):into(a0)) -> int wrapper(strtod);
+strtof (r:str, w:null-ok:bytes(8):into(a0)) -> int wrapper(strtof);
+strtold (r:str, w:null-ok:bytes(8):into(a0)) -> int wrapper(strtold);
 # gcvt writes its digits into a buffer its caller gives without a size: its
 # wrapper writes them through one of its own.
 # An array field's limit too (RFC 0037 amendment 16).
-gcvt (other, int, w) -> ptr wrapper(gcvt, limit);
-getenv (r:str:null-ok) -> ptr;
+gcvt (other, int, w) -> ptr:of(a2) wrapper(gcvt, limit);
+getenv (r:str:null-ok) -> ptr:str;
 # RFC 0046 section 1: one generator every caller shares.
-rand () -> int unshared;
-secure_getenv (r:str) -> ptr;
+rand () -> int unshared(std::mt19937);
+secure_getenv (r:str) -> ptr:str;
 setenv (r:str:null-ok, r:str, int) -> int unshared;
 unsetenv (r:str:null-ok) -> int unshared;
 # The string itself becomes part of the environment.
 # The string becomes part of the environment.
 putenv (r:str:null-ok:kept) -> int unshared;
 system (r:str:null-ok) -> int;
-qsort (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn) -> void permutes;
+qsort (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn) -> void permutes(a2);
 # glibc (and C2y): compar(a, b, arg). BSD and macOS: compar(thunk, a, b).
 qsort_r (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn, none:null-ok) -> \
-    void permutes;
+    void permutes(a2);
 qsort_r (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, none:null-ok, fn) -> \
-    void permutes;
+    void permutes(a2);
 bsearch (none:null-ok, r:bytes(a2*a3):null-if-zero(a2*a3), int, int, fn) -> \
-    ptr;
+    ptr:of(a1);
 mblen (r:bytes(min(a1,strlen(a0)+1)):null-ok, int) -> int;
 mbtowc (w:null-ok, r:bytes(min(a2,strlen(a1)+1)):null-ok, int) -> int;
 wctomb (w:null-ok, int) -> int chk(__wctomb_chk:0,1,size);
@@ -571,8 +691,8 @@ wcstombs (w:bytes(a2):null-ok, r:str, int) -> int \
 mkstemp (rw:str) -> int;
 mkostemp (rw:str, int) -> int;
 mkstemps (rw:str, int) -> int;
-mkdtemp (rw:str) -> ptr;
-mktemp (rw:str) -> ptr;
+mkdtemp (rw:str) -> ptr:of(a0);
+mktemp (rw:str) -> ptr:of(a0);
 rand_r (rw) -> int;
 # The library keeps using the state array after the call.
 # The generator keeps the state array.
@@ -591,9 +711,9 @@ getloadavg (w:bytes(min(a1,3)*8):null-if-zero(a1), int) -> int;
 setprogname (r:str) -> void;
 ptsname_r (int, w:bytes(a2):null-ok, int) -> int;
 
-strtoimax (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoimax) \
+strtoimax (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoimax) \
     chk(__isoc23_strtoimax:0,1,2);
-strtoumax (r:str, w:null-ok:bytes(8), int) -> int wrapper(strtoumax) \
+strtoumax (r:str, w:null-ok:bytes(8):into(a0), int) -> int wrapper(strtoumax) \
     chk(__isoc23_strtoumax:0,1,2);
 
 #============================================================================
@@ -614,11 +734,33 @@ unlink (r:str) -> int;
 unlinkat (int, r:str, int) -> int;
 rmdir (r:str) -> int;
 chdir (r:str) -> int;
-getwd (w) -> ptr;
+getwd (w) -> ptr:of(a0);
 readlink (r:str, w:bytes(a2):null-if-zero(a2), int) -> int \
     chk(__readlink_chk:0,1,2,size);
 readlinkat (int, r:str, w:bytes(a3):null-if-zero(a3), int) -> int \
     chk(__readlinkat_chk:0,1,2,3,size);
+# <sys/xattr.h>: glibc's, then macOS's, which takes a position and options
+# and answers a null buffer with the size, whatever size it is given.
+getxattr (r:str, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+getxattr (r:str, r:str, w:bytes(a3):null-ok, int, int, int) -> int;
+lgetxattr (r:str, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+fgetxattr (int, r:str, w:bytes(a3):null-if-zero(a3), int) -> int;
+fgetxattr (int, r:str, w:bytes(a3):null-ok, int, int, int) -> int;
+setxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+setxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int, int) -> int;
+lsetxattr (r:str, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+fsetxattr (int, r:str, r:bytes(a3):null-if-zero(a3), int, int) -> int;
+fsetxattr (int, r:str, r:bytes(a3):null-if-zero(a3), int, int, int) -> int;
+listxattr (r:str, w:bytes(a2):null-if-zero(a2), int) -> int;
+listxattr (r:str, w:bytes(a2):null-ok, int, int) -> int;
+llistxattr (r:str, w:bytes(a2):null-if-zero(a2), int) -> int;
+flistxattr (int, w:bytes(a2):null-if-zero(a2), int) -> int;
+flistxattr (int, w:bytes(a2):null-ok, int, int) -> int;
+removexattr (r:str, r:str) -> int;
+removexattr (r:str, r:str, int) -> int;
+lremovexattr (r:str, r:str) -> int;
+fremovexattr (int, r:str) -> int;
+fremovexattr (int, r:str, int) -> int;
 symlink (r:str, r:str) -> int;
 symlinkat (r:str, int, r:str) -> int;
 link (r:str, r:str) -> int;
@@ -657,6 +799,21 @@ getopt_long (int, rw:bytes(a0*8), r:str, r:null-ok, w:null-ok) -> int;
 getopt_long_only (int, rw:bytes(a0*8), r:str, r:null-ok, w:null-ok) -> int;
 
 open (r:str, int, ...) -> int chk(__open_2:0,1);
+# F_GETLK, F_SETLK, F_SETLKW: 5 to 7 (Linux), 7 to 9 (Darwin); Linux's
+# F_OFD_GETLK, F_OFD_SETLK and F_OFD_SETLKW.
+fcntl (int, int, ...) -> int requests(a1, w 5: flock, 6: flock, w 7: flock, \
+    8: flock, 9: flock, w 36: flock, 37: flock, 38: flock);
+# TIOCGWINSZ and TIOCSWINSZ, FIONREAD, FIONBIO, TIOCGPGRP, TIOCSPGRP, TIOCOUTQ,
+# SIOCATMARK: each Linux's, then Darwin's. Then Linux's TIOCGSID, TIOCMGET,
+# TIOCMBIS, TIOCMBIC, TIOCMSET, TIOCGPTN and TIOCSPTLCK.
+ioctl (int, int, ...) -> int requests(a1, \
+    w 0x5413: winsize, w 0x40087468: winsize, \
+    0x5414: winsize, 0x80087467: winsize, \
+    w 0x541b: int, w 0x4004667f: int, 0x5421: int, 0x8004667e: int, \
+    w 0x540f: int, w 0x40047477: int, 0x5410: int, 0x80047476: int, \
+    w 0x5411: int, w 0x40047473: int, w 0x8905: int, w 0x40047307: int, \
+    w 0x5429: int, w 0x5415: int, 0x5416: int, 0x5417: int, 0x5418: int, \
+    w 0x80045430: int, 0x40045431: int);
 openat (int, r:str, int, ...) -> int chk(__openat_2:0,1,2);
 creat (r:str, int) -> int;
 
@@ -695,7 +852,7 @@ setitimer (int, r:null-ok, w:null-ok) -> int;
 # <dirent.h>, <time.h>, <sys/mman.h>, <dlfcn.h>
 #============================================================================
 
-opendir (r:str) -> ptr;
+opendir (r:str) -> ptr:owned(closedir);
 # The entry lives in the stream: closedir ends it.
 readdir (rw) -> ptr;
 readdir_r (rw, w, w:bytes(8)) -> int;
@@ -704,7 +861,7 @@ seekdir (rw, int) -> void;
 telldir (r) -> int;
 dirfd (r) -> int;
 # The array and each entry in it are the caller's to free.
-scandir (r:str, w:bytes(8), fn, fn) -> int;
+scandir (r:str, w:bytes(8):owner(>= 0), fn, fn) -> int;
 alphasort (r, r) -> int;
 versionsort (r, r) -> int;
 
@@ -712,18 +869,18 @@ time (w:null-ok) -> int;
 mktime (rw) -> int;
 timegm (rw) -> int;
 # asctime and ctime share one buffer, gmtime and localtime one struct tm.
-asctime (r) -> ptr unshared;
-ctime (r) -> ptr unshared;
-gmtime (r) -> ptr unshared;
-localtime (r) -> ptr unshared;
-asctime_r (r, w:bytes(26)) -> ptr;
-ctime_r (r, w:bytes(26)) -> ptr;
-gmtime_r (r, w) -> ptr wrapper(gmtime_r);
-localtime_r (r, w) -> ptr wrapper(localtime_r);
+asctime (r) -> ptr:str unshared(std::put_time);
+ctime (r) -> ptr:str unshared(std::put_time);
+gmtime (r) -> ptr unshared(gmtime_r);
+localtime (r) -> ptr unshared(localtime_r);
+asctime_r (r, w:bytes(26)) -> ptr:of(a1);
+ctime_r (r, w:bytes(26)) -> ptr:of(a1);
+gmtime_r (r, w) -> ptr:of(a1) wrapper(gmtime_r);
+localtime_r (r, w) -> ptr:of(a1) wrapper(localtime_r);
 strftime (w:bytes(a1):null-if-zero(a1), int, r:str, r) -> int;
 strftime_l (w:bytes(a1):null-if-zero(a1), int, r:str, r, none:null-ok) -> \
     int;
-strptime (r:str, r:str, w) -> ptr;
+strptime (r:str, r:str, w) -> ptr:of(a0);
 timespec_get (w, int) -> int;
 timespec_getres (w:null-ok, int) -> int;
 clock_gettime (int, w) -> int;
@@ -737,7 +894,8 @@ timer_settime (none:null-ok, int, r, w:null-ok) -> int;
 timer_gettime (none:null-ok, w) -> int;
 
 # mmap fails with MAP_FAILED, not null.
-mmap (none:null-ok, int, int, int, int, int) -> ptr wrapper(mmap);
+mmap (none:null-ok, int, int, int, int, int) -> ptr:owned(munmap) \
+    wrapper(mmap);
 # munmap may unmap part of a mapping (a guard page): RFC 0034 section 6.3.
 munmap (none:null-ok:release, int) -> int wrapper(munmap);
 mincore (none:null-ok, int, w:null-if-zero(a1)) -> int;
@@ -756,18 +914,18 @@ dladdr (none:null-ok, w) -> int;
 
 # The non-reentrant lookups return static storage that the next lookup of
 # the same database overwrites, and glibc may reallocate it.
-getpwnam (r:str) -> ptr unshared;
+getpwnam (r:str) -> ptr unshared(getpwnam_r);
 getpwnam_r (r:str, w, w:bytes(a3), int, w:bytes(8)) -> int;
 getpwuid_r (int, w, w:bytes(a3), int, w:bytes(8)) -> int;
 
-getgrnam (r:str) -> ptr unshared;
+getgrnam (r:str) -> ptr unshared(getgrnam_r);
 getgrnam_r (r:str, w, w:bytes(a3), int, w:bytes(8)) -> int;
 getgrgid_r (int, w, w:bytes(a3), int, w:bytes(8)) -> int;
 setgroups (int, r:bytes(a0*4):null-if-zero(a0)) -> int;
 initgroups (r:str, int) -> int;
 
 # The previous result's storage is freed by glibc when the locale changes.
-setlocale (int, r:str:null-ok) -> ptr unshared;
+setlocale (int, r:str:null-ok) -> ptr:str unshared(std::locale::global);
 # The base locale is reused for the result, or freed, on success only.
 newlocale (int, r:str:null-ok, none:null-ok:realloc) -> ptr;
 
@@ -777,8 +935,8 @@ iconv (none, rw:null-ok, rw:null-ok, rw:null-ok, rw:null-ok) -> int;
 
 # POSIX basename and dirname may modify the path; glibc's libgen.h renames
 # basename to __xpg_basename.
-basename (rw:str:null-ok) -> ptr chk(__xpg_basename:0);
-dirname (rw:str:null-ok) -> ptr;
+basename (rw:str:null-ok) -> ptr:of(a0) chk(__xpg_basename:0);
+dirname (rw:str:null-ok) -> ptr:of(a0);
 
 regcomp (w, r:str, int) -> int;
 regexec (r, r:str, int, w:bytes(a2*8):null-ok, int) -> int;
@@ -830,9 +988,23 @@ cfsetospeed (w, int) -> int;
 # Threads, signals, non-local jumps (sections 5.3, 5.4)
 #============================================================================
 
+type pthread_mutex_t : lock;
+type pthread_rwlock_t : lock;
+type pthread_spinlock_t : lock;
+type mtx_t : lock;
+type pthread_cond_t : shareable;
+type pthread_barrier_t : shareable;
+type pthread_once_t : shareable;
+type cnd_t : shareable;
+type once_flag : shareable;
+type sem_t : shareable;
+# (Each call locks the stream.)
+type FILE : shareable;
+type pthread_t : thread;
+type thrd_t : thread;
 # pthread_t, thrd_t: an integer on glibc, a pointer on macOS ('other').
-pthread_create (w, r:null-ok, fn, none:null-ok) -> int spawns;
-pthread_join (other, w:null-ok) -> int;
+pthread_create (w, r:null-ok, fn, none:null-ok) -> int spawns(a0, a2, a3);
+pthread_join (other, w:null-ok) -> int joins(a0, a1);
 pthread_setcancelstate (int, w:null-ok) -> int;
 pthread_setcanceltype (int, w:null-ok) -> int;
 pthread_attr_init (w) -> int;
@@ -843,12 +1015,12 @@ pthread_attr_setstacksize (rw, int) -> int;
 pthread_attr_getstacksize (r, w) -> int;
 # The thread runs on the caller's stack memory.
 pthread_attr_setstack (rw, none, int) -> int;
-pthread_mutex_init (w, r:null-ok) -> int;
-pthread_mutex_destroy (rw) -> int;
-pthread_mutex_lock (rw) -> int;
-pthread_mutex_trylock (rw) -> int;
-pthread_mutex_timedlock (rw, r) -> int;
-pthread_mutex_unlock (rw) -> int;
+pthread_mutex_init (w, r:null-ok) -> int makeslock(a0);
+pthread_mutex_destroy (rw) -> int makeslock(a0);
+pthread_mutex_lock (rw) -> int locks(a0);
+pthread_mutex_trylock (rw) -> int trylocks(a0);
+pthread_mutex_timedlock (rw, r) -> int trylocks(a0);
+pthread_mutex_unlock (rw) -> int unlocks(a0);
 pthread_mutexattr_init (w) -> int;
 pthread_mutexattr_destroy (rw) -> int;
 pthread_mutexattr_settype (rw, int) -> int;
@@ -856,29 +1028,29 @@ pthread_mutexattr_gettype (r, w) -> int;
 pthread_mutexattr_setpshared (rw, int) -> int;
 pthread_cond_init (w, r:null-ok) -> int;
 pthread_cond_destroy (rw) -> int;
-pthread_cond_wait (rw, rw) -> int;
-pthread_cond_timedwait (rw, rw, r:null-ok) -> int;
+pthread_cond_wait (rw, rw) -> int waits(a1);
+pthread_cond_timedwait (rw, rw, r:null-ok) -> int waits(a1);
 pthread_cond_signal (rw) -> int;
 pthread_cond_broadcast (rw) -> int;
 pthread_condattr_init (w) -> int;
 pthread_condattr_destroy (rw) -> int;
 pthread_condattr_setclock (rw, int) -> int;
-pthread_rwlock_init (w, r:null-ok) -> int;
-pthread_rwlock_destroy (rw) -> int;
-pthread_rwlock_rdlock (rw) -> int;
-pthread_rwlock_wrlock (rw) -> int;
-pthread_rwlock_tryrdlock (rw) -> int;
-pthread_rwlock_trywrlock (rw) -> int;
-pthread_rwlock_unlock (rw) -> int;
-pthread_spin_init (w, int) -> int;
-pthread_spin_destroy (rw) -> int;
-pthread_spin_lock (rw) -> int;
-pthread_spin_trylock (rw) -> int;
-pthread_spin_unlock (rw) -> int;
+pthread_rwlock_init (w, r:null-ok) -> int makeslock(a0);
+pthread_rwlock_destroy (rw) -> int makeslock(a0);
+pthread_rwlock_rdlock (rw) -> int locks(a0, shared);
+pthread_rwlock_wrlock (rw) -> int locks(a0);
+pthread_rwlock_tryrdlock (rw) -> int trylocks(a0, shared);
+pthread_rwlock_trywrlock (rw) -> int trylocks(a0);
+pthread_rwlock_unlock (rw) -> int unlocks(a0);
+pthread_spin_init (w, int) -> int makeslock(a0);
+pthread_spin_destroy (rw) -> int makeslock(a0);
+pthread_spin_lock (rw) -> int locks(a0);
+pthread_spin_trylock (rw) -> int trylocks(a0);
+pthread_spin_unlock (rw) -> int unlocks(a0);
 pthread_barrier_init (w, r:null-ok, int) -> int;
 pthread_barrier_wait (rw) -> int;
 pthread_barrier_destroy (rw) -> int;
-pthread_once (rw, fn) -> int;
+pthread_once (rw, fn) -> int once(a0);
 # Destructors run at thread exit, concurrently with other threads.
 pthread_key_create (w, fn) -> int;
 pthread_sigmask (int, r:null-ok, w:null-ok) -> int;
@@ -887,28 +1059,28 @@ pthread_setname_np (other, r:str) -> int;
 pthread_setname_np (r:str) -> int;
 pthread_getname_np (other, w:bytes(a2), int) -> int;
 
-thrd_create (w, fn, none:null-ok) -> int spawns;
+thrd_create (w, fn, none:null-ok) -> int spawns(a0, a1, a2);
 # libdispatch (Darwin): the queue and the block or context are not read here.
 dispatch_async (none, none) -> void spawns;
 dispatch_async_f (none, none:null-ok, fn) -> void spawns;
 dispatch_apply (int, none, none) -> void spawns;
 dispatch_apply_f (int, none, none:null-ok, fn) -> void spawns;
-thrd_join (other, w:null-ok) -> int;
+thrd_join (other, w:null-ok) -> int joins(a0);
 thrd_sleep (r, w:null-ok) -> int;
-mtx_init (w, int) -> int;
-mtx_lock (rw) -> int;
-mtx_trylock (rw) -> int;
-mtx_timedlock (rw, r) -> int;
-mtx_unlock (rw) -> int;
-mtx_destroy (rw) -> void;
+mtx_init (w, int) -> int makeslock(a0);
+mtx_lock (rw) -> int locks(a0);
+mtx_trylock (rw) -> int trylocks(a0);
+mtx_timedlock (rw, r) -> int trylocks(a0);
+mtx_unlock (rw) -> int unlocks(a0);
+mtx_destroy (rw) -> void makeslock(a0);
 cnd_init (w) -> int;
 cnd_signal (rw) -> int;
 cnd_broadcast (rw) -> int;
-cnd_wait (rw, rw) -> int;
-cnd_timedwait (rw, rw, r) -> int;
+cnd_wait (rw, rw) -> int waits(a1);
+cnd_timedwait (rw, rw, r) -> int waits(a1);
 cnd_destroy (rw) -> void;
 tss_create (w, fn) -> int;
-call_once (rw, fn) -> void;
+call_once (rw, fn) -> void once(a0);
 
 sigaction (int, r:null-ok, w:null-ok) -> int handler;
 signal (int, none:null-ok) -> ptr handler;
@@ -920,6 +1092,56 @@ sigfillset (w) -> int;
 sigaddset (rw, int) -> int;
 sigdelset (rw, int) -> int;
 sigismember (r, int) -> int;
+
+# What POSIX.1-2008 lets a signal handler call (its section 2.4.3), and where
+# errno is.
+function _exit : signal-safe;
+function _Exit : signal-safe;
+function abort : signal-safe;
+function alarm : signal-safe;
+function clock_gettime : signal-safe;
+function close : signal-safe;
+function dup : signal-safe;
+function dup2 : signal-safe;
+function fsync : signal-safe;
+function ftruncate : signal-safe;
+function getpid : signal-safe;
+function getppid : signal-safe;
+function getpgrp : signal-safe;
+function kill : signal-safe;
+function lseek : signal-safe;
+function pause : signal-safe;
+function pipe : signal-safe;
+function poll : signal-safe;
+function pthread_kill : signal-safe;
+function pthread_self : signal-safe;
+function pthread_sigmask : signal-safe;
+function raise : signal-safe;
+function read : signal-safe;
+function recv : signal-safe;
+function sem_post : signal-safe;
+function send : signal-safe;
+function sigaction : signal-safe;
+function sigaddset : signal-safe;
+function sigdelset : signal-safe;
+function sigemptyset : signal-safe;
+function sigfillset : signal-safe;
+function sigismember : signal-safe;
+function signal : signal-safe;
+function sigprocmask : signal-safe;
+function sleep : signal-safe;
+function strlen : signal-safe;
+function tcflush : signal-safe;
+function tcgetattr : signal-safe;
+function tcsetattr : signal-safe;
+function time : signal-safe;
+function unlink : signal-safe;
+function wait : signal-safe;
+function waitpid : signal-safe;
+function write : signal-safe;
+function __errno_location : signal-safe;
+function __error : signal-safe;
+
 sigprocmask (int, r:null-ok, w:null-ok) -> int;
 sigsuspend (r) -> int;
 sigwait (r, w) -> int;
@@ -954,8 +1176,8 @@ tsearch (none:null-ok:kept, rw:null-ok, fn) -> ptr;
 tfind (none:null-ok, r:null-ok, fn) -> ptr;
 tdelete (none:null-ok, rw:null-ok, fn) -> ptr;
 # The element count is behind a pointer, which no term can read.
-lfind (none:null-ok, r:null-ok, rw, int, fn) -> ptr;
-lsearch (none:null-ok, rw, rw, int, fn) -> ptr;
+lfind (none:null-ok, r:null-ok, rw, int, fn) -> ptr:of(a1);
+lsearch (none:null-ok, rw, rw, int, fn) -> ptr:of(a1);
 
 ftw (r:str, fn, int) -> int;
 nftw (r:str, fn, int, int) -> int;
@@ -994,7 +1216,7 @@ socketpair (int, int, int, w:bytes(8)) -> int;
 bind (int, r:bytes(a2):null-if-zero(a2), int) -> int;
 connect (int, r:bytes(a2):null-if-zero(a2), int) -> int;
 accept (int, w:null-ok, rw:null-ok) -> int wrapper(accept);
-accept4 (int, w:null-ok, rw:null-ok, int) -> int;
+accept4 (int, w:bytes(*a2):null-ok, rw:bytes(4):null-ok, int) -> int;
 send (int, r:bytes(a2):null-if-zero(a2), int, int) -> int;
 sendto (int, r:bytes(a2):null-if-zero(a2), int, int, r:bytes(a5):null-ok, \
     int) -> int;
@@ -1011,28 +1233,29 @@ setsockopt (int, int, int, r:bytes(a4):null-ok, int) -> int;
 getsockname (int, w, rw) -> int wrapper(getsockname);
 getpeername (int, w, rw) -> int wrapper(getpeername);
 
-getaddrinfo (r:str:null-ok, r:str:null-ok, r:null-ok, w:bytes(8)) -> int;
+getaddrinfo (r:str:null-ok, r:str:null-ok, r:null-ok, \
+    w:bytes(8):owner(== 0, freeaddrinfo)) -> int;
 getnameinfo (r:bytes(a1):null-ok, int, w:bytes(a3):null-ok, int, \
     w:bytes(a5):null-ok, int, int) -> int;
-gethostbyname (r:str) -> ptr unshared;
-gethostbyname2 (r:str, int) -> ptr unshared;
-gethostbyaddr (r:bytes(a1), int, int) -> ptr unshared;
-getservbyname (r:str, r:str:null-ok) -> ptr unshared;
+gethostbyname (r:str) -> ptr unshared(getaddrinfo);
+gethostbyname2 (r:str, int) -> ptr unshared(getaddrinfo);
+gethostbyaddr (r:bytes(a1), int, int) -> ptr unshared(getnameinfo);
+getservbyname (r:str, r:str:null-ok) -> ptr unshared(getaddrinfo);
 getservbyport (int, r:str:null-ok) -> ptr;
 getprotobyname (r:str) -> ptr;
 herror (r:str:null-ok) -> void;
 
 # The address size depends on the family (4 or 16 bytes): one element.
-inet_ntop (int, r, w:bytes(a3), int) -> ptr wrapper(inet_ntop);
+inet_ntop (int, r, w:bytes(a3), int) -> ptr:of(a2) wrapper(inet_ntop);
 inet_pton (int, r:str, w) -> int wrapper(inet_pton);
 inet_addr (r:str) -> int;
 inet_aton (r:str, w:null-ok) -> int;
 inet_network (r:str) -> int;
 
-getifaddrs (w:bytes(8)) -> int;
+getifaddrs (w:bytes(8):owner(== 0, freeifaddrs)) -> int;
 
 if_nametoindex (r:str) -> int;
-if_indextoname (int, w) -> ptr wrapper(if_indextoname);
+if_indextoname (int, w) -> ptr:of(a1) wrapper(if_indextoname);
 
 # The wrappers check the iovec array and the buffers it names (RFC 0037
 # section 5).
@@ -1059,8 +1282,8 @@ sysctlbyname (r:str, w:null-ok, rw:null-ok, r:null-ok, int) -> int \
     wrapper(sysctlbyname);
 # Darwin.
 sysctl (r, int, w:null-ok, rw:null-ok, r:null-ok, int) -> int wrapper(sysctl);
-basename_r (r:str:null-ok, w) -> ptr wrapper(basename_r);
-dirname_r (r:str:null-ok, w) -> ptr wrapper(dirname_r);
+basename_r (r:str:null-ok, w) -> ptr:of(a1) wrapper(basename_r);
+dirname_r (r:str:null-ok, w) -> ptr:of(a1) wrapper(dirname_r);
 sprintf_l (w, none:null-ok, r:str, ...) -> int printf(2,3) wrapper(sprintf_l);
 snprintf_l (w:bytes(a1):null-if-zero(a1), int, none:null-ok, r:str, ...) -> \
     int printf(3,4) wrapper(snprintf_l);
@@ -1100,18 +1323,18 @@ fts_set (rw, rw, int) -> int;
 wcslen (r:str) -> int:value(strlen(a0)) wide;
 wcsnlen (r:count(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> \
     int:value(min(a1,strlen(a0))) wide;
-wcscpy (w:count(strlen(a1)+1), r:str) -> ptr chk(__wcscpy_chk:0,1,size) wide;
+wcscpy (w:count(strlen(a1)+1), r:str) -> ptr:is(a0) chk(__wcscpy_chk:0,1,size) wide;
 wcsncpy (w:count(a2):null-if-zero(a2), \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     chk(__wcsncpy_chk:0,1,2,size) wide;
-wcpcpy (w:count(strlen(a1)+1), r:str) -> ptr chk(__wcpcpy_chk:0,1,size) wide;
+wcpcpy (w:count(strlen(a1)+1), r:str) -> ptr:of(a0) chk(__wcpcpy_chk:0,1,size) wide;
 wcpncpy (w:count(a2):null-if-zero(a2), \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:of(a0) \
     chk(__wcpncpy_chk:0,1,2,size) wide;
-wcscat (rw:count(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr \
+wcscat (rw:count(strlen(a0)+strlen(a1)+1):str, r:str) -> ptr:is(a0) \
     chk(__wcscat_chk:0,1,size) wide;
 wcsncat (rw:count(strlen(a0)+min(a2,strlen(a1))+1):str, \
-    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr \
+    r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> ptr:is(a0) \
     chk(__wcsncat_chk:0,1,2,size) wide;
 wcscmp (r:str, r:str) -> int wide;
 wcsncmp (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
@@ -1121,36 +1344,36 @@ wcsncasecmp (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
     r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int) -> int wide;
 wcscoll (r:str, r:str) -> int wide;
 wcsxfrm (w:count(a2):null-if-zero(a2), r:str, int) -> int wide;
-wcschr (r:str:scan, int) -> ptr wide;
-wcsrchr (r:str, int) -> ptr wide;
-wcsstr (r:scan(strlen(a1)), r:str) -> ptr wide;
-wcspbrk (r:scan, r:str) -> ptr wide;
+wcschr (r:str:scan, int) -> ptr:of(a0) wide;
+wcsrchr (r:str, int) -> ptr:of(a0) wide;
+wcsstr (r:scan(strlen(a1)), r:str) -> ptr:of(a0) wide;
+wcspbrk (r:scan, r:str) -> ptr:of(a0) wide;
 wcsspn (r:scan, r:str) -> int wide;
 wcscspn (r:scan, r:str) -> int wide;
-wcstok (rw:str:null-ok, r:str, rw:bytes(8)) -> ptr wide;
+wcstok (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) wide;
 wcswidth (r:count(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> int wide;
 wmemcpy (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr chk(__wmemcpy_chk:0,1,2,size) wide;
+    ptr:is(a0) chk(__wmemcpy_chk:0,1,2,size) wide;
 wmemmove (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr chk(__wmemmove_chk:0,1,2,size) wide;
-wmemset (w:count(a2):null-if-zero(a2), int, int) -> ptr \
+    ptr:is(a0) chk(__wmemmove_chk:0,1,2,size) wide;
+wmemset (w:count(a2):null-if-zero(a2), int, int) -> ptr:is(a0) \
     chk(__wmemset_chk:0,1,2,size) wide;
 wmemcmp (r:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
     int wide;
-wmemchr (r:scan:count(a2):null-if-zero(a2), int, int) -> ptr wide;
+wmemchr (r:scan:count(a2):null-if-zero(a2), int, int) -> ptr:of(a0) wide;
 wmempcpy (w:count(a2):null-if-zero(a2), r:count(a2):null-if-zero(a2), int) -> \
-    ptr chk(__wmempcpy_chk:0,1,2,size) wide;
-wcstol (r:str, w:null-ok:bytes(8), int) -> int chk(__isoc23_wcstol:0,1,2) \
+    ptr:of(a0) chk(__wmempcpy_chk:0,1,2,size) wide;
+wcstol (r:str, w:null-ok:bytes(8):into(a0), int) -> int chk(__isoc23_wcstol:0,1,2) \
     wide;
-wcstoll (r:str, w:null-ok:bytes(8), int) -> int chk(__isoc23_wcstoll:0,1,2) \
+wcstoll (r:str, w:null-ok:bytes(8):into(a0), int) -> int chk(__isoc23_wcstoll:0,1,2) \
     wide;
-wcstoul (r:str, w:null-ok:bytes(8), int) -> int chk(__isoc23_wcstoul:0,1,2) \
+wcstoul (r:str, w:null-ok:bytes(8):into(a0), int) -> int chk(__isoc23_wcstoul:0,1,2) \
     wide;
-wcstoull (r:str, w:null-ok:bytes(8), int) -> int chk(__isoc23_wcstoull:0,1,2) \
+wcstoull (r:str, w:null-ok:bytes(8):into(a0), int) -> int chk(__isoc23_wcstoull:0,1,2) \
     wide;
-wcstod (r:str, w:null-ok:bytes(8)) -> int wide;
-wcstof (r:str, w:null-ok:bytes(8)) -> int wide;
-wcstold (r:str, w:null-ok:bytes(8)) -> int wide;
+wcstod (r:str, w:null-ok:bytes(8):into(a0)) -> int wide;
+wcstof (r:str, w:null-ok:bytes(8):into(a0)) -> int wide;
+wcstold (r:str, w:null-ok:bytes(8):into(a0)) -> int wide;
 mbsinit (r:null-ok) -> int wide;
 # Their strings are multibyte (narrow): not 'wide' (RFC 0037 §5 scans wide
 # strings in elements).
@@ -1173,7 +1396,7 @@ getwc (rw) -> int wide;
 fputwc (int, rw) -> int wide;
 putwc (int, rw) -> int wide;
 ungetwc (int, rw) -> int wide;
-fgetws (w:count(a1):null-if-zero(a1), int, rw) -> ptr \
+fgetws (w:count(a1):null-if-zero(a1), int, rw) -> ptr:of(a0) \
     chk(__fgetws_chk:0,size,1,2) wide;
 fputws (r:str, rw) -> int wide;
 fwide (rw, int) -> int wide;
@@ -1242,9 +1465,9 @@ lgamma_r (other, w) -> int;
 
 # <stdio.h>. Darwin's getc and putc call __srget and __swbuf, glibc's
 # __uflow and __overflow.
-fclose (handle) -> int;
-pclose (handle) -> int;
-tmpfile () -> ptr;
+fclose (handle:release) -> int;
+pclose (handle:release) -> int;
+tmpfile () -> ptr:owned(fclose);
 __srget (handle) -> int;
 __swbuf (int, handle) -> int;
 __svfscanf (handle, r:str, other) -> int scanf(1,2);
@@ -1254,15 +1477,15 @@ __overflow (handle, int) -> int;
 # <stdlib.h>, <unistd.h>, <string.h>, <malloc.h>
 atexit (fn) -> int;
 at_quick_exit (fn) -> int;
-ecvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared;
-fcvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared;
-l64a (int) -> ptr:str unshared;
-ptsname (int) -> ptr:str unshared;
+ecvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared(std::to_chars);
+fcvt (other, int, w:bytes(4), w:bytes(4)) -> ptr:str unshared(std::to_chars);
+l64a (int) -> ptr:str unshared(std::to_chars);
+ptsname (int) -> ptr:str unshared(ptsname_r);
 setkey (r:bytes(64)) -> void unshared;
 encrypt (rw:bytes(64), int) -> void unshared;
 crypt (r:str, r:str) -> ptr:str unshared;
-getlogin () -> ptr:str unshared;
-ttyname (int) -> ptr:str unshared;
+getlogin () -> ptr:str unshared(getlogin_r);
+ttyname (int) -> ptr:str unshared(ttyname_r);
 strsignal (int) -> ptr:str unshared;
 strerror_l (int, handle) -> ptr:str;
 strfromd (w:bytes(a1):null-if-zero(a1), int, r:str, other) -> int;
@@ -1273,12 +1496,13 @@ pvalloc (int) -> ptr:owned;
 malloc_usable_size (handle) -> int;
 malloc_info (int, handle) -> int;
 
-# errno, and glibc's tables of <ctype.h>.
+# errno, and glibc's tables of <ctype.h>, of 2 and of 4 bytes for each of
+# -128 to 255.
 __error () -> ptr;
 __errno_location () -> ptr;
-__ctype_b_loc () -> ptr;
-__ctype_tolower_loc () -> ptr;
-__ctype_toupper_loc () -> ptr;
+__ctype_b_loc () -> ptr:table(256, 512);
+__ctype_tolower_loc () -> ptr:table(512, 1024);
+__ctype_toupper_loc () -> ptr:table(512, 1024);
 
 # <setjmp.h>: glibc's setjmp is _setjmp, its sigsetjmp __sigsetjmp.
 setjmp (w) -> int;
@@ -1304,11 +1528,11 @@ canonicalizef (w, r) -> int;
 canonicalizel (w, r) -> int;
 
 # <locale.h>, <langinfo.h>, <nl_types.h>: a locale_t is a handle.
-localeconv () -> ptr unshared;
+localeconv () -> ptr unshared(std::numpunct);
 duplocale (handle) -> ptr;
 freelocale (handle) -> int;
 uselocale (handle) -> ptr;
-nl_langinfo (int) -> ptr:str unshared;
+nl_langinfo (int) -> ptr:str unshared(nl_langinfo_l);
 nl_langinfo_l (int, handle) -> ptr:str;
 catopen (r:str, int) -> ptr;
 catgets (handle, int, int, r:str) -> ptr:str;
@@ -1356,15 +1580,15 @@ wcsncasecmp_l (r:count(min(a2,strlen(a0)+1)):null-if-zero(a2), \
     r:count(min(a2,strlen(a1)+1)):null-if-zero(a2), int, handle) -> int wide;
 wcscoll_l (r:str, r:str, handle) -> int wide;
 wcsxfrm_l (w:count(a2):null-if-zero(a2), r:str, int, handle) -> int wide;
-wcswcs (r:scan(strlen(a1)), r:str) -> ptr wide;
-wcstoimax (r:str, w:null-ok:bytes(8), int) -> int \
+wcswcs (r:scan(strlen(a1)), r:str) -> ptr:of(a0) wide;
+wcstoimax (r:str, w:null-ok:bytes(8):into(a0), int) -> int \
     chk(__isoc23_wcstoimax:0,1,2) wide;
-wcstoumax (r:str, w:null-ok:bytes(8), int) -> int \
+wcstoumax (r:str, w:null-ok:bytes(8):into(a0), int) -> int \
     chk(__isoc23_wcstoumax:0,1,2) wide;
 
 # <dirent.h>, <dlfcn.h>, <sys/mman.h>, <iconv.h>, <time.h>, <sys/times.h>
-closedir (handle) -> int;
-fdopendir (int) -> ptr;
+closedir (handle:release) -> int;
+fdopendir (int) -> ptr:owned(closedir);
 dlclose (handle) -> int;
 dlerror () -> ptr:str unshared;
 mlock (handle, int) -> int;
@@ -1373,7 +1597,7 @@ mprotect (handle, int, int) -> int;
 msync (handle, int, int) -> int;
 posix_madvise (handle, int, int) -> int;
 iconv_close (handle) -> int;
-getdate (r:str) -> ptr unshared;
+getdate (r:str) -> ptr unshared(std::get_time);
 times (w:null-ok) -> int;
 clock_getcpuclockid (int, w:bytes(4)) -> int;
 timer_delete (handle) -> int;
@@ -1381,10 +1605,10 @@ timer_getoverrun (handle) -> int;
 
 # <pwd.h>, <grp.h>, <netdb.h>, <arpa/inet.h>, <net/if.h>, <ifaddrs.h>
 getpwent () -> ptr unshared;
-getpwuid (int) -> ptr unshared;
+getpwuid (int) -> ptr unshared(getpwuid_r);
 getgrent () -> ptr unshared;
-getgrgid (int) -> ptr unshared;
-freeaddrinfo (handle) -> void;
+getgrgid (int) -> ptr unshared(getgrgid_r);
+freeaddrinfo (handle:release) -> void;
 gai_strerror (int) -> ptr:str;
 gethostent () -> ptr unshared;
 getnetbyaddr (int, int) -> ptr unshared;
@@ -1393,24 +1617,24 @@ getnetent () -> ptr unshared;
 getprotobynumber (int) -> ptr unshared;
 getprotoent () -> ptr unshared;
 getservent () -> ptr unshared;
-inet_ntoa (other) -> ptr:str unshared;
-if_nameindex () -> ptr;
-if_freenameindex (handle) -> void;
-freeifaddrs (handle) -> void;
+inet_ntoa (other) -> ptr:str unshared(inet_ntop);
+if_nameindex () -> ptr:owned(if_freenameindex);
+if_freenameindex (handle:release) -> void;
+freeifaddrs (handle:release) -> void;
 getifmaddrs (w:bytes(8)) -> int;
 freeifmaddrs (handle) -> void;
 # CMSG_NXTHDR.
-__cmsg_nxthdr (r, r) -> ptr;
+__cmsg_nxthdr (r, r) -> ptr:of(a0);
 
 # <search.h>: insque links the element it is given into the caller's list.
-hsearch (other, int) -> ptr unshared;
+hsearch (other, int) -> ptr unshared(std::unordered_map);
 insque (handle:kept, handle) -> void;
 remque (handle) -> void;
 twalk (handle, fn) -> void;
 
 # <glob.h>, <dirent.h>: Darwin's forms that take blocks.
 glob_b (r:str, int, fn, rw) -> int;
-scandir_b (r:str, w:bytes(8), fn, fn) -> int;
+scandir_b (r:str, w:bytes(8):owner(>= 0), fn, fn) -> int;
 
 # <err.h>, <execinfo.h>, <sys/select.h>: Darwin's.
 errc (int, int, r:str:null-ok, ...) -> void printf(2,3) exits;
@@ -1460,10 +1684,10 @@ posix_spawnattr_setschedpolicy (rw, int) -> int;
 # thread.
 pthread_self () -> int;
 pthread_equal (other, other) -> int;
-pthread_detach (other) -> int;
+pthread_detach (other) -> int detaches(a0);
 pthread_cancel (other) -> int;
 pthread_kill (other, int) -> int;
-pthread_exit (handle:kept) -> void;
+pthread_exit (handle:kept) -> void quits(a0);
 pthread_getspecific (int) -> ptr;
 pthread_setspecific (int, handle:kept) -> int;
 tss_get (int) -> ptr;
@@ -1500,8 +1724,8 @@ pthread_mutexattr_setprioceiling (rw, int) -> int;
 pthread_mutexattr_setprotocol (rw, int) -> int;
 pthread_mutexattr_setrobust (rw, int) -> int;
 pthread_mutexattr_setpolicy_np (rw, int) -> int;
-pthread_rwlock_timedrdlock (rw, r) -> int;
-pthread_rwlock_timedwrlock (rw, r) -> int;
+pthread_rwlock_timedrdlock (rw, r) -> int trylocks(a0, shared);
+pthread_rwlock_timedwrlock (rw, r) -> int trylocks(a0);
 pthread_rwlockattr_init (w) -> int;
 pthread_rwlockattr_destroy (rw) -> int;
 pthread_rwlockattr_getpshared (r, w:bytes(4)) -> int;
@@ -1771,22 +1995,30 @@ class std::jthread : erased, thread, joins(join), detaches(detach);
 #============================================================================
 
 class std::basic_string : resets(clear, assign);
-class std::vector : resets(clear, assign), makes(emplace_back);
-class std::deque : resets(clear, assign), makes(emplace_back, emplace_front);
-class std::list : resets(clear, assign), makes(emplace_back, emplace_front);
-class std::forward_list : resets(clear, assign), makes(emplace_front);
-class std::map : resets(clear), makes(emplace, try_emplace);
-class std::multimap : resets(clear);
-class std::set : resets(clear);
-class std::multiset : resets(clear);
-class std::unordered_map : resets(clear), makes(emplace, try_emplace);
-class std::unordered_multimap : resets(clear);
-class std::unordered_set : resets(clear);
-class std::unordered_multiset : resets(clear);
-class std::unique_ptr : resets(reset);
-class std::shared_ptr : shared, resets(reset);
+class std::vector : values, resets(clear, assign), makes(emplace_back), moves(push_back, emplace_back, insert, emplace, reserve, shrink_to_fit), takes(push_back, emplace_back, insert, emplace);
+class std::deque : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), rehashes(push_back, push_front, emplace_back, emplace_front);
+class std::list : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), adds(push_back, push_front, emplace_back, emplace_front, insert, emplace);
+class std::forward_list : values, resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after), adds(push_front, emplace_front, insert_after, emplace_after);
+class std::map : values, resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace), adds(insert, emplace, emplace_hint, try_emplace, operator[]);
+class std::multimap : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::set : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::multiset : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
+class std::unordered_map : values, resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash), rehashes(insert, emplace, emplace_hint, try_emplace, operator[], reserve, rehash);
+class std::unordered_multimap : values, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_set : values, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::unordered_multiset : values, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
+class std::stack : values, moves(push, emplace), takes(push, emplace);
+class std::queue : values, moves(push, emplace), takes(push, emplace);
+class std::priority_queue : values, moves(push, emplace), takes(push, emplace);
+class std::unique_ptr : values, apart, nullable, resets(reset);
+class std::shared_ptr : apart, nullable, shared, resets(reset);
 class std::weak_ptr : resets(reset);
-class std::optional : resets(reset), makes(emplace);
+class std::tuple : values;
+class std::pair : values;
+class std::array : values;
+class std::variant : values;
+class std::expected : values;
+class std::optional : values, nullable, resets(reset), makes(emplace);
 
 #============================================================================
 # C++ classes whose members take or return a pointer with a count (RFC 0047
@@ -1823,14 +2055,270 @@ function std::make_shared : fresh;
 function std::allocate_shared : fresh;
 function std::make_shared_for_overwrite : fresh;
 function std::allocate_shared_for_overwrite : fresh;
+function std::make_pair : makes;
+function std::make_tuple : makes;
+function std::make_optional : makes;
+function std::make_unique : makes;
+function std::make_shared : makes;
+function std::sort : moves;
+function std::stable_sort : moves;
+function std::partial_sort : moves;
+function std::nth_element : moves;
+function std::reverse : moves;
+function std::rotate : moves;
+function std::shuffle : moves;
+function std::partition : moves;
+function std::stable_partition : moves;
+function std::push_heap : moves;
+function std::pop_heap : moves;
+function std::make_heap : moves;
+function std::sort_heap : moves;
+function std::ranges::sort : moves;
+function std::ranges::stable_sort : moves;
+function std::ranges::partial_sort : moves;
+function std::ranges::nth_element : moves;
+function std::ranges::reverse : moves;
+function std::ranges::rotate : moves;
+function std::ranges::shuffle : moves;
+function std::ranges::partition : moves;
+function std::ranges::stable_partition : moves;
+function std::ranges::push_heap : moves;
+function std::ranges::pop_heap : moves;
+function std::ranges::make_heap : moves;
+function std::ranges::sort_heap : moves;
+function std::copy : fills;
+function std::move_backward : writes;
+function std::move : writes;
+function std::remove : writes;
+function std::remove_if : writes;
+function std::remove_copy : fills;
+function std::remove_copy_if : fills;
+function std::unique : writes;
+function std::unique_copy : fills;
+function std::fill : writes;
+function std::fill_n : writes;
+function std::generate : writes;
+function std::generate_n : writes;
+function std::replace : writes;
+function std::replace_if : writes;
+function std::replace_copy : fills;
+function std::replace_copy_if : fills;
+function std::swap : swaps;
+function std::swap_ranges : writes;
+function std::iter_swap : writes;
+function std::inplace_merge : writes;
+function std::shift_left : writes;
+function std::shift_right : writes;
+function std::transform : fills;
+function std::copy_if : fills;
+function std::copy_n : fills;
+function std::copy_backward : fills;
+function std::merge : fills;
+function std::set_union : fills;
+function std::set_intersection : fills;
+function std::set_difference : fills;
+function std::set_symmetric_difference : fills;
+function std::reverse_copy : fills;
+function std::rotate_copy : fills;
+function std::partial_sort_copy : fills;
+function std::sample : fills;
+function std::partial_sum : fills;
+function std::adjacent_difference : fills;
+function std::inclusive_scan : fills;
+function std::exclusive_scan : fills;
+function std::transform_inclusive_scan : fills;
+function std::transform_exclusive_scan : fills;
+function std::partition_copy : writes;
+function std::ranges::copy : fills;
+function std::ranges::move_backward : writes;
+function std::ranges::move : writes;
+function std::ranges::remove : writes;
+function std::ranges::remove_if : writes;
+function std::ranges::remove_copy : fills;
+function std::ranges::remove_copy_if : fills;
+function std::ranges::unique : writes;
+function std::ranges::unique_copy : fills;
+function std::ranges::fill : writes;
+function std::ranges::fill_n : writes;
+function std::ranges::generate : writes;
+function std::ranges::generate_n : writes;
+function std::ranges::replace : writes;
+function std::ranges::replace_if : writes;
+function std::ranges::replace_copy : fills;
+function std::ranges::replace_copy_if : fills;
+function std::ranges::swap_ranges : writes;
+function std::ranges::iter_swap : writes;
+function std::ranges::inplace_merge : writes;
+function std::ranges::shift_left : writes;
+function std::ranges::shift_right : writes;
+function std::ranges::transform : fills;
+function std::ranges::copy_if : fills;
+function std::ranges::copy_n : fills;
+function std::ranges::copy_backward : fills;
+function std::ranges::merge : fills;
+function std::ranges::set_union : fills;
+function std::ranges::set_intersection : fills;
+function std::ranges::set_difference : fills;
+function std::ranges::set_symmetric_difference : fills;
+function std::ranges::reverse_copy : fills;
+function std::ranges::rotate_copy : fills;
+function std::ranges::partial_sort_copy : fills;
+function std::ranges::sample : fills;
+function std::ranges::partition_copy : writes;
+function std::begin : reads, reaches;
+function std::cbegin : reads, reaches;
+function std::cend : reads, reaches;
+function std::crbegin : reads, reaches;
+function std::crend : reads, reaches;
+function std::data : reads, reaches;
+function std::empty : reads, reaches;
+function std::end : reads, reaches;
+function std::ranges::advance : reads, reaches;
+function std::ranges::next : reads, reaches;
+function std::ranges::prev : reads, reaches;
+function std::rbegin : reads, reaches;
+function std::rend : reads, reaches;
+function std::size : reads, reaches;
+function std::ssize : reads, reaches;
+function std::accumulate : reads;
+function std::adjacent_find : reads;
+function std::all_of : reads;
+function std::any_of : reads;
+function std::binary_search : reads;
+function std::count : reads;
+function std::count_if : reads;
+function std::equal : reads;
+function std::equal_range : reads;
+function std::distance : reads, reaches;
+function std::next : reads, reaches;
+function std::prev : reads, reaches;
+function std::advance : reads, reaches;
+function std::find : reads;
+function std::find_end : reads;
+function std::find_first_of : reads;
+function std::find_if : reads;
+function std::find_if_not : reads;
+function std::includes : reads;
+function std::inner_product : reads;
+function std::is_heap : reads;
+function std::is_partitioned : reads;
+function std::is_permutation : reads;
+function std::is_sorted : reads;
+function std::is_sorted_until : reads;
+function std::lexicographical_compare : reads;
+function std::lower_bound : reads;
+function std::max_element : reads;
+function std::min_element : reads;
+function std::minmax_element : reads;
+function std::mismatch : reads;
+function std::none_of : reads;
+function std::partition_point : reads;
+function std::reduce : reads;
+function std::search : reads;
+function std::search_n : reads;
+function std::transform_reduce : reads;
+function std::upper_bound : reads;
+function std::for_each : reads;
+function std::format : reads;
+function std::format_to : reads;
+function std::format_to_n : reads;
+function std::formatted_size : reads;
+function std::make_format_args : reads;
+function std::print : reads;
+function std::println : reads;
+function std::ref : reads;
+function std::tie : reads;
+function std::back_inserter : reads;
+function std::front_inserter : reads;
+function std::inserter : reads;
+class std::move_iterator : consumes;
+class std::back_insert_iterator : inserts;
+class std::front_insert_iterator : inserts;
+class std::insert_iterator : inserts;
+class std::ranges::__detail::_CachedPosition : caches;
+class std::ranges::__non_propagating_cache : caches;
+class std::ranges::join_view : flattens;
+class std::ranges::join_with_view : flattens;
+function std::forward_as_tuple : reads;
+function std::ranges::adjacent_find : reads;
+function std::ranges::all_of : reads;
+function std::ranges::any_of : reads;
+function std::ranges::binary_search : reads;
+function std::ranges::begin : reads, reaches;
+function std::ranges::cbegin : reads, reaches;
+function std::ranges::cdata : reads, reaches;
+function std::ranges::cend : reads, reaches;
+function std::ranges::contains : reads;
+function std::ranges::contains_subrange : reads;
+function std::ranges::copy : reads;
+function std::ranges::copy_if : reads;
+function std::ranges::count : reads;
+function std::ranges::count_if : reads;
+function std::ranges::crbegin : reads, reaches;
+function std::ranges::crend : reads, reaches;
+function std::ranges::data : reads, reaches;
+function std::ranges::distance : reads, reaches;
+function std::ranges::empty : reads, reaches;
+function std::ranges::end : reads, reaches;
+function std::ranges::ends_with : reads;
+function std::ranges::equal : reads;
+function std::ranges::equal_range : reads;
+function std::ranges::find : reads;
+function std::ranges::find_end : reads;
+function std::ranges::find_first_of : reads;
+function std::ranges::find_if : reads;
+function std::ranges::find_if_not : reads;
+function std::ranges::find_last : reads;
+function std::ranges::find_last_if : reads;
+function std::ranges::find_last_if_not : reads;
+function std::ranges::fold_left : reads;
+function std::ranges::fold_left_first : reads;
+function std::ranges::fold_right : reads;
+function std::ranges::for_each : reads;
+function std::ranges::includes : reads;
+function std::ranges::is_heap : reads;
+function std::ranges::is_heap_until : reads;
+function std::ranges::is_partitioned : reads;
+function std::ranges::is_permutation : reads;
+function std::ranges::is_sorted : reads;
+function std::ranges::is_sorted_until : reads;
+function std::ranges::lexicographical_compare : reads;
+function std::ranges::lower_bound : reads;
+function std::ranges::max : reads;
+function std::ranges::max_element : reads;
+function std::ranges::min : reads;
+function std::ranges::min_element : reads;
+function std::ranges::minmax : reads;
+function std::ranges::minmax_element : reads;
+function std::ranges::mismatch : reads;
+function std::ranges::none_of : reads;
+function std::ranges::rbegin : reads, reaches;
+function std::ranges::rend : reads, reaches;
+function std::ranges::search : reads;
+function std::ranges::search_n : reads;
+function std::ranges::size : reads, reaches;
+function std::ranges::ssize : reads, reaches;
+function std::ranges::starts_with : reads;
+function std::ranges::to : reads;
+function std::ranges::transform : reads;
+function std::ranges::upper_bound : reads;
 class std::mutex : lock;
 class std::timed_mutex : lock;
+class std::recursive_mutex : lock, reenters;
+class std::recursive_timed_mutex : lock, reenters;
 class std::shared_mutex : lock;
 class std::shared_timed_mutex : lock;
 class std::lock_guard : guard;
 class std::scoped_lock : guard;
-class std::unique_lock : guard, resets(unlock, release), locks(lock);
-class std::shared_lock : guard(shared), resets(unlock, release), locks(lock);
+class std::defer_lock_t : deferred;
+class std::try_to_lock_t : deferred;
+class std::chrono::duration : deferred;
+class std::chrono::time_point : deferred;
+function std::lock : locks;
+class std::unique_lock : guard, resets(unlock, release), locks(lock), \
+    holds(owns_lock, try_lock, try_lock_for, try_lock_until);
+class std::shared_lock : guard(shared), resets(unlock, release), locks(lock), \
+    holds(owns_lock, try_lock, try_lock_for, try_lock_until);
 class std::atomic : shareable;
 class std::atomic_ref : shareable;
 class std::atomic_flag : shareable;
@@ -1842,6 +2330,12 @@ class std::stop_token : shareable;
 class std::latch : shareable;
 class std::barrier : shareable;
 class std::counting_semaphore : shareable;
+# weavec/cell.h (RFC 0060): `const` functions count the uses.
+class weavec::cell : unsynchronized;
+
+# <dirent.h>: an entry is only as long as its name.
+class dirent : cut;
+class dirent64 : cut;
 # Written when the object is made; shared_from_this() only reads it.
 class std::enable_shared_from_this : shareable;
 # An argument of these classes makes an algorithm run its callable on

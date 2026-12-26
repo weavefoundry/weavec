@@ -15,20 +15,26 @@
 #ifndef WEAVEC_LIB_FRONTEND_SAFECHECKIMPL_H
 #define WEAVEC_LIB_FRONTEND_SAFECHECKIMPL_H
 
+#include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/SafeCheck.h"
 
 #include "clang/AST/Type.h"
 #include "clang/Basic/SourceLocation.h"
 
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -58,8 +64,130 @@ struct TypeAnnotation {
 [[nodiscard]] std::vector<TypeAnnotation>
 annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
+/// Takes the parentheses out of a C function's body, before its rules read it
+/// and its code is made: Clang has used what they say by then.
+void dropParentheses(const clang::FunctionDecl &function);
+/// `range` with the parentheses that it has one of: `(a)->n` begins at `a`,
+/// once its parentheses are out of the tree. In a file.
+clang::CharSourceRange balanced(clang::CharSourceRange range,
+                                const clang::SourceManager &sources,
+                                const clang::LangOptions &options);
+/// `at`, or where the parentheses that open just before it do.
+clang::SourceLocation beforeParentheses(clang::SourceLocation at,
+                                        const clang::SourceManager &sources);
+/// What the source says at `range`, its parentheses in pairs.
+llvm::StringRef sourceText(clang::CharSourceRange range,
+                           const clang::SourceManager &sources,
+                           const clang::LangOptions &options,
+                           bool *invalid = nullptr);
+
+/// Gives the pointers that `function`'s declaration says nothing of the
+/// annotations of an earlier one.
+void inheritAnnotations(clang::FunctionDecl &function);
+/// The argument `text` of an annotation, with each parameter's name replaced
+/// as `names` has it. None if one has no name to be replaced by.
+[[nodiscard]] std::optional<std::string>
+renamed(llvm::StringRef text, const llvm::StringMap<std::string> &names);
+
+/// RFC 0043 amendment 26: what a call returned, as a program tests it (a
+/// pointer that is not null is positive).
+constexpr unsigned ResultNegative = 1;
+constexpr unsigned ResultZero = 2;
+constexpr unsigned ResultPositive = 4;
+constexpr unsigned ResultAny = 7;
+/// RFC 0063 §1: the results (`Result…`) for which the condition of a
+/// `WEAVEC_OWNED_IF` holds; none if it is not one.
+[[nodiscard]] std::optional<unsigned> resultsIf(llvm::StringRef condition,
+                                                const clang::ASTContext &ast);
+/// Those with which a function takes the owner that a pointer of `type` to it
+/// gives it, or leaves one there; none if it says no condition.
+[[nodiscard]] std::optional<unsigned> ownedIf(clang::QualType type,
+                                              const clang::ASTContext &ast);
+
+/// RFC 0041 amendment 23: whether an integer made a pointer (`MAP_FAILED`,
+/// `SIG_ERR`) is only compared with one, so that no access is made from it.
+[[nodiscard]] bool onlyCompared(const clang::CastExpr &cast,
+                                clang::ASTContext &ast);
+
+/// A type as an error names it: as the source writes it, without its
+/// qualifiers; or, where that is a name of the library's own
+/// (`_NonArray<T>`), what it stands for.
+[[nodiscard]] std::string shownType(clang::QualType type,
+                                    const clang::ASTContext &ast);
+
 [[nodiscard]] bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
                                  llvm::StringRef name);
+/// Whether an attribute on `declaration` itself says `name`.
+[[nodiscard]] bool hasAnnotateAttr(const clang::Decl &declaration,
+                                   llvm::StringRef name);
+
+/// RFC 0064 §1: the member that counts the owners of a struct of `type`, its
+/// own or that of a struct in it; null if none does.
+[[nodiscard]] const clang::FieldDecl *refcountOf(clang::QualType type);
+
+/// RFC 0064 amendment 9: whether a count for which `op against` holds is one
+/// that no number of owners reaches: of an object that is never released
+/// (`refs == (size_t)-1`).
+[[nodiscard]] bool onlyImmortal(clang::BinaryOperatorKind op,
+                                const llvm::APSInt &against);
+/// Whether `address` is that of an object with static storage whose count
+/// starts at such a number.
+[[nodiscard]] bool immortalObject(const clang::Expr *address,
+                                  const clang::ASTContext &ast);
+
+/// The count that `lvalue` is, of the struct that `object` points to; without
+/// `declared`, any integer member that could be one.
+struct CountPlace {
+  const clang::Expr *object = nullptr;
+  const clang::FieldDecl *field = nullptr;
+};
+[[nodiscard]] std::optional<CountPlace> countPlace(const clang::Expr *lvalue,
+                                                   bool declared = true);
+
+/// §2: a change of a count: `at` counts `by` more owners of what `object`
+/// points to (fewer, if it is negative).
+struct CountStep {
+  const clang::Expr *at = nullptr;
+  const clang::Expr *object = nullptr;
+  const clang::FieldDecl *field = nullptr;
+  int by = 0;
+  /// Its value is the count before it.
+  bool before = false;
+  bool atomic = false;
+};
+[[nodiscard]] std::optional<CountStep> countStep(const clang::Stmt &statement,
+                                                 const clang::ASTContext &ast,
+                                                 bool declared = true);
+
+/// The count of what `object` points to is given `value`.
+struct CountSet {
+  const clang::Expr *object = nullptr;
+  const clang::FieldDecl *field = nullptr;
+  const clang::Expr *value = nullptr;
+};
+[[nodiscard]] std::optional<CountSet> countSet(const clang::Stmt &statement,
+                                               bool declared = true);
+
+/// How a program names a place, to compare two; none if it does more than name
+/// one (a call, `i++`).
+[[nodiscard]] std::optional<std::string>
+spelledPlace(const clang::Expr *expression);
+
+/// `s->ready.first`, which a macro spells `(&s->ready)->first`, for a message;
+/// empty for what is no path of members from a variable.
+[[nodiscard]] std::string spelledOut(const clang::Expr *expression);
+
+/// RFC 0064 §2: the argument of `call` that gives a block back whole, as what
+/// a `void *` points to, where it is a local or a parameter that points to a
+/// struct that counts its owners; the member and where it is.
+struct CountReleased {
+  unsigned argument = 0;
+  const clang::FieldDecl *field = nullptr;
+  std::string name;
+  std::uint64_t offset = 0;
+};
+std::optional<CountReleased> countReleased(const clang::CallExpr &call,
+                                           const clang::ASTContext &ast);
 
 /// An error of a rule, with a note: at `noteAt` when it is valid (where the
 /// error's cause is), else at the error.
@@ -90,7 +218,8 @@ struct Want {
     /// place it goes, `declaration` (C3).
     End,
     /// A parameter, or `this` (`declaration` a member function), is kept
-    /// (C1); `keeper`, the member it is stored in (D5).
+    /// (C1); `keeper`, the member it is stored in (D5); `expression`, a local
+    /// struct the callee that keeps it is given too.
     Escapes,
     /// A global that never changes (C4).
     Const,
@@ -105,6 +234,26 @@ struct Want {
     /// No fix: the declaration (or the one `expression` comes from) is the
     /// error's subject, for the fixer to withdraw a fix by (§6).
     Subject,
+    /// RFC 0061 §2: `expression`'s value owns a block: the declarations the
+    /// value comes from (a member, a parameter, a function's result, the
+    /// elements of one) are owners. `declaration`: the function whose result
+    /// is one, instead.
+    Owned,
+    /// RFC 0061 §3: `declaration`, a parameter, is `WEAVEC_DROPS`: the
+    /// function releases what the object it is given owns. `expression`: the
+    /// call of a function whose body is not in this unit, instead.
+    Drops,
+    /// RFC 0064 §5: `declaration`, a parameter: a pointer to a struct of
+    /// which the function counts a share for its caller (`WEAVEC_SHARES`); a
+    /// struct with owners that it only borrows (`WEAVEC_BORROWED`).
+    Shares,
+    Lent,
+    /// RFC 0066 §4: `declaration`, a parameter, is `WEAVEC_PRESERVES`, if the
+    /// unit that defines the function shows it (`rests`).
+    Preserves,
+    /// RFC 0067 §4: `declaration`, a parameter, is `annotation`
+    /// (`WEAVEC_LOCKED` or `WEAVEC_UNSHARED`), as `description` says.
+    Says,
     /// RFC 0051 §4.1: the text of `removal`, which only asserts, taken out
     /// (certain).
     Remove,
@@ -119,6 +268,16 @@ struct Want {
   const clang::FieldDecl *keeper = nullptr;
   /// Other declarations the rule read.
   std::vector<const clang::Decl *> subjects;
+  /// `Owned`: `expression` is given to an owner, which `subjects` says.
+  /// `Lifetime`: the function's flow shows that its result is below it.
+  bool into = false;
+  /// `Owned`: of `declaration`'s pointer behind this many others.
+  unsigned depth = 0;
+  /// `Owned`: of what the functions that `declaration` points to take as this
+  /// parameter, or (-1) return.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::optional<int> signature = {};
   /// Remove: the characters to take out, and what goes in their place.
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
@@ -133,8 +292,30 @@ struct Want {
   std::string aspect = {};
   std::string fact = {};
   std::string description = {};
+  std::string annotation = {};
+  /// Write: a header the text needs.
+  std::string header = {};
   // NOLINTEND(readability-redundant-member-init)
   bool macros = false;
+  /// Write: the owners it was written for. Without one of them, it is taken
+  /// out again.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<const clang::Decl *> because = {};
+  /// Write, Escapes: the facts of other units it rests on (`factOf`), if it
+  /// is a choice without them.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<std::string> rests = {};
+  /// What is written where nothing can be for the rest.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::shared_ptr<const Want> otherwise = {};
+  /// Another way, for the fixer to take where this is a choice that no unit
+  /// shows.
+  // A designated initializer may leave it out.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::shared_ptr<const Want> also = {};
 };
 
 class FixPlanner;
@@ -154,6 +335,43 @@ void checkUndefined(
                              llvm::StringRef, llvm::StringRef)> &report,
     FixPlanner *fixes);
 
+/// RFC 0051 amendment 26 (SafeHandlers.cpp): why a safe function may not make
+/// `call`, which registers a signal handler; null if it may.
+[[nodiscard]] std::optional<std::string>
+refusedHandler(const clang::CallExpr &call, clang::ASTContext &ast);
+
+/// `expression` as the program wrote it, without parentheses, implicit
+/// conversions and the compiler's marks (SafeSpelling.cpp).
+[[nodiscard]] const clang::Expr *unmarked(const clang::Expr *expression);
+
+/// RFC 0041 amendment 26 (SafeVariadic.cpp): `variadic` in the body of a
+/// safe function, C or C++: variadic arguments are only passed on, with the
+/// function's own format.
+void checkVariadic(
+    clang::ASTContext &ast, const clang::FunctionDecl &function,
+    const SafeUnit &unit,
+    const std::function<void(clang::SourceLocation, llvm::StringRef,
+                             llvm::StringRef, llvm::StringRef)> &report);
+/// RFC 0041 amendment 29: `variadic` for a function that reads arguments by a
+/// format its callers give with no attribute that says so, with the certain
+/// fix that adds it.
+void reportMissingFormat(
+    clang::ASTContext &ast, const SafeUnit::MissingFormat &missing,
+    const std::function<void(clang::SourceLocation, llvm::StringRef,
+                             llvm::StringRef, llvm::StringRef)> &report,
+    FixPlanner &fixes);
+/// Whether a format attribute says how `function` reads its `...`, so that
+/// Clang checks the arguments of each call, or an error asks for one.
+[[nodiscard]] bool readsByFormat(const clang::FunctionDecl &function,
+                                 const SafeUnit &unit);
+
+/// RFC 0061 amendment 11 (SafeConst.cpp): the fix for a call through a
+/// function pointer that may change the owners below argument `index`: `const`
+/// in the pointer's type and in every function it is given, where they only
+/// read it.
+[[nodiscard]] std::optional<Want>
+constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
+
 /// RFC 0051 §4.2: whether `type` holds a `bool` at any depth of its own
 /// bytes (not behind a pointer).
 [[nodiscard]] bool holdsBool(clang::QualType type, unsigned depth = 0);
@@ -162,9 +380,403 @@ void checkUndefined(
 /// (the table's `handler` rows), for the audit of code that is not safe.
 [[nodiscard]] unsigned countHandlers(const clang::FunctionDecl &function);
 
+/// `value` in 64 bits, with its sign: one that no `std::int64_t` holds
+/// (`SIZE_MAX`) wraps, as a conversion does.
+[[nodiscard]] inline std::int64_t wordOf(const llvm::APSInt &value) {
+  return value.extOrTrunc(64).getSExtValue();
+}
+
+/// Whether `type` is a struct (or an array of them) with a field, at some
+/// depth, marked `WEAVEC_BORROWED`.
+[[nodiscard]] bool holdsBorrowed(clang::QualType type,
+                                 const clang::ASTContext &ast,
+                                 unsigned depth = 0);
+
+/// Whether the annotation `name` says what a function does with a pointer, and
+/// nothing of where it may point.
+[[nodiscard]] bool isParameters(llvm::StringRef name);
+
+/// The library table's row for a direct call.
+core::LibraryMatch rowOf(const clang::CallExpr &call);
+/// Whether `call`, to the function of `row`, returns a block that its caller
+/// owns (`realpath(path, NULL)` does, and `realpath(path, buffer)` does not).
+bool givesBlock(const clang::CallExpr &call, const core::LibraryMatch &row);
+/// Whether argument `index` of `count` that C++ code gives C's `callee` is
+/// released by it: a stream (`fclose`), or what a declaration says it takes
+/// (`WEAVEC_OWNED`).
+bool releasesHandle(const clang::FunctionDecl &callee, unsigned index,
+                    unsigned count, const clang::ASTContext &ast);
+/// Whether `call` asks for the size of an object, which evaluates nothing:
+/// Darwin's `memcpy` is a macro that passes `__builtin_object_size(d, 0)`.
+[[nodiscard]] bool asksObjectSize(const clang::CallExpr &call);
+/// Whether `function` is the program's own, whatever its name: a function a
+/// file of the program defines, or declares with types of its own
+/// (`int stat(struct sample *s, int x)`). The table's rows are not for it.
+[[nodiscard]] bool isProgramsOwn(const clang::FunctionDecl &function);
+/// The table's row for a call of `callee` with `arguments` arguments, if it
+/// has one and `callee` is the library's.
+[[nodiscard]] std::optional<core::LibraryMatch>
+libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments);
+
+/// Whether what a call returns may point into what argument `index` points
+/// to: a `lifetimebound` parameter, or a row's `ptr:of(aN)`.
+bool resultPointsInto(const clang::CallExpr &call, unsigned index);
+/// RFC 0056 amendment 49: whether a pointer to `pointee` with no declared
+/// bound may be where its object's elements end: a pointer to a number, or to
+/// `void`. It is compared with its bound at every access; a pointer to a
+/// struct or to a pointer is believed to point to one.
+bool isPositionType(clang::QualType pointee);
+/// The argument that is the result of `call` (`strcpy`'s first), or null.
+const clang::Expr *resultArgument(const clang::CallExpr &call);
+
+/// The argument that the pointer a library call stores behind argument
+/// `index` points into (null: it stores none).
+const clang::Expr *storedInto(const clang::CallExpr &call, unsigned index);
+
+/// RFC 0043 amendment 120: the nodes that take the place of others in the body
+/// of a function: `r` of `r->next = old->next; … old->prev->next = r;`.
+class Replacements {
+public:
+  Replacements(const clang::Stmt *body, const clang::ASTContext &ast);
+
+  /// `old->next`, by the node that takes its place.
+  [[nodiscard]] clang::MemberExpr *linkOf(const clang::VarDecl *node) const {
+    return links.lookup(node);
+  }
+  /// Whether `assign` is `r->next = old->next`, which gives the rest to `r`.
+  [[nodiscard]] bool passesOn(const clang::BinaryOperator &assign) const {
+    return passing.contains(&assign);
+  }
+
+  /// Whether `assign` is `P = r`, which puts `r` where `old` was.
+  [[nodiscard]] bool puts(const clang::BinaryOperator &assign) const {
+    return putting.contains(&assign);
+  }
+
+  /// What the local `next` is given, `n->next`, if that is all it ever holds.
+  [[nodiscard]] clang::Expr *savedIn(const clang::VarDecl &local) const;
+
+  /// Amendment 152: `n->prev`, where `assign` takes `n`, the last of its list,
+  /// out of it: `n->prev->next = NULL;`, or `l->head = NULL;` on the other
+  /// branch.
+  [[nodiscard]] clang::MemberExpr *
+  lastOf(const clang::BinaryOperator &assign) const {
+    return closing.lookup(&assign);
+  }
+
+  /// Amendment 153: whether `assign` is `l->head = n;` where the other branch
+  /// puts the same `n` after a node, `l->tail->next = n;`: the list was empty.
+  [[nodiscard]] bool startsList(const clang::BinaryOperator &assign) const {
+    return firsts.contains(&assign);
+  }
+
+  /// Whether an assignment takes `node` out as the last of its list.
+  [[nodiscard]] bool wasLast(const clang::VarDecl &node) const {
+    return ends.contains(&node);
+  }
+
+private:
+  /// What the constructor finds in the body.
+  struct Parts {
+    std::vector<const clang::BinaryOperator *> assigns;
+    /// The assignments on the two ways that an `if` goes: in its branches, or
+    /// in the one that returns and in what follows the `if`.
+    using Way = std::vector<const clang::BinaryOperator *>;
+    std::vector<std::pair<Way, Way>> ways;
+    /// What locals and places are given, and calls.
+    std::vector<const clang::Expr *> given;
+  };
+  void findLast(const Parts &parts, const clang::ASTContext &ast);
+  void findFirst(const Parts &parts, const clang::ASTContext &ast);
+
+  llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 2>
+      closing;
+  llvm::SmallPtrSet<const clang::VarDecl *, 2> ends;
+  llvm::SmallPtrSet<const clang::BinaryOperator *, 2> firsts;
+  /// Amendment 150: of locals with no initializer, the one value of each.
+  llvm::SmallDenseMap<const clang::VarDecl *, clang::Expr *, 4> saved;
+  llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 2> links;
+  llvm::SmallPtrSet<const clang::BinaryOperator *, 4> putting;
+  llvm::SmallPtrSet<const clang::BinaryOperator *, 2> passing;
+};
+
+/// RFC 0043 amendment 49: whether `member` is a link: it owns a struct of the
+/// kind it is in (`next`, `left`).
+/// Amendment 70: `n->next` of `P = n->next`, for a local or a parameter `n`
+/// and a link `next` of its struct, where P is a pointer to that struct too:
+/// null for any other assignment.
+/// Amendment 120: `old->next` for `P = r` where `r` takes the place of `old`.
+/// Amendment 152: `n->prev` for `P = NULL` where `n` was the last there.
+[[nodiscard]] clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
+                                            const Replacements &replaced,
+                                            const clang::ASTContext &ast);
+[[nodiscard]] bool ownerLink(const clang::Decl &member,
+                             const clang::ASTContext &ast);
+
+/// Amendment 149: `n->link` of `n->link.next`, a link in a struct within the
+/// node; `n->next` itself of `n->next`, and null where no arrow leads there.
+[[nodiscard]] const clang::MemberExpr *
+nodeMember(const clang::MemberExpr &link);
+[[nodiscard]] clang::MemberExpr *nodeMember(clang::MemberExpr &link);
+
+/// The bytes of a node before its link `link`, and how the link is named from
+/// it (`link.next`).
+struct LinkIn {
+  std::uint64_t offset = 0;
+  std::string name;
+};
+[[nodiscard]] LinkIn linkIn(const clang::FieldDecl &link,
+                            const clang::ASTContext &ast);
+
+/// Whether a `type` is an owner, or holds one in its own bytes.
+[[nodiscard]] bool ownsWithin(clang::QualType type,
+                              const clang::ASTContext &ast, unsigned depth = 0);
+
+/// RFC 0043 amendment 117: the links of the struct whose block `call`, a
+/// `free(n)` of a local or a parameter, releases; none for another call.
+[[nodiscard]] llvm::SmallVector<const clang::FieldDecl *, 2>
+linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast);
+
+/// RFC 0043 amendment 29: whether `call` is a `memmove` of whole elements
+/// within one array that holds owners (`memmove(&a[i], &a[i + 1], (n - i - 1)
+/// * sizeof *a)`), which moves them.
+[[nodiscard]] bool movesElements(const clang::CallExpr &call,
+                                 const clang::ASTContext &ast);
+
+/// Whether `call` is a `memmove` of whole elements within one array, whatever
+/// they are: the array holds afterwards what it held before.
+[[nodiscard]] bool movesWithin(const clang::CallExpr &call,
+                               const clang::ASTContext &ast);
+
+/// RFC 0043, amendment 19: what a safe function of the unit leaves in
+/// owners, for the functions of the unit that call it.
+struct OwnerSummary {
+  /// Its flow settled: the rest is so.
+  bool settled = false;
+  bool returned = false;
+  /// Every owner in the block (or the struct) it returns is null.
+  bool fresh = false;
+  /// Those that are, by their path.
+  std::set<std::vector<const clang::FieldDecl *>> nulls;
+  /// Amendment 152: the links of the node it returns, which it took out as the
+  /// last of its list, of which it knows nothing.
+  std::set<const clang::FieldDecl *> lasts;
+  /// The parameters below which an owner may still have its block when it
+  /// returns (RFC 0061 §3).
+  std::set<unsigned> keeps;
+  /// The parameters whose block it releases (true), or gives to another
+  /// owner on some path (RFC 0061 §4).
+  std::map<unsigned, bool> releases;
+  /// The parameters whose struct it initializes, whatever its owners held
+  /// (RFC 0043 amendment 25).
+  std::set<unsigned> initializes;
+  /// It gives up an owner in the elements of an array that a parameter leads
+  /// to, or may (amendment 163).
+  bool empties = false;
+  /// The links in the block of a parameter that is an owner which it assigns
+  /// without having looked at them, by their path (amendment 49).
+  std::map<unsigned, std::set<std::vector<std::uintptr_t>>> starts;
+  /// The same, which it releases the block with (amendment 117).
+  std::map<unsigned, std::set<std::vector<std::uintptr_t>>> dropsLinks;
+  /// The parameters whose block it takes out of the place that owns it
+  /// (amendment 70), and what it does with the block then.
+  struct Unlink {
+    enum class End : std::uint8_t {
+      Left,     ///< Nothing: its caller owns the block (amendment 72).
+      Returned, ///< It returns it.
+      Gone,     ///< It releases it, or gives it to another place.
+    };
+    End end = End::Left;
+    /// On some path it takes nothing out.
+    bool stays = false;
+    /// The state of the owners in a block it leaves, by their path.
+    std::map<std::vector<std::uintptr_t>, unsigned> owners;
+  };
+  std::map<unsigned, Unlink> unlinks;
+  /// Whether it counts one more share of what a parameter points to, for its
+  /// caller, on every path (RFC 0064 §3).
+  std::map<unsigned, bool> shares;
+  /// For a negative, a zero (false, null) and a positive result: whether the
+  /// function returns one, and the owners below each parameter that are null
+  /// when it does, by their path (RFC 0043 amendment 26).
+  struct Outcome {
+    bool seen = false;
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> nulls;
+    /// Those it has not touched, which are null if they were (amendment 37).
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> untouched;
+    /// And those it leaves null, or with a block that it allocated and stored
+    /// nothing in: an array whose elements own nothing yet.
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> blank;
+    /// For a parameter that is an owner: the parameters and globals its block
+    /// is below then (none: it was null); `lost`, that it may not be
+    /// (amendment 50).
+    std::map<unsigned, std::set<const clang::VarDecl *>> kept;
+    /// And the states of the parameter itself, and whether what its block
+    /// owns is null, or as it was (amendment 75).
+    std::map<unsigned, unsigned> owned;
+    std::set<unsigned> changed;
+    std::set<unsigned> filled;
+    std::set<unsigned> lost;
+    /// The parameters that are no owners, and whose block it leaves, on some
+    /// path, in the place that owns it (amendment 132).
+    std::set<unsigned> stayed;
+    /// Of those in `kept`, those that are also, on some path, where no owner
+    /// that the function knows of leads.
+    std::set<unsigned> loose;
+  };
+  std::array<Outcome, 3> outcomes;
+  /// The owners below what it gives each function as an owner (a parameter,
+  /// by its index) that are null whenever it does (RFC 0061 amendment 4).
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>,
+           std::set<std::vector<std::uintptr_t>>>
+      given;
+  /// The parameters that what it returns, other than null, is below on some
+  /// path; `unlent`, on some path it is not known to be below any (RFC 0061
+  /// amendment 6).
+  std::set<unsigned> lends;
+  bool unlent = false;
+  /// The parameter that what it returns, other than null, is what that points
+  /// to or a block that this leads to through owners, on every path;
+  /// `astray`, on some path it is not known to be (RFC 0043 amendment 102).
+  std::optional<unsigned> within;
+  bool astray = false;
+  [[nodiscard]] std::optional<unsigned> inside() const {
+    return settled && !astray ? within : std::nullopt;
+  }
+  [[nodiscard]] const std::set<unsigned> &lent() const {
+    static const std::set<unsigned> None;
+    return settled && !unlent ? lends : None;
+  }
+};
+/// RFC 0043 amendment 91: members of what a parameter points to: null,
+/// anything below it.
+using OwnerMembers = std::set<const clang::FieldDecl *>;
+/// A parameter that leads somewhere, and the member of what it points to that
+/// the way goes through first; `exact`, the way ends at the parameter's value.
+struct OwnerRoot {
+  unsigned parameter = 0;
+  const clang::FieldDecl *member = nullptr;
+  bool exact = true;
+  auto operator<=>(const OwnerRoot &) const = default;
+};
+/// RFC 0043 amendment 39: the parameters below which a function of the unit
+/// may move, release or replace an owner, itself or through what it calls.
+struct OwnerChanges {
+  std::map<unsigned, OwnerMembers> parameters;
+  /// Below any of them: it changes an owner that is reached some other way.
+  bool all = false;
+  /// What it gives to other functions of the unit: the parameters that lead
+  /// to the argument.
+  struct Given {
+    const clang::FunctionDecl *callee = nullptr;
+    unsigned parameter = 0;
+    std::set<OwnerRoot> roots;
+    bool all = false;
+  };
+  std::vector<Given> given;
+  std::set<const clang::FunctionDecl *> callees;
+  /// Amendment 111: it calls what the unit does not define and the library
+  /// table does not have, or may give a pointer variable of the program
+  /// another value.
+  bool leaves = false;
+};
+/// The blocks that a function may release, but those that it made itself.
+struct Releases {
+  /// Not known.
+  bool any = false;
+  /// What the pointers it releases point to; those that it reached from a
+  /// parameter, or that are one, by the parameter.
+  std::set<const clang::Type *> types;
+  std::map<unsigned, std::set<const clang::Type *>> from;
+  /// The parameters from which some of those were reached: of any other, only
+  /// the block it points to (amendment 141).
+  std::set<unsigned> inside;
+  /// RFC 0066: it may release a table of pointers of what an argument owns, in
+  /// a function that says it preserves the rest.
+  bool tables = false;
+  /// What makes `any` so, and, for each type, one that releases it.
+  const clang::Stmt *why = nullptr;
+  std::map<const clang::Type *, const clang::Stmt *> where;
+};
+struct OwnerSummaries {
+  /// How deep one function's summary asks for another's.
+  static constexpr unsigned MaxDepth = 8;
+  std::map<const clang::FunctionDecl *, OwnerSummary> of;
+  /// RFC 0067: the calls that join a thread and get the block that it returns.
+  llvm::DenseSet<const clang::CallExpr *> joins;
+  std::map<const clang::FunctionDecl *, OwnerChanges> changes;
+  /// What each may release (amendments 135 and 139).
+  std::map<const clang::FunctionDecl *, Releases> releases;
+  /// Those that return only blocks that they made.
+  std::map<const clang::FunctionDecl *, bool> makes;
+  /// Whether each stores owners that it did not make below a parameter.
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>, bool> gives;
+  /// What each returns, by the parameters it is below (amendment 91).
+  std::map<const clang::FunctionDecl *,
+           std::optional<std::map<unsigned, OwnerMembers>>>
+      returned;
+  /// The members of what a parameter points to that the function names, and
+  /// those that it gives it to do; null, it does more with it (amendment
+  /// 103).
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>,
+           std::optional<OwnerMembers>>
+      touched;
+  /// The same members, or, of a struct within, the member of that which it
+  /// names (`n->link.previous`).
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>, OwnerMembers>
+      touchedWithin;
+  /// The members that a function of the file indexes, found when first asked
+  /// for (amendment 104).
+  std::optional<std::set<const clang::ValueDecl *>> indexed;
+  unsigned depth = 0;
+  /// How the functions of the file are used, found when first asked for.
+  struct Uses {
+    /// Those that something else than a call names (amendment 72).
+    std::set<const clang::FunctionDecl *> addressTaken;
+    /// Those of which a caller goes on to give up the variable it gave as
+    /// argument `i` (amendment 75): `if (add(l, n) != 0) free(n);`.
+    std::set<std::pair<const clang::FunctionDecl *, unsigned>> givenUpAfter;
+    /// The functions that call each.
+    std::map<const clang::FunctionDecl *,
+             llvm::SmallSetVector<const clang::FunctionDecl *, 4>>
+        callers;
+  };
+  std::optional<Uses> uses;
+  /// Amendment 112: an owner in the block that a function takes as a
+  /// parameter, by the members that lead to it.
+  struct Taken {
+    const clang::FunctionDecl *callee = nullptr;
+    unsigned parameter = 0;
+    std::vector<std::uintptr_t> path;
+    auto operator<=>(const Taken &) const = default;
+  };
+  /// The call that gives a function a block in which that owner may hold one;
+  /// null: none does.
+  std::map<Taken, const clang::CallExpr *> holding;
+  /// Amendment 113: whether the annotated locals of a function borrow until
+  /// the place they were read from is assigned.
+  std::map<const clang::FunctionDecl *, bool> borrowing;
+};
+
+/// RFC 0043 amendment 23: the functions a global's initializer gives to
+/// function pointers take and return owners as the pointers' types say.
+void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
+                       const RuleReport &report, FixPlanner *fixes);
+
+/// RFC 0043 amendment 97 (SafeElements.cpp): the local arrays whose elements
+/// `function` releases are arrays of owners; their types say so from here on
+/// (a second call finds nothing new).
+void findElementOwners(const clang::FunctionDecl &function);
+
 /// RFC 0043: ownership's rules (§3) for one safe function's body.
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
-                    SafeUnit &unit, const RuleReport &report);
+                    SafeUnit &unit, const RuleReport &report,
+                    OwnerSummaries &summaries, FixPlanner *fixes);
+
+/// RFC 0061 amendment 27: for the fixes of every file, the structs of which
+/// this one makes objects whose bytes are zero or given (`zeroed`), and those
+/// of which it makes others (`raw`).
+void reportObjects(clang::ASTContext &ast, FixPlanner &fixes);
 
 /// RFC 0047 §1: what Safe C's bounds give Safe C++ (SafeCheck.cpp).
 struct BoundsRules {
@@ -311,9 +923,17 @@ public:
   /// the same function) does not, written on `other`, and back.
   std::optional<Note> agree(const clang::FunctionDecl &first,
                             const clang::FunctionDecl &other, RuleError &error);
+  /// RFC 0061 amendment 20: `kind` is so of `declaration`, as a fix that
+  /// rests on it and the unit that reports it (`report`) both spell it.
+  [[nodiscard]] std::string factOf(llvm::StringRef kind,
+                                   const clang::Decl &declaration) const;
+  void report(std::string fact);
   /// §5: what this unit's evidence says of the wanted declarations.
   void evidence(const std::vector<std::string> &wants,
                 std::vector<RuleFix> &out);
+  /// RFC 0061 §2: where an annotation goes in the unit's declarations of what
+  /// other units may declare too.
+  void places(std::vector<RuleFix> &out);
   /// §6: the project's files the unit read.
   void files(std::vector<ReadFile> &out) const;
 

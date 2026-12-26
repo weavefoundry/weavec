@@ -78,9 +78,13 @@ static std::string renderParam(const LibraryParam &param) {
   if (param.effect == LibraryParam::Effect::Realloc)
     text += " reallocs";
   if (param.owner)
-    text += " owner";
+    text += " owner" + param.ownerWith;
+  if (!param.releasedBy.empty())
+    text += "/" + param.releasedBy;
   if (param.kept)
     text += " kept";
+  if (param.into)
+    text += " into=a" + std::to_string(*param.into);
   return text;
 }
 
@@ -105,10 +109,28 @@ static std::string renderResult(const LibraryEntry &entry) {
     if (entry.resultBytes)
       return "ptr bytes=" + entry.resultBytes->str();
     if (entry.resultOf)
-      return "ptr of=a" + std::to_string(*entry.resultOf);
+      return std::string(entry.resultIsArgument ? "ptr is=a" : "ptr of=a") +
+             std::to_string(*entry.resultOf) +
+             (entry.ownedIfNull
+                  ? " owned if a" + std::to_string(*entry.ownedIfNull) + "=null"
+                  : "");
+    if (entry.resultTable)
+      return "ptr table=" + std::to_string(entry.resultTable->below) + "," +
+             std::to_string(entry.resultTable->from);
+    if (!entry.releasedBy.empty())
+      return "ptr owned=" + entry.releasedBy;
     return entry.owned ? "ptr owned" : "ptr";
   }
   return "?";
+}
+
+static std::string renderThread(const weavec::core::LibThread &thread) {
+  static constexpr std::array<const char *, 9> Names{
+      "locks", "trylocks", "unlocks", "waits", "makeslock",
+      "joins", "detaches", "quits",   "once"};
+  return std::string(Names.at(static_cast<std::size_t>(thread.does))) + "=" +
+         std::to_string(thread.argument) + (thread.shared ? "/shared" : "") +
+         (thread.result ? "/" + std::to_string(*thread.result) : "");
 }
 
 static std::string renderClauses(const LibraryEntry &entry) {
@@ -131,7 +153,9 @@ static std::string renderClauses(const LibraryEntry &entry) {
   if (entry.fills)
     clauses.push_back("fills=" + entry.fills->str());
   if (entry.permutes)
-    clauses.emplace_back("permutes");
+    clauses.push_back("permutes=" + entry.permutes->str());
+  if (entry.copies)
+    clauses.push_back("copies=a" + std::to_string(*entry.copies));
   if (entry.typed)
     clauses.push_back("typed=" + entry.typed->name + "/" +
                       std::to_string(entry.typedFlags));
@@ -140,9 +164,25 @@ static std::string renderClauses(const LibraryEntry &entry) {
   if (entry.unwinds)
     clauses.emplace_back("unwinds");
   if (entry.spawns)
-    clauses.emplace_back("spawns");
+    clauses.push_back("spawns" +
+                      (entry.spawn
+                           ? "=" + std::to_string(entry.spawn->handle) + "/" +
+                                 std::to_string(entry.spawn->function) + "/" +
+                                 std::to_string(entry.spawn->argument)
+                           : ""));
+  if (entry.thread)
+    clauses.push_back(renderThread(*entry.thread));
   if (entry.unshared)
-    clauses.emplace_back("unshared");
+    clauses.push_back("unshared" + (entry.unsharedForm.empty()
+                                        ? std::string()
+                                        : "=" + entry.unsharedForm));
+  if (!entry.requests.empty()) {
+    std::string text = "requests=a" + std::to_string(entry.requestArgument);
+    for (const LibraryEntry::Request &each : entry.requests)
+      text += (each.writes ? " w" : " ") + std::to_string(each.number) + ":" +
+              each.type;
+    clauses.push_back(std::move(text));
+  }
   if (entry.handler)
     clauses.emplace_back("handler");
   for (const LibraryChk &alias : entry.chk) {
@@ -288,6 +328,9 @@ TEST(LibrarySpecTest, ParserErrorsNameTheLineAndTheProblem) {
        "'bytes' and 'count' exclude each other"},
       {"f (w:count(a1), int) -> int;", "'count' needs a wide row"},
       {"f (w:str) -> int;", "'str' needs 'r' or 'rw'"},
+      {"f () -> ptr:table(256);", "after the bytes before the table's zero"},
+      {"f () -> ptr:table(256, 65537);",
+       "the bytes from the table's zero on out of range"},
       {"f (r:str:str) -> int;", "duplicate flag 'str'"},
       {"f (w:scan) -> ptr;", "'scan' needs 'r'"},
       {"f (r:scan(a3)) -> ptr;",
@@ -303,7 +346,13 @@ TEST(LibrarySpecTest, ParserErrorsNameTheLineAndTheProblem) {
       {"f (w:bytes(a1), int) -> void wrapper(f,limit,limit);",
        "after the wrapper name"},
       {"f (int, int) -> void fills(0);", "'fills' needs a written argument"},
-      {"f (r:bytes(a1), int) -> void permutes;",
+      {"f (r:bytes(a1), int) -> void copies(a0);",
+       "'copies' needs a written argument"},
+      {"f (w:bytes(a1), int) -> void copies(a1);",
+       "'copies(a1)' names no pointer the call reads through"},
+      {"f (w:bytes(a1), int, r) -> void copies(a2) copies(a2);",
+       "duplicate clause 'copies'"},
+      {"f (r:bytes(a1), int) -> void permutes(a1);",
        "'permutes' needs a written argument"},
       {"f (w:bytes(a1), int) -> void fills(a3);",
        "argument a3 of 'fills' is past the row's parameters"},
@@ -430,6 +479,51 @@ TEST(LibrarySpecTest, GlibcFortifiedSpellingsCarryTheObjectSize) {
   EXPECT_EQ(remap("__isoc99_fscanf", 4), (std::vector<int>{0, 1, 2, 3}));
 }
 
+// RFC 0043 amendment 54: what an owned result says releases its block is a row
+// that releases its first argument.
+TEST(LibrarySpecTest, OwnedResultsNameTheirRelease) {
+  const LibrarySpec &table = LibrarySpec::shipped();
+  for (const LibraryEntry &entry : table.entries()) {
+    if (entry.releaser().empty())
+      continue;
+    const LibraryEntry *releases = nullptr;
+    for (const LibraryEntry &each : table.entries())
+      if (each.name == entry.releaser())
+        releases = &each;
+    ASSERT_NE(releases, nullptr) << entry.name;
+    ASSERT_FALSE(releases->params.empty()) << entry.name;
+    EXPECT_EQ(releases->params.front().effect, LibraryParam::Effect::Release)
+        << entry.name;
+  }
+  std::string error;
+  EXPECT_FALSE(
+      LibrarySpec::parse("f (int) -> ptr:owned(1);\n", error).has_value());
+  EXPECT_NE(error.find("the function that releases"), std::string::npos)
+      << error;
+  EXPECT_FALSE(
+      LibrarySpec::parse("f (w:owner(> 0)) -> int;\n", error).has_value());
+  EXPECT_FALSE(
+      LibrarySpec::parse("f (w:owner(== 0, )) -> int;\n", error).has_value());
+  EXPECT_FALSE(LibrarySpec::parse("f (w) -> ptr:owned-if-null(0);\n", error)
+                   .has_value());
+}
+
+TEST(LibrarySpecTest, RequestsNameTypes) {
+  std::string error;
+  const std::optional<LibrarySpec> parsed = LibrarySpec::parse(
+      "f (int, int, ...) -> int requests(a1, w 0x1F: size, 7: int);\n", error);
+  ASSERT_TRUE(parsed.has_value()) << error;
+  EXPECT_EQ(renderClauses(parsed->entries()[0]), "requests=a1 w31:size 7:int");
+  for (const char *row : {"f (int, int) -> int requests(a1, 7: int);\n",
+                          "f (int, int, ...) -> int requests(a2, 7: int);\n",
+                          "f (int, int, ...) -> int requests(a1);\n",
+                          "f (int, int, ...) -> int requests(a1, 7);\n",
+                          "f (int, int, ...) -> int requests(a1, 0x: int);\n",
+                          "f (int, int, ...) -> int requests(a1, w: int);\n",
+                          "f (int, int, ...) -> int requests(a1, 7: 3);\n"})
+    EXPECT_FALSE(LibrarySpec::parse(row, error).has_value()) << row;
+}
+
 // RFC 0044 section 2: the classes that erase the type of what they hold.
 TEST(LibrarySpecTest, ClassRowsNameErasedTypes) {
   const LibrarySpec &table = LibrarySpec::shipped();
@@ -551,15 +645,90 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   }
   EXPECT_FALSE(table.classIs("std::future", "thread"));
   EXPECT_TRUE(table.functionIs("std::async", "spawns"));
+  for (const char *name : {"_exit",        "_Exit",         "abort",
+                           "alarm",        "clock_gettime", "close",
+                           "dup",          "dup2",          "fsync",
+                           "ftruncate",    "getpid",        "getppid",
+                           "getpgrp",      "kill",          "lseek",
+                           "pause",        "pipe",          "poll",
+                           "pthread_kill", "pthread_self",  "pthread_sigmask",
+                           "raise",        "read",          "recv",
+                           "sem_post",     "send",          "sigaction",
+                           "sigaddset",    "sigdelset",     "sigemptyset",
+                           "sigfillset",   "sigismember",   "signal",
+                           "sigprocmask",  "sleep",         "strlen",
+                           "tcflush",      "tcgetattr",     "tcsetattr",
+                           "time",         "unlink",        "wait",
+                           "waitpid",      "write",         "__errno_location",
+                           "__error"})
+    EXPECT_TRUE(table.functionIs(name, "signal-safe")) << name;
+  EXPECT_FALSE(table.functionIs("exit", "signal-safe"));
+  EXPECT_FALSE(table.functionIs("malloc", "signal-safe"));
   EXPECT_FALSE(table.functionIs("std::invoke", "spawns"));
   EXPECT_TRUE(table.functionIs("std::make_shared", "fresh"));
   EXPECT_FALSE(table.functionIs("std::get", "fresh"));
+  // What a standard library template makes and does not change (RFC 0053,
+  // amendments 24 to 26).
+  EXPECT_TRUE(table.functionIs("std::make_pair", "makes"));
+  EXPECT_TRUE(table.functionIs("std::make_shared", "makes"));
+  EXPECT_FALSE(table.functionIs("std::visit", "makes"));
+  EXPECT_TRUE(table.functionIs("std::ranges::find", "reads"));
+  EXPECT_TRUE(table.functionIs("std::format", "reads"));
+  EXPECT_FALSE(table.functionIs("std::ranges::sort", "reads"));
+  EXPECT_TRUE(table.functionIs("std::begin", "reaches"));
+  EXPECT_TRUE(table.functionIs("std::ranges::next", "reaches"));
+  EXPECT_FALSE(table.functionIs("std::find", "reaches"));
+  EXPECT_TRUE(table.functionIs("std::swap", "swaps"));
+  EXPECT_FALSE(table.functionIs("std::swap", "reads"));
+  EXPECT_TRUE(table.classIs("std::back_insert_iterator", "inserts"));
+  EXPECT_FALSE(table.classIs("std::vector", "inserts"));
+  EXPECT_TRUE(
+      table.classIs("std::ranges::__detail::_CachedPosition", "caches"));
+  EXPECT_TRUE(table.classIs("std::ranges::__non_propagating_cache", "caches"));
+  EXPECT_TRUE(table.classIs("std::ranges::join_view", "flattens"));
+  EXPECT_TRUE(table.classIs("std::ranges::join_with_view", "flattens"));
+  EXPECT_FALSE(table.classIs("std::ranges::filter_view", "flattens"));
   EXPECT_TRUE(table.classMember("std::vector", "makes", "emplace_back"));
   EXPECT_FALSE(table.classMember("std::vector", "makes", "insert"));
+  // Which additions leave the other elements alone (RFC 0044 §6,
+  // amendment 21).
+  EXPECT_TRUE(table.classMember("std::map", "adds", "operator[]"));
+  EXPECT_TRUE(table.classMember("std::list", "adds", "push_back"));
+  EXPECT_FALSE(table.classMember("std::map", "adds", "insert_or_assign"));
+  EXPECT_FALSE(table.classMember("std::unordered_map", "adds", "insert"));
+  EXPECT_TRUE(table.classMember("std::unordered_map", "rehashes", "insert"));
+  EXPECT_FALSE(table.classMember("std::vector", "adds", "push_back"));
+  EXPECT_FALSE(table.classMember("std::vector", "rehashes", "push_back"));
+  // What only moves elements, and what a pointer owns apart from them (RFC
+  // 0052, amendments 17 and 18).
+  EXPECT_TRUE(table.classIs("std::unique_ptr", "apart"));
+  EXPECT_FALSE(table.classIs("std::vector", "apart"));
+  EXPECT_TRUE(table.classMember("std::vector", "moves", "push_back"));
+  EXPECT_FALSE(table.classMember("std::vector", "moves", "erase"));
+  EXPECT_FALSE(table.classMember("std::vector", "moves", "resize"));
+  EXPECT_TRUE(table.classMember("std::vector", "takes", "push_back"));
+  EXPECT_FALSE(table.classMember("std::map", "takes", "emplace"));
+  EXPECT_TRUE(table.functionIs("std::sort", "moves"));
+  EXPECT_TRUE(table.functionIs("std::remove", "writes"));
+  EXPECT_TRUE(table.functionIs("std::copy", "fills"));
+  EXPECT_TRUE(table.functionIs("std::lock", "locks"));
+  EXPECT_TRUE(table.classIs("std::defer_lock_t", "deferred"));
+  EXPECT_FALSE(table.classIs("std::adopt_lock_t", "deferred"));
+  EXPECT_TRUE(table.classIs("std::optional", "nullable"));
+  EXPECT_FALSE(table.classIs("std::vector", "nullable"));
+  EXPECT_TRUE(table.classIs("std::tuple", "values"));
+  EXPECT_TRUE(table.classIs("std::vector", "values"));
+  EXPECT_FALSE(table.classIs("std::reverse_iterator", "values"));
+  EXPECT_FALSE(table.classIs("std::function", "values"));
+  EXPECT_TRUE(table.classIs("std::move_iterator", "consumes"));
+  EXPECT_FALSE(table.classIs("std::reverse_iterator", "consumes"));
+  EXPECT_TRUE(table.functionIs("std::find", "reads"));
+  EXPECT_TRUE(table.classIs("std::recursive_mutex", "lock"));
+  EXPECT_TRUE(table.classIs("std::recursive_mutex", "reenters"));
+  EXPECT_FALSE(table.classIs("std::mutex", "reenters"));
   for (const char *name : {"std::mutex", "std::timed_mutex",
                            "std::shared_mutex", "std::shared_timed_mutex"})
     EXPECT_TRUE(table.classIs(name, "lock")) << name;
-  EXPECT_FALSE(table.classIs("std::recursive_mutex", "lock"));
   for (const char *name :
        {"std::lock_guard", "std::scoped_lock", "std::unique_lock"}) {
     EXPECT_TRUE(table.classIs(name, "guard")) << name;
@@ -569,6 +738,15 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.classMember("std::unique_lock", "resets", "unlock"));
   EXPECT_TRUE(table.classMember("std::unique_lock", "locks", "lock"));
   EXPECT_FALSE(table.classMember("std::unique_lock", "locks", "try_lock"));
+  for (const char *name : {"std::unique_lock", "std::shared_lock"})
+    for (const char *member :
+         {"owns_lock", "try_lock", "try_lock_for", "try_lock_until"})
+      EXPECT_TRUE(table.classMember(name, "holds", member)) << name << member;
+  EXPECT_FALSE(table.classMember("std::unique_lock", "holds", "lock"));
+  for (const char *name : {"std::defer_lock_t", "std::try_to_lock_t",
+                           "std::chrono::duration", "std::chrono::time_point"})
+    EXPECT_TRUE(table.classIs(name, "deferred")) << name;
+  EXPECT_FALSE(table.classIs("std::adopt_lock_t", "deferred"));
   EXPECT_TRUE(table.classMember("std::future", "joins", "get"));
   EXPECT_TRUE(table.classIs("std::enable_shared_from_this", "shareable"));
   EXPECT_TRUE(table.classIs("std::execution::parallel_policy", "spawns"));
@@ -579,12 +757,16 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
         "std::counting_semaphore"})
     EXPECT_TRUE(table.classIs(name, "shareable")) << name;
   EXPECT_FALSE(table.classIs("std::vector", "shareable"));
+  EXPECT_TRUE(table.classIs("weavec::cell", "unsynchronized"));
   std::string error;
   const auto parsed =
       LibrarySpec::parse("class a : thread, joins(j, k), detaches(d);\n"
                          "class b : guard(shared), lock, shareable;\n"
                          "function c::d : spawns;\n"
                          "function c::e : fresh;\n"
+                         "function c::f : makes, reads;\n"
+                         "class c::g : inserts;\n"
+                         "class c::h : caches, adds(i, operator[]);\n"
                          "f () -> int spawns unshared;\n",
                          error);
   ASSERT_TRUE(parsed.has_value()) << error;
@@ -594,11 +776,18 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(parsed->functionIs("c::d", "spawns"));
   EXPECT_TRUE(parsed->functionIs("c::e", "fresh"));
   EXPECT_FALSE(parsed->functionIs("c::e", "spawns"));
+  EXPECT_TRUE(parsed->functionIs("c::f", "makes"));
+  EXPECT_TRUE(parsed->functionIs("c::f", "reads"));
+  EXPECT_TRUE(parsed->classIs("c::g", "inserts"));
+  EXPECT_TRUE(parsed->classIs("c::h", "caches"));
+  EXPECT_TRUE(parsed->classMember("c::h", "adds", "operator[]"));
+  EXPECT_FALSE(LibrarySpec::parse("class a : adds(operator);\n", error));
   ASSERT_EQ(parsed->entries().size(), 1U);
   EXPECT_TRUE(parsed->entries()[0].spawns);
   EXPECT_TRUE(parsed->entries()[0].unshared);
   EXPECT_FALSE(LibrarySpec::parse("function f : erased;\n", error));
-  EXPECT_NE(error.find("expected 'spawns' or 'fresh'"), std::string::npos)
+  EXPECT_NE(error.find("expected 'spawns', 'fresh', 'makes', 'reads', 'moves'"),
+            std::string::npos)
       << error;
   EXPECT_FALSE(LibrarySpec::parse("class a : guard(exclusive);\n", error));
   EXPECT_FALSE(LibrarySpec::parse("f () -> int spawns spawns;\n", error));
@@ -621,6 +810,22 @@ TEST(LibrarySpecTest, RowsNameSignalHandlers) {
   EXPECT_FALSE(LibrarySpec::parse("f () -> int handler handler;\n", error));
   EXPECT_NE(error.find("duplicate clause 'handler'"), std::string::npos)
       << error;
+}
+
+TEST(LibrarySpecTest, IntegerResultsThatStopInAString) {
+  const LibrarySpec &table = LibrarySpec::shipped();
+  const auto stops = [&](const char *name) {
+    const LibraryEntry *entry = table.find(name);
+    EXPECT_NE(entry, nullptr) << name;
+    return entry != nullptr ? entry->stopsWithin() : std::nullopt;
+  };
+  for (const char *name : {"strlen", "strnlen", "strspn", "strcspn", "wcslen"})
+    EXPECT_EQ(stops(name), 0U) << name;
+  // The length of what it copied from.
+  EXPECT_EQ(stops("strlcpy"), 1U);
+  for (const char *name : {"strcmp", "strchr", "atoi", "memcmp", "strcoll",
+                           "strlcat", "snprintf", "scandir"})
+    EXPECT_FALSE(stops(name).has_value()) << name;
 }
 
 TEST(LibrarySpecTest, OverloadsFollowTheArity) {
@@ -684,87 +889,89 @@ static constexpr auto HeapExpectations = std::to_array<Expectation>({
      "wrapper=delete_array_at typed=give/2"},
     {"_ZdaPvm", "none nullable releases, int", "void",
      "wrapper=delete_array_sized_at typed=give/2"},
-    {"posix_memalign", "W bytes=8 owner, int, int", "int", ""},
+    {"posix_memalign", "W bytes=8 owner== 0, int, int", "int", ""},
     {"canonicalize_file_name", "R str nullable", "ptr owned", ""},
-    {"realpath", "R str nullable, W nullable", "ptr",
+    {"realpath", "R str nullable, W nullable", "ptr of=a1 owned if a1=null",
      "wrapper=realpath chk=__realpath_chk:0/1/size"},
-    {"strdup", "R str", "ptr owned", ""},
+    {"strdup", "R str", "ptr owned", "typed=strdup_typed/8"},
     {"strndup", "R bytes=min(a1,strlen(a0)+1) nullable-if=a1, int", "ptr owned",
-     ""},
+     "typed=strndup_typed/8"},
     {"wcsdup", "R str", "ptr owned", "wide"},
-    {"asprintf", "W bytes=8 owner, R str, ...", "int",
+    {"asprintf", "W bytes=8 owner>= 0, R str, ...", "int",
      "printf=1/2 wrapper=asprintf chk=__asprintf_chk:0/_/1/2"},
-    {"vasprintf", "W bytes=8 owner, R str, other", "int",
+    {"vasprintf", "W bytes=8 owner>= 0, R str, other", "int",
      "printf=1/2 wrapper=vasprintf chk=__vasprintf_chk:0/_/1/2"},
     {"getline", "RW bytes=8 nullable owner, RW nullable, RW", "int",
      "wrapper=getline"},
     {"getdelim", "RW bytes=8 nullable owner, RW nullable, int, RW", "int",
      "wrapper=getdelim chk=__getdelim:0/1/2/3"},
     {"tempnam", "R str nullable, R str nullable", "ptr owned", ""},
-    {"getcwd", "W bytes=a1 nullable, int", "ptr", "chk=__getcwd_chk:0/1/size"},
+    {"getcwd", "W bytes=a1 nullable, int", "ptr of=a0 owned if a0=null",
+     "chk=__getcwd_chk:0/1/size"},
     {"backtrace", "W bytes=a1*8, int", "int", ""},
-    {"backtrace_symbols", "R bytes=a1*8, int", "ptr", ""},
+    {"backtrace_symbols", "R bytes=a1*8, int", "ptr owned", ""},
     {"backtrace_symbols_fd", "R bytes=a1*8, int, int", "void", ""},
 });
 
 // <string.h>, <strings.h>: C17 7.24, POSIX, glibc and BSD extensions.
 static constexpr auto StringExpectations = std::to_array<Expectation>({
     {"memcpy", "W bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
-     "ptr",
-     "disjoint=0/1/a2 chk=__builtin___memcpy_chk:0/1/2/size "
+     "ptr is=a0",
+     "disjoint=0/1/a2 copies=a1 chk=__builtin___memcpy_chk:0/1/2/size "
      "chk=__memcpy_chk:0/1/2/size"},
     {"memmove", "W bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
-     "ptr",
-     "chk=__builtin___memmove_chk:0/1/2/size chk=__memmove_chk:0/1/2/size"},
-    {"memset", "W bytes=a2 nullable-if=a2, int, int", "ptr",
+     "ptr is=a0",
+     "copies=a1 chk=__builtin___memmove_chk:0/1/2/size "
+     "chk=__memmove_chk:0/1/2/size"},
+    {"memset", "W bytes=a2 nullable-if=a2, int, int", "ptr is=a0",
      "fills=a1 chk=__builtin___memset_chk:0/1/2/size "
      "chk=__memset_chk:0/1/2/size"},
-    {"memset_explicit", "W bytes=a2 nullable-if=a2, int, int", "ptr",
+    {"memset_explicit", "W bytes=a2 nullable-if=a2, int, int", "ptr is=a0",
      "fills=a1"},
     {"memcmp", "R bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
      "int", ""},
-    {"memchr", "R scan=1 bytes=a2 nullable-if=a2, int, int", "ptr", ""},
-    {"memrchr", "R bytes=a2 nullable-if=a2, int, int", "ptr", ""},
-    {"rawmemchr", "R scan=1, int", "ptr", ""},
+    {"memchr", "R scan=1 bytes=a2 nullable-if=a2, int, int", "ptr of=a0", ""},
+    {"memrchr", "R bytes=a2 nullable-if=a2, int, int", "ptr of=a0", ""},
+    {"rawmemchr", "R scan=1, int", "ptr of=a0", ""},
     {"memmem", "R bytes=a1 nullable-if=a1, int, R bytes=a3 nullable-if=a3, int",
-     "ptr", ""},
+     "ptr of=a0", ""},
     {"mempcpy", "W bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
-     "ptr",
-     "disjoint=0/1/a2 chk=__builtin___mempcpy_chk:0/1/2/size "
+     "ptr of=a0",
+     "disjoint=0/1/a2 copies=a1 chk=__builtin___mempcpy_chk:0/1/2/size "
      "chk=__mempcpy_chk:0/1/2/size"},
     {"memccpy",
      "W bytes=min(a3,strlen(a1)+1) nullable-if=a3, R "
      "bytes=min(a3,strlen(a1)+1) nullable-if=a3, int, int",
-     "ptr",
+     "ptr of=a0",
      "disjoint=0/1/min(a3,strlen(a1)+1) "
      "chk=__builtin___memccpy_chk:0/1/2/3/size"},
-    {"strcpy", "W bytes=strlen(a1)+1, R str", "ptr",
+    {"strcpy", "W bytes=strlen(a1)+1, R str", "ptr is=a0",
      "disjoint=0/1/strlen(a1)+1 wrapper=strcpy "
      "chk=__builtin___strcpy_chk:0/1/size chk=__strcpy_chk:0/1/size"},
     {"strncpy",
      "W bytes=a2 nullable-if=a2, R bytes=min(a2,strlen(a1)+1) nullable-if=a2, "
      "int",
-     "ptr",
+     "ptr is=a0",
      "disjoint=0/1/min(a2,strlen(a1)+1) chk=__builtin___strncpy_chk:0/1/2/size "
      "chk=__strncpy_chk:0/1/2/size"},
-    {"stpcpy", "W bytes=strlen(a1)+1, R str", "ptr",
+    {"stpcpy", "W bytes=strlen(a1)+1, R str", "ptr of=a0",
      "disjoint=0/1/strlen(a1)+1 wrapper=stpcpy "
      "chk=__builtin___stpcpy_chk:0/1/size chk=__stpcpy_chk:0/1/size "
      "chk=__stpcpy:0/1"},
     {"stpncpy",
      "W bytes=a2 nullable-if=a2, R bytes=min(a2,strlen(a1)+1) nullable-if=a2, "
      "int",
-     "ptr",
+     "ptr of=a0",
      "disjoint=0/1/min(a2,strlen(a1)+1) chk=__builtin___stpncpy_chk:0/1/2/size "
      "chk=__stpncpy_chk:0/1/2/size "
      "chk=__stpncpy:0/1/2"},
-    {"strcat", "RW str bytes=strlen(a0)+strlen(a1)+1, R str", "ptr",
+    {"strcat", "RW str bytes=strlen(a0)+strlen(a1)+1, R str", "ptr is=a0",
      "disjoint=0/1/strlen(a0)+strlen(a1)+1 wrapper=strcat "
      "chk=__builtin___strcat_chk:0/1/size chk=__strcat_chk:0/1/size"},
     {"strncat",
      "RW str bytes=strlen(a0)+min(a2,strlen(a1))+1, R "
      "bytes=min(a2,strlen(a1)+1) nullable-if=a2, int",
-     "ptr",
+     "ptr is=a0",
      "disjoint=0/1/strlen(a0)+min(a2,strlen(a1))+1 "
      "chk=__builtin___strncat_chk:0/1/2/size chk=__strncat_chk:0/1/2/size"},
     {"strlcpy", "W bytes=a2 nullable-if=a2, R str, int", "int value=strlen(a1)",
@@ -786,20 +993,20 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
     {"strxfrm_l", "W bytes=a2 nullable-if=a2, R str, int, none nullable", "int",
      ""},
     {"strverscmp", "R str, R str", "int", ""},
-    {"strchr", "R str scan=1, int", "ptr", ""},
-    {"strrchr", "R str, int", "ptr", ""},
-    {"strchrnul", "R str scan=1, int", "ptr", ""},
-    {"strstr", "R scan=strlen(a1), R str", "ptr", ""},
-    {"strcasestr", "R scan=strlen(a1), R str", "ptr", ""},
-    {"strpbrk", "R scan=1, R str", "ptr", ""},
+    {"strchr", "R str scan=1, int", "ptr of=a0", ""},
+    {"strrchr", "R str, int", "ptr of=a0", ""},
+    {"strchrnul", "R str scan=1, int", "ptr of=a0", ""},
+    {"strstr", "R scan=strlen(a1), R str", "ptr of=a0", ""},
+    {"strcasestr", "R scan=strlen(a1), R str", "ptr of=a0", ""},
+    {"strpbrk", "R scan=1, R str", "ptr of=a0", ""},
     {"strspn", "R scan=1, R str", "int", ""},
     {"strcspn", "R scan=1, R str", "int", ""},
-    {"strtok", "RW str nullable, R str", "ptr", "unshared"},
-    {"strtok_r", "RW str nullable, R str, RW bytes=8", "ptr",
+    {"strtok", "RW str nullable, R str", "ptr of=a0", "unshared=strtok_r"},
+    {"strtok_r", "RW str nullable, R str, RW bytes=8 into=a0", "ptr of=a0",
      "chk=__strtok_r:0/1/2"},
-    {"strsep", "RW, R str", "ptr", ""},
-    {"strerror", "int", "ptr", "unshared"},
-    {"strerror_r", "int, W bytes=a2 nullable-if=a2, int", "ptr", ""},
+    {"strsep", "RW, R str", "ptr of=a0", ""},
+    {"strerror", "int", "ptr str", "unshared=strerror_r"},
+    {"strerror_r", "int, W bytes=a2 nullable-if=a2, int", "ptr of=a1", ""},
     {"strerror_r#2", "int, W bytes=a2 nullable-if=a2, int", "int", ""},
     {"explicit_bzero", "W bytes=a1 nullable-if=a1, int", "void",
      "fills=0 chk=__explicit_bzero_chk:0/1/size"},
@@ -807,11 +1014,11 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
      "fills=a2"},
     {"bzero", "W bytes=a1 nullable-if=a1, int", "void", "fills=0"},
     {"bcopy", "R bytes=a2 nullable-if=a2, W bytes=a2 nullable-if=a2, int",
-     "void", ""},
+     "void", "copies=a0"},
     {"bcmp", "R bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int", "int",
      "chk=__memcmpeq:0/1/2"},
-    {"index", "R str scan=1, int", "ptr", ""},
-    {"rindex", "R str, int", "ptr", ""},
+    {"index", "R str scan=1, int", "ptr of=a0", ""},
+    {"rindex", "R str, int", "ptr of=a0", ""},
     {"strcasecmp", "R str, R str", "int", "wrapper=strcasecmp"},
     {"strncasecmp",
      "R bytes=min(a2,strlen(a0)+1) nullable-if=a2, R "
@@ -827,12 +1034,13 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
 // <stdio.h>: C17 7.21, POSIX and glibc/BSD extensions. Streams are read and
 // written by every operation except the pure queries.
 static constexpr auto StdioExpectations = std::to_array<Expectation>({
-    {"fopen", "R str, R str", "ptr", ""},
-    {"fdopen", "int, R str", "ptr", ""},
-    {"freopen", "R str nullable, R str, RW", "ptr", ""},
-    {"fmemopen", "W bytes=a1 nullable, int, R str", "ptr", ""},
-    {"open_memstream", "W bytes=8 nullable, W nullable", "ptr", ""},
-    {"popen", "R str, R str", "ptr", ""},
+    {"fopen", "R str, R str", "ptr owned=fclose", ""},
+    {"fdopen", "int, R str", "ptr owned=fclose", ""},
+    {"freopen", "R str nullable, R str, RW", "ptr is=a2", ""},
+    {"fmemopen", "W bytes=a1 nullable, int, R str", "ptr owned=fclose", ""},
+    {"open_memstream", "W bytes=8 nullable, W nullable", "ptr owned=fclose",
+     ""},
+    {"popen", "R str, R str", "ptr owned=pclose", ""},
     {"fflush", "RW nullable", "int", ""},
     {"fpurge", "RW", "int", ""},
     {"setvbuf", "RW, W bytes=a3 nullable kept, int, int", "int", ""},
@@ -861,9 +1069,9 @@ static constexpr auto StdioExpectations = std::to_array<Expectation>({
     {"fputc", "int, RW", "int", ""},
     {"putc", "int, RW", "int", ""},
     {"putc_unlocked", "int, RW", "int", ""},
-    {"fgets", "W bytes=a1 nullable-if=a1, int, RW", "ptr",
+    {"fgets", "W bytes=a1 nullable-if=a1, int, RW", "ptr of=a0",
      "chk=__fgets_chk:0/size/1/2"},
-    {"gets", "W", "ptr", "wrapper=gets chk=__gets_chk:0/size"},
+    {"gets", "W", "ptr of=a0", "wrapper=gets chk=__gets_chk:0/size"},
     {"fgetln", "RW, W", "ptr", ""},
     {"fread", "W bytes=a1*a2 nullable-if=a1*a2, int, int, RW", "int",
      "chk=__fread_chk:0/size/1/2/3"},
@@ -926,8 +1134,8 @@ static constexpr auto StdioExpectations = std::to_array<Expectation>({
     {"remove", "R str", "int", ""},
     {"rename", "R str, R str", "int", ""},
     {"renameat", "int, R str, int, R str", "int", ""},
-    {"tmpnam", "W nullable", "ptr", "unshared"},
-    {"ctermid", "W nullable", "ptr", ""},
+    {"tmpnam", "W nullable", "ptr of=a0", "unshared=mkstemp"},
+    {"ctermid", "W nullable", "ptr of=a0", ""},
 });
 
 // <stdlib.h>, <inttypes.h>: conversions, environment, sorting and exit.
@@ -936,38 +1144,38 @@ static constexpr auto StdlibExpectations = std::to_array<Expectation>({
     {"atol", "R str", "int", "wrapper=atol"},
     {"atoll", "R str", "int", "wrapper=atoll"},
     {"atof", "R str", "int", "wrapper=atof"},
-    {"strtol", "R str, W bytes=8 nullable, int", "int",
+    {"strtol", "R str, W bytes=8 nullable into=a0, int", "int",
      "wrapper=strtol chk=__isoc23_strtol:0/1/2"},
-    {"strtoll", "R str, W bytes=8 nullable, int", "int",
+    {"strtoll", "R str, W bytes=8 nullable into=a0, int", "int",
      "wrapper=strtoll chk=__isoc23_strtoll:0/1/2"},
-    {"strtoul", "R str, W bytes=8 nullable, int", "int",
+    {"strtoul", "R str, W bytes=8 nullable into=a0, int", "int",
      "wrapper=strtoul chk=__isoc23_strtoul:0/1/2"},
-    {"strtoull", "R str, W bytes=8 nullable, int", "int",
+    {"strtoull", "R str, W bytes=8 nullable into=a0, int", "int",
      "wrapper=strtoull chk=__isoc23_strtoull:0/1/2"},
-    {"strtod", "R str, W bytes=8 nullable", "int", "wrapper=strtod"},
-    {"strtof", "R str, W bytes=8 nullable", "int", "wrapper=strtof"},
-    {"strtold", "R str, W bytes=8 nullable", "int", "wrapper=strtold"},
-    {"gcvt", "other, int, W", "ptr", "wrapper=gcvt/limit"},
-    {"strtoimax", "R str, W bytes=8 nullable, int", "int",
+    {"strtod", "R str, W bytes=8 nullable into=a0", "int", "wrapper=strtod"},
+    {"strtof", "R str, W bytes=8 nullable into=a0", "int", "wrapper=strtof"},
+    {"strtold", "R str, W bytes=8 nullable into=a0", "int", "wrapper=strtold"},
+    {"gcvt", "other, int, W", "ptr of=a2", "wrapper=gcvt/limit"},
+    {"strtoimax", "R str, W bytes=8 nullable into=a0, int", "int",
      "wrapper=strtoimax chk=__isoc23_strtoimax:0/1/2"},
-    {"strtoumax", "R str, W bytes=8 nullable, int", "int",
+    {"strtoumax", "R str, W bytes=8 nullable into=a0, int", "int",
      "wrapper=strtoumax chk=__isoc23_strtoumax:0/1/2"},
-    {"getenv", "R str nullable", "ptr", ""},
-    {"rand", "", "int", "unshared"},
-    {"secure_getenv", "R str", "ptr", ""},
+    {"getenv", "R str nullable", "ptr str", ""},
+    {"rand", "", "int", "unshared=std::mt19937"},
+    {"secure_getenv", "R str", "ptr str", ""},
     {"setenv", "R str nullable, R str, int", "int", "unshared"},
     {"unsetenv", "R str nullable", "int", "unshared"},
     {"putenv", "R str nullable kept", "int", "unshared"},
     {"system", "R str nullable", "int", ""},
     {"qsort", "RW bytes=a1*a2 nullable-if=a1*a2, int, int, fn", "void",
-     "permutes"},
+     "permutes=a2"},
     {"qsort_r", "RW bytes=a1*a2 nullable-if=a1*a2, int, int, fn, none nullable",
-     "void", "permutes"},
+     "void", "permutes=a2"},
     {"qsort_r#2",
      "RW bytes=a1*a2 nullable-if=a1*a2, int, int, none nullable, fn", "void",
-     "permutes"},
+     "permutes=a2"},
     {"bsearch", "none nullable, R bytes=a2*a3 nullable-if=a2*a3, int, int, fn",
-     "ptr", ""},
+     "ptr of=a1", ""},
     {"mblen", "R bytes=min(a1,strlen(a0)+1) nullable, int", "int", ""},
     {"mbtowc", "W nullable, R bytes=min(a2,strlen(a1)+1) nullable, int", "int",
      ""},
@@ -979,8 +1187,8 @@ static constexpr auto StdlibExpectations = std::to_array<Expectation>({
     {"mkstemp", "RW str", "int", ""},
     {"mkostemp", "RW str, int", "int", ""},
     {"mkstemps", "RW str, int", "int", ""},
-    {"mkdtemp", "RW str", "ptr", ""},
-    {"mktemp", "RW str", "ptr", ""},
+    {"mkdtemp", "RW str", "ptr of=a0", ""},
+    {"mktemp", "RW str", "ptr of=a0", ""},
     {"rand_r", "RW", "int", ""},
     {"initstate", "int, W bytes=a2 kept, int", "ptr", ""},
     {"setstate", "RW kept", "ptr", ""},
@@ -1013,11 +1221,37 @@ static constexpr auto UnistdExpectations = std::to_array<Expectation>({
     {"unlinkat", "int, R str, int", "int", ""},
     {"rmdir", "R str", "int", ""},
     {"chdir", "R str", "int", ""},
-    {"getwd", "W", "ptr", ""},
+    {"getwd", "W", "ptr of=a0", ""},
     {"readlink", "R str, W bytes=a2 nullable-if=a2, int", "int",
      "chk=__readlink_chk:0/1/2/size"},
     {"readlinkat", "int, R str, W bytes=a3 nullable-if=a3, int", "int",
      "chk=__readlinkat_chk:0/1/2/3/size"},
+    {"getxattr", "R str, R str, W bytes=a3 nullable-if=a3, int", "int", ""},
+    {"getxattr#2", "R str, R str, W bytes=a3 nullable, int, int, int", "int",
+     ""},
+    {"lgetxattr", "R str, R str, W bytes=a3 nullable-if=a3, int", "int", ""},
+    {"fgetxattr", "int, R str, W bytes=a3 nullable-if=a3, int", "int", ""},
+    {"fgetxattr#2", "int, R str, W bytes=a3 nullable, int, int, int", "int",
+     ""},
+    {"setxattr", "R str, R str, R bytes=a3 nullable-if=a3, int, int", "int",
+     ""},
+    {"setxattr#2", "R str, R str, R bytes=a3 nullable-if=a3, int, int, int",
+     "int", ""},
+    {"lsetxattr", "R str, R str, R bytes=a3 nullable-if=a3, int, int", "int",
+     ""},
+    {"fsetxattr", "int, R str, R bytes=a3 nullable-if=a3, int, int", "int", ""},
+    {"fsetxattr#2", "int, R str, R bytes=a3 nullable-if=a3, int, int, int",
+     "int", ""},
+    {"listxattr", "R str, W bytes=a2 nullable-if=a2, int", "int", ""},
+    {"listxattr#2", "R str, W bytes=a2 nullable, int, int", "int", ""},
+    {"llistxattr", "R str, W bytes=a2 nullable-if=a2, int", "int", ""},
+    {"flistxattr", "int, W bytes=a2 nullable-if=a2, int", "int", ""},
+    {"flistxattr#2", "int, W bytes=a2 nullable, int, int", "int", ""},
+    {"removexattr", "R str, R str", "int", ""},
+    {"removexattr#2", "R str, R str, int", "int", ""},
+    {"lremovexattr", "R str, R str", "int", ""},
+    {"fremovexattr", "int, R str", "int", ""},
+    {"fremovexattr#2", "int, R str, int", "int", ""},
     {"symlink", "R str, R str", "int", ""},
     {"symlinkat", "R str, int, R str", "int", ""},
     {"link", "R str, R str", "int", ""},
@@ -1058,6 +1292,16 @@ static constexpr auto UnistdExpectations = std::to_array<Expectation>({
     {"open", "R str, int, ...", "int", "chk=__open_2:0/1"},
     {"openat", "int, R str, int, ...", "int", "chk=__openat_2:0/1/2"},
     {"creat", "R str, int", "int", ""},
+    {"fcntl", "int, int, ...", "int",
+     "requests=a1 w5:flock 6:flock w7:flock 8:flock 9:flock w36:flock "
+     "37:flock 38:flock"},
+    {"ioctl", "int, int, ...", "int",
+     "requests=a1 w21523:winsize w1074295912:winsize 21524:winsize "
+     "2148037735:winsize w21531:int w1074030207:int 21537:int "
+     "2147772030:int w21519:int w1074033783:int 21520:int 2147775606:int "
+     "w21521:int w1074033779:int w35077:int w1074033415:int w21545:int "
+     "w21525:int 21526:int 21527:int 21528:int w2147767344:int "
+     "1074025521:int"},
     {"stat", "R str, W", "int", "wrapper=stat"},
     {"fstat", "int, W", "int", "wrapper=fstat"},
     {"lstat", "R str, W", "int", "wrapper=lstat"},
@@ -1088,31 +1332,31 @@ static constexpr auto UnistdExpectations = std::to_array<Expectation>({
 
 // <dirent.h>, <time.h>, <sys/mman.h>, <dlfcn.h>.
 static constexpr auto SystemExpectations = std::to_array<Expectation>({
-    {"opendir", "R str", "ptr", ""},
+    {"opendir", "R str", "ptr owned=closedir", ""},
     {"readdir", "RW", "ptr", ""},
     {"readdir_r", "RW, W, W bytes=8", "int", ""},
     {"rewinddir", "RW", "void", ""},
     {"seekdir", "RW, int", "void", ""},
     {"telldir", "R", "int", ""},
     {"dirfd", "R", "int", ""},
-    {"scandir", "R str, W bytes=8, fn, fn", "int", ""},
+    {"scandir", "R str, W bytes=8 owner>= 0, fn, fn", "int", ""},
     {"alphasort", "R, R", "int", ""},
     {"versionsort", "R, R", "int", ""},
     {"time", "W nullable", "int", ""},
     {"mktime", "RW", "int", ""},
     {"timegm", "RW", "int", ""},
-    {"asctime", "R", "ptr", "unshared"},
-    {"ctime", "R", "ptr", "unshared"},
-    {"gmtime", "R", "ptr", "unshared"},
-    {"localtime", "R", "ptr", "unshared"},
-    {"asctime_r", "R, W bytes=26", "ptr", ""},
-    {"ctime_r", "R, W bytes=26", "ptr", ""},
-    {"gmtime_r", "R, W", "ptr", "wrapper=gmtime_r"},
-    {"localtime_r", "R, W", "ptr", "wrapper=localtime_r"},
+    {"asctime", "R", "ptr str", "unshared=std::put_time"},
+    {"ctime", "R", "ptr str", "unshared=std::put_time"},
+    {"gmtime", "R", "ptr", "unshared=gmtime_r"},
+    {"localtime", "R", "ptr", "unshared=localtime_r"},
+    {"asctime_r", "R, W bytes=26", "ptr of=a1", ""},
+    {"ctime_r", "R, W bytes=26", "ptr of=a1", ""},
+    {"gmtime_r", "R, W", "ptr of=a1", "wrapper=gmtime_r"},
+    {"localtime_r", "R, W", "ptr of=a1", "wrapper=localtime_r"},
     {"strftime", "W bytes=a1 nullable-if=a1, int, R str, R", "int", ""},
     {"strftime_l", "W bytes=a1 nullable-if=a1, int, R str, R, none nullable",
      "int", ""},
-    {"strptime", "R str, R str, W", "ptr", ""},
+    {"strptime", "R str, R str, W", "ptr of=a0", ""},
     {"timespec_get", "W, int", "int", ""},
     {"timespec_getres", "W nullable, int", "int", ""},
     {"clock_gettime", "int, W", "int", ""},
@@ -1123,7 +1367,8 @@ static constexpr auto SystemExpectations = std::to_array<Expectation>({
     {"timer_create", "int, R nullable, W", "int", ""},
     {"timer_settime", "none nullable, int, R, W nullable", "int", ""},
     {"timer_gettime", "none nullable, W", "int", ""},
-    {"mmap", "none nullable, int, int, int, int, int", "ptr", "wrapper=mmap"},
+    {"mmap", "none nullable, int, int, int, int, int", "ptr owned=munmap",
+     "wrapper=mmap"},
     {"munmap", "none nullable releases, int", "int", "wrapper=munmap"},
     {"mincore", "none nullable, int, W nullable-if=a1", "int", ""},
     {"shm_open", "R str, int, int", "int", ""},
@@ -1136,21 +1381,22 @@ static constexpr auto SystemExpectations = std::to_array<Expectation>({
 
 // Users and groups, locales, iconv, paths, patterns and messages.
 static constexpr auto UsersExpectations = std::to_array<Expectation>({
-    {"getpwnam", "R str", "ptr", "unshared"},
+    {"getpwnam", "R str", "ptr", "unshared=getpwnam_r"},
     {"getpwnam_r", "R str, W, W bytes=a3, int, W bytes=8", "int", ""},
     {"getpwuid_r", "int, W, W bytes=a3, int, W bytes=8", "int", ""},
-    {"getgrnam", "R str", "ptr", "unshared"},
+    {"getgrnam", "R str", "ptr", "unshared=getgrnam_r"},
     {"getgrnam_r", "R str, W, W bytes=a3, int, W bytes=8", "int", ""},
     {"getgrgid_r", "int, W, W bytes=a3, int, W bytes=8", "int", ""},
     {"setgroups", "int, R bytes=a0*4 nullable-if=a0", "int", ""},
     {"initgroups", "R str, int", "int", ""},
-    {"setlocale", "int, R str nullable", "ptr", "unshared"},
+    {"setlocale", "int, R str nullable", "ptr str",
+     "unshared=std::locale::global"},
     {"newlocale", "int, R str nullable, none nullable reallocs", "ptr", ""},
     {"iconv_open", "R str, R str", "ptr", ""},
     {"iconv", "none, RW nullable, RW nullable, RW nullable, RW nullable", "int",
      ""},
-    {"basename", "RW str nullable", "ptr", "chk=__xpg_basename:0"},
-    {"dirname", "RW str nullable", "ptr", ""},
+    {"basename", "RW str nullable", "ptr of=a0", "chk=__xpg_basename:0"},
+    {"dirname", "RW str nullable", "ptr of=a0", ""},
     {"regcomp", "W, R str, int", "int", ""},
     {"regexec", "R, R str, int, W bytes=a2*8 nullable, int", "int", ""},
     {"regerror", "int, R nullable, W bytes=a3 nullable-if=a3, int", "int", ""},
@@ -1192,8 +1438,9 @@ static constexpr auto UsersExpectations = std::to_array<Expectation>({
 // <pthread.h>, <threads.h> (§5.3: thread starts and destructors are entry
 // points; once-routines run synchronously).
 static constexpr auto ThreadExpectations = std::to_array<Expectation>({
-    {"pthread_create", "W, R nullable, fn, none nullable", "int", "spawns"},
-    {"pthread_join", "other, W nullable", "int", ""},
+    {"pthread_create", "W, R nullable, fn, none nullable", "int",
+     "spawns=0/2/3"},
+    {"pthread_join", "other, W nullable", "int", "joins=0/1"},
     {"pthread_setcancelstate", "int, W nullable", "int", ""},
     {"pthread_setcanceltype", "int, W nullable", "int", ""},
     {"pthread_attr_init", "W", "int", ""},
@@ -1203,12 +1450,12 @@ static constexpr auto ThreadExpectations = std::to_array<Expectation>({
     {"pthread_attr_setstacksize", "RW, int", "int", ""},
     {"pthread_attr_getstacksize", "R, W", "int", ""},
     {"pthread_attr_setstack", "RW, none, int", "int", ""},
-    {"pthread_mutex_init", "W, R nullable", "int", ""},
-    {"pthread_mutex_destroy", "RW", "int", ""},
-    {"pthread_mutex_lock", "RW", "int", ""},
-    {"pthread_mutex_trylock", "RW", "int", ""},
-    {"pthread_mutex_timedlock", "RW, R", "int", ""},
-    {"pthread_mutex_unlock", "RW", "int", ""},
+    {"pthread_mutex_init", "W, R nullable", "int", "makeslock=0"},
+    {"pthread_mutex_destroy", "RW", "int", "makeslock=0"},
+    {"pthread_mutex_lock", "RW", "int", "locks=0"},
+    {"pthread_mutex_trylock", "RW", "int", "trylocks=0"},
+    {"pthread_mutex_timedlock", "RW, R", "int", "trylocks=0"},
+    {"pthread_mutex_unlock", "RW", "int", "unlocks=0"},
     {"pthread_mutexattr_init", "W", "int", ""},
     {"pthread_mutexattr_destroy", "RW", "int", ""},
     {"pthread_mutexattr_settype", "RW, int", "int", ""},
@@ -1216,55 +1463,55 @@ static constexpr auto ThreadExpectations = std::to_array<Expectation>({
     {"pthread_mutexattr_setpshared", "RW, int", "int", ""},
     {"pthread_cond_init", "W, R nullable", "int", ""},
     {"pthread_cond_destroy", "RW", "int", ""},
-    {"pthread_cond_wait", "RW, RW", "int", ""},
-    {"pthread_cond_timedwait", "RW, RW, R nullable", "int", ""},
+    {"pthread_cond_wait", "RW, RW", "int", "waits=1"},
+    {"pthread_cond_timedwait", "RW, RW, R nullable", "int", "waits=1"},
     {"pthread_cond_signal", "RW", "int", ""},
     {"pthread_cond_broadcast", "RW", "int", ""},
     {"pthread_condattr_init", "W", "int", ""},
     {"pthread_condattr_destroy", "RW", "int", ""},
     {"pthread_condattr_setclock", "RW, int", "int", ""},
-    {"pthread_rwlock_init", "W, R nullable", "int", ""},
-    {"pthread_rwlock_destroy", "RW", "int", ""},
-    {"pthread_rwlock_rdlock", "RW", "int", ""},
-    {"pthread_rwlock_wrlock", "RW", "int", ""},
-    {"pthread_rwlock_tryrdlock", "RW", "int", ""},
-    {"pthread_rwlock_trywrlock", "RW", "int", ""},
-    {"pthread_rwlock_unlock", "RW", "int", ""},
-    {"pthread_spin_init", "W, int", "int", ""},
-    {"pthread_spin_destroy", "RW", "int", ""},
-    {"pthread_spin_lock", "RW", "int", ""},
-    {"pthread_spin_trylock", "RW", "int", ""},
-    {"pthread_spin_unlock", "RW", "int", ""},
+    {"pthread_rwlock_init", "W, R nullable", "int", "makeslock=0"},
+    {"pthread_rwlock_destroy", "RW", "int", "makeslock=0"},
+    {"pthread_rwlock_rdlock", "RW", "int", "locks=0/shared"},
+    {"pthread_rwlock_wrlock", "RW", "int", "locks=0"},
+    {"pthread_rwlock_tryrdlock", "RW", "int", "trylocks=0/shared"},
+    {"pthread_rwlock_trywrlock", "RW", "int", "trylocks=0"},
+    {"pthread_rwlock_unlock", "RW", "int", "unlocks=0"},
+    {"pthread_spin_init", "W, int", "int", "makeslock=0"},
+    {"pthread_spin_destroy", "RW", "int", "makeslock=0"},
+    {"pthread_spin_lock", "RW", "int", "locks=0"},
+    {"pthread_spin_trylock", "RW", "int", "trylocks=0"},
+    {"pthread_spin_unlock", "RW", "int", "unlocks=0"},
     {"pthread_barrier_init", "W, R nullable, int", "int", ""},
     {"pthread_barrier_wait", "RW", "int", ""},
     {"pthread_barrier_destroy", "RW", "int", ""},
-    {"pthread_once", "RW, fn", "int", ""},
+    {"pthread_once", "RW, fn", "int", "once=0"},
     {"pthread_key_create", "W, fn", "int", ""},
     {"pthread_sigmask", "int, R nullable, W nullable", "int", ""},
     {"pthread_setname_np", "other, R str", "int", ""},
     {"pthread_setname_np#2", "R str", "int", ""},
     {"pthread_getname_np", "other, W bytes=a2, int", "int", ""},
-    {"thrd_create", "W, fn, none nullable", "int", "spawns"},
+    {"thrd_create", "W, fn, none nullable", "int", "spawns=0/1/2"},
     {"dispatch_async", "none, none", "void", "spawns"},
     {"dispatch_async_f", "none, none nullable, fn", "void", "spawns"},
     {"dispatch_apply", "int, none, none", "void", "spawns"},
     {"dispatch_apply_f", "int, none, none nullable, fn", "void", "spawns"},
-    {"thrd_join", "other, W nullable", "int", ""},
+    {"thrd_join", "other, W nullable", "int", "joins=0"},
     {"thrd_sleep", "R, W nullable", "int", ""},
-    {"mtx_init", "W, int", "int", ""},
-    {"mtx_lock", "RW", "int", ""},
-    {"mtx_trylock", "RW", "int", ""},
-    {"mtx_timedlock", "RW, R", "int", ""},
-    {"mtx_unlock", "RW", "int", ""},
-    {"mtx_destroy", "RW", "void", ""},
+    {"mtx_init", "W, int", "int", "makeslock=0"},
+    {"mtx_lock", "RW", "int", "locks=0"},
+    {"mtx_trylock", "RW", "int", "trylocks=0"},
+    {"mtx_timedlock", "RW, R", "int", "trylocks=0"},
+    {"mtx_unlock", "RW", "int", "unlocks=0"},
+    {"mtx_destroy", "RW", "void", "makeslock=0"},
     {"cnd_init", "W", "int", ""},
     {"cnd_signal", "RW", "int", ""},
     {"cnd_broadcast", "RW", "int", ""},
-    {"cnd_wait", "RW, RW", "int", ""},
-    {"cnd_timedwait", "RW, RW, R", "int", ""},
+    {"cnd_wait", "RW, RW", "int", "waits=1"},
+    {"cnd_timedwait", "RW, RW, R", "int", "waits=1"},
     {"cnd_destroy", "RW", "void", ""},
     {"tss_create", "W, fn", "int", ""},
-    {"call_once", "RW, fn", "void", ""},
+    {"call_once", "RW, fn", "void", "once=0"},
 });
 
 // Signals (handlers are entry points), non-local jumps (§5.4), scheduling,
@@ -1307,8 +1554,8 @@ static constexpr auto SignalExpectations = std::to_array<Expectation>({
     {"tsearch", "none nullable kept, RW nullable, fn", "ptr", ""},
     {"tfind", "none nullable, R nullable, fn", "ptr", ""},
     {"tdelete", "none nullable, RW nullable, fn", "ptr", ""},
-    {"lfind", "none nullable, R nullable, RW, int, fn", "ptr", ""},
-    {"lsearch", "none nullable, RW, RW, int, fn", "ptr", ""},
+    {"lfind", "none nullable, R nullable, RW, int, fn", "ptr of=a1", ""},
+    {"lsearch", "none nullable, RW, RW, int, fn", "ptr of=a1", ""},
     {"ftw", "R str, fn, int", "int", ""},
     {"nftw", "R str, fn, int, int", "int", ""},
     {"posix_spawn",
@@ -1345,7 +1592,8 @@ static constexpr auto NetworkExpectations = std::to_array<Expectation>({
     {"bind", "int, R bytes=a2 nullable-if=a2, int", "int", ""},
     {"connect", "int, R bytes=a2 nullable-if=a2, int", "int", ""},
     {"accept", "int, W nullable, RW nullable", "int", "wrapper=accept"},
-    {"accept4", "int, W nullable, RW nullable, int", "int", ""},
+    {"accept4", "int, W bytes=*a2 nullable, RW bytes=4 nullable, int", "int",
+     ""},
     {"send", "int, R bytes=a2 nullable-if=a2, int, int", "int", ""},
     {"sendto",
      "int, R bytes=a2 nullable-if=a2, int, int, R bytes=a5 nullable, int",
@@ -1362,27 +1610,29 @@ static constexpr auto NetworkExpectations = std::to_array<Expectation>({
     {"setsockopt", "int, int, int, R bytes=a4 nullable, int", "int", ""},
     {"getsockname", "int, W, RW", "int", "wrapper=getsockname"},
     {"getpeername", "int, W, RW", "int", "wrapper=getpeername"},
-    {"getaddrinfo", "R str nullable, R str nullable, R nullable, W bytes=8",
+    {"getaddrinfo",
+     "R str nullable, R str nullable, R nullable, W bytes=8 owner== "
+     "0/freeaddrinfo",
      "int", ""},
     {"getnameinfo",
      "R bytes=a1 nullable, int, W bytes=a3 nullable, int, W bytes=a5 nullable, "
      "int, int",
      "int", ""},
-    {"gethostbyname", "R str", "ptr", "unshared"},
-    {"gethostbyname2", "R str, int", "ptr", "unshared"},
-    {"gethostbyaddr", "R bytes=a1, int, int", "ptr", "unshared"},
-    {"getservbyname", "R str, R str nullable", "ptr", "unshared"},
+    {"gethostbyname", "R str", "ptr", "unshared=getaddrinfo"},
+    {"gethostbyname2", "R str, int", "ptr", "unshared=getaddrinfo"},
+    {"gethostbyaddr", "R bytes=a1, int, int", "ptr", "unshared=getnameinfo"},
+    {"getservbyname", "R str, R str nullable", "ptr", "unshared=getaddrinfo"},
     {"getservbyport", "int, R str nullable", "ptr", ""},
     {"getprotobyname", "R str", "ptr", ""},
     {"herror", "R str nullable", "void", ""},
-    {"inet_ntop", "int, R, W bytes=a3, int", "ptr", "wrapper=inet_ntop"},
+    {"inet_ntop", "int, R, W bytes=a3, int", "ptr of=a2", "wrapper=inet_ntop"},
     {"inet_pton", "int, R str, W", "int", "wrapper=inet_pton"},
     {"inet_addr", "R str", "int", ""},
     {"inet_aton", "R str, W nullable", "int", ""},
     {"inet_network", "R str", "int", ""},
-    {"getifaddrs", "W bytes=8", "int", ""},
+    {"getifaddrs", "W bytes=8 owner== 0/freeifaddrs", "int", ""},
     {"if_nametoindex", "R str", "int", ""},
-    {"if_indextoname", "int, W", "ptr", "wrapper=if_indextoname"},
+    {"if_indextoname", "int, W", "ptr of=a1", "wrapper=if_indextoname"},
     {"readv", "int, R bytes=a2*16 nullable-if=a2, int", "int", "wrapper=readv"},
     {"writev", "int, R bytes=a2*16 nullable-if=a2, int", "int",
      "wrapper=writev"},
@@ -1401,8 +1651,8 @@ static constexpr auto NetworkExpectations = std::to_array<Expectation>({
      "wrapper=sysctlbyname"},
     {"sysctl", "R, int, W nullable, RW nullable, R nullable, int", "int",
      "wrapper=sysctl"},
-    {"basename_r", "R str nullable, W", "ptr", "wrapper=basename_r"},
-    {"dirname_r", "R str nullable, W", "ptr", "wrapper=dirname_r"},
+    {"basename_r", "R str nullable, W", "ptr of=a1", "wrapper=basename_r"},
+    {"dirname_r", "R str nullable, W", "ptr of=a1", "wrapper=dirname_r"},
     {"sprintf_l", "W, none nullable, R str, ...", "int",
      "printf=2/3 wrapper=sprintf_l"},
     {"snprintf_l", "W bytes=a1 nullable-if=a1, int, none nullable, R str, ...",
@@ -1435,24 +1685,24 @@ static constexpr auto WideExpectations = std::to_array<Expectation>({
     {"wcslen", "R str", "int value=strlen(a0)", "wide"},
     {"wcsnlen", "R count=min(a1,strlen(a0)+1) nullable-if=a1, int",
      "int value=min(a1,strlen(a0))", "wide"},
-    {"wcscpy", "W count=strlen(a1)+1, R str", "ptr",
+    {"wcscpy", "W count=strlen(a1)+1, R str", "ptr is=a0",
      "wide chk=__wcscpy_chk:0/1/size"},
     {"wcsncpy",
      "W count=a2 nullable-if=a2, R count=min(a2,strlen(a1)+1) nullable-if=a2, "
      "int",
-     "ptr", "wide chk=__wcsncpy_chk:0/1/2/size"},
-    {"wcpcpy", "W count=strlen(a1)+1, R str", "ptr",
+     "ptr is=a0", "wide chk=__wcsncpy_chk:0/1/2/size"},
+    {"wcpcpy", "W count=strlen(a1)+1, R str", "ptr of=a0",
      "wide chk=__wcpcpy_chk:0/1/size"},
     {"wcpncpy",
      "W count=a2 nullable-if=a2, R count=min(a2,strlen(a1)+1) nullable-if=a2, "
      "int",
-     "ptr", "wide chk=__wcpncpy_chk:0/1/2/size"},
-    {"wcscat", "RW str count=strlen(a0)+strlen(a1)+1, R str", "ptr",
+     "ptr of=a0", "wide chk=__wcpncpy_chk:0/1/2/size"},
+    {"wcscat", "RW str count=strlen(a0)+strlen(a1)+1, R str", "ptr is=a0",
      "wide chk=__wcscat_chk:0/1/size"},
     {"wcsncat",
      "RW str count=strlen(a0)+min(a2,strlen(a1))+1, R "
      "count=min(a2,strlen(a1)+1) nullable-if=a2, int",
-     "ptr", "wide chk=__wcsncat_chk:0/1/2/size"},
+     "ptr is=a0", "wide chk=__wcsncat_chk:0/1/2/size"},
     {"wcscmp", "R str, R str", "int", "wide"},
     {"wcsncmp",
      "R count=min(a2,strlen(a0)+1) nullable-if=a2, R "
@@ -1465,37 +1715,39 @@ static constexpr auto WideExpectations = std::to_array<Expectation>({
      "int", "wide"},
     {"wcscoll", "R str, R str", "int", "wide"},
     {"wcsxfrm", "W count=a2 nullable-if=a2, R str, int", "int", "wide"},
-    {"wcschr", "R str scan=1, int", "ptr", "wide"},
-    {"wcsrchr", "R str, int", "ptr", "wide"},
-    {"wcsstr", "R scan=strlen(a1), R str", "ptr", "wide"},
-    {"wcspbrk", "R scan=1, R str", "ptr", "wide"},
+    {"wcschr", "R str scan=1, int", "ptr of=a0", "wide"},
+    {"wcsrchr", "R str, int", "ptr of=a0", "wide"},
+    {"wcsstr", "R scan=strlen(a1), R str", "ptr of=a0", "wide"},
+    {"wcspbrk", "R scan=1, R str", "ptr of=a0", "wide"},
     {"wcsspn", "R scan=1, R str", "int", "wide"},
     {"wcscspn", "R scan=1, R str", "int", "wide"},
-    {"wcstok", "RW str nullable, R str, RW bytes=8", "ptr", "wide"},
+    {"wcstok", "RW str nullable, R str, RW bytes=8 into=a0", "ptr of=a0",
+     "wide"},
     {"wcswidth", "R count=min(a1,strlen(a0)+1) nullable-if=a1, int", "int",
      "wide"},
     {"wmemcpy", "W count=a2 nullable-if=a2, R count=a2 nullable-if=a2, int",
-     "ptr", "wide chk=__wmemcpy_chk:0/1/2/size"},
+     "ptr is=a0", "wide chk=__wmemcpy_chk:0/1/2/size"},
     {"wmemmove", "W count=a2 nullable-if=a2, R count=a2 nullable-if=a2, int",
-     "ptr", "wide chk=__wmemmove_chk:0/1/2/size"},
-    {"wmemset", "W count=a2 nullable-if=a2, int, int", "ptr",
+     "ptr is=a0", "wide chk=__wmemmove_chk:0/1/2/size"},
+    {"wmemset", "W count=a2 nullable-if=a2, int, int", "ptr is=a0",
      "wide chk=__wmemset_chk:0/1/2/size"},
     {"wmemcmp", "R count=a2 nullable-if=a2, R count=a2 nullable-if=a2, int",
      "int", "wide"},
-    {"wmemchr", "R scan=1 count=a2 nullable-if=a2, int, int", "ptr", "wide"},
+    {"wmemchr", "R scan=1 count=a2 nullable-if=a2, int, int", "ptr of=a0",
+     "wide"},
     {"wmempcpy", "W count=a2 nullable-if=a2, R count=a2 nullable-if=a2, int",
-     "ptr", "wide chk=__wmempcpy_chk:0/1/2/size"},
-    {"wcstol", "R str, W bytes=8 nullable, int", "int",
+     "ptr of=a0", "wide chk=__wmempcpy_chk:0/1/2/size"},
+    {"wcstol", "R str, W bytes=8 nullable into=a0, int", "int",
      "wide chk=__isoc23_wcstol:0/1/2"},
-    {"wcstoll", "R str, W bytes=8 nullable, int", "int",
+    {"wcstoll", "R str, W bytes=8 nullable into=a0, int", "int",
      "wide chk=__isoc23_wcstoll:0/1/2"},
-    {"wcstoul", "R str, W bytes=8 nullable, int", "int",
+    {"wcstoul", "R str, W bytes=8 nullable into=a0, int", "int",
      "wide chk=__isoc23_wcstoul:0/1/2"},
-    {"wcstoull", "R str, W bytes=8 nullable, int", "int",
+    {"wcstoull", "R str, W bytes=8 nullable into=a0, int", "int",
      "wide chk=__isoc23_wcstoull:0/1/2"},
-    {"wcstod", "R str, W bytes=8 nullable", "int", "wide"},
-    {"wcstof", "R str, W bytes=8 nullable", "int", "wide"},
-    {"wcstold", "R str, W bytes=8 nullable", "int", "wide"},
+    {"wcstod", "R str, W bytes=8 nullable into=a0", "int", "wide"},
+    {"wcstof", "R str, W bytes=8 nullable into=a0", "int", "wide"},
+    {"wcstold", "R str, W bytes=8 nullable into=a0", "int", "wide"},
     {"mbsinit", "R nullable", "int", "wide"},
     {"mbrlen", "R bytes=min(a1,strlen(a0)+1) nullable, int, RW nullable", "int",
      "chk=__mbrlen:0/1/2"},
@@ -1517,7 +1769,7 @@ static constexpr auto WideExpectations = std::to_array<Expectation>({
     {"fputwc", "int, RW", "int", "wide"},
     {"putwc", "int, RW", "int", "wide"},
     {"ungetwc", "int, RW", "int", "wide"},
-    {"fgetws", "W count=a1 nullable-if=a1, int, RW", "ptr",
+    {"fgetws", "W count=a1 nullable-if=a1, int, RW", "ptr of=a0",
      "wide chk=__fgetws_chk:0/size/1/2"},
     {"fputws", "R str, RW", "int", "wide"},
     {"fwide", "RW, int", "int", "wide"},
@@ -1764,9 +2016,9 @@ static constexpr auto CxxExpectations = std::to_array<Expectation>({
 // RFC 0057 §4.3: the functions no guard needed a row for.
 // clang-format off
 static constexpr auto ContractExpectations = std::to_array<Expectation>({
-    {"fclose", "handle", "int", ""},
-    {"pclose", "handle", "int", ""},
-    {"tmpfile", "", "ptr", ""},
+    {"fclose", "handle releases", "int", ""},
+    {"pclose", "handle releases", "int", ""},
+    {"tmpfile", "", "ptr owned=fclose", ""},
     {"__srget", "handle", "int", ""},
     {"__swbuf", "int, handle", "int", ""},
     {"__svfscanf", "handle, R str, other", "int", "scanf=1/2"},
@@ -1774,15 +2026,15 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"__overflow", "handle, int", "int", ""},
     {"atexit", "fn", "int", ""},
     {"at_quick_exit", "fn", "int", ""},
-    {"ecvt", "other, int, W bytes=4, W bytes=4", "ptr str", "unshared"},
-    {"fcvt", "other, int, W bytes=4, W bytes=4", "ptr str", "unshared"},
-    {"l64a", "int", "ptr str", "unshared"},
-    {"ptsname", "int", "ptr str", "unshared"},
+    {"ecvt", "other, int, W bytes=4, W bytes=4", "ptr str", "unshared=std::to_chars"},
+    {"fcvt", "other, int, W bytes=4, W bytes=4", "ptr str", "unshared=std::to_chars"},
+    {"l64a", "int", "ptr str", "unshared=std::to_chars"},
+    {"ptsname", "int", "ptr str", "unshared=ptsname_r"},
     {"setkey", "R bytes=64", "void", "unshared"},
     {"encrypt", "RW bytes=64, int", "void", "unshared"},
     {"crypt", "R str, R str", "ptr str", "unshared"},
-    {"getlogin", "", "ptr str", "unshared"},
-    {"ttyname", "int", "ptr str", "unshared"},
+    {"getlogin", "", "ptr str", "unshared=getlogin_r"},
+    {"ttyname", "int", "ptr str", "unshared=ttyname_r"},
     {"strsignal", "int", "ptr str", "unshared"},
     {"strerror_l", "int, handle", "ptr str", ""},
     {"strfromd", "W bytes=a1 nullable-if=a1, int, R str, other", "int", ""},
@@ -1794,9 +2046,9 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"malloc_info", "int, handle", "int", ""},
     {"__error", "", "ptr", ""},
     {"__errno_location", "", "ptr", ""},
-    {"__ctype_b_loc", "", "ptr", ""},
-    {"__ctype_tolower_loc", "", "ptr", ""},
-    {"__ctype_toupper_loc", "", "ptr", ""},
+    {"__ctype_b_loc", "", "ptr table=256,512", ""},
+    {"__ctype_tolower_loc", "", "ptr table=512,1024", ""},
+    {"__ctype_toupper_loc", "", "ptr table=512,1024", ""},
     {"setjmp", "W", "int", ""},
     {"_setjmp", "W", "int", ""},
     {"sigsetjmp", "W, int", "int", ""},
@@ -1816,11 +2068,11 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"canonicalize", "W, R", "int", ""},
     {"canonicalizef", "W, R", "int", ""},
     {"canonicalizel", "W, R", "int", ""},
-    {"localeconv", "", "ptr", "unshared"},
+    {"localeconv", "", "ptr", "unshared=std::numpunct"},
     {"duplocale", "handle", "ptr", ""},
     {"freelocale", "handle", "int", ""},
     {"uselocale", "handle", "ptr", ""},
-    {"nl_langinfo", "int", "ptr str", "unshared"},
+    {"nl_langinfo", "int", "ptr str", "unshared=nl_langinfo_l"},
     {"nl_langinfo_l", "int, handle", "ptr str", ""},
     {"catopen", "R str, int", "ptr", ""},
     {"catgets", "handle, int, int, R str", "ptr str", ""},
@@ -1864,11 +2116,11 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"wcsncasecmp_l", "R count=min(a2,strlen(a0)+1) nullable-if=a2, R count=min(a2,strlen(a1)+1) nullable-if=a2, int, handle", "int", "wide"},
     {"wcscoll_l", "R str, R str, handle", "int", "wide"},
     {"wcsxfrm_l", "W count=a2 nullable-if=a2, R str, int, handle", "int", "wide"},
-    {"wcswcs", "R scan=strlen(a1), R str", "ptr", "wide"},
-    {"wcstoimax", "R str, W bytes=8 nullable, int", "int", "wide chk=__isoc23_wcstoimax:0/1/2"},
-    {"wcstoumax", "R str, W bytes=8 nullable, int", "int", "wide chk=__isoc23_wcstoumax:0/1/2"},
-    {"closedir", "handle", "int", ""},
-    {"fdopendir", "int", "ptr", ""},
+    {"wcswcs", "R scan=strlen(a1), R str", "ptr of=a0", "wide"},
+    {"wcstoimax", "R str, W bytes=8 nullable into=a0, int", "int", "wide chk=__isoc23_wcstoimax:0/1/2"},
+    {"wcstoumax", "R str, W bytes=8 nullable into=a0, int", "int", "wide chk=__isoc23_wcstoumax:0/1/2"},
+    {"closedir", "handle releases", "int", ""},
+    {"fdopendir", "int", "ptr owned=closedir", ""},
     {"dlclose", "handle", "int", ""},
     {"dlerror", "", "ptr str", "unshared"},
     {"mlock", "handle, int", "int", ""},
@@ -1877,16 +2129,16 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"msync", "handle, int, int", "int", ""},
     {"posix_madvise", "handle, int, int", "int", ""},
     {"iconv_close", "handle", "int", ""},
-    {"getdate", "R str", "ptr", "unshared"},
+    {"getdate", "R str", "ptr", "unshared=std::get_time"},
     {"times", "W nullable", "int", ""},
     {"clock_getcpuclockid", "int, W bytes=4", "int", ""},
     {"timer_delete", "handle", "int", ""},
     {"timer_getoverrun", "handle", "int", ""},
     {"getpwent", "", "ptr", "unshared"},
-    {"getpwuid", "int", "ptr", "unshared"},
+    {"getpwuid", "int", "ptr", "unshared=getpwuid_r"},
     {"getgrent", "", "ptr", "unshared"},
-    {"getgrgid", "int", "ptr", "unshared"},
-    {"freeaddrinfo", "handle", "void", ""},
+    {"getgrgid", "int", "ptr", "unshared=getgrgid_r"},
+    {"freeaddrinfo", "handle releases", "void", ""},
     {"gai_strerror", "int", "ptr str", ""},
     {"gethostent", "", "ptr", "unshared"},
     {"getnetbyaddr", "int, int", "ptr", "unshared"},
@@ -1895,19 +2147,19 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"getprotobynumber", "int", "ptr", "unshared"},
     {"getprotoent", "", "ptr", "unshared"},
     {"getservent", "", "ptr", "unshared"},
-    {"inet_ntoa", "other", "ptr str", "unshared"},
-    {"if_nameindex", "", "ptr", ""},
-    {"if_freenameindex", "handle", "void", ""},
-    {"freeifaddrs", "handle", "void", ""},
+    {"inet_ntoa", "other", "ptr str", "unshared=inet_ntop"},
+    {"if_nameindex", "", "ptr owned=if_freenameindex", ""},
+    {"if_freenameindex", "handle releases", "void", ""},
+    {"freeifaddrs", "handle releases", "void", ""},
     {"getifmaddrs", "W bytes=8", "int", ""},
     {"freeifmaddrs", "handle", "void", ""},
-    {"__cmsg_nxthdr", "R, R", "ptr", ""},
-    {"hsearch", "other, int", "ptr", "unshared"},
+    {"__cmsg_nxthdr", "R, R", "ptr of=a0", ""},
+    {"hsearch", "other, int", "ptr", "unshared=std::unordered_map"},
     {"insque", "handle kept, handle", "void", ""},
     {"remque", "handle", "void", ""},
     {"twalk", "handle, fn", "void", ""},
     {"glob_b", "R str, int, fn, RW", "int", ""},
-    {"scandir_b", "R str, W bytes=8, fn, fn", "int", ""},
+    {"scandir_b", "R str, W bytes=8 owner>= 0, fn, fn", "int", ""},
     {"errc", "int, int, R str nullable, ...", "void", "printf=2/3 exits"},
     {"verrc", "int, int, R str nullable, other", "void", "printf=2/3 exits"},
     {"warnc", "int, R str nullable, ...", "void", "printf=1/2"},
@@ -1945,10 +2197,10 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"posix_spawnattr_setschedpolicy", "RW, int", "int", ""},
     {"pthread_self", "", "int", ""},
     {"pthread_equal", "other, other", "int", ""},
-    {"pthread_detach", "other", "int", ""},
+    {"pthread_detach", "other", "int", "detaches=0"},
     {"pthread_cancel", "other", "int", ""},
     {"pthread_kill", "other, int", "int", ""},
-    {"pthread_exit", "handle kept", "void", ""},
+    {"pthread_exit", "handle kept", "void", "quits=0"},
     {"pthread_getspecific", "int", "ptr", ""},
     {"pthread_setspecific", "int, handle kept", "int", ""},
     {"tss_get", "int", "ptr", ""},
@@ -1985,8 +2237,8 @@ static constexpr auto ContractExpectations = std::to_array<Expectation>({
     {"pthread_mutexattr_setprotocol", "RW, int", "int", ""},
     {"pthread_mutexattr_setrobust", "RW, int", "int", ""},
     {"pthread_mutexattr_setpolicy_np", "RW, int", "int", ""},
-    {"pthread_rwlock_timedrdlock", "RW, R", "int", ""},
-    {"pthread_rwlock_timedwrlock", "RW, R", "int", ""},
+    {"pthread_rwlock_timedrdlock", "RW, R", "int", "trylocks=0/shared"},
+    {"pthread_rwlock_timedwrlock", "RW, R", "int", "trylocks=0"},
     {"pthread_rwlockattr_init", "W", "int", ""},
     {"pthread_rwlockattr_destroy", "RW", "int", ""},
     {"pthread_rwlockattr_getpshared", "R, W bytes=4", "int", ""},
@@ -2048,6 +2300,30 @@ TEST(LibrarySpecTest, EveryGlobalRowMatchesItsExpectation) {
   }
   EXPECT_EQ(table.globalCount(), GlobalExpectations.size());
   EXPECT_FALSE(table.global("errno").has_value());
+}
+
+// RFC 0067 §1: what the grammar gained for locks and threads in C.
+TEST(LibrarySpecTest, ThreadGrammar) {
+  const LibrarySpec spec =
+      parseOk("start_it (w, fn, none) -> int spawns(a0, a1, a2);\n"
+              "take_it (rw) -> int trylocks(a0, shared);\n"
+              "type the_lock : lock;\n");
+  ASSERT_EQ(spec.entries().size(), 2U);
+  EXPECT_EQ(renderClauses(spec.entries()[0]), "spawns=0/1/2");
+  EXPECT_EQ(renderClauses(spec.entries()[1]), "trylocks=0/shared");
+  EXPECT_EQ(spec.type("the_lock"), "lock");
+  EXPECT_FALSE(spec.type("another").has_value());
+  EXPECT_EQ(LibrarySpec::shipped().type("pthread_mutex_t"), "lock");
+
+  EXPECT_NE(parseError("f (w) -> int locks(a1);\n").find("arguments"),
+            std::string::npos);
+  EXPECT_NE(parseError("f (w) -> int locks(a0, twice);\n").find("'shared'"),
+            std::string::npos);
+  EXPECT_NE(
+      parseError("f (w) -> int locks(a0) unlocks(a0);\n").find("one thing"),
+      std::string::npos);
+  EXPECT_NE(parseError("type t : guard;\n").find("'thread'"),
+            std::string::npos);
 }
 
 // RFC 0057 §4.2: what the grammar gained for contracts.
