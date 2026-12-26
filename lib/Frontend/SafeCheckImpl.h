@@ -472,6 +472,12 @@ struct OwnerSummary {
     std::set<unsigned> changed;
     std::set<unsigned> filled;
     std::set<unsigned> lost;
+    /// The parameters that are no owners, and whose block it leaves, on some
+    /// path, in the place that owns it (amendment 132).
+    std::set<unsigned> stayed;
+    /// Of those in `kept`, those that are also, on some path, where no owner
+    /// that the function knows of leads.
+    std::set<unsigned> loose;
   };
   std::array<Outcome, 3> outcomes;
   /// The owners below what it gives each function as an owner (a parameter,
@@ -534,6 +540,8 @@ struct OwnerSummaries {
   static constexpr unsigned MaxDepth = 8;
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   std::map<const clang::FunctionDecl *, OwnerChanges> changes;
+  /// Those that release no block (amendment 135).
+  std::map<const clang::FunctionDecl *, bool> quiet;
   /// What each returns, by the parameters it is below (amendment 91).
   std::map<const clang::FunctionDecl *,
            std::optional<std::map<unsigned, OwnerMembers>>>

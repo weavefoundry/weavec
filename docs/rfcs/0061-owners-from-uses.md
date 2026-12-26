@@ -535,6 +535,18 @@ written by hand.
     points into what a declaration says holds references, whatever the
     function then gives away through it (RFC 0043, amendment 29). Test
     `test/Driver/safe-fix-two-holders.c`.
+37. **An array and the link up, and what a comparison finds (§2).** `child->
+    parent = dir; dir->children[n++] = child;` pairs `parent` with the
+    *elements* of `children`, so that `parent` is the reference, as it is where
+    `dir->first = child` stores the node. A call that stores the block of its
+    argument and also assigns the place it was in moves it (`p->left = z;
+    rebalance(t, z);`): the two places are not rivals. And a parameter that is
+    compared with a place, which the function then empties, is no owner: what
+    is released or stored through it is the place's block (RFC 0043 amendment
+    130), unless the function gives up a share of it (RFC 0064). Before, the
+    fixer wrote `WEAVEC_OWNED` on it, then on what its callers looked the node
+    up with, and then releases for those: the program released nodes that the
+    tree still held. Test `test/Convert/file-tree.c`.
 
 ## Measured gates
 

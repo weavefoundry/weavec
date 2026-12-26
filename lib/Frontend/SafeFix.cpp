@@ -2534,6 +2534,77 @@ struct FixPlanner::Impl {
     return given != values.end() && llvm::any_of(given->second, link);
   }
 
+  /// The place whose block `variable` is found to be: `function` compares the
+  /// two, and then empties the place (`if (a[i] == n) { a[i] = a[--count]; …`);
+  /// null if there is none (RFC 0043 amendment 130).
+  const clang::Expr *foundPlace(const clang::VarDecl *variable,
+                                const clang::FunctionDecl *function) {
+    if (variable == nullptr || function == nullptr ||
+        !llvm::isa<clang::ParmVarDecl>(variable) || !function->hasBody())
+      return nullptr;
+    const auto [known, added] = foundPlaces.try_emplace(variable, nullptr);
+    if (!added)
+      return known->second;
+    const auto same = [&](const clang::Expr *a, const clang::Expr *b) {
+      llvm::FoldingSetNodeID one;
+      llvm::FoldingSetNodeID other;
+      a->IgnoreParenCasts()->Profile(one, ast, /*Canonical=*/true);
+      b->IgnoreParenCasts()->Profile(other, ast, /*Canonical=*/true);
+      return one == other;
+    };
+    struct Parts : clang::RecursiveASTVisitor<Parts> {
+      std::vector<const clang::BinaryOperator *> equalities;
+      std::vector<const clang::Expr *> emptied;
+      std::set<const clang::VarDecl *> stepped;
+      // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+      // (`if (--a->users > 0) return;`: it is given a share, and is an owner.)
+      bool VisitUnaryOperator(clang::UnaryOperator *op) {
+        const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+            op->getSubExpr()->IgnoreParenCasts());
+        if (op->isDecrementOp() && member != nullptr)
+          stepped.insert(variableOf(member->getBase()));
+        return true;
+      }
+      bool VisitBinaryOperator(clang::BinaryOperator *op) {
+        if (op->isEqualityOp())
+          equalities.push_back(op);
+        else if (op->getOpcode() == clang::BO_Assign)
+          emptied.push_back(op->getLHS());
+        return true;
+      }
+      // (`memmove(&a[i], &a[i + 1], …)`.)
+      bool VisitCallExpr(clang::CallExpr *call) {
+        if (call->getNumArgs() == 3 && rowOf(*call).entry != nullptr)
+          if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+                  call->getArg(0)->IgnoreParenCasts());
+              address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+            emptied.push_back(address->getSubExpr());
+        return true;
+      }
+      // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    } parts;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    parts.TraverseStmt(const_cast<clang::Stmt *>(function->getBody()));
+    if (parts.stepped.contains(variable))
+      return nullptr;
+    for (const clang::BinaryOperator *equality : parts.equalities)
+      for (const auto &[side, place] :
+           {std::pair(equality->getLHS(), equality->getRHS()),
+            std::pair(equality->getRHS(), equality->getLHS())}) {
+        const clang::Expr *at = place->IgnoreParenCasts();
+        const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(at);
+        if (variableOf(side) == variable &&
+            (llvm::isa<clang::ArraySubscriptExpr>(at) ||
+             (unary != nullptr && unary->getOpcode() == clang::UO_Deref)) &&
+            llvm::any_of(parts.emptied, [&](const clang::Expr *each) {
+              return same(each, at);
+            }))
+          return known->second = at;
+      }
+    return nullptr;
+  }
+  std::map<const clang::VarDecl *, const clang::Expr *> foundPlaces;
+
   const std::map<Slot, Holder> &holding() {
     if (holders)
       return *holders;
@@ -2593,7 +2664,8 @@ struct FixPlanner::Impl {
             if (const auto *parameter =
                     llvm::dyn_cast_or_null<clang::ParmVarDecl>(
                         variableOf(call->getArg(i)));
-                parameter != nullptr && takes(*call, i))
+                parameter != nullptr && takes(*call, i) &&
+                foundPlace(parameter, function) == nullptr)
               changed = releasing
                             .insert({function->getCanonicalDecl(),
                                      parameter->getFunctionScopeIndex()})
@@ -2644,6 +2716,35 @@ struct FixPlanner::Impl {
           }
         });
     }
+    // The members and globals that they, and what they call, assign.
+    std::map<const clang::FunctionDecl *, std::set<Slot>> assigning;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const clang::FunctionDecl *function : definitions)
+        each(function->getBody(), [&](const clang::Stmt *at) {
+          std::set<Slot> slots;
+          if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at);
+              call != nullptr && call->getDirectCallee() != nullptr)
+            slots = assigning[call->getDirectCallee()->getCanonicalDecl()];
+          else if (const auto *assign =
+                       llvm::dyn_cast<clang::BinaryOperator>(at);
+                   assign != nullptr &&
+                   assign->getOpcode() == clang::BO_Assign &&
+                   assign->getType()->isPointerType())
+            slots = slotsOf(assign->getLHS(), function);
+          std::set<Slot> &known = assigning[function->getCanonicalDecl()];
+          for (const Slot &slot : slots)
+            changed = known.insert(slot).second || changed;
+        });
+    }
+    // Whether `at` calls a function that puts something else in `slot`: what
+    // was there it moves (`parent->left = z; balance(t, z);`).
+    const auto movesOut = [&](const clang::Expr *at, const Slot &slot) {
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(at);
+      return call != nullptr && call->getDirectCallee() != nullptr &&
+             assigning[call->getDirectCallee()->getCanonicalDecl()].contains(
+                 slot);
+    };
     for (const clang::FunctionDecl *function : definitions) {
       LocalValues values;
       localValues(function->getBody(), values);
@@ -2655,9 +2756,12 @@ struct FixPlanner::Impl {
               for (const Slot &slot : slotsOf(at, function))
                 then(slot);
               const clang::VarDecl *variable = variableOf(at);
-              if (variable != nullptr && seen.insert(variable).second)
+              if (variable != nullptr && seen.insert(variable).second) {
                 for (const clang::Expr *given : values[variable])
                   follow(given);
+                if (const clang::Expr *place = foundPlace(variable, function))
+                  follow(place);
+              }
             };
         follow(value);
       };
@@ -2756,8 +2860,13 @@ struct FixPlanner::Impl {
       };
       const auto baseOf = [&](const clang::Expr *at) {
         const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(at);
-        const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(
-            assign == nullptr ? nullptr : assign->getLHS()->IgnoreParenCasts());
+        const clang::Expr *to =
+            assign == nullptr ? nullptr : assign->getLHS()->IgnoreParenCasts();
+        // (`dir->children[dir->count++] = child;`.)
+        while (const auto *element =
+                   llvm::dyn_cast_or_null<clang::ArraySubscriptExpr>(to))
+          to = element->getBase()->IgnoreParenCasts();
+        const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(to);
         return member == nullptr ? std::string() : text(member->getBase());
       };
       for (auto first = stores.begin(); first != stores.end(); ++first)
@@ -2766,6 +2875,7 @@ struct FixPlanner::Impl {
           if (first->to == second->to || first->at == second->at ||
               llvm::isa<clang::FieldDecl>(first->to.first) !=
                   llvm::isa<clang::FieldDecl>(second->to.first) ||
+              movesOut(second->at, first->to) ||
               exclusive(first->at, second->at, map) ||
               exclusive(second->at, first->at, map))
             continue;
@@ -2929,6 +3039,11 @@ struct FixPlanner::Impl {
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
       if (variable == nullptr || !found.seen.insert({variable, depth}).second)
         return;
+      if (const clang::Expr *place = foundPlace(variable, function);
+          place != nullptr && depth == 0) {
+        owners(place, function, depth, found);
+        return;
+      }
       if (llvm::isa<clang::ParmVarDecl>(variable) ||
           !variable->hasLocalStorage() || variable->getType()->isArrayType()) {
         add(variable);

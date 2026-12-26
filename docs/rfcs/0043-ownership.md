@@ -2274,6 +2274,61 @@ conversion agents reported (S7). They override the body.
     what the elements still hold: they are places that gave their block up
     ([RFC 0062](0062-changes-no-rule-follows.md) §5). Test
     `test/Safe/ownership-arrays.c`.
+130. **A comparison finds the place that owns a block (§3).** `for (i = 0; i <
+    d->n; i++) if (d->at[i] == n) { d->at[i] = d->at[--d->n]; d->at[d->n] =
+    NULL; free(n); return; }` is how C takes a node out of an array, and `n`,
+    a parameter, had no place that lent it its block. Where `d->at[i] == n`
+    holds, it has one: `n` borrows what `d->at[i]` owns until that is assigned,
+    as a local that was read from it does (amendment 34). The function must
+    then empty the place or give `n` up, or the comparison says nothing; a
+    member that amendments 70 and 120 follow is left to them. Between the two
+    nothing may change which element is meant: a step of `i`, another
+    element's assignment, or a call that is given the array, other than one
+    that is only given `n` itself. An array behind a reference (`d = n->up;`)
+    is one too, until anything is assigned through a pointer or a function of
+    the program is called.
+131. **The last element fills the gap, or the rest move up (§3).** `a[i] = a[n -
+    1]; a[--n] = NULL;`, `n--; a[i] = a[n]; a[n] = NULL;` and `memmove(&a[i],
+    &a[i + 1], …)` write over the slot whose block a local borrows: the local
+    owns it from there. The slot that was read from must be emptied by the
+    statement after, as in amendment 31, unless `memmove` closed the gap.
+132. **What a caller knows of a pointer that a function took out (§5).** After
+    `drop(d, n)`, whose body releases the block of `n`, `n` was not followed
+    in the caller if it was a parameter there: its use compiled. It ends as a
+    local does, and with it each local that is a copy of it (`m = n;`). And
+    the summary of a function of the file says more, by the sign of its
+    result: `n` was released, or is below another argument or a global
+    (`move(d, to, n)`), or was left where it was. `if (drop(d, n)) return;
+    use(n);` and a use after `move` are accepted, up to the next call or store
+    that may change either place. Tests `test/Safe/ownership-found-in-array.c`
+    and `test/Convert/file-tree.c`.
+133. **A walk that keeps the node before (§3).** `parent = NULL; at = t->root;
+    while (at) { parent = at; at = …; } … if (!parent) t->root = z;` is the
+    insert of every search tree, and of a list that keeps no tail. `t->root`
+    was said to be lost: nothing told that it is null where `parent` is. Where
+    one local starts null and the other at an owner's place, and the walker
+    moves on only after `parent = at;`, the place is null if the walk ended
+    with `parent` null. The fact is dropped when the place may be assigned, or
+    a call may change it.
+134. **A hole filled later (amendment 76).** `x->right = y->left; … if
+    (!x->up) t->root = y; else …; y->left = x;` is a rotation in a tree with
+    links to the parent. `y` was stored while `y->left` was moved out, which
+    was an error (`owner-moved`). It is none if a statement that every path
+    runs next assigns that link, and nothing between reads it, calls the
+    program or leaves the function. Where only some paths moved the link out,
+    the assignment is one over what it may hold (`owner-leak`). A function of
+    the file that leaves the block of a parameter below a reference
+    (`x->parent->left = y;`) keeps it for its callers, as amendment 91 has it
+    for a named place.
+135. **A call that moves and releases nothing (§5).** After `reverse(l)`,
+    `swap(a, b)` or `rotate_left(t, z)` a local that was read from `l`, `a` or
+    `t` was `stale-borrow`, as the call may change what those own. If neither
+    the function nor any that it calls releases a block, by the table or
+    through a function whose body the file does not have, and it changes no
+    owner but below what it is given, and returns no pointer, the block is
+    still there: the local borrows from what it did, or from anything the call
+    was given. A later call that releases below one of these ends it. Tests
+    `test/Safe/ownership-walked-parent.c` and `test/Convert/red-black-tree.c`.
 
 ## Measured gates
 

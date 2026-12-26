@@ -257,6 +257,29 @@ void list_drop(struct list *l, int value) {
 }
 ```
 
+An array of owners works the same way. The comparison says which element holds the block, so the function can empty that element and free the node by the pointer it was given:
+
+```c accepted
+struct node { int value; };
+struct bag {
+  struct node *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  size_t cap;
+  size_t count;
+};
+
+void bag_remove(struct bag *b, struct node *n) {
+  for (size_t i = 0; i < b->count; i++)
+    if (b->items[i] == n) {
+      b->items[i] = b->items[--b->count];   // the last one fills the gap
+      b->items[b->count] = NULL;
+      free(n);
+      return;
+    }
+}
+```
+
+To keep the order, close the gap with `memmove(&b->items[i], &b->items[i + 1], (b->count - i - 1) * sizeof *b->items)` and count one less.
+
 A local array whose elements the function frees owns them, also with no annotation:
 
 ```c accepted
@@ -283,7 +306,7 @@ int longest(const char *WEAVEC_NULL_TERMINATED const *WEAVEC_COUNTED_BY(n) words
 
 <!-- since 0.26.0 -->
 
-In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, and a node in the middle of a list is taken out through a pointer to the link.
+In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, a node in the middle of a list is taken out through a pointer to the link, and a function that removes an element from an array finds it by its index.
 <!-- /since -->
 
 ### Find and replace
@@ -596,6 +619,56 @@ void list_remove(struct list *l, struct node *n) {
 - After that assignment `n` owns its block. Free it, store it somewhere else, or return it as `struct node *WEAVEC_OWNED`. The compiler tells you if you forget.
 - To move a node to the front, as an LRU cache does, take it out and then prepend it in the same way as above.
 - A `static void detach(struct list *l, struct node *n)` may take the node out and do nothing more. The node is then its caller's, to free or to attach again. If other files call the function, let it return the node as `struct node *WEAVEC_OWNED`.
+
+### Trees with links to the parent
+
+`left` and `right` own the nodes below, and `parent` is a plain pointer. The usual insert and the usual rotation need nothing else:
+
+```c accepted
+struct node { struct node *WEAVEC_OWNED left, *WEAVEC_OWNED right; struct node *parent; int key; };
+struct tree { struct node *WEAVEC_OWNED root; };
+
+void insert(struct tree *t, struct node *WEAVEC_OWNED n) {
+  struct node *parent = NULL, *at = t->root;
+  while (at) {
+    parent = at;
+    at = n->key < at->key ? at->left : at->right;
+  }
+  n->parent = parent;
+  if (!parent)
+    t->root = n; // the walk ended at once, so the root is null
+  else if (n->key < parent->key)
+    parent->left = n;
+  else
+    parent->right = n;
+}
+
+static void rotate_left(struct tree *t, struct node *x) {
+  struct node *y = x->right;
+  if (!y)
+    return;
+  x->right = y->left;
+  if (y->left)
+    y->left->parent = x;
+  y->parent = x->parent;
+  if (!x->parent)
+    t->root = y;
+  else if (x == x->parent->left)
+    x->parent->left = y;
+  else
+    x->parent->right = y;
+  y->left = x;
+  x->parent = y;
+}
+
+int key_after(struct tree *t, struct node *x) {
+  rotate_left(t, x);
+  return x->key;
+}
+```
+
+- Between `x->right = y->left;` and `y->left = x;`, two owners name one block. No other function may be called there, and every path must reach the second assignment.
+- `x` is still good after `rotate_left(t, x)`. The compiler reads the bodies in the file and sees that this one moves blocks and frees none. For a function in another file it assumes the opposite, so take the pointer again after the call.
 
 <!-- /since -->
 

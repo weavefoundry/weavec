@@ -138,7 +138,7 @@ void swapped(struct node *x, int i) {
   swap(x, i);
   node_free(x->kids[i + 1]);
   x->kids[i + 1] = NULL;
-  // CHECK: :[[#@LINE+1]]:3: error: 'y' was taken from 'x' before the call to 'swap', which may release or replace what 'x' owns [weavec-safe:stale-borrow]
+  // CHECK: :[[#@LINE+1]]:3: error: 'y' points into what 'x->kids[...]' owned before it was moved to 'node_free' [weavec-safe:stale-borrow]
   y->n++;
 }
 void sorted(struct vec *v) {
