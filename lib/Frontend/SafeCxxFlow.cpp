@@ -339,16 +339,27 @@ struct CalleeFacts {
   std::map<const clang::FunctionDecl *, MemberFacts> of;
   /// The bodies being read, one for the sake of another. A function that
   /// reaches itself is read with what is known of it so far (nothing, at
-  /// first), again until that no longer grows.
+  /// first), again until nothing grows.
   struct Reading {
     const clang::FunctionDecl *function;
     MemberFacts sofar;
     /// The first of `reading` whose facts so far this one used.
     std::size_t used;
+    /// When its current round began, by `reads`.
+    unsigned since;
   };
   std::vector<Reading> reading;
-  /// How often a function was read for one that was not done.
-  std::map<const clang::FunctionDecl *, unsigned> partly;
+  /// What is known of functions that reach one that is still being read, each
+  /// read once in a round of that one (amendment 103).
+  struct Partly {
+    MemberFacts facts;
+    std::size_t used = 0;
+    unsigned at = 0;
+  };
+  std::map<const clang::FunctionDecl *, Partly> partly;
+  /// How many bodies were read, and how many of those said more than before.
+  unsigned bodies = 0;
+  unsigned grown = 0;
   /// Whether a function may call a callable in an object it is given
   /// (RFC 0053, amendment 83).
   std::map<const clang::FunctionDecl *, bool> calls;
@@ -3079,17 +3090,34 @@ private:
         return callees.reading[i].sofar;
       }
     const std::size_t mine = callees.reading.size();
-    if (mine >= DeepestCallee || callees.partly[named] >= MostReadings)
-      return std::nullopt;
     MemberFacts found;
+    bool unknown = false;
+    if (const auto before = callees.partly.find(named);
+        before != callees.partly.end()) {
+      const CalleeFacts::Partly &partly = before->second;
+      if (partly.used < mine &&
+          partly.at > callees.reading[partly.used].since) {
+        callees.reading.back().used =
+            std::min(callees.reading.back().used, partly.used);
+        return partly.facts.known ? std::optional(partly.facts) : std::nullopt;
+      }
+      found = partly.facts;
+      unknown = !found.known;
+    }
+    if (mine >= DeepestCallee)
+      return std::nullopt;
+    unsigned since = 0;
     for (unsigned round = 0;; ++round) {
+      since = callees.bodies;
       callees.reading.push_back(
-          {.function = named, .sofar = found, .used = mine});
+          {.function = named, .sofar = found, .used = mine, .since = since});
       callees.reading.back().sofar.known = true;
+      const unsigned grown = callees.grown;
       MemberFacts now =
           CxxFlow(ast, kinds, *definition, *written, nullptr, report).facts();
       const std::size_t used = callees.reading.back().used;
       callees.reading.pop_back();
+      ++callees.bodies;
       const bool grew =
           !now.known || now.changes.size() != found.changes.size() ||
           now.runs != found.runs || now.changesGiven != found.changesGiven ||
@@ -3100,19 +3128,29 @@ private:
           now.given.size() != found.given.size() || now.hides != found.hides;
       found = std::move(now);
       if (used < mine) {
-        // (Only as good as what is known of the function still being read.)
+        // (Only as good as what is known of the function still being read,
+        // which reads this one again as long as anything it reaches grows.)
         callees.reading.back().used =
             std::min(callees.reading.back().used, used);
-        ++callees.partly[named];
+        callees.grown += grew && !(unknown && !found.known) ? 1 : 0;
+        callees.partly[named] = {
+            .facts = found, .used = used, .at = callees.bodies};
         return found.known ? std::optional(found) : std::nullopt;
       }
-      if (!found.known || !grew)
+      if (!found.known || (!grew && grown == callees.grown))
         break;
       if (round >= MostReadings) {
         found.known = false;
         break;
       }
     }
+    // (Those that were read for it are as good now, if it is known.)
+    for (auto &[each, partly] : callees.partly)
+      if (partly.used >= mine && found.known && partly.at > since)
+        callees.of.emplace(each, partly.facts);
+    std::erase_if(callees.partly, [&](const auto &each) {
+      return each.second.used >= mine || each.first == named;
+    });
     callees.of[named] = found;
     return found.known ? std::optional(found) : std::nullopt;
   }

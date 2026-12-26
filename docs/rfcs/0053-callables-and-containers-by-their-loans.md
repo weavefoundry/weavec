@@ -1585,6 +1585,17 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     pointer, and those of a class the table calls `shareable`) leaves the
     borrows. One that compares, hashes or copies elements ends them as before.
     Test: `test/Safe/cxx-mutable-elements.cpp`.
+103. **Functions that call each other (amendment 51).** What a function does
+    with what it is given is read from its body, and one that comes back to
+    itself again until that no longer grows. A function read on the way was
+    read anew for each path to it, and after sixteen readings nothing was known
+    of it, so in a class of functions that print a tree through one another, a
+    second `enclosed([&](Printer &self) { self.print(*node.left, own); })` was
+    `escape`, where the first of the same shape was not. Such a function is now
+    read once in each round of the one whose facts it needed, which goes on as
+    long as any of them says more than in the round before; then all of them
+    are known. The work is the number of functions times that of the rounds.
+    Test: `test/Safe/cxx-mutual-calls.cpp`.
 
 ## Measured gates
 
