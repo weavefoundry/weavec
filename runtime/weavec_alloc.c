@@ -4029,8 +4029,6 @@ void weavecRtStaying(int on) {
   if (self != NULL && (on || self->staying != 0))
     self->staying += on ? 1u : ~0u;
 }
-  staying += on ? 1 : staying != 0 ? -1 : 0;
-}
 
 /* RFC 0042 section 9 (amendment 21): in a program with typed code, a
  * released block that something still refers to is cleared at the sweep, so

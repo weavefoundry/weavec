@@ -339,9 +339,8 @@ private:
           step(*statement->getStmt(), way.filled);
       if (way.filled.empty())
         continue;
-      const auto *condition = llvm::dyn_cast_or_null<clang::Expr>(
-          way.block->succ_size() == 2 ? way.block->getLastCondition()
-                                      : nullptr);
+      const clang::Expr *condition =
+          way.block->succ_size() == 2 ? way.block->getLastCondition() : nullptr;
       if (way.block->succ_size() > 1 && condition == nullptr)
         continue;
       unsigned successor = 0;
