@@ -229,6 +229,9 @@ struct ThreadFacts {
     const clang::CallExpr *neither = nullptr;
   };
   std::map<const clang::ParmVarDecl *, Given> given;
+  /// §5: the calls that join a thread whose function returns a block, which
+  /// they give whoever joins it.
+  llvm::DenseSet<const clang::CallExpr *> giving;
   /// §5: the pointers that the file goes on from, to more than one object: each
   /// with a use of one of its elements.
   llvm::DenseMap<const clang::ValueDecl *, const clang::Expr *> indexed;
@@ -315,6 +318,15 @@ struct ThreadFacts {
 void findThreadReach(const clang::ASTContext &ast,
                      const std::vector<const clang::FunctionDecl *> &safe,
                      ThreadKinds &kinds, ThreadFacts &facts, SafeUnit &unit);
+/// §5: which functions that threads start with take or return a number in the
+/// place of a pointer.
+void findThreadNumbers(clang::ASTContext &ast, const ThreadFacts &facts,
+                       SafeUnit &unit);
+/// Whether `cast` makes a pointer of a number in `function` that only passes to
+/// a thread, or from one.
+[[nodiscard]] bool passesNumber(const clang::CastExpr &cast,
+                                const clang::FunctionDecl &function,
+                                clang::ASTContext &ast, const SafeUnit &unit);
 /// Once each function was looked at: how each global is used.
 void settleGlobals(const clang::ASTContext &ast, ThreadKinds &kinds,
                    ThreadFacts &facts, SafeUnit &unit);

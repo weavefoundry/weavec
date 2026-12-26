@@ -888,6 +888,12 @@ bool LibrarySpecParser::parseThread(LibraryEntry &entry,
       return fail("expected 'shared'");
     entry.thread->shared = true;
   }
+  if (does == LibThread::Does::Joins && accept(',')) {
+    const auto result = namedArgument(entry);
+    if (!result)
+      return false;
+    entry.thread->result = *result;
+  }
   return expect(')', "after '" + clause + "(…'");
 }
 

@@ -257,6 +257,35 @@ int start(pthread_t *thread) {
 
 **Everything else** is `_Atomic`, `const` or `_Thread_local`, or goes into a struct with a lock. A global that several files use needs one of these too, unless it is an option: declare it in a header that each of them includes. [`weavec check`](/reference/weavec/) follows threads from one file into another.
 
+## Take what a thread returns
+
+A thread can leave its result in the struct that it was given. It can also return a block. Declare the function `static void *WEAVEC_OWNED work(void *given)`, and take the block where you join the thread. It is yours to release:
+
+```c accepted
+static void *WEAVEC_OWNED count(void *given) {
+  const int *n = given;
+  long *sum = calloc(1, sizeof *sum);
+  if (sum != NULL)
+    for (int i = 0; i < *n; i++)
+      *sum += i;
+  return sum;
+}
+
+long total(int n) {
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, count, &n) != 0)
+    return -1;
+  void *result = NULL;
+  pthread_join(thread, &result);
+  const long *sum = result;
+  const long value = sum == NULL ? -1 : *sum;
+  free(result);
+  return value;
+}
+```
+
+A small number needs no block. `(void *)(intptr_t)i` may be the argument or the result of a thread, if the other side only reads it as a number.
+
 ## What is not checked
 
 - Deadlock, except for taking a lock that is already held.

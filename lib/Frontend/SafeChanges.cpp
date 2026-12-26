@@ -215,6 +215,9 @@ static const clang::Expr *placeRead(const clang::Expr *value) {
   while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(from)) {
     if (cast->getCastKind() == clang::CK_LValueToRValue)
       return cast->getSubExpr()->IgnoreParens();
+    // (`(void *)count`)
+    if (cast->getCastKind() == clang::CK_IntegralToPointer)
+      return nullptr;
     from = cast->getSubExpr()->IgnoreParens();
   }
   return nullptr;

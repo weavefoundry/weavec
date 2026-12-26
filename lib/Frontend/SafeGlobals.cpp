@@ -22,6 +22,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/SourceManager.h"
@@ -608,6 +609,223 @@ void findThreadReach(const clang::ASTContext &ast,
           facts.threadParts.insert(parts.begin(), parts.end());
         },
         elsewhere);
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Numbers that threads are given, and return
+//===----------------------------------------------------------------------===//
+
+/// The place that `reference` is read for, as a number or in no way at all:
+/// `(long)result`, `result == NULL`, `(void)result`, `results[i]`; or where
+/// `isPlace` says that its address may go.
+static bool
+isOnlyNumber(const clang::DeclRefExpr &reference, clang::ASTContext &ast,
+             llvm::function_ref<bool(const clang::CallExpr &)> isPlace) {
+  const clang::Expr *at = &reference;
+  bool address = false;
+  for (;;) {
+    const auto parents = ast.getParents(*at);
+    if (parents.size() != 1)
+      return false;
+    const auto *parent = parents[0].get<clang::Expr>();
+    // (`result;`)
+    if (parent == nullptr)
+      return false;
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(parent)) {
+      if (cast->getType()->isVoidType() ||
+          cast->getCastKind() == clang::CK_PointerToIntegral)
+        return !address;
+      if (!cast->getType()->isVoidPointerType() && !address &&
+          cast->getCastKind() != clang::CK_ArrayToPointerDecay)
+        return false;
+    } else if (const auto *unary =
+                   llvm::dyn_cast<clang::UnaryOperator>(parent)) {
+      if (unary->getOpcode() != clang::UO_AddrOf || address)
+        return !address && unary->getOpcode() == clang::UO_LNot;
+      address = true;
+    } else if (const auto *element =
+                   llvm::dyn_cast<clang::ArraySubscriptExpr>(parent)) {
+      if (element->getBase() != at || element->getType()->isRecordType())
+        return false;
+    } else if (const auto *binary =
+                   llvm::dyn_cast<clang::BinaryOperator>(parent)) {
+      return !address &&
+             (binary->isEqualityOp() ||
+              (binary->getOpcode() == clang::BO_Assign &&
+               binary->getLHS() == at && ast.getParents(*binary).size() == 1 &&
+               ast.getParents(*binary)[0].get<clang::Expr>() == nullptr));
+    } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(parent)) {
+      return address && isPlace(*call);
+    } else if (!llvm::isa<clang::ParenExpr>(parent)) {
+      return false;
+    }
+    at = parent;
+  }
+}
+
+namespace {
+/// Which threads the functions of the file start and join, by their handles.
+class NumberFinder : public clang::RecursiveASTVisitor<NumberFinder> {
+public:
+  struct Handle {
+    /// How often it is named, and how often to start, join or detach.
+    unsigned named = 0;
+    unsigned used = 0;
+    std::vector<const clang::Expr *> results;
+  };
+  struct Started {
+    unsigned named = 0;
+    /// The handles; null: one that is not a local.
+    std::vector<const clang::VarDecl *> by;
+  };
+  std::map<const clang::VarDecl *, Handle> handles;
+  std::map<const clang::FunctionDecl *, Started> functions;
+  std::map<const clang::ValueDecl *, std::vector<const clang::DeclRefExpr *>>
+      names;
+
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  bool VisitDeclRefExpr(clang::DeclRefExpr *reference) {
+    if (const auto *function =
+            llvm::dyn_cast<clang::FunctionDecl>(reference->getDecl()))
+      ++functions[function->getCanonicalDecl()].named;
+    if (const auto *variable =
+            llvm::dyn_cast<clang::VarDecl>(reference->getDecl())) {
+      ++handles[variable].named;
+      if (variable->hasLocalStorage())
+        names[variable].push_back(reference);
+    }
+    return true;
+  }
+  bool VisitCallExpr(clang::CallExpr *call) {
+    const core::LibraryMatch row = rowOf(*call);
+    if (row.entry == nullptr)
+      return true;
+    if (row.entry->spawn) {
+      const clang::VarDecl *handle =
+          rootOf(call->getArg(row.entry->spawn->handle));
+      if (handle != nullptr)
+        ++handles[handle].used;
+      if (const clang::FunctionDecl *runs =
+              functionNamed(call->getArg(row.entry->spawn->function)))
+        functions[runs->getCanonicalDecl()].by.push_back(handle);
+    } else if (row.entry->thread &&
+               (row.entry->thread->does == core::LibThread::Does::Joins ||
+                row.entry->thread->does == core::LibThread::Does::Detaches)) {
+      if (const clang::VarDecl *handle =
+              rootOf(call->getArg(row.entry->thread->argument))) {
+        ++handles[handle].used;
+        if (row.entry->thread->result)
+          handles[handle].results.push_back(
+              call->getArg(*row.entry->thread->result));
+      }
+    }
+    return true;
+  }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+  /// The local that `place` is, or an element of.
+  static const clang::VarDecl *rootOf(const clang::Expr *place) {
+    for (;;) {
+      place = place->IgnoreParenCasts();
+      if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(place);
+          unary != nullptr && unary->getOpcode() == clang::UO_AddrOf) {
+        place = unary->getSubExpr();
+      } else if (const auto *element =
+                     llvm::dyn_cast<clang::ArraySubscriptExpr>(place)) {
+        place = element->getBase();
+      } else {
+        const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(place);
+        const auto *variable =
+            reference == nullptr
+                ? nullptr
+                : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+        return variable != nullptr && variable->hasLocalStorage() &&
+                       !llvm::isa<clang::ParmVarDecl>(variable)
+                   ? variable
+                   : nullptr;
+      }
+    }
+  }
+};
+} // namespace
+
+void findThreadNumbers(clang::ASTContext &ast, const ThreadFacts &facts,
+                       SafeUnit &unit) {
+  if (facts.started.empty())
+    return;
+  NumberFinder finder;
+  finder.TraverseDecl(ast.getTranslationUnitDecl());
+  const auto isRead = [&](const clang::ValueDecl *variable, bool joined) {
+    return llvm::all_of(
+        finder.names[variable], [&](const clang::DeclRefExpr *each) {
+          return isOnlyNumber(*each, ast, [&](const clang::CallExpr &call) {
+            const core::LibraryMatch row = rowOf(call);
+            return joined && row.entry != nullptr && row.entry->thread &&
+                   row.entry->thread->result;
+          });
+        });
+  };
+  for (const auto &[start, at] : facts.started) {
+    const clang::FunctionDecl *body = start->getDefinition();
+    if (body == nullptr)
+      continue;
+    if (body->getNumParams() == 1 &&
+        isRead(body->getParamDecl(0), /*joined=*/false))
+      unit.takesNumber.insert(body->getCanonicalDecl());
+    const NumberFinder::Started &found =
+        finder.functions[start->getCanonicalDecl()];
+    if (body->isExternallyVisible() || found.named != found.by.size() ||
+        !body->getReturnType()->isVoidPointerType())
+      continue;
+    // Each thread is joined where it is started, and what it returned is read
+    // as a number there.
+    if (llvm::all_of(found.by, [&](const clang::VarDecl *each) {
+          if (each == nullptr)
+            return false;
+          const NumberFinder::Handle &handle = finder.handles[each];
+          return handle.named == handle.used &&
+                 llvm::all_of(handle.results, [&](const clang::Expr *result) {
+                   const clang::VarDecl *into = NumberFinder::rootOf(result);
+                   return result->isNullPointerConstant(
+                              ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+                              clang::Expr::NPCK_NotNull ||
+                          (into != nullptr && isRead(into, /*joined=*/true));
+                 });
+        }))
+      unit.givesNumber.insert(body->getCanonicalDecl());
+  }
+}
+
+bool passesNumber(const clang::CastExpr &cast,
+                  const clang::FunctionDecl &function, clang::ASTContext &ast,
+                  const SafeUnit &unit) {
+  if (!cast.getType()->isVoidPointerType())
+    return false;
+  const clang::Expr *at = &cast;
+  for (;;) {
+    const auto parents = ast.getParents(*at);
+    if (parents.size() != 1)
+      return false;
+    if (const auto *call = parents[0].get<clang::CallExpr>()) {
+      const core::LibraryMatch row = rowOf(*call);
+      if (row.entry == nullptr || !row.entry->spawn ||
+          row.entry->spawn->argument >= call->getNumArgs() ||
+          call->getArg(row.entry->spawn->argument) != at)
+        return false;
+      const clang::FunctionDecl *runs =
+          functionNamed(call->getArg(row.entry->spawn->function));
+      return runs != nullptr &&
+             unit.takesNumber.contains(runs->getCanonicalDecl());
+    }
+    if (parents[0].get<clang::ReturnStmt>() != nullptr)
+      return unit.givesNumber.contains(function.getCanonicalDecl());
+    const auto *parent = parents[0].get<clang::Expr>();
+    if (parent == nullptr || !parent->getType()->isVoidPointerType() ||
+        !llvm::isa<clang::ParenExpr, clang::CastExpr,
+                   clang::ConditionalOperator>(parent))
+      return false;
+    at = parent;
   }
 }
 

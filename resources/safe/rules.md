@@ -245,7 +245,7 @@ Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/).
 
 ## int-to-pointer
 
-An integer does not become a pointer. The exceptions are a constant null, and an integer that is only compared with a pointer, as in `mmap(…) == MAP_FAILED`.
+An integer does not become a pointer. The exceptions are a constant null, and an integer that is only compared with a pointer, as in `mmap(…) == MAP_FAILED`. In C, a thread may also be given a number, or return one, where the other side [only reads it as a number](/guides/safe-c/threads/#take-what-a-thread-returns).
 
 ```c rejected
 int *at(unsigned long address) { return (int *)address; }
@@ -3896,6 +3896,8 @@ long start(const int *in, int n) {
   return work.total;
 }
 ```
+
+A block that a thread returns is taken where the thread is joined, in the function that started it: declare the thread's function `void *WEAVEC_OWNED`, and write `pthread_join(thread, &result)`. See [the guide](/guides/safe-c/threads/#take-what-a-thread-returns).
 
 A connection that its thread closes and frees is given away:
 

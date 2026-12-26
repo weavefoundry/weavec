@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -842,6 +843,11 @@ struct SafeUnit {
   std::vector<Lent> lent;
   /// The same, by the index of an `__weavec.parts` mark.
   std::vector<LentParts> lentParts;
+  /// §5: the functions threads start with that take a number for what they are
+  /// given (`(void *)(intptr_t)index`), and those whose result is only read as
+  /// one.
+  std::set<const clang::FunctionDecl *> takesNumber;
+  std::set<const clang::FunctionDecl *> givesNumber;
   /// §6: the functions threads start with that borrow what they are given.
   llvm::StringSet<> threadBorrows;
   std::vector<ForeignUse> unchecked;

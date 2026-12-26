@@ -597,6 +597,8 @@ struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
+  /// RFC 0067: the calls that join a thread and get the block that it returns.
+  llvm::DenseSet<const clang::CallExpr *> joins;
   std::map<const clang::FunctionDecl *, OwnerChanges> changes;
   /// What each may release (amendments 135 and 139).
   std::map<const clang::FunctionDecl *, Releases> releases;

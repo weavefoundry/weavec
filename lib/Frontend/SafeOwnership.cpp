@@ -1903,6 +1903,10 @@ private:
   [[nodiscard]] Effect effectOf(const clang::CallExpr &call,
                                 unsigned index) const {
     const core::LibraryMatch row = rowOf(call);
+    // (`pthread_join(t, &result)`, of a thread that returns a block.)
+    if (row.entry != nullptr && row.entry->thread &&
+        row.entry->thread->result == index && summaries.joins.contains(&call))
+      return Effect::Replace;
     if (row.entry != nullptr) {
       const int rowArgument = row.rowArgument(index);
       const core::LibraryParam *param =

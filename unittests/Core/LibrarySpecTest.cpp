@@ -124,7 +124,8 @@ static std::string renderThread(const weavec::core::LibThread &thread) {
       "locks",     "trylocks", "unlocks",  "waits",
       "makeslock", "joins",    "detaches", "once"};
   return std::string(Names.at(static_cast<std::size_t>(thread.does))) + "=" +
-         std::to_string(thread.argument) + (thread.shared ? "/shared" : "");
+         std::to_string(thread.argument) + (thread.shared ? "/shared" : "") +
+         (thread.result ? "/" + std::to_string(*thread.result) : "");
 }
 
 static std::string renderClauses(const LibraryEntry &entry) {
@@ -1372,7 +1373,7 @@ static constexpr auto UsersExpectations = std::to_array<Expectation>({
 static constexpr auto ThreadExpectations = std::to_array<Expectation>({
     {"pthread_create", "W, R nullable, fn, none nullable", "int",
      "spawns=0/2/3"},
-    {"pthread_join", "other, W nullable", "int", "joins=0"},
+    {"pthread_join", "other, W nullable", "int", "joins=0/1"},
     {"pthread_setcancelstate", "int, W nullable", "int", ""},
     {"pthread_setcanceltype", "int, W nullable", "int", ""},
     {"pthread_attr_init", "W", "int", ""},

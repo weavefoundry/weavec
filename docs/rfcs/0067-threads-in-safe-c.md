@@ -279,7 +279,8 @@ read: a write to it before the join is `thread-lent` too.
 it shares, is `thread-lent`.
 
 The function that a thread runs is a safe function like any other. What it
-returns is no owner (`thread-send`): it stores its result in what it was given.
+returns is an owner only as amendment 16 says; otherwise it stores its result in
+what it was given.
 
 ### 6. How long an object lives
 
@@ -498,3 +499,15 @@ None.
 15. **Counts for the fixer (RFC 0049, E1).** `n * sizeof *p` in a library call is
     evidence of the count `n`, and so is a call of a function of the file whose
     parameter needs a count by its own uses, though it does not declare it.
+16. **Results of threads (§5).** A thread's function may return a block: its
+    result is `void *WEAVEC_OWNED`, and the function that starts the thread takes
+    the block where it joins it, `pthread_join(thread, &result)`, by the same
+    handle (`joins(a0, a1)` in the table says where the result goes). `result` is
+    an owner from then on, as the pointer that `asprintf` fills is. A join that
+    gives no place for the block, or a function that never joins the thread, is
+    `thread-send`. This replaces the last sentence of §5.
+17. **Numbers (§5).** `(void *)(intptr_t)index` may be given to a thread whose
+    function, in the same file, only reads its parameter as a number, and a
+    `static` function that only threads run may return one, if each function that
+    starts it joins it by a local handle and reads the result as a number.
+    Elsewhere an integer is no pointer, as before.

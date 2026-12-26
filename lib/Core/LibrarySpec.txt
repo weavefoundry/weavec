@@ -40,7 +40,7 @@
 #              | 'exits' | 'unwinds' | 'typed(' NAME ',' INT ')'
 #              | 'spawns' [ '(a' N ',a' N ',a' N ')' ] | 'locks(a' N [ ',shared' ] ')'
 #              | 'trylocks(a' N [ ',shared' ] ')' | 'unlocks(a' N ')' | 'waits(a' N ')'
-#              | 'makeslock(a' N ')' | 'joins(a' N ')' | 'detaches(a' N ')'
+#              | 'makeslock(a' N ')' | 'joins(a' N [ ',a' N ] ')' | 'detaches(a' N ')'
 #              | 'once(a' N ')'
 #   carg     ::= INT | '_' | 'size'
 #   term     ::= INT | 'a' N | '*a' N | 'strlen(a' N ')' | 'a' N '-' 'a' N
@@ -310,7 +310,8 @@
 #   if it did), unlocks, waits (it gives the lock back and takes it again) and
 #   makeslock (it initializes or destroys it): the lock that the argument
 #   points to; shared, several readers may hold it. joins and detaches: the
-#   thread whose handle the argument is. once: the first call with the object
+#   thread whose handle the argument is; joins(aH, aR) stores the pointer that
+#   the thread's function returned in *aR. once: the first call with the object
 #   that the argument points to calls the row's function, and each other call
 #   returns after that did.
 #
@@ -967,7 +968,7 @@ type pthread_t : thread;
 type thrd_t : thread;
 # pthread_t, thrd_t: an integer on glibc, a pointer on macOS ('other').
 pthread_create (w, r:null-ok, fn, none:null-ok) -> int spawns(a0, a2, a3);
-pthread_join (other, w:null-ok) -> int joins(a0);
+pthread_join (other, w:null-ok) -> int joins(a0, a1);
 pthread_setcancelstate (int, w:null-ok) -> int;
 pthread_setcanceltype (int, w:null-ok) -> int;
 pthread_attr_init (w) -> int;

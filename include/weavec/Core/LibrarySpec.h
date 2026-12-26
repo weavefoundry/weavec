@@ -158,6 +158,9 @@ struct LibThread {
   Does does = Does::Locks;
   unsigned argument = 0;
   bool shared = false;
+  /// `joins(aH, aR)`: where the pointer goes that the thread's function
+  /// returned.
+  std::optional<unsigned> result = std::nullopt;
 
   friend bool operator==(const LibThread &, const LibThread &) = default;
 };

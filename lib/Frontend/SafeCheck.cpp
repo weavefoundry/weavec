@@ -2222,7 +2222,8 @@ public:
       if (cast->getType()->isFunctionPointerType() &&
           ast.getSourceManager().isInSystemMacro(cast->getExprLoc()))
         break;
-      if (onlyCompared(*cast, ast))
+      // RFC 0067 §5: `(void *)(intptr_t)index`, for a thread that takes one.
+      if (onlyCompared(*cast, ast) || passesNumber(*cast, function, ast, unit))
         break;
       report(cast->getExprLoc(), rule::IntToPointer,
              "an integer cannot become a pointer in a safe function",
@@ -5908,8 +5909,14 @@ private:
              "converting '" + from.getAsString() + " *' to '" +
                  to.getAsString() +
                  " *' would read memory as a type that holds pointers",
-             "convert only between types without pointers, from an "
-             "allocation's result, or in a WEAVEC_GUARDED helper function");
+             // (`pthread_join(t, (void **)&result)`)
+             to->isVoidPointerType() && llvm::isa<clang::UnaryOperator>(
+                                            cast.getSubExpr()->IgnoreParens())
+                 ? "give the call a 'void *' variable, and assign that to "
+                   "yours after the call"
+                 : "convert only between types without pointers, from an "
+                   "allocation's result, or in a WEAVEC_GUARDED helper "
+                   "function");
       return;
     }
     checkTypedCast(cast, from, to);
@@ -6535,6 +6542,7 @@ public:
       for (const auto &[function, index] : guarded)
         checked.push_back(function);
     findThreadReach(ast, checked, threads, facts, *out);
+    findThreadNumbers(ast, facts, *out);
     if (out->startsThreads)
       facts.indexed = findIndexed(checked, ast);
     // (Again as long as they find more of one another.)
@@ -6553,6 +6561,7 @@ public:
         break;
       loose = threads.looseCount();
     }
+    summaries.joins = facts.giving;
     settleGlobals(ast, threads, facts, *out);
     recordThreadReach(ast, facts, *out);
     out->divided = std::make_shared<DividedMemory>(ast);
