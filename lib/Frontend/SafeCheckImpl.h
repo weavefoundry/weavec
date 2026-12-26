@@ -226,6 +226,9 @@ struct Want {
     /// struct with owners that it only borrows (`WEAVEC_BORROWED`).
     Shares,
     Lent,
+    /// RFC 0066 §4: `declaration`, a parameter, is `WEAVEC_PRESERVES`, if the
+    /// unit that defines the function shows it (`rests`).
+    Preserves,
     /// RFC 0051 §4.1: the text of `removal`, which only asserts, taken out
     /// (certain).
     Remove,
@@ -575,6 +578,12 @@ struct Releases {
   /// The parameters from which some of those were reached: of any other, only
   /// the block it points to (amendment 141).
   std::set<unsigned> inside;
+  /// RFC 0066: it may release a table of pointers of what an argument owns, in
+  /// a function that says it preserves the rest.
+  bool tables = false;
+  /// What makes `any` so, and, for each type, one that releases it.
+  const clang::Stmt *why = nullptr;
+  std::map<const clang::Type *, const clang::Stmt *> where;
 };
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.

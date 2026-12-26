@@ -3744,6 +3744,17 @@ struct FixPlanner::Impl {
         planned.push_back(std::move(*each));
       return planned;
     }
+    case Want::Kind::Preserves:
+      subject(want.declaration);
+      if (auto each = plan(want.declaration,
+                           {.kind = "preserves", .name = "", .parameter = -1},
+                           "choice", "preserves", "")) {
+        each->what = "declare it '" + each->what + "'" + want.description;
+        each->fix.text = each->what;
+        each->fix.rests = want.rests;
+        planned.push_back(std::move(*each));
+      }
+      return planned;
     case Want::Kind::Drops: {
       const auto *call =
           llvm::dyn_cast_or_null<clang::CallExpr>(want.expression);

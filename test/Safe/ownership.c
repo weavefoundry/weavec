@@ -345,7 +345,7 @@ void vec_free(struct vec *WEAVEC_DROPS v);
 int kept(void) {
   struct vec v = {0};
   if (vec_grow(&v))
-    return -1; // expected-error {{returning while 'v.data' may still own its block [weavec-safe:owner-leak]}}
+    return -1; // expected-error {{returning while 'v' may still own blocks [weavec-safe:owner-leak]}}
   vec_free(&v);
   return 0;
 }

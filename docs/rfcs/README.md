@@ -116,5 +116,6 @@ decision is a new RFC that supersedes the relevant section.
 | [0063](0063-owners-by-the-result.md) | Owners by the result | Accepted |
 | [0064](0064-blocks-with-several-owners.md) | Blocks with several owners | Accepted |
 | [0065](0065-leaks-at-exit.md) | Leaks at exit | Accepted |
+| [0066](0066-what-a-call-preserves.md) | What a call preserves, and an arena | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

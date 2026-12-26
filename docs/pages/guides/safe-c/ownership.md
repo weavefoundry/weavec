@@ -668,11 +668,92 @@ int key_after(struct tree *t, struct node *x) {
 ```
 
 - Between `x->right = y->left;` and `y->left = x;`, two owners name one block. No other function may be called there, and every path must reach the second assignment.
-- `x` is still good after `rotate_left(t, x)`. The compiler reads the bodies in the file and sees that this one moves blocks and frees none. For a function in another file it assumes the opposite, so take the pointer again after the call.
+- `x` is still good after `rotate_left(t, x)`. The compiler reads the bodies in the file and sees that this one moves blocks and frees none. For a function in another file it assumes the opposite, unless the declaration says [`WEAVEC_PRESERVES`](#what-a-call-may-free).
+
+## Objects that live together
+
+The nodes of a syntax tree, or the symbols of a file, point to one another in every direction, and all go at the same time. No owner fits each of them alone. Give them to an arena, which comes with the compiler:
+
+```c accepted
+#include <weavec/arena.h>
+
+struct expr { char op; int value; struct expr *left, *right; };
+
+static struct expr *number(struct weavec_arena *a, int value) {
+  struct expr *e = weavec_arena_new(a, struct expr);
+  e->value = value;
+  return e;
+}
+
+static struct expr *binary(struct weavec_arena *a, char op,
+                           struct expr *WEAVEC_ESCAPES left,
+                           struct expr *WEAVEC_ESCAPES right) {
+  struct expr *e = weavec_arena_new(a, struct expr);
+  e->op = op;
+  e->left = left;
+  e->right = right;
+  return e;
+}
+
+int eval(const struct expr *e) {
+  if (!e->left || !e->right)
+    return e->value;
+  return e->op == '+' ? eval(e->left) + eval(e->right)
+                      : eval(e->left) * eval(e->right);
+}
+
+int seven(void) {
+  struct weavec_arena a = {0};
+  struct expr *six = binary(&a, '*', number(&a, 2), number(&a, 3));
+  const int result = eval(binary(&a, '+', six, number(&a, 1)));
+  weavec_arena_free(&a); // releases every node
+  return result;
+}
+```
+
+- `weavec_arena_new(&a, struct expr)` makes one object, `weavec_arena_array(&a, int, n)` an array and `weavec_arena_strdup(&a, text)` a copy of a string. All of it is zeroed.
+- No result is null. The program stops when there is no memory.
+- The links between the objects are plain pointers, with nothing declared. `left` and `right` are `WEAVEC_ESCAPES` because `binary` keeps them, and `weavec fix` writes that.
+- In a header, say of the arena that it is `WEAVEC_PRESERVES` and `WEAVEC_LIFETIMEBOUND`, as in `struct expr *number(struct weavec_arena *WEAVEC_PRESERVES a WEAVEC_LIFETIMEBOUND, int value)`. Then a use after `weavec_arena_free` is an error in every file.
+- An object may not be used after `weavec_arena_free`. The compiler tells you where it sees such a use. An arena that you forget to free is an [`owner-leak`](/reference/rules/owner-leak/) error, and `weavec fix` writes the call.
+
+The arena is safe code itself. Each index is checked against the array an object is in, and no memory is used for two types.
 
 <!-- /since -->
 
 ## What a call may free
+
+<!-- since 0.26.0 -->
+
+A call ends the pointers you hold into what its argument owns, because it may free that. The compiler knows better in three cases:
+
+- **The function is in the same file.** The compiler reads its body, and sees whether it frees anything of that type.
+- **The parameter points to `const`.** The function only reads.
+- **The parameter is `WEAVEC_PRESERVES`.** The function may add to what is there, and frees none of it.
+
+The third is for functions that make a node, add an entry or intern a name. Put it in the header, and callers keep what they hold:
+
+```c accepted
+struct symbol { char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED name; int uses; };
+struct symbols {
+  struct symbol *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(room) slots;
+  size_t used, room;
+};
+struct symbol *intern(struct symbols *WEAVEC_PRESERVES t WEAVEC_LIFETIMEBOUND,
+                      const char *WEAVEC_NULL_TERMINATED name);
+
+int uses_of_both(struct symbols *t) {
+  struct symbol *first = intern(t, "first");
+  struct symbol *second = intern(t, "second"); // 'first' is still good
+  return first->uses + second->uses;
+}
+```
+
+The compiler checks the function's body for it. The function may replace an array of pointers, such as `slots`, with a larger one: the symbols stay where they are, and only a pointer into the array itself ends. A function that frees or evicts an entry is an [`owner-path`](/reference/rules/owner-path/) error. `weavec fix` writes the annotation when it sees both files.
+
+### Changes through another pointer
+
+<!-- /since -->
 
 The rules follow what a function does to the pointers it is given. If `logout(r->app)` came before the last line here, that line would be a [`stale-borrow`](/reference/rules/stale-borrow/) error. A change can also arrive through another pointer to the same object, a global, or a context that a callback was given:
 

@@ -199,6 +199,13 @@
  */
 #define WEAVEC_DROPS WEAVEC_TYPE_ANNOTATE_("weavec.drops")
 /**
+ * RFC 0066. After the `*` of a parameter: the function leaves the blocks that
+ * what the parameter points to owns where a caller may go on using them. It
+ * releases none of them but tables of pointers, which it may move to a larger
+ * one (`struct node *node_new(struct arena *WEAVEC_PRESERVES a)`).
+ */
+#define WEAVEC_PRESERVES WEAVEC_TYPE_ANNOTATE_("weavec.preserves")
+/**
  * RFC 0064. On an integer member of a struct (`int WEAVEC_REFCOUNT refs;`): it
  * counts the struct's owners. Each WEAVEC_OWNED pointer to such a struct is a
  * share of the block: `p->refs++` counts one more, which the next owner that is

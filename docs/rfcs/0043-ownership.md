@@ -2575,3 +2575,22 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      depth, the result is taken to point where the argument does
      (`pointsAtItself`), and ends when that ends. Test
      `test/Safe/ownership-view-of-itself.c`.
+145. **A table that is only read (amendment 23).** `struct site **more =
+     calloc(...); find(more, n, key); more[i] = s;`, where `find` takes
+     `struct site *WEAVEC_OWNED const *`, was `owner-path`: the local took its
+     type from the first place its block went, with the `const` of a function
+     that only reads the table. A place whose elements are `const` says nothing
+     of a local whose are not. Test `test/Safe/ownership-table-read.c`.
+146. **The value of a statement expression (§4, §5).** `struct node *n = ({
+     struct node *made = node_new(p); made; });`, as a macro writes it, lost
+     what `n` points into: `made` had ended before its value was read, and what
+     it borrowed was forgotten with it. The locals that such a value names now
+     last until the statement that uses it was looked at (`valueLocals`), so
+     that the value is the borrow, or the owner, that they were. A use after a
+     release that went through such a macro was accepted before. Test
+     `test/Safe/ownership-statement-values.c`.
+147. **One error for a struct (§4).** A local struct that goes out of scope
+     while two of its members may own blocks was two errors. Where one function
+     of the program takes a pointer to it that says `WEAVEC_DROPS`, it is one,
+     and its note says the call: `release what it owns before this:
+     'weavec_arena_free(&a);'`. Test `test/Safe/arena.c`.

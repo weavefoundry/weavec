@@ -109,6 +109,9 @@ inline constexpr llvm::StringLiteral ForeignFieldAnnotation =
 /// RFC 0043 amendment: the function leaves every owner below the parameter
 /// null (a destructor of a struct the caller keeps).
 inline constexpr llvm::StringLiteral DropsAnnotation = "weavec.drops";
+/// RFC 0066: the function releases no block below the parameter, but tables of
+/// pointers.
+inline constexpr llvm::StringLiteral PreservesAnnotation = "weavec.preserves";
 /// RFC 0054 §3: a union in a struct whose members are used under a
 /// comparison of the struct's field the annotation names (and, with a
 /// second argument, a mask); the values of that field a member is for.

@@ -33,7 +33,7 @@ struct options *options_of(struct store *store WEAVEC_LIFETIMEBOUND);
 struct reader reader_new(struct store *store WEAVEC_LIFETIMEBOUND);
 int reader_next(struct reader *r);
 struct entry *find(struct store *s WEAVEC_LIFETIMEBOUND, int v);
-void tick(struct store *store);
+void tick(struct store *store); // expected-note {{choice: declare it 'struct store *WEAVEC_PRESERVES store' if 'tick' releases nothing of it}}
 void store_clear(struct store *WEAVEC_DROPS store);
 void store_free(struct store *WEAVEC_OWNED store);
 
@@ -59,7 +59,7 @@ void on_the_stack(void) {
 // It holds an entry.
 int read_on(struct store *store) {
   struct reader r = reader_new(store);
-  tick(store); // expected-note {{take 'r' again}}
+  tick(store);
   return reader_next(&r); // expected-error {{'r' was taken from 'store' before the call to 'tick', which may release or replace what 'store' owns [weavec-safe:stale-borrow]}} expected-note {{explains this rule}}
 }
 // The store itself is gone.

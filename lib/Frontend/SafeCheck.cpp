@@ -121,6 +121,12 @@ public:
                                   sources.getFileOffset(at));
       if (sources.isInMainFile(at))
         unit->safeSource = true;
+      // RFC 0066 §5: what follows in a header of WeaveC's own is checked as
+      // the program's code is, though the header is a system one.
+      if (sources.isInSystemHeader(at))
+        preprocessor.getSourceManager().AddLineNote(
+            at, sources.getPresumedLineNumber(at) + 1, /*FilenameID=*/-1,
+            /*IsFileEntry=*/false, /*IsFileExit=*/false, clang::SrcMgr::C_User);
     } else {
       clang::DiagnosticsEngine &diagnostics = preprocessor.getDiagnostics();
       diagnostics.Report(
@@ -318,6 +324,7 @@ static bool boundedBy(llvm::ArrayRef<TypeAnnotation> annotations) {
   return llvm::any_of(annotations, [](const TypeAnnotation &annotation) {
     return annotation.name != EscapesAnnotation &&
            annotation.name != DropsAnnotation &&
+           annotation.name != PreservesAnnotation &&
            annotation.name != SharesAnnotation &&
            annotation.name != BorrowedAnnotation &&
            annotation.name != OwnedAnnotation;
@@ -1096,7 +1103,7 @@ public:
         bounds.escapes = true;
         continue;
       }
-      if (name == DropsAnnotation)
+      if (name == DropsAnnotation || name == PreservesAnnotation)
         continue;
       if (name == SharesAnnotation) {
         const auto *record = pointee->getAsRecordDecl();
@@ -1346,9 +1353,16 @@ public:
                  "a member that holds a share is 'WEAVEC_OWNED'");
           continue;
         }
+        if (name == PreservesAnnotation) {
+          report(field->getLocation(), rule::BadAnnotation,
+                 "WEAVEC_PRESERVES is for a parameter",
+                 "write it on the parameters of the functions that change the "
+                 "struct and release nothing of it");
+          continue;
+        }
         if (name == EscapesAnnotation || name == BorrowedAnnotation ||
             name == OwnedAnnotation || name == DropsAnnotation ||
-            name == NullTerminatedAnnotation ||
+            name == PreservesAnnotation || name == NullTerminatedAnnotation ||
             name == NullTerminatedOrNullAnnotation)
           continue;
         unsigned long long literal = 0;
@@ -1399,6 +1413,33 @@ public:
     }
   }
 
+  /// RFC 0066 §1: where `WEAVEC_PRESERVES` may stand.
+  void checkPreserves(const clang::ParmVarDecl &parameter) {
+    const clang::QualType type = parameter.getType();
+    const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
+    if (!hasAnnotation(annotations, PreservesAnnotation))
+      return;
+    const char *message = nullptr;
+    if (hasAnnotation(annotations, OwnedAnnotation) ||
+        hasAnnotation(annotations, DropsAnnotation))
+      message = "WEAVEC_PRESERVES is on a parameter whose block, or what it "
+                "owns, the function takes";
+    else if (type->isPointerType() && type->getPointeeType().isConstQualified())
+      message = "WEAVEC_PRESERVES is on a pointer to 'const', through which "
+                "nothing is released";
+    else if (!type->isPointerType() ||
+             !(type->getPointeeType()->isIncompleteType() ||
+               hasAnnotation(annotationsOf(type->getPointeeType(), ast),
+                             OwnedAnnotation) ||
+               ownsWithin(type->getPointeeType(), ast)))
+      message = "WEAVEC_PRESERVES is on a parameter that points to nothing "
+                "that owns a block";
+    if (message != nullptr)
+      report(parameter.getLocation(), rule::BadAnnotation, message,
+             "remove it: it says that the function releases nothing that what "
+             "the parameter points to owns");
+  }
+
   /// RFC 0064 §3 and §4: where its annotations may stand on a function.
   void checkShares(const clang::FunctionDecl &function) {
     if (hasAnnotation(annotationsOf(function.getReturnType(), ast),
@@ -1406,8 +1447,15 @@ public:
       report(function.getLocation(), rule::BadAnnotation,
              "WEAVEC_SHARES is for a parameter",
              "a result that is a share is 'WEAVEC_OWNED'");
+    if (hasAnnotation(annotationsOf(function.getReturnType(), ast),
+                      PreservesAnnotation))
+      report(function.getLocation(), rule::BadAnnotation,
+             "WEAVEC_PRESERVES is for a parameter",
+             "a result that points into what a parameter owns says "
+             "WEAVEC_LIFETIMEBOUND after that parameter's name");
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       const clang::QualType type = parameter->getType();
+      checkPreserves(*parameter);
       if (type->isPointerType())
         continue;
       const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
@@ -1605,7 +1653,7 @@ public:
         bounds.flags |= FieldBounds::Borrowed;
       if (name == EscapesAnnotation || name == BorrowedAnnotation ||
           name == OwnedAnnotation || name == DropsAnnotation ||
-          name == SharesAnnotation)
+          name == PreservesAnnotation || name == SharesAnnotation)
         continue;
       if (name == NullTerminatedAnnotation ||
           name == NullTerminatedOrNullAnnotation) {
@@ -1735,7 +1783,7 @@ public:
     for (const TypeAnnotation &annotation : annotationsOf(stated, ast)) {
       const llvm::StringRef name = annotation.name;
       if (name == EscapesAnnotation || name == DropsAnnotation ||
-          name == SendsAnnotation) {
+          name == PreservesAnnotation || name == SendsAnnotation) {
         report(at, rule::BadAnnotation,
                "WEAVEC_FOREIGN_FIELD gives " + named +
                    " an annotation that is a parameter's",
@@ -5937,9 +5985,10 @@ private:
         return false;
       }
       const auto *choice = llvm::dyn_cast<clang::ConditionalOperator>(next);
-      if (!(llvm::isa<clang::ParenExpr, clang::ImplicitCastExpr>(next) ||
-            (choice != nullptr && choice->getCond() != current)) ||
-          !next->getType()->isVoidPointerType())
+      const bool passes =
+          llvm::isa<clang::ParenExpr, clang::ImplicitCastExpr>(next) ||
+          (choice != nullptr && choice->getCond() != current);
+      if (!passes || !next->getType()->isVoidPointerType())
         return false;
       current = next;
     }

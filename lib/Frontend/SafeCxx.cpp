@@ -1208,7 +1208,8 @@ private:
     // RFC 0047 §4 (D3): ownership is C's; a bound is both languages'.
     for (const TypeAnnotation &annotation : annotationsOf(type, ast))
       if (annotation.name == OwnedAnnotation ||
-          annotation.name == DropsAnnotation) {
+          annotation.name == DropsAnnotation ||
+          annotation.name == PreservesAnnotation) {
         error(at, rule::BadAnnotation,
               "'" + annotation.name.str() +
                   "' is Safe C's, and a safe C++ function does not use it",

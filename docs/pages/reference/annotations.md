@@ -22,6 +22,7 @@ keywords:
     WEAVEC_NULL_TERMINATED,
     WEAVEC_NULL_TERMINATED_OR_NULL,
     WEAVEC_OWNED,
+    WEAVEC_PRESERVES,
     WEAVEC_SAFE,
     WEAVEC_SAFE_FILE,
     WEAVEC_SENDS,
@@ -97,10 +98,11 @@ Who frees a block. In C++, an owner is an object such as a `std::unique_ptr`, an
 
 <!-- since 0.26.0 -->
 
-| Annotation                             | Where                      | Meaning                                                                                      |
-| -------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------- |
-| `T *WEAVEC_OWNED_IF(return == 0) p`    | Parameter                  | The function takes the block with these results, and leaves it to the caller with the others |
-| `T *WEAVEC_OWNED_IF(return == 0) *out` | What a parameter points to | The function leaves a block in `*out` with these results, and nothing with the others        |
+| Annotation                             | Where                      | Meaning                                                                                                                                                               |
+| -------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `T *WEAVEC_OWNED_IF(return == 0) p`    | Parameter                  | The function takes the block with these results, and leaves it to the caller with the others                                                                          |
+| `T *WEAVEC_OWNED_IF(return == 0) *out` | What a parameter points to | The function leaves a block in `*out` with these results, and nothing with the others                                                                                 |
+| `T *WEAVEC_PRESERVES p`                | Parameter                  | The function releases nothing that `*p` owns but arrays of pointers, which it may move, so that its callers keep their pointers into the rest. `weavec fix` writes it |
 
 | Annotation                   | Where                                  | Meaning                                                                                            |
 | ---------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------- |

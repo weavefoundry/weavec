@@ -327,7 +327,21 @@ struct word *new_word(struct arena *a) {
 }
 ```
 
-Allocate each struct on its own, or keep them in one array and refer to them by index. If you need the arena, declare the function that divides the block `WEAVEC_GUARDED`. It is trusted to give out each part once, and `weavec audit` lists it. The rest of the program stays safe:
+Use the arena that comes with WeaveC. Its objects are zeroed, live until the arena is freed, and point to one another freely:
+
+```c accepted
+#include <weavec/arena.h>
+struct word { const char *text; struct word *next; };
+static struct word *new_word(struct weavec_arena *a, struct word *WEAVEC_ESCAPES next) {
+  struct word *w = weavec_arena_new(a, struct word);
+  w->next = next;
+  return w;
+}
+```
+
+`weavec_arena_array(a, int, n)` makes an array, `weavec_arena_strdup(a, text)` copies a string, and `weavec_arena_free(a)` releases everything. Start with `struct weavec_arena a = {0};`. No result is null: without memory, the program stops.
+
+Or allocate each struct on its own, or keep them in one array and refer to them by index. If you need an arena of your own, declare the function that divides the block `WEAVEC_GUARDED`. It is trusted to give out each part once, and `weavec audit` lists it. The rest of the program stays safe:
 
 ```c accepted
 struct arena { size_t used; _Alignas(16) char data[4096]; };
@@ -2616,6 +2630,18 @@ int value_after(const struct node *n) {
 }
 ```
 
+The rule is the same for a parameter that is `WEAVEC_PRESERVES`: the function may add to what the object owns, and releases none of it. An array of pointers may move to a larger block.
+
+```c rejected
+struct cache { char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) names; size_t n; };
+void cache_drop(struct cache *WEAVEC_PRESERVES c, size_t i) {
+  if (i < c->n) {
+    free(c->names[i]);
+    c->names[i] = NULL;
+  }
+}
+```
+
 The `const` is for what the object owns. What it only refers to may change:
 
 ```c accepted
@@ -3076,9 +3102,25 @@ There are three ways to fix it:
 
 - take the pointer again after the change;
 - keep an index in its place;
-- declare the called function's parameter `const`, if it changes nothing.
+- declare the called function's parameter `const`, if it changes nothing, or `WEAVEC_PRESERVES`, if it adds something and releases nothing.
 
 Any call that is given a pointer to memory with owners in it, and not to `const`, counts as a change. That includes a `void *`, such as the context of a callback.
+
+A function that makes a node, adds an entry or interns a name leaves the others where they are. If it is in the same file, the compiler sees that. If not, its declaration says so:
+
+```c accepted
+struct node { int op; struct node *left, *right; };
+struct tree { struct node *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(room) nodes; size_t used, room; };
+struct node *node_new(struct tree *WEAVEC_PRESERVES t WEAVEC_LIFETIMEBOUND, int op);
+struct node *sum(struct tree *t WEAVEC_LIFETIMEBOUND) {
+  struct node *left = node_new(t, 1);
+  struct node *both = node_new(t, 2);
+  both->left = left;
+  return both;
+}
+```
+
+The function is checked: it may not release what the parameter owns, except an array of pointers (`nodes` may move to a larger block). `weavec fix` writes `WEAVEC_PRESERVES` where it sees the function. For nodes that live and die together, `<weavec/arena.h>` has such functions ready: see [`pointer-cast`](#pointer-cast).
 
 Two elements of one array are told apart when their indexes differ by a constant and are made of locals and constants. Taking out `x->kids[i + 1]` leaves what you hold of `x->kids[i]` alone:
 

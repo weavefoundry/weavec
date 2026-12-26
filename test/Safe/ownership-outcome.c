@@ -100,13 +100,13 @@ int conditions(void) {
 int wrong_way(void) {
   struct doc d;
   if (doc_open(&d, "a") == 0)
-    return 1; // expected-error {{returning while 'd.title' may still own its block}} expected-error {{returning while 'd.body' may still own its block}}
+    return 1; // expected-error {{returning while 'd' may still own blocks}}
   return 0;
 }
 int half(void) {
   struct doc d;
   if (half_open(&d) != 0)
-    return 1; // expected-error {{returning while 'd.title' may still own its block}} expected-error {{returning while 'd.body' may still own its block}}
+    return 1; // expected-error {{returning while 'd' may still own blocks}}
   doc_free(&d);
   return 0;
 }
@@ -116,7 +116,7 @@ int another_result(int c) {
   if (c)
     rc = -1;
   if (rc != 0)
-    return 1; // expected-error {{returning while 'd.title' may still own its block}} expected-error {{returning while 'd.body' may still own its block}}
+    return 1; // expected-error {{returning while 'd' may still own blocks}}
   doc_free(&d);
   return 0;
 }
@@ -126,7 +126,7 @@ int filled_since(void) {
   if (!d.title)
     d.title = strdup("b");
   if (rc != 0)
-    return 1; // expected-error {{returning while 'd.title' may still own its block}}
+    return 1; // expected-error {{returning while 'd' may still own blocks}}
   doc_free(&d);
   return 0;
 }
