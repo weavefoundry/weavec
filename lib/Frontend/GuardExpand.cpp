@@ -798,6 +798,9 @@ static void loadRootShadows(FunctionContext &context,
     Access &access = accesses[i];
     if (access.state != Access::State::Guard || access.pruned)
       continue;
+    // (Unreachable code has no place in the tree, and needs none.)
+    if (!dominators.isReachableFromEntry(access.marker->getParent()))
+      continue;
     const bool string = access.kind == Access::Kind::String;
     llvm::Value *root =
         string

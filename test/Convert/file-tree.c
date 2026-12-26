@@ -1,6 +1,7 @@
 // A tree of files whose nodes are taken out of their directory after a
 // comparison finds them there (RFC 0043 amendments 130 to 132).
 // RUN: %convert %s
+// RUN: %convert --fortified %s
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

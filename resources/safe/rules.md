@@ -2795,7 +2795,35 @@ void drop(struct bag *b, size_t i) {
 }
 ```
 
-The same goes for `*pp`, and for a field that you reach through a borrow. Taking the last element, `x = a[--n]; a[n] = NULL;`, and swapping through a local are fine.
+The same goes for `*pp`, and for a field that you reach through a borrow. Swapping two elements through a local is fine.
+
+Where the function also lowers the array's count, you write nothing. The compiler clears the element that is past the end from then on:
+
+```c accepted
+struct bag {
+  char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  size_t len, cap;
+};
+char *WEAVEC_OWNED pop(struct bag *b) {
+  return b->len ? b->items[--b->len] : NULL;
+}
+void drop(struct bag *b, size_t i) {
+  free(b->items[i]);
+  b->items[i] = b->items[--b->len];   // the last one takes its place
+}
+void drop_empty(struct bag *b) {
+  size_t kept = 0;
+  for (size_t i = 0; i < b->len; i++) {
+    if (b->items[i][0])
+      b->items[kept++] = b->items[i];
+    else
+      free(b->items[i]);
+  }
+  b->len = kept;
+}
+```
+
+If you clear an element of the array yourself, clear every one that you take: the compiler then adds nothing.
 
 You can free several fields of an element first and then set them to null, as long as nothing else happens in between:
 
@@ -2809,9 +2837,9 @@ void clear(struct entry *WEAVEC_COUNTED_BY(n) e, size_t n, size_t i) {
 }
 ```
 
-**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead. For `return s->items[--s->n];`, the fix takes the element into a local first, clears the element, and returns the local.
+**Fix:** the assignment, right after the statement (certain). A swap needs your own assignment instead. For `return s->items[i];`, the fix takes the element into a local first, clears the element, and returns the local.
 
-A loop that shifts the elements by one assigns each element that it moved from in its next turn. Assign the last one in the statement after the loop:
+A loop that shifts the elements by one assigns each element that it moved from in its next turn. If the count does not go down, assign the last one in the statement after the loop:
 
 ```c accepted
 struct bag {
@@ -2826,10 +2854,9 @@ void insert(struct bag *b, size_t i, char *WEAVEC_OWNED text) {
 }
 void remove_at(struct bag *b, size_t i) {
   free(b->items[i]);
-  b->items[i] = NULL;
   for (size_t j = i; j + 1 < b->len; j++)
     b->items[j] = b->items[j + 1];
-  b->items[--b->len] = NULL;
+  b->len--;
 }
 ```
 

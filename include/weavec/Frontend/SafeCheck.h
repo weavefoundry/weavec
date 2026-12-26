@@ -50,6 +50,7 @@ class DiagnosticsEngine;
 class FunctionDecl;
 class BinaryOperator;
 class CallExpr;
+class Expr;
 class FieldDecl;
 class MemberExpr;
 class Stmt;
@@ -170,6 +171,11 @@ inline constexpr llvm::StringLiteral UnlinksMarker = "__weavec.unlinks";
 inline constexpr llvm::StringLiteral GivenMarker = "__weavec.given";
 /// The metadata of such a store, until its fact is recorded.
 inline constexpr llvm::StringLiteral GivenMetadata = "weavec.given";
+/// RFC 0043 amendment 136: `ptr __weavec.taken(ptr element, i64 index)`, which
+/// the checker puts around the place of `a[i]`, an owner that a statement
+/// reads to give it on: where the rules find that the function does not look
+/// at the element again (SafeUnit::takenElements), GuardInsert clears it.
+inline constexpr llvm::StringLiteral TakenMarker = "__weavec.taken";
 /// RFC 0062: `ptr __weavec.change(ptr value, i64 index)`, which the checker
 /// puts on the called function of a call, or on the pointer it releases, and
 /// on a pointer that is read out of an owner's place: `SafeUnit::unfollowed`
@@ -608,6 +614,31 @@ struct SafeUnit {
   };
   std::vector<MovedElements> movedElements;
   std::vector<const clang::CallExpr *> closes;
+  /// Amendment 136: the same for `__weavec.taken`; `takes`, the elements that
+  /// the rules found to be given away.
+  enum class Taken : std::uint8_t {
+    No,
+    /// Cleared once it was read: `a[w++] = a[r];` may put it back.
+    Read,
+    /// Cleared once it was stored: a local has the block that was there.
+    Stored,
+  };
+  struct TakenElement {
+    std::uint64_t size = 0;
+    Taken taken = Taken::No;
+    /// Stored by a later assignment, whose mark in `given` this is, plus one:
+    /// `last = a[n - 1]; a[0] = last;`.
+    std::size_t after = 0;
+  };
+  std::vector<TakenElement> takenElements;
+  struct Takes {
+    const clang::Expr *element = nullptr;
+    Taken how = Taken::No;
+    const clang::BinaryOperator *after = nullptr;
+
+    bool operator==(const Takes &) const = default;
+  };
+  std::vector<Takes> takes;
   std::vector<const clang::BinaryOperator *> unlinks;
   /// RFC 0058 amendment 23: for each `__weavec.given` mark, whether the place
   /// is an owner; `gives`, the assignments that the rules found to be such.

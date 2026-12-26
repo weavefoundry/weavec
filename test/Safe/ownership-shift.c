@@ -95,12 +95,18 @@ void remove_stepping(struct set *s, size_t i) {
   s->keys[j] = NULL;
 }
 
-// Every other element after the loop is not the one that is left.
+// Amendment 136: the count says that the last one is no element any more, and
+// the compiler clears it.
 void leaves_last(struct set *s, size_t i) {
   for (size_t j = i; j + 1 < s->n; j++)
-    s->keys[j] = s->keys[j + 1]; // expected-error {{'s->keys[j + 1]' is moved out and still holds the pointer}}
+    s->keys[j] = s->keys[j + 1];
   s->n--;
 }
+void leaves_count(struct set *s, size_t i) {
+  for (size_t j = i; j + 1 < s->n; j++)
+    s->keys[j] = s->keys[j + 1]; // expected-error {{'s->keys[j + 1]' is moved out and still holds the pointer}}
+}
+// Every other element after the loop is not the one that is left.
 void clears_another(struct set *s, size_t i) {
   for (size_t j = i; j + 1 < s->n; j++)
     s->keys[j] = s->keys[j + 1]; // expected-error {{'s->keys[j + 1]' is moved out}}

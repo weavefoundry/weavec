@@ -1271,6 +1271,12 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
                                              llvm::ModuleAnalysisManager &) {
   if (module.getDataLayout().getPointerSizeInBits() != 64)
     return llvm::PreservedAnalyses::all();
+  // Code that no path reaches (what follows a label that no `goto` names) is
+  // still there without optimization. It needs no guard, and it has no place
+  // in the dominator trees that the passes ask.
+  for (llvm::Function &function : module)
+    if (!function.isDeclaration())
+      llvm::EliminateUnreachableBlocks(function);
   guard::ModuleContext context(module, options);
   // RFC 0056 §2: the checker's arrival marks, before anything replaces the
   // values they name.

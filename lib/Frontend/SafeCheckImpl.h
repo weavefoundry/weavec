@@ -396,6 +396,10 @@ private:
 [[nodiscard]] bool ownerLink(const clang::Decl &member,
                              const clang::ASTContext &ast);
 
+/// Whether a `type` is an owner, or holds one in its own bytes.
+[[nodiscard]] bool ownsWithin(clang::QualType type,
+                              const clang::ASTContext &ast, unsigned depth = 0);
+
 /// RFC 0043 amendment 117: the links of the struct whose block `call`, a
 /// `free(n)` of a local or a parameter, releases; none for another call.
 [[nodiscard]] llvm::SmallVector<const clang::FieldDecl *, 2>

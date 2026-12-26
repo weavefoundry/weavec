@@ -2329,6 +2329,44 @@ conversion agents reported (S7). They override the body.
     still there: the local borrows from what it did, or from anything the call
     was given. A later call that releases below one of these ends it. Tests
     `test/Safe/ownership-walked-parent.c` and `test/Convert/red-black-tree.c`.
+136. **What leaves an array that has a count (§3).** `return l->a[--l->n];` and
+    `free(l->a[i]); l->a[i] = l->a[--l->n];` are how C takes an element out of
+    an array, and nothing in them is wrong: the count says that the slot past
+    the end holds nothing. Both were `owner-slot`, and clearing the slot by
+    hand is where a bug comes from (`l->a[i] = l->a[l->n]; l->a[l->n] = NULL;`
+    loses nothing, the same with `l->a[0] = last` first and the array of one
+    does). In C, the compiler now clears the element itself, where:
+    - the function lowers a count that the array is known by (`n--`, `--n`,
+      `n = w` after a loop that kept some, a variable of the index that only
+      goes down), or releases the array;
+    - nothing reads that element again before it is assigned;
+    - an element that goes to another place of the array, once or always to
+      the same one, is the last: its index is made from the count (`a[i] =
+      a[1]; n--;` says nothing of where `a[1]` was);
+    - the function puts no null of its own in the array, in the same loop or
+      after: such a function says what it clears, and is held to it.
+
+    There are two forms. An element that is **read** out (`return a[--n];`,
+    `x = a[i];`, `a[w++] = a[r];`) is null right after the load, before
+    anything else, so that a store that follows into the same element (`w` is
+    `r` until the first one is left out) stands. An element that fills one
+    whose block was just released or taken (`a[i] = a[--n];`) is null after
+    that **store**: if both are one element, it is null at the end, as the
+    array then holds one less. `root = a[0]; last = a[n - 1]; a[0] = last;
+    n--;` is the second form, with the store some statements later. A struct is
+    cleared as a whole. A loop that shifts the elements (`a[j] = a[j + 1]`,
+    and the `a[j + 1] = a[j]` of an insertion sort) needs no assignment for
+    the element it began with, which its first turn fills, nor for the last.
+
+    The rule adds one store where the program had none, to an element that the
+    function has just read or written. It is `__weavec.taken` around the
+    element until `GuardInsert` (`lib/Frontend/GuardTypes.cpp`). A function
+    with no count at hand (`free(b->items[i]);` and nothing else) is still
+    `owner-slot`, as is one that takes the element of a pointer parameter and
+    returns the new count. `a[i] = a[i];` assigns nothing: a local that was
+    read from `a[i]` borrows still, where it was an owner before, and the
+    block had two. Tests `test/Safe/ownership-taken-element.c`,
+    `test/Guards/taken-element.c` and `test/Convert/array-list.c`.
 
 ## Measured gates
 

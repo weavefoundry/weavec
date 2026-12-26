@@ -191,6 +191,7 @@ public:
     std::vector<llvm::CallInst *> starts;
     std::vector<llvm::CallInst *> unlinks;
     std::vector<llvm::CallInst *> gives;
+    std::vector<llvm::CallInst *> takes;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -208,6 +209,8 @@ public:
           unlinks.push_back(call);
         else if (isMarker(callee, GivenMarker))
           gives.push_back(call);
+        else if (isMarker(callee, TakenMarker))
+          takes.push_back(call);
       }
     for (llvm::CallInst *call : moves)
       move(*call);
@@ -215,8 +218,22 @@ public:
       start(*call);
     for (llvm::CallInst *call : unlinks)
       unlink(*call);
+    // (`give` clears what a later store takes; `take` sees the stores that
+    // `give` left.)
+    llvm::DenseMap<std::uint64_t, llvm::Value *> clears;
+    llvm::erase_if(takes, [&](llvm::CallInst *call) {
+      const auto index = indexOf(*call, unit.takenElements.size());
+      const std::size_t after = index ? unit.takenElements[*index].after : 0;
+      if (after == 0)
+        return false;
+      clears[after - 1] = call->getArgOperand(0);
+      eraseMarker(*call, call->getArgOperand(0));
+      return true;
+    });
     for (llvm::CallInst *call : gives)
-      give(*call);
+      give(*call, clears);
+    for (llvm::CallInst *call : takes)
+      take(*call);
     if (!typeChecks) {
       for (const auto &calls : {casts, members, tags})
         for (llvm::CallInst *call : calls)
@@ -367,15 +384,71 @@ private:
 
   /// RFC 0058 amendment 23: `a[i] = p`, where the place is an owner:
   /// recordReferences reads it.
-  void give(llvm::CallInst &call) {
-    if (const auto index = indexOf(call, unit.given.size());
-        index && unit.given[*index] != 0)
-      for (llvm::User *user : call.users())
-        if (auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
-            store != nullptr && store->getValueOperand() == &call)
+  void give(llvm::CallInst &call,
+            const llvm::DenseMap<std::uint64_t, llvm::Value *> &clears) {
+    if (const auto index = indexOf(call, unit.given.size()))
+      for (llvm::User *user : call.users()) {
+        auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+        if (store == nullptr || store->getValueOperand() != &call)
+          continue;
+        if (llvm::Value *element = clears.lookup(*index)) {
+          llvm::IRBuilder<> builder(store->getNextNode());
+          builder.SetCurrentDebugLocation(store->getDebugLoc());
+          builder
+              .CreateAlignedStore(llvm::ConstantPointerNull::get(module.ptr),
+                                  element, store->getAlign())
+              ->setAAMetadata(store->getAAMetadata());
+        }
+        if (unit.given[*index] != 0)
           store->setMetadata(GivenMetadata,
                              llvm::MDNode::get(module.context, {}));
+      }
     eraseMarker(call, call.getArgOperand(0));
+  }
+
+  /// RFC 0043 amendment 136: the element that the program reads through
+  /// `call` was given away: it is cleared after it was read, or after what was
+  /// read was stored, or after its bytes were copied elsewhere.
+  void take(llvm::CallInst &call) const {
+    llvm::Value *element = call.getArgOperand(0);
+    const auto index = indexOf(call, unit.takenElements.size());
+    const SafeUnit::TakenElement taken =
+        index ? unit.takenElements[*index] : SafeUnit::TakenElement{};
+    llvm::SmallVector<llvm::Instruction *, 2> users;
+    if (taken.taken != SafeUnit::Taken::No)
+      for (llvm::User *user : call.users())
+        users.push_back(llvm::cast<llvm::Instruction>(user));
+    eraseMarker(call, element);
+    const bool stored = taken.taken == SafeUnit::Taken::Stored;
+    for (llvm::Instruction *user : users) {
+      if (auto *load = llvm::dyn_cast<llvm::LoadInst>(user)) {
+        llvm::Instruction *after = load;
+        if (stored)
+          for (llvm::User *use : load->users())
+            if (auto *store = llvm::dyn_cast<llvm::StoreInst>(use);
+                store != nullptr && store->getValueOperand() == load)
+              after = store;
+        llvm::IRBuilder<> builder(after->getNextNode());
+        builder.SetCurrentDebugLocation(load->getDebugLoc());
+        builder
+            .CreateAlignedStore(llvm::Constant::getNullValue(load->getType()),
+                                element, load->getAlign())
+            ->setAAMetadata(load->getAAMetadata());
+        continue;
+      }
+      auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(user);
+      if (copy == nullptr || copy->getRawSource() != element)
+        continue;
+      llvm::IRBuilder<> builder(copy->getNextNode());
+      builder.SetCurrentDebugLocation(copy->getDebugLoc());
+      llvm::Value *size = llvm::ConstantInt::get(module.i64, taken.size);
+      if (!stored)
+        size = builder.CreateSelect(
+            builder.CreateICmpEQ(copy->getRawDest(), element),
+            llvm::ConstantInt::get(module.i64, 0), size);
+      builder.CreateMemSet(element, llvm::ConstantInt::get(module.i8, 0), size,
+                           copy->getSourceAlign());
+    }
   }
 
   /// Stops the program before `at` if `wrong`: `place` owns `held`.
@@ -693,7 +766,7 @@ void expandTypeMarkers(ModuleContext &module, llvm::Function &function) {
 void dropTypeMarkerDeclarations(const llvm::Module &ir) {
   for (const llvm::StringRef name :
        {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker,
-        UnlinksMarker, GivenMarker})
+        UnlinksMarker, GivenMarker, TakenMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())

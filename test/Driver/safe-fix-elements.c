@@ -6,7 +6,7 @@
 // RUN: cd %t && env WEAVEC_CACHE_DIR=%t/cache %weavec fix f.c | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --input-file=%t/f.c --match-full-lines --strict-whitespace
 // RUN: not %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -fno-caret-diagnostics %t/f.c 2>&1 | FileCheck %s --check-prefix=LEFT --implicit-check-not=error:
-// FIX: 10 errors before, 2 after
+// FIX: 6 errors before, 2 after
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,25 +23,20 @@ struct stack {
   char *WEAVEC_OWNED name;
 };
 
-// The last one, whose count says that it went.
+// The last one, whose count says that it went: the compiler clears it
+// (RFC 0043 amendment 136).
 char *WEAVEC_OWNED pop(struct stack *s) {
   if (s->n == 0)
     return NULL;
-  // CHECK:  char *taken = s->items[--s->n];
-  // CHECK-NEXT:  s->items[s->n] = NULL;
-  // CHECK-NEXT:  return taken;
+  // CHECK:  return s->items[--s->n];
   return s->items[--s->n];
 }
 struct entry pop_entry(struct stack *s) {
-  // CHECK:  struct entry taken = s->entries[--s->n];
-  // CHECK-NEXT:  s->entries[s->n] = (struct entry){0};
-  // CHECK-NEXT:  return taken;
+  // CHECK:  return s->entries[--s->n];
   return s->entries[--s->n];
 }
 char *WEAVEC_OWNED pop_any(struct stack *s) {
-  // CHECK:  if (s->n > 0)
-  // CHECK-NEXT:    { char *taken = s->items[--s->n]; s->items[s->n] = NULL; return taken; }
-  // CHECK-NEXT:  return NULL;
+  // CHECK:  return s->n > 0 ? s->items[--s->n] : NULL;
   return s->n > 0 ? s->items[--s->n] : NULL;
 }
 // Nothing says that this one is no element now.
@@ -59,7 +54,7 @@ void split(struct stack *s, struct stack *to) {
     if (to->items[j - half])
       abort();
     // CHECK:    to->items[j - half] = s->items[j];
-    // CHECK-NEXT:    s->items[j] = NULL;
+    // CHECK-NEXT:  }
     to->items[j - half] = s->items[j];
   }
   to->n = s->n - half;

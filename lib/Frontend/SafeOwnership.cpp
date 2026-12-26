@@ -4523,8 +4523,11 @@ private:
       if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
           assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
           llvm::any_of(slots, [&](const clang::Expr *slot) {
-            // (An assignment before the read says nothing of what follows it.)
+            // (An assignment before the read says nothing of what follows it,
+            // and `a[i] = a[i];` leaves the block where it was.)
             return sameSlot(stripLoad(slot), assign->getLHS()) &&
+                   !sameSlot(assign->getLHS(),
+                             assign->getRHS()->IgnoreParenCasts()) &&
                    sources.isBeforeInTranslationUnit(slot->getBeginLoc(),
                                                      assign->getBeginLoc());
           }))
@@ -4547,11 +4550,19 @@ private:
       return element && !steady(stripLoad(slot), slot, variable);
     };
     const auto clearedBy = [&](const clang::Stmt *give) {
-      return llvm::any_of(cleared, [&](const clang::Expr *assign) {
-        return sources.isBeforeInTranslationUnit(assign->getBeginLoc(),
-                                                 give->getBeginLoc()) ||
-               within(storeAfter(give), assign);
-      });
+      return llvm::any_of(cleared,
+                          [&](const clang::Expr *assign) {
+                            return sources.isBeforeInTranslationUnit(
+                                       assign->getBeginLoc(),
+                                       give->getBeginLoc()) ||
+                                   within(storeAfter(give), assign);
+                          }) ||
+             // (Amendment 136: or by the compiler.)
+             llvm::any_of(slots, [&](const clang::Expr *slot) {
+               const clang::BinaryOperator *by =
+                   clearedLater(stripLoad(slot), statementOf(slot).second);
+               return by != nullptr && within(by, give);
+             });
     };
     if (link == nullptr &&
         (llvm::any_of(slots, unsteady) || !llvm::all_of(gives, clearedBy)))
@@ -8500,8 +8511,9 @@ private:
           return !readsSlot(assign->getRHS(), slot);
         if (const std::optional<Place> member =
                 memberOf(assign->getLHS(), slot)) {
+          // (`x = a[i]; a[i] = a[i];` leaves it as it was.)
           if (member->path.empty())
-            return true;
+            return !readsSlot(assign->getRHS(), slot);
           const auto *target = llvm::dyn_cast<clang::MemberExpr>(
               assign->getLHS()->IgnoreParenImpCasts());
           const auto *field =
@@ -9314,6 +9326,8 @@ private:
     // so that both name one element where there is only one.)
     const clang::Expr *on = movedOn(slot, by);
     const clang::Stmt *after = on != nullptr ? on : by;
+    if (mayPutBack(slot, after))
+      return;
     if (std::optional<Want> wanted =
             assignedWant(name, after, value, declarationOf(slot))) {
       if (on != nullptr)
@@ -9346,6 +9360,36 @@ private:
         leaveToReader(wanted);
       fixes->want(slot->getExprLoc(), *std::move(wanted));
     }
+  }
+
+  /// Whether `after`, `a[w++] = a[r];`, may assign the element `slot` that its
+  /// block came from, so that `slot = NULL;` would lose it: unless the two
+  /// indexes differ, or the function gave up what `a[w]` held.
+  [[nodiscard]] bool mayPutBack(const clang::Expr *slot,
+                                const clang::Stmt *after) const {
+    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(after);
+    const clang::ArraySubscriptExpr *from = elementOf(slot);
+    const clang::ArraySubscriptExpr *to =
+        assign == nullptr || assign->getOpcode() != clang::BO_Assign
+            ? nullptr
+            : elementOf(assign->getLHS());
+    if (from == nullptr || to == nullptr ||
+        !sameSlot(from->getBase(), to->getBase()))
+      return false;
+    Linear apart;
+    if (addLinear(apart, from->getIdx(), 1) &&
+        addLinear(apart, to->getIdx(), -1) && apart.terms.empty() &&
+        apart.constant != 0)
+      return false;
+    bool given = false;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      if (each == to || !sources.isBeforeInTranslationUnit(
+                            each->getBeginLoc(), assign->getBeginLoc()))
+        return;
+      const auto *e = llvm::dyn_cast<clang::ArraySubscriptExpr>(each);
+      given = given || (e != nullptr && e != from && sameSlot(e, to));
+    });
+    return !given;
   }
 
   /// RFC 0061 amendment 12: whether the function shows that `slot`, an element
@@ -10265,6 +10309,8 @@ private:
     std::optional<Linear> left;
     /// The same without the index, where the condition says what it holds.
     std::optional<Linear> leftAtEnd;
+    /// The element assigned first, by what the index holds before the loop.
+    std::optional<Linear> begins;
   };
 
   [[nodiscard]] std::optional<Shift> shiftOf(const clang::Expr *slot,
@@ -10433,6 +10479,7 @@ private:
     if (!stepped || !closed || (breaks && *stepped == Where::Before))
       return shift;
     shift.left = *stepped == Where::Before ? source : target;
+    shift.begins = *stepped == Where::After ? target : source;
 
     // `j > i`: the loop ends where the two are equal, if it began at all.
     const auto *compared =
@@ -11000,6 +11047,90 @@ private:
     return false;
   }
 
+  /// Amendment 136: `free(a[i]); for (j = i; j < n - 1; j++) a[j] = a[j + 1];
+  /// a[--n] = NULL;`, or `x = a[i]; j = i - 1; while (…) { a[j + 1] = a[j];
+  /// j--; } a[j + 1] = x;`: a loop that shifts elements assigns the one that
+  /// `by` takes out first, and what follows it the one that is left.
+  [[nodiscard]] bool startsShift(const clang::Expr *slot,
+                                 const clang::Stmt *by) const {
+    const clang::ArraySubscriptExpr *taken = elementOf(slot);
+    const auto [block, statement] = statementOf(by);
+    Linear first;
+    if (taken == nullptr || block == nullptr || taken->HasSideEffects(ast) ||
+        !llvm::isa<clang::Expr, clang::DeclStmt>(statement) ||
+        !addLinear(first, taken->getIdx(), 1))
+      return false;
+    // What the locals set since hold.
+    llvm::SmallVector<std::pair<const clang::VarDecl *, Linear>, 4> values;
+    const auto known = [&](Linear index) {
+      for (const auto &[variable, value] : values)
+        if (const std::int64_t times = timesOf(index, variable); times != 0) {
+          llvm::erase_if(index.terms, [&](const auto &term) {
+            return variableOf(term.first) == variable;
+          });
+          index.constant += times * value.constant;
+          for (const auto &[term, count] : value.terms)
+            addTerm(index, term, times * count);
+        }
+      return index;
+    };
+    // Whether `variable`, which is assigned `value`, is one of the locals.
+    const auto sets = [&](const clang::VarDecl *variable,
+                          const clang::Expr *value) {
+      Linear made;
+      const auto uses = [&](const Linear &index) {
+        return timesOf(index, variable) != 0;
+      };
+      if (variable == nullptr || !variable->hasLocalStorage() ||
+          addressed.contains(variable) || !keepsAway(value, slot) ||
+          uses(first) || llvm::any_of(values, [&](const auto &each) {
+            return each.first == variable || uses(each.second);
+          }))
+        return false;
+      if (variable->getType()->isIntegerType() && !narrows(value) &&
+          addLinear(made, value, 1))
+        values.emplace_back(variable, known(std::move(made)));
+      return true;
+    };
+    const auto passes = [&](const clang::Stmt *each) {
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
+        return llvm::all_of(declared->decls(), [&](const clang::Decl *decl) {
+          const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
+          return variable != nullptr && (variable->getInit() == nullptr ||
+                                         sets(variable, variable->getInit()));
+        });
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+      return assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+             !assign->getRHS()->HasSideEffects(ast) &&
+             sets(variableOf(assign->getLHS()), assign->getRHS());
+    };
+    for (const clang::Stmt *next :
+         llvm::make_range(std::next(llvm::find(block->body(), statement)),
+                          block->body_end())) {
+      if (llvm::isa<clang::Expr, clang::DeclStmt>(next)) {
+        if (!passes(next))
+          return false;
+        continue;
+      }
+      if (const auto *counted = llvm::dyn_cast<clang::ForStmt>(next);
+          counted != nullptr && counted->getInit() != nullptr &&
+          !passes(counted->getInit()))
+        return false;
+      bool filled = false;
+      forEachStatement(next, [&](const clang::Stmt *each) {
+        const auto *move = llvm::dyn_cast<clang::BinaryOperator>(each);
+        if (filled || move == nullptr || move->getOpcode() != clang::BO_Assign)
+          return;
+        const std::optional<Shift> shift = shiftOf(move->getRHS(), move);
+        filled = shift && shift->loop == next && shift->begins &&
+                 sameSlot(shift->to->getBase(), taken->getBase()) &&
+                 equal(known(*shift->begins), first) && filledAfter(*shift);
+      });
+      return filled;
+    }
+    return false;
+  }
+
   /// Amendment 131: `a[i] = a[n - 1]; a[--n] = NULL;`: the element that moves
   /// is assigned by another name for its index.
   [[nodiscard]] std::optional<Shift> lastOf(const clang::Expr *slot,
@@ -11143,6 +11274,432 @@ private:
     }
   }
 
+  /// Amendment 136: whether the function reads `slot` again, by its name,
+  /// after `by` took what it holds. What changes the element that it names, or
+  /// assigns it, ends the search.
+  [[nodiscard]] bool readAgain(const clang::Expr *slot,
+                               const clang::Stmt *by) const {
+    llvm::SmallPtrSet<const clang::ValueDecl *, 4> names;
+    forEachStatement(slot, [&](const clang::Stmt *each) {
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        names.insert(reference->getDecl());
+      else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each))
+        names.insert(member->getMemberDecl());
+    });
+    const auto renames = [&](const clang::Stmt *each) {
+      const clang::Expr *changed = nullptr;
+      if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+          step != nullptr && step->isIncrementDecrementOp())
+        changed = step->getSubExpr();
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->isAssignmentOp())
+        changed = assign->getLHS();
+      return changed != nullptr &&
+             (sameSlot(changed, slot) || names.contains(lastName(changed)));
+    };
+    const auto readsIt = [&](const clang::Stmt *root) {
+      bool found = false;
+      forEachStatement(root, [&](const clang::Stmt *each) {
+        const auto *e = llvm::dyn_cast<clang::Expr>(each);
+        if (found || e == nullptr || e == slot->IgnoreParenImpCasts() ||
+            e != e->IgnoreParenImpCasts() || !sameSlot(e, slot))
+          return;
+        const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(
+            parents.getParentIgnoreParens(e));
+        found = assign == nullptr || assign->getOpcode() != clang::BO_Assign ||
+                assign->getLHS()->IgnoreParens() != e;
+      });
+      return found;
+    };
+    const clang::Stmt *child = by;
+    for (const clang::Stmt *parent = parents.getParent(child);
+         parent != nullptr; child = parent, parent = parents.getParent(child)) {
+      if (llvm::isa<clang::ReturnStmt>(parent))
+        return readsIt(parent);
+      if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(parent)) {
+        bool moves = false;
+        forEachStatement(parent, [&](const clang::Stmt *each) {
+          moves = moves || renames(each);
+        });
+        // (The next turn takes the same one.)
+        return !moves;
+      }
+      const auto *compound = llvm::dyn_cast<clang::CompoundStmt>(parent);
+      if (compound == nullptr)
+        continue;
+      for (const clang::Stmt *next :
+           llvm::make_range(std::next(llvm::find(compound->body(), child)),
+                            compound->body_end())) {
+        if (readsIt(next))
+          return true;
+        bool ended =
+            llvm::isa<clang::ReturnStmt, clang::BreakStmt, clang::ContinueStmt>(
+                next);
+        if (llvm::isa<clang::Expr>(next))
+          forEachStatement(next, [&](const clang::Stmt *each) {
+            ended = ended || renames(each);
+          });
+        if (ended)
+          return false;
+      }
+    }
+    return false;
+  }
+
+  /// Whether the index of `slot` lowers a count: `a[--n]`. (One that goes up
+  /// elsewhere in the function only walks.)
+  [[nodiscard]] bool lowersCount(const clang::Expr *slot) const {
+    llvm::SmallPtrSet<const clang::ValueDecl *, 2> lowered;
+    forEachStatement(elementOf(slot)->getIdx(), [&](const clang::Stmt *each) {
+      if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+          step != nullptr && step->isDecrementOp())
+        lowered.insert(lastName(step->getSubExpr()));
+    });
+    lowered.erase(nullptr);
+    if (lowered.empty())
+      return false;
+    bool raised = false;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+      raised = raised || (step != nullptr && step->isIncrementOp() &&
+                          lowered.contains(lastName(step->getSubExpr())));
+    });
+    return !raised;
+  }
+
+  /// Amendment 136: whether the function shows that the array of `slot` holds
+  /// fewer elements after `by`: a count beside it is lowered, or, of an array
+  /// that a variable names, one that a parameter points to, or a variable
+  /// declared where the array is.
+  [[nodiscard]] bool holdsFewer(const clang::Expr *slot,
+                                const clang::Stmt *by) const {
+    const clang::ArraySubscriptExpr *element = elementOf(slot);
+    bool lowers = lowersCount(slot);
+    if (lowers || leavesArray(slot, by))
+      return true;
+    const clang::VarDecl *array = variableOf(element->getBase());
+    if (array == nullptr)
+      return false;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      const clang::Expr *lowered = nullptr;
+      if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+          step != nullptr && step->isDecrementOp())
+        lowered = step->getSubExpr();
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && (assign->getOpcode() == clang::BO_Assign ||
+                                assign->getOpcode() == clang::BO_SubAssign))
+        lowered = assign->getLHS();
+      if (lowered == nullptr || !lowered->getType()->isIntegerType())
+        return;
+      lowered = lowered->IgnoreParens();
+      if (const auto *through = llvm::dyn_cast<clang::UnaryOperator>(lowered);
+          through != nullptr && through->getOpcode() == clang::UO_Deref)
+        lowers = lowers || llvm::isa_and_nonnull<clang::ParmVarDecl>(
+                               variableOf(through->getSubExpr()));
+      const clang::VarDecl *count = variableOf(lowered);
+      lowers = lowers || (count != nullptr && !array->hasLocalStorage() &&
+                          !count->hasLocalStorage());
+    });
+    return lowers;
+  }
+
+  /// Amendment 136: whether the program says itself what the elements of the
+  /// array of `slot` hold after `by`: it assigns one what is no element of the
+  /// array, gives up another in the same loop, or gives the array to a call,
+  /// which may release it.
+  [[nodiscard]] bool fillsItself(const clang::Expr *slot,
+                                 const clang::Stmt *by) {
+    const clang::Expr *base = elementOf(slot)->getBase();
+    const auto isElement = [&](const clang::Expr *e) {
+      const clang::ArraySubscriptExpr *other = elementOf(e->IgnoreParenCasts());
+      return other != nullptr && sameSlot(other->getBase(), base);
+    };
+    const auto namesArray = [&](const clang::Expr *e) {
+      bool named = false;
+      forEachStatement(e, [&](const clang::Stmt *each) {
+        const auto *part = llvm::dyn_cast<clang::Expr>(each);
+        named = named || (part != nullptr && sameSlot(part, base));
+      });
+      return named;
+    };
+    // (`x = a[r]; … a[w++] = x;`)
+    // The element that `by` assigns, of which others may be given up first:
+    // `free(a[i].key); a[i] = a[--n];`.
+    const auto *store = llvm::dyn_cast<clang::BinaryOperator>(by);
+    const clang::ArraySubscriptExpr *filled =
+        store != nullptr && store->getOpcode() == clang::BO_Assign
+            ? elementOf(store->getLHS())
+            : nullptr;
+    llvm::SmallPtrSet<const clang::VarDecl *, 2> read;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+          isElement(assign->getRHS()))
+        read.insert(variableOf(assign->getLHS()));
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
+        for (const clang::Decl *decl : declared->decls())
+          if (const auto *local = llvm::dyn_cast<clang::VarDecl>(decl);
+              local != nullptr && local->getInit() != nullptr &&
+              isElement(local->getInit()))
+            read.insert(local);
+    });
+    read.erase(nullptr);
+    // The outermost loop that a statement is in.
+    const auto loopOf = [&](const clang::Stmt *at) {
+      const clang::Stmt *loop = nullptr;
+      for (; at != nullptr; at = parents.getParent(at))
+        if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(at))
+          loop = at;
+      return loop;
+    };
+    const clang::Stmt *loop = loopOf(by);
+    bool found = false;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      if (found || each == by ||
+          (sources.isBeforeInTranslationUnit(each->getBeginLoc(),
+                                             by->getEndLoc()) &&
+           !within(loop, each)))
+        return;
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->isAssignmentOp() &&
+          isElement(assign->getLHS()) &&
+          // (`for (r = w; r < n; r++) a[r] = NULL;`)
+          (classify(assign->getRHS()).kind != Value::Kind::Null ||
+           loopOf(assign) == nullptr || loopOf(assign) == loop))
+        found =
+            !isElement(assign->getRHS()) &&
+            !read.contains(variableOf(assign->getRHS()->IgnoreParenCasts()));
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+      if (call == nullptr)
+        return;
+      for (unsigned i = 0; !found && i < call->getNumArgs(); ++i) {
+        const clang::Expr *argument = call->getArg(i)->IgnoreParenCasts();
+        if (isElement(argument)) {
+          found = argument->getType()->isPointerType() &&
+                  effectOf(*call, i) != Effect::Borrow &&
+                  !sameSlot(elementOf(argument), elementOf(slot)) &&
+                  (filled == nullptr || !sameSlot(elementOf(argument), filled));
+          continue;
+        }
+        // (`while (n) free(a[--n]); free(a);`)
+        found = argument->getType()->isPointerType() &&
+                (effectOf(*call, i) != Effect::Release || !lowersCount(slot)) &&
+                namesArray(argument);
+      }
+    });
+    return found;
+  }
+
+  /// Amendment 136: whether `by` takes out every element of the array of
+  /// `slot`, in a loop that assigns none, and the function reads one later:
+  /// `for (…) free(a[i]); puts(a[0]);`.
+  [[nodiscard]] bool drained(const clang::Expr *slot,
+                             const clang::Stmt *by) const {
+    const clang::ArraySubscriptExpr *element = elementOf(slot);
+    const clang::Stmt *loop = by;
+    while (loop != nullptr &&
+           !llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(loop))
+      loop = parents.getParent(loop);
+    if (loop == nullptr || element->HasSideEffects(ast))
+      return false;
+    bool reads = false;
+    bool assigns = false;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      const auto *other = llvm::dyn_cast<clang::ArraySubscriptExpr>(each);
+      if (other == nullptr || other == element ||
+          !sameSlot(other->getBase(), element->getBase()))
+        return;
+      const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(
+          parents.getParentIgnoreParens(other));
+      if (assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+          assign->getLHS()->IgnoreParens() == other)
+        assigns = assigns || within(loop, other);
+      else
+        reads = reads || sources.isBeforeInTranslationUnit(
+                             loop->getEndLoc(), other->getBeginLoc());
+    });
+    return reads && !assigns;
+  }
+
+  /// Amendment 136: whether the index of `slot` is made from a count that the
+  /// function lowers: `a[n - 1]`, or `a[last]` after `last = n - 1`.
+  [[nodiscard]] bool namesEnd(const clang::Expr *slot) const {
+    llvm::SmallPtrSet<const clang::ValueDecl *, 4> ends;
+    llvm::SmallVector<std::pair<const clang::ValueDecl *, const clang::Expr *>,
+                      8>
+        numbers;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+          step != nullptr && step->isDecrementOp())
+        ends.insert(lastName(step->getSubExpr()));
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          assign != nullptr && assign->isAssignmentOp() &&
+          assign->getType()->isIntegerType()) {
+        const clang::ValueDecl *name = lastName(assign->getLHS());
+        if (assign->getOpcode() == clang::BO_SubAssign)
+          ends.insert(name);
+        else if (assign->getOpcode() == clang::BO_Assign && name != nullptr)
+          numbers.emplace_back(name, assign->getRHS());
+      }
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each))
+        for (const clang::Decl *decl : declared->decls())
+          if (const auto *local = llvm::dyn_cast<clang::VarDecl>(decl);
+              local != nullptr && local->getInit() != nullptr &&
+              local->getType()->isIntegerType())
+            numbers.emplace_back(local, local->getInit());
+    });
+    ends.erase(nullptr);
+    const auto namesOne = [&](const clang::Expr *e) {
+      bool named = false;
+      forEachStatement(e, [&](const clang::Stmt *each) {
+        const auto *part = llvm::dyn_cast<clang::Expr>(each);
+        named = named || (part != nullptr && ends.contains(lastName(part)));
+      });
+      return named;
+    };
+    // (`last = n - 1; … n = last;` lowers `n` too, as `n = n - 1` does.)
+    for (const auto &[to, from] : numbers)
+      for (const auto &[other, back] : numbers)
+        if (!ends.contains(to)) {
+          bool goes = false;
+          bool returns = false;
+          forEachStatement(from, [&, other = other](const clang::Stmt *each) {
+            const auto *part = llvm::dyn_cast<clang::Expr>(each);
+            goes = goes || (part != nullptr && lastName(part) == other);
+          });
+          forEachStatement(back, [&, to = to](const clang::Stmt *each) {
+            const auto *part = llvm::dyn_cast<clang::Expr>(each);
+            returns = returns || (part != nullptr && lastName(part) == to);
+          });
+          if (goes && returns)
+            ends.insert(to);
+        }
+    for (const auto &[to, from] : numbers)
+      if (namesOne(from))
+        ends.insert(to);
+    return namesOne(elementOf(slot)->getIdx());
+  }
+
+  /// Amendment 136: whether `by` moves `slot` to another element of its array,
+  /// once, or to the same one in each turn of a loop, and nothing says that
+  /// `slot` is the last one: `a[n] = a[1]; n--;`.
+  [[nodiscard]] bool movesFromMiddle(const clang::Expr *slot,
+                                     const clang::Stmt *by) const {
+    const auto *store = llvm::dyn_cast<clang::BinaryOperator>(by);
+    const clang::ArraySubscriptExpr *to =
+        store != nullptr && store->getOpcode() == clang::BO_Assign
+            ? elementOf(store->getLHS())
+            : nullptr;
+    if (to == nullptr || !sameSlot(to->getBase(), elementOf(slot)->getBase()))
+      return false;
+    for (const clang::Stmt *at = by; at != nullptr; at = parents.getParent(at))
+      if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(at)) {
+        llvm::SmallPtrSet<const clang::ValueDecl *, 4> changed;
+        forEachStatement(at, [&](const clang::Stmt *each) {
+          if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+              step != nullptr && step->isIncrementDecrementOp())
+            changed.insert(lastName(step->getSubExpr()));
+          if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+              assign != nullptr && assign->isAssignmentOp())
+            changed.insert(lastName(assign->getLHS()));
+        });
+        changed.erase(nullptr);
+        bool walks = false;
+        forEachStatement(to->getIdx(), [&](const clang::Stmt *each) {
+          const auto *part = llvm::dyn_cast<clang::Expr>(each);
+          walks =
+              walks || (part != nullptr && changed.contains(lastName(part)));
+        });
+        return !walks && !namesEnd(slot);
+      }
+    return !namesEnd(slot);
+  }
+
+  /// Amendment 136: whether `slot`, an element that `by` takes out, is
+  /// cleared by the compiler: the array holds fewer elements then, and the
+  /// function neither reads that one again nor clears one itself.
+  [[nodiscard]] bool clearedTaken(const clang::Expr *slot,
+                                  const clang::Stmt *by) {
+    const clang::ArraySubscriptExpr *element = elementOf(slot);
+    if (ast.getLangOpts().CPlusPlus || element == nullptr || by == nullptr ||
+        !within(by, slot->IgnoreParenImpCasts()) || !holdsFewer(slot, by) ||
+        readAgain(slot, by) || fillsItself(slot, by) || drained(slot, by) ||
+        movesFromMiddle(slot, by))
+      return false;
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(by)) {
+      const clang::VarDecl *root = placeOf(slot).place.root;
+      for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+        const clang::Expr *argument = call->getArg(i);
+        if (within(argument, slot->IgnoreParenImpCasts())) {
+          if (effectOf(*call, i) == Effect::Realloc)
+            return false;
+          continue;
+        }
+        // (`remove(l, l->a[i]);` looks for it there.)
+        if (argument->getType()->isPointerType() &&
+            (root == nullptr || reads(argument, *root)))
+          return false;
+      }
+    }
+    return true;
+  }
+
+  /// Whether what follows `by` assigns the element `slot`, which it takes out,
+  /// before anything can read it.
+  [[nodiscard]] bool slotFilled(const clang::Expr *slot,
+                                const clang::Stmt *by) {
+    if (assignedNext(slot, by) || releasedWithArray(slot, by) ||
+        regrown(slot, by) || movedThrough(slot, by) || takenNext(by))
+      return true;
+    if (const std::optional<Shift> shift = shiftOf(slot, by);
+        shift && filledAfter(*shift))
+      return true;
+    if (const std::optional<Shift> hole = holeOf(slot, by);
+        (hole && filledAfter(*hole)) || startsHole(slot, by) ||
+        startsShift(slot, by))
+      return true;
+    const std::optional<Shift> last = lastOf(slot, by);
+    return last && filledAfter(*last);
+  }
+
+  /// Amendment 136: `free(a[i]); a[i] = a[--n];`: the two may be one element,
+  /// so the one that moves is cleared after the store.
+  void clearRefill(const clang::Expr *slot, const clang::Stmt *by) {
+    const auto [compound, statement] = statementOf(by);
+    if (summary != nullptr || compound == nullptr || elementOf(slot) == nullptr)
+      return;
+    // (A loop that shifts no element assigns none.)
+    if (within(by, slot->IgnoreParenImpCasts()) && startsShift(slot, by)) {
+      unit.takes.push_back({.element = slot->IgnoreParenImpCasts(),
+                            .how = SafeUnit::Taken::Read,
+                            .after = nullptr});
+      return;
+    }
+    for (const clang::Stmt *next :
+         llvm::make_range(std::next(llvm::find(compound->body(), statement)),
+                          compound->body_end())) {
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next);
+      if (assign == nullptr || assign->getOpcode() != clang::BO_Assign ||
+          !sameSlot(assign->getLHS(), slotOrWhole(slot, assign->getLHS())))
+        continue;
+      const clang::Expr *moved = assign->getRHS()->IgnoreParenCasts();
+      if (elementOf(moved) != nullptr && !slotFilled(moved, assign) &&
+          clearedTaken(moved, assign))
+        unit.takes.push_back({.element = moved,
+                              .how = SafeUnit::Taken::Stored,
+                              .after = nullptr});
+      return;
+    }
+  }
+
+  /// `a[i]`, of `a[i].name`, where `target` is all of it; `slot` if not.
+  [[nodiscard]] static const clang::Expr *
+  slotOrWhole(const clang::Expr *slot, const clang::Expr *target) {
+    return llvm::isa<clang::ArraySubscriptExpr>(target->IgnoreParens())
+               ? elementOf(slot)
+               : slot;
+  }
+
   void checkSlot(const clang::Expr *slot, const clang::Stmt *by, How how) {
     if (const clang::Stmt *whole = dropAround(slot, by)) {
       // (Its count went down: where the block goes too says nothing new.)
@@ -11151,20 +11708,20 @@ private:
       by = whole;
     } else if (givesShare(by)) {
       by = givenAway.at(llvm::cast<clang::CallExpr>(by))->step.at;
+    } else if (emit && !slotFilled(slot, by) && clearedTaken(slot, by)) {
+      if (summary == nullptr)
+        unit.takes.push_back({.element = slot->IgnoreParenImpCasts(),
+                              .how = SafeUnit::Taken::Read,
+                              .after = nullptr});
+      return;
     }
     leavesSlot(slot, by);
-    if (!emit || assignedNext(slot, by) || releasedWithArray(slot, by) ||
-        regrown(slot, by) || movedThrough(slot, by) || takenNext(by))
+    if (!emit)
       return;
-    if (const std::optional<Shift> shift = shiftOf(slot, by);
-        shift && filledAfter(*shift))
+    if (slotFilled(slot, by)) {
+      clearRefill(slot, by);
       return;
-    if (const std::optional<Shift> hole = holeOf(slot, by);
-        (hole && filledAfter(*hole)) || startsHole(slot, by))
-      return;
-    if (const std::optional<Shift> last = lastOf(slot, by);
-        last && filledAfter(*last))
-      return;
+    }
     const std::string name = text(slot);
     if (slot->getType()->isRecordType()) {
       const std::string type =
@@ -13366,6 +13923,37 @@ private:
     flow.borrows[variable] = std::move(borrow);
   }
 
+  /// `if (a[i] == x) { free(x); …`: null in the place that owns the block, by
+  /// what `compared` found, before `source` gives it up.
+  [[nodiscard]] std::optional<Want> comparedWant(const clang::Expr *slot,
+                                                 const clang::Stmt *compared,
+                                                 const clang::Expr *source) {
+    const auto *equality =
+        llvm::dyn_cast_or_null<clang::BinaryOperator>(compared);
+    const auto [compound, statement] = statementOf(source);
+    if (fixes == nullptr || !emit || equality == nullptr ||
+        !equality->isEqualityOp() || compound == nullptr ||
+        whereEqual(*equality) != compound || slot->HasSideEffects(ast))
+      return std::nullopt;
+    for (const clang::Stmt *each : compound->body()) {
+      if (each == statement)
+        break;
+      if (!keepsAway(each, slot))
+        return std::nullopt;
+    }
+    const std::string clear = cat(text(slot), " = NULL;");
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.level = "certain";
+    wanted.aspect = "slot";
+    wanted.fact = cat("taken out ", text(slot));
+    wanted.description =
+        cat("write '", clear, "' before '", text(source), "' is given up");
+    if (!insertBefore(wanted, *statement, "", clear))
+      return std::nullopt;
+    return wanted;
+  }
+
   /// An owner that was moved into a place, and is a borrow of it, is given
   /// up again: `l->head = n; free(n);`; to `destination`, if a place takes it.
   bool movedBefore(const Flow &flow, const Value &value,
@@ -13403,7 +13991,9 @@ private:
                 : "read here: '" + text(source) +
                       "' borrows the block until '" + name +
                       "' is assigned; assign it before this ('" + name +
-                      " = NULL;', or what takes its place)");
+                      " = NULL;', or what takes its place)",
+            called != nullptr ? std::nullopt
+                              : comparedWant(slot, state.cause, source));
       return true;
     }
     error(source->getExprLoc(), rule::OwnerMoved,
@@ -13469,6 +14059,47 @@ private:
     return found;
   }
 
+  /// Amendment 136: `root = a[0]; last = a[n - 1]; a[0] = last; n--;`: the
+  /// assignment after `by`, which read `slot` into a local, that puts its
+  /// block in the place of one that the function took out: the compiler clears
+  /// `slot` after it. The two may be one element.
+  [[nodiscard]] const clang::BinaryOperator *
+  clearedLater(const clang::Expr *slot, const clang::Stmt *by) {
+    const auto [compound, statement] = statementOf(by);
+    const auto *given =
+        llvm::dyn_cast_or_null<clang::BinaryOperator>(movedOn(slot, by));
+    if (given == nullptr || !slot->getType()->isPointerType() ||
+        variableOf(given->getRHS()->IgnoreParenCasts()) == nullptr ||
+        !clearedTaken(slot, by))
+      return nullptr;
+    // (Nothing may jump to what is in between.)
+    bool passed = false;
+    for (const clang::Stmt *each : compound->body()) {
+      if (each == given)
+        break;
+      passed = passed || each == statement;
+      bool jumps = false;
+      if (passed)
+        forEachStatement(each, [&](const clang::Stmt *part) {
+          jumps = jumps || llvm::isa<clang::LabelStmt, clang::SwitchCase>(part);
+        });
+      if (jumps)
+        return nullptr;
+    }
+    const clang::Expr *to = elementOf(given->getLHS());
+    bool taken = false;
+    forEachStatement(compound, [&](const clang::Stmt *each) {
+      const auto *load = llvm::dyn_cast<clang::CastExpr>(each);
+      taken = taken || (load != nullptr &&
+                        load->getCastKind() == clang::CK_LValueToRValue &&
+                        load->getSubExpr() != slot &&
+                        sources.isBeforeInTranslationUnit(
+                            each->getBeginLoc(), given->getBeginLoc()) &&
+                        sameSlot(load->getSubExpr(), to));
+    });
+    return taken ? given : nullptr;
+  }
+
   /// Amendment 31: `T *WEAVEC_OWNED e = *p;`, where a later statement assigns
   /// `*p`: until then the slot owns the block and `e` borrows it.
   bool takeLater(Flow &flow, const Located &destination, const Value &value,
@@ -13484,7 +14115,7 @@ private:
     // (A local that gives the block up before then, amendment 38, has it at
     // once: the slot is what is wrong.)
     if (addressed.contains(variable) || assignedNext(slot, by) ||
-        !assignedLater(slot, by) ||
+        (!assignedLater(slot, by) && clearedLater(slot, by) == nullptr) ||
         (!isOwnerType(variable->getType()) && !foundLocals.contains(variable)))
       return false;
     BorrowState borrow = borrowOf(flow, source, *variable);
@@ -13643,6 +14274,31 @@ private:
                : nullptr;
   }
 
+  /// Whether `lvalue` changes nothing but the index it lowers, `a[--n]`, and
+  /// `statement` nothing else.
+  [[nodiscard]] static bool onlyLowers(const clang::Expr *lvalue,
+                                       const clang::Stmt *statement) {
+    unsigned lowered = 0;
+    unsigned changes = 0;
+    const auto count = [&](const clang::Stmt *in, unsigned &into, bool all) {
+      forEachStatement(in, [&](const clang::Stmt *each) {
+        const auto *step = llvm::dyn_cast<clang::UnaryOperator>(each);
+        const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(each);
+        if (step != nullptr && (all ? step->isIncrementDecrementOp()
+                                    : step->getOpcode() == clang::UO_PreDec))
+          ++into;
+        if (all && llvm::isa<clang::CallExpr>(each))
+          ++into;
+        if (all && binary != nullptr && binary->isAssignmentOp() &&
+            binary != statement)
+          ++into;
+      });
+    };
+    count(lvalue, lowered, false);
+    count(statement, changes, true);
+    return lowered == 1 && changes == 1;
+  }
+
   /// Whether `lvalue`, an element of an array, names the same one in the
   /// block that `by` is in for as long as the local `into`, which `by` reads
   /// it into, borrows it: nothing there changes a variable or a member that
@@ -13650,7 +14306,10 @@ private:
   [[nodiscard]] bool steady(const clang::Expr *lvalue, const clang::Stmt *by,
                             const clang::VarDecl &into) const {
     const auto [compound, statement] = statementOf(by);
-    if (compound == nullptr || lvalue->HasSideEffects(ast))
+    // (`a[--n]` is `a[n]` from there on.)
+    const bool steps =
+        lvalue->HasSideEffects(ast) && onlyLowers(lvalue, statement);
+    if (compound == nullptr || (lvalue->HasSideEffects(ast) && !steps))
       return false;
     llvm::DenseSet<const clang::ValueDecl *> names;
     bool plain = true;
@@ -13734,7 +14393,8 @@ private:
     }
     for (const auto *it = llvm::find(compound->body(), statement);
          it != compound->body_end(); ++it) {
-      keeps(*it);
+      if (!steps || *it != statement)
+        keeps(*it);
       if (*it == end)
         break;
     }
@@ -14267,6 +14927,14 @@ private:
     // (`a[0] = a[--n]; a[n] = NULL;`: whatever it was, it is not there.)
     bool apart = value.kind != Value::Kind::Load || !value.place.owner ||
                  value.place.named || emptiedAfter(stripCasts(source), by);
+    // (Amendment 136: or the compiler clears it then.)
+    if (!apart && clearedTaken(source->IgnoreParenCasts(), by)) {
+      apart = true;
+      if (emit && summary == nullptr)
+        unit.takes.push_back({.element = source->IgnoreParenCasts(),
+                              .how = SafeUnit::Taken::Stored,
+                              .after = nullptr});
+    }
     if (value.kind == Value::Kind::OwnedCall)
       forEachStatement(source, [&](const clang::Stmt *each) {
         if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
@@ -14349,7 +15017,9 @@ private:
     if (const auto borrow = flow.borrows.find(giver);
         giver != nullptr && borrow != flow.borrows.end() &&
         ownerLocals.contains(giver) && !borrow->second.ended &&
-        !borrow->second.given && replacedNext(*giver, borrow->second, by))
+        !borrow->second.given &&
+        (clearedNow(flow, *giver, borrow->second, by) != nullptr ||
+         replacedNext(*giver, borrow->second, by)))
       kept = borrow->second;
     const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
     endUnnamed(flow, destination, How::Replaced, by,
@@ -14380,6 +15050,20 @@ private:
     });
   }
 
+  /// Amendment 136: the element that `variable` borrows from, if the compiler
+  /// clears it after the assignment `by`.
+  [[nodiscard]] const clang::Expr *clearedNow(const Flow &flow,
+                                              const clang::VarDecl &variable,
+                                              const BorrowState &borrow,
+                                              const clang::Stmt *by) {
+    const clang::Expr *slot = borrow.slot ? borrow.slot->written : nullptr;
+    const clang::Stmt *read = stateOf(flow, Place{.root = &variable}).cause;
+    return slot != nullptr && read != nullptr && within(read, slot) &&
+                   clearedLater(slot, read) == by
+               ? slot
+               : nullptr;
+  }
+
   /// Amendment 34: `n->next = cur;`, where the statement that follows assigns
   /// the place `cur` was read from: the block goes from that place to this.
   bool giveOn(Flow &flow, const Located &destination, const Value &value,
@@ -14392,8 +15076,11 @@ private:
         (!lent(variable) &&
          stateOf(flow, value.place.place).bits != StateNull) ||
         borrow->second.ended || borrow->second.given ||
-        emptiedBelow(flow, variable, borrow->second) ||
-        !replacedNext(*variable, borrow->second, by))
+        emptiedBelow(flow, variable, borrow->second))
+      return false;
+    // (Amendment 136: the compiler clears the place then.)
+    const clang::Expr *slot = clearedNow(flow, *variable, borrow->second, by);
+    if (slot == nullptr && !replacedNext(*variable, borrow->second, by))
       return false;
     if (destination.named) {
       if (drop)
@@ -14410,8 +15097,17 @@ private:
     forgetElements(flow);
     // (What `destination` is below may end no borrow of `cur` itself.)
     if (const auto after = flow.borrows.find(variable);
-        after != flow.borrows.end() && !after->second.ended)
+        after != flow.borrows.end() && !after->second.ended) {
       after->second.given = true;
+      if (slot != nullptr) {
+        if (emit && summary == nullptr)
+          unit.takes.push_back(
+              {.element = slot,
+               .how = SafeUnit::Taken::Stored,
+               .after = llvm::cast<clang::BinaryOperator>(by)});
+        takeInto(flow, placeOf(slot), variable, nullptr, by);
+      }
+    }
     return true;
   }
 
@@ -18880,6 +19576,10 @@ private:
     Located destination = placeOf(target);
     if (destination.known && destination.place.path.empty())
       destination.owner = isOwnerVariable(*destination.place.root);
+    // (`a[i] = a[i];` changes nothing: who borrows the block still does.)
+    if (elementOf(target) != nullptr &&
+        sameSlot(target, source->IgnoreParenCasts()))
+      return;
     storeViews(flow, destination, source);
     if (destination.known && destination.place.path.empty()) {
       // (`head = head->next;` gives the block of `head` to who borrows it.)
@@ -20202,6 +20902,7 @@ private:
         llvm::append_range(unit.gives, first->gives);
         llvm::append_range(unit.dropped, first->dropped);
         llvm::append_range(unit.closes, first->closes);
+        llvm::append_range(unit.takes, first->takes);
       }
     }
     return true;
@@ -20215,6 +20916,7 @@ private:
     std::vector<std::pair<const clang::CallExpr *, const clang::FieldDecl *>>
         dropped;
     std::vector<const clang::CallExpr *> closes;
+    std::vector<SafeUnit::Takes> takes;
     bool operator==(const Added &) const = default;
   };
   [[nodiscard]] Added added() const {
@@ -20222,7 +20924,8 @@ private:
             .unlinks = unit.unlinks,
             .gives = unit.gives,
             .dropped = unit.dropped,
-            .closes = unit.closes};
+            .closes = unit.closes,
+            .takes = unit.takes};
   }
   /// Those since `before`, which the unit no longer has.
   [[nodiscard]] Added takeAdded(const Added &before) const {
@@ -20236,7 +20939,8 @@ private:
             .unlinks = since(unit.unlinks, before.unlinks),
             .gives = since(unit.gives, before.gives),
             .dropped = since(unit.dropped, before.dropped),
-            .closes = since(unit.closes, before.closes)};
+            .closes = since(unit.closes, before.closes),
+            .takes = since(unit.takes, before.takes)};
   }
 
   /// Whether the dataflow settled (and its errors were reported).
@@ -20388,7 +21092,7 @@ void reportObjects(clang::ASTContext &ast, FixPlanner &fixes) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
       return callee != nullptr &&
              callee->getMemoryFunctionKind() == clang::Builtin::BImemset &&
-             call->getNumArgs() == 3 && named(call->getArg(0)) &&
+             call->getNumArgs() >= 3 && named(call->getArg(0)) &&
              call->getArg(1)->isIntegerConstantExpr(ast);
     }
     const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(next);

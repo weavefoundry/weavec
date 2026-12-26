@@ -4105,6 +4105,9 @@ private:
           llvm::BasicBlock *block = user->getParent();
           if (const auto *phi = llvm::dyn_cast<llvm::PHINode>(user))
             block = phi->getIncomingBlock(use);
+          // (Unreachable code has no place in the tree, and needs none.)
+          if (!tree.isReachableFromEntry(block))
+            continue;
           nearest = nearest == nullptr
                         ? block
                         : tree.findNearestCommonDominator(nearest, block);
@@ -4115,9 +4118,7 @@ private:
         question.call->eraseFromParent();
         continue;
       }
-      // (Unreachable code has no place in the tree.)
-      if (nearest == nullptr || !tree.isReachableFromEntry(nearest) ||
-          !tree.isReachableFromEntry(question.arrival))
+      if (nearest == nullptr || !tree.isReachableFromEntry(question.arrival))
         continue;
       // Out of the loops the arrival is not in: asked once, before them.
       for (const llvm::Loop *loop = loops.getLoopFor(nearest);

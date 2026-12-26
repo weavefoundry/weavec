@@ -5,8 +5,11 @@ The program is built and run as it is written, then `weavec fix` rewrites a
 copy, `weavec check` must find no error in it, and the copy, built as safe
 code with and without optimization, must print what the original printed.
 
-Usage: convert.py --weavec-cc <path> --weavec <path> --out <dir> <source>
+Usage: convert.py --weavec-cc <path> --weavec <path> --out <dir>
+                  [--fortified] <source>
 where <source> is a C file or a directory of C files and headers.
+--fortified gives the program the macros that macOS's <string.h> and <stdio.h>
+define: `memmove(d, s, n)` is `__builtin___memmove_chk(d, s, n, size)` there.
 """
 
 import argparse
@@ -42,8 +45,13 @@ def main() -> None:
     parser.add_argument("--weavec-cc", required=True)
     parser.add_argument("--weavec", required=True)
     parser.add_argument("--out", required=True, type=pathlib.Path)
+    parser.add_argument("--fortified", action="store_true")
     parser.add_argument("source", type=pathlib.Path)
     options = parser.parse_args()
+    dialect = [STANDARD]
+    if options.fortified:
+        header = pathlib.Path(__file__).resolve().parent / "Inputs" / "fortified.h"
+        dialect += ["-include", str(header)]
 
     shutil.rmtree(options.out, ignore_errors=True)
     plain, safe = options.out / "plain", options.out / "safe"
@@ -57,7 +65,7 @@ def main() -> None:
 
     def execute(directory: pathlib.Path, *flags: str) -> str:
         built = run(
-            [options.weavec_cc, STANDARD, *flags, *sources, "-o", "program", "-lm"], directory
+            [options.weavec_cc, *dialect, *flags, *sources, "-o", "program", "-lm"], directory
         )
         if built.returncode != 0:
             fail(f"{' '.join(flags)} does not build", built.stdout)
@@ -65,8 +73,8 @@ def main() -> None:
         return f"{ran.stdout}exit {ran.returncode}\n"
 
     expected = execute(plain, "-O1", "-w", "-fno-weavec")
-    fixed = run([options.weavec, "fix", *sources, "--", STANDARD], safe)
-    checked = run([options.weavec, "check", *sources, "--", STANDARD], safe)
+    fixed = run([options.weavec, "fix", *sources, "--", *dialect], safe)
+    checked = run([options.weavec, "check", *sources, "--", *dialect], safe)
     if checked.returncode != 0:
         fail("errors are left after 'weavec fix'", fixed.stdout + checked.stdout)
     for level in ("-O0", "-O2"):

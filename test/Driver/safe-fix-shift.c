@@ -1,5 +1,7 @@
 // RFC 0043 amendment 40: where a shifting loop leaves the last element there
 // twice, `weavec fix` clears each that it moved from; the program is the same.
+// (Where a count beside the array goes down, the compiler clears the last:
+// amendment 136. Here the caller has the count.)
 // RUN: rm -rf %t && mkdir -p %t && cp %s %t/f.c
 // RUN: cd %t && %weavec fix f.c | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --input-file=%t/f.c
@@ -32,13 +34,13 @@ static void insert_at(struct set *s, size_t i, const char *text) {
   s->keys[i] = copy;
   s->n++;
 }
-static void remove_at(struct set *s, size_t i) {
-  free(s->keys[i]);
-  // CHECK: {{^}}  s->keys[i] = NULL;
-  // CHECK: {{^}}    { s->keys[j] = s->keys[j + 1]; s->keys[j + 1] = NULL; }
-  for (size_t j = i; j + 1 < s->n; j++)
-    s->keys[j] = s->keys[j + 1];
-  s->n--;
+static size_t remove_at(char **keys, size_t n, size_t i) {
+  free(keys[i]);
+  // CHECK: {{^}}  keys[i] = NULL;
+  // CHECK: {{^}}    { keys[j] = keys[j + 1]; keys[j + 1] = NULL; }
+  for (size_t j = i; j + 1 < n; j++)
+    keys[j] = keys[j + 1];
+  return n - 1;
 }
 static void clear(struct set *s) {
   for (size_t i = 0; i < s->n; i++)
@@ -52,8 +54,8 @@ int main(void) {
   const char *names[] = {"d", "b", "a", "c", "e", "f"};
   for (int i = 0; i < 6; i++)
     insert_at(&s, i / 2, names[i]);
-  remove_at(&s, 1);
-  remove_at(&s, 4);
+  s.n = remove_at(s.keys, s.n, 1);
+  s.n = remove_at(s.keys, s.n, 4);
   for (size_t i = 0; i < s.n; i++)
     printf("%s%s", i ? " " : "", s.keys[i]);
   puts("");

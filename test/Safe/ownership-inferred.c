@@ -237,8 +237,8 @@ int beside(struct heap *h, int i) {
 }
 struct node *WEAVEC_OWNED heap_pop_kept(struct heap *h) {
   struct node *top = h->a[0];
-  h->a[0] = h->a[--h->n]; // expected-error {{'h->a[--h->n]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-  return top; // expected-error 1+ {{weavec-safe:}}
+  h->a[0] = h->a[--h->n]; // (Amendment 136: the compiler clears the last.)
+  return top;
 }
 void use(const struct node *n);
 void node_free(struct node *WEAVEC_OWNED n);

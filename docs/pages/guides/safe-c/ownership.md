@@ -179,9 +179,7 @@ struct items {
 struct item *WEAVEC_OWNED items_pop(struct items *v) {
   if (v->length == 0)
     return NULL;
-  struct item *item = v->data[--v->length];
-  v->data[v->length] = NULL;
-  return item;
+  return v->data[--v->length];
 }
 
 void items_clear(struct items *v) {
@@ -193,7 +191,9 @@ void items_clear(struct items *v) {
 }
 ```
 
-A local that you load from a field or an element only borrows. **To take the block out,** as `items_pop` does, set the place it came from to null, or to what comes next. The local owns the block from then on. You can also free it first, and clear its place in the next statement. A local that frees or gives away what it took is an owner, and you never have to say so. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
+**The count says what the array holds.** Where a function takes an element out and lowers the count, as `items_pop` does, the compiler clears the element for you. So `free(a[i]); a[i] = a[--n];`, a loop that moves the later elements up, and one that keeps only some of them (`a[kept++] = a[i];`) compile as they are written. See [`owner-slot`](/reference/rules/owner-slot/).
+
+A local that you load from a field or an element only borrows. **To take the block out** of any other place, set the place to null, or to what comes next. The local owns the block from then on. You can also free it first, and clear its place in the next statement. A local that frees or gives away what it took is an owner, and you never have to say so. That way, no two places ever own the same block. Several blocks can be freed together before their places are set to null: `free(e->key); free(e->value); e->key = NULL; e->value = NULL;`.
 
 An array of structs works the same way. Free what each struct owns, then the array:
 
@@ -271,7 +271,6 @@ void bag_remove(struct bag *b, struct node *n) {
   for (size_t i = 0; i < b->count; i++)
     if (b->items[i] == n) {
       b->items[i] = b->items[--b->count];   // the last one fills the gap
-      b->items[b->count] = NULL;
       free(n);
       return;
     }
@@ -306,7 +305,7 @@ int longest(const char *WEAVEC_NULL_TERMINATED const *WEAVEC_COUNTED_BY(n) words
 
 <!-- since 0.26.0 -->
 
-In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, a node in the middle of a list is taken out through a pointer to the link, and a function that removes an element from an array finds it by its index.
+In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, so is an element that leaves an array (`a[n] = NULL;` after `x = a[--n];`), a node in the middle of a list is taken out through a pointer to the link, and a function that removes an element from an array finds it by its index.
 <!-- /since -->
 
 ### Find and replace

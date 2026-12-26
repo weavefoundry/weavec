@@ -547,6 +547,17 @@ written by hand.
     fixer wrote `WEAVEC_OWNED` on it, then on what its callers looked the node
     up with, and then releases for those: the program released nodes that the
     tree still held. Test `test/Convert/file-tree.c`.
+38. **An element that is no longer at its old place (§2).** The fix for
+    `owner-slot` clears the element that was read. After `a[w++] = a[r];` that
+    is wrong: until the loop leaves the first one out, `w` and `r` are one
+    element, and `a[r] = NULL;` loses what was just kept. The program then
+    dropped the start of the array, and no error said so. The fixer writes no
+    such assignment where the element may be the one that the block went to;
+    the compiler clears it instead (RFC 0043 amendment 136), which it does
+    before the store. And where a function released its own parameter after
+    `a[i] == x` found it in an array, the fix is `a[i] = NULL;` before the
+    release, which is certain. Tests `test/Convert/array-list.c`,
+    `test/Safe/fix-ownership.c` and `test/Driver/safe-fix-elements.c`.
 
 ## Measured gates
 

@@ -2572,9 +2572,10 @@ struct FixPlanner::Impl {
           emptied.push_back(op->getLHS());
         return true;
       }
-      // (`memmove(&a[i], &a[i + 1], …)`.)
+      // (`memmove(&a[i], &a[i + 1], …)`, or the checked form that a header
+      // of macOS makes of it, which takes the size of `a[i]` too.)
       bool VisitCallExpr(clang::CallExpr *call) {
-        if (call->getNumArgs() == 3 && rowOf(*call).entry != nullptr)
+        if (call->getNumArgs() >= 3 && rowOf(*call).entry != nullptr)
           if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
                   call->getArg(0)->IgnoreParenCasts());
               address != nullptr && address->getOpcode() == clang::UO_AddrOf)

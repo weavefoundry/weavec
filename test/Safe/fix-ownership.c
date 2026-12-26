@@ -12,7 +12,7 @@ struct bag {
   struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) at;
   size_t n;
 };
-// FIX: 5 edits in 1 file; 3 errors before, 0 after
+// FIX: 4 edits in 1 file; 2 errors before, 0 after
 
 void clear(struct bag *b, size_t i) {
   // FIXED: {{^}}  free(b->at[i].name);
@@ -25,9 +25,10 @@ void clear_all(struct bag *b) {
     // FIXED: { free(b->at[i].name); b->at[i].name = NULL; }
     free(b->at[i].name);
 }
+// (Amendment 136: the compiler clears what the count leaves out.)
 struct item last(struct bag *b) {
   // FIXED: {{^}}  struct item it = b->at[--b->n];
-  // FIXED-NEXT: {{^}}  b->at[b->n] = (struct item){0};
+  // FIXED-NEXT: {{^}}  return it;
   struct item it = b->at[--b->n];
   return it;
 }

@@ -1019,6 +1019,7 @@ clang::Expr *TypeMarks::wrap(llvm::StringRef name, clang::Expr *expression,
       ast, expression, clang::UO_AddrOf, ast.getPointerType(type),
       clang::VK_PRValue, clang::OK_Ordinary, at, false,
       clang::FPOptionsOverride());
+  rewritten.insert(address);
   return clang::UnaryOperator::Create(ast, call(name, address, index, at),
                                       clang::UO_Deref, type, clang::VK_LValue,
                                       clang::OK_Ordinary, at, false,
@@ -1227,6 +1228,17 @@ void TypeMarks::moved(const clang::CallExpr &copy, clang::Stmt **slot) {
   rewrites.back().apply();
 }
 
+/// Whether `place` is `a[i]`, or a part of it.
+static bool ofElement(const clang::Expr &place) {
+  const clang::Expr *part = place.IgnoreParens();
+  while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(part)) {
+    if (member->isArrow())
+      return false;
+    part = member->getBase()->IgnoreParens();
+  }
+  return llvm::isa<clang::ArraySubscriptExpr>(part);
+}
+
 void TypeMarks::starts(clang::MemberExpr &member) {
   const auto *field = llvm::dyn_cast<clang::FieldDecl>(member.getMemberDecl());
   const std::uint64_t index = unit.startedLinks.size();
@@ -1381,6 +1393,46 @@ void TypeMarks::given(const clang::BinaryOperator &assign) {
     unit.given[at->second] = 1;
 }
 
+void TypeMarks::takes(clang::Expr *value) {
+  while (true) {
+    value = value->IgnoreParens();
+    if (const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(value)) {
+      takes(either->getTrueExpr());
+      value = either->getFalseExpr();
+      continue;
+    }
+    auto *cast = llvm::dyn_cast<clang::CastExpr>(value);
+    if (cast == nullptr)
+      return;
+    clang::Expr *place = cast->getSubExpr();
+    if (cast->getCastKind() != clang::CK_LValueToRValue) {
+      value = place;
+      continue;
+    }
+    const clang::QualType type = place->getType();
+    if (seen(cast) || type.isVolatileQualified() || !ofElement(*place) ||
+        !ownsWithin(type, ast) ||
+        !taking.try_emplace(place->IgnoreParens(), unit.takenElements.size())
+             .second)
+      return;
+    add(cast, place, wrap(TakenMarker, place, unit.takenElements.size()));
+    unit.takenElements.push_back(
+        {.size = static_cast<std::uint64_t>(
+             ast.getTypeSizeInChars(type).getQuantity())});
+    return;
+  }
+}
+
+void TypeMarks::taken(const SafeUnit::Takes &each) {
+  const auto at = taking.find(each.element);
+  if (at == taking.end())
+    return;
+  SafeUnit::TakenElement &known = unit.takenElements[at->second];
+  known.taken = std::max(known.taken, each.how);
+  if (const auto store = giving.find(each.after); store != giving.end())
+    known.after = store->second + 1;
+}
+
 void TypeMarks::kept(clang::Stmt **slot, std::uint64_t index) {
   auto *pointer = llvm::cast<clang::Expr>(*slot);
   rewrites.push_back(
@@ -1525,6 +1577,8 @@ public:
   bool VisitBinaryOperator(clang::BinaryOperator *op) {
     if (op->isAssignmentOp()) {
       writes.insert(op->getLHS()->IgnoreParens());
+      if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
+        marks.takes(op->getRHS());
       // (Before the marks below: the text of the left side is the program's.)
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
         if (clang::MemberExpr *link = unlinkedBy(*op, replaced, ast))
@@ -1596,6 +1650,9 @@ public:
   /// from (without virtual functions: those are checked by their vtable),
   /// bound to a reference or given as a pointer, may be converted down.
   bool VisitCallExpr(clang::CallExpr *call) {
+    if (!ast.getLangOpts().CPlusPlus)
+      for (clang::Expr *argument : call->arguments())
+        marks.takes(argument);
     if (movesElements(*call, ast))
       marks.moved(*call, &*std::next(call->child_begin()));
     marks.drops(*call);
@@ -1615,7 +1672,15 @@ public:
     }
     return true;
   }
+  bool VisitReturnStmt(clang::ReturnStmt *exit) {
+    if (exit->getRetValue() != nullptr && !ast.getLangOpts().CPlusPlus)
+      marks.takes(exit->getRetValue());
+    return true;
+  }
   bool VisitVarDecl(clang::VarDecl *variable) {
+    if (variable->hasInit() && variable->hasLocalStorage() &&
+        !ast.getLangOpts().CPlusPlus)
+      marks.takes(variable->getInit());
     if (ast.getLangOpts().CPlusPlus && variable->getType()->isReferenceType() &&
         variable->getInit() != nullptr) {
       const clang::Expr *bound = variable->getInit()->IgnoreParenImpCasts();

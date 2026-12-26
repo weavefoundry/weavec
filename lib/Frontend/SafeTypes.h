@@ -241,6 +241,10 @@ public:
   void compare(const clang::CallExpr &call, const clang::FieldDecl &link);
   /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
   void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
+  /// RFC 0043 amendment 136: marks each element of an array of owners that
+  /// `value` reads to give it on; `taken`, that it is cleared.
+  void takes(clang::Expr *value);
+  void taken(const SafeUnit::Takes &each);
   /// RFC 0058 amendment 23: `assign`'s value is marked; `given`, once the
   /// rules find that its place is an owner.
   void gives(clang::BinaryOperator &assign);
@@ -287,6 +291,8 @@ private:
   llvm::DenseMap<const clang::BinaryOperator *, std::size_t> unlinked;
   /// The index in SafeUnit::given of an assignment's mark.
   llvm::DenseMap<const clang::BinaryOperator *, std::size_t> giving;
+  /// The same of `SafeUnit::takenElements`.
+  llvm::DenseMap<const clang::Expr *, std::size_t> taking;
   /// The same of `SafeUnit::movedElements`.
   llvm::DenseMap<const clang::CallExpr *, std::size_t> copies;
   clang::FunctionDecl *marker(llvm::StringRef name);

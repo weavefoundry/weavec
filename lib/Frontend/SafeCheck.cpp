@@ -641,19 +641,18 @@ bool resultPointsInto(const clang::CallExpr &call, unsigned index) {
          row.rowArgument(index) == static_cast<int>(*row.entry->resultOf);
 }
 
-/// Whether a `type` is an owner, or holds one in its own bytes.
-static bool holdsOwners(clang::QualType type, const clang::ASTContext &ast,
-                        unsigned depth = 0) {
+bool ownsWithin(clang::QualType type, const clang::ASTContext &ast,
+                unsigned depth) {
   if (type->isPointerType())
     return hasAnnotation(annotationsOf(type, ast), OwnedAnnotation);
   if (const auto *array = ast.getAsArrayType(type))
-    return holdsOwners(array->getElementType(), ast, depth + 1);
+    return ownsWithin(array->getElementType(), ast, depth + 1);
   const clang::RecordDecl *record = type->getAsRecordDecl();
   return depth <= 8 && record != nullptr &&
          record->getDefinition() != nullptr &&
          llvm::any_of(record->getDefinition()->fields(),
                       [&](const clang::FieldDecl *field) {
-                        return holdsOwners(field->getType(), ast, depth + 1);
+                        return ownsWithin(field->getType(), ast, depth + 1);
                       });
 }
 
@@ -911,7 +910,7 @@ static clang::QualType elementsMoved(const clang::CallExpr &call,
 
 bool movesElements(const clang::CallExpr &call, const clang::ASTContext &ast) {
   const clang::QualType type = elementsMoved(call, ast);
-  return !type.isNull() && holdsOwners(type, ast);
+  return !type.isNull() && ownsWithin(type, ast);
 }
 
 bool movesWithin(const clang::CallExpr &call, const clang::ASTContext &ast) {
@@ -1420,7 +1419,7 @@ public:
       if (const auto *record = type->getAsRecordDecl();
           hasAnnotation(annotations, BorrowedAnnotation) &&
           (record == nullptr ||
-           (record->getDefinition() != nullptr && !holdsOwners(type, ast))))
+           (record->getDefinition() != nullptr && !ownsWithin(type, ast))))
         report(parameter->getLocation(), rule::BadAnnotation,
                "WEAVEC_BORROWED is on a parameter that is passed by value and "
                "owns nothing",
@@ -6376,6 +6375,9 @@ private:
     for (const clang::CallExpr *copy : out->closes)
       typeMarks->closes(*copy);
     out->closes.clear();
+    for (const SafeUnit::Takes &each : out->takes)
+      typeMarks->taken(each);
+    out->takes.clear();
     // (C++: the walk before the rules found the functions and the sites.)
     if (typeMarks->walked) {
       for (clang::FunctionDecl *function : typeMarks->found)

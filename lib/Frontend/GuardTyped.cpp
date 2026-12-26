@@ -160,7 +160,21 @@ void typedFieldsOf(const ModuleContext &module, const llvm::Value *address,
         work.push_back(next);
     };
     if (const auto *gep = llvm::dyn_cast<llvm::GEPOperator>(value)) {
-      const auto array = fields.find(gep->getPointerOperand());
+      // (An array of pointers that decays is indexed through its first one,
+      // and through the mark that says how many there are.)
+      const llvm::Value *base = gep->getPointerOperand();
+      while (gep->getSourceElementType()->isPointerTy() &&
+             !fields.contains(base)) {
+        if (const auto *decay = llvm::dyn_cast<llvm::GEPOperator>(base);
+            decay != nullptr && decay->hasAllZeroIndices())
+          base = decay->getPointerOperand();
+        else if (const auto *object = llvm::dyn_cast<llvm::CallInst>(base);
+                 object != nullptr && checkedObject(*object))
+          base = object->getArgOperand(0);
+        else
+          break;
+      }
+      const auto array = fields.find(base);
       if (array != fields.end() && !array->second.count &&
           (array->second.field.flags & FieldBounds::Array) != 0) {
         found.push_back(&array->second);

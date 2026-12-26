@@ -272,5 +272,10 @@ void kept_after(struct named *t) {
     free(t->at[i]); // expected-error {{owner-slot}}
   free(t->name);
   t->name = NULL;
+}
+// Amendment 136: the count says that they are gone.
+void emptied(struct named *t) {
+  for (int i = 0; i < 8; i++)
+    free(t->at[i]);
   t->n = 0;
 }

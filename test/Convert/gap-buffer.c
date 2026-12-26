@@ -1,5 +1,6 @@
 // A gap buffer with an editor on it that can undo.
 // RUN: %convert %s
+// RUN: %convert --fortified %s
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
