@@ -1270,6 +1270,16 @@ building it and from what the gates found. They override the body.
     what a parameter refers to, stored through `this` or through a pointer
     the lambda captured, is `escape`, as the address itself was. Tests
     `test/Safe/cxx-kept-inside-parts.cpp`, `cxx-kept-inside-lambdas.cpp`.
+23. **Reference members have no annotation (§2.1).** Amendment 1 gave every
+    reference member of a fast unit's classes RFC 0042's field annotation.
+    Clang puts the annotation of a reference member at the object it refers to,
+    not at the member, so it was read as what is true of that object's first
+    pointer. If the object has virtual functions, that is its vtable pointer,
+    which was then bounded by the size of the class: every virtual call through
+    a reference member, but of the first virtual function, stopped with
+    `pointer-out-of-bounds`. Reference members are no longer annotated. What
+    they refer to is believed by the type tag, as amendment 1 says of any
+    loaded pointer. Test `test/Guards/virtual-through-reference.cpp`.
 
 ## Measured gates
 
