@@ -310,6 +310,17 @@ Going the other way, from a struct to its first member, needs no check.
 
 Memory that has no record of its type is believed. That is a block from another allocator, or a local of code that another compiler built. `WEAVEC_RT_STATS=1` counts these.
 
+### What is declared `const`
+
+A cast cannot make a `const` member or local change. The compiler goes by the `const`, and other threads read such a member without a lock.
+
+```c rejected
+struct job { const int id; int state; };
+void renumber(struct job *j, int id) { *(int *)&j->id = id; }
+```
+
+Leave out the `const` if the member is set after the object was made. Under a lock, a member that nothing changes once other threads have the object can be read without the lock anyway.
+
 ### Memory that a function divides
 
 An arena gives out parts of one block of bytes. Safe code can write any value in those bytes, so a struct that holds a pointer (or a `bool`) cannot be read from them:
@@ -4696,7 +4707,11 @@ void counter_add(struct counter *c) {
 }
 ```
 
-No lock is needed for an atomic or a `const` member, for one that nothing in the file changes once other threads have the object, or for an object that no other thread has: a local, a block that the function just made, or one that it owns.
+No lock is needed for an atomic or a `const` member, for one that nothing changes once other threads have the object, or for an object that no other thread has: a local, a block that the function just made, or one that it owns.
+
+The last kind of member is found by what the file does with it. For one that owns a block, such as a name, that includes the text: read it as `const char *`. If the struct is in a header, the link and `weavec check` compare the files. A member that one of them reads without the lock and another changes is this error too, with both places.
+
+An access reads more than its text shows. `p->items[i]` also reads the count that bounds `items`, and a member of a tagged union reads the tag. If those change under the lock, the access needs it.
 
 C has no guard that unlocks on every path, so these are errors too: taking the lock twice, giving it back twice, and returning while it is held.
 
@@ -4749,6 +4764,29 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 ```
 
 A `static` function that takes the lock and leaves it to its caller, or gives it back, needs nothing: `static void enter(struct queue *q) { pthread_mutex_lock(&q->lock); }`. The address of the lock may go to such a function, and to those of the library. It may not be stored, or go to a function of another file.
+
+If the helper also gets one of the nodes that the lock guards, and links it, mark that parameter `WEAVEC_ESCAPES`. Callers then give it a node that they found while they hold the lock, or one of their own:
+
+```c accepted
+struct entry { struct entry *WEAVEC_OWNED next; struct entry *older; int id; };
+struct cache {
+  pthread_mutex_t lock;
+  struct entry *WEAVEC_OWNED all;
+  struct entry *newest;
+};
+static void make_newest(struct cache *WEAVEC_LOCKED c,
+                        struct entry *WEAVEC_ESCAPES e) {
+  if (e != c->newest)
+    e->older = c->newest;
+  c->newest = e;
+}
+void use_first(struct cache *c) {
+  pthread_mutex_lock(&c->lock);
+  if (c->all != NULL)
+    make_newest(c, c->all);
+  pthread_mutex_unlock(&c->lock);
+}
+```
 
 #### What you took out
 

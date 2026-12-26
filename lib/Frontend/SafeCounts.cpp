@@ -307,8 +307,10 @@ std::optional<CountSet> countSet(const clang::Stmt &statement, bool declared) {
   const std::optional<CountPlace> place = countPlace(lvalue, declared);
   if (!place)
     return std::nullopt;
-  return CountSet{
-      .object = place->object, .field = place->field, .value = value};
+  // (`_Atomic int refs;`: the value is converted to that.)
+  return CountSet{.object = place->object,
+                  .field = place->field,
+                  .value = value->IgnoreParenImpCasts()};
 }
 
 std::string spelledOut(const clang::Expr *expression) {

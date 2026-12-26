@@ -84,7 +84,7 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | 58 | A struct or union has no named member | translation | Clang accepts it as an extension with a size of zero | `test/Safe/undefined-translation.c` |
 | 59 | A flexible array member is read where it has no elements | stops | the guards and the bounds (the object has no bytes there) | `test/Guards/heap-overflow.c` |
 | 60 | An incomplete struct is not completed where it is needed | translation | Clang rejects it | `test/Safe/undefined-translation.c` |
-| 61 | A const object is changed | rule | pointer-cast rejects a cast that removes const; a const global is read-only memory (memory-fault) | `test/Safe/cxx-expressions.cpp` |
+| 61 | A const object is changed | rule | pointer-cast rejects a cast that removes const from the address of a member or a local that is declared const, and in C++ each one; a const global is read-only memory (memory-fault) | `test/Safe/const-objects.c` |
 | 62 | A volatile object is accessed through a non-volatile lvalue | defined | the access is an ordinary one Clang emits; the object is where it is | `test/Guards/ir-defined.c` |
 | 63 | A function type has qualifiers | translation | Clang rejects or ignores them | `test/Safe/undefined-translation.c` |
 | 64 | Compatible qualified types differ in qualification | translation | Clang rejects it | `test/Safe/undefined-translation.c` |

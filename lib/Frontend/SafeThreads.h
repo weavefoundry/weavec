@@ -66,6 +66,10 @@ public:
   /// Whether a struct may be such a one; it is from here on.
   bool loosen(clang::QualType type);
   [[nodiscard]] bool mayLoosen(clang::QualType type);
+  /// `field` is safe to use from any thread by its type alone.
+  [[nodiscard]] bool unchanging(const clang::FieldDecl &field) {
+    return synchronized(field, 0);
+  }
   [[nodiscard]] std::size_t looseCount() const { return loose.size(); }
   [[nodiscard]] bool shareable(clang::QualType type, unsigned depth = 0);
   [[nodiscard]] bool frozen(clang::QualType type, unsigned depth = 0);
@@ -94,6 +98,7 @@ private:
   const clang::ASTContext &ast;
   llvm::DenseMap<const clang::RecordDecl *, const clang::FieldDecl *> locks;
   llvm::DenseSet<const clang::TagDecl *> loose;
+  llvm::DenseMap<const clang::RecordDecl *, bool> mayBeLoose;
 
   [[nodiscard]] bool synchronized(const clang::FieldDecl &field,
                                   unsigned depth);
@@ -134,6 +139,10 @@ enum class PlaceUse : std::uint8_t {
 [[nodiscard]] PlaceUse placeUse(const clang::Expr &named,
                                 const clang::ParentMap &parents,
                                 const clang::ASTContext &ast);
+/// What the program reads with the member `field`, that its code does not name:
+/// the members that the bound of a pointer is made of, and the tag of a union.
+[[nodiscard]] llvm::SmallVector<const clang::FieldDecl *, 2>
+readWith(const clang::FieldDecl &field, const clang::ASTContext &ast);
 /// Whether any thread may use `variable` as it is.
 [[nodiscard]] bool sharedByAll(const clang::VarDecl &variable,
                                ThreadKinds &kinds,
@@ -249,7 +258,11 @@ struct ThreadFacts {
   std::set<const clang::ParmVarDecl *> joins;
   /// The locked members that a function of the file changes while other threads
   /// may have the object.
-  std::set<const clang::FieldDecl *> changed;
+  std::map<const clang::FieldDecl *, clang::SourceLocation> changed;
+  /// Amendment 23, of structs in a header: the members that are read without
+  /// the lock, and the structs whose objects are shared though they have none.
+  std::map<const clang::FieldDecl *, clang::SourceLocation> unlocked;
+  std::map<const clang::RecordDecl *, clang::SourceLocation> loosened;
   /// §7: what a function calls, and the globals (or functions of the library
   /// with a state of their own) that it uses and that are not safe to share.
   /// `through`: the types of the pointers it calls through.
@@ -317,6 +330,9 @@ struct ThreadFacts {
 /// `function` is `static`, and only called where the file shows it.
 [[nodiscard]] bool isOnlyCalled(const clang::FunctionDecl &function,
                                 const ThreadFacts &facts);
+/// Amendment 23: what the link compares of the structs in headers.
+void recordThreadMembers(const clang::ASTContext &ast, ThreadKinds &kinds,
+                         const ThreadFacts &facts, SafeUnit &unit);
 /// §7: finds what each function of the file reaches, and which of them threads
 /// may run.
 void findThreadReach(const clang::ASTContext &ast,

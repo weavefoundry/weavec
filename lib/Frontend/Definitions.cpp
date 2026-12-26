@@ -367,6 +367,17 @@ public:
              .users = {},
              .usersText = use.global});
     }
+    for (const auto &[kind, members] : {std::pair('W', &unit.memberChanges),
+                                        std::pair('M', &unit.memberReads),
+                                        std::pair('L', &unit.sharedStructs)})
+      for (const SafeUnit::ThreadMember &each : *members)
+        add({.kind = kind,
+             .name = each.key,
+             .hash = 0,
+             .place = each.place,
+             .description = each.message,
+             .users = {},
+             .usersText = each.subject});
     for (const SafeUnit::ThreadReach::Use &kept : unit.threadKept)
       add({.kind = 'V',
            .name = kept.global,
@@ -1057,6 +1068,10 @@ static void checkThreadUses(const std::vector<Records> &each,
                             llvm::ArrayRef<llvm::StringRef> names,
                             DefinitionsCompared &found,
                             std::vector<LinkError> &errors);
+static void checkThreadMembers(const std::vector<Records> &each,
+                               llvm::ArrayRef<llvm::StringRef> names,
+                               DefinitionsCompared &found,
+                               std::vector<LinkError> &errors);
 static void compareEntry(
     const Recorded &entry, llvm::ArrayRef<const Recorded *> seen,
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
@@ -1393,7 +1408,57 @@ static DefinitionsCompared compareRecords(std::vector<Records> &each,
       compareEntry(entry, seen, more, reported, names, found, errors);
     }
   checkThreadUses(each, names, found, errors);
+  checkThreadMembers(each, names, found, errors);
   return found;
+}
+
+/// RFC 0067 amendment 23: a member of a struct in a header that one unit reads
+/// without the lock, or shares with no lock, and another changes.
+static void checkThreadMembers(const std::vector<Records> &each,
+                               llvm::ArrayRef<llvm::StringRef> names,
+                               DefinitionsCompared &found,
+                               std::vector<LinkError> &errors) {
+  llvm::StringMap<const Recorded *> reads;
+  llvm::StringMap<const Recorded *> shared;
+  std::vector<const Recorded *> changes;
+  llvm::StringSet<> changed;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (entry.kind == 'M')
+        reads.try_emplace(entry.text(entry.name), &entry);
+      else if (entry.kind == 'L')
+        shared.try_emplace(entry.text(entry.name), &entry);
+      else if (entry.kind == 'W' &&
+               changed.insert(entry.text(entry.name)).second)
+        changes.push_back(&entry);
+  for (const Recorded *change : changes) {
+    const llvm::StringRef name = change->text(change->name);
+    const auto read = reads.find(name);
+    const auto share = shared.find(name.rsplit('.').first);
+    if (read == reads.end() && share == shared.end())
+      continue;
+    const bool locked = read != reads.end();
+    const Recorded &other = locked ? *read->second : *share->second;
+    ++found.mismatches;
+    LinkError error;
+    error.rule = locked ? "lock-held" : "thread-share";
+    error.input = names[(locked ? other : *change).from].str();
+    error.message =
+        locked ? other.text(other.description).str()
+               : (change->text(change->users) +
+                  " may be used by two threads at once, and the struct has "
+                  "no lock")
+                     .str();
+    error.notes.push_back({.place = other.text(other.place).str(),
+                           .message = locked
+                                          ? std::string("read here")
+                                          : other.text(other.description).str(),
+                           .input = names[other.from].str()});
+    error.notes.push_back({.place = change->text(change->place).str(),
+                           .message = change->text(change->description).str(),
+                           .input = names[change->from].str()});
+    errors.push_back(std::move(error));
+  }
 }
 
 /// RFC 0067 §7: the globals that a thread of one unit reaches through the

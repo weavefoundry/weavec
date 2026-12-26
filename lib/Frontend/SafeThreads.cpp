@@ -18,6 +18,7 @@
 #include "SafeThreads.h"
 
 #include "SafeCheckImpl.h"
+#include "SafeTypes.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
@@ -137,8 +138,10 @@ bool ThreadKinds::settles(clang::QualType type, unsigned depth) {
     type = array->getElementType();
   if (type->isPointerType()) {
     const clang::QualType pointee = type->getPointeeType();
+    // (An owner's block: a use that could change it is one of the member.)
     return pointee->isFunctionType() || shareable(pointee) ||
-           (pointee.isConstQualified() && frozen(pointee));
+           ((pointee.isConstQualified() || saysOwner(type, ast)) &&
+            frozen(pointee));
   }
   const clang::RecordDecl *record = type->getAsRecordDecl();
   if (record == nullptr)
@@ -166,19 +169,27 @@ bool ThreadKinds::guards(clang::QualType type, unsigned depth) {
 }
 
 bool ThreadKinds::loosen(clang::QualType type) {
-  return mayLoosen(type) &&
-         loose.insert(definitionOf(type)->getCanonicalDecl()).second;
+  if (!mayLoosen(type) ||
+      !loose.insert(definitionOf(type)->getCanonicalDecl()).second)
+    return false;
+  mayBeLoose.clear();
+  return true;
 }
 
 bool ThreadKinds::mayLoosen(clang::QualType type) {
   const clang::RecordDecl *record = definitionOf(type);
-  return record != nullptr && !record->isUnion() &&
-         lockOf(*record) == nullptr &&
-         ast.getSourceManager().isInMainFile(
-             ast.getSourceManager().getExpansionLoc(record->getLocation())) &&
-         llvm::any_of(record->fields(), [](const clang::FieldDecl *field) {
-           return field->getType()->isAtomicType();
-         });
+  if (record == nullptr)
+    return false;
+  if (const auto known = mayBeLoose.find(record); known != mayBeLoose.end())
+    return known->second;
+  const bool may =
+      !record->isUnion() && lockOf(*record) == nullptr &&
+      !ast.getSourceManager().isInSystemHeader(record->getLocation()) &&
+      llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+        return field->getType()->isAtomicType() || guards(field->getType());
+      });
+  mayBeLoose[record] = may;
+  return may;
 }
 
 bool ThreadKinds::frozen(clang::QualType type, unsigned depth) {
@@ -332,6 +343,34 @@ ThreadKinds::stays(clang::QualType type,
       return found;
     }
   return std::nullopt;
+}
+
+llvm::SmallVector<const clang::FieldDecl *, 2>
+readWith(const clang::FieldDecl &field, const clang::ASTContext &ast) {
+  llvm::SmallVector<const clang::FieldDecl *, 2> found;
+  if (const auto tagged = taggedUnion(field); tagged && tagged->problem.empty())
+    found.push_back(tagged->tag);
+  if (!field.getType()->isPointerType())
+    return found;
+  for (const TypeAnnotation &annotation : annotationsOf(field.getType(), ast)) {
+    if (annotation.name != CountedByAnnotation &&
+        annotation.name != CountedByOrNullAnnotation &&
+        annotation.name != SizedByAnnotation &&
+        annotation.name != SizedByOrNullAnnotation &&
+        annotation.name != EndedByAnnotation)
+      continue;
+    // (`rows * columns`)
+    llvm::StringRef left = annotation.argument;
+    while (!left.empty()) {
+      const llvm::StringRef word = left.take_while(
+          [](char each) { return llvm::isAlnum(each) || each == '_'; });
+      for (const clang::FieldDecl *each : field.getParent()->fields())
+        if (!word.empty() && each != &field && each->getName() == word)
+          found.push_back(each);
+      left = left.drop_front(std::max<std::size_t>(word.size(), 1));
+    }
+  }
+  return found;
 }
 
 //===----------------------------------------------------------------------===//
@@ -585,6 +624,20 @@ private:
   llvm::DenseMap<const clang::Stmt *, std::set<std::string>> joinedBy;
   std::optional<std::vector<Link>> links;
   std::optional<Replacements> replacing;
+  /// `struct task *task = &tasks[i];`, where neither `task` nor what it is made
+  /// from changes as long as there is a `task`.
+  struct Element {
+    const clang::Expr *array = nullptr;
+    const clang::Expr *index = nullptr;
+  };
+  llvm::DenseMap<const clang::VarDecl *, Element> elements;
+  /// Where their declarations name the arrays: no use of one.
+  llvm::SmallPtrSet<const clang::Expr *, 4> elementArrays;
+  void findElements(const clang::Stmt &body);
+  [[nodiscard]] const Element *itemOf(const clang::Expr *pointer) const {
+    const auto found = elements.find(variableOf(pointer));
+    return found == elements.end() ? nullptr : &found->second;
+  }
   /// The block that each local is declared in.
   llvm::DenseMap<const clang::VarDecl *, const clang::Stmt *> blockOf;
 
@@ -716,6 +769,9 @@ private:
   /// The object that the pointer `e` points to.
   [[nodiscard]] bool pointee(const clang::Expr *e, Name &name) const {
     e = strip(e);
+    if (const Element *element = itemOf(e))
+      return pointee(element->array, name) &&
+             (constant(element->index) == 0 || index(element->index, name));
     if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e);
         unary != nullptr && unary->getOpcode() == clang::UO_AddrOf)
       return place(unary->getSubExpr(), name);
@@ -941,7 +997,7 @@ private:
     return spelled.empty() ? "the value" : spelled;
   }
 
-  /// `q->lock`, for a use of `q->head`.
+  /// `q->lock`, for a use of `q->head`: another member of its object.
   [[nodiscard]] std::string lockText(const clang::MemberExpr &member,
                                      const clang::FieldDecl &lock) const {
     return text(member.getBase()) + (member.isArrow() ? "->" : ".") +
@@ -954,14 +1010,51 @@ private:
 
   void transfer(State &state, const clang::Stmt *statement);
   void use(State &state, const clang::MemberExpr &member);
+  [[nodiscard]] std::optional<unsigned>
+  tableOf(llvm::ArrayRef<clang::QualType> types, unsigned index) const;
+  [[nodiscard]] std::optional<Want>
+  keptWant(const clang::VarDecl *variable) const;
+  void oneOf(const State &state, const clang::CallExpr &call, unsigned index,
+             unsigned table, const clang::ParmVarDecl *parameter);
+  /// `e` of `e`, `e->next`.
+  [[nodiscard]] static const clang::VarDecl *
+  rootVariable(const clang::Expr *e) {
+    const clang::DeclRefExpr *root = rootOf(e);
+    return root == nullptr ? nullptr
+                           : llvm::dyn_cast<clang::VarDecl>(root->getDecl());
+  }
+  /// `field` is `member`, or what the program reads with it.
+  /// Whether it may be used here.
+  bool use(State &state, const clang::MemberExpr &member,
+           const clang::FieldDecl &field);
   void useWhole(State &state, const clang::Expr *place,
                 clang::SourceLocation at, bool changes);
   void behindShared(const State &state, const clang::Expr *place);
   /// The object is not lent, but shared: a struct whose members are atomic, or
   /// are not changed while threads have it (`struct ticker`).
   bool loosened(const clang::VarDecl &object) {
-    const clang::QualType type = object.getType();
-    return kinds.loosen(type->isPointerType() ? type->getPointeeType() : type);
+    clang::QualType type = object.getType();
+    if (type->isPointerType())
+      type = type->getPointeeType();
+    if (!kinds.loosen(type))
+      return false;
+    facts.loosened.try_emplace(definitionOf(type), object.getLocation());
+    return true;
+  }
+  /// Other files name the members of `record` too: what they do with one
+  /// decides whether it changes, which the link compares (amendment 23).
+  [[nodiscard]] bool inHeader(const clang::RecordDecl &record) const {
+    const clang::SourceManager &sources = ast.getSourceManager();
+    return !sources.isInMainFile(
+        sources.getExpansionLoc(record.getDefinition()->getLocation()));
+  }
+  /// The files that share the objects of such a struct, with no lock, may be
+  /// others than this one.
+  [[nodiscard]] bool sharedElsewhere(const clang::FieldDecl &field) const {
+    return !kinds.locked(field) && inHeader(*field.getParent()) &&
+           kinds.mayLoosen(ast.getCanonicalTagType(field.getParent())) &&
+           !kinds.isLoose(*field.getParent()->getDefinition()) &&
+           !kinds.unchanging(field);
   }
   static void forgo(State &state, const clang::VarDecl &variable);
   [[nodiscard]] const clang::VarDecl *holderOf(const clang::Expr *value) const;
@@ -1044,7 +1137,8 @@ private:
   searchedUnder(const clang::CallExpr &call) const;
   [[nodiscard]] std::optional<Behind> leads(const State &state,
                                             const clang::Expr *value) const;
-  [[nodiscard]] bool writes(const clang::Expr *place) const;
+  [[nodiscard]] bool writes(const clang::Expr *place,
+                            bool behind = false) const;
   [[nodiscard]] bool onlyTested(const clang::Expr *load) const;
   [[nodiscard]] State entry() const;
   [[nodiscard]] bool concerned() const;
@@ -1098,8 +1192,65 @@ private:
 //===----------------------------------------------------------------------===//
 
 /// The first state of a parameter's object.
+/// Amendment 25: `static void unlink(struct table *WEAVEC_LOCKED t, struct
+/// entry *WEAVEC_ESCAPES e)`: a pointer that the function keeps, to something
+/// that the table owns, is to one of that table's. Which of `types`, the
+/// parameters', the table is, where `index` may be such a pointer.
+std::optional<unsigned> Threads::tableOf(llvm::ArrayRef<clang::QualType> types,
+                                         unsigned index) const {
+  const clang::QualType type = types[index];
+  if (!type->isPointerType() || saysOwner(type, ast) ||
+      !type->getPointeeType()->isRecordType() ||
+      type->getPointeeType().isConstQualified())
+    return std::nullopt;
+  std::optional<unsigned> found;
+  for (unsigned i = 0; i < types.size(); ++i) {
+    if (i == index || !types[i]->isPointerType() ||
+        !hasAnnotation(annotationsOf(types[i], ast), LockedAnnotation) ||
+        kinds.lockOf(types[i]->getPointeeType()) == nullptr)
+      continue;
+    if (found)
+      return std::nullopt;
+    found = i;
+  }
+  if (!found)
+    return std::nullopt;
+  ThreadKinds::Types owned;
+  kinds.owns(types[*found]->getPointeeType(), owned);
+  return owned.contains(type->getPointeeType()
+                            .getCanonicalType()
+                            .getUnqualifiedType()
+                            .getTypePtr())
+             ? found
+             : std::nullopt;
+}
+
+/// The types of the parameters of `callee`.
+static std::vector<clang::QualType>
+parameterTypes(const clang::FunctionDecl &callee) {
+  std::vector<clang::QualType> types;
+  for (const clang::ParmVarDecl *each : callee.parameters())
+    types.push_back(each->getType());
+  return types;
+}
+
+/// The fix where `variable` should say that it is one of a table's.
+std::optional<Want> Threads::keptWant(const clang::VarDecl *variable) const {
+  const auto *parameter = llvm::dyn_cast_or_null<clang::ParmVarDecl>(variable);
+  if (parameter == nullptr ||
+      hasAnnotation(annotationsOf(parameter->getType(), ast),
+                    EscapesAnnotation) ||
+      !tableOf(parameterTypes(function), parameter->getFunctionScopeIndex()))
+    return std::nullopt;
+  Want fix;
+  fix.kind = Want::Kind::Escapes;
+  fix.declaration = parameter;
+  return fix;
+}
+
 State Threads::entry() const {
   State state;
+  const std::vector<clang::QualType> types = parameterTypes(function);
   for (const clang::ParmVarDecl *parameter : function.parameters()) {
     const clang::QualType type = parameter->getType();
     if (!type->isPointerType())
@@ -1116,6 +1267,15 @@ State Threads::entry() const {
       state.alone.insert(parameter);
     else if (owned || unshared)
       state.own.insert(parameter);
+    if (hasAnnotation(says, EscapesAnnotation))
+      if (const std::optional<unsigned> at =
+              tableOf(types, parameter->getFunctionScopeIndex())) {
+        const clang::ParmVarDecl *table = function.getParamDecl(*at);
+        const clang::FieldDecl *lock =
+            kinds.lockOf(table->getType()->getPointeeType());
+        state.behind[parameter] =
+            Behind{.key = keyOf(table) + "*." + keyOf(lock)};
+      }
     if (!hasAnnotation(says, LockedAnnotation))
       continue;
     if (const clang::FieldDecl *lock = kinds.lockOf(pointee)) {
@@ -1257,7 +1417,8 @@ bool Threads::concerned() const {
       if (const auto *field =
               llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
           field != nullptr && !field->getParent()->isUnion() &&
-          kinds.lockOf(*field->getParent()->getDefinition()) != nullptr)
+          (kinds.lockOf(*field->getParent()->getDefinition()) != nullptr ||
+           sharedElsewhere(*field)))
         return true;
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
       const core::LibraryMatch row = rowOf(*call);
@@ -1287,8 +1448,17 @@ std::string Threads::handleOf(const clang::Expr *handle,
       address != nullptr && address->getOpcode() == clang::UO_AddrOf)
     handle = strip(address->getSubExpr());
   Name name;
-  // (`workers[i].thread`)
+  // (`workers[i].thread`; `worker->thread`, where that is `&workers[i]`.)
   std::string members;
+  if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(handle);
+      member != nullptr && member->isArrow())
+    if (const Element *element = itemOf(member->getBase())) {
+      if (index != nullptr)
+        *index = element->index;
+      return pointee(element->array, name)
+                 ? name.key + "." + keyOf(member->getMemberDecl())
+                 : std::string();
+    }
   for (const auto *member = llvm::dyn_cast<clang::MemberExpr>(handle);
        member != nullptr && !member->isArrow();
        member = llvm::dyn_cast<clang::MemberExpr>(strip(member->getBase()))) {
@@ -1312,6 +1482,74 @@ std::string Threads::handleOf(const clang::Expr *handle,
     handle = strip(sum->getLHS());
   }
   return place(handle, name) ? name.key : std::string();
+}
+
+/// The variables that `statement` gives another value, or whose address it
+/// takes.
+static void findChanged(const clang::Stmt *statement,
+                        llvm::SmallPtrSetImpl<const clang::VarDecl *> &found) {
+  if (statement == nullptr)
+    return;
+  const clang::Expr *place = nullptr;
+  if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(statement);
+      binary != nullptr && binary->isAssignmentOp())
+    place = binary->getLHS();
+  else if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(statement);
+           unary != nullptr && (unary->isIncrementDecrementOp() ||
+                                unary->getOpcode() == clang::UO_AddrOf))
+    place = unary->getSubExpr();
+  if (place != nullptr)
+    if (const auto *reference =
+            llvm::dyn_cast<clang::DeclRefExpr>(place->IgnoreParens()))
+      if (const auto *variable =
+              llvm::dyn_cast<clang::VarDecl>(reference->getDecl()))
+        found.insert(variable);
+  for (const clang::Stmt *child : statement->children())
+    findChanged(child, found);
+}
+
+void Threads::findElements(const clang::Stmt &body) {
+  if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(&body);
+      declared != nullptr && declared->isSingleDecl()) {
+    const auto *variable =
+        llvm::dyn_cast<clang::VarDecl>(declared->getSingleDecl());
+    const clang::Expr *value =
+        variable == nullptr ? nullptr : variable->getInit();
+    if (value == nullptr || !isLocal(variable) ||
+        !variable->getType()->isPointerType())
+      return;
+    value = strip(value);
+    Element element;
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(value);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+      if (const auto *item = llvm::dyn_cast<clang::ArraySubscriptExpr>(
+              strip(address->getSubExpr())))
+        element = {.array = item->getBase(), .index = item->getIdx()};
+    } else if (const auto *sum = llvm::dyn_cast<clang::BinaryOperator>(value);
+               sum != nullptr && sum->getOpcode() == clang::BO_Add &&
+               sum->getLHS()->getType()->isPointerType()) {
+      element = {.array = sum->getLHS(), .index = sum->getRHS()};
+    }
+    if (element.array == nullptr)
+      return;
+    const clang::VarDecl *array = variableOf(element.array);
+    const clang::VarDecl *index = variableOf(element.index);
+    const clang::Stmt *scope = parents->getParent(declared);
+    if (!isLocal(array) || !llvm::isa_and_nonnull<clang::CompoundStmt>(scope) ||
+        (!isLocal(index) && !constant(element.index)))
+      return;
+    llvm::SmallPtrSet<const clang::VarDecl *, 16> changed;
+    findChanged(scope, changed);
+    if (!changed.contains(variable) && !changed.contains(array) &&
+        !changed.contains(index)) {
+      elements[variable] = element;
+      elementArrays.insert(strip(element.array));
+    }
+    return;
+  }
+  for (const clang::Stmt *child : body.children())
+    if (child != nullptr)
+      findElements(*child);
 }
 
 /// The handles that each loop of the function joins in its body.
@@ -1392,6 +1630,7 @@ void Threads::run() {
         hasAnnotation(says, EscapesAnnotation) &&
         !hasAnnotation(says, OwnedAnnotation))
       facts.keeps.try_emplace(each, false);
+  findElements(*body);
   llvm::SmallVector<const clang::Stmt *, 4> loops;
   findJoins(body, loops);
   findResults(*body);
@@ -1477,7 +1716,7 @@ void Threads::run() {
 
 /// Whether the place is changed there, or its address is given to something
 /// that may change it.
-bool Threads::writes(const clang::Expr *place) const {
+bool Threads::writes(const clang::Expr *place, bool behind) const {
   for (unsigned step = 0; step < 64; ++step) {
     const clang::Expr *whole = place;
     const clang::Stmt *parent = parents->getParent(whole);
@@ -1492,7 +1731,10 @@ bool Threads::writes(const clang::Expr *place) const {
         whole->getType()->getPointeeType().isConstQualified())
       return false;
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(parent)) {
-      if (cast->getCastKind() == clang::CK_LValueToRValue)
+      if (cast->getCastKind() == clang::CK_LValueToRValue &&
+          !(behind && cast->getType()->isPointerType() &&
+            saysOwner(whole->getType(), ast) &&
+            !kinds.shareable(cast->getType()->getPointeeType())))
         return false;
       // (An array, as a pointer to its first element; `(const T *)p`.)
       if (cast->getType()->isPointerType() &&
@@ -1532,6 +1774,13 @@ bool Threads::writes(const clang::Expr *place) const {
       place = binary;
       continue;
     }
+    if (const auto *choice =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(parent)) {
+      if (choice->getCond() == whole)
+        return false;
+      place = choice;
+      continue;
+    }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(parent)) {
       if (!whole->getType()->isPointerType())
         return false;
@@ -1569,80 +1818,103 @@ bool Threads::onlyTested(const clang::Expr *load) const {
 
 void Threads::use(State &state, const clang::MemberExpr &member) {
   const auto *field = llvm::dyn_cast<clang::FieldDecl>(member.getMemberDecl());
-  if (field == nullptr || !kinds.locked(*field))
+  if (field == nullptr)
     return;
+  if (use(state, member, *field) && !writes(&member) && !onlyTested(&member))
+    for (const clang::FieldDecl *each : readWith(*field, ast))
+      use(state, member, *each);
+}
+
+bool Threads::use(State &state, const clang::MemberExpr &member,
+                  const clang::FieldDecl &read) {
+  const clang::FieldDecl *field = &read;
+  if (!kinds.locked(*field)) {
+    // (`server->port = port;`, in a file that starts no thread.)
+    Name whole;
+    if (field == member.getMemberDecl() && sharedElsewhere(*field) &&
+        (writes(&member) || writes(&member, /*behind=*/true)) &&
+        !(objectOf(member, whole) &&
+          (isAlone(state, whole) || aloneWith(state, whole))))
+      facts.changed.try_emplace(field, member.getExprLoc());
+    return true;
+  }
+  const bool itself = field == member.getMemberDecl();
   const clang::FieldDecl *lock = kinds.lockOf(*field->getParent());
   const std::string lockName =
       lock == nullptr ? std::string() : lockText(member, *lock);
-  const std::string name = text(&member);
+  // (`p->n` in `p->busy[i]`.)
+  const std::string subject = itself ? "'" + text(&member) + "'"
+                                     : "'" + lockText(member, *field) +
+                                           "', which '" + text(&member) +
+                                           "' is read with,";
   Name object;
   if (!objectOf(member, object)) {
     if (lock == nullptr) // (It is some thread's own, or not changed.)
-      return;
+      return true;
     error(member.getExprLoc(), rule::LockHeld,
-          "'" + name + "' is used and nothing says that '" + lockName +
-              "' is held",
+          subject + " is used and nothing says that '" + lockName + "' is held",
           {},
           "name the object in a local first, and take the lock of that: 'T *o "
           "= …; pthread_mutex_lock(&o->" +
               lock->getName().str() + ");'");
-    return;
+    return false;
   }
   if (lock != nullptr)
     checkStruct(*lock, member.getExprLoc());
   const clang::ParmVarDecl *parameter =
       object.behind ? llvm::dyn_cast_or_null<clang::ParmVarDecl>(object.root)
                     : nullptr;
-  const bool changes = writes(&member);
+  const bool changes = itself && writes(&member);
   if (parameter != nullptr && changes)
     facts.writes.insert(parameter);
   if (isAlone(state, object))
-    return;
+    return true;
   // (`main`, before it starts a thread and after it joined them.)
   const bool nobody = aloneWith(state, object);
-  const bool whole = ast.getSourceManager().isInMainFile(
-      ast.getSourceManager().getExpansionLoc(
-          field->getParent()->getDefinition()->getLocation()));
+  const bool header = inHeader(*field->getParent());
   // (Only its own threads have the object too, and nothing that a thread runs
   // uses the member: `pool->started`.)
-  if (whole && object.behind && partOf(object, object.root) &&
+  if (!header && object.behind && partOf(object, object.root) &&
       state.own.contains(object.root) &&
       !facts.threadParts.contains(field->getCanonicalDecl()) &&
       !facts.threadParts.contains(field->getParent()->getCanonicalDecl()))
-    return;
-  if (changes && !nobody)
-    facts.changed.insert(field);
+    return true;
+  if ((changes || (itself && writes(&member, /*behind=*/true))) && !nobody)
+    facts.changed.try_emplace(field, member.getExprLoc());
   const auto held = lock == nullptr ? state.held.end()
                                     : state.held.find(holdKey(object, *lock));
   if (held != state.held.end() && !held->second.asked) {
     if (held->second.shared && changes)
       error(member.getExprLoc(), rule::LockHeld,
-            "'" + name + "' is changed while '" + lockName +
-                "' is held to read",
+            subject + " is changed while '" + lockName + "' is held to read",
             held->second.at,
             "other threads read it at the same time; take the lock to write "
             "here");
-    return;
+    return true;
   }
   if (nobody) {
-    ask(&member, "'" + name + "' is used without its lock");
-    return;
+    ask(&member, subject + " is used without its lock");
+    return true;
   }
   // (Each write of it that there is comes before other threads have the
   // object.)
   if (!changes && !facts.changed.contains(field) &&
-      kinds.settles(field->getType()) && whole)
-    return;
+      kinds.settles(field->getType())) {
+    if (header && emit && report != nullptr && unit != nullptr &&
+        lock != nullptr)
+      facts.unlocked.try_emplace(field, member.getExprLoc());
+    return true;
+  }
   if (lock == nullptr) {
     error(member.getExprLoc(), rule::ThreadShare,
-          "'" + name + "' may be used by two threads at once, and '" +
+          subject + " may be used by two threads at once, and '" +
               shownType(ast.getCanonicalTagType(field->getParent()), ast) +
               "' has no lock",
           field->getLocation(),
           "make the member '_Atomic', or give the struct the lock that guards "
           "it; one that is not changed once other threads have the object "
           "needs none");
-    return;
+    return false;
   }
   std::optional<Want> want;
   std::string note =
@@ -1688,8 +1960,9 @@ void Threads::use(State &state, const clang::MemberExpr &member) {
            "object the same way in both";
   }
   error(member.getExprLoc(), rule::LockHeld,
-        "'" + name + "' is used and '" + lockName + "' is not held here", {},
-        note, std::move(want));
+        subject + " is used and '" + lockName + "' is not held here", {}, note,
+        std::move(want));
+  return false;
 }
 
 /// The whole of an object with a lock is read, or changed.
@@ -1697,7 +1970,14 @@ void Threads::useWhole(State &state, const clang::Expr *place,
                        clang::SourceLocation at, bool changes) {
   const clang::QualType type = place->getType();
   const clang::FieldDecl *lock = kinds.lockOf(type);
-  if (lock == nullptr)
+  const clang::RecordDecl *record = definitionOf(type);
+  // (`*q = (struct queue){0};`: the literal is this function's.)
+  if (record == nullptr ||
+      llvm::isa<clang::CompoundLiteralExpr>(place->IgnoreParenCasts()))
+    return;
+  const bool loose = lock == nullptr && kinds.isLoose(*record);
+  if (lock == nullptr && !loose &&
+      !(changes && inHeader(*record) && kinds.mayLoosen(type)))
     return;
   Name object;
   const bool known = this->place(place->IgnoreParenCasts(), object);
@@ -1714,8 +1994,28 @@ void Threads::useWhole(State &state, const clang::Expr *place,
     return;
   }
   if (changes)
-    for (const clang::FieldDecl *field : lock->getParent()->fields())
-      facts.changed.insert(field);
+    for (const clang::FieldDecl *field : record->fields())
+      if (!kinds.unchanging(*field))
+        facts.changed.try_emplace(field, at);
+  if (lock == nullptr) {
+    // (Read: each member that nothing changes, and the atomic ones.)
+    const auto guarded =
+        llvm::find_if(record->fields(), [&](const clang::FieldDecl *field) {
+          return kinds.guards(field->getType());
+        });
+    if (loose && changes)
+      error(at, rule::ThreadShare,
+            "'" + text(place) +
+                "' is written as a whole, and another thread may have it",
+            {},
+            "do it before a thread is given the object, or after it is joined");
+    else if (loose && guarded != record->field_end())
+      error(at, rule::ThreadShare,
+            "'" + text(place) + "' is copied as a whole, with what the lock " +
+                "in '" + (*guarded)->getName().str() + "' guards",
+            {}, "copy the members that are needed");
+    return;
+  }
   error(at, rule::LockHeld,
         "'" + text(place) + "' is " + (changes ? "written" : "copied") +
             " as a whole, with its lock, and another thread may have it",
@@ -1774,8 +2074,10 @@ bool Threads::isJoined(const clang::DeclRefExpr &reference,
 bool Threads::isElsewhere(const Lend &lend, const clang::Expr &whole) const {
   const clang::Stmt *parent = parents->getParent(&whole);
   const clang::Expr *index = nullptr;
-  if (const auto *element =
-          llvm::dyn_cast_or_null<clang::ArraySubscriptExpr>(parent))
+  if (const Element *known = itemOf(&whole))
+    index = known->index;
+  else if (const auto *element =
+               llvm::dyn_cast_or_null<clang::ArraySubscriptExpr>(parent))
     index = element->getIdx();
   else if (const auto *sum =
                llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
@@ -1794,8 +2096,15 @@ bool Threads::isElsewhere(const Lend &lend, const clang::Expr &whole) const {
 
 void Threads::lentUse(const State &state, const clang::DeclRefExpr &reference,
                       const clang::VarDecl &variable) {
+  if (elementArrays.contains(&reference))
+    return;
+  // (`task->out`, which is `tasks[i].out`.)
+  const Element *element = itemOf(&reference);
+  const clang::VarDecl *array =
+      element == nullptr ? nullptr : variableOf(element->array);
   for (const Lend &lend : state.lends) {
-    if (lend.object != &variable || !lend.key.empty() || !lend.alone)
+    if ((lend.object != &variable && lend.object != array) ||
+        !lend.key.empty() || !lend.alone)
       continue;
     if (isJoined(reference, lend))
       continue;
@@ -2284,6 +2593,13 @@ void Threads::assigned(State &state, const clang::VarDecl &variable,
 void Threads::stored(State &state, const clang::BinaryOperator &assign) {
   const clang::Expr *to = strip(assign.getLHS());
   const clang::Expr *value = assign.getRHS();
+  // (`e->prev = e->next = NULL;`)
+  while (const auto *inner =
+             llvm::dyn_cast<clang::BinaryOperator>(strip(value))) {
+    if (inner->getOpcode() != clang::BO_Assign)
+      break;
+    value = inner->getRHS();
+  }
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(to))
     changed(state, *member->getMemberDecl(), /*stepped=*/false);
   if (assign.getOpcode() == clang::BO_Assign)
@@ -2325,7 +2641,8 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
               "not needed to use it",
           {},
           "copy what is needed; or take the object out of what the lock guards "
-          "and own it");
+          "and own it",
+          keptWant(name.root));
     return;
   }
   if (into && !alone && !owner && !from) {
@@ -2348,7 +2665,8 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
                 "' points to, which this function's thread may use too",
             {},
             "give the block away (a 'WEAVEC_OWNED' parameter and member), copy "
-            "what is needed, or give its struct a lock");
+            "what is needed, or give its struct a lock",
+            keptWant(rootVariable(given)));
       return;
     }
   }
@@ -2732,6 +3050,9 @@ void Threads::start(State &state, const clang::CallExpr &call,
   }
   const clang::Expr *given = call.getArg(spawn.argument);
   const clang::Expr *argument = strip(given);
+  // (`struct task *task = &tasks[i];`)
+  if (itemOf(argument) != nullptr)
+    argument = strip(variableOf(argument)->getInit());
   if (isNull(given, ast) || argument->getType()->isIntegerType())
     return;
   const clang::QualType pointee = argument->getType()->isPointerType()
@@ -3521,6 +3842,29 @@ bool Threads::leadsThere(const Lend &lend, const clang::VarDecl &variable,
   });
 }
 
+/// `unlink(t, e)`, where `e` must be one of those in `t`.
+void Threads::oneOf(const State &state, const clang::CallExpr &call,
+                    unsigned index, unsigned table,
+                    const clang::ParmVarDecl *parameter) {
+  const clang::Expr *given = call.getArg(index);
+  const clang::Expr *whole = call.getArg(table);
+  const std::optional<Name> object = pointeeName(whole);
+  if (object && isAlone(state, *object))
+    return;
+  if (const std::optional<Behind> behind = leads(state, given);
+      behind && isWithin(state, whole, behind->key))
+    return;
+  error(given->getExprLoc(), rule::ThreadShare,
+        "nothing says that '" + text(given) + "' is one of those in '" +
+            text(whole) + "', which the call takes it for",
+        parameter == nullptr ? clang::SourceLocation()
+                             : parameter->getLocation(),
+        "give it one that was found in '" + text(whole) +
+            "' while its lock is held, or one that this function has for "
+            "itself",
+        keptWant(rootVariable(given)));
+}
+
 void Threads::call(State &state, const clang::CallExpr &call) {
   const core::LibraryMatch row = rowOf(call);
   if (row.entry != nullptr && row.entry->thread) {
@@ -3566,6 +3910,11 @@ void Threads::call(State &state, const clang::CallExpr &call) {
                                     ->getPointeeType()
                                     ->getAs<clang::FunctionProtoType>()
                               : nullptr;
+  std::vector<clang::QualType> types;
+  if (callee != nullptr)
+    types = parameterTypes(*callee);
+  else if (prototype != nullptr)
+    types = prototype->getParamTypes().vec();
   llvm::SmallVector<const clang::VarDecl *, 1> over;
   for (unsigned i = 0; i < call.getNumArgs(); ++i) {
     const clang::ParmVarDecl *parameter =
@@ -3690,8 +4039,12 @@ void Threads::call(State &state, const clang::CallExpr &call) {
     if (hasAnnotation(says, EscapesAnnotation) ||
         hasAnnotation(says, OwnedAnnotation)) {
       if (hasAnnotation(says, EscapesAnnotation) &&
-          !hasAnnotation(says, OwnedAnnotation))
-        if (const std::optional<Behind> behind = leads(state, given)) {
+          !hasAnnotation(says, OwnedAnnotation)) {
+        if (const std::optional<unsigned> table = tableOf(types, i);
+            table && *table < call.getNumArgs() && !isNull(strip(given), ast) &&
+            !(object && isAlone(state, *object)))
+          oneOf(state, call, i, *table, parameter);
+        else if (const std::optional<Behind> behind = leads(state, given)) {
           // (Kept in the object that it is in.)
           const bool same =
               llvm::any_of(call.arguments(), [&](const clang::Expr *other) {
@@ -3706,6 +4059,7 @@ void Threads::call(State &state, const clang::CallExpr &call) {
                   "copy what is needed; or take the object out of what the "
                   "lock guards and own it");
         }
+      }
       // (`queue_init(&q)`, which keeps it in the object itself.)
       const clang::FunctionDecl *definition =
           callee == nullptr ? nullptr : callee->getDefinition();

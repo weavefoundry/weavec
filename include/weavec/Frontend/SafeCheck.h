@@ -810,6 +810,20 @@ struct SafeUnit {
   };
   std::vector<ThreadReach> threadReach;
   std::vector<ThreadReach::Use> threadKept;
+  /// RFC 0067 amendment 23, of the structs that a header declares, for the link
+  /// to compare with other units: the members that the unit changes where
+  /// threads may have the object, those that it reads without their lock, and
+  /// the structs with no lock whose objects its threads share.
+  struct ThreadMember {
+    std::string subject;
+    /// `job.id`, or `job`.
+    std::string key;
+    std::string place;
+    std::string message;
+  };
+  std::vector<ThreadMember> memberChanges;
+  std::vector<ThreadMember> memberReads;
+  std::vector<ThreadMember> sharedStructs;
   /// §7: what safe code asks when it runs: that no other thread does, where it
   /// changes a global that threads read (`changed`), or uses one that a lock
   /// guards without it. By the index of an `__weavec.alone` mark; `alone`, the

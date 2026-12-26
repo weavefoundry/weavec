@@ -51,7 +51,9 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 }
 ```
 
-You declare nothing about which member needs the lock. All of them do, except atomics, `const` members, and members that no function in the file changes once other threads have the object, such as a size that is set when the queue is made.
+You declare nothing about which member needs the lock. All of them do, except atomics, `const` members, and members that nothing changes once other threads have the object, such as a size or a name that is set when the queue is made. If the struct is in a header, [`weavec check`](/reference/weavec/) and the link look at every file that changes it.
+
+A struct needs no lock of its own if each of its members is safe in this way. A server with a port, a queue that has a lock and an atomic counter may be given to every thread as it is.
 
 A pointer into what the lock guards is good until the lock is given back. `pthread_cond_wait` gives it back too. After that, use a copy, or take the block out and own it, as `queue_pop` does. Anything else is [`stale-borrow`](/reference/rules/stale-borrow/).
 
@@ -65,6 +67,8 @@ Two annotations say what a helper expects from its callers:
 | `struct queue *WEAVEC_UNSHARED q` | No other thread has `*q`. A function that makes or destroys the lock needs this, and `weavec fix` adds it |
 
 A `static` function that takes a lock for its caller, or gives it back, needs neither. The compiler reads its body.
+
+A helper that links one of the nodes, `static void unlink(struct table *WEAVEC_LOCKED t, struct entry *WEAVEC_ESCAPES e)`, takes the node as `WEAVEC_ESCAPES`. Its callers give it one that they found in the table while they hold the lock.
 
 ## Give a thread something to work on
 

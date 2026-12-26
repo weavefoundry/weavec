@@ -542,6 +542,59 @@ None.
 
     Tests `test/Safe/threads-linked-queue.c`, `test/Convert/thread-queue.c`.
 
+A server with a pool of threads, written in Safe C as a trial, found the
+following: two holes, then code that is correct and was rejected.
+
+20. **What is read with a member (§3).** `p->busy[i]` reads the count that
+    bounds `busy`, and `v->as.number` reads the tag of `as`: the program
+    compares them where the code does not name them. Such a member is used there
+    too (`readWith`), so if it changes under the lock, the lock is held. It was
+    not asked for before: a pointer that nothing changes, beside a count that
+    another thread changes, was read without the lock, and a stale count could
+    let an access out of its block. Test `test/Safe/threads-read-with.c`.
+21. **What is declared `const` (§2).** `const` members need no lock, and
+    `*(char **)&job->name = …` changed one. A cast that removes `const` from the
+    address of a member, or of a local, that is *declared* `const` is
+    `pointer-cast`. A global is in memory that cannot be written, and a pointer
+    to `const` may lead to an object that is not: both stay as they were, the
+    second by K-A2. Test `test/Safe/const-objects.c`.
+22. **Members that settle (§3).** A member that owns a block needs no lock
+    either, if nothing in the file changes it *or what is in the block* while
+    other threads may have the object. A use that could change the block counts
+    as a change of the member: a store through it, an argument to a parameter
+    that is not a pointer to `const`, a copy into a pointer that is not. A struct
+    with no lock of its own is shared (amendment 8) also if it is one of its
+    members that has a lock, as `struct server { int port; struct queue queue;
+    }` has. An object of such a struct is written as a whole only while no other
+    thread has it, and is not copied as a whole if a lock guards a part of it.
+    A compound literal is the function's own: `*q = (struct queue){0}` needs only
+    `q` to be unshared. Tests `test/Safe/threads-settled-owners.c`,
+    `threads-loose-structs.c`.
+23. **Structs in a header (§3, §7).** Amendments 8 and 22 were for structs of
+    the file only, since another file could change the member. Now a file assumes
+    that none does and records what it assumed; the link and `weavec check`
+    compare the files, as they do for globals (amendment 12). Records: `M`, a
+    member of a struct in a header that is read without the struct's lock; `W`, a
+    member that is changed where other threads may have the object; `L`, a struct
+    with no lock whose objects the file's threads share. `M` and `W` of one
+    member are `lock-held`, `L` and `W` of one struct `thread-share`. A file that
+    starts no thread records `W` too, for a struct with a lock, or with a member
+    that is atomic or has one: no error is its own. Test
+    `test/Driver/threads-members.c`.
+24. **An element by a local (§5).** `struct task *t = &tasks[i];`, where `t`,
+    `tasks` and `i` do not change as long as there is a `t`, is the element:
+    where the thread is started, where it is joined (`t->thread`) and between.
+    Test `test/Safe/threads-elements.c`.
+25. **Helpers that are given a node (§3, §6).** `static void unlink(struct table
+    *WEAVEC_LOCKED t, struct entry *WEAVEC_ESCAPES e)`: if one parameter is
+    `WEAVEC_LOCKED` and its struct owns objects of the type that a
+    `WEAVEC_ESCAPES` parameter points to, that one is taken to be in what the
+    lock guards. The body may then link it, and what it links to, into the
+    table. Each caller gives one that it found there while it holds the lock, or
+    one that it has for itself; another is `thread-share`. The fix for the errors
+    of a body without the annotation writes it. Test
+    `test/Safe/threads-locked-helpers.c`, `test/Convert/thread-lru.c`.
+
 ## Measured gates
 
 Measured on x86-64 Linux (LLVM 23.1.0) on 2026-12-26. The programs are plain C

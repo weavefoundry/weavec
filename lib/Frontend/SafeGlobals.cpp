@@ -412,8 +412,13 @@ public:
     return true;
   }
   bool VisitMemberExpr(clang::MemberExpr *member) {
-    if (into != nullptr)
-      into->parts.insert(member->getMemberDecl()->getCanonicalDecl());
+    if (into == nullptr)
+      return true;
+    into->parts.insert(member->getMemberDecl()->getCanonicalDecl());
+    if (const auto *field =
+            llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl()))
+      for (const clang::FieldDecl *each : readWith(*field, ast))
+        into->parts.insert(each->getCanonicalDecl());
     return true;
   }
   bool VisitCastExpr(clang::CastExpr *cast) {
@@ -1123,16 +1128,71 @@ void settleGlobals(const clang::ASTContext &ast, ThreadKinds &kinds,
 // For the link, and `weavec check`
 //===----------------------------------------------------------------------===//
 
+static std::string placeIn(const clang::ASTContext &ast,
+                           clang::SourceLocation at) {
+  const clang::PresumedLoc presumed = ast.getSourceManager().getPresumedLoc(at);
+  return presumed.isInvalid()
+             ? std::string()
+             : presumed.getFilename() +
+                   (":" + std::to_string(presumed.getLine()) + ":" +
+                    std::to_string(presumed.getColumn()));
+}
+
+void recordThreadMembers(const clang::ASTContext &ast, ThreadKinds &kinds,
+                         const ThreadFacts &facts, SafeUnit &unit) {
+  const auto nameOf = [](const clang::RecordDecl &record) {
+    if (const clang::TypedefNameDecl *alias =
+            record.getTypedefNameForAnonDecl())
+      return alias->getName().str();
+    return record.getName().str();
+  };
+  const auto subject = [&](const clang::FieldDecl &field) {
+    return "'" + field.getName().str() + "' of '" +
+           shownType(ast.getCanonicalTagType(field.getParent()), ast) + "'";
+  };
+  const auto keyOf = [&](const clang::FieldDecl &field) {
+    return nameOf(*field.getParent()) + "." + field.getName().str();
+  };
+  const clang::SourceManager &sources = ast.getSourceManager();
+  for (const auto &[field, at] : facts.changed) {
+    if (sources.isInMainFile(sources.getExpansionLoc(
+            field->getParent()->getDefinition()->getLocation())))
+      continue;
+    const clang::FieldDecl *lock =
+        kinds.lockOf(*field->getParent()->getDefinition());
+    std::string message =
+        "it is changed here, where other threads may have the object: declare "
+        "the parameter 'WEAVEC_UNSHARED' if none has it yet; otherwise ";
+    message += lock == nullptr ? "make the member '_Atomic', or give the "
+                                 "struct a lock"
+                               : "take '" + lock->getName().str() +
+                                     "' where it is read too";
+    unit.memberChanges.push_back({.subject = subject(*field),
+                                  .key = keyOf(*field),
+                                  .place = placeIn(ast, at),
+                                  .message = std::move(message)});
+  }
+  for (const auto &[field, at] : facts.unlocked)
+    unit.memberReads.push_back(
+        {.subject = subject(*field),
+         .key = keyOf(*field),
+         .place = placeIn(ast, at),
+         .message = subject(*field) + " is read without '" +
+                    kinds.lockOf(*field->getParent()->getDefinition())
+                        ->getName()
+                        .str() +
+                    "', and another file changes it"});
+  for (const auto &[record, at] : facts.loosened)
+    unit.sharedStructs.push_back({.subject = {},
+                                  .key = nameOf(*record),
+                                  .place = placeIn(ast, at),
+                                  .message = "threads share this one"});
+}
+
 void recordThreadReach(const clang::ASTContext &ast, ThreadFacts &facts,
                        SafeUnit &unit) {
-  const clang::SourceManager &sources = ast.getSourceManager();
   const auto placeOf = [&](clang::SourceLocation at) {
-    const clang::PresumedLoc presumed = sources.getPresumedLoc(at);
-    return presumed.isInvalid()
-               ? std::string()
-               : presumed.getFilename() +
-                     (":" + std::to_string(presumed.getLine()) + ":" +
-                      std::to_string(presumed.getColumn()));
+    return placeIn(ast, at);
   };
   // What `function` does that its callers' threads must not.
   const auto uses = [&](const clang::FunctionDecl *function, bool started,

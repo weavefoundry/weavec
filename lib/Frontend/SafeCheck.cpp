@@ -2572,8 +2572,15 @@ public:
     case clang::CK_BitCast:
       if (cast->getType()->isPointerType() &&
           cast->getSubExpr()->getType()->isPointerType() &&
-          !containerCasts.contains(cast))
+          !containerCasts.contains(cast)) {
+        checkConstObject(*cast);
         checkPointerCast(*cast);
+      }
+      break;
+    case clang::CK_NoOp:
+      if (cast->getType()->isPointerType() &&
+          cast->getSubExpr()->getType()->isPointerType())
+        checkConstObject(*cast);
       break;
     case clang::CK_FunctionToPointerDecay:
       checkLibraryAddress(*cast);
@@ -6293,6 +6300,65 @@ private:
     return nullptr;
   }
 
+  /// RFC 0051 §4, RFC 0067 amendment 21: a cast that would let a member, or a
+  /// local, that is declared `const` change: the compiler goes by the `const`,
+  /// and other threads read such a member with no lock. (A global is in memory
+  /// that cannot be written.)
+  void checkConstObject(const clang::CastExpr &cast) {
+    const clang::Expr *from = cast.getSubExpr();
+    if (cast.getType()->getPointeeType().isConstQualified() ||
+        !ast.getBaseElementType(from->getType()->getPointeeType())
+             .isConstQualified())
+      return;
+    const clang::Expr *place = from->IgnoreParens();
+    // (`*(char **)(const void *)&job->name`)
+    while (const auto *inner = llvm::dyn_cast<clang::CastExpr>(place)) {
+      if (inner->getCastKind() != clang::CK_NoOp &&
+          inner->getCastKind() != clang::CK_BitCast &&
+          inner->getCastKind() != clang::CK_ArrayToPointerDecay)
+        break;
+      place = inner->getSubExpr()->IgnoreParens();
+    }
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(place);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+      place = address->getSubExpr()->IgnoreParens();
+    const clang::ValueDecl *object = nullptr;
+    while (object == nullptr) {
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(place)) {
+        if (ast.getBaseElementType(member->getMemberDecl()->getType())
+                .isConstQualified())
+          object = member->getMemberDecl();
+        else if (member->isArrow())
+          return;
+        place = member->getBase()->IgnoreParens();
+      } else if (const auto *element =
+                     llvm::dyn_cast<clang::ArraySubscriptExpr>(place)) {
+        const clang::Expr *base = element->getBase()->IgnoreParenImpCasts();
+        if (!base->getType()->isArrayType())
+          return;
+        place = base;
+      } else {
+        const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(place);
+        const auto *variable =
+            named == nullptr ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+        if (variable == nullptr || !variable->hasLocalStorage() ||
+            !ast.getBaseElementType(variable->getType()).isConstQualified())
+          return;
+        object = variable;
+      }
+    }
+    const std::string name = object->getName().str();
+    report(
+        cast.getExprLoc(), rule::PointerCast,
+        "a cast removes 'const', and '" + name + "' is declared 'const'",
+        llvm::isa<clang::FieldDecl>(object)
+            ? "declare it without 'const': a member that nothing changes once "
+              "other threads have its object needs no lock; or give it its "
+              "value in the initializer of the object"
+            : "declare it without 'const'");
+  }
+
   void checkPointerCast(const clang::CastExpr &cast) {
     const clang::QualType from = cast.getSubExpr()->getType()->getPointeeType();
     const clang::QualType to = cast.getType()->getPointeeType();
@@ -7005,6 +7071,8 @@ public:
       checkTaggedUnions(ast, *function, typeReport(), &fixes());
       reportChecked(*function, before);
     }
+    if (!safe.empty())
+      recordThreadMembers(ast, threads, facts, *out);
     // RFC 0047 §7: the guarded functions, as if they were safe; what the
     // ownership rules record of a function goes to a copy of the unit.
     if (out->survey) {
