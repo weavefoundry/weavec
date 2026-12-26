@@ -1492,6 +1492,142 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     of a `std::vector` leads to it. An algorithm that fills an output
     (`std::copy`) stores nothing in the range it reads.
     (`test/Safe/cxx-copies-of-callables.cpp`)
+97. **Moving a member out of a parameter (RFC 0044 §5).** `state_ =
+    std::move(other.state_); id_ = std::exchange(other.id_, 0);`, the move
+    assignment that everybody writes, was `stale-borrow`: `other` is a borrow
+    of its caller's object, and the move of a member ended it. The parameter
+    itself names the object, which is still there, and what of it was moved is
+    known by name (`owner-moved`). Such a move now ends what points into the
+    member, and any other reference to the object, but not the parameter.
+    (`test/Safe/cxx-moved-members.cpp`)
+98. **How deep a result is (RFC 0052 §3).** What a function returned was one
+    step inside the argument it could point into. `std::span<const int>
+    row(const std::map<int, std::vector<int>> &m, int k)` points two steps in,
+    so `m[1].push_back(4)`, a change one step in, did not end it, and the span
+    was read after its vector moved: an accepted use after free. So did a
+    reference, a `std::unique_ptr` of an object with such a view in it, and a
+    reference that a callable of `std::views::transform` gave. The loans of
+    such a result (of a function of the program whose body does not say where
+    it points, of a constructor of the program, by whatever function of the
+    library it is run, and of a view that calls something) now say that they
+    may be deeper, if the root can own what the result names. A change of an
+    object in the same root, at any depth, then ends the borrow if the object
+    can own, by its type, what the borrow names: `rows[0].name += "x"` ends a
+    `std::string_view` that `nameOf(table, 1)` gave, and neither a `Row &` nor,
+    if it changes `cells`, the view. The changes that `facts` lists have their
+    types with them.
+
+    `std::as_bytes(ints)` gave a view of nothing, because bytes are no `int`: a
+    view of `std::byte` made by the library now points where its argument does.
+    (`test/Safe/cxx-results-deep.cpp`)
+99. **Calls through a pointer (RFC 0044 §6).** A call through a pointer to a
+    function had no parameters, so that nothing it was given was changed, moved
+    or asked about: `f(names); use(first);`, where `f` is a `void
+    (*)(std::vector<std::string> &)`, was accepted, and `f(names,
+    names.front())` too. A parameter is now made from the function type for
+    each argument. A call `(this->*handler)(items_.front())` is `call-alias` as
+    `clear(items_.front())` is, if the type of the member function is not
+    `const`; and the calls that `std::invoke` and what `std::mem_fn` made pass
+    on, to a pointer or a callable with one call operator, are read as these
+    calls. What such a call changes of its arguments is what its type says, not
+    everything. (`test/Safe/cxx-called-through-pointers.cpp`)
+100. **A view kept where nothing shows it (§7).** A member function that stored
+    a `std::string_view` parameter in a `std::any`, or in a `std::function` by
+    a functor or a binder that holds it, was accepted, and its callers saw
+    nothing: only a lambda that captured one was `escape`. All are now, unless
+    the parameter says `WEAVEC_ESCAPES`. With that, an object has no place for
+    a view (amendment 89) in a callable of its own: a class with a
+    `std::function` and a stream keeps nothing of the `std::string_view` its
+    handlers are given, called by name or through a pointer, where the fix was
+    to declare that the caller's string escapes.
+    (`test/Safe/cxx-kept-hidden.cpp`)
+101. **What a step of a view of a range may change (§1, §4).** A step of a loop
+    over `rows | std::views::filter(keep)` was taken to change all that the
+    view's callables reach, whatever they do: of two nested loops over views,
+    `for (const Row row : rows_of(sheet)) for (int value : row.values())`, the
+    inner one ended the outer, though each lambda reads a `const Sheet &`. The
+    callables are in the view's type, so what a step may change is now read
+    from them. What a callable *holds* it leaves as it is if what it names is
+    `const` (with nothing in it that `const` does not cover: `mutable` owners,
+    views that write, callables) or owns nothing, or if it is a lambda whose
+    body changes nothing it captured, read in the function that wrote it, once.
+    Another lambda that a lambda captured, or an object of a class with a call
+    operator that is not polymorphic, is read in the same way, by its type.
+    What it is *given* it leaves if each parameter is a value that writes
+    through nothing, or a reference to `const`. A `mutable` call operator, a
+    callable that the library erases (a `std::function`, `std::cref` of one),
+    and a range or iterator class of the program are taken to change
+    everything, as before. Globals follow §7 as before.
+
+    The other way round, a step's change was one level too deep: an iterator of
+    a view points *into* the range, and so into what the view's callables
+    captured too, so that `auto all = std::views::iota(0, 3) |
+    std::views::transform([&rows](int i) { rows.clear(); return i; });` could
+    be stepped while a reference to an element of `rows` was held, if the
+    lambda was made in a member function. What a callable holds is now changed
+    itself, not only what is in it; the views and iterators the loop steps are
+    left out, as they are the view's own.
+
+    `range | adaptor` calls nothing that the adaptor holds.
+    (`std::views::filter(f)` still counts as a call of `f`, as any function
+    given a callable does.) An error for a step nobody wrote names the loop, "a
+    step of the loop over 'all', whose callable may change 'rows'", and no
+    longer `__begin2`.
+
+    Tests: `test/Safe/cxx-view-loops.cpp`,
+    `cxx-view-loop-callables.cpp`, `cxx-view-loop-functors.cpp`,
+    `cxx-view-loop-pointers.cpp`.
+102. **`mutable` parts and the library's `const` functions (§7).** A call of a
+    `const` member function of a class with a `mutable` owner ends the caller's
+    borrows into the object. A library class has one if an element does, so
+    that `for (int next : tasks_[task].dependents) submit(shared_from_this(),
+    next);` ended where the class has a `mutable` member of its own
+    (`std::enable_shared_from_this<Run>` names `Run`), and `for (const Run &run
+    : runs)` in a `const` function ended at its own `begin()`. A `const` member
+    function of the library changes such a part only by calling a function of
+    the element's, so one that calls none (amendment 54's, those of a smart
+    pointer, and those of a class the table calls `shareable`) leaves the
+    borrows. One that compares, hashes or copies elements ends them as before.
+    Test: `test/Safe/cxx-mutable-elements.cpp`.
+103. **Functions that call each other (amendment 51).** What a function does
+    with what it is given is read from its body, and one that comes back to
+    itself again until that no longer grows. A function read on the way was
+    read anew for each path to it, and after sixteen readings nothing was known
+    of it, so in a class of functions that print a tree through one another, a
+    second `enclosed([&](Printer &self) { self.print(*node.left, own); })` was
+    `escape`, where the first of the same shape was not. Such a function is now
+    read once in each round of the one whose facts it needed, which goes on as
+    long as any of them says more than in the round before; then all of them
+    are known. The work is the number of functions times that of the rounds.
+    Test: `test/Safe/cxx-mutual-calls.cpp`.
+104. **Which classes keep callables that capture their object (amendment 83).**
+    An object that is not copied may keep a callable that captured `this`, and
+    a call of one that it keeps then changes the object. Such a class was one
+    with any lambda that captures `this`, and so a command with a
+    `std::function` given by its constructor, whose `const` function passes
+    `[this](const RowView &row) { return keep_(row); }` with a member of its
+    own, was `call-alias`: that lambda was the only one. A `const` member
+    function stores nothing in a member that is not `mutable` (and a `mutable`
+    one never keeps such a callable), so neither its lambdas nor its missing
+    body count. A copy of a `std::function` that somebody else made still
+    captures nothing of the object (RFC 0052 §5.3).
+
+    And what is passed beside such a callable may be a member that owns
+    nothing, such as a pair of numbers: it is where it was however the object
+    changes, so passing it by reference is no `call-alias`. A member that owns
+    something, and an element of one, are.
+
+    The note that proposes a parameter in place of the capture keeps the
+    object's `const` and its grammar. Test: `test/Safe/cxx-kept-by-const.cpp`.
+105. **The note on an object whose callables borrow (amendment 64's facts).**
+    `history.execute(sheet, make())`, where an observer of `sheet` adds to a
+    local, is `escape`: a function that this file does not see may copy the
+    sheet, and with it the callable, into the history, or into something that a
+    command shares. That everything named here ends before the local does not
+    show that it does not, so the rule stays. The note now also names what the
+    callable can hold where it changes the local, a
+    `std::shared_ptr<weavec::cell<int>>`, and that a function whose body the
+    file has is read. Test: `test/Safe/cxx-observed-lent.cpp`.
 
 ## Measured gates
 

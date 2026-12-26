@@ -375,7 +375,7 @@ int hole() {
   auto r = xs | std::views::transform([&v](int x) { v = K; return x; });
   std::string &s = std::get<std::string>(v);
   for (int x : r) (void)x;
-  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'operator*', which may call '__begin1', which may change what '__begin1' holds, 'v' [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before a step of the loop over 'r', whose callable may change 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace g15_transform_view
@@ -404,7 +404,7 @@ int hole() {
   auto r = xs | std::views::filter([&v](int) { v = K; return true; });
   std::string &s = std::get<std::string>(v);
   for (int x : r) (void)x;
-  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'end', which may call '__range1', which may change what '__range1' holds, 'v' [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before a step of the loop over 'r', whose callable may change 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace h01_filter_view
@@ -448,7 +448,7 @@ int hole() {
   auto r = xs | std::views::transform([&m](int x) { m.flip(); return x; });
   std::string &s = std::get<std::string>(v);
   for (int x : r) (void)x;
-  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'operator*', which may call '__begin1', which may change what '__begin1' holds, 'v' [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before a step of the loop over 'r', whose callable may change 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace h08_view2_transform
@@ -462,7 +462,7 @@ int hole() {
   std::ranges::transform_view r(xs, lam);
   std::string &s = std::get<std::string>(v);
   for (int x : r) (void)x;
-  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'operator*', which may call '__begin1', which may change what '__begin1' holds, 'v' [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before a step of the loop over 'r', whose callable may change 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace h10_transform_view_ctor
@@ -490,7 +490,7 @@ int hole() {
   void (*fp)() = flip;
   std::string &s = std::get<std::string>(g);
   fp();
-  s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which the call to a call may change [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which a call may change [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(g));
 }
 } // namespace i04_tl_fnptr_local

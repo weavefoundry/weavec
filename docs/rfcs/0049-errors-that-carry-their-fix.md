@@ -1274,6 +1274,23 @@ building it and from what the gates found. They override the body.
     loop, an observer, a tree with weak parents, a cache with statistics, a
     text adventure), changed only as their notes say, have no error and print
     what they printed; `weavec fix` alone does it for the observer.
+27. **(D5) reads what a view is made from (§3.3), and a chain of
+    `WEAVEC_ESCAPES` is judged (§6).** A spreadsheet's `RowView(const Sheet
+    &sheet, CellRange range, int row) : sheet_(&sheet)` got only the certain
+    fix, since (D5) read parameters that are pointers and members that are
+    scalars. Its `const Sheet *sheet_` is a view's as much as one that is given
+    a pointer: a parameter that is a reference counts, and a member of a class
+    that is trivially copyable (a range of cells) is as plain as its scalars.
+
+    `WEAVEC_ESCAPES` on a parameter asks for the same on those of the callers
+    that pass their own, each one certain; there, 32 edits in nine files left
+    twelve errors where there were nine. Each statement is right if what the
+    chain began with is kept, and that is what the last errors deny. So when
+    nothing is left to write and there are more errors than at first, the fixer
+    runs the rules once without what it wrote as `WEAVEC_ESCAPES` (the
+    agreements of overriding functions too), and withdraws all of it if there
+    are fewer. A chain that ends well stays, and so does one that is followed
+    by more errors of other rules, if they are there without it.
 
 ## Measured gates
 

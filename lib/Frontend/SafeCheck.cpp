@@ -1518,8 +1518,9 @@ public:
       return;
     // RFC 0047 §1.4: a C++ class's members are annotated only where one
     // declares a bound, so that a class without one compiles as before.
-    // RFC 0048 §2.1: in a fast unit every pointer and reference member is,
-    // so that a safe function believes what it loads.
+    // RFC 0048 §2.1: in a fast unit every pointer member is, so that a safe
+    // function believes what it loads (what a reference member refers to, it
+    // believes with no annotation).
     const bool cxx = ast.getLangOpts().CPlusPlus && !fast;
     // (A string member keeps its guards: amendment 17.)
     const auto counted = [&](clang::QualType type) {
@@ -1579,10 +1580,10 @@ public:
       type = array->getElementType();
       bounds.flags |= FieldBounds::Array;
     }
-    // A reference member is a pointer to one object that is never null.
-    const bool reference =
-        ast.getLangOpts().CPlusPlus && type->isReferenceType();
-    if ((!type->isPointerType() && !reference) ||
+    // (Not a reference member: Clang's annotation of one is at the object it
+    // refers to, where it would say of that object's first pointer, a vtable
+    // pointer too, what is true of the reference.)
+    if (!type->isPointerType() ||
         (cxx && ((bounds.flags & FieldBounds::Array) != 0 || !counted(type))))
       return;
     bounds.elementSize =
@@ -1590,7 +1591,7 @@ public:
     clang::FieldDecl *count = nullptr;
     bool known = true;
     // RFC 0058 §4.1: an array of owners the field points to.
-    if (type->isPointerType() && type->getPointeeType()->isPointerType() &&
+    if (type->getPointeeType()->isPointerType() &&
         llvm::any_of(annotationsOf(type->getPointeeType(), ast),
                      [](const TypeAnnotation &each) {
                        return each.name == OwnedAnnotation;
@@ -1658,8 +1659,7 @@ public:
           static_cast<std::int64_t>(objectSize(type->getPointeeType()));
     if (bounds.kind != FieldBounds::Kind::Single)
       bounds.flags &= ~FieldBounds::Position;
-    else if (type->isPointerType() &&
-             (bounds.flags & FieldBounds::Owner) == 0 &&
+    else if ((bounds.flags & FieldBounds::Owner) == 0 &&
              (isPositionType(type->getPointeeType()) ||
               endsAnother(record, *field)))
       bounds.flags |= FieldBounds::Position;

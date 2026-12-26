@@ -953,6 +953,50 @@ struct Fixer {
     return true;
   }
 
+  /// RFC 0049 amendment 27: `WEAVEC_ESCAPES` on a parameter asks for it on
+  /// those of the callers that pass their own, and each of these is certain.
+  /// Where the chain ended in more errors than the `before` there were, and
+  /// there are fewer without it, what it began with is not kept but lent, and
+  /// all of it is taken out. False if the rules could not be run.
+  bool judgeKept(std::size_t before, unsigned round,
+                 std::set<std::string> &gone, llvm::json::Array &reasons) {
+    const std::size_t with = errors().size();
+    std::set<std::string> keys;
+    for (const auto &[key, fix] : applied)
+      if (fix.aspect == "escapes" ||
+          (fix.aspect == "copy" &&
+           llvm::StringRef(fix.fact).starts_with("WEAVEC_ESCAPES")))
+        keys.insert(key);
+    if (with <= before || keys.empty() || keptJudged)
+      return true;
+    keptJudged = true;
+    const auto keptUnits = units;
+    const auto keptTexts = texts;
+    const auto keptInserted = inserted;
+    std::set<std::string> changed;
+    for (const std::string &key : keys)
+      changed.merge(takeOut(key));
+    dropIncludes(changed, round);
+    if (!save(changed) || !rerun(changed))
+      return false;
+    if (broken.empty() && errors().size() < with) {
+      for (const std::string &key : keys) {
+        withdrawn[key] = applied[key].fact;
+        applied.erase(key);
+        reasons.push_back(llvm::json::Object{{.K = "fix", .V = key},
+                                             {.K = "chain", .V = true}});
+      }
+      gone.merge(keys);
+      return true;
+    }
+    units = keptUnits;
+    texts = keptTexts;
+    inserted = keptInserted;
+    broken.clear();
+    return save(changed);
+  }
+  bool keptJudged = false;
+
   //===--------------------------------------------------------------------===//
   // Marking ready files (C5)
   //===--------------------------------------------------------------------===//
@@ -1301,6 +1345,10 @@ int runFix(llvm::ArrayRef<const char *> operands,
       if (!fixer.bounds &&
           !fixer.judgeOwners(atFirst, round, judged, gone, reasons))
         return leave(1);
+      const std::size_t owners = gone.size();
+      if (gone.empty() && !fixer.bounds &&
+          !fixer.judgeKept(before, round, gone, reasons))
+        return leave(1);
       if (gone.empty() && !fixer.bounds) {
         choices.clear();
         fixes = fixer.merge(choices, /*late=*/true);
@@ -1316,7 +1364,9 @@ int runFix(llvm::ArrayRef<const char *> operands,
                                {.K = "applied", .V = llvm::json::Array{}},
                                {.K = "withdrawn", .V = std::move(reasons)}});
         llvm::outs() << "weavec: fix: round " << round << ": "
-                     << counted(gone.size(), "owner") << " withdrawn; "
+                     << (owners != 0 ? counted(owners, "owner")
+                                     : counted(gone.size(), "annotation"))
+                     << " withdrawn; "
                      << counted(fixer.errors().size(), "error") << " after\n";
         continue;
       }

@@ -1468,6 +1468,26 @@ building it and from what the gates found. They override the body.
     is `const` (`ThreadPool *const pool_`), and a shared object with a reference
     member, which is a borrow, may keep a pointer instead.
     (`test/Safe/cxx-sent-copies.cpp`)
+40. **An object that locks its members, through a `const` path (§2, D4).**
+    Amendment 32 let `const std::unique_ptr<Slot[]> slots_` be written through
+    where a `Slot` locks its members, and RFC 0044's `owner-path` still
+    rejected `slots_[i].set(std::move(text))` in a `const` member function when
+    what the slot guards is an owner. That rule keeps the borrows that a caller
+    took by a `const` accessor, and none points past the lock into a class that
+    locks its members (§6), so it does not ask about one, as it already did not
+    where the object is reached through a `std::shared_ptr`. Only a call of the
+    object's own member functions is meant; the pointer to it, and what stands
+    beside it, are the holder's. Test: `test/Safe/cxx-locked-const.cpp`.
+41. **Containers of what may be shared (§2).** A `mutable
+    std::vector<std::atomic<int>>` behind a `std::shared_ptr<const Run>` was
+    told to be `const`, a `std::atomic`, or to be shared through the very
+    `std::shared_ptr<const Run>` it was. It is rightly not shareable: a `const`
+    function may clear the vector. The note says so, and names what is
+    accepted, a `const std::unique_ptr<std::atomic<int>[]>`. A `mutable` member
+    of an object that is shared as `const` is called that, and the note no
+    longer asks for the `const` that is there. A `std::array` has nothing but
+    its elements, so it is shareable if they are, as a built-in array is. Test:
+    `test/Safe/cxx-thread-elements.cpp`.
 
 ## Measured gates
 

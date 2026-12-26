@@ -21,8 +21,8 @@ struct P { std::string_view cur; std::vector<std::string_view> v; std::vector<st
 };
 int k(P &p) { std::string s; auto m = &P::cur; p.*m = s; return 1; } // expected-error {{a borrow of 's' is stored in 'p .* m', which outlives it [weavec-safe:escape]}}
 int l() { P p; { std::string s = "abc"; auto m = &P::cur; p.*m = s; } return p.cur.size(); } // expected-error {{'p' points into 's', whose lifetime has ended [weavec-safe:stale-borrow]}}
-int m() { P p; { std::string s = "abc"; std::invoke(&P::keep, &p, s); } return p.cur.size(); } // expected-error {{'p' was taken from 's' before the call to 'invoke', which may change what 's' owns [weavec-safe:stale-borrow]}}
-int n() { P p; { std::string s = "abc"; std::invoke(&P::keep, p, s); } return p.cur.size(); } // expected-error {{'p' was taken from 's' before the call to 'invoke', which may change what 's' owns [weavec-safe:stale-borrow]}}
+int m() { P p; { std::string s = "abc"; std::invoke(&P::keep, &p, s); } return p.cur.size(); } // expected-error {{'p' points into 's', whose lifetime has ended [weavec-safe:stale-borrow]}}
+int n() { P p; { std::string s = "abc"; std::invoke(&P::keep, p, s); } return p.cur.size(); } // expected-error {{'p' points into 's', whose lifetime has ended [weavec-safe:stale-borrow]}}
 int o() { P p; { std::string s = "abc"; std::bind(&P::keep, &p, std::placeholders::_1)(s); } return p.cur.size(); } // expected-error {{'p' was taken from 's' before the call to 'operator()', which may change what 's' owns [weavec-safe:stale-borrow]}}
 int q() { P p; { std::string s = "abc"; std::bind_front(&P::keep, &p)(s); } return p.cur.size(); } // expected-error {{'p' was taken from 's' before the call to 'operator()', which may change what 's' owns [weavec-safe:stale-borrow]}}
 struct Tokens { std::vector<std::string_view> all; std::vector<int> n;
