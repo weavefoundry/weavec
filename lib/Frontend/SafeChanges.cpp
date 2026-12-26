@@ -789,8 +789,10 @@ Origin UnfollowedChanges::Impl::callOrigin(const Body &body,
     if (!argument->getType()->isPointerType())
       return;
     Origin from = valueOrigin(body, argument, visiting);
-    if (row.entry == nullptr &&
-        result.meets(reachOf(givenPointee(argument, ast)).beyond))
+    // (Null points to nothing.)
+    if (const clang::QualType given = givenPointee(argument, ast);
+        row.entry == nullptr && !given.isNull() && !given->isFunctionType() &&
+        result.meets(reachOf(given.getUnqualifiedType()).beyond))
       from.reference = true;
     origin.add(from);
   };
