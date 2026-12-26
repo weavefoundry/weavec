@@ -2925,7 +2925,7 @@ private:
         // at it or beside it.
         const auto *hit = llvm::find_if(objects.loans, [&](const Loan &object) {
           return loan.root.overlaps(object.root) &&
-                 !(named && object.root.field != nullptr) &&
+                 (!named || object.root.field == nullptr) &&
                  (ended(loan, object, ends) ||
                   endsDeeper(loan, object, ends, type, typeOf(*variable)) ||
                   (loan.depth == object.depth &&
@@ -3132,7 +3132,7 @@ private:
         // which reads this one again as long as anything it reaches grows.)
         callees.reading.back().used =
             std::min(callees.reading.back().used, used);
-        callees.grown += grew && !(unknown && !found.known) ? 1 : 0;
+        callees.grown += grew && (!unknown || found.known) ? 1 : 0;
         callees.partly[named] = {
             .facts = found, .used = used, .at = callees.bodies};
         return found.known ? std::optional(found) : std::nullopt;
@@ -3742,9 +3742,9 @@ private:
 
   /// Amendment 101: `range | adaptor` of the library's calls none of what the
   /// adaptor holds: a step of the view it makes does.
-  [[nodiscard]] bool onlyMakesView(const Call &call) {
+  [[nodiscard]] static bool onlyMakesView(const Call &call) {
     return call.callee != nullptr && pipes(*call.callee) &&
-           llvm::none_of(call.arguments, [&](const Call::Argument &argument) {
+           llvm::none_of(call.arguments, [](const Call::Argument &argument) {
              const clang::CXXRecordDecl *record =
                  argument.expression->getType()->getAsCXXRecordDecl();
              return record != nullptr && !isLibrary(*record) &&
@@ -13729,7 +13729,13 @@ private:
           clang::QualType held = field->getType().getNonReferenceType();
           if (held->isPointerType())
             held = held->getPointeeType();
-          return CxxKinds::anyCallable(held) || kinds.holdsErased(held);
+          // (A copy of another, `[f](int i) { return f(i); }`, as itself.)
+          return kinds.holdsErased(held) ||
+                 (CxxKinds::anyCallable(held) &&
+                  (!CxxKinds::anyLambda(held) ||
+                   CxxKinds::pointerLike(field->getType()) ||
+                   !readsHeld(held,
+                              callOperators(*held->getAsCXXRecordDecl()))));
         }))
       return false;
     if (kinds.callees == nullptr)
