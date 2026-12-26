@@ -223,6 +223,8 @@ Start with the files that the rest of the program is built on and that call litt
 
 **Reference counts.** `weavec fix` finds the member that counts, and marks it and every pointer that holds a share. What it leaves is worth a look: it is often a share that is never given up. See [blocks with several owners](/guides/safe-c/ownership/#blocks-with-several-owners).
 
+**Lists from `<sys/queue.h>`.** <!-- since 0.26.0 -->`weavec fix` includes [`<weavec/queue.h>`](/guides/safe-c/ownership/#the-lists-of-sysqueueh) in its place, or in place of your own copy. The macros are the same, and the lists own their nodes.<!-- /since -->
+
 **A release through a back pointer.** Move it to a small `WEAVEC_GUARDED` function, because the rest of the file trusts it.
 
 **Functions that edit a string in place.** Give them a counted buffer. A `WEAVEC_NULL_TERMINATED` string is read only.

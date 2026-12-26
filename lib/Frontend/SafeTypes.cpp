@@ -1258,17 +1258,16 @@ static bool ofElement(const clang::Expr &place) {
 void TypeMarks::starts(clang::MemberExpr &member) {
   const auto *field = llvm::dyn_cast<clang::FieldDecl>(member.getMemberDecl());
   const std::uint64_t index = unit.startedLinks.size();
-  if (field == nullptr || !links.try_emplace(&member, index).second)
+  // (`n` of `n->link.next`)
+  clang::MemberExpr *node = nodeMember(member);
+  if (field == nullptr || node == nullptr ||
+      !links.try_emplace(&member, index).second)
     return;
-  clang::Stmt **slot = &*member.child_begin();
+  clang::Stmt **slot = &*node->child_begin();
   auto *expression = llvm::cast<clang::Expr>(*slot);
-  unit.startedLinks.push_back(
-      {.member = field->getName().str(),
-       .offset = static_cast<std::uint64_t>(
-           ast.toCharUnitsFromBits(
-                  static_cast<std::int64_t>(ast.getFieldOffset(field)))
-               .getQuantity()),
-       .released = {}});
+  unit.startedLinks.push_back({.member = field->getName().str(),
+                               .offset = linkIn(*field, ast).offset,
+                               .released = {}});
   rewrites.push_back({.node = nullptr,
                       .original = expression,
                       .replacement = call(StartsMarker, expression, index,
@@ -1317,13 +1316,9 @@ void TypeMarks::drops(clang::CallExpr &call) {
   for (const clang::FieldDecl *field : released) {
     const std::uint64_t index = unit.startedLinks.size();
     droppedLinks.emplace(std::pair(&call, field), index);
-    unit.startedLinks.push_back(
-        {.member = field->getName().str(),
-         .offset = static_cast<std::uint64_t>(
-             ast.toCharUnitsFromBits(
-                    static_cast<std::int64_t>(ast.getFieldOffset(field)))
-                 .getQuantity()),
-         .released = name});
+    unit.startedLinks.push_back({.member = linkIn(*field, ast).name,
+                                 .offset = linkIn(*field, ast).offset,
+                                 .released = name});
     compared = this->call(StartsMarker, compared, index, call.getExprLoc());
   }
   if (counted) {
@@ -1726,7 +1721,7 @@ public:
         marks.gives(*op);
       if (auto *member =
               llvm::dyn_cast<clang::MemberExpr>(op->getLHS()->IgnoreParens());
-          member != nullptr && member->isArrow() &&
+          member != nullptr && nodeMember(*member) != nullptr &&
           op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus &&
           ownerLink(*member->getMemberDecl(), ast))
         marks.starts(*member);

@@ -414,7 +414,12 @@ public:
     return putting.contains(&assign);
   }
 
+  /// What the local `next` is given, `n->next`, if that is all it ever holds.
+  [[nodiscard]] clang::Expr *savedIn(const clang::VarDecl &local) const;
+
 private:
+  /// Amendment 150: of locals with no initializer, the one value of each.
+  llvm::SmallDenseMap<const clang::VarDecl *, clang::Expr *, 4> saved;
   llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 2> links;
   llvm::SmallPtrSet<const clang::BinaryOperator *, 4> putting;
   llvm::SmallPtrSet<const clang::BinaryOperator *, 2> passing;
@@ -431,6 +436,21 @@ private:
                                             const clang::ASTContext &ast);
 [[nodiscard]] bool ownerLink(const clang::Decl &member,
                              const clang::ASTContext &ast);
+
+/// Amendment 149: `n->link` of `n->link.next`, a link in a struct within the
+/// node; `n->next` itself of `n->next`, and null where no arrow leads there.
+[[nodiscard]] const clang::MemberExpr *
+nodeMember(const clang::MemberExpr &link);
+[[nodiscard]] clang::MemberExpr *nodeMember(clang::MemberExpr &link);
+
+/// The bytes of a node before its link `link`, and how the link is named from
+/// it (`link.next`).
+struct LinkIn {
+  std::uint64_t offset = 0;
+  std::string name;
+};
+[[nodiscard]] LinkIn linkIn(const clang::FieldDecl &link,
+                            const clang::ASTContext &ast);
 
 /// Whether a `type` is an owner, or holds one in its own bytes.
 [[nodiscard]] bool ownsWithin(clang::QualType type,
@@ -616,6 +636,10 @@ struct OwnerSummaries {
   std::map<std::pair<const clang::FunctionDecl *, unsigned>,
            std::optional<OwnerMembers>>
       touched;
+  /// The same members, or, of a struct within, the member of that which it
+  /// names (`n->link.previous`).
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>, OwnerMembers>
+      touchedWithin;
   /// The members that a function of the file indexes, found when first asked
   /// for (amendment 104).
   std::optional<std::set<const clang::ValueDecl *>> indexed;

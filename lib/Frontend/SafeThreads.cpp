@@ -3332,7 +3332,7 @@ void Threads::touched(const State &state, const clang::DeclRefExpr &reference,
       if (lend.object != &variable) {
         what += " by way of '";
         what += variable.getName();
-        what += "'";
+        what += '\'';
       }
       what += lend.read ? " while a thread may still read it"
                         : " while a thread may still change it";

@@ -619,8 +619,8 @@ struct FixPlanner::Impl {
   }
 
   /// The `n` of `n * sizeof(T)`, for elements of the type `T`.
-  const clang::Expr *countOfElements(const clang::Expr &size,
-                                     clang::QualType pointee) const {
+  static const clang::Expr *countOfElements(const clang::Expr &size,
+                                            clang::QualType pointee) {
     const auto *times =
         llvm::dyn_cast<clang::BinaryOperator>(size.IgnoreParenImpCasts());
     if (times == nullptr || times->getOpcode() != clang::BO_Mul ||
@@ -2631,7 +2631,9 @@ struct FixPlanner::Impl {
     const auto link = [&](const clang::Expr *each) {
       const auto *member =
           llvm::dyn_cast<clang::MemberExpr>(each->IgnoreParenCasts());
-      return member != nullptr && variableOf(member->getBase()) == variable;
+      const clang::MemberExpr *node =
+          member == nullptr ? nullptr : nodeMember(*member);
+      return node != nullptr && variableOf(node->getBase()) == variable;
     };
     if (link(value))
       return true;
@@ -2946,8 +2948,10 @@ struct FixPlanner::Impl {
       for (const Store &store : stores) {
         const auto *member =
             llvm::dyn_cast<clang::MemberExpr>(store.value->IgnoreParenCasts());
+        const clang::MemberExpr *node =
+            member == nullptr ? nullptr : nodeMember(*member);
         const clang::VarDecl *first =
-            member == nullptr ? nullptr : variableOf(member->getBase());
+            node == nullptr ? nullptr : variableOf(node->getBase());
         if (first == nullptr ||
             llvm::none_of(values[first], [&](const clang::Expr *given) {
               return slotOf(given) == store.to;
@@ -4307,6 +4311,111 @@ struct FixPlanner::Impl {
 
   /// E7 for an error of the C++ flow, whose message names a local first:
   /// the calls that gave it a value whose callee returns one parameter.
+  /// RFC 0043 amendment 151: the lists of <sys/queue.h>, or a project's own
+  /// copy of it (`compat/queue.h`), if a file that can be changed includes it:
+  /// where its name is written.
+  std::optional<std::pair<clang::FileID, clang::SourceLocation>> systemLists;
+  bool listsSought = false;
+  void seekLists() {
+    if (std::exchange(listsSought, true) || ast.getLangOpts().CPlusPlus)
+      return;
+    for (const auto &[file, content] :
+         llvm::make_range(sources.fileinfo_begin(), sources.fileinfo_end())) {
+      const llvm::StringRef name = file.getName();
+      if (llvm::sys::path::filename(name) != "queue.h" ||
+          name.ends_with("weavec/queue.h"))
+        continue;
+      const clang::FileID id = sources.translateFile(file);
+      const clang::SourceLocation at =
+          id.isValid() ? sources.getIncludeLoc(id) : clang::SourceLocation();
+      if (at.isValid() && at.isFileID() && !sources.isInSystemHeader(at) &&
+          !sources.getFilename(at).ends_with("weavec/queue.h"))
+        systemLists = {id, at};
+    }
+  }
+
+  /// Whether `type` is a pointer to a struct that a macro of that file links
+  /// (`TAILQ_ENTRY(job) link;`).
+  [[nodiscard]] bool isListed(clang::QualType type) const {
+    const clang::RecordDecl *record =
+        type->isPointerType() ? type->getPointeeType()->getAsRecordDecl()
+                              : nullptr;
+    record = record == nullptr ? nullptr : record->getDefinition();
+    if (record == nullptr || !systemLists)
+      return false;
+    return llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+      const clang::RecordDecl *link = field->getType()->getAsRecordDecl();
+      return link != nullptr &&
+             sources.getFileID(sources.getSpellingLoc(link->getBeginLoc())) ==
+                 systemLists->first;
+    });
+  }
+
+  /// The fix of an error about the owner of a node of the system's lists,
+  /// whose links own nothing: the lists of <weavec/queue.h>.
+  std::optional<Planned> ownedLists(const RuleError &error,
+                                    const clang::FunctionDecl *function) {
+    if (function == nullptr || function->getBody() == nullptr ||
+        !llvm::StringRef(error.rule).starts_with("owner-"))
+      return std::nullopt;
+    seekLists();
+    if (!systemLists)
+      return std::nullopt;
+    const auto [before, rest] = llvm::StringRef(error.message).split('\'');
+    const llvm::StringRef name = rest.split('\'').first;
+    if (!namesNode(*function->getBody(), name) &&
+        llvm::none_of(function->parameters(), [&](const auto *parameter) {
+          return parameter->getName() == name && isListed(parameter->getType());
+        }))
+      return std::nullopt;
+    const clang::SourceLocation at = systemLists->second;
+    const auto [file, offset] = sources.getDecomposedLoc(at);
+    // (`<sys/queue.h>`, `"queue.h"`; a macro may name it too.)
+    llvm::StringRef text = sources.getBufferData(file).drop_front(offset);
+    const std::size_t end = text.find_first_of(">\"\n", 1);
+    if (end == llvm::StringRef::npos || text[end] == '\n' ||
+        (text.front() != '<' && text.front() != '"'))
+      return std::nullopt;
+    text = text.take_front(end + 1);
+    Planned planned;
+    planned.at = at;
+    planned.what = "include <weavec/queue.h> in place of " + text.str();
+    planned.insertions.emplace_back(at, "<weavec/queue.h>");
+    planned.removals.push_back(clang::CharSourceRange::getCharRange(
+        at, at.getLocWithOffset(static_cast<int>(text.size()))));
+    planned.fix = {
+        .level = "likely",
+        .declaration = path(at) + ":" +
+                       std::to_string(sources.getSpellingLineNumber(at)) + ":" +
+                       std::to_string(sources.getSpellingColumnNumber(at)),
+        .name = text.str(),
+        .aspect = "header",
+        .fact = "header",
+        .text = planned.what,
+        .evidence =
+            "its lists own their nodes, and '" + name.str() + "' is one",
+        .edits = {{.file = path(at),
+                   .offset = offset,
+                   .text = "<weavec/queue.h>",
+                   .removed = text.str()}},
+    };
+    return planned;
+  }
+
+  /// Whether a local `name` in `body` points to a node of such a list.
+  [[nodiscard]] bool namesNode(const clang::Stmt &body,
+                               llvm::StringRef name) const {
+    if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(&body))
+      for (const clang::Decl *each : declaration->decls())
+        if (const auto *local = llvm::dyn_cast<clang::VarDecl>(each);
+            local != nullptr && local->getName() == name &&
+            isListed(local->getType()))
+          return true;
+    return llvm::any_of(body.children(), [&](const clang::Stmt *child) {
+      return child != nullptr && namesNode(*child, name);
+    });
+  }
+
   std::vector<Planned> fromMessage(const RuleError &error,
                                    const clang::FunctionDecl *function,
                                    std::vector<std::string> &subjects) {
@@ -4408,8 +4517,10 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
     error.column = impl->sources.getSpellingColumnNumber(place);
   }
   std::vector<Planned> planned;
-  if (taken &&
-      impl->sources.getFileLoc(taken->at) == impl->sources.getFileLoc(at)) {
+  if (std::optional<Planned> lists = impl->ownedLists(error, function)) {
+    planned.push_back(*std::move(lists));
+  } else if (taken && impl->sources.getFileLoc(taken->at) ==
+                          impl->sources.getFileLoc(at)) {
     planned = impl->wanted(taken->want, function, error.subjects);
     if (planned.empty() && taken->want.otherwise != nullptr)
       planned = impl->wanted(*taken->want.otherwise, function, error.subjects);
@@ -4447,7 +4558,7 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
                    each.fix.aspect == "slot" || each.fix.aspect == "format" ||
                    each.fix.aspect == "argument" || each.fix.aspect == "cell" ||
                    each.fix.aspect == "test" || each.fix.aspect == "table" ||
-                   each.fix.aspect == "copies"
+                   each.fix.aspect == "header" || each.fix.aspect == "copies"
                ? each.what
                : "declare it '" + each.what + "'");
       std::set<std::string> elsewhere;

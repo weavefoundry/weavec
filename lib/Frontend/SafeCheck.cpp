@@ -725,6 +725,13 @@ static const clang::VarDecl *variableRead(const clang::Expr &value) {
                                                             : nullptr;
 }
 
+/// The variable that `lvalue` names.
+static const clang::VarDecl *variableNamed(const clang::Expr &lvalue) {
+  const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(&lvalue);
+  return named == nullptr ? nullptr
+                          : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+}
+
 Replacements::Replacements(const clang::Stmt *body,
                            const clang::ASTContext &ast) {
   using Assigns = llvm::SmallVector<const clang::BinaryOperator *, 8>;
@@ -739,20 +746,37 @@ Replacements::Replacements(const clang::Stmt *body,
     if (each == nullptr)
       continue;
     left.insert(left.end(), each->child_begin(), each->child_end());
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(each);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+      if (const clang::VarDecl *local =
+              variableNamed(*address->getSubExpr()->IgnoreParens()))
+        saved[local] = nullptr;
     const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
     if (assign == nullptr || assign->getOpcode() != clang::BO_Assign)
       continue;
+    if (const clang::VarDecl *local =
+            variableNamed(*assign->getLHS()->IgnoreParens());
+        local != nullptr && local->getType()->isPointerType()) {
+      const auto [known, first] =
+          saved.try_emplace(local, throughCasts(assign->getRHS()));
+      if (!first)
+        known->second = nullptr;
+    }
     const auto *to =
         llvm::dyn_cast<clang::MemberExpr>(assign->getLHS()->IgnoreParens());
     const auto *from =
         llvm::dyn_cast<clang::MemberExpr>(throughCasts(assign->getRHS()));
-    if (to != nullptr && from != nullptr && to->isArrow() && from->isArrow() &&
+    const clang::MemberExpr *const in =
+        to == nullptr ? nullptr : nodeMember(*to);
+    const clang::MemberExpr *const of =
+        from == nullptr ? nullptr : nodeMember(*from);
+    if (in != nullptr && of != nullptr &&
         to->getMemberDecl() == from->getMemberDecl() &&
         ownerLink(*to->getMemberDecl(), ast)) {
-      const clang::VarDecl *into = variableRead(*to->getBase());
-      const clang::VarDecl *node = variableRead(*from->getBase());
+      const clang::VarDecl *into = variableRead(*in->getBase());
+      const clang::VarDecl *node = variableRead(*of->getBase());
       if (into != nullptr && node != nullptr && into != node &&
-          llvm::isa<clang::DeclRefExpr>(from->getBase()->IgnoreParenImpCasts()))
+          llvm::isa<clang::DeclRefExpr>(of->getBase()->IgnoreParenImpCasts()))
         passes.push_back(assign);
     } else if (const clang::Expr *place = assign->getLHS()->IgnoreParens();
                !llvm::isa<clang::DeclRefExpr>(place) &&
@@ -765,9 +789,10 @@ Replacements::Replacements(const clang::Stmt *body,
     }
   }
   for (const clang::BinaryOperator *pass : passes) {
-    const auto *to =
-        llvm::cast<clang::MemberExpr>(pass->getLHS()->IgnoreParens());
-    auto *from = llvm::cast<clang::MemberExpr>(throughCasts(pass->getRHS()));
+    const clang::MemberExpr *to = nodeMember(
+        *llvm::cast<clang::MemberExpr>(pass->getLHS()->IgnoreParens()));
+    clang::MemberExpr *from = nodeMember(
+        *llvm::cast<clang::MemberExpr>(throughCasts(pass->getRHS())));
     const clang::VarDecl *into = variableRead(*to->getBase());
     const clang::VarDecl *node = variableRead(*from->getBase());
     bool replaces = false;
@@ -776,10 +801,12 @@ Replacements::Replacements(const clang::Stmt *body,
       if (variableRead(*store->getRHS()) != into)
         continue;
       // (`r->next = at->next; at->next = r;` puts one after `at`.)
-      const auto *place =
+      const auto *member =
           llvm::dyn_cast<clang::MemberExpr>(store->getLHS()->IgnoreParens());
-      const bool after = place != nullptr && place->isArrow() &&
-                         variableRead(*place->getBase()) == node;
+      const clang::MemberExpr *place =
+          member == nullptr ? nullptr : nodeMember(*member);
+      const bool after =
+          place != nullptr && variableRead(*place->getBase()) == node;
       inserts = inserts || after;
       replaces = replaces || !after;
     }
@@ -796,6 +823,16 @@ Replacements::Replacements(const clang::Stmt *body,
   }
 }
 
+clang::Expr *Replacements::savedIn(const clang::VarDecl &local) const {
+  if (!local.hasLocalStorage() || llvm::isa<clang::ParmVarDecl>(local))
+    return nullptr;
+  if (local.hasInit())
+    return const_cast<clang::Expr *>( // NOLINT(*-const-cast)
+               local.getInit())
+        ->IgnoreParenImpCasts();
+  return saved.lookup(&local);
+}
+
 clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
                               const Replacements &replaced,
                               const clang::ASTContext &ast) {
@@ -806,13 +843,13 @@ clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
     return replaced.linkOf(variableRead(*value));
   // (`struct node *next = n->next; … l->head = next;`)
   if (auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
-    if (auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
-        local != nullptr && local->hasLocalStorage() &&
-        !llvm::isa<clang::ParmVarDecl>(local) && local->hasInit())
-      value = local->getInit()->IgnoreParenImpCasts();
-  auto *link = llvm::dyn_cast<clang::MemberExpr>(value);
+    if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl()))
+      if (clang::Expr *first = replaced.savedIn(*local))
+        value = first;
+  auto *member = llvm::dyn_cast<clang::MemberExpr>(value);
+  clang::MemberExpr *link = member == nullptr ? nullptr : nodeMember(*member);
   if (assign.getOpcode() != clang::BO_Assign || link == nullptr ||
-      !link->isArrow() || !ownerLink(*link->getMemberDecl(), ast) ||
+      !ownerLink(*member->getMemberDecl(), ast) ||
       !assign.getLHS()->getType()->isPointerType() ||
       !clang::ASTContext::hasSameUnqualifiedType(
           assign.getLHS()->getType()->getPointeeType(),
@@ -826,15 +863,83 @@ clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
   return variable != nullptr && variable->hasLocalStorage() ? link : nullptr;
 }
 
+clang::MemberExpr *nodeMember(clang::MemberExpr &link) {
+  clang::MemberExpr *member = &link;
+  while (member != nullptr && !member->isArrow())
+    member =
+        llvm::dyn_cast<clang::MemberExpr>(member->getBase()->IgnoreParens());
+  return member;
+}
+
+const clang::MemberExpr *nodeMember(const clang::MemberExpr &link) {
+  const clang::MemberExpr *member = &link;
+  while (member != nullptr && !member->isArrow())
+    member =
+        llvm::dyn_cast<clang::MemberExpr>(member->getBase()->IgnoreParens());
+  return member;
+}
+
+/// Calls `visit` with each link of `node`, one in a struct within it too, its
+/// offset in bits and the names that lead to the struct it is in.
+static void eachLink(const clang::RecordDecl &node, const clang::RecordDecl &in,
+                     std::uint64_t offset, const std::string &path,
+                     const clang::ASTContext &ast, unsigned depth,
+                     llvm::function_ref<void(const clang::FieldDecl &,
+                                             std::uint64_t, std::string)>
+                         visit) {
+  for (const clang::FieldDecl *field : in.fields()) {
+    const std::uint64_t at = offset + ast.getFieldOffset(field);
+    const std::string name = path + field->getName().str();
+    const clang::QualType type = field->getType();
+    if (type->isPointerType()) {
+      const clang::RecordDecl *next = type->getPointeeType()->getAsRecordDecl();
+      if (next != nullptr &&
+          next->getCanonicalDecl() == node.getCanonicalDecl() &&
+          hasAnnotation(annotationsOf(type, ast), OwnedAnnotation))
+        visit(*field, at, name);
+      continue;
+    }
+    const clang::RecordDecl *within = type->getAsRecordDecl();
+    if (within != nullptr && within->getDefinition() != nullptr &&
+        !within->isUnion() && depth != 0)
+      eachLink(node, *within->getDefinition(), at,
+               field->isAnonymousStructOrUnion() ? path : name + ".", ast,
+               depth - 1, visit);
+  }
+}
+
+/// How deep in a node its links may be.
+constexpr unsigned LinkDepth = 2;
+
+/// The struct that `link` points to, if it is a pointer to one.
+static const clang::RecordDecl *nodeOf(const clang::FieldDecl &link) {
+  if (!link.getType()->isPointerType())
+    return nullptr;
+  const clang::RecordDecl *node =
+      link.getType()->getPointeeType()->getAsRecordDecl();
+  return node == nullptr ? nullptr : node->getDefinition();
+}
+
+LinkIn linkIn(const clang::FieldDecl &link, const clang::ASTContext &ast) {
+  LinkIn found;
+  if (const clang::RecordDecl *node = nodeOf(link))
+    eachLink(*node, *node, 0, "", ast, LinkDepth,
+             [&](const clang::FieldDecl &field, std::uint64_t offset,
+                 std::string name) {
+               if (&field == &link)
+                 found = {.offset = offset / ast.getCharWidth(),
+                          .name = std::move(name)};
+             });
+  return found;
+}
+
 bool ownerLink(const clang::Decl &member, const clang::ASTContext &ast) {
   const auto *field = llvm::dyn_cast<clang::FieldDecl>(&member);
   if (field == nullptr || !field->getType()->isPointerType())
     return false;
-  const clang::RecordDecl *next =
-      field->getType()->getPointeeType()->getAsRecordDecl();
-  return next != nullptr &&
-         next->getCanonicalDecl() == field->getParent()->getCanonicalDecl() &&
-         hasAnnotation(annotationsOf(field->getType(), ast), OwnedAnnotation);
+  // (Amendment 149: `next` of `struct { struct node *next; } link`, too.)
+  return hasAnnotation(annotationsOf(field->getType(), ast), OwnedAnnotation) &&
+         !linkIn(*field, ast).name.empty();
 }
 
 llvm::SmallVector<const clang::FieldDecl *, 2>
@@ -863,9 +968,11 @@ linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast) {
       local->getType()->getPointeeType()->getAsRecordDecl();
   if (record != nullptr && record->getDefinition() != nullptr &&
       !record->isUnion())
-    for (const clang::FieldDecl *field : record->getDefinition()->fields())
-      if (ownerLink(*field, ast))
-        links.push_back(field);
+    eachLink(*record->getDefinition(), *record->getDefinition(), 0, "", ast,
+             LinkDepth,
+             [&](const clang::FieldDecl &field, std::uint64_t, std::string) {
+               links.push_back(&field);
+             });
   return links;
 }
 

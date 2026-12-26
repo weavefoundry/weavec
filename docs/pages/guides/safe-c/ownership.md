@@ -622,6 +622,89 @@ void list_remove(struct list *l, struct node *n) {
 - To move a node to the front, as an LRU cache does, take it out and then prepend it in the same way as above.
 - A `static void detach(struct list *l, struct node *n)` may take the node out and do nothing more. The node is then its caller's, to free or to attach again. If other files call the function, let it return the node as `struct node *WEAVEC_OWNED`.
 
+<!-- since 0.26.0 -->
+
+The links may be in a struct of their own (`n->link.next`), and a node may leave while you walk the list:
+
+```c accepted
+struct task { int id, wait; struct { struct task *WEAVEC_OWNED next; struct task *prev; } link; };
+struct tasks { struct task *WEAVEC_OWNED first; };
+
+void tick(struct tasks *s) {
+  struct task *t, *next;
+  for (t = s->first; t; t = next) {
+    next = t->link.next;
+    if (--t->wait > 0)
+      continue;
+    if (next)
+      next->link.prev = t->link.prev;
+    if (t->link.prev)
+      t->link.prev->link.next = next;
+    else
+      s->first = next;
+    free(t);
+  }
+}
+```
+
+### The lists of sys/queue.h
+
+If you know the macros of `<sys/queue.h>`, include `<weavec/queue.h>` in its place. It has the same `SLIST`, `STAILQ`, `SIMPLEQ`, `LIST` and `TAILQ`, and its lists own their nodes. An insertion gives the list a node, and a removal gives it back to you:
+
+```c accepted
+#include <stdlib.h>
+#include <weavec/queue.h>
+
+struct job {
+  int id;
+  TAILQ_ENTRY(job) link;
+};
+TAILQ_HEAD(jobs, job);
+
+void submit(struct jobs *WEAVEC_ESCAPES q, int id) {
+  struct job *j = calloc(1, sizeof *j);
+  if (!j)
+    abort();
+  j->id = id;
+  TAILQ_INSERT_TAIL(q, j, link);
+}
+
+void cancel(struct jobs *q, int id) {
+  struct job *j, *next;
+  TAILQ_FOREACH_SAFE(j, q, link, next) {
+    if (j->id == id) {
+      TAILQ_REMOVE(q, j, link);
+      free(j);
+    }
+  }
+}
+```
+
+A job that you take out and forget, or free while it is in the list, does not compile:
+
+```c rejected owner-leak
+#include <stdlib.h>
+#include <weavec/queue.h>
+
+struct job {
+  int id;
+  TAILQ_ENTRY(job) link;
+};
+TAILQ_HEAD(jobs, job);
+
+void pop(struct jobs *q) {
+  struct job *j = TAILQ_FIRST(q);
+  if (j)
+    TAILQ_REMOVE(q, j, link);
+}
+```
+
+- `submit` says `WEAVEC_ESCAPES` because the last node keeps the address of the queue's own link. `weavec fix` writes it.
+- One list owns a node. If a second list only refers to nodes that another one owns, give it plain pointers of its own.
+- `weavec fix` changes the include for you where a file uses the system's header, or a copy of it.
+
+<!-- /since -->
+
 ### Trees with links to the parent
 
 `left` and `right` own the nodes below, and `parent` is a plain pointer. The usual insert and the usual rotation need nothing else:

@@ -2611,3 +2611,72 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      while it is kept, so a store through it reaches no other object, and the
      checked build reports it. Tests `test/Safe/kept-slots.c`,
      `test/Guards/kept-slot.c`, `test/Convert/queue-tail.c`.
+149. **Links in a struct of their own (amendments 24, 28, 49, 72 and 120).**
+     `n->link.next` and `n->link.prev`, where the node embeds a struct of its
+     links, were owners as others are, and none of the forms by which a node
+     enters or leaves a list knew them: a doubly linked list written so, or one
+     made by the macros of `<sys/queue.h>`, could not be. A link of a node is
+     now any owner of the node's type that the node reaches by members, with no
+     pointer between (`nodeMember`, `linkIn`), wherever an amendment above says
+     `n->next`. Two structs of links in one node are two places. The programs of
+     the measured gates were compiled again with their links moved into a struct
+     (60 of them): each has the errors it had before. Tests
+     `test/Safe/ownership-link-struct.c`, `test/Guards/link-struct.c`,
+     `test/Convert/connection-table.c`.
+150. **Taking nodes out as the list is walked (amendments 24, 28 and 29).** In
+     `for (n = s->first; n; n = next) { next = n->next; ... }`, a node that
+     leaves the list through `n->prev->next = n->next`, through `*n->at`, or
+     through a `static` function, ended `next` with it, as if the rest of the
+     list were still behind `n`.
+
+     - `next` was read from `n->next`, and no owner of that name was assigned
+       since (`BorrowState::link`). The assignment that takes `n` out gives that
+       very block to the place `n` was in, so `next` points into what that
+       place owns, and the release of `n` does not end it. If `n->next` was
+       assigned over in between, if another link of the node goes up, or if a
+       function that took `n` out left it with a link, `next` ends as before.
+     - `next` may stand for `n->next` in the assignment
+       (`n->prev->next = next;`), whether it was initialized with it or assigned
+       it once, as a macro of `<sys/queue.h>` does (`savedIn`).
+     - `*n->at = n->next`, where `n->at` is the address of the owner that holds
+       `n` (amendment 148), takes `n` out as `n->prev->next = n->next` does. The
+       program compares `*n->at` with `n` first (amendment 24): a node that
+       says it is where it is not stops the program with `owner-leak`.
+     - A node may be given to a second list at once: `next` stays with the
+       first.
+     - One local may look for a node and then hold a new one: `for (n = l->first;
+       n; n = n->next) ...; n = calloc(...); ... l->first = n; return n;`. A
+       local with no initializer starts as what it is assigned first.
+
+     Tests `test/Safe/ownership-walk-removes.c`, `test/Guards/walk-removes.c`.
+     1,250 mutants of five such programs were built and run: none that was
+     accepted frees a block twice or loses one, or uses a block through a local
+     after its release.
+151. **`<weavec/queue.h>`.** The lists of `<sys/queue.h>` are how much of C
+     keeps its objects, and its macros declare no owner. The header that comes
+     with the compiler has the same macros, for `SLIST`, `STAILQ`, `SIMPLEQ`,
+     `LIST` and `TAILQ`, with lists that own their nodes: the head owns the
+     first, each node the next, and a node that is taken out belongs to the
+     local again. Nothing in it is trusted. The macros are the program's own
+     code, and the rules read them where they are used, so a node that is
+     lost, freed in the list, used after it was freed, or put into two lists is
+     an error at that line.
+
+     Two things differ from the system's. A `TAILQ` node keeps the node before
+     it (`tqe_prev`) beside the address of the owner that holds it (`tqe_at`),
+     and the head keeps its last node: the system's `TAILQ_LAST` reads a node's
+     links as those of a head, which is no conversion that a rule can follow. A
+     program that uses only the macros does not see it. And a list says
+     nothing of nodes that it does not own; those keep the system's header.
+
+     `weavec fix` writes the include: an ownership error about a node whose
+     links a macro of `<sys/queue.h>` declared, or of a project's own
+     `queue.h`, carries `include <weavec/queue.h> in place of <sys/queue.h>` as
+     a likely fix, before any that would annotate the program (`ownedLists`).
+     Tests `test/Safe/queue.c`, `test/Guards/queue.c`,
+     `test/Guards/queue-elsewhere.c`, `test/Driver/safe-fix-lists.c`,
+     `test/Convert/system-lists.c`.
+
+     *Alternative:* rows of the library table that say the system's macros own.
+     A macro leaves no declaration to hang a row on, and its expansion differs
+     from one system to the next.
