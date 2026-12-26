@@ -201,9 +201,9 @@ struct Reference {
   llvm::SmallVector<std::pair<const clang::CXXRecordDecl *, unsigned>, 1> into;
 
   Reference() = default;
-  // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions)
+  // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions,cppcoreguidelines-explicit-constructor,misc-explicit-constructor)
   Reference(bool given) : is(given) {}
-  // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions)
+  // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions,cppcoreguidelines-explicit-constructor,misc-explicit-constructor)
   operator bool() const { return is; }
   Reference &operator|=(const Reference &other) {
     is = is || other.is;
@@ -3095,7 +3095,7 @@ private:
     llvm::SmallVector<Reached, 2> all;
     for (const Loan &loan : loans)
       if (const clang::QualType type = reachedAt(loan.root, own);
-          !type.isNull() && !(loan.root.beyond && loan.root.field == nullptr))
+          !type.isNull() && (!loan.root.beyond || loan.root.field != nullptr))
         all.push_back({.type = type, .depth = loan.depth, .root = &loan.root});
     for (const auto &[record, depth] : reference.into)
       all.push_back({.type = ast.getCanonicalTagType(record),
@@ -3748,7 +3748,7 @@ private:
   [[nodiscard]] Value givesOwn(const Flow &flow, const Call &call,
                                clang::QualType into) {
     Value given;
-    if (call.method != nullptr && CxxKinds::lendsObject(*call.method))
+    if (call.method == nullptr || CxxKinds::lendsObject(*call.method))
       return given;
     const Value object = objectOf(flow, call);
     const std::optional<MemberFacts> facts = factsOf(call);
@@ -8849,7 +8849,7 @@ private:
 
   /// RFC 0068: what else there is for a class whose objects keep pointers to
   /// one another (`Node *parent`).
-  [[nodiscard]] std::string linkedNote(clang::QualType given) const {
+  [[nodiscard]] static std::string linkedNote(clang::QualType given) {
     given = given.getNonReferenceType();
     if (given->isPointerType())
       given = given->getPointeeType();

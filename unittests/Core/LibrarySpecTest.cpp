@@ -1301,7 +1301,11 @@ static constexpr auto UnistdExpectations = std::to_array<Expectation>({
      "2147772030:int w21519:int w1074033783:int 21520:int 2147775606:int "
      "w21521:int w1074033779:int w35077:int w1074033415:int w21545:int "
      "w21525:int 21526:int 21527:int 21528:int w2147767344:int "
-     "1074025521:int"},
+     "1074025521:int "
+     "w35091:ifreq w3223349521:ifreq 35092:ifreq 2149607696:ifreq "
+     "w35093:ifreq w3223349537:ifreq w35099:ifreq w3223349541:ifreq "
+     "w35097:ifreq w3223349539:ifreq w35105:ifreq w3223349555:ifreq "
+     "w35088:ifreq w35111:ifreq w35123:ifreq"},
     {"stat", "R str, W", "int", "wrapper=stat"},
     {"fstat", "int, W", "int", "wrapper=fstat"},
     {"lstat", "R str, W", "int", "wrapper=lstat"},

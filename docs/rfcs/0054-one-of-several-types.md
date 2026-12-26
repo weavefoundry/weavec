@@ -1118,6 +1118,26 @@ building it and from what S0 and the gates found. They override the body.
     `WEAVEC_LIFETIMEBOUND`. Where the call is a statement, or its result is cast
     to `void`, no pointer is left, and the call is lent the member as any other.
     The value of a statement expression is used.
+38. **A union with no tag, in C++ too (§3).** A server could not use `epoll` in
+    Safe C++: `epoll_data_t` holds a `void *` beside its integers, and every
+    use of such a union was `union-pointer`, and `epoll_wait` into an array of
+    events `pointer-bytes`. C's rule is enough: a safe function never reads a
+    pointer from a union without a tag, so a number stored there forges
+    none. In C++ too a member that holds no pointer, owner or view is now
+    used as in any union, one that does is only assigned, and reading it is the
+    error. A union with a member that has a destructor is not used at all, as
+    before.
+
+    Bytes may be written into a union with no tag of a system header
+    (`epoll_event`, `union sigval`, `struct ifreq`), by the same reason. Not
+    into one of the program, whose type a struct elsewhere may use with a tag;
+    nor into the unions inside the C++ library's classes, which its code reads.
+
+    The note for a system header's union does not ask for a tag, which nobody can
+    add: it says to keep the objects in a table and store the index of one in
+    the widest integer member (`u64`).
+
+    `ioctl` has a contract for the requests about an interface (`struct ifreq`).
 
 ## Measured gates
 

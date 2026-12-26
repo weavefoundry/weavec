@@ -4918,4 +4918,51 @@ bool taggedMember(const clang::MemberExpr &member) {
   return unionAccess(member) != nullptr;
 }
 
+/// `record` is of a system header.
+static bool ofSystem(const clang::RecordDecl &record) {
+  return record.getASTContext().getSourceManager().isInSystemHeader(
+      record.getLocation());
+}
+
+bool untaggedUnion(const clang::RecordDecl &record) {
+  const clang::RecordDecl *definition = record.getDefinition();
+  if (definition == nullptr || !definition->isUnion())
+    return false;
+  const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(definition);
+  // (The unions inside the C++ library's classes are read by its code.)
+  return annotation(*definition, TaggedByAnnotation) == nullptr &&
+         (cxx == nullptr ||
+          (cxx->hasTrivialDestructor() &&
+           (!ofSystem(*cxx) ||
+            cxx->getEnclosingNamespaceContext()->isTranslationUnit())));
+}
+
+bool systemUnion(const clang::RecordDecl &record) {
+  return ofSystem(record) && untaggedUnion(record);
+}
+
+std::string untaggedNote(const clang::RecordDecl &record,
+                         const clang::ASTContext &ast, llvm::StringRef tag) {
+  if (!ofSystem(record))
+    return "say which field tells which member is live: 'WEAVEC_TAGGED_BY(" +
+           (tag.empty() ? std::string("<tag>") : tag.str()) +
+           ")' on the union and 'WEAVEC_WHEN(…)' on its members" +
+           (ast.getLangOpts().CPlusPlus ? ", or use a 'std::variant'" : "");
+  // (`epoll_data_t`, `union sigval`: the system gives back what the program
+  // stored.)
+  const clang::FieldDecl *widest = nullptr;
+  for (const clang::FieldDecl *field : record.getDefinition()->fields())
+    if (field->getType()->isIntegerType() &&
+        (widest == nullptr || ast.getTypeSize(field->getType()) >
+                                  ast.getTypeSize(widest->getType())))
+      widest = field;
+  return widest == nullptr
+             ? std::string("nothing in the header says which member is live: "
+                           "read it in a function that is not safe "
+                           "(WEAVEC_GUARDED)")
+             : "keep the objects in an array or a table, and store the index "
+               "of one in '" +
+                   widest->getName().str() + "', which holds no pointer";
+}
+
 } // namespace weavec::frontend

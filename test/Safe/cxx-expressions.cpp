@@ -202,7 +202,7 @@ union Either {
 };
 int unionOfScalars(Number n) { return n.i; }
 int unionOfPointer(Either e) {
-  return e.i; // expected-error {{union member 'i' shares its bytes with 'text', which holds a pointer or an owner [weavec-safe:union-pointer]}}
+  return e.text[0]; // expected-error {{reading union member 'text' may reinterpret another member's bytes as a pointer [weavec-safe:union-pointer]}}
 }
 int variant(const std::variant<int, std::string> &v) {
   return std::holds_alternative<int>(v) ? std::get<int>(v) : int(std::get<std::string>(v).size());

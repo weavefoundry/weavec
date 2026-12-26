@@ -2710,9 +2710,7 @@ public:
     report(member->getMemberLoc(), rule::UnionPointer,
            "reading union member '" + member->getMemberDecl()->getName().str() +
                "' may reinterpret another member's bytes as a pointer",
-           "say which field tells which member is live: 'WEAVEC_TAGGED_BY(" +
-               (tag.empty() ? std::string("<tag>") : tag) +
-               ")' on the union and 'WEAVEC_WHEN(…)' on its members");
+           untaggedNote(*record, ast, tag));
     return true;
   }
 

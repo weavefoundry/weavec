@@ -806,7 +806,10 @@ fcntl (int, int, ...) -> int requests(a1, w 5: flock, 6: flock, w 7: flock, \
     8: flock, 9: flock, w 36: flock, 37: flock, 38: flock);
 # TIOCGWINSZ and TIOCSWINSZ, FIONREAD, FIONBIO, TIOCGPGRP, TIOCSPGRP, TIOCOUTQ,
 # SIOCATMARK: each Linux's, then Darwin's. Then Linux's TIOCGSID, TIOCMGET,
-# TIOCMBIS, TIOCMBIC, TIOCMSET, TIOCGPTN and TIOCSPTLCK.
+# TIOCMBIS, TIOCMBIC, TIOCMSET, TIOCGPTN and TIOCSPTLCK. Then of an interface:
+# SIOCGIFFLAGS, SIOCSIFFLAGS, SIOCGIFADDR, SIOCGIFNETMASK, SIOCGIFBRDADDR and
+# SIOCGIFMTU, each Linux's, then Darwin's, and Linux's SIOCGIFNAME,
+# SIOCGIFHWADDR and SIOCGIFINDEX.
 ioctl (int, int, ...) -> int requests(a1, \
     w 0x5413: winsize, w 0x40087468: winsize, \
     0x5414: winsize, 0x80087467: winsize, \
@@ -814,7 +817,12 @@ ioctl (int, int, ...) -> int requests(a1, \
     w 0x540f: int, w 0x40047477: int, 0x5410: int, 0x80047476: int, \
     w 0x5411: int, w 0x40047473: int, w 0x8905: int, w 0x40047307: int, \
     w 0x5429: int, w 0x5415: int, 0x5416: int, 0x5417: int, 0x5418: int, \
-    w 0x80045430: int, 0x40045431: int);
+    w 0x80045430: int, 0x40045431: int, \
+    w 0x8913: ifreq, w 0xc0206911: ifreq, 0x8914: ifreq, 0x80206910: ifreq, \
+    w 0x8915: ifreq, w 0xc0206921: ifreq, w 0x891b: ifreq, \
+    w 0xc0206925: ifreq, w 0x8919: ifreq, w 0xc0206923: ifreq, \
+    w 0x8921: ifreq, w 0xc0206933: ifreq, w 0x8910: ifreq, w 0x8927: ifreq, \
+    w 0x8933: ifreq);
 openat (int, r:str, int, ...) -> int chk(__openat_2:0,1,2);
 creat (r:str, int) -> int;
 

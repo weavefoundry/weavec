@@ -392,7 +392,7 @@ struct TypeSet {
   static constexpr std::uint64_t All = ~std::uint64_t{0};
   /// RFC 0068 §1: no type, but in what a block holds: an object of an aliased
   /// class (`WeavecRtHoldsAliased` in `weavec_rt.h`).
-  static constexpr std::uint64_t HoldsAliased = std::uint64_t{1} << 63;
+  static constexpr std::uint64_t HoldsAliased = std::uint64_t{1} << 63U;
   std::uint64_t bits = 0;
   /// And the structs, not defined in this unit, of which belong here the
   /// types of the blocks they own; all that they and those blocks hold; all

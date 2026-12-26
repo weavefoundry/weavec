@@ -1067,17 +1067,19 @@ private:
           ast.getSourceManager().isInSystemHeader(callee.getLocation());
       rules.owner(within.function, within.surveyed);
       if (foreign)
-        rules.report(at, rule::ForeignCall,
-                     "a pointer is passed to '" + name +
-                         "' through '...', where no contract says what is "
-                         "done with it",
-                     asked ? "the requests with a contract take the address "
-                             "of an object of their type ('int', 'struct "
-                             "winsize', 'struct flock'); make any other in a "
-                             "function that is not safe (WEAVEC_GUARDED), "
-                             "which the audit lists"
-                           : "make the call in a function that is not safe "
-                             "(WEAVEC_GUARDED), which the audit lists");
+        rules.report(
+            at, rule::ForeignCall,
+            "a pointer is passed to '" + name +
+                "' through '...', where no contract says what is "
+                "done with it",
+            asked
+                ? "the requests with a contract take the address "
+                  "of an object of their type ('int', 'struct "
+                  "winsize', 'struct flock', 'struct ifreq'); make "
+                  "any other in a function that is not safe (WEAVEC_GUARDED), "
+                  "which the audit lists"
+                : "make the call in a function that is not safe "
+                  "(WEAVEC_GUARDED), which the audit lists");
       else
         rules.report(at, rule::Variadic,
                      "a pointer is passed to '" + name +

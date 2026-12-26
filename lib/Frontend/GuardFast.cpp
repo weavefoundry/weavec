@@ -397,7 +397,7 @@ static void announce(ModuleContext &module, llvm::Module &ir,
 /// released: what a pointer that is kept to it reads leads nowhere. (Clang says
 /// that no one reads an object after its destructor, or those of what holds
 /// it.)
-static void clearEnded(ModuleContext &module, llvm::Module &ir) {
+static void clearEnded(const ModuleContext &module, llvm::Module &ir) {
   const llvm::StringMap<std::uint64_t> &ended =
       module.options.safe->clearedAtEnd;
   if (ended.empty())

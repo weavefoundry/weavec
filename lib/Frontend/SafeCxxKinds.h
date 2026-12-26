@@ -1150,8 +1150,10 @@ public:
       if (const clang::CXXRecordDecl *record = recordIn(part))
         all.insert(record);
     };
-    for (std::size_t i = 0; i < all.size(); ++i)
-      if (switchesHere(*all[i], pointee, add))
+    // (What `add` finds is looked at too.)
+    std::size_t next = 0;
+    while (next < all.size())
+      if (switchesHere(*all[next++], pointee, add))
         return switching[key(first)] = true;
     for (const clang::CXXRecordDecl *record : all)
       switching[key(record)] = false;

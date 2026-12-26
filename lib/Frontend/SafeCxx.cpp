@@ -826,6 +826,16 @@ public:
     return true;
   }
 
+  /// `member = …`, which reads nothing of it.
+  [[nodiscard]] bool isStored(const clang::MemberExpr &member) const {
+    return llvm::any_of(
+        ast.getParents(member), [&](const clang::DynTypedNode &parent) {
+          const auto *op = parent.get<clang::BinaryOperator>();
+          return op != nullptr && op->getOpcode() == clang::BO_Assign &&
+                 op->getLHS()->IgnoreParens() == &member;
+        });
+  }
+
   bool VisitMemberExpr(clang::MemberExpr *member) {
     const auto *field =
         llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
@@ -843,9 +853,21 @@ public:
                                 !other->getType()->isPointerType());
                       }))
       return true;
+    // RFC 0054, amendment 38: with no tag, only its pointers are not read.
+    const auto pointers = [&](const clang::FieldDecl *each) {
+      return holdsPointer(each->getType()) ||
+             kinds.holdsOwners(each->getType()) || kinds.view(each->getType());
+    };
+    if (!taggedMember(*member) && untaggedUnion(*field->getParent())) {
+      if (pointers(field) && !isStored(*member))
+        error(member->getMemberLoc(), rule::UnionPointer,
+              "reading union member '" + field->getNameAsString() +
+                  "' may reinterpret another member's bytes as a pointer",
+              untaggedNote(*field->getParent(), ast, ""));
+      return true;
+    }
     for (const clang::FieldDecl *other : field->getParent()->fields())
-      if (holdsPointer(other->getType()) ||
-          kinds.holdsOwners(other->getType()) || kinds.view(other->getType())) {
+      if (pointers(other)) {
         error(member->getMemberLoc(), rule::UnionPointer,
               "union member '" + field->getNameAsString() +
                   "' shares its bytes with '" + other->getNameAsString() +
@@ -2674,9 +2696,9 @@ public:
     const clang::CXXConstructorDecl *constructor =
         constructed(made->getSubExpr());
     if (constructor == nullptr ||
-        !(keepsMade(constructor) ||
-          (safe && CxxKinds::aliased(constructor->getParent()) &&
-           !madeLets(constructor))))
+        (!keepsMade(constructor) &&
+         (!safe || !CxxKinds::aliased(constructor->getParent()) ||
+          madeLets(constructor))))
       return true;
     if (temporary(*made))
       kept({.kind = Origin::Kind::Temporary}, made->getExprLoc(),

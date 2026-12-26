@@ -81,6 +81,22 @@ taggedBy(const clang::FieldDecl &field);
 /// Whether `member` uses a member of a tagged union (its base selects one).
 [[nodiscard]] bool taggedMember(const clang::MemberExpr &member);
 
+/// RFC 0054, amendment 38: `record` is a union with no tag, of C's kind (no
+/// member with a destructor, not one of the C++ library's classes): a safe
+/// function never reads a pointer from it, so that it may use its other
+/// members.
+[[nodiscard]] bool untaggedUnion(const clang::RecordDecl &record);
+/// Amendment 38: and it is of a system header (`epoll_data_t`), so that no
+/// struct of the program has a tag for it: bytes may be written into it.
+[[nodiscard]] bool systemUnion(const clang::RecordDecl &record);
+
+/// Amendment 38: what to do about a member that `record`, such a union, does
+/// not let a safe function read: a tag, or for a system header's, which has
+/// none, an index in a member without pointers.
+[[nodiscard]] std::string untaggedNote(const clang::RecordDecl &record,
+                                       const clang::ASTContext &ast,
+                                       llvm::StringRef tag);
+
 /// §2.1: a conversion a safe function makes as a check.
 struct Conversion {
   enum class Form : std::uint8_t {

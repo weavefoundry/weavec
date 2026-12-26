@@ -106,7 +106,9 @@ static std::string boolMember(clang::QualType type,
 }
 
 /// Whether `type` is or holds a pointer (a member pointer, a function
-/// pointer): bytes written into it would forge one.
+/// pointer): bytes written into it would forge one. (Not in a
+/// system header's union, whose pointers no safe function reads: RFC 0054,
+/// amendment 38.)
 static bool holdsPointer(clang::QualType type, unsigned depth = 0) {
   if (type.isNull() || depth > 8)
     return false;
@@ -120,6 +122,8 @@ static bool holdsPointer(clang::QualType type, unsigned depth = 0) {
   if (record == nullptr || record->getDefinition() == nullptr)
     return false;
   record = record->getDefinition();
+  if (systemUnion(*record))
+    return false;
   if (const auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(record)) {
     if (cxx->isDynamicClass())
       return true;
