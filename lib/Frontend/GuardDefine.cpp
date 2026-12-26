@@ -383,7 +383,7 @@ static void lendToThreads(ModuleContext &module, llvm::Function &function) {
         !call->getType()->isIntegerTy())
       continue;
     const std::optional<core::LibraryMatch> row =
-        libraryRow(module, callee->getName(), call->arg_size());
+        libraryRow(module, libraryName(callee->getName()), call->arg_size());
     if (row && row->entry != nullptr && row->entry->thread &&
         row->entry->thread->does == core::LibThread::Does::Joins &&
         row->entry->thread->argument < call->arg_size())

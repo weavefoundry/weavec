@@ -29,7 +29,7 @@ static long ticker_stop(struct ticker *t) {
 int main(void) {
   struct ticker *t = ticker_start(100);
   if (t == NULL) return 1;
-  usleep(5000);
+  while (t->ticks == 0) usleep(100);
   puts(ticker_stop(t) > 0 ? "ticked" : "no");
   return 0;
 }

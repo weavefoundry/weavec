@@ -632,7 +632,8 @@ struct FixPlanner::Impl {
       const auto *trait = llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(
           one->IgnoreParenImpCasts());
       if (trait != nullptr && trait->getKind() == clang::UETT_SizeOf &&
-          ast.hasSameUnqualifiedType(trait->getTypeOfArgument(), pointee))
+          clang::ASTContext::hasSameUnqualifiedType(trait->getTypeOfArgument(),
+                                                    pointee))
         return other;
     }
     return nullptr;
@@ -746,11 +747,11 @@ struct FixPlanner::Impl {
            .weak = false});
       return;
     }
-    if (auto fact = admissible(argumentNamed(callee.getDefinition() == nullptr
-                                                 ? callee
-                                                 : *callee.getDefinition(),
-                                             arguments, given->name),
-                               use, target, function, given->kind))
+    const clang::FunctionDecl *defined = callee.getDefinition();
+    if (auto fact =
+            admissible(argumentNamed(defined == nullptr ? callee : *defined,
+                                     arguments, given->name),
+                       use, target, function, given->kind))
       clues.push_back({.fact = *fact,
                        .why = "'" + fact->name +
                               "' is its count in the call "

@@ -56,7 +56,11 @@ static void ring(void) {
   a->next = node_new(a, "b");
 }
 // (Not of 4 GB: a pair of small numbers can look like a pointer into that.)
-static void huge(void) { sink = malloc((size_t)1 << 22); }
+// (Several: the address of the last may be left on the stack.)
+static void huge(void) {
+  for (int i = 0; i < 4; i++)
+    sink = malloc((size_t)1 << 22);
+}
 static void ignored(void) {
   struct node *a = node_new(NULL, "a");
   a->next = node_new(a, "b");
@@ -116,7 +120,7 @@ int main(int argc, char **argv) {
 }
 
 // FEW: the output is written
-// FEW-NEXT: weavec: leak at {{.*}}leaks.c:[[#@LINE-72]]{{(:12)?}}: 3 blocks (30 bytes) of type 'char' are never released
+// FEW-NEXT: weavec: leak at {{.*}}leaks.c:[[#@LINE-76]]{{(:12)?}}: 3 blocks (30 bytes) of type 'char' are never released
 // FEW-NEXT: #0 {{.*}} in few {{.*}}leaks.c
 // FEW: weavec: summary: leak at {{.*}}leaks.c:{{.*}} in few (thread T0
 // FEW-NEXT: weavec: 3 blocks (30 bytes) leaked, from 1 place
@@ -133,7 +137,7 @@ int main(int argc, char **argv) {
 // RING: weavec: leak at {{.*}}leaks.c:{{.*}}: 1 block (16 bytes) of type 'struct node' is never released, and 3 blocks (20 bytes) that only it points to
 // RING: weavec: 4 blocks (36 bytes) leaked, from 1 place
 
-// HUGE: weavec: leak at {{.*}}: 1 block (4194304 bytes) of type 'char' is never released
+// HUGE: weavec: leak at {{.*}}: {{[34]}} blocks ({{12582912|16777216}} bytes) of type 'char' {{.*}}never released
 // HUGE: in huge
 
 // NOW: weavec: 3 blocks (30 bytes) leaked, from 1 place
