@@ -3140,7 +3140,9 @@ poolGive(void *p, unsigned form, size_t bytes,
   if (slotPools == NULL)
     return 0;
   index = *poolOf(ref.region, ref.slot);
-  if (index == 0 || !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
+  /* (0, or one whose slots wait, RFC 0068 section 1.) */
+  if (index - 1 >= PoolLimit ||
+      !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
     return 0;
   self = (ThreadCache *)cacheValue();
   if ((uintptr_t)self <= (uintptr_t)CacheGone || self->depth != 0)
@@ -3224,7 +3226,7 @@ static int flushEntry(ThreadCache *self, void *p,
     return 0;
   ref = slotOf(address);
   index = *poolOf(ref.region, ref.slot);
-  if (index == 0)
+  if (index - 1 >= PoolLimit)
     return 0;
   entry = &self->entries[index];
   if (entry->capacity == 0 || entry->count != entry->capacity)

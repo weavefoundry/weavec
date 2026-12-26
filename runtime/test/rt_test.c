@@ -1983,6 +1983,36 @@ static void testHeldRelease(void) {
   shortPathsBack(saved);
 }
 
+static void testAliasedWaits(void) {
+  /* RFC 0068 section 1: a block of a type that other objects keep pointers to
+   * is never pooled at its release: it waits, zeroed, for a sweep. (Its slot's
+   * pool has a name that is no index of an entry.) */
+  static struct __weavec_rt_type waiting = {0x0058005800580054ULL, 0, NULL, 0,
+                                            WeavecRtHoldsAliased};
+  const ShortPaths saved = shortPathsOn();
+  unsigned char *blocks[64];
+  unsigned i;
+  unsigned k;
+  for (i = 0; i < 64; ++i) {
+    blocks[i] = (unsigned char *)opaque(
+        __weavec_rt_take(40, &waiting, WeavecRtFormMalloc));
+    CHECK(blocks[i] != NULL && inArena(blocks[i]));
+    memset(blocks[i], 0x5a, 40);
+  }
+  for (i = 0; i < 64; ++i) {
+    __weavec_rt_give(blocks[i], SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+    for (k = 0; k < 40; ++k)
+      CHECK(*(volatile unsigned char *)(blocks[i] + k) == 0);
+  }
+  for (i = 0; i < 64; ++i) {
+    const void *next =
+        opaque(__weavec_rt_take(40, &waiting, WeavecRtFormMalloc));
+    for (k = 0; k < 64; ++k)
+      CHECK(next != blocks[k]);
+  }
+  shortPathsBack(saved);
+}
+
 static void testMarksLargeBlocks(void) {
   /* A block of more than eight granules is tested in words: a mark in any
    * granule of it, the last included, and none past its end. */
@@ -3449,6 +3479,7 @@ static const struct {
     {"marks-large-blocks", testMarksLargeBlocks},
     {"held-types", testHeldTypes},
     {"held-release", testHeldRelease},
+    {"aliased-waits", testAliasedWaits},
     {"marks-cleared-by-sweep", testMarksClearedBySweep},
     {"fork", testFork},
     {"fault-handler-restored", testFaultHandlerRestored},
