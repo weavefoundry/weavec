@@ -1551,7 +1551,8 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     `const` (with nothing in it that `const` does not cover: `mutable` owners,
     views that write, callables) or owns nothing, or if it is a lambda whose
     body changes nothing it captured, read in the function that wrote it, once.
-    A copy of another lambda that a lambda captured is read in the same way.
+    Another lambda that a lambda captured, or an object of a class with a call
+    operator that is not polymorphic, is read in the same way, by its type.
     What it is *given* it leaves if each parameter is a value that writes
     through nothing, or a reference to `const`. A `mutable` call operator, a
     callable that the library erases (a `std::function`, `std::cref` of one),
@@ -1574,7 +1575,8 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     longer `__begin2`.
 
     Tests: `test/Safe/cxx-view-loops.cpp`,
-    `cxx-view-loop-callables.cpp`.
+    `cxx-view-loop-callables.cpp`, `cxx-view-loop-functors.cpp`,
+    `cxx-view-loop-pointers.cpp`.
 102. **`mutable` parts and the library's `const` functions (§7).** A call of a
     `const` member function of a class with a `mutable` owner ends the caller's
     borrows into the object. A library class has one if an element does, so

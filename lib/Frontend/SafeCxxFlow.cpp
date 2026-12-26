@@ -13712,14 +13712,10 @@ private:
           return method != nullptr && (method->isConst() || method->isStatic());
         }))
       return false;
-    const auto leads = [&](clang::QualType named) {
-      return kinds.mutableOwners(named) || kinds.writesThrough(named) ||
-             kinds.holdsErased(named) || CxxKinds::anyCallable(named) ||
-             (!named.isConstQualified() && kinds.holdsOwners(named));
-    };
     llvm::SmallVector<clang::QualType, 4> named;
     if (kinds.pointees(type, named, /*all=*/true) &&
-        llvm::none_of(named, leads))
+        llvm::none_of(named,
+                      [&](clang::QualType each) { return mayChange(each); }))
       return true;
     // (`[&](const Row &row) { return row.size() > least; }`)
     const clang::CXXRecordDecl *record =
@@ -13729,13 +13725,17 @@ private:
           clang::QualType held = field->getType().getNonReferenceType();
           if (held->isPointerType())
             held = held->getPointeeType();
-          // (A copy of another, `[f](int i) { return f(i); }`, as itself.)
-          return kinds.holdsErased(held) ||
-                 (CxxKinds::anyCallable(held) &&
-                  (!CxxKinds::anyLambda(held) ||
-                   CxxKinds::pointerLike(field->getType()) ||
-                   !readsHeld(held,
-                              callOperators(*held->getAsCXXRecordDecl()))));
+          if (kinds.holdsErased(held))
+            return true;
+          if (!CxxKinds::anyCallable(held))
+            return false;
+          // (Another it calls, `[f](int i) { return f(i); }`, or an object of
+          // a class with a call operator, as itself: its type says it, unless
+          // another class may have the call.)
+          const clang::CXXRecordDecl *called = held->getAsCXXRecordDecl();
+          return called == nullptr || !called->hasDefinition() ||
+                 called->isPolymorphic() ||
+                 !readsHeld(held, callOperators(*called));
         }))
       return false;
     if (kinds.callees == nullptr)
@@ -13767,8 +13767,18 @@ private:
         return false;
       lambdaChanges(call->getBody(), changed);
     }
-    return changed.variables.empty() && changed.members.empty() &&
-           !changed.self && !changed.others;
+    return changed.members.empty() && !changed.self && !changed.others &&
+           llvm::none_of(
+               changed.variables, [&](const clang::VarDecl *variable) {
+                 return mayChange(variable->getType().getNonReferenceType());
+               });
+  }
+
+  /// What a callable names as a `named` may be changed by a call of it.
+  [[nodiscard]] bool mayChange(clang::QualType named) {
+    return kinds.mutableOwners(named) || kinds.writesThrough(named) ||
+           kinds.holdsErased(named) || CxxKinds::anyCallable(named) ||
+           (!named.isConstQualified() && kinds.holdsOwners(named));
   }
 
   /// What is passed as a `type` stays as it is.
