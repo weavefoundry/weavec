@@ -1541,6 +1541,38 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     handlers are given, called by name or through a pointer, where the fix was
     to declare that the caller's string escapes.
     (`test/Safe/cxx-kept-hidden.cpp`)
+101. **What a step of a view of a range may change (§1, §4).** A step of a loop
+    over `rows | std::views::filter(keep)` was taken to change all that the
+    view's callables reach, whatever they do: of two nested loops over views,
+    `for (const Row row : rows_of(sheet)) for (int value : row.values())`, the
+    inner one ended the outer, though each lambda reads a `const Sheet &`. The
+    callables are in the view's type, so what a step may change is now read
+    from them. What a callable *holds* it leaves as it is if what it names is
+    `const` (with nothing in it that `const` does not cover: `mutable` owners,
+    views that write, callables) or owns nothing, or if it is a lambda whose
+    body changes nothing it captured, read in the function that wrote it, once.
+    What it is *given* it leaves if each parameter is a value that writes
+    through nothing, or a reference to `const`. A `mutable` call operator, a
+    callable that the library erases (a `std::function`, `std::cref` of one),
+    and a range or iterator class of the program are taken to change
+    everything, as before. Globals follow §7 as before.
+
+    The other way round, a step's change was one level too deep: an iterator of
+    a view points *into* the range, and so into what the view's callables
+    captured too, so that `auto all = std::views::iota(0, 3) |
+    std::views::transform([&rows](int i) { rows.clear(); return i; });` could
+    be stepped while a reference to an element of `rows` was held, if the
+    lambda was made in a member function. What a callable holds is now changed
+    itself, not only what is in it; the views and iterators the loop steps are
+    left out, as they are the view's own.
+
+    `range | adaptor` calls nothing that the adaptor holds.
+    (`std::views::filter(f)` still counts as a call of `f`, as any function
+    given a callable does.) An error for a step nobody wrote names the loop, "a
+    step of the loop over 'all', whose callable may change 'rows'", and no
+    longer `__begin2`.
+
+    Tests: `test/Safe/cxx-view-loops.cpp`.
 
 ## Measured gates
 
