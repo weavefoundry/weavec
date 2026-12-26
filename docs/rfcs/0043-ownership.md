@@ -2421,3 +2421,26 @@ R is the Safe C sources with `clang -O2`; both print the same line.
 | G8 Verify | **Pass for the tests**: no `weavec.proven` in any conversion's tests in V (sds's probe of the upstream `sdscatsds(s, s)` use after free, outside its tests, reports it). The seeded bugs that compile were not run under V. |
 | G9 No change elsewhere | **Pass**: `corpus-gate.py --quick` passes, and every config of the quick set guards, proves and leaves unguarded exactly the accesses it did in RFC 0042's run (`build/corpus-quick-42.json` against `build/rfc43/corpus-quick-43.json`). The Linux build and tests (Docker, `ci-release`) pass, and so does `ci-tidy` over the new code. |
 | H1 Hygiene | **Pass with amendment 15**: library 17,487 of 17,500 lines, runtime 9,976 of 10,500. |
+
+137. **An owner stored over at once** (O3). `it->title = strdup(a); it->title =
+     strdup(b);`, where `it` borrows an element of an array, or is a reference,
+     was accepted. The dataflow does not follow what such a place holds, since a
+     store through another pointer may change it, and says nothing of what it
+     does not know. But where nothing between the two stores could have done so,
+     the first block is lost for certain, and that is `owner-leak` now
+     (`lib/Frontend/SafeRefills.cpp`).
+
+     The search starts at each store of a block (an owned call, or an owner that
+     is a local) in a member or an element that the dataflow does not follow, and
+     goes on while there is one way to go: through a block, and past a test of the
+     slot itself, where it is not null. It ends at whatever may take the block or
+     change which slot the expression names: a load of the pointer other than to
+     test it or look at its block, a store to a variable or a member that the
+     expression names, or through a pointer to anything but characters, the address
+     of one, a call that is given a pointer through which it could, and any function
+     of the program but one whose body changes no owner. A choice between two ways
+     that does not test the slot ends it as well: what the program tests there may
+     say that the slot is empty.
+
+     Found by mutating converted programs, with the leaks that RFC 0065 reports.
+     What it does not find is left to that.

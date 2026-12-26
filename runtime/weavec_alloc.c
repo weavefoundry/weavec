@@ -3730,7 +3730,14 @@ static struct weavecRtLeak *leaks;
 /* The lost block whose own are being found, or none. */
 static Lost *lostNow;
 
-/* The live block that `value` points into, or to the end of. */
+/* Whether `value` points into a block. (Not to its end: that is where the next
+ * slot begins, or the mapping above a huge block, whose address the loader may
+ * hold.) */
+static inline int pointsInto(uintptr_t value, uintptr_t base, size_t size) {
+  return value == base || value - base < size;
+}
+
+/* The live block that `value` points into. */
 static int liveBlockAt(uintptr_t value, SlotRef *ref, long *huge,
                        uintptr_t *base, size_t *size) {
   if (inArena(value)) {
@@ -3743,7 +3750,8 @@ static int liveBlockAt(uintptr_t value, SlotRef *ref, long *huge,
     word = wordOf(*ref);
     *base = ref->base;
     *size = weavecRtLiveSize(word);
-    return (word & WeavecRtWordState) == WeavecRtLive && value - *base <= *size;
+    return (word & WeavecRtWordState) == WeavecRtLive &&
+           pointsInto(value, *base, *size);
   }
   if (hugeCount == 0 || value < hugeLow || value >= hugeHigh)
     return 0;
@@ -3752,7 +3760,7 @@ static int liveBlockAt(uintptr_t value, SlotRef *ref, long *huge,
     return 0;
   *base = hugeBlocks[*huge].base;
   *size = hugeBlocks[*huge].size;
-  return value - *base <= *size;
+  return pointsInto(value, *base, *size);
 }
 
 /* Marks a live block: whether it was not marked before. */

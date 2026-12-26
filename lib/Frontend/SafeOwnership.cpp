@@ -30,6 +30,7 @@
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafePaths.h"
+#include "SafeRefills.h"
 #include "SafeTags.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
@@ -1391,6 +1392,8 @@ public:
     const llvm::scope_exit over([this] { paths = nullptr; });
     const bool settled =
         graph != nullptr && (paths != nullptr ? solveApart() : solve());
+    if (settled && summary == nullptr)
+      checkRefills();
     if (summary != nullptr)
       summary->settled = settled;
     else if (!settled)
@@ -1401,6 +1404,53 @@ public:
   }
 
 private:
+  /// The places, as they are written, whose block an error said is lost.
+  std::set<const clang::Expr *> overwritten;
+
+  /// Amendment 137: an owner in an element, or that a reference names, which
+  /// is stored over with nothing after the store before that could have taken
+  /// its block.
+  void checkRefills() {
+    // (No point in the function is being looked at any more.)
+    here = nullptr;
+    const auto fills = [this](const clang::BinaryOperator &assign) {
+      const clang::Expr *target = assign.getLHS();
+      if (!target->getType()->isPointerType())
+        return false;
+      const Located slot = placeOf(target);
+      if (!slot.owner || (slot.known && slot.named))
+        return false;
+      const Value value = classify(assign.getRHS());
+      return value.kind == Value::Kind::OwnedCall ||
+             (value.kind == Value::Kind::Load && value.place.known &&
+              value.place.named && value.place.place.path.empty() &&
+              isOwnerVariable(*value.place.place.root));
+    };
+    findRefills(
+        *graph, parents, ast,
+        {.fills = fills,
+         .leavesOwners =
+             [this](const clang::CallExpr &call) {
+               return leavesGlobals(call);
+             },
+         .same = [this](const clang::Expr *a,
+                        const clang::Expr *b) { return sameSlot(a, b); }},
+        [this](const clang::BinaryOperator &filled,
+               const clang::BinaryOperator &again) {
+          if (overwritten.contains(again.getLHS()))
+            return;
+          const std::string name = text(again.getLHS());
+          error(again.getExprLoc(), rule::OwnerLeak,
+                "'" + name +
+                    "' is assigned over while it may still own its "
+                    "block",
+                filled.getExprLoc(),
+                "'" + name +
+                    "' owns a block since here, and nothing took it: release "
+                    "it first, or drop the store that is not needed");
+        });
+  }
+
   /// Amendment 113: `T *WEAVEC_OWNED next = n->next;` takes the block at once,
   /// or borrows it until the next assignment of `n->next`, as a local with no
   /// annotation does. Either reading is one that the rules hold for: whether
@@ -12649,6 +12699,7 @@ private:
     if (!wanted)
       wanted = releaseBefore(state, place, at);
     const std::string name = text(place);
+    overwritten.insert(at);
     error(at->getExprLoc(), rule::OwnerLeak,
           "'" + name + "' " + event + " while it may still own its block",
           locationOf(state.since),

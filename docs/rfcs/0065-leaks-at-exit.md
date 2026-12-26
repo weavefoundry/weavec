@@ -85,7 +85,8 @@ The mark is another one, though. A sweep takes every live block as a root, since
 it only asks what released blocks are still referred to. Here a live block counts
 only if it is reached: the roots are scanned, a live block that a word points
 into is marked and put on a list, and the blocks on the list are scanned in turn.
-A released block is no way to reach another.
+A released block is no way to reach another, and the address just past the end of
+a block is none of its own: the next slot begins there.
 
 What is not marked is lost. Of the lost blocks only those that no other lost
 block points to are reported, each with the number of blocks and bytes that it
