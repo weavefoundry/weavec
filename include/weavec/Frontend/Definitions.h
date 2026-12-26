@@ -46,7 +46,7 @@ inline constexpr llvm::StringLiteral DefinitionsSectionMachO =
 inline constexpr llvm::StringLiteral DefinitionsSectionName = "__weavec_defs";
 inline constexpr llvm::StringLiteral DefinitionsSectionELF = ".weavec.defs";
 /// The bytes each unit's record starts with.
-inline constexpr llvm::StringLiteral DefinitionsHeader = "weavec-defs 3\n";
+inline constexpr llvm::StringLiteral DefinitionsHeader = "weavec-defs 4\n";
 /// RFC 0057 §7.3: the section that marks an image every object of which
 /// carries a record (it holds the runtime's ABI, a 32-bit integer; ELF's
 /// is a note of the owner `WeaveC`).
@@ -158,6 +158,9 @@ using UnitRecords = llvm::ArrayRef<std::pair<std::string, llvm::StringRef>>;
 using DefinedSymbol =
     llvm::function_ref<bool(llvm::StringRef symbol, llvm::StringRef name)>;
 [[nodiscard]] std::vector<LinkError> disagreements(UnitRecords records);
+/// The symbols of the functions that a unit's record says something of: those
+/// it defines, and those it declares and may call.
+[[nodiscard]] std::vector<std::string> sharedFunctions(llvm::StringRef record);
 [[nodiscard]] std::vector<LinkError> undefinedUses(UnitRecords records,
                                                    DefinedSymbol defined);
 

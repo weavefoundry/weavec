@@ -340,6 +340,16 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
     written then, with the edit in JSON. An error on a line that uses an
     annotation in a file that reads no `weavec.h` says to include it. Test
     `test/Driver/check-misplaced.c`.
+15. **A program and its libraries (§6).** The units were compared within each
+    target of the build, so a header and a source that disagree across a library
+    and the program that links it (the layout `weavec new` makes) passed the
+    check and failed the link. A database does not say what is linked with what. A
+    target is now compared together with the targets that define the functions
+    its units declare, and those with theirs. A function that two libraries
+    define ties the target to neither, and a target with a `main` is no library.
+    A bound's parameters are compared by their positions, there and at a link
+    (`weavec-defs 4`): `WEAVEC_COUNTED_BY(size)` and `WEAVEC_COUNTED_BY(count)`
+    on the same parameter are one bound. Test `test/Driver/check-targets.c`.
 
 ## Measured gates
 

@@ -525,6 +525,8 @@ void Check::linkErrors(std::vector<Finding> &all) {
   using Records = std::vector<std::pair<std::string, llvm::StringRef>>;
   std::map<std::string, Records> targets;
   std::map<std::string, unsigned> mains;
+  // The targets that define each function.
+  std::map<std::string, std::set<std::string>> definers;
   Records records;
   std::map<std::string, std::string> directories;
   bool compiled = true;
@@ -545,16 +547,51 @@ void Check::linkErrors(std::vector<Finding> &all) {
     directories[name] = each.unit->directory;
     for (const LedgerFunction &function : each.found.functions) {
       defined.insert(function.function);
+      definers[function.function].insert(each.unit->target);
       if (function.function == "main")
         ++mains[each.unit->target];
     }
-    for (const std::string &symbol : each.found.defines)
+    for (const std::string &symbol : each.found.defines) {
       defined.insert(symbol);
+      definers[symbol].insert(each.unit->target);
+    }
   }
   std::vector<LinkError> found;
+  // (A target is linked with the libraries that define what it uses, and
+  // with what those use: the build says nothing of it. Of a function that two
+  // libraries define, neither is known to be the one.)
+  const auto linked = [&](const std::string &target) {
+    std::set<std::string> with = {target};
+    std::vector<std::string> left = {target};
+    Records all;
+    while (!left.empty()) {
+      const Records &list = targets[left.back()];
+      left.pop_back();
+      for (const auto &each : list) {
+        all.push_back(each);
+        for (const std::string &symbol : sharedFunctions(each.second)) {
+          const auto definer = definers.find(symbol);
+          if (definer == definers.end() || definer->second.size() != 1)
+            continue;
+          const std::string &library = *definer->second.begin();
+          if (mains[library] == 0 && with.insert(library).second)
+            left.push_back(library);
+        }
+      }
+    }
+    return all;
+  };
+  std::set<std::string> said;
   for (const auto &[target, list] : targets)
     if (mains[target] <= 1)
-      llvm::append_range(found, disagreements(list));
+      for (LinkError &error : disagreements(linked(target))) {
+        // (Each program that uses a library finds what the library says.)
+        std::string key = error.message;
+        for (const LinkError::Note &note : error.notes)
+          key += '\n' + note.place;
+        if (said.insert(std::move(key)).second)
+          found.push_back(std::move(error));
+      }
   if (project.whole && compiled &&
       llvm::none_of(project.units,
                     [](const ProjectUnit &unit) { return unit.foreign; }))

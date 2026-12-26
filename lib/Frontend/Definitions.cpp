@@ -10,7 +10,7 @@
 // area it reads only to report a mismatch, so that a link touches little of
 // each object:
 //
-//   "weavec-defs 3\n"  u32 count  u32 string bytes  u32 flags
+//   "weavec-defs 4\n"  u32 count  u32 string bytes  u32 flags
 //   count entries of 40 bytes, little-endian:
 //     u8 kind, 3 bytes of zero, u32 name, u64 key, u64 hash, u32 place,
 //     u32 description, u32 users, 4 bytes of zero
@@ -122,13 +122,17 @@ std::string mixedRecord() {
   return record;
 }
 
-/// The WeaveC annotations of a type, as text.
-static std::string annotationText(clang::QualType type,
-                                  const clang::ASTContext &ast) {
+/// The WeaveC annotations of a type, as text; the parameters of a function by
+/// what `names` calls them.
+static std::string
+annotationText(clang::QualType type, const clang::ASTContext &ast,
+               const llvm::StringMap<std::string> &names = {}) {
   // (`WEAVEC_OWNED WEAVEC_ESCAPES`, in either order.)
   std::set<std::string> each;
   for (const TypeAnnotation &annotation : annotationsOf(type, ast))
-    each.insert((annotation.name + "(" + annotation.argument + ")").str());
+    each.insert((annotation.name + "(" +
+                 renamed(annotation.argument, names).value_or("") + ")")
+                    .str());
   return llvm::join(each, "");
 }
 
@@ -466,10 +470,16 @@ private:
     text += function.isVariadic() ? "...)" : ")";
     if (function.isNoReturn())
       text += " noreturn";
-    text += annotationText(function.getReturnType(), ast);
+    // (`size` in the header and `count` in the definition are one bound.)
+    llvm::StringMap<std::string> places;
+    for (const clang::ParmVarDecl *parameter : function.parameters())
+      if (!parameter->getName().empty())
+        places[parameter->getName()] =
+            "$" + llvm::utostr(parameter->getFunctionScopeIndex());
+    text += annotationText(function.getReturnType(), ast, places);
     text += attributeText(function);
     for (const clang::ParmVarDecl *parameter : function.parameters())
-      text += "|" + annotationText(parameter->getType(), ast) +
+      text += "|" + annotationText(parameter->getType(), ast, places) +
               attributeText(*parameter) +
               // (A caller that does not see it takes the result to point
               // elsewhere, and keeps a local it gave in its own frame.)
@@ -1081,6 +1091,16 @@ static std::vector<Records> readUnits(UnitRecords records) {
     std::ignore = readRecords(records[i].second, 0, each[i]);
   }
   return each;
+}
+
+std::vector<std::string> sharedFunctions(llvm::StringRef record) {
+  Records records;
+  std::ignore = readRecords(record, 0, records);
+  std::vector<std::string> names;
+  for (const Recorded &entry : records.entries)
+    if (entry.kind == 'F')
+      names.push_back(entry.text(entry.name).str());
+  return names;
 }
 
 std::vector<LinkError> disagreements(UnitRecords records) {
