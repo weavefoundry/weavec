@@ -1686,7 +1686,7 @@ static int createThread(pthread_t *thread, const pthread_attr_t *attributes,
   if ((void *)start == MAP_FAILED) {
     /* (Nothing would say when it ends.) */
     weavecRtGiveBack(given);
-    __weavec_rt_lent(0);
+    __weavec_rt_lent(EAGAIN, 0);
     return next(thread, attributes, routine, argument);
   }
   start->routine = routine;

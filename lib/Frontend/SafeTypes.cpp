@@ -1524,6 +1524,57 @@ void TypeMarks::asks(const clang::DeclRefExpr &name, const std::string &text) {
     unit.aloneUses[at->second] = {.text = text, .asked = true};
 }
 
+static bool startsThread(const clang::Stmt &statement) {
+  if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&statement)) {
+    const core::LibraryMatch row = rowOf(*call);
+    if (row.entry != nullptr && row.entry->spawn)
+      return true;
+  }
+  return llvm::any_of(statement.children(), [](const clang::Stmt *child) {
+    return child != nullptr && startsThread(*child);
+  });
+}
+
+void TypeMarks::parts(clang::Stmt &statement) {
+  // (Before the marks are around them.)
+  for (clang::Stmt *child : statement.children())
+    if (child != nullptr)
+      parts(*child);
+  if (auto *call = llvm::dyn_cast<clang::CallExpr>(&statement)) {
+    const auto children = call->children();
+    unsigned index = 0;
+    for (clang::Stmt *&child :
+         llvm::make_range(std::next(children.begin()), children.end())) {
+      auto *pointer = llvm::cast<clang::Expr>(child);
+      const clang::QualType type = pointer->IgnoreParenImpCasts()->getType();
+      const auto *record = type->isPointerType()
+                               ? type->getPointeeType()->getAsRecordDecl()
+                               : nullptr;
+      if (record != nullptr && record->isCompleteDefinition() &&
+          llvm::any_of(record->fields(), [](const clang::FieldDecl *field) {
+            return field->getType()->isPointerType();
+          })) {
+        lentCalls.try_emplace({call, index}, unit.lentParts.size());
+        rewrites.push_back({.node = nullptr,
+                            .original = pointer,
+                            .replacement = this->call(PartsMarker, pointer,
+                                                      unit.lentParts.size(),
+                                                      pointer->getExprLoc()),
+                            .slot = &child});
+        rewrites.back().apply();
+        unit.lentParts.emplace_back();
+      }
+      ++index;
+    }
+  }
+}
+
+void TypeMarks::apart(const SafeUnit::Lent &lent) {
+  if (const auto at = lentCalls.find({lent.call, lent.index});
+      at != lentCalls.end())
+    unit.lentParts[at->second] = lent.parts;
+}
+
 void TypeMarks::around(clang::CallExpr &call, std::uint64_t index) {
   kept(&*call.child_begin(), index);
 }
@@ -3057,8 +3108,11 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
     if (allocationCall(*cast->getSubExpr()))
       memory(*cast, SafeUnit::Memory::Kind::Untyped, {});
   UntypedMemory(*this, ast, passed).TraverseStmt(function.getBody());
-  if (!ast.getLangOpts().CPlusPlus)
+  if (!ast.getLangOpts().CPlusPlus) {
+    if (startsThread(*function.getBody()))
+      parts(*function.getBody());
     globals(*function.getBody());
+  }
 }
 
 void TypeMarks::arrivalsOf(clang::FunctionDecl &function) {

@@ -60,6 +60,127 @@ bool sharedByAll(const clang::VarDecl &variable, ThreadKinds &kinds,
          (type.isConstQualified() && kinds.frozen(type));
 }
 
+namespace {
+/// §5: what each pointer of the file is copied to, and which are indexed.
+class IndexFinder {
+public:
+  explicit IndexFinder(const clang::ASTContext &ast) : ast(ast) {}
+
+  void visit(const clang::Stmt *statement) {
+    if (statement == nullptr)
+      return;
+    if (const auto *element =
+            llvm::dyn_cast<clang::ArraySubscriptExpr>(statement)) {
+      indexes(element->getBase(), element);
+    } else if (const auto *unary =
+                   llvm::dyn_cast<clang::UnaryOperator>(statement)) {
+      if (unary->isIncrementDecrementOp() && unary->getType()->isPointerType())
+        indexes(unary->getSubExpr(), unary);
+    } else if (const auto *binary =
+                   llvm::dyn_cast<clang::BinaryOperator>(statement)) {
+      const bool points = binary->getType()->isPointerType();
+      if (points &&
+          (binary->isAdditiveOp() || binary->isCompoundAssignmentOp()))
+        indexes(binary->getLHS()->getType()->isPointerType() ? binary->getLHS()
+                                                             : binary->getRHS(),
+                binary);
+      else if (points && binary->getOpcode() == clang::BO_Assign)
+        copies(binary->getRHS(), named(binary->getLHS()));
+    } else if (const auto *declared =
+                   llvm::dyn_cast<clang::DeclStmt>(statement)) {
+      for (const clang::Decl *each : declared->decls())
+        if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
+            variable != nullptr && variable->getInit() != nullptr &&
+            variable->getType()->isPointerType())
+          copies(variable->getInit(), variable);
+    } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
+      visitCall(*call);
+    }
+    for (const clang::Stmt *child : statement->children())
+      visit(child);
+  }
+
+  /// The pointers that are indexed, or copied to one that is.
+  llvm::DenseMap<const clang::ValueDecl *, const clang::Expr *> found() && {
+    for (bool more = true; more;) {
+      more = false;
+      for (const auto &[from, to, at] : copied)
+        if (indexed.contains(to) && indexed.try_emplace(from, at).second)
+          more = true;
+    }
+    return std::move(indexed);
+  }
+
+private:
+  const clang::ASTContext &ast;
+  llvm::DenseMap<const clang::ValueDecl *, const clang::Expr *> indexed;
+  struct Copy {
+    const clang::ValueDecl *from = nullptr;
+    const clang::ValueDecl *to = nullptr;
+    const clang::Expr *at = nullptr;
+  };
+  std::vector<Copy> copied;
+
+  /// The variable or member that the pointer is.
+  static const clang::ValueDecl *named(const clang::Expr *pointer) {
+    pointer = pointer->IgnoreParenCasts();
+    const clang::ValueDecl *declaration = nullptr;
+    if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(pointer))
+      declaration = reference->getDecl();
+    else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(pointer))
+      declaration = member->getMemberDecl();
+    if (declaration == nullptr || !declaration->getType()->isPointerType())
+      return nullptr;
+    return llvm::cast<clang::ValueDecl>(declaration->getCanonicalDecl());
+  }
+
+  void indexes(const clang::Expr *pointer, const clang::Expr *at) {
+    if (const clang::ValueDecl *which = named(pointer))
+      indexed.try_emplace(which, at);
+  }
+
+  void copies(const clang::Expr *value, const clang::ValueDecl *into) {
+    const clang::ValueDecl *from = named(value);
+    if (from != nullptr && into != nullptr)
+      copied.push_back(
+          {.from = from,
+           .to = llvm::cast<clang::ValueDecl>(into->getCanonicalDecl()),
+           .at = value});
+  }
+
+  void visitCall(const clang::CallExpr &call) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    const bool library = rowOf(call).entry != nullptr;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const clang::Expr *given = call.getArg(i);
+      if (!given->getType()->isPointerType() || named(given) == nullptr)
+        continue;
+      const clang::FunctionDecl *definition =
+          callee == nullptr ? nullptr : callee->getDefinition();
+      if (definition != nullptr && i < definition->getNumParams())
+        copies(given, definition->getParamDecl(i));
+      // (A library function reads as many as it is told; one of another file
+      // may.)
+      if (library || definition == nullptr || i >= definition->getNumParams() ||
+          llvm::any_of(annotationsOf(callee->getParamDecl(i)->getType(), ast),
+                       [](const TypeAnnotation &each) {
+                         return !each.argument.empty();
+                       }))
+        indexes(given, given);
+    }
+  }
+};
+} // namespace
+
+llvm::DenseMap<const clang::ValueDecl *, const clang::Expr *>
+findIndexed(const std::vector<const clang::FunctionDecl *> &functions,
+            const clang::ASTContext &ast) {
+  IndexFinder finder(ast);
+  for (const clang::FunctionDecl *function : functions)
+    finder.visit(function->getBody());
+  return std::move(finder).found();
+}
+
 bool onlyReads(const clang::FunctionDecl &started,
                const clang::ASTContext &ast) {
   const clang::FunctionDecl *body = started.getDefinition();

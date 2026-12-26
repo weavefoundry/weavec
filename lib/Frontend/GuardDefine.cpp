@@ -368,7 +368,13 @@ static void zeroLarge(const ModuleContext &module, llvm::Function &function) {
 static void lendToThreads(ModuleContext &module, llvm::Function &function) {
   if (!module.options.safe->startsThreads)
     return;
-  std::vector<std::pair<llvm::CallInst *, llvm::Value *>> starts;
+  struct Start {
+    llvm::CallInst *call = nullptr;
+    llvm::Value *object = nullptr;
+    llvm::Value *handle = nullptr;
+  };
+  std::vector<Start> starts;
+  std::vector<std::pair<llvm::CallInst *, llvm::Value *>> joins;
   for (llvm::Instruction &instruction : llvm::instructions(function)) {
     auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
     const llvm::Function *callee =
@@ -378,8 +384,14 @@ static void lendToThreads(ModuleContext &module, llvm::Function &function) {
       continue;
     const std::optional<core::LibraryMatch> row =
         libraryRow(module, callee->getName(), call->arg_size());
+    if (row && row->entry != nullptr && row->entry->thread &&
+        row->entry->thread->does == core::LibThread::Does::Joins &&
+        row->entry->thread->argument < call->arg_size())
+      joins.emplace_back(call,
+                         call->getArgOperand(row->entry->thread->argument));
     if (!row || row->entry == nullptr || !row->entry->spawn ||
         row->entry->spawn->function >= call->arg_size() ||
+        row->entry->spawn->handle >= call->arg_size() ||
         row->entry->spawn->argument >= call->arg_size())
       continue;
     const llvm::Value *runs =
@@ -387,21 +399,40 @@ static void lendToThreads(ModuleContext &module, llvm::Function &function) {
     const bool borrows =
         llvm::isa<llvm::Function>(runs) &&
         module.options.safe->threadBorrows.contains(runs->getName());
-    starts.emplace_back(
-        call, borrows ? call->getArgOperand(row->entry->spawn->argument)
-                      : llvm::ConstantPointerNull::get(module.ptr));
+    starts.push_back(
+        {.call = call,
+         .object = borrows ? call->getArgOperand(row->entry->spawn->argument)
+                           : llvm::ConstantPointerNull::get(module.ptr),
+         .handle = call->getArgOperand(row->entry->spawn->handle)});
   }
   llvm::Type *none = llvm::Type::getVoidTy(module.context);
-  for (const auto &[call, object] : starts) {
+  llvm::Type *word = module.layout.getIntPtrType(module.context);
+  // (Whether the call did it, and the thread's handle.)
+  const auto tell = [&](const char *entry, llvm::CallInst &call,
+                        const auto &handleOf) {
+    llvm::IRBuilder<> after(call.getNextNode());
+    after.SetCurrentDebugLocation(call.getDebugLoc());
+    llvm::Value *handle = handleOf(after);
+    after.CreateCall(
+        module.module.getOrInsertFunction(entry, none, module.i32, word),
+        {after.CreateSExtOrTrunc(&call, module.i32),
+         handle->getType()->isPointerTy()
+             ? after.CreatePtrToInt(handle, word)
+             : after.CreateZExtOrTrunc(handle, word)});
+  };
+  for (const auto &[call, handle] : joins)
+    if (handle->getType()->isIntOrPtrTy())
+      tell("__weavec_rt_joined", *call,
+           [&](llvm::IRBuilder<> &) -> llvm::Value * { return handle; });
+  for (const auto &[call, object, handle] : starts) {
     llvm::IRBuilder<> before(call);
     before.CreateCall(
         module.module.getOrInsertFunction("__weavec_rt_lend", none, module.ptr),
         {object});
-    llvm::IRBuilder<> after(call->getNextNode());
-    after.SetCurrentDebugLocation(call->getDebugLoc());
-    after.CreateCall(
-        module.module.getOrInsertFunction("__weavec_rt_lent", none, module.i32),
-        {after.CreateSExtOrTrunc(call, module.i32)});
+    tell("__weavec_rt_lent", *call,
+         [&](llvm::IRBuilder<> &after) -> llvm::Value * {
+           return after.CreateLoad(word, handle);
+         });
   }
 }
 

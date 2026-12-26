@@ -23,6 +23,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Analysis/CFG.h"
@@ -277,6 +278,26 @@ std::optional<ThreadKinds::Stays> ThreadKinds::stays(clang::QualType type,
   return stays(type, types, seen);
 }
 
+std::vector<ThreadKinds::Stays> ThreadKinds::staying(clang::QualType type) {
+  std::vector<Stays> all;
+  const clang::RecordDecl *record = definitionOf(type);
+  Types types;
+  owns(type, types);
+  if (record == nullptr ||
+      ast.getSourceManager().isInSystemHeader(record->getLocation())) {
+    if (const std::optional<Stays> found = stays(type, types))
+      all.push_back(*found);
+    return all;
+  }
+  for (const clang::FieldDecl *field : record->fields())
+    if (std::optional<Stays> found = stays(field->getType(), types)) {
+      if (found->field == nullptr)
+        found->field = field;
+      all.push_back(*found);
+    }
+  return all;
+}
+
 std::optional<ThreadKinds::Stays>
 ThreadKinds::stays(clang::QualType type,
                    const llvm::SmallPtrSetImpl<const clang::Type *> &own,
@@ -396,6 +417,8 @@ struct Name {
   bool owned = true;
   /// It is reached through what the pointer `root` points to.
   bool behind = false;
+  /// Asked for by the caller: any element will do, whose index is not named.
+  bool anyElement = false;
 };
 
 /// The object that `field` of `object` is in.
@@ -415,6 +438,35 @@ struct Behind {
   bool operator==(const Behind &) const = default;
 };
 
+/// A pointer that the function puts somewhere (§5): the memory at `to`, as the
+/// place `from` leads to it. Both are keys without the elements' indexes, for
+/// the whole of the function.
+struct Link {
+  const clang::VarDecl *holder = nullptr;
+  std::string from;
+  const clang::VarDecl *root = nullptr;
+  /// Empty: it is not known what that is.
+  std::string to;
+  /// The member of `holder` that has the pointer; null: `holder` is it.
+  const clang::FieldDecl *member = nullptr;
+  /// The memory can be changed through it.
+  bool writes = false;
+  /// It owns the block.
+  bool owner = false;
+  /// A lock guards the place that the pointer was read from.
+  bool guarded = false;
+};
+
+/// What the function does with memory where it names something that leads
+/// there.
+enum class Touch : std::uint8_t {
+  No,
+  Reads,
+  Changes,
+  /// A call is given a struct with a pointer to it.
+  Passed,
+};
+
 /// Which element of an array a thread was lent, by a loop's counter.
 enum class Slot : std::uint8_t { Whole, Current, Earlier };
 
@@ -422,8 +474,20 @@ struct Lend {
   const clang::VarDecl *object = nullptr;
   /// The function keeps off it; else it is safe to share.
   bool alone = false;
-  /// Only read by the thread (what the lent struct points to).
+  /// Not the object but what a member of the lent struct leads to, by its key;
+  /// `object` is where that begins.
+  std::string key;
+  /// Only read by the thread, through that member.
   bool read = false;
+  /// What the member says of its bound holds for the thread too: the program
+  /// compares it with what others have.
+  bool bounded = false;
+  /// The struct owns the block.
+  bool owner = false;
+  /// The lent struct.
+  const clang::VarDecl *holder = nullptr;
+  /// The pointers that lead elsewhere since.
+  std::set<const clang::VarDecl *> elsewhere;
   /// Only read by the thread, which is given it.
   bool lookedAt = false;
   const clang::CallExpr *by = nullptr;
@@ -460,6 +524,8 @@ struct State {
   std::map<const clang::VarDecl *, const clang::VarDecl *> heldBy;
   std::map<const clang::VarDecl *, Behind> behind;
   std::vector<Lend> lends;
+  /// The last value that each local pointer was given.
+  std::map<const clang::VarDecl *, const clang::Expr *> pointers;
   /// The variables that hold the result of a call that takes a lock or starts
   /// a thread.
   std::map<const clang::VarDecl *, const clang::CallExpr *> results;
@@ -504,7 +570,9 @@ private:
   std::set<std::pair<unsigned, std::string>> reported;
   /// The handles that each loop joins.
   llvm::DenseMap<const clang::Stmt *, std::set<std::string>> joinedBy;
-  std::map<const clang::VarDecl *, std::set<const clang::VarDecl *>> pointedBy;
+  std::optional<std::vector<Link>> links;
+  /// The block that each local is declared in.
+  llvm::DenseMap<const clang::VarDecl *, const clang::Stmt *> blockOf;
 
   void error(clang::SourceLocation at, llvm::StringRef rule,
              const std::string &message, clang::SourceLocation noteAt,
@@ -542,6 +610,8 @@ private:
 
   /// The text of an index, as a key.
   [[nodiscard]] bool index(const clang::Expr *e, Name &name) const {
+    if (name.anyElement)
+      return true;
     if (const auto value = constant(e)) {
       name.key += "[" + std::to_string(*value) + "]";
       return true;
@@ -652,9 +722,10 @@ private:
     return true;
   }
 
-  [[nodiscard]] std::optional<Name>
-  pointeeName(const clang::Expr *pointer) const {
+  [[nodiscard]] std::optional<Name> pointeeName(const clang::Expr *pointer,
+                                                bool anyElement = false) const {
     Name name;
+    name.anyElement = anyElement;
     if (!pointee(pointer, name))
       return std::nullopt;
     return name;
@@ -898,8 +969,33 @@ private:
              const clang::Stmt *scope);
   static void unlend(State &state,
                      llvm::function_ref<bool(const Lend &)> which);
-  [[nodiscard]] const std::set<const clang::VarDecl *> &
-  readBy(const clang::VarDecl &lent);
+  const std::vector<Link> &linksOf();
+  [[nodiscard]] bool readsGuarded(const clang::Expr *value) const;
+  void addLinks(std::vector<Link> &into, const clang::VarDecl &holder,
+                const std::string &from, clang::QualType type,
+                const clang::FieldDecl *member, const clang::Expr *value) const;
+  [[nodiscard]] std::vector<Link> leadsTo(const std::string &from);
+  [[nodiscard]] std::vector<std::pair<const clang::VarDecl *, std::string>>
+  aliasesOf(const std::string &key);
+  [[nodiscard]] std::optional<SafeUnit::LentPart>
+  partIn(const clang::FieldDecl &field) const;
+  [[nodiscard]] bool isLentToo(const clang::VarDecl &lent,
+                               const clang::FieldDecl &field);
+  void lendParts(State &state, const Lend &whole, const clang::Expr *argument,
+                 unsigned index);
+  void compareParts(const clang::CallExpr &call, unsigned index,
+                    const clang::RecordDecl &record, bool starts);
+  [[nodiscard]] Touch touch(const clang::DeclRefExpr &reference,
+                            const std::string &path) const;
+  void touched(const State &state, const clang::DeclRefExpr &reference,
+               const clang::VarDecl &variable);
+  [[nodiscard]] bool passesPart(const clang::DeclRefExpr &reference,
+                                const Lend &lend);
+  [[nodiscard]] bool leadsThere(const Lend &lend,
+                                const clang::VarDecl &variable,
+                                const clang::Expr *value);
+  void leadsElsewhere(State &state, const clang::VarDecl &variable,
+                      const clang::Expr *value);
   void lentUse(const State &state, const clang::DeclRefExpr &reference,
                const clang::VarDecl &variable);
   void checkStruct(const clang::FieldDecl &lock, clang::SourceLocation at);
@@ -1044,7 +1140,7 @@ bool Threads::meet(State &into, const State &from, bool first) {
     // (The loan of one call: the state that says less.)
     const auto same = llvm::find_if(into.lends, [&](const Lend &each) {
       return each.by == lend.by && each.object == lend.object &&
-             each.read == lend.read && each.slot == lend.slot;
+             each.key == lend.key && each.slot == lend.slot;
     });
     if (same == into.lends.end()) {
       into.lends.push_back(lend);
@@ -1052,6 +1148,9 @@ bool Threads::meet(State &into, const State &from, bool first) {
     }
     if (same->joined != lend.joined)
       same->joined = nullptr;
+    std::erase_if(same->elsewhere, [&](const clang::VarDecl *each) {
+      return !lend.elsewhere.contains(each);
+    });
     same->again |= lend.again;
   }
   for (auto it = into.results.begin(); it != into.results.end();) {
@@ -1060,6 +1159,10 @@ bool Threads::meet(State &into, const State &from, bool first) {
              ? std::next(it)
              : into.results.erase(it);
   }
+  std::erase_if(into.pointers, [&](const auto &each) {
+    const auto other = from.pointers.find(each.first);
+    return other == from.pointers.end() || other->second != each.second;
+  });
   for (const auto &[handle, thread] : from.running) {
     const auto [at, added] = into.running.try_emplace(handle, thread);
     if (!added)
@@ -1592,21 +1695,19 @@ bool Threads::isElsewhere(const Lend &lend, const clang::Expr &whole) const {
 void Threads::lentUse(const State &state, const clang::DeclRefExpr &reference,
                       const clang::VarDecl &variable) {
   for (const Lend &lend : state.lends) {
-    if (lend.object != &variable || (!lend.alone && !lend.read))
+    if (lend.object != &variable || !lend.key.empty() || !lend.alone)
       continue;
-    if (!lend.read && isJoined(reference, lend))
+    if (isJoined(reference, lend))
       continue;
     const clang::Expr *whole = around(&reference);
-    const bool reads = lend.read || lend.lookedAt;
-    if (!lend.read) {
-      if (variable.getType()->isPointerType() && onlyTested(&reference))
-        continue;
-      if (isElsewhere(lend, *whole))
-        continue;
-      // (`pthread_create(&other, NULL, worker, &options)`)
-      if (lend.lookedAt && isLookedAt(*whole))
-        continue;
-    }
+    const bool reads = lend.lookedAt;
+    if (variable.getType()->isPointerType() && onlyTested(&reference))
+      continue;
+    if (isElsewhere(lend, *whole))
+      continue;
+    // (`pthread_create(&other, NULL, worker, &options)`)
+    if (lend.lookedAt && isLookedAt(*whole))
+      continue;
     // (Read by both: only a change is one.)
     if (reads) {
       bool changes = writes(&reference);
@@ -1621,7 +1722,7 @@ void Threads::lentUse(const State &state, const clang::DeclRefExpr &reference,
         continue;
     }
     const std::string name = variable.getName().str();
-    if (!lend.read && loosened(variable))
+    if (loosened(variable))
       return;
     error(reference.getExprLoc(), rule::ThreadLent,
           reads ? "'" + name + "' is changed while a thread may still read it"
@@ -1633,6 +1734,7 @@ void Threads::lentUse(const State &state, const clang::DeclRefExpr &reference,
                   "thread before this");
     return;
   }
+  touched(state, reference, variable);
 }
 
 /// `place`, or its address, is given to a thread that only reads it.
@@ -2056,6 +2158,7 @@ void Threads::assigned(State &state, const clang::VarDecl &variable,
     }
   }
   changed(state, variable, /*stepped=*/false);
+  leadsElsewhere(state, variable, value);
   if (variable.getType()->isPointerType()) {
     state.alone.erase(&variable);
     state.own.erase(&variable);
@@ -2224,7 +2327,7 @@ void Threads::lockCall(State &state, const clang::CallExpr &call,
       return;
     }
     for (const Lend &lend : state.lends)
-      if (lend.handle == handle && !lend.read &&
+      if (lend.handle == handle && lend.key.empty() &&
           (lend.alone || !lend.object->getType()->isPointerType())) {
         error(call.getExprLoc(), rule::ThreadLent,
               "'" + lend.object->getName().str() +
@@ -2452,11 +2555,19 @@ void Threads::start(State &state, const clang::CallExpr &call,
   const std::optional<Name> object = pointeeName(argument);
   const bool shares = kinds.shareable(pointee);
   const clang::RecordDecl *record = definitionOf(pointee);
-  if (!shares || (record != nullptr && kinds.isLoose(*record)))
-    if (const std::optional<ThreadKinds::Stays> stays = kinds.stays(pointee)) {
-      cannotGo(*stays);
+  if (!shares || (record != nullptr && kinds.isLoose(*record))) {
+    const auto stays = kinds.staying(pointee);
+    for (const ThreadKinds::Stays &each : stays) {
+      // (What it points to is lent as well: §5.)
+      if (!gives && object && object->root != nullptr &&
+          each.field != nullptr && each.field->getParent() == record &&
+          each.field->getType()->isPointerType() &&
+          isLentToo(*object->root, *each.field))
+        continue;
+      cannotGo(each);
       return;
     }
+  }
   if (gives)
     return;
   const clang::VarDecl *root = object ? object->root : nullptr;
@@ -2535,7 +2646,7 @@ void Threads::start(State &state, const clang::CallExpr &call,
     if (holder == root)
       state.alone.erase(held);
   const auto have = llvm::find_if(state.lends, [&](const Lend &each) {
-    return each.by == &call && each.object == root && !each.read &&
+    return each.by == &call && each.object == root && each.key.empty() &&
            each.slot == lend.slot;
   });
   lend.again = have != state.lends.end();
@@ -2543,84 +2654,655 @@ void Threads::start(State &state, const clang::CallExpr &call,
     *have = lend;
   else
     state.lends.push_back(lend);
-  // What the lent struct points to, as the function filled it, is read.
   if (!shares)
-    for (const clang::VarDecl *pointed : readBy(*root))
-      if (pointed != root) {
-        Lend read = lend;
-        read.object = pointed;
-        read.alone = false;
-        read.returns = false;
-        read.read = true;
-        if (!llvm::is_contained(state.lends, read))
-          state.lends.push_back(read);
-      }
+    lendParts(state, lend, argument, spawn.argument);
 }
 
-/// The locals whose address, or whose value if they are pointers, the function
-/// puts in a member of `lent`.
-const std::set<const clang::VarDecl *> &
-Threads::readBy(const clang::VarDecl &lent) {
-  const auto [found, first] = pointedBy.try_emplace(&lent);
-  std::set<const clang::VarDecl *> &into = found->second;
-  if (!first)
-    return into;
-  const auto values = [&](const clang::Expr *value, const auto &self) -> void {
+//===----------------------------------------------------------------------===//
+// What a lent struct points to
+//===----------------------------------------------------------------------===//
+
+/// A key without the indexes of elements.
+static std::string pathOf(llvm::StringRef key) {
+  std::string path;
+  unsigned depth = 0;
+  for (const char each : key) {
+    depth += each == '[' ? 1 : 0;
+    if (depth == 0)
+      path += each;
+    depth -= each == ']' ? 1 : 0;
+  }
+  return path;
+}
+
+/// The place `inner` is `outer`, or a part of it.
+static bool within(llvm::StringRef inner, llvm::StringRef outer) {
+  return inner.consume_front(outer) &&
+         (inner.empty() || !llvm::isAlnum(inner.front()));
+}
+
+static bool related(llvm::StringRef a, llvm::StringRef b) {
+  return within(a, b) || within(b, a);
+}
+
+/// Whether `value` is in, or was read from, a struct that has a lock.
+bool Threads::readsGuarded(const clang::Expr *value) const {
+  for (;;) {
     value = strip(value);
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(value)) {
+      const auto *field =
+          llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+      if (field != nullptr && kinds.lockOf(*field->getParent()) != nullptr)
+        return true;
+      value = member->getBase();
+    } else if (const auto *element =
+                   llvm::dyn_cast<clang::ArraySubscriptExpr>(value)) {
+      value = element->getBase();
+    } else if (const auto *unary =
+                   llvm::dyn_cast<clang::UnaryOperator>(value)) {
+      value = unary->getSubExpr();
+    } else if (const auto *binary =
+                   llvm::dyn_cast<clang::BinaryOperator>(value);
+               binary != nullptr && binary->isAdditiveOp()) {
+      value = binary->getLHS()->getType()->isPointerType() ? binary->getLHS()
+                                                           : binary->getRHS();
+    } else {
+      return false;
+    }
+  }
+}
+
+/// The pointers that `value`, of the type `type`, puts in the place `from`.
+void Threads::addLinks(std::vector<Link> &into, const clang::VarDecl &holder,
+                       const std::string &from, clang::QualType type,
+                       const clang::FieldDecl *member,
+                       const clang::Expr *value) const {
+  value = strip(value);
+  if (const auto *choice =
+          llvm::dyn_cast<clang::AbstractConditionalOperator>(value)) {
+    addLinks(into, holder, from, type, member, choice->getTrueExpr());
+    addLinks(into, holder, from, type, member, choice->getFalseExpr());
+    return;
+  }
+  if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(value)) {
+    addLinks(into, holder, from, type, member, literal->getInitializer());
+    return;
+  }
+  if (const clang::ArrayType *array = ast.getAsArrayType(type)) {
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(value))
+      for (const clang::Expr *each : list->inits())
+        addLinks(into, holder, from, array->getElementType(), member, each);
+    return;
+  }
+  if (const clang::RecordDecl *record = definitionOf(type)) {
     if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(value)) {
       if (list->isSyntacticForm() && list->getSemanticForm() != nullptr)
         list = list->getSemanticForm();
-      // (What a member owns was moved there.)
-      const clang::RecordDecl *record = definitionOf(list->getType());
+      if (record->isUnion())
+        return;
       unsigned at = 0;
-      for (const clang::Expr *each : list->inits()) {
-        const clang::FieldDecl *field =
-            record == nullptr || record->isUnion() ||
-                    at >= record->getNumFields()
-                ? nullptr
-                : *std::next(record->field_begin(), at);
-        ++at;
-        if (field == nullptr || !saysOwner(field->getType(), ast))
-          self(each, self);
-      }
+      for (const clang::FieldDecl *field : record->fields())
+        if (!field->isUnnamedBitField() && at < list->getNumInits())
+          addLinks(into, holder, from + "." + keyOf(field), field->getType(),
+                   field, list->getInit(at++));
       return;
     }
-    if (const auto *literal =
-            llvm::dyn_cast<clang::CompoundLiteralExpr>(value)) {
-      self(literal->getInitializer(), self);
-      return;
-    }
-    if (!value->getType()->isPointerType() && !value->getType()->isArrayType())
-      return;
-    if (const std::optional<Name> object = pointeeName(value);
-        object && isLocal(object->root) &&
-        !kinds.shareable(object->root->getType()->isPointerType()
-                             ? object->root->getType()->getPointeeType()
-                             : object->root->getType()))
-      into.insert(object->root);
-  };
-  const auto walk = [&](const clang::Stmt *statement,
-                        const auto &self) -> void {
+    // (A copy: each of its pointers leads where the other's does.)
+    Name other;
+    other.anyElement = true;
+    const bool named = place(value, other) && other.root != nullptr;
+    const std::string source = named ? pathOf(other.key) : std::string();
+    for (const clang::FieldDecl *field : record->fields())
+      if (field->getType()->isPointerType() &&
+          !field->getType()->isFunctionPointerType())
+        into.push_back(
+            {.holder = &holder,
+             .from = from + "." + keyOf(field) + "*",
+             .root = other.root,
+             .to = named ? source + "." + keyOf(field) + "*" : std::string(),
+             .member = field,
+             .writes = !field->getType()->getPointeeType().isConstQualified(),
+             .owner = saysOwner(field->getType(), ast),
+             .guarded =
+                 readsGuarded(value) || kinds.lockOf(*record) != nullptr});
+    return;
+  }
+  if (!type->isPointerType() || type->isFunctionPointerType() ||
+      isNull(value, ast) || llvm::isa<clang::StringLiteral>(value) ||
+      llvm::isa<clang::ImplicitValueInitExpr>(value))
+    return;
+  Link link{.holder = &holder,
+            .from = from + "*",
+            .root = nullptr,
+            .to = {},
+            .member = member,
+            .writes = !type->getPointeeType().isConstQualified(),
+            .owner = saysOwner(type, ast),
+            .guarded = readsGuarded(value)};
+  if (const auto *call = llvm::dyn_cast<clang::CallExpr>(value)) {
+    bool found = false;
+    for (unsigned i = 0; i < call->getNumArgs(); ++i)
+      if (call->getArg(i)->getType()->isPointerType() &&
+          resultPointsInto(*call, i))
+        if (const auto object = pointeeName(call->getArg(i), true);
+            object && object->root != nullptr) {
+          link.root = object->root;
+          link.to = pathOf(object->key);
+          into.push_back(link);
+          found = true;
+        }
+    if (!found)
+      into.push_back(link);
+    return;
+  }
+  if (const auto object = pointeeName(value, true);
+      object && object->root != nullptr) {
+    link.root = object->root;
+    link.to = pathOf(object->key);
+  }
+  into.push_back(link);
+}
+
+/// Every pointer that the function puts in a local, or in what one leads to.
+const std::vector<Link> &Threads::linksOf() {
+  if (links)
+    return *links;
+  links.emplace();
+  llvm::SmallVector<const clang::Stmt *, 32> left = {function.getBody()};
+  while (!left.empty()) {
+    const clang::Stmt *statement = left.pop_back_val();
     if (statement == nullptr)
-      return;
+      continue;
     if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(statement)) {
       for (const clang::Decl *each : declared->decls())
-        if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
-            variable == &lent && variable->hasInit())
-          values(variable->getInit(), values);
+        if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each)) {
+          blockOf[variable] = parents->getParent(declared);
+          if (variable->hasInit())
+            addLinks(*links, *variable, keyOf(variable), variable->getType(),
+                     nullptr, variable->getInit());
+        }
     } else if (const auto *assign =
                    llvm::dyn_cast<clang::BinaryOperator>(statement);
                assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+      const clang::Expr *place = strip(assign->getLHS());
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(place);
       Name to;
-      if (place(assign->getLHS(), to) && to.root == &lent &&
-          !saysOwner(assign->getLHS()->getType(), ast))
-        values(assign->getRHS(), values);
+      to.anyElement = true;
+      if (this->place(place, to) && to.root != nullptr)
+        addLinks(*links, *to.root, pathOf(to.key), place->getType(),
+                 member == nullptr ? nullptr
+                                   : llvm::dyn_cast<clang::FieldDecl>(
+                                         member->getMemberDecl()),
+                 assign->getRHS());
     }
-    for (const clang::Stmt *child : statement->children())
-      self(child, self);
+    llvm::append_range(left, statement->children());
+  }
+  return *links;
+}
+
+/// What the pointers in the place `from` lead to, at any distance.
+std::vector<Link> Threads::leadsTo(const std::string &from) {
+  std::vector<Link> found;
+  const auto add = [&](const std::string &path, const Link *by) {
+    for (const Link &link : linksOf()) {
+      if (link.to.empty() || !within(link.from, path) || link.to == path ||
+          llvm::any_of(found,
+                       [&](const Link &each) { return each.to == link.to; }))
+        continue;
+      Link next = link;
+      // (The same memory by another name.)
+      if (by != nullptr && link.from == path) {
+        next.member = by->member;
+        next.writes = by->writes;
+        next.owner = by->owner;
+      }
+      found.push_back(std::move(next));
+    }
   };
-  walk(function.getBody(), walk);
-  return into;
+  add(from, nullptr);
+  for (std::size_t i = 0; i < found.size() && found.size() < 64; ++i) {
+    const Link by = found[i];
+    add(by.to, &by);
+  }
+  return found;
+}
+
+/// The names in the function that lead to the memory at `key`, or into it.
+std::vector<std::pair<const clang::VarDecl *, std::string>>
+Threads::aliasesOf(const std::string &key) {
+  std::vector<std::pair<const clang::VarDecl *, std::string>> found = {
+      {nullptr, key}};
+  for (std::size_t i = 0; i < found.size() && found.size() < 64; ++i) {
+    const std::string path = found[i].second;
+    for (const Link &link : linksOf()) {
+      if (link.to.empty() || !related(link.to, path))
+        continue;
+      std::string alias = link.from;
+      if (llvm::StringRef rest = path; rest.consume_front(link.to))
+        alias += rest.str();
+      if (llvm::none_of(found,
+                        [&](const auto &each) { return each.second == alias; }))
+        found.emplace_back(link.holder, std::move(alias));
+    }
+  }
+  return found;
+}
+
+/// The bound that `field` declares, as the program compares it.
+std::optional<SafeUnit::LentPart>
+Threads::partIn(const clang::FieldDecl &field) const {
+  const clang::QualType type = field.getType();
+  const clang::RecordDecl *record = field.getParent();
+  if (!type->isPointerType() || type->isFunctionPointerType() ||
+      saysOwner(type, ast) || record->isUnion())
+    return std::nullopt;
+  const clang::ASTRecordLayout &layout = ast.getASTRecordLayout(record);
+  const auto offsetOf = [&](const clang::FieldDecl &each) {
+    return layout.getFieldOffset(each.getFieldIndex()) / 8;
+  };
+  const clang::QualType pointee = type->getPointeeType();
+  SafeUnit::LentPart part;
+  part.name = field.getName().str();
+  part.offset = offsetOf(field);
+  part.writes = !pointee.isConstQualified();
+  part.constant = 1;
+  part.elementSize = pointee->isIncompleteType() || pointee->isFunctionType()
+                         ? 0
+                         : static_cast<std::uint64_t>(
+                               ast.getTypeSizeInChars(pointee).getQuantity());
+  bool declared = false;
+  for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
+    const llvm::StringRef name = annotation.name;
+    const bool sized =
+        name == SizedByAnnotation || name == SizedByOrNullAnnotation;
+    const bool ended = name == EndedByAnnotation;
+    if (!sized && !ended && name != CountedByAnnotation &&
+        name != CountedByOrNullAnnotation)
+      continue;
+    declared = true;
+    if (sized || ended)
+      part.elementSize = 1;
+    if (!llvm::StringRef(annotation.argument).getAsInteger(0, part.constant))
+      continue;
+    const auto count =
+        llvm::find_if(record->fields(), [&](const clang::FieldDecl *each) {
+          return each->getName() == annotation.argument && !each->isBitField();
+        });
+    if (count == record->field_end())
+      return std::nullopt;
+    const clang::QualType counted = count->getType();
+    if (ended ? !counted->isPointerType() : !counted->isIntegerType())
+      return std::nullopt;
+    part.countOffset = static_cast<std::int64_t>(offsetOf(**count));
+    part.countWidth =
+        static_cast<unsigned>(ast.getTypeSizeInChars(counted).getQuantity());
+    part.countSigned = counted->isSignedIntegerType();
+    part.ended = ended;
+  }
+  if (part.elementSize == 0 ||
+      (!declared && facts.indexed.contains(field.getCanonicalDecl())))
+    return std::nullopt;
+  return part;
+}
+
+/// Every pointer that the function puts in `field` of `lent` leads to an
+/// object that it knows: that is lent too.
+bool Threads::isLentToo(const clang::VarDecl &lent,
+                        const clang::FieldDecl &field) {
+  bool some = false;
+  for (const Link &link : linksOf()) {
+    if (link.holder != &lent || link.member == nullptr ||
+        link.member->getCanonicalDecl() != field.getCanonicalDecl())
+      continue;
+    // (Another thread may take the lock, and change what it guards.)
+    if (link.to.empty() || link.root == &lent || link.guarded)
+      return false;
+    // (Any function may name a global of the file.)
+    if (!isLocal(link.root) &&
+        !(link.root->isStaticLocal() && (mine || function.isMain())))
+      return false;
+    some = true;
+  }
+  return some;
+}
+
+/// §5: what the lent struct points to, as the function filled it, is lent too:
+/// each member's memory for as far as it says, to read or to change.
+void Threads::lendParts(State &state, const Lend &whole,
+                        const clang::Expr *argument, unsigned index) {
+  const clang::VarDecl &holder = *whole.object;
+  std::string from = keyOf(&holder);
+  if (holder.getType()->isPointerType())
+    from += '*';
+  const clang::RecordDecl *record =
+      definitionOf(argument->getType()->isPointerType()
+                       ? argument->getType()->getPointeeType()
+                       : ast.getBaseElementType(argument->getType()));
+  const std::vector<Link> targets = leadsTo(from);
+  std::vector<Lend> made;
+  for (const Link &target : targets) {
+    if (target.root == &holder)
+      continue;
+    clang::QualType type = target.member == nullptr ? target.root->getType()
+                                                    : target.member->getType();
+    type = type->isPointerType() ? type->getPointeeType()
+                                 : ast.getBaseElementType(type);
+    if (kinds.shareable(type))
+      continue;
+    const std::optional<SafeUnit::LentPart> part =
+        target.member != nullptr && target.member->getParent() == record
+            ? partIn(*target.member)
+            : std::nullopt;
+    Lend lend = whole;
+    lend.object = target.root;
+    lend.holder = &holder;
+    lend.key = target.to;
+    lend.alone = false;
+    lend.returns = false;
+    lend.read = !target.writes;
+    lend.bounded = part.has_value();
+    lend.owner = target.owner;
+    for (const Lend &other : state.lends) {
+      if (other.key.empty() || (other.read && lend.read) ||
+          (other.bounded && lend.bounded) ||
+          other.elsewhere.contains(target.root) ||
+          llvm::none_of(aliasesOf(other.key), [&](const auto &alias) {
+            return related(alias.second, lend.key);
+          }))
+        continue;
+      const std::string name = target.root->getName().str();
+      std::optional<Want> want;
+      if (target.member != nullptr && !lend.bounded)
+        if (const clang::Expr *indexed =
+                facts.indexed.lookup(target.member->getCanonicalDecl())) {
+          Want fix;
+          fix.kind = Want::Kind::Bound;
+          fix.declaration = target.member;
+          fix.expression = indexed;
+          want = std::move(fix);
+        }
+      const std::string member =
+          target.member == nullptr ? "it" : target.member->getNameAsString();
+      error(whole.by->getExprLoc(), rule::ThreadLent,
+            "the thread is given '" + name + "' to " +
+                (lend.read ? "read, and another may still change it"
+                           : "change, and another may still use it"),
+            other.by->getExprLoc(),
+            "started here: join that thread before this; or give each its own "
+            "part, and say how much that is: 'WEAVEC_COUNTED_BY(n)' on '" +
+                member + "', where 'n' is another member",
+            std::move(want));
+      break;
+    }
+    made.push_back(std::move(lend));
+  }
+  for (Lend &lend : made) {
+    // (`q = other;` before this)
+    for (const auto &[pointer, value] : state.pointers)
+      if (pointer != lend.object && !leadsThere(lend, *pointer, value))
+        lend.elsewhere.insert(pointer);
+    const auto have = llvm::find_if(state.lends, [&](const Lend &each) {
+      return each.by == lend.by && each.object == lend.object &&
+             each.key == lend.key && each.slot == lend.slot;
+    });
+    if (have != state.lends.end())
+      *have = std::move(lend);
+    else
+      state.lends.push_back(std::move(lend));
+  }
+  if (record != nullptr && !made.empty())
+    compareParts(*whole.by, index, *record, /*starts=*/true);
+}
+
+/// The program compares the parts that argument `index` of `call`, a pointer
+/// to a `record`, says it has with those of the threads that run.
+void Threads::compareParts(const clang::CallExpr &call, unsigned index,
+                           const clang::RecordDecl &record, bool starts) {
+
+  if (!emit || unit == nullptr)
+    return;
+  SafeUnit::LentParts parts;
+  parts.starts = starts;
+  for (const clang::FieldDecl *field : record.fields())
+    if (field->getType()->isPointerType() &&
+        !kinds.shareable(field->getType()->getPointeeType()))
+      if (std::optional<SafeUnit::LentPart> part = partIn(*field))
+        parts.parts.push_back(std::move(*part));
+
+  if (!parts.parts.empty())
+    unit->lent.push_back({.call = &call, .index = index, .parts = parts});
+}
+
+/// What the function does, where it names something that leads to the memory at
+/// `path`, with that memory.
+Touch Threads::touch(const clang::DeclRefExpr &reference,
+                     const std::string &path) const {
+  const clang::Expr *at = &reference;
+  // (A pointer into something, or the place itself.)
+  bool pointer = false;
+  const auto name = [&]() -> std::string {
+    Name found;
+    found.anyElement = true;
+    if (pointer ? pointee(at, found) : place(at->IgnoreParens(), found))
+      return pathOf(found.key);
+    return path;
+  };
+  for (unsigned step = 0; step < 64; ++step) {
+    const clang::Stmt *parent = parents->getParent(at);
+    if (parent == nullptr)
+      return Touch::No;
+    if (const auto *paren = llvm::dyn_cast<clang::ParenExpr>(parent)) {
+      at = paren;
+      continue;
+    }
+    if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(parent)) {
+      const bool toPointer = cast->getType()->isPointerType();
+      if (!pointer && cast->getCastKind() != clang::CK_ArrayToPointerDecay &&
+          (within(name(), path) || !toPointer))
+        return within(name(), path) &&
+                       cast->getCastKind() == clang::CK_LValueToRValue
+                   ? Touch::Reads
+                   : Touch::No;
+      if (!toPointer)
+        return Touch::No;
+      pointer = true;
+      at = cast;
+      continue;
+    }
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(parent)) {
+      pointer = false;
+      at = member;
+      continue;
+    }
+    if (const auto *element =
+            llvm::dyn_cast<clang::ArraySubscriptExpr>(parent)) {
+      if (element->getBase() != at)
+        return Touch::No;
+      pointer = false;
+      at = element;
+      continue;
+    }
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(parent)) {
+      if (unary->isIncrementDecrementOp())
+        return within(name(), path) ? Touch::Changes : Touch::No;
+      if (unary->getOpcode() == clang::UO_AddrOf)
+        pointer = true;
+      else if (unary->getOpcode() == clang::UO_Deref)
+        pointer = false;
+      else
+        return Touch::No;
+      at = unary;
+      continue;
+    }
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(parent)) {
+      if (binary->isAssignmentOp())
+        return binary->getLHS() == at && !pointer && within(name(), path)
+                   ? Touch::Changes
+                   : Touch::No;
+      if (!pointer || !binary->getType()->isPointerType())
+        return Touch::No;
+      at = binary;
+      continue;
+    }
+    if (const auto *choice =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(parent)) {
+      if (choice->getCond() == at)
+        return Touch::No;
+      at = choice;
+      continue;
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(parent)) {
+      const auto given = llvm::find(call->arguments(), at);
+      if (!pointer || given == call->arg_end() || !related(name(), path))
+        return Touch::No;
+      const auto index =
+          static_cast<unsigned>(std::distance(call->arg_begin(), given));
+      const core::LibraryMatch row = rowOf(*call);
+      if (row.entry != nullptr) {
+        if (row.entry->spawn || row.entry->thread)
+          return Touch::No;
+        const int which = row.rowArgument(index);
+        const core::LibraryParam *param =
+            which < 0 ? nullptr
+                      : row.entry->param(static_cast<unsigned>(which));
+        return param != nullptr &&
+                       param->access == core::LibraryParam::Access::Read &&
+                       param->effect == core::LibraryParam::Effect::Borrow
+                   ? Touch::Reads
+                   : Touch::Changes;
+      }
+      if (!within(name(), path))
+        return Touch::Passed;
+      return at->getType()->getPointeeType().isConstQualified()
+                 ? Touch::Reads
+                 : Touch::Changes;
+    }
+    return Touch::No;
+  }
+  return Touch::Changes;
+}
+
+/// `reference` names something that leads to what a thread was lent by way of a
+/// member of a struct.
+void Threads::touched(const State &state, const clang::DeclRefExpr &reference,
+                      const clang::VarDecl &variable) {
+  for (const Lend &lend : state.lends) {
+    if (lend.key.empty() || lend.elsewhere.contains(&variable))
+      continue;
+    // (`parts[i].out[k]`, after the thread of `parts[i]` was joined: that is
+    // apart from the others', as it was found where they started.)
+    // One that was not lent yet has its own block; or the program compares it
+    // when it is.
+    if (lend.holder == &variable) {
+      Lend element = lend;
+      element.element = lend.element && (lend.owner || !lend.bounded);
+      if (isElsewhere(element, *around(&reference)))
+        continue;
+    }
+    for (const auto &[root, path] : aliasesOf(lend.key)) {
+      if ((root == nullptr ? lend.object : root) != &variable)
+        continue;
+      const Touch how = touch(reference, path);
+      if (how == Touch::No || (lend.read && how == Touch::Reads))
+        continue;
+      if (how == Touch::Passed && passesPart(reference, lend))
+        continue;
+      const std::string name = lend.object->getName().str();
+      const std::string by =
+          lend.object == &variable
+              ? std::string()
+              : " by way of '" + variable.getName().str() + "'";
+      error(reference.getExprLoc(), rule::ThreadLent,
+            lend.read ? "'" + name + "' is changed" + by +
+                            " while a thread may still read it"
+                      : "'" + name + "' is used" + by +
+                            " while a thread may still change it",
+            lend.by->getExprLoc(),
+            lend.bounded
+                ? "the thread that was started here is given a part of it: "
+                  "join the thread before this, or pass this one's part to a "
+                  "function in such a struct too"
+                : "the thread that was started here is given a pointer to it: "
+                  "join the thread before this, or give it a copy");
+      return;
+    }
+  }
+}
+
+/// `sort(&right)`, while a thread sorts the left half: the program compares
+/// them.
+bool Threads::passesPart(const clang::DeclRefExpr &reference,
+                         const Lend &lend) {
+  const clang::Stmt *each = &reference;
+  while (llvm::isa_and_nonnull<clang::Expr>(each) &&
+         !llvm::isa<clang::CallExpr>(each))
+    each = parents->getParent(each);
+  const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(each);
+  if (call == nullptr || !lend.bounded)
+    return false;
+  for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+    const clang::Expr *given = strip(call->getArg(i));
+    const std::optional<Name> object = pointeeName(given, true);
+    if (!given->getType()->isPointerType() || !object ||
+        object->root != reference.getDecl())
+      continue;
+    const clang::RecordDecl *record =
+        definitionOf(given->getType()->getPointeeType());
+    if (record == nullptr)
+      return false;
+    // Each way there is a member that says how much of it.
+    const std::string from = pathOf(object->key);
+    const auto aliases = aliasesOf(lend.key);
+    for (const Link &link : linksOf())
+      if (!link.to.empty() && within(link.from, from) &&
+          llvm::any_of(aliases,
+                       [&](const auto &alias) {
+                         return related(link.to, alias.second);
+                       }) &&
+          (link.member == nullptr || link.member->getParent() != record ||
+           !partIn(*link.member)))
+        return false;
+    compareParts(*call, i, *record, /*starts=*/false);
+    return true;
+  }
+  return false;
+}
+
+/// The pointer `variable` is given another value: what a thread was lent by way
+/// of it is not where it leads now.
+void Threads::leadsElsewhere(State &state, const clang::VarDecl &variable,
+                             const clang::Expr *value) {
+  if (!variable.getType()->isPointerType())
+    return;
+  if (value != nullptr)
+    state.pointers[&variable] = value;
+  else
+    state.pointers.erase(&variable);
+  for (Lend &lend : state.lends) {
+    if (lend.key.empty())
+      continue;
+    if (value != nullptr && leadsThere(lend, variable, value))
+      lend.elsewhere.erase(&variable);
+    else
+      lend.elsewhere.insert(&variable);
+  }
+}
+
+/// Whether `variable`, which is given `value`, leads to what was lent.
+bool Threads::leadsThere(const Lend &lend, const clang::VarDecl &variable,
+                         const clang::Expr *value) {
+  std::vector<Link> there;
+  addLinks(there, variable, keyOf(&variable), variable.getType(), nullptr,
+           value);
+  const auto aliases = aliasesOf(lend.key);
+  return llvm::any_of(there, [&](const Link &link) {
+    // (`p = p + 1`)
+    if (link.root == &variable)
+      return !lend.elsewhere.contains(&variable);
+    return !link.to.empty() && llvm::any_of(aliases, [&](const auto &alias) {
+      return related(alias.second, link.to);
+    });
+  });
 }
 
 void Threads::call(State &state, const clang::CallExpr &call) {
@@ -3003,9 +3685,12 @@ void Threads::ended(State &state, const clang::VarDecl &variable,
                     const clang::Stmt *scope) {
   const clang::SourceLocation at =
       scope == nullptr ? variable.getLocation() : scope->getEndLoc();
+  const bool pointer = variable.getType()->isPointerType();
   for (const Lend &lend : state.lends)
-    if (lend.object == &variable && !lend.read &&
-        !variable.getType()->isPointerType() && !loosened(variable)) {
+    if (lend.object == &variable && !pointer && !loosened(variable) &&
+        // (The struct that leads there ends too.)
+        (lend.key.empty() ||
+         blockOf.lookup(lend.holder) != blockOf.lookup(&variable))) {
       error(at, rule::ThreadLent,
             "'" + variable.getName().str() +
                 "' ends here, and a thread may still use it",
@@ -3014,8 +3699,7 @@ void Threads::ended(State &state, const clang::VarDecl &variable,
       break;
     }
   llvm::erase_if(state.lends, [&](const Lend &lend) {
-    return lend.object == &variable &&
-           (lend.read || !variable.getType()->isPointerType());
+    return lend.object == &variable && !pointer;
   });
   changed(state, variable, /*stepped=*/false);
 }
@@ -3031,7 +3715,7 @@ void Threads::released(State &state, const clang::Expr *pointer,
             llvm::dyn_cast<clang::ParmVarDecl>(object->root))
       facts.releases.insert(parameter);
     for (const Lend &lend : state.lends)
-      if (lend.object == object->root && !lend.alone && !lend.read) {
+      if (lend.object == object->root && !lend.alone && lend.key.empty()) {
         error(call.getExprLoc(), rule::ThreadLent,
               "'" + text(pointer) +
                   "' is released while a thread may still use it",
@@ -3099,7 +3783,7 @@ void Threads::leave(State &state, clang::SourceLocation at) {
                 "' is not held, which the caller goes on to hold",
             hold.at, "the parameter is 'WEAVEC_LOCKED': take the lock again");
   for (const Lend &lend : state.lends) {
-    if (lend.read || loosened(*lend.object))
+    if (!lend.key.empty() || loosened(*lend.object))
       continue;
     const std::string name = lend.object->getName().str();
     error(at, rule::ThreadLent,

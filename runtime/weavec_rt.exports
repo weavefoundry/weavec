@@ -85,6 +85,7 @@ __weavec_rt_mmap
 __weavec_rt_munmap
 __weavec_rt_new_typed
 __weavec_rt_not_alone
+__weavec_rt_parts
 __weavec_rt_note_type
 __weavec_rt_null
 __weavec_rt_opens
@@ -199,6 +200,7 @@ thrd_create linux
 # RFC 0067 section 6: what a thread is given (weavec_threads.c).
 __weavec_rt_lend
 __weavec_rt_lent
+__weavec_rt_joined
 
 # The allocator (weavec_malloc.c).
 aligned_alloc

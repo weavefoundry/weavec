@@ -203,7 +203,7 @@ int leavesPlan(void) {
     return 1;
   return 0; // expected-error {{returning while a thread may still use 'plan'}}
 }
-// What `counts` points to is this function's caller's, whatever `n` is.
+// What `counts` points to is what the caller's struct does, whatever `n` is.
 struct work {
   int *WEAVEC_BORROWED counts; // expected-note {{own what it points to ('WEAVEC_OWNED'), give its struct a lock, or make it a pointer to 'const'}}
   int n;
@@ -213,10 +213,9 @@ static void *count(void *given) {
   work->counts[work->n]++;
   return NULL;
 }
-int counts(int *shared) {
-  struct work work = {shared, 1};
+int counts(struct work *work) {
   pthread_t thread;
-  if (pthread_create(&thread, NULL, count, &work) != 0) // expected-error {{the thread cannot have 'counts' in what it is given}}
+  if (pthread_create(&thread, NULL, count, work) != 0) // expected-error {{the thread cannot have 'counts' in what it is given}}
     return 1;
   return pthread_join(thread, NULL);
 }

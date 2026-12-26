@@ -210,6 +210,14 @@ weavec: use-while-shared at main.c:18:5: 'verbose' is changed while another thre
 
 Safe code changed a global that threads read, or used one that a lock guards without that lock, and a thread that safe code started has not ended. Do it before the thread is started or after it is joined, or take the lock. See [globals and threads](/guides/safe-c/threads/#globals).
 
+### `overlap-while-shared`
+
+```text
+weavec: overlap-while-shared at sort.c:27:7: 'data' reaches into what another thread was given as 'data'
+```
+
+Safe code gave a thread, or a function that it called while a thread ran, a part of an array that overlaps the part of another thread that was not joined yet, and one of the two may write it. The names are those of the members that point to the parts. Check where each part begins and its count, or join the other thread first. If both only read, make the members pointers to `const`. See [parts of one array](/guides/safe-c/threads/#give-a-thread-something-to-work-on).
+
 <!-- /since -->
 
 ## Invalid pointers and values

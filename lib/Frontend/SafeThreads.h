@@ -80,6 +80,8 @@ public:
   };
   /// Nothing, if the type is sendable.
   [[nodiscard]] std::optional<Stays> stays(clang::QualType type);
+  /// Each member of the struct `type` that stays, by itself; or `type`.
+  [[nodiscard]] std::vector<Stays> staying(clang::QualType type);
   /// The same beside something that owns `types` (§7: a table of the file, and
   /// a pointer into it that the same lock guards).
   using Types = llvm::SmallPtrSet<const clang::Type *, 16>;
@@ -144,6 +146,12 @@ enum class PlaceUse : std::uint8_t {
 /// The function that argument `function` of a call names.
 [[nodiscard]] const clang::FunctionDecl *
 functionNamed(const clang::Expr *argument);
+
+/// §5: the parameters, members and variables that `functions` index or step,
+/// or pass on or copy to one that is.
+[[nodiscard]] llvm::DenseMap<const clang::ValueDecl *, const clang::Expr *>
+findIndexed(const std::vector<const clang::FunctionDecl *> &functions,
+            const clang::ASTContext &ast);
 
 /// §7: a global that is not safe to share, its uses in the file, and why they
 /// never meet all the same.
@@ -221,6 +229,9 @@ struct ThreadFacts {
     const clang::CallExpr *neither = nullptr;
   };
   std::map<const clang::ParmVarDecl *, Given> given;
+  /// §5: the pointers that the file goes on from, to more than one object: each
+  /// with a use of one of its elements.
+  llvm::DenseMap<const clang::ValueDecl *, const clang::Expr *> indexed;
   /// The parameters whose lock the function makes or destroys, and those whose
   /// locked members it changes, in what they point to.
   std::set<const clang::ParmVarDecl *> makes;

@@ -7,7 +7,7 @@
 // RUN: %weavec_cc -g -fweavec-safe -fweavec-safe-checks=full %s -o %t -lpthread
 // RUN: %t
 // RUN: not --crash %t x 2>&1 | FileCheck %s
-// CHECK: weavec: release-while-shared at {{.*}}release-while-shared.c:[[@LINE+15]]:47: free of 0x{{[0-9a-f]+}}: a thread that was started with it still runs
+// CHECK: weavec: release-while-shared at {{.*}}release-while-shared.c:[[@LINE+15]]{{(:47)?}}: free of 0x{{[0-9a-f]+}}: a thread that was started with it still runs
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sched.h>

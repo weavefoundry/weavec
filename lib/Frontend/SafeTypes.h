@@ -298,6 +298,11 @@ public:
   /// that no thread may run where it does.
   void globals(clang::Stmt &statement);
   void asks(const clang::DeclRefExpr &name, const std::string &text);
+  /// RFC 0067 §5: the marks on the structs that `statement`, of a function that
+  /// starts a thread, gives a thread or a function, and one whose parts of
+  /// arrays the program compares.
+  void parts(clang::Stmt &statement);
+  void apart(const SafeUnit::Lent &lent);
   /// The mark on the function that `call` calls.
   void around(clang::CallExpr &call, std::uint64_t index);
 
@@ -337,6 +342,9 @@ private:
   llvm::DenseMap<const clang::Expr *, std::size_t> taking;
   /// The same of `SafeUnit::aloneUses`.
   llvm::DenseMap<const clang::DeclRefExpr *, std::size_t> globalNames;
+  /// The same of `SafeUnit::lentParts`: a call, and which argument.
+  llvm::DenseMap<std::pair<const clang::CallExpr *, unsigned>, std::size_t>
+      lentCalls;
   /// The same of `SafeUnit::movedElements`.
   llvm::DenseMap<const clang::CallExpr *, std::size_t> copies;
   clang::FunctionDecl *marker(llvm::StringRef name);

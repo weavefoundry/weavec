@@ -191,6 +191,10 @@ inline constexpr llvm::StringLiteral TakenMarker = "__weavec.taken";
 /// runtime, before the use and after a call that is given it
 /// (`use-while-shared`).
 inline constexpr llvm::StringLiteral AloneMarker = "__weavec.alone";
+/// RFC 0067 §5: `ptr __weavec.parts(ptr struct, i64 index)`: the parts of
+/// arrays that the struct says it has (SafeUnit::lentParts), which the program
+/// compares with those that running threads were lent (`overlap-while-shared`).
+inline constexpr llvm::StringLiteral PartsMarker = "__weavec.parts";
 /// RFC 0062: `ptr __weavec.change(ptr value, i64 index)`, which the checker
 /// puts on the called function of a call, or on the pointer it releases, and
 /// on a pointer that is read out of an owner's place: `SafeUnit::unfollowed`
@@ -810,6 +814,34 @@ struct SafeUnit {
   /// The globals that a lock of the file guards, each by one of its uses.
   std::map<const clang::VarDecl *, std::vector<const clang::DeclRefExpr *>>
       lockGuards;
+  /// §5: a pointer in a struct that a thread is given, and how much of what it
+  /// points to it says it reaches: the bytes from `offset` on in the struct.
+  struct LentPart {
+    std::string name;
+    std::uint64_t offset = 0;
+    /// The member that has the count (or the end, if `ended`); -1: `constant`.
+    std::int64_t countOffset = -1;
+    unsigned countWidth = 0;
+    bool countSigned = false;
+    bool ended = false;
+    std::uint64_t constant = 1;
+    std::uint64_t elementSize = 0;
+    bool writes = false;
+  };
+  /// What the program compares with the parts of the threads that run: the
+  /// parts that it lends to a thread it `starts`, or passes to a function.
+  struct LentParts {
+    std::vector<LentPart> parts;
+    bool starts = false;
+  };
+  struct Lent {
+    const clang::CallExpr *call = nullptr;
+    unsigned index = 0;
+    LentParts parts;
+  };
+  std::vector<Lent> lent;
+  /// The same, by the index of an `__weavec.parts` mark.
+  std::vector<LentParts> lentParts;
   /// §6: the functions threads start with that borrow what they are given.
   llvm::StringSet<> threadBorrows;
   std::vector<ForeignUse> unchecked;

@@ -102,6 +102,37 @@ int main(void) {
 
 Until the join the local belongs to the thread, and using it is [`thread-lent`](/reference/rules/thread-lent/). If the thread only reads it, you can read it too, and give it to other threads.
 
+**Parts of one array.** What the struct points to is lent with it, so several threads can each write a part. Say in the struct how long the part is:
+
+```c accepted
+struct range {
+  int *WEAVEC_BORROWED WEAVEC_COUNTED_BY(n) data;
+  size_t n;
+};
+
+static void *clear(void *given) {
+  struct range *range = given;
+  for (size_t i = 0; i < range->n; i++)
+    range->data[i] = 0;
+  return NULL;
+}
+
+void clear_all(int *WEAVEC_COUNTED_BY(n) data, size_t n) {
+  struct range left = {data, n / 2};
+  struct range right = {data + n / 2, n - n / 2};
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, clear, &left) != 0) {
+    clear(&left);
+    clear(&right);
+    return;
+  }
+  clear(&right);
+  pthread_join(thread, NULL);
+}
+```
+
+The program compares the parts when it starts a thread and when it calls `clear`, and stops with [`overlap-while-shared`](/reference/reports/#overlap-while-shared) if two of them overlap and one is written. A pointer to `const` is only read, and may overlap others that are only read.
+
 **Something that both may use.** That is a struct with a lock, or one whose members are atomic. It has to outlive the thread, so a local is joined first here too.
 
 **A block of its own.** Declare the thread's parameter `void *WEAVEC_OWNED`. The thread then frees it, and you can detach the thread:
@@ -232,7 +263,6 @@ int start(pthread_t *thread) {
 - Races that are not data races, such as testing under one lock and acting under the next.
 - Lock-free structures. An atomic pointer to a plain struct is rejected; keep such code in a [`WEAVEC_GUARDED` function](/guides/unsafe/).
 - What guarded code does with threads.
-
-Two threads that write different parts of one array are not accepted yet. Give each a block of its own, and put the parts together after the join.
+- Whether two parameters of a function that starts a thread point to the same memory.
 
 <!-- /since -->

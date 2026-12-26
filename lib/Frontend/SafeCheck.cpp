@@ -6535,6 +6535,8 @@ public:
       for (const auto &[function, index] : guarded)
         checked.push_back(function);
     findThreadReach(ast, checked, threads, facts, *out);
+    if (out->startsThreads)
+      facts.indexed = findIndexed(checked, ast);
     // (Again as long as they find more of one another.)
     for (std::size_t loose = 0, round = 0; round < 8; ++round) {
       facts.changed.clear();
@@ -6763,6 +6765,9 @@ private:
     for (const auto &[name, text] : out->alone)
       typeMarks->asks(*name, text);
     out->alone.clear();
+    for (const SafeUnit::Lent &each : out->lent)
+      typeMarks->apart(each);
+    out->lent.clear();
     // (C++: the walk before the rules found the functions and the sites.)
     if (typeMarks->walked) {
       for (clang::FunctionDecl *function : typeMarks->found)

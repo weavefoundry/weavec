@@ -194,6 +194,7 @@ public:
     std::vector<llvm::CallInst *> takes;
     std::vector<llvm::CallInst *> memory;
     std::vector<llvm::CallInst *> named;
+    std::vector<llvm::CallInst *> parts;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -215,11 +216,15 @@ public:
           takes.push_back(call);
         else if (isMarker(callee, MemoryMarker))
           memory.push_back(call);
+        else if (isMarker(callee, PartsMarker))
+          parts.push_back(call);
         else if (isMarker(callee, AloneMarker))
           named.push_back(call);
       }
     for (llvm::CallInst *call : named)
       alone(*call);
+    for (llvm::CallInst *call : parts)
+      comparePart(*call);
     for (llvm::CallInst *call : moves)
       move(*call);
     for (llvm::CallInst *call : starts)
@@ -362,6 +367,56 @@ private:
                     llvm::AtomicOrdering::Acquire);
     }
     eraseMarker(call, global);
+  }
+
+  /// RFC 0067 §5: the parts of arrays that a struct says it has, which the
+  /// runtime compares with those that running threads were lent.
+  void comparePart(llvm::CallInst &call) {
+    llvm::Value *object = call.getArgOperand(0);
+    const auto index = indexOf(call, unit.lentParts.size());
+    if (index && !unit.lentParts[*index].parts.empty()) {
+      const SafeUnit::LentParts &lent = unit.lentParts[*index];
+      llvm::Type *i64 = llvm::Type::getInt64Ty(module.context);
+      const auto number = [&](std::uint64_t value) -> llvm::Constant * {
+        return llvm::ConstantInt::get(i64, value);
+      };
+      auto *entry = llvm::StructType::get(
+          module.context, {module.ptr, i64, i64, i64, i64, i64});
+      std::vector<llvm::Constant *> entries;
+      for (const SafeUnit::LentPart &part : lent.parts) {
+        const bool counted = part.countOffset >= 0;
+        // (`struct __weavec_rt_lent_part`)
+        const std::uint64_t flags = (part.writes ? 1U : 0U) |
+                                    (part.countSigned ? 2U : 0U) |
+                                    (part.ended ? 4U : 0U);
+        entries.push_back(llvm::ConstantStruct::get(
+            entry,
+            {module.text(part.name), number(part.offset),
+             number(counted ? static_cast<std::uint64_t>(part.countOffset)
+                            : part.constant),
+             number(counted ? part.countWidth : 0), number(part.elementSize),
+             number(flags)}));
+      }
+      auto *type = llvm::ArrayType::get(entry, entries.size());
+      auto *table = new llvm::GlobalVariable(
+          module.module, type, /*isConstant=*/true,
+          llvm::GlobalValue::PrivateLinkage,
+          llvm::ConstantArray::get(type, entries), "weavec.parts");
+      table->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+      llvm::IRBuilder<> builder(&call);
+      builder.SetCurrentDebugLocation(call.getDebugLoc());
+      llvm::Type *count = llvm::Type::getInt32Ty(module.context);
+      builder.CreateCall(
+          module.runtime("parts",
+                         llvm::FunctionType::get(
+                             llvm::Type::getVoidTy(module.context),
+                             {module.ptr, module.ptr, count, count, module.ptr},
+                             false)),
+          {object, table, llvm::ConstantInt::get(count, entries.size()),
+           llvm::ConstantInt::get(count, lent.starts ? 1 : 0),
+           module.site(call.getDebugLoc(), 0)});
+    }
+    eraseMarker(call, object);
   }
 
   /// Stops the program before `at` if a thread that safe code started runs.
@@ -886,7 +941,8 @@ void expandTypeMarkers(ModuleContext &module, llvm::Function &function) {
 void dropTypeMarkerDeclarations(const llvm::Module &ir) {
   for (const llvm::StringRef name :
        {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker,
-        UnlinksMarker, GivenMarker, TakenMarker, MemoryMarker, AloneMarker})
+        UnlinksMarker, GivenMarker, TakenMarker, MemoryMarker, AloneMarker,
+        PartsMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())

@@ -3860,7 +3860,7 @@ A thread is given one pointer. It may point to:
 - a block that goes with the thread, where the thread's function takes a `void *WEAVEC_OWNED`;
 - a local that the function lends until it has joined the thread ([`thread-lent`](#thread-lent)).
 
-The last two may hold no plain pointer to something that this thread goes on using:
+A block that goes with the thread may hold no plain pointer to something that this thread goes on using. A local that is lent may, if this function put it there: what it points to is lent too. This one is the caller's:
 
 ```c rejected
 struct work { int *WEAVEC_BORROWED counts; int n; };
@@ -3869,10 +3869,9 @@ static void *count(void *given) {
   work->counts[work->n]++;
   return NULL;
 }
-int start(int *shared) {
-  struct work work = {shared, 1};
+int start(struct work *work) {
   pthread_t thread;
-  if (pthread_create(&thread, NULL, count, &work) != 0)
+  if (pthread_create(&thread, NULL, count, work) != 0)
     return 1;
   return pthread_join(thread, NULL);
 }
@@ -4197,6 +4196,46 @@ long all(void) {
 ```
 
 If the thread only reads the local, other threads may be given it too, and the function may read it.
+
+What the struct points to is lent with it, by whatever name the function reaches it. To give several threads parts of one array, say in the struct how long each part is:
+
+```c rejected
+struct part { int *WEAVEC_BORROWED data; };
+static void *mark(void *given) {
+  struct part *part = given;
+  part->data[0] = 1;
+  return NULL;
+}
+void both(int *WEAVEC_COUNTED_BY(8) data) {
+  struct part left = {data}, right = {data + 4};
+  pthread_t a, b;
+  if (pthread_create(&a, NULL, mark, &left) != 0)
+    return;
+  if (pthread_create(&b, NULL, mark, &right) == 0)
+    pthread_join(b, NULL);
+  pthread_join(a, NULL);
+}
+```
+
+```c accepted
+struct part { int *WEAVEC_BORROWED WEAVEC_COUNTED_BY(n) data; size_t n; };
+static void *mark(void *given) {
+  struct part *part = given;
+  for (size_t i = 0; i < part->n; i++)
+    part->data[i] = 1;
+  return NULL;
+}
+void both(int *WEAVEC_COUNTED_BY(8) data) {
+  struct part left = {data, 4}, right = {data + 4, 4};
+  pthread_t a;
+  if (pthread_create(&a, NULL, mark, &left) != 0)
+    return;
+  mark(&right);
+  pthread_join(a, NULL);
+}
+```
+
+The program compares the parts when a thread starts, and when a function is called with one while a thread runs ([`overlap-while-shared`](/reference/reports/#overlap-while-shared)). While the thread runs, use the array only through such a function.
 
 A struct that holds the handles of its threads, such as a pool, may leave the function while they run. It is released after a call that joins them. If a thread still runs when an object that it was given is released, the program stops ([`release-while-shared`](/reference/reports/#release-while-shared)).
 

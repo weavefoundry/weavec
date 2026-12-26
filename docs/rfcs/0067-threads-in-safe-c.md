@@ -135,9 +135,10 @@ not reused while a pointer in memory leads to it (RFC 0058).
 - **A lock that is neither beside its data nor in its file.** A global that
   other files can name, and that threads change, goes into one struct with its
   lock. So does a struct with two locks: each lock gets a struct of its own.
-- **Threads that write parts of one array** (`&out[start]`): each gets a block of
-  its own, or the parts are taken in the thread's struct and copied after the
-  join.
+- **A part of an array that nothing measures**: threads that write parts of one
+  array say how much each has, with a count beside the pointer (amendment 14);
+  or this thread's part, used in the function that starts the thread: it goes to
+  a function in such a struct too.
 - **Lock-free structures**: an atomic pointer to a plain struct is not safe to
   share. That is a `WEAVEC_GUARDED` function's work.
 
@@ -409,7 +410,6 @@ None.
 
 ## Future work
 
-- Parts of one array for several threads (`chunks_mut`).
 - A counted share (RFC 0064) for a thread, by the `void *` that starts it.
 - The queue whose `tail` is the address of its last link (`q->tail = &j->next`).
 
@@ -454,3 +454,47 @@ None.
     the address of a settled global may change it. The program asks after the
     call, not while it runs: a function that starts and joins a thread and writes
     through such a parameter meanwhile is not found.
+14. **What the lent struct points to (§5, in place of amendment 9).** Each
+    pointer that the function put in the struct, at any distance, leads to memory
+    that is lent with it: to be read, if the member is a pointer to `const`, and
+    otherwise the thread's alone. The memory may be a local, a static local of a
+    function that no thread runs, a block that a local owns or points to, or what
+    a parameter leads to. It may not be reached through a struct that has a lock,
+    whose lock says nothing to the thread. That is what `chunks_mut` is for in
+    Rust:
+
+    ```c
+    struct part { int *WEAVEC_COUNTED_BY(n) data; size_t n; };
+    struct part left = {data, n / 2}, right = {data + n / 2, n - n / 2};
+    pthread_create(&thread, NULL, sort, &left);
+    sort(&right);
+    pthread_join(thread, NULL);
+    ```
+
+    - *By any name.* Until the join, `thread-lent` finds a use of the memory
+      through each local that may lead to it: another pointer, a copy of the
+      struct, a pointer to a pointer. Where a pointer may lead is read from every
+      assignment in the function; one that was given another value before the
+      thread was started, or since, leads there no longer.
+    - *Parts.* If a member says how much it reaches (`WEAVEC_COUNTED_BY`,
+      `WEAVEC_SIZED_BY`, `WEAVEC_ENDED_BY`, or it points to one object and nothing
+      in the file indexes it), several threads may be lent parts of one array, and
+      the function may pass a part of its own to another in such a struct. The
+      parts are compared when the program runs, where the thread starts or the
+      function is called, with those of each thread that was not joined yet:
+      `overlap-while-shared` if one of the two may change what both reach. The
+      parts of a thread that this one is a part of the work of are not compared:
+      a thread divides what it was lent among threads of its own. Bounds checks
+      keep each thread within its part.
+    - *Otherwise* a second thread that may use the same memory is `thread-lent`
+      when it compiles, and the note says to declare the bound; `weavec fix` writes
+      it where the uses show it.
+    - K-A2 holds for what a parameter leads to as well: that two parameters of
+      the function lead to the same memory is not known.
+    - The runtime keeps 16 parts for each of 4096 threads that wait to be joined
+      (`__weavec_rt_parts`, `__weavec_rt_joined`); a program with more is not
+      compared beyond that, and may have a data race on scalars, never a use of
+      memory that is gone.
+15. **Counts for the fixer (RFC 0049, E1).** `n * sizeof *p` in a library call is
+    evidence of the count `n`, and so is a call of a function of the file whose
+    parameter needs a count by its own uses, though it does not declare it.

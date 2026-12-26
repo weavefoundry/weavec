@@ -618,6 +618,50 @@ struct FixPlanner::Impl {
     return nullptr;
   }
 
+  /// The `n` of `n * sizeof(T)`, for elements of the type `T`.
+  const clang::Expr *countOfElements(const clang::Expr &size,
+                                     clang::QualType pointee) const {
+    const auto *times =
+        llvm::dyn_cast<clang::BinaryOperator>(size.IgnoreParenImpCasts());
+    if (times == nullptr || times->getOpcode() != clang::BO_Mul ||
+        pointee.isNull() || pointee->isIncompleteType())
+      return nullptr;
+    for (const auto &[one, other] :
+         {std::pair(times->getLHS(), times->getRHS()),
+          std::pair(times->getRHS(), times->getLHS())}) {
+      const auto *trait = llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(
+          one->IgnoreParenImpCasts());
+      if (trait != nullptr && trait->getKind() == clang::UETT_SizeOf &&
+          ast.hasSameUnqualifiedType(trait->getTypeOfArgument(), pointee))
+        return other;
+    }
+    return nullptr;
+  }
+
+  /// The bound that a parameter which states none needs, as its function uses
+  /// it: a count that is another parameter.
+  llvm::DenseMap<const clang::Decl *, std::optional<Fact>> needs;
+  std::optional<Fact> needed(const clang::FunctionDecl &callee,
+                             unsigned index) {
+    const clang::FunctionDecl *definition = callee.getDefinition();
+    if (definition == nullptr || index >= definition->getNumParams() ||
+        ast.getLangOpts().CPlusPlus)
+      return std::nullopt;
+    const clang::ParmVarDecl *parameter = definition->getParamDecl(index);
+    // (None while it is being found: functions that call each other.)
+    const auto [at, added] = needs.try_emplace(parameter);
+    if (!added)
+      return at->second;
+    const std::vector<Clue> decided = decide(gather(parameter), parameter);
+    if (decided.size() != 1 || decided.front().fact.kind != "counted_by" ||
+        llvm::none_of(definition->parameters(),
+                      [&](const clang::ParmVarDecl *each) {
+                        return each->getName() == decided.front().fact.name;
+                      }))
+      return std::nullopt;
+    return needs[parameter] = decided.front().fact;
+  }
+
   /// E1, E4, E6: a use that is argument `index` of a call.
   void argument(const clang::FunctionDecl &callee,
                 llvm::ArrayRef<const clang::Expr *> arguments, unsigned index,
@@ -668,23 +712,29 @@ struct FixPlanner::Impl {
             {.fact = {.kind = "null_terminated", .name = "", .parameter = -1},
              .why = "it is passed to " + row + line,
              .weak = false});
-      if (param.bytes && param.bytes->kind == core::LibTerm::Kind::Argument &&
-          param.bytes->arg < arguments.size())
-        if (auto fact = admissible(arguments[param.bytes->arg], use, target,
-                                   function, bytes ? "counted_by" : "sized_by"))
-          clues.push_back({.fact = *fact,
-                           .why = "'" + fact->name +
-                                  "' is its count in the "
-                                  "call to " +
-                                  row + line,
-                           .weak = false});
+      if (!param.bytes || param.bytes->kind != core::LibTerm::Kind::Argument ||
+          param.bytes->arg >= arguments.size())
+        return;
+      const clang::Expr *size = arguments[param.bytes->arg];
+      // (`memcpy(to, from, n * sizeof *to)`)
+      const clang::Expr *elements = countOfElements(*size, pointee);
+      const auto fact = admissible(
+          elements == nullptr ? size : elements, use, target, function,
+          bytes || elements != nullptr ? "counted_by" : "sized_by");
+      if (fact)
+        clues.push_back({.fact = *fact,
+                         .why = "'" + fact->name +
+                                "' is its count in the call to " + row + line,
+                         .weak = false});
       return;
     }
     // A project function's parameter that states a bound.
     if (index >= callee.getNumParams())
       return;
-    const std::optional<Fact> given =
-        stated(callee.getParamDecl(index)->getType());
+    std::optional<Fact> given = stated(callee.getParamDecl(index)->getType());
+    // (Or that its own uses show it to need.)
+    if (!given)
+      given = needed(callee, index);
     if (!given)
       return;
     if (given->name.empty()) {
@@ -696,7 +746,10 @@ struct FixPlanner::Impl {
            .weak = false});
       return;
     }
-    if (auto fact = admissible(argumentNamed(callee, arguments, given->name),
+    if (auto fact = admissible(argumentNamed(callee.getDefinition() == nullptr
+                                                 ? callee
+                                                 : *callee.getDefinition(),
+                                             arguments, given->name),
                                use, target, function, given->kind))
       clues.push_back({.fact = *fact,
                        .why = "'" + fact->name +

@@ -509,14 +509,40 @@ __weavec_rt_division(const struct __weavec_rt_site *site, unsigned bits);
 /* RFC 0067 section 6 (weavec_threads.c): safe code is about to start a thread
  * that it lends `object` to, or shares it with (null: neither). */
 WEAVEC_RT_API void __weavec_rt_lend(const void *object);
-/* The call that was to start it is back, with `status` (0: it runs). */
-WEAVEC_RT_API void __weavec_rt_lent(int status);
+/* The call that was to start it is back, with `status` (0: it runs), and its
+ * handle; and so is one that joined a thread. */
+WEAVEC_RT_API void __weavec_rt_lent(int status, uintptr_t handle);
+WEAVEC_RT_API void __weavec_rt_joined(int status, uintptr_t handle);
 /* Section 7: how many of the threads that safe code started run; and what safe
  * code calls that found one where it asked for none: `what`, "'verbose' is
  * changed" (`use-while-shared`). */
 WEAVEC_RT_API extern uint32_t __weavec_rt_running;
 WEAVEC_RT_API void __weavec_rt_not_alone(const char *what,
                                          const struct __weavec_rt_site *site);
+/* Section 5: a pointer in the struct that a thread is given, `offset` bytes
+ * into it, and how much it says that it reaches: `count` elements of `size`
+ * bytes, or as many as the integer of `width` bytes says that is `count` bytes
+ * into the struct (or up to the pointer there). */
+struct __weavec_rt_lent_part {
+  const char *name;
+  uint64_t offset;
+  uint64_t count;
+  uint64_t width;
+  uint64_t size;
+  uint64_t flags;
+};
+enum {
+  WeavecRtLentWrites = 1,
+  WeavecRtLentSigned = 2,
+  WeavecRtLentEnded = 4
+};
+/* The parts of arrays that `object` says it has, before a thread is given it
+ * (`starts`) or a function is: no other thread may change them, nor use what
+ * is changed through them (`overlap-while-shared`). */
+WEAVEC_RT_API void __weavec_rt_parts(const void *object,
+                                     const struct __weavec_rt_lent_part *parts,
+                                     uint32_t count, uint32_t starts,
+                                     const struct __weavec_rt_site *site);
 /* The call that starts it (`handle`, where the platform tells of the thread
  * apart from the call): a number for what it is given (0: nothing that is
  * watched); the thread, as it begins; as it ends, or was not started. */
