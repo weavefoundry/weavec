@@ -513,6 +513,7 @@ int list_add(struct list *l, struct obj *o) {
 - `o->refs++` counts a share, and the next owner that is given `o` takes it. A share that nobody takes is an error ([`owner-count`](/reference/rules/owner-count/)), and so is an owner that is given `o` without one.
 - After `--o->refs`, `o` owns the whole block if the count is zero, and is gone if it is not. Test which.
 - Atomic counts work too, with `atomic_fetch_add` and `atomic_fetch_sub`, and so do macros such as `Py_INCREF(o)`.
+- An object that is never released, such as an interpreter's `null`, has a count that no count reaches, `(size_t)-1`. Test for it before each step: `if (o->refs != IMMORTAL && --o->refs == 0) free(o);`. It may be a `static` object.
 - A plain pointer to a counted struct is a [reference](#pointers-that-only-refer), what others call a weak pointer. A child's `parent` is one: two owners that own each other are never freed, as in Rust and C++.
 
 `weavec fix` recognizes a count by the test that leads to a release. It marks the count and the owners for you.

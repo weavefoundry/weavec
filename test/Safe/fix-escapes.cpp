@@ -59,9 +59,10 @@ int called() { return ++calls; }
 // CHECK-NOT: fix (
 // CHECK: note: make it 'thread_local'
 
-// C2: what an earlier declaration states, written on the later one.
+// C2: what an earlier declaration states, written on a later one that says
+// something else.
 int first(const int *WEAVEC_COUNTED_BY(n) p, std::size_t n);
-int first(const int *values, std::size_t count) { return count != 0 ? values[0] : 0; }
+int first(const int *WEAVEC_ESCAPES values, std::size_t count) { return count != 0 ? values[0] : 0; }
 // CHECK: error: this declaration of 'first' gives its pointers other bounds than an earlier one [weavec-safe:bad-annotation]
 // CHECK: note: fix (certain): write WEAVEC_COUNTED_BY(count) on 'values'
 // CHECK: fix-it:"{{.*}}fix-escapes.cpp":{{[{][0-9]+}}:22-{{[0-9]+}}:22}:"WEAVEC_COUNTED_BY(count) "

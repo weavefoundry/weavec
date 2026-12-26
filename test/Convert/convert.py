@@ -6,15 +6,18 @@ copy, `weavec check` must find no error in it, and the copy, built as safe
 code with and without optimization, must print what the original printed.
 
 Usage: convert.py --weavec-cc <path> --weavec <path> --out <dir>
-                  [--fortified] <source>
+                  [--fortified] [--guarded <function>] <source>
 where <source> is a C file or a directory of C files and headers.
 --fortified gives the program the macros that macOS's <string.h> and <stdio.h>
 define: `memmove(d, s, n)` is `__builtin___memmove_chk(d, s, n, size)` there.
+--guarded declares the function WEAVEC_GUARDED first: the choice that
+`weavec check` offers for one that divides a block among objects.
 """
 
 import argparse
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +49,7 @@ def main() -> None:
     parser.add_argument("--weavec", required=True)
     parser.add_argument("--out", required=True, type=pathlib.Path)
     parser.add_argument("--fortified", action="store_true")
+    parser.add_argument("--guarded")
     parser.add_argument("source", type=pathlib.Path)
     options = parser.parse_args()
     dialect = [STANDARD]
@@ -71,6 +75,18 @@ def main() -> None:
             fail(f"{' '.join(flags)} does not build", built.stdout)
         ran = run([str(directory / "program")], directory)
         return f"{ran.stdout}exit {ran.returncode}\n"
+
+    if options.guarded:
+        for path in safe.glob("*.[ch]"):
+            text = path.read_text(encoding="utf-8")
+            marked = re.sub(
+                rf"^(?=\w.*\b{options.guarded}\(.*\{{$)",
+                "WEAVEC_GUARDED ",
+                text,
+                flags=re.MULTILINE,
+            )
+            if marked != text:
+                path.write_text("#include <weavec.h>\n" + marked, encoding="utf-8")
 
     expected = execute(plain, "-O1", "-w", "-fno-weavec")
     fixed = run([options.weavec, "fix", *sources, "--", *dialect], safe)

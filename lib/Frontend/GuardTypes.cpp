@@ -192,6 +192,7 @@ public:
     std::vector<llvm::CallInst *> unlinks;
     std::vector<llvm::CallInst *> gives;
     std::vector<llvm::CallInst *> takes;
+    std::vector<llvm::CallInst *> memory;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -211,6 +212,8 @@ public:
           gives.push_back(call);
         else if (isMarker(callee, TakenMarker))
           takes.push_back(call);
+        else if (isMarker(callee, MemoryMarker))
+          memory.push_back(call);
       }
     for (llvm::CallInst *call : moves)
       move(*call);
@@ -234,8 +237,11 @@ public:
       give(*call, clears);
     for (llvm::CallInst *call : takes)
       take(*call);
+    if (typeChecks)
+      for (llvm::CallInst *call : memory)
+        untyped(*call);
     if (!typeChecks) {
-      for (const auto &calls : {casts, members, tags})
+      for (const auto &calls : {casts, members, tags, memory})
         for (llvm::CallInst *call : calls)
           eraseMarker(*call, call->getArgOperand(0));
       return;
@@ -469,6 +475,63 @@ private:
          module.site(call.getDebugLoc(), 0),
          llvm::ConstantInt::get(llvm::Type::getInt32Ty(module.context),
                                 released)});
+  }
+
+  /// Amendment 32: what the use of the pointer says of memory with no type.
+  void untyped(llvm::CallInst &call) {
+    using Kind = SafeUnit::Memory::Kind;
+    llvm::Value *pointer = call.getArgOperand(0);
+    const auto index = indexOf(call, unit.memory.size());
+    const Kind kind = index ? unit.memory[*index].kind : Kind::Untyped;
+    llvm::Constant *layout =
+        index ? layoutGlobal(module, unit.memory[*index].layout) : nullptr;
+    llvm::Type *nothing = llvm::Type::getVoidTy(module.context);
+    if (kind == Kind::Opens && layout != nullptr) {
+      llvm::IRBuilder<> builder(&call);
+      builder.CreateCall(
+          module.runtime("opens",
+                         llvm::FunctionType::get(
+                             nothing, {module.ptr, module.ptr}, false)),
+          {pointer, layout});
+    }
+    llvm::Constant *text = layoutGlobal(module, unit.textLayout);
+    if (kind != Kind::Opens && kind != Kind::Untyped && text != nullptr) {
+      std::vector<std::pair<llvm::CallBase *, unsigned>> writers;
+      for (const llvm::Use &use : call.uses())
+        if (auto *writer = llvm::dyn_cast<llvm::CallBase>(use.getUser());
+            writer != nullptr && writer->isArgOperand(&use))
+          writers.emplace_back(writer, writer->getArgOperandNo(&use));
+      for (const auto &[writer, argument] : writers) {
+        const WrittenBytes written =
+            writtenBytes(module, function, *writer, argument);
+        llvm::IRBuilder<> builder(writer);
+        const auto wide = [&](llvm::Value *value) -> llvm::Value * {
+          return value != nullptr ? builder.CreateZExtOrTrunc(value, module.i64)
+                                  : llvm::ConstantInt::get(module.i64, 1);
+        };
+        llvm::Type *i32 = llvm::Type::getInt32Ty(module.context);
+        llvm::Constant *none = llvm::ConstantPointerNull::get(module.ptr);
+        // (A copy whose source the call does not name is of any bytes.)
+        const bool copies = kind == Kind::Copies && written.from != nullptr;
+        builder.CreateCall(
+            module.runtime("written",
+                           llvm::FunctionType::get(nothing,
+                                                   {module.ptr, module.i64, i32,
+                                                    module.ptr, module.ptr,
+                                                    module.ptr, module.ptr},
+                                                   false)),
+            {pointer,
+             wide(kind == Kind::Permutes ? written.element : written.bytes),
+             llvm::ConstantInt::get(i32, kind == Kind::Permutes ? 2U
+                                         : kind == Kind::Zeroes ? 3U
+                                         : copies               ? 1U
+                                                                : 0U),
+             copies ? written.from : none,
+             copies && layout != nullptr ? layout : none, text,
+             module.site(writer->getDebugLoc(), SiteWrite)});
+      }
+    }
+    eraseMarker(call, pointer);
   }
 
   /// §2.2.
@@ -766,7 +829,7 @@ void expandTypeMarkers(ModuleContext &module, llvm::Function &function) {
 void dropTypeMarkerDeclarations(const llvm::Module &ir) {
   for (const llvm::StringRef name :
        {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker,
-        UnlinksMarker, GivenMarker, TakenMarker})
+        UnlinksMarker, GivenMarker, TakenMarker, MemoryMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())
@@ -829,6 +892,31 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
         for (const llvm::Use &use : call->uses())
           notePosition(module, use);
       eraseMarker(*call, call->getArgOperand(0));
+    }
+    if (marker->use_empty())
+      marker->eraseFromParent();
+  }
+  // RFC 0054 amendment 32: a function that is not safe gives out part of a
+  // block.
+  for (const std::string &symbol :
+       {DividesMarker.str(), "\1" + DividesMarker.str()}) {
+    llvm::Function *marker = ir.getFunction(symbol);
+    if (marker == nullptr)
+      continue;
+    std::vector<llvm::CallInst *> calls;
+    for (llvm::User *user : marker->users())
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->getCalledFunction() == marker)
+        calls.push_back(call);
+    for (llvm::CallInst *call : calls) {
+      llvm::Value *pointer = call->getArgOperand(0);
+      llvm::IRBuilder<> builder(call);
+      builder.CreateCall(
+          module.runtime("divides", llvm::FunctionType::get(
+                                        llvm::Type::getVoidTy(module.context),
+                                        {module.ptr}, false)),
+          {pointer});
+      eraseMarker(*call, pointer);
     }
     if (marker->use_empty())
       marker->eraseFromParent();

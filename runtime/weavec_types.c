@@ -79,6 +79,7 @@ uint32_t weavecRtTypeIndex(const struct __weavec_rt_layout *layout) {
   return found;
 }
 
+/* The layout of a block's objects; none for a block that is divided. */
 const struct __weavec_rt_layout *weavecRtTypeLayout(uint32_t type) {
   return type != 0 && type <= __atomic_load_n(&typeCount, __ATOMIC_ACQUIRE)
              ? types[type - 1]
@@ -325,6 +326,13 @@ static int isPart(const struct __weavec_rt_part *part,
          ((part->flags & WeavecRtPartPointer) == 0 || pointerLike(target));
 }
 
+/* The answer for the bytes after a first object, which no record describes:
+ * what has no pointer views them; a pointer there would be made of what safe
+ * code may have written as bytes (amendment 32). */
+static enum Answer pastHeader(const struct __weavec_rt_layout *target) {
+  return (target->flags & WeavecRtLayoutPlain) != 0 ? Believed : No;
+}
+
 /* Whether an object of `target` is `offset` bytes into an object of
  * `object`, which holds `extent` bytes from that object's start (an array
  * of it, when larger); when it is, `*run` may be set to the bytes from there
@@ -341,13 +349,19 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
     return No;
   /* Amendment 23: past the start of a flexible array member the block holds
    * the member's elements, however its size divides; a part inside one has
-   * no record, and one that is a pointer has none. */
-  if (trailing != NULL && trailing->elements == 0 && extent > object->size &&
-      offset >= trailing->offset &&
+   * no record, and one that is a pointer has none. (RFC 0056 amendment 56:
+   * so it does past a struct whose last member has one element, as safe code
+   * steps over neither; a second struct there would be of those elements'
+   * bytes.) */
+  if (trailing != NULL && trailing->elements <= 1 && extent > object->size &&
+      offset >= (trailing->elements == 0 ? trailing->offset : object->size) &&
       (object->flags & WeavecRtLayoutPlain) == 0) {
+    if (object->identity == target->identity)
+      return No;
     if (trailing->stride == 0 || !isPart(trailing, target) ||
         (offset - trailing->offset) % trailing->stride != 0)
-      return (trailing->flags & WeavecRtPartPointer) != 0 ? No : Believed;
+      return (trailing->flags & WeavecRtPartPointer) != 0 ? No
+                                                          : pastHeader(target);
     *run = (extent - offset) / trailing->stride * trailing->stride;
     return Yes;
   }
@@ -355,7 +369,7 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
    * type's; the bytes after a first object of another size (data a program
    * keeps after a header, `s + 1`) have no record. */
   if (object->size != 0 && offset >= object->size && extent % object->size != 0)
-    return Believed;
+    return pastHeader(target);
   /* Amendment 22: the bytes the record describes, from which the objects of
    * `target` that follow one another at `start` are counted. */
   if (object->size != 0 && extent % object->size != 0)
@@ -404,7 +418,7 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
     return Yes;
   /* A last member of one element may run on (`T data[1]`): the block is one
    * object and more of its elements, or an array of the type. */
-  return start >= object->size && mayExtend(object) ? Believed : No;
+  return start >= object->size && mayExtend(object) ? pastHeader(target) : No;
 }
 
 /* The answer for `address`. `*run` is left as one object of `target`, or
@@ -417,6 +431,13 @@ static enum Answer answer(uintptr_t address,
   if (block.found) {
     const struct __weavec_rt_layout *object = weavecRtTypeLayout(block.type);
     const uint64_t offset = address - block.base;
+    if (block.type == WEAVEC_RT_DIVIDED) {
+      if (target->size != 0 && offset + target->size > block.size)
+        return No;
+      if (target->size != 0)
+        *run = (block.size - offset) / target->size * target->size;
+      return Believed;
+    }
     if (object == NULL) {
       /* D5: a block with no type takes the type of its first checked
        * conversion, at its start, when the type fits; elsewhere in it the
@@ -428,11 +449,18 @@ static enum Answer answer(uintptr_t address,
         if (index != 0)
           weavecRtSetBlockType(block.base, index);
         /* It now holds an array of the type when its size is a multiple of
-         * the type's, as objectHolds reads a typed block. */
-        if (index != 0 && target->size != 0 && block.size % target->size == 0)
+         * the type's, as objectHolds reads a typed block; or one object and
+         * the elements of its last member. */
+        if (index != 0 && target->size != 0 &&
+            (block.size % target->size == 0 ||
+             (trailingOf(target) != NULL && trailingOf(target)->elements <= 1)))
           *run = block.size;
         return Yes;
       }
+      /* (Its elements may go on to the block's end, as a found bound has it:
+       * the memory after an allocator's header.) */
+      if (target->size != 0)
+        *run = (block.size - offset) / target->size * target->size;
       return Believed;
     }
     return objectHolds(object, offset, block.size, target, run);
@@ -462,6 +490,15 @@ static enum Answer answer(uintptr_t address,
                            record->size, target, run);
     }
   }
+  /* RFC 0054 amendment 29: what the program was started with is text, and
+   * arrays of pointers to it. Nothing else that holds a pointer was made
+   * there. */
+  if ((target->flags & WeavecRtLayoutPlain) == 0) {
+    int text = 0;
+    if (weavecRtInArguments(address, &text) &&
+        (text || (target->flags & WeavecRtLayoutScalar) == 0))
+      return No;
+  }
   return Believed;
 }
 
@@ -479,6 +516,205 @@ badCast(const void *address, const struct __weavec_rt_layout *target,
 static struct __weavec_rt_bounds
 findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
            int string, int *record, int *whole, uint32_t *wholeType);
+
+/* A run, as offsets from the start of what holds it. */
+struct Run {
+  uint64_t low;
+  uint64_t high;
+  /* The whole of what holds it, as an array of the element's size. */
+  int whole;
+};
+
+static struct Run bytesIn(const struct __weavec_rt_layout *object,
+                          uint64_t extent, uint64_t offset, int written);
+
+/* What holds an address, as far as the records say. */
+struct Holder {
+  const struct __weavec_rt_layout *layout;
+  uint64_t offset;
+  uint64_t size;
+  /* The block, when it is one of the heap's that may take a type. */
+  uintptr_t block;
+};
+
+static struct Holder holderOf(uintptr_t address) {
+  struct Holder holder = {NULL, 0, 0, 0};
+  const struct weavecRtHeapObject block = weavecRtHeapObjectAt(address);
+  if (block.found) {
+    if (block.live && address - block.base <= block.size) {
+      holder.layout = weavecRtTypeLayout(block.type);
+      holder.offset = address - block.base;
+      holder.size = block.size;
+      holder.block = block.type != WEAVEC_RT_DIVIDED ? block.base : 0;
+    }
+    return holder;
+  }
+  {
+    const struct __weavec_rt_global *global = weavecRtGlobalAt(address);
+    if (global != NULL) {
+      if (global->layout != 0)
+        holder.layout =
+            (const struct __weavec_rt_layout *)((const char *)&global->layout +
+                                                global->layout);
+      holder.offset = address - global->address;
+      holder.size = global->size;
+      return holder;
+    }
+  }
+  {
+    uintptr_t low = 0;
+    uintptr_t high = 0;
+    const struct FrameRecord *record;
+    weavecRtOwnStack(&low, &high);
+    if (address < low || address >= high)
+      return holder;
+    record = recordAt(address);
+    if (record != NULL) {
+      holder.layout = record->layout;
+      holder.offset = address - record->address;
+      holder.size = record->size;
+    }
+  }
+  return holder;
+}
+
+static int plain(const struct __weavec_rt_layout *layout) {
+  return (layout->flags & WeavecRtLayoutPlain) != 0;
+}
+
+/* Whether `offset` bytes into objects of `object`, one after another, is
+ * inside a pointer. */
+static int insidePointer(const struct __weavec_rt_layout *object,
+                         uint64_t offset) {
+  uint32_t i;
+  if (object->size == 0)
+    return 0;
+  offset %= object->size;
+  for (i = 0; i < object->count; ++i) {
+    const struct __weavec_rt_part *part = &object->parts[i];
+    uint64_t at;
+    if ((part->flags & WeavecRtPartPointer) == 0 || offset < part->offset)
+      continue;
+    at = offset - part->offset;
+    if (part->stride != 0 && at / part->stride < part->elements)
+      at %= part->stride;
+    if (at != 0 && at < partWidth(part))
+      return 1;
+  }
+  return 0;
+}
+
+static __attribute__((noinline)) void
+badWrite(uintptr_t to, uint64_t bytes, const struct __weavec_rt_layout *object,
+         const struct __weavec_rt_site *site) {
+  char message[320];
+  (void)snprintf(message, sizeof message,
+                 "0x%lx is in a '%s', whose pointers the %llu byte%s written "
+                 "there would forge",
+                 (unsigned long)to, weavecRtLayoutName(object),
+                 (unsigned long long)bytes, bytes == 1 ? "" : "s");
+  weavecRtFailTyped("bad-cast", message, to, site);
+}
+
+static void setType(uintptr_t block, const struct __weavec_rt_layout *layout) {
+  const uint32_t index = layout != NULL ? weavecRtTypeIndex(layout) : 0;
+  if (index != 0)
+    weavecRtSetBlockType(block, index);
+}
+
+void __weavec_rt_opens(const void *address,
+                       const struct __weavec_rt_layout *type) {
+  const struct weavecRtHeapObject block =
+      weavecRtHeapObjectAt((uintptr_t)address);
+  if (!block.found || !block.live || block.type != 0 || type == NULL)
+    return;
+  if (((type->flags & WeavecRtLayoutScalar) != 0 && plain(type)) ||
+      ((uintptr_t)address == block.base && type->size == block.size))
+    setType(block.base, type);
+}
+
+void __weavec_rt_divides(const void *address) {
+  struct weavecRtHeapObject block;
+  /* (Only a safe function's conversions ask.) */
+  if (!weavecRtTypedProgram)
+    return;
+  block = weavecRtHeapObjectAt((uintptr_t)address);
+  if (!block.found || !block.live || block.type == WEAVEC_RT_DIVIDED)
+    return;
+  if ((uintptr_t)address != block.base)
+    weavecRtRetypeBlock(block.base, WEAVEC_RT_DIVIDED);
+  else if (block.type != 0 && plain(weavecRtTypeLayout(block.type)))
+    weavecRtRetypeBlock(block.base, 0);
+}
+
+void __weavec_rt_written(const void *to, uint64_t bytes, uint32_t how,
+                         const void *from,
+                         const struct __weavec_rt_layout *source,
+                         const struct __weavec_rt_layout *text,
+                         const struct __weavec_rt_site *site) {
+  const struct Holder holder = holderOf((uintptr_t)to);
+  const struct __weavec_rt_layout *object = holder.layout;
+  struct Holder given = {NULL, 0, 0, 0};
+  if (to == NULL || bytes == 0)
+    return;
+  if (how == 1) {
+    given = holderOf((uintptr_t)from);
+    /* (What the program says the source is, where nothing records it.) */
+    if (given.layout == NULL && source != NULL) {
+      given.layout = source;
+      given.offset = 0;
+    }
+  }
+  if (object == NULL) {
+    /* Only a block takes a type; what else has none is believed. */
+    if (holder.block == 0 || how >= 2)
+      return;
+    /* (A copy of a block with no type has none either: no safe code wrote
+     * bytes in it.) */
+    if (how == 1 && given.layout == NULL && given.block != 0)
+      return;
+    if (given.layout != NULL && !plain(given.layout) &&
+        given.layout->size != 0 && holder.offset % given.layout->size == 0 &&
+        given.offset % given.layout->size == 0 &&
+        !insidePointer(given.layout, bytes))
+      setType(holder.block, given.layout);
+    else
+      setType(holder.block, text);
+    return;
+  }
+  if (plain(object) || object->size == 0)
+    return;
+  if (how == 3) {
+    if (insidePointer(object, holder.offset) ||
+        insidePointer(object, holder.offset + bytes))
+      badWrite((uintptr_t)to, bytes, object, site);
+    return;
+  }
+  if (how == 2) {
+    if (holder.offset % object->size != 0 || bytes % object->size != 0)
+      badWrite((uintptr_t)to, bytes, object, site);
+    return;
+  }
+  /* The same members at the same places. */
+  if (how == 1 && given.layout != NULL &&
+      given.layout->identity == object->identity &&
+      holder.offset % object->size == given.offset % object->size &&
+      !insidePointer(object, holder.offset) &&
+      !insidePointer(object, holder.offset + bytes))
+    return;
+  {
+    const struct Run run = bytesIn(object, holder.size, holder.offset, 1);
+    if (holder.offset < run.low || run.high <= holder.offset)
+      badWrite((uintptr_t)to, bytes, object, site);
+    else if (run.high - holder.offset < bytes) {
+      /* (It starts where bytes are, and goes on past them.) */
+      const uintptr_t start = (uintptr_t)to - holder.offset;
+      weavecRtFailObject("pointer-out-of-bounds", "bounds of the pointer",
+                         (uintptr_t)to, bytes, start + run.low,
+                         start + run.high, site);
+    }
+  }
+}
 
 uint64_t __weavec_rt_cast(const void *address,
                           const struct __weavec_rt_layout *target,
@@ -516,7 +752,7 @@ uint64_t __weavec_rt_cast(const void *address,
     badCast(address, target, site);
   }
   /* Never less than the one object the conversion gives (section 2.1). */
-  return result == Yes && run > target->size ? run : target->size;
+  return run > target->size ? run : target->size;
 }
 
 void __weavec_rt_cast_fail(const void *address,
@@ -532,14 +768,6 @@ static int plainScalar(const struct __weavec_rt_layout *layout) {
   return (layout->flags & WeavecRtLayoutScalar) != 0 &&
          (layout->flags & WeavecRtLayoutPlain) != 0;
 }
-
-/* A run, as offsets from the start of what holds it. */
-struct Run {
-  uint64_t low;
-  uint64_t high;
-  /* The whole of what holds it, as an array of the element's size. */
-  int whole;
-};
 
 /* The whole elements of `size` bytes in [from, to), on the alignment of
  * the one at `offset`. */

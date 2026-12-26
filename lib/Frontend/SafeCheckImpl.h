@@ -63,6 +63,14 @@ struct TypeAnnotation {
 [[nodiscard]] std::vector<TypeAnnotation>
 annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
+/// Gives the pointers that `function`'s declaration says nothing of the
+/// annotations of an earlier one.
+void inheritAnnotations(clang::FunctionDecl &function);
+/// The argument `text` of an annotation, with each parameter's name replaced
+/// as `names` has it. None if one has no name to be replaced by.
+[[nodiscard]] std::optional<std::string>
+renamed(llvm::StringRef text, const llvm::StringMap<std::string> &names);
+
 /// RFC 0043 amendment 26: what a call returned, as a program tests it (a
 /// pointer that is not null is positive).
 constexpr unsigned ResultNegative = 1;
@@ -98,6 +106,16 @@ constexpr unsigned ResultAny = 7;
 /// RFC 0064 §1: the member that counts the owners of a struct of `type`, its
 /// own or that of a struct in it; null if none does.
 [[nodiscard]] const clang::FieldDecl *refcountOf(clang::QualType type);
+
+/// RFC 0064 amendment 9: whether a count for which `op against` holds is one
+/// that no number of owners reaches: of an object that is never released
+/// (`refs == (size_t)-1`).
+[[nodiscard]] bool onlyImmortal(clang::BinaryOperatorKind op,
+                                const llvm::APSInt &against);
+/// Whether `address` is that of an object with static storage whose count
+/// starts at such a number.
+[[nodiscard]] bool immortalObject(const clang::Expr *address,
+                                  const clang::ASTContext &ast);
 
 /// The count that `lvalue` is, of the struct that `object` points to; without
 /// `declared`, any integer member that could be one.
@@ -539,13 +557,29 @@ struct OwnerChanges {
   /// another value.
   bool leaves = false;
 };
+/// The blocks that a function may release, but those that it made itself.
+struct Releases {
+  /// Not known.
+  bool any = false;
+  /// What the pointers it releases point to; those that it reached from a
+  /// parameter, or that are one, by the parameter.
+  std::set<const clang::Type *> types;
+  std::map<unsigned, std::set<const clang::Type *>> from;
+  /// The parameters from which some of those were reached: of any other, only
+  /// the block it points to (amendment 141).
+  std::set<unsigned> inside;
+};
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   std::map<const clang::FunctionDecl *, OwnerChanges> changes;
-  /// Those that release no block (amendment 135).
-  std::map<const clang::FunctionDecl *, bool> quiet;
+  /// What each may release (amendments 135 and 139).
+  std::map<const clang::FunctionDecl *, Releases> releases;
+  /// Those that return only blocks that they made.
+  std::map<const clang::FunctionDecl *, bool> makes;
+  /// Whether each stores owners that it did not make below a parameter.
+  std::map<std::pair<const clang::FunctionDecl *, unsigned>, bool> gives;
   /// What each returns, by the parameters it is below (amendment 91).
   std::map<const clang::FunctionDecl *,
            std::optional<std::map<unsigned, OwnerMembers>>>

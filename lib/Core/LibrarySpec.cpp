@@ -938,6 +938,17 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     entry.permutes = parenthesisedTerm("permutes");
     return entry.permutes.has_value();
   }
+  if (clause == "copies") {
+    if (entry.copies)
+      return fail("duplicate clause 'copies'");
+    const std::optional<LibTerm> from = parenthesisedTerm("copies");
+    if (!from)
+      return false;
+    if (from->kind != LibTerm::Kind::Argument)
+      return fail("'copies' names an argument");
+    entry.copies = from->arg;
+    return true;
+  }
   if (clause == "chk") {
     if (!expect('(', "after 'chk'"))
       return false;
@@ -1050,14 +1061,25 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
     return false;
   if (entry.permutes && !validateTerm(entry, *entry.permutes, "'permutes'"))
     return false;
-  if ((entry.fills || entry.permutes) &&
+  if (entry.copies &&
+      (*entry.copies >= entry.params.size() ||
+       entry.params[*entry.copies].type != LibraryParam::Type::Pointer ||
+       entry.params[*entry.copies].access != LibraryParam::Access::Read))
+    return fail("'copies(a" + std::to_string(*entry.copies) +
+                ")' names no pointer the call reads through");
+  if ((entry.fills || entry.permutes || entry.copies) &&
       std::ranges::none_of(entry.params, [](const LibraryParam &param) {
         return param.type == LibraryParam::Type::Pointer &&
                (param.access == LibraryParam::Access::Write ||
                 param.access == LibraryParam::Access::ReadWrite);
-      }))
-    return fail(std::string(entry.fills ? "'fills'" : "'permutes'") +
-                " needs a written argument");
+      })) {
+    std::string clause = "'copies'";
+    if (entry.fills)
+      clause = "'fills'";
+    else if (entry.permutes)
+      clause = "'permutes'";
+    return fail(clause + " needs a written argument");
+  }
   for (const LibDisjoint &disjoint : entry.disjoint)
     if (disjoint.first >= entry.params.size() ||
         disjoint.second >= entry.params.size() ||

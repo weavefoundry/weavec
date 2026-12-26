@@ -264,6 +264,11 @@ struct LibraryEntry {
   /// `permutes(a2)`): what it writes was the object's own, and whole objects
   /// where the element is one (RFC 0054 amendment 23).
   std::optional<LibTerm> permutes;
+  /// `copies(aN)` (RFC 0054 amendment 32): what the call writes into its first
+  /// written argument are the bytes that argument N points to, each at the
+  /// place it had there (`memcpy`'s `copies(a1)`): a pointer among them stays
+  /// one.
+  std::optional<unsigned> copies;
   // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
   std::vector<LibDisjoint> disjoint = {};
   /// `wide`: the row's strings end in a zero `wchar_t`, and `count` and

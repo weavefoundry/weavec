@@ -51,6 +51,8 @@ weavec_add_library(
           SafeCxxFlow.cpp
           # RFC 0054: one of several types.
           SafeCounts.cpp
+          SafeDivided.cpp
+          SafeInherit.cpp
           SafePaths.cpp
           SafeRefills.cpp
           SafeTags.cpp

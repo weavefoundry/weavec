@@ -2489,3 +2489,47 @@ R is the Safe C sources with `clang -O2`; both print the same line.
 
      A test of the pointers, `if (top != last)`, is not read: the compiler's
      clearing would change its answer.
+139. **A result is a borrow of what its function walked** (O2). `struct entry
+     *find(struct map *m, …)` with a loop over `m` gave its callers a borrow of
+     `m` only with `WEAVEC_LIFETIMEBOUND`. Without it, and with the body in the
+     same file, `e = find(m, k); map_remove(m, k); return e->value;` passed the
+     check, and read a dead block, zeroed, when it ran. A function of the file is
+     now read for what its result points into, as it was for the errors in its own
+     body, and the annotation is for a function that another file defines.
+
+     The borrow must then end only where it should. `arena_alloc(a, n)` and
+     `list_add(l, v)` change `a` and `l`, and what was found in them before is
+     still there. Amendment 135 knew this of a function that releases nothing at
+     all. It now asks *what* a function releases (`releasesOf`): the types of
+     what is given to `free`, `realloc` and the library's other releases, in the
+     function and in those of the file that it calls. Two things do not count: a
+     block that the function made itself and that owns nothing of another's (`n =
+     malloc(…); if (!(n->text = strdup(t))) { free(n); return -1; }`), and a
+     block of a type that what the borrow points to cannot be in. So
+     `free(n->text)` leaves a pointer to a node alone, and
+     `realloc(l->tags, …)` too. A type that is not known, `void`, and a call of
+     something with no body end it as before. Test
+     `test/Safe/ownership-found-result.c`.
+140. **A released struct whose union may own a block** (O1). `free(e)` with
+     `e->text` not released is an `owner-leak`; with the same pointer in a tagged
+     union it was accepted, since the flow does not know which member the union
+     holds, and a program that forgot to look leaked. A release of a local or a
+     parameter that points to a struct with a tagged union that has an owner in
+     it is now an error if nothing in the function could have looked: no use of
+     the pointer reads the tag, names the union or what it is in, or gives the
+     pointer (or the part) to a call or copies it. The note has the code: `if
+     (e->value.kind == TEXT) free(e->value.text);`. A block that the function made
+     itself holds what the function put there, and is not asked about
+     (`checkUnions`, `looksInto`). It is a rule against forgetting, not a proof:
+     a function that reads the tag and releases the wrong member's block is
+     `union-member`'s or the leak report's. Test
+     `test/Safe/tagged-union-released.c`.
+141. **The node after the one that goes** (O2). In `next = n->next; if (n->v == v)
+     drop(l, n); n = next;`, where `drop` is a `static` function that takes `n`
+     out of the list and frees it, `next` ended: the function releases a `struct
+     node`, and `next` points to one. But an owner in the block of `n` owns
+     another block than `n`'s. So a local that was read from an owner in what `n`
+     points to, with `n` unchanged since, is not what a function releases that is
+     given `n` and releases that block alone, not one that it reached from it
+     (`BorrowState::after`, `Releases::inside`). Test
+     `test/Safe/ownership-next-kept.c`.

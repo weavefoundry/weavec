@@ -977,6 +977,15 @@ int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
  * environment, and above them their strings. No frame is above it, and it
  * lives as long as the process. */
 static uintptr_t argumentsLow;
+/* Where the strings start (characters, and nothing else), and their end. */
+static uintptr_t argumentsText;
+static uintptr_t argumentsHigh;
+
+int weavecRtInArguments(uintptr_t address, int *text) {
+  *text = address >= argumentsText;
+  return argumentsHigh != 0 && address >= argumentsLow &&
+         address < argumentsHigh;
+}
 
 /* The program's arguments and environment, as the process got them: the
  * two arrays and each string. */
@@ -998,6 +1007,20 @@ __attribute__((constructor)) static void recordArguments(int argc, char **argv,
   if (argc > 0 && argc < (1 << 20) && argv != NULL) {
     recordStrings(argv, (size_t)argc);
     argumentsLow = (uintptr_t)argv;
+    /* (The strings follow one another, the arguments' and then the
+     * environment's. A top of the stack as the C library tells it may be
+     * below them.) */
+    if ((uintptr_t)argv[0] > argumentsLow) {
+      uintptr_t end = (uintptr_t)argv[0];
+      size_t i;
+      for (i = 0; argv[i] != NULL && (uintptr_t)argv[i] == end; ++i)
+        end += strlen(argv[i]) + 1;
+      for (i = 0; envp != NULL && envp[i] != NULL && (uintptr_t)envp[i] == end;
+           ++i)
+        end += strlen(envp[i]) + 1;
+      argumentsText = (uintptr_t)argv[0];
+      argumentsHigh = end;
+    }
   }
   recordStrings(envp, (size_t)1 << 16);
 }

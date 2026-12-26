@@ -1106,6 +1106,19 @@ bytes at <address>` (the destination is not named); its object line is
     a count, the address may be given for the call; what the call does to the
     owner is RFC 0043's (its amendment 51). Test
     `test/Safe/ownership-slots.c`.
+32. **A definition means what its declaration says (§3).** A definition that did
+    not repeat its header's annotations was `bad-annotation`, and its body was
+    checked as if the header had none: two errors for one omission, and the
+    second one's fix wrote `WEAVEC_OWNED` on the header a second time. People and
+    agents write annotations once, in the header. A pointer parameter or a result
+    on which a later declaration says nothing, at any level, now has the type of
+    the first declaration that does (`inheritAnnotations` in `SafeInherit.cpp`,
+    before the function's code is made). A bound names parameters: it is read
+    with the names of the declaration that wrote it and carried over to the
+    later one's, `WEAVEC_COUNTED_BY(count)` to `n`. The other way round, a header
+    that says nothing and a definition that does, stays an error: a caller in
+    another file reads the header alone. So does a later declaration that says
+    something else. Test `test/Safe/inherited-annotations.c`.
 
 ## Measured gates
 

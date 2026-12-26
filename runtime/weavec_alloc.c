@@ -3386,6 +3386,17 @@ void weavecRtSetBlockType(uintptr_t base, uint32_t type) {
   give(&hugeLock);
 }
 
+/* (A pool's slot keeps the type it was written once with: the block leaves its
+ * pool, and is released as one that was never in it.) */
+void weavecRtRetypeBlock(uintptr_t base, uint32_t type) {
+  if (inArena(base) && slotPools != NULL) {
+    const SlotRef ref = slotOf(base);
+    if (ref.base == base)
+      __atomic_store_n(poolOf(ref.region, ref.slot), 0, __ATOMIC_RELAXED);
+  }
+  weavecRtSetBlockType(base, type);
+}
+
 void __weavec_rt_note_type(const void *block, struct __weavec_rt_type *type) {
   uint32_t index;
   if (block == NULL || type == NULL)

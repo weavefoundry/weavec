@@ -1,5 +1,5 @@
 // A table that keeps one copy of each string, in an arena.
-// RUN: %convert %s
+// RUN: %convert --guarded arena_alloc %s
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

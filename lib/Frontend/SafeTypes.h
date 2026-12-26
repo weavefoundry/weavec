@@ -119,6 +119,34 @@ struct Conversion {
                                  const core::LibraryMatch &match,
                                  clang::QualType type,
                                  const clang::ASTContext &ast);
+/// Whether `expression` calls an allocator (`alloc_size`).
+[[nodiscard]] bool allocationCall(const clang::Expr &expression);
+
+/// RFC 0054 amendment 32 (SafeDivided.cpp): the bytes that a function gives
+/// out as memory for objects.
+class DividedMemory final {
+public:
+  explicit DividedMemory(clang::ASTContext &ast) : ast(ast) {}
+
+  /// Whether `value`, which a function with `body` returns as a `void *`,
+  /// points into bytes (`char`, or another integer): a part of a block that
+  /// the function divides among objects, or a block of bytes. Followed
+  /// through the function's locals.
+  [[nodiscard]] static bool divides(const clang::Expr &value,
+                                    const clang::Stmt &body);
+
+  /// The bytes `value` points into in `function`, when nothing but bytes is
+  /// there: an array of them, or a block that is allocated as them.
+  [[nodiscard]] const clang::ValueDecl *
+  bytesOf(const clang::Expr &value, const clang::FunctionDecl &function);
+
+private:
+  clang::ASTContext &ast;
+  /// The members of the unit that only ever hold a block allocated as bytes.
+  llvm::SmallPtrSet<const clang::ValueDecl *, 8> blocks;
+  bool looked = false;
+};
+
 /// RFC 0056 amendment 46: how a call of a C library function accesses the
 /// bytes behind `argument`, a `void *` written in the call.
 enum class VoidAccess : std::uint8_t {
@@ -197,7 +225,7 @@ public:
   /// RFC 0037 amendment 17: marks the array fields the string and formatting
   /// calls of any function write, and (RFC 0058 amendment 20) its locals
   /// that hold pointers in a library's class (once).
-  void limitCalls(clang::FunctionDecl &function);
+  void limitCalls(clang::FunctionDecl &function, bool safe);
   void undo();
   void redo();
   /// The layouts of the unit's allocated types and globals.
@@ -231,6 +259,16 @@ public:
   /// owners; `closes`, that its first element was released before it.
   void moved(const clang::CallExpr &copy, clang::Stmt **slot);
   void closes(const clang::CallExpr &copy);
+  /// RFC 0054 amendment 32: marks `*slot`, a part of a block that is given out.
+  void divides(clang::Stmt **slot);
+  /// RFC 0056 §2: marks the pointers that arrive in `function`.
+  void arrivalsOf(clang::FunctionDecl &function);
+  /// RFC 0054 amendment 32: marks `expression`, where `cast` converts it, or
+  /// `*slot`.
+  void memory(clang::CastExpr &cast, SafeUnit::Memory::Kind kind,
+              clang::QualType type);
+  void memory(clang::Stmt **slot, SafeUnit::Memory::Kind kind,
+              clang::QualType type);
   /// RFC 0043 amendment 49: marks the pointer in `n->next`, a link the
   /// statement assigns; `compare`, that it must be null then.
   void starts(clang::MemberExpr &member);
@@ -310,6 +348,14 @@ private:
                     clang::Expr *place = nullptr);
   llvm::StringMap<clang::FunctionDecl *> markers;
   std::vector<Rewrite> rewrites;
+
+public:
+  /// Amendment 32: the conversions of a `void *` that say nothing of what the
+  /// memory holds: to a local that is only compared, cleared, released and
+  /// returned as a `void *`.
+  llvm::DenseSet<const clang::CastExpr *> passing;
+
+private:
   llvm::DenseSet<const clang::Expr *> rewritten;
   llvm::DenseSet<const clang::FunctionDecl *> marked;
   llvm::DenseSet<const clang::FunctionDecl *> limited;

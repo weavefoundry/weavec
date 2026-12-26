@@ -1972,7 +1972,7 @@ public:
     if (cxx && base->getType()->isPointerType() && !decayed(base))
       usedBounds = true;
     if (base->getType()->isPointerType() && !isZero(subscript->getIdx()) &&
-        !bounded(base))
+        !runsOn(subscript->getExprLoc(), base) && !bounded(base))
       single(subscript->getExprLoc(), base);
     if (base->getType()->isPointerType() && nullTerminated(base) &&
         !forwardConstant(subscript->getIdx(), false))
@@ -1990,6 +1990,7 @@ public:
           usedBounds || (cxx && !libraryIterator(op->getSubExpr()->getType()));
     if (op->isIncrementDecrementOp() &&
         op->getSubExpr()->getType()->isPointerType() &&
+        !runsOn(op->getExprLoc(), op->getSubExpr()) &&
         !bounded(op->getSubExpr()))
       single(op->getExprLoc(), op->getSubExpr());
     if (op->isDecrementOp() && op->getSubExpr()->getType()->isPointerType() &&
@@ -2061,7 +2062,8 @@ public:
           pointer == op->getLHS() ? op->getRHS() : op->getLHS();
       if (cxx && pointer != nullptr && !libraryIterator(pointer->getType()))
         usedBounds = true;
-      if (pointer != nullptr && !isZero(offset) && !bounded(pointer))
+      if (pointer != nullptr && !isZero(offset) &&
+          !runsOn(op->getExprLoc(), pointer) && !bounded(pointer))
         single(op->getExprLoc(), pointer);
       if (pointer != nullptr && nullTerminated(pointer) &&
           !forwardConstant(offset, op->getOpcode() == clang::BO_Sub ||
@@ -2249,13 +2251,21 @@ public:
           !hasAnnotation(annotationsOf(parameter->getType(), ast),
                          OwnedAnnotation)) {
         Origins origins = originsOf(argument);
-        // (RFC 0064 §2: a caller knows that one may be kept.)
+        // (RFC 0064 §2: a caller knows that one may be kept. Amendment 10:
+        // and a pointer to one that was read from an object with none inside
+        // it does not point into that object.)
+        const clang::QualType passed = argument->getType();
+        const bool counted = !cxx && passed->isPointerType() &&
+                             !passed->getPointeeType().isConstQualified() &&
+                             refcountOf(passed->getPointeeType()) != nullptr;
         origins.remove_if([&](const clang::NamedDecl *origin) {
           const auto *given = llvm::dyn_cast<clang::ParmVarDecl>(origin);
-          return !cxx && given != nullptr &&
-                 given->getType()->isPointerType() &&
-                 !given->getType()->getPointeeType().isConstQualified() &&
-                 refcountOf(given->getType()->getPointeeType()) != nullptr;
+          if (cxx || given == nullptr || !given->getType()->isPointerType())
+            return false;
+          const clang::QualType object = given->getType()->getPointeeType();
+          return (!object.isConstQualified() &&
+                  refcountOf(object) != nullptr) ||
+                 (counted && !holdsCounted(object));
         });
         if (!origins.empty())
           want(argument->getExprLoc(), {.kind = Want::Kind::Escapes,
@@ -2274,6 +2284,24 @@ public:
       }
     }
     return true;
+  }
+
+  /// Whether an object of `type` may have one inside it that counts its
+  /// owners: one of its members, or in its bytes.
+  static bool holdsCounted(clang::QualType type) {
+    while (const clang::ArrayType *array = type->getAsArrayTypeUnsafe())
+      type = array->getElementType();
+    if (type->isPointerType() || type->isRealFloatingType() ||
+        type->isEnumeralType())
+      return false;
+    if (type->isIntegerType())
+      return type->isAnyCharacterType() || type->isStdByteType();
+    const clang::RecordDecl *record = type->getAsRecordDecl();
+    record = record == nullptr ? nullptr : record->getDefinition();
+    return record == nullptr || refcountOf(type) != nullptr ||
+           llvm::any_of(record->fields(), [](const clang::FieldDecl *field) {
+             return holdsCounted(field->getType());
+           });
   }
 
   /// The field of a local struct that `lvalue` names.
@@ -3908,7 +3936,7 @@ private:
     // RFC 0056 §5: the declared bound is compared with the found one.
     if (!knownObject(&value) &&
         found(value.getExprLoc(), &value, rule::CallArgs,
-              "goes where " + what + " has a bound"))
+              "goes where " + what + " has a bound", /*bytes=*/true))
       return;
     report(value.getExprLoc(), rule::CallArgs,
            "'" + text(&value) + "' points to one object, and " + what +
@@ -4929,6 +4957,54 @@ private:
   llvm::DenseSet<clang::SourceLocation::UIntTy> containerArithmetic;
   llvm::DenseSet<const clang::CastExpr *> containerCasts;
 
+  /// The last member of `type` where it is an array that may run on past the
+  /// struct: of no size, or of at most one element.
+  [[nodiscard]] const clang::FieldDecl *trailing(clang::QualType type) const {
+    const clang::RecordDecl *record = type->getAsRecordDecl();
+    record = record == nullptr ? nullptr : record->getDefinition();
+    if (record == nullptr || record->isUnion())
+      return nullptr;
+    const clang::FieldDecl *last = nullptr;
+    for (const clang::FieldDecl *field : record->fields())
+      last = field;
+    if (last == nullptr)
+      return nullptr;
+    if (last->getType()->isIncompleteArrayType())
+      return last;
+    if (const auto *array = ast.getAsConstantArrayType(last->getType()))
+      return array->getSize().ule(1) ? last : nullptr;
+    return trailing(last->getType());
+  }
+
+  /// RFC 0056 amendment 56: `pointer`, which is indexed or stepped, points to
+  /// a struct that holds a pointer and whose last member may run on past it.
+  /// Where the next struct would be are that member's elements: read as a
+  /// struct, they would be a pointer that the program did not make.
+  bool runsOn(clang::SourceLocation at, const clang::Expr *pointer) {
+    const clang::QualType type = pointer->getType()->getPointeeType();
+    const clang::FieldDecl *last = trailing(type);
+    if (last == nullptr || !holdsPointers(type) ||
+        ast.getSourceManager().isInSystemMacro(at) ||
+        ast.getSourceManager().isInSystemHeader(last->getLocation()))
+      return false;
+    const std::string name = last->getName().str();
+    const std::string record = shownType(type, ast);
+    const bool one =
+        last->getType()->isConstantArrayType() &&
+        !ast.getAsConstantArrayType(last->getType())->getSize().isZero();
+    report(at, rule::IndexSingle,
+           "'" + text(pointer) + "' is indexed or offset, and what follows '" +
+               record + "' may be more of its last member '" + name +
+               "', whose bytes would be read as pointers",
+           one ? "if '" + name +
+                     "' has one element, declare it without the "
+                     "array; if it runs on, keep the structs apart: an array "
+                     "of pointers to them"
+               : "keep the structs apart: an array of pointers to them, each "
+                 "in its own block");
+    return true;
+  }
+
   void single(clang::SourceLocation at, const clang::Expr *pointer) {
     // A system header's macro is not the program's to annotate: its access
     // keeps its guard, or has the bound the table states (`ptr:table`,
@@ -5594,12 +5670,84 @@ private:
     return {nullptr, 0};
   }
 
+  /// RFC 0054 amendment 32: `cast` reads bytes that safe code may write as
+  /// text (an arena's, a pool's) as `to`, which holds pointers. Given out by
+  /// a safe function of the unit, or by this one.
+  bool readsBytes(const clang::CastExpr &cast, clang::QualType to) {
+    if (!unit.divided || !(holdsPointers(to) || holdsBool(to)))
+      return false;
+    const clang::Expr &value = *cast.getSubExpr();
+    const clang::FunctionDecl *by = &function;
+    const clang::ValueDecl *bytes = unit.divided->bytesOf(value, function);
+    if (const auto *call =
+            llvm::dyn_cast<clang::CallExpr>(value.IgnoreParenImpCasts());
+        call != nullptr && bytes == nullptr) {
+      by = call->getDirectCallee() != nullptr
+               ? call->getDirectCallee()->getDefinition()
+               : nullptr;
+      if (by == nullptr || by->getIdentifier() == nullptr ||
+          by->getBody() == nullptr || hasAnnotateAttr(*by, GuardedAnnotation) ||
+          hasAnnotateAttr(*by, UnsafeAnnotation) ||
+          !(unit.survey || unit.isSafe(by->getName())))
+        return false;
+      bytes = bytesGiven(*by->getBody(), *by);
+    }
+    if (bytes == nullptr)
+      return false;
+    const std::string name = "'" + by->getName().str() + "'";
+    // (Not of a function that does more with the block than divide it.)
+    if (fixes != nullptr && by != &function) {
+      Want wanted;
+      wanted.kind = Want::Kind::Write;
+      wanted.level = "choice";
+      wanted.aspect = "guarded";
+      wanted.fact = "divides";
+      wanted.declaration = by;
+      wanted.macros = true;
+      wanted.insertions.emplace_back(by->getCanonicalDecl()->getBeginLoc(),
+                                     "WEAVEC_GUARDED ");
+      wanted.description =
+          "declare " + name +
+          " WEAVEC_GUARDED: it is trusted to give out each "
+          "part of the block once, and the audit lists it; or allocate each '" +
+          to.getAsString() + "' on its own";
+      fixes->want(cast.getExprLoc(), std::move(wanted));
+    }
+    report(cast.getExprLoc(), rule::PointerCast,
+           (by == &function ? "bytes of '" + bytes->getName().str() + "'"
+                            : name + " returns bytes of '" +
+                                  bytes->getName().str() + "', which") +
+               " cannot become a '" + to.getAsString() + "': it holds " +
+               (holdsPointers(to) ? "pointers" : "a 'bool'") +
+               ", and safe code may have written any value there",
+           "allocate each '" + to.getAsString() +
+               "' on its own; or divide the block among objects in a function "
+               "of its own that is WEAVEC_GUARDED: it is trusted to give out "
+               "each part once, and the audit lists it");
+    return true;
+  }
+
+  /// The bytes that a `return` in `statement`, of `by`'s body, gives out.
+  const clang::ValueDecl *bytesGiven(const clang::Stmt &statement,
+                                     const clang::FunctionDecl &by) {
+    if (const auto *exit = llvm::dyn_cast<clang::ReturnStmt>(&statement);
+        exit != nullptr && exit->getRetValue() != nullptr)
+      return unit.divided->bytesOf(*exit->getRetValue(), by);
+    for (const clang::Stmt *child : statement.children())
+      if (child != nullptr)
+        if (const clang::ValueDecl *bytes = bytesGiven(*child, by))
+          return bytes;
+    return nullptr;
+  }
+
   void checkPointerCast(const clang::CastExpr &cast) {
     const clang::QualType from = cast.getSubExpr()->getType()->getPointeeType();
     const clang::QualType to = cast.getType()->getPointeeType();
     if (clang::ASTContext::hasSameUnqualifiedType(from, to) ||
         cast.getSubExpr()->isNullPointerConstant(
             ast, clang::Expr::NPC_ValueDependentIsNotNull))
+      return;
+    if (from->isVoidType() && readsBytes(cast, to))
       return;
     // RFC 0054 §2.1: the conversions checked where they are made, and a
     // struct taken as its first member.
@@ -5660,14 +5808,23 @@ private:
   static bool printsAddress(const clang::CallExpr &call, unsigned index,
                             const clang::ASTContext &ast) {
     const clang::FunctionDecl *callee = call.getDirectCallee();
-    const auto *format =
-        callee != nullptr ? callee->getAttr<clang::FormatAttr>() : nullptr;
-    if (format == nullptr || format->getType() == nullptr ||
-        !format->getType()->getName().contains("printf") ||
-        llvm::isa<clang::CXXMethodDecl>(callee))
+    if (callee == nullptr || llvm::isa<clang::CXXMethodDecl>(callee))
       return false;
-    const int first = format->getFirstArg() - 1;
-    const int position = format->getFormatIdx() - 1;
+    int first = -1;
+    int position = -1;
+    if (const auto *format = callee->getAttr<clang::FormatAttr>();
+        format != nullptr && format->getType() != nullptr) {
+      if (!format->getType()->getName().contains("printf"))
+        return false;
+      first = format->getFirstArg() - 1;
+      position = format->getFormatIdx() - 1;
+    } else if (const auto match = libraryRowOf(*callee, call.getNumArgs());
+               match.has_value() && match->entry->format.has_value() &&
+               match->entry->format->kind == core::LibFormat::Kind::Printf) {
+      // (The fortified forms, which the headers declare with no format.)
+      first = match->callArgument(match->entry->format->first);
+      position = match->callArgument(match->entry->format->format);
+    }
     if (first < 0 || std::cmp_less(index, first) || position < 0 ||
         !std::cmp_less(position, call.getNumArgs()))
       return false;
@@ -5998,6 +6155,7 @@ public:
     if (auto *function = llvm::dyn_cast<clang::FunctionDecl>(&declaration)) {
       // RFC 0057 §3.1: before the code of any function that follows.
       adoptContract(*function);
+      inheritAnnotations(*function);
       markPlaced(*function);
       markTypes(*function);
     } else if (llvm::isa<clang::NamespaceDecl, clang::LinkageSpecDecl,
@@ -6019,6 +6177,7 @@ public:
     }
   }
   void HandleInlineFunctionDefinition(clang::FunctionDecl *function) override {
+    inheritAnnotations(*function);
     markPlaced(*function);
     markTypes(*function);
   }
@@ -6178,6 +6337,7 @@ public:
     if (!safe.empty())
       listFields(records, ast);
     OwnerSummaries summaries;
+    out->divided = std::make_shared<DividedMemory>(ast);
     for (const clang::FunctionDecl *function : safe) {
       owner = ownerOf(*function, false);
       const unsigned before = unsettled;
@@ -6343,7 +6503,7 @@ private:
     }
     if (safe)
       typeMarks->mark(function);
-    typeMarks->limitCalls(function);
+    typeMarks->limitCalls(function, safe);
     if (follows)
       changes->mark(function);
   }
@@ -6567,7 +6727,7 @@ private:
     if (owner)
       noteInstance(owner->function);
     ++printed;
-    if (!error.fixes.empty())
+    if (applies(error))
       ++printedFixes;
     out->errors.push_back(std::move(error));
     if (!explained && !out->check) {
@@ -6695,6 +6855,12 @@ private:
         diagnostics.getCustomDiagID(clang::DiagnosticsEngine::Note,
                                     "in '%0', which this makes"))
         << name;
+  }
+
+  /// Whether 'weavec fix' writes a fix of `error` by itself: not a choice.
+  static bool applies(const RuleError &error) {
+    return llvm::any_of(
+        error.fixes, [](const RuleFix &fix) { return fix.level != "choice"; });
   }
 
   /// RFC 0049 §1: a function as the owner of the errors in its code.
@@ -7033,7 +7199,7 @@ private:
          "WEAVEC_LIFETIMEBOUND and the rest) on every declaration of '" +
              name + "', as here");
     ++printed;
-    if (!error.fixes.empty())
+    if (applies(error))
       ++printedFixes;
     out->errors.push_back(std::move(error));
   }

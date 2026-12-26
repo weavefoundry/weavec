@@ -237,6 +237,22 @@ different program.
    zero, too. The fixer takes a member for a count only if nothing else than one
    is assigned to it, and if the unit that allocates such structs gives it one
    somewhere. Test `test/Safe/fix-counts.c`.
+9. **Objects that are never released.** Interpreters and libraries give `null`,
+   `true` or an interned name a count that no count reaches (`(size_t)-1`), and
+   test for it before each step: `if (v->refs != IMMORTAL && --v->refs == 0)`.
+   Where a test says that the count is negative, or at least 32,767, the pointer
+   owns nothing that must be given up, and needs no share to be stored in an
+   owner. An object with static storage whose initializer gives it such a count
+   may be stored in an owner by its address. The fixer does not take such a
+   first value for another meaning of the member, and it follows a release
+   through a pointer to a function (`static void (*do_free)(void *) = free;`).
+   Tests `test/Safe/shares-immortal.c`, `test/Convert/counted-immortal.c`.
+10. **The count in a base.** A function that is given `&r->base` may set the
+    count of `r`'s block. And a pointer to a counted object that a lookup
+    returned does not point into what the lookup was given, unless that may have
+    such an object inside it, or in its bytes: a function that counts it and returns it
+    (`obj_ref(get(list, 0))`) keeps nothing of `list`. Test
+    `test/Safe/shares-in-base.c`.
 
 ## Measured gates
 

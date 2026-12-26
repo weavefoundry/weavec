@@ -1050,6 +1050,51 @@ static void guardReferences(ModuleContext &module, llvm::CallBase &call,
   }
 }
 
+/// Whether evaluating `term` reads no string.
+static bool readsNoString(const core::LibTerm &term) {
+  return term.kind != core::LibTerm::Kind::StringLength &&
+         term.kind != core::LibTerm::Kind::Pointee &&
+         llvm::all_of(term.operands, readsNoString);
+}
+
+WrittenBytes writtenBytes(ModuleContext &module, llvm::Function &function,
+                          llvm::CallBase &call, unsigned written) {
+  if (auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(&call))
+    return {.bytes = copy->getLength(), .from = copy->getRawSource()};
+  if (auto *set = llvm::dyn_cast<llvm::MemSetInst>(&call))
+    return {.bytes = set->getLength()};
+  const llvm::Function *callee = call.getCalledFunction();
+  if (callee == nullptr)
+    return {};
+  llvm::StringRef name = libraryName(callee->getName());
+  name.consume_back(".inline");
+  const std::optional<core::LibraryMatch> match =
+      libraryRow(module, name, call.arg_size());
+  if (!match || match->entry == nullptr)
+    return {};
+  const int row = match->rowArgument(written);
+  const core::LibraryEntry &entry = *match->entry;
+  if (row < 0 || static_cast<std::size_t>(row) >= entry.params.size())
+    return {};
+  const LibraryCall library{.context = module,
+                            .function = function,
+                            .call = call,
+                            .match = *match,
+                            .name = entry.name};
+  llvm::IRBuilder<> builder(&call);
+  WrittenBytes out;
+  if (const auto &term = entry.params[static_cast<std::size_t>(row)].bytes;
+      term && readsNoString(*term))
+    out.bytes = library.evaluate(*term, builder);
+  if (entry.firstWritten() == static_cast<unsigned>(row)) {
+    if (entry.copies)
+      out.from = library.argument(*entry.copies);
+    if (entry.permutes && readsNoString(*entry.permutes))
+      out.element = library.evaluate(*entry.permutes, builder);
+  }
+  return out;
+}
+
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late) {
   std::vector<llvm::CallBase *> calls;

@@ -407,6 +407,27 @@ WEAVEC_RT_API void __weavec_rt_note_type(const void *block,
 WEAVEC_RT_API uint64_t __weavec_rt_cast(const void *address,
                                         const struct __weavec_rt_layout *target,
                                         const struct __weavec_rt_site *site);
+/* RFC 0054 amendment 32: a safe function makes a `void *` of a pointer to
+ * `type`: a block that nothing gave a type holds that, if `type` is a scalar
+ * without pointers or the size of the block. */
+WEAVEC_RT_API void __weavec_rt_opens(const void *address,
+                                     const struct __weavec_rt_layout *type);
+/* RFC 0054 amendment 32: a function that is not safe gives out the bytes at
+ * `address`. At the start of a block of plain bytes, the block has no type yet;
+ * inside a block, code that is not safe divides it among objects, and what a
+ * safe function converts a pointer into it to is believed from now on. */
+WEAVEC_RT_API void __weavec_rt_divides(const void *address);
+/* RFC 0054 amendment 32: a safe function has the C library write `bytes` bytes
+ * through a `void *`: of any value (`how` 0); copies of those at `from`, in an
+ * object of `source` if the program says so (1); the object's own elements, of
+ * `bytes` bytes each, in another order (2); or zeroes (3). `bad-cast` when that
+ * would make a pointer of them. A block with no type then holds what it was
+ * given, `text` for bytes. */
+WEAVEC_RT_API void
+__weavec_rt_written(const void *to, uint64_t bytes, uint32_t how,
+                    const void *from, const struct __weavec_rt_layout *source,
+                    const struct __weavec_rt_layout *text,
+                    const struct __weavec_rt_site *site);
 /* The C++ downcast's check failed (the class's own test said no). */
 WEAVEC_RT_API void __weavec_rt_cast_fail(const void *address,
                                          const struct __weavec_rt_layout *target,
@@ -584,6 +605,10 @@ uintptr_t weavecRtHeapSlotEnd(uintptr_t address);
 /* RFC 0054 section 1: the block's type (index + 1 in the table of types),
  * set once an allocation or a conversion gives it one. */
 void weavecRtSetBlockType(uintptr_t base, uint32_t type);
+/* RFC 0054 amendment 32: the type of a block that is divided among objects;
+ * and gives a block `type` (0, or this) in place of its own, out of any pool. */
+#define WEAVEC_RT_DIVIDED UINT32_MAX
+void weavecRtRetypeBlock(uintptr_t base, uint32_t type);
 /* The table of types (weavec_types.c): a layout's index + 1, made on first
  * use (0 when the table is full), and the layout and name of an index. */
 uint32_t weavecRtTypeIndex(const struct __weavec_rt_layout *layout);
@@ -1208,6 +1233,10 @@ enum { WeavecRtReportFrames = 32 };
 /* The calling thread's number (T<n>; the main thread is T0) and stack. */
 unsigned weavecRtThread(void);
 void weavecRtOwnStack(uintptr_t *low, uintptr_t *high);
+/* Whether `address` is in the process's arguments and environment, as the
+ * kernel put them on the main thread's stack: the arrays of pointers, or
+ * (`*text`) the strings above them. */
+int weavecRtInArguments(uintptr_t address, int *text);
 /* Whether the byte at `at` can be read. */
 int weavecRtReadable(uintptr_t at);
 /* RFC 0056 amendment 43: what the program maps and unmaps, `size` bytes at

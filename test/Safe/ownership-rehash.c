@@ -146,7 +146,6 @@ void seen(struct map *m, struct slot *slots) {
   for (size_t i = 0; i < m->cap; i++) {
     struct slot *old = &m->slots[i];
     struct slot *to = evict(m, slots, i);
-    // expected-error@+1 {{'old' was taken from 'm' before the call to 'evict', which may release or replace what 'm' owns}}
     *to = *old; // expected-error {{the owners in '*old' are moved out and it still holds them [weavec-safe:owner-slot]}}
   }
   free(m->slots);

@@ -35,7 +35,7 @@
 // STOP1: weavec: {{.*}}-overflow at {{.*}}write of 6 bytes
 // STOP2: weavec: pointer-out-of-bounds at {{.*}}write of 9 bytes
 // STOP3: weavec: pointer-out-of-bounds at {{.*}}write of 9 bytes
-// STOP4: weavec: pointer-out-of-bounds at {{.*}}write of 1 bytes
+// STOP4: weavec: bad-cast at {{.*}} is in a 'struct record', whose pointers the 1 byte written there would forge
 // STOP5: weavec: pointer-out-of-bounds at {{.*}}write of 97 bytes
 // STOP6: weavec: pointer-out-of-bounds at {{.*}}read of 97 bytes
 // STOP7: weavec: pointer-out-of-bounds at {{.*}}write of 9 bytes

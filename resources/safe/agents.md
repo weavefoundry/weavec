@@ -33,7 +33,7 @@ Write modern C++ (C++20 or later) in which values own things and references are 
 
 ### Safe C
 
-Write C11 or later, `#include <weavec.h>`, and declare what the compiler cannot see. Each annotation goes after the `*`:
+Write C11 or later, `#include <weavec.h>`, and declare what the compiler cannot see. Each annotation goes after the `*`. Write it once, on the first declaration (the one in the header): the definition may leave it out.
 
 - `WEAVEC_COUNTED_BY(n)`: the pointer reaches `n` elements, where `n` is another parameter, a field beside it, or a constant. `WEAVEC_SIZED_BY(n)` counts bytes.
 - `WEAVEC_NULL_TERMINATED`: a string, for reading. A buffer you write is not one: give it its size, or no annotation.

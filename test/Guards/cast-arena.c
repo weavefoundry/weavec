@@ -26,6 +26,8 @@ __attribute__((noinline)) static void *take(size_t size) {
   used += (size + 15) & ~(size_t)15;
   return piece;
 }
+// (Of a unit that is compiled apart, the program says no more.)
+__attribute__((noinline)) static void *same(void *p) { return p; }
 
 int main(int argc, char **argv) {
   (void)argv;
@@ -38,7 +40,7 @@ int main(int argc, char **argv) {
     points[argc * 8].x = 1;
   if (argc == 3) {
     // LINK: weavec: bad-cast at {{.*}}cast-arena.c:[[@LINE+1]]:{{.*}} is not a 'struct node'
-    struct node *node = take(sizeof *node);
+    struct node *node = same(take(sizeof *node));
     return node->next != NULL;
   }
   return numbers[9] + (int)points[3].y != 7;

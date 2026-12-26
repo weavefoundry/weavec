@@ -990,6 +990,72 @@ building it and from what S0 and the gates found. They override the body.
     pointer the runtime now answers 0 bytes, with which every access is
     compared. A struct is still asked for whole. Test
     `test/Guards/cast-empty.c`.
+29. **The arguments and the environment are text (D5).** They have no record, so
+    `container_of` from a character of `argv[1]` was believed, and a struct with
+    a pointer in it was read from what the user typed: a forged pointer, from
+    safe code. The runtime knows where the kernel put both (their extents are
+    recorded for found bounds). A conversion there to a type that holds a
+    pointer is `bad-cast`, but for a pointer itself in the two arrays. Types
+    with no pointer in them only view bytes and are believed as before. Test
+    `test/Guards/cast-arguments.c`.
+31. **A block of a wrapper's that is one struct and its last member's elements
+    (D5).** `struct pair *p = xmalloc(sizeof *p + n + 1);` took the type at its
+    first conversion, and the conversion gave one `struct pair`, so a correct
+    `memcpy(p->key, …)` into the flexible member stopped at the struct's padding
+    (`intra-object-overflow`). The conversion now gives the whole block when the
+    struct's last member may run on. RFC 0056's amendment 56 keeps safe code from
+    indexing such structs; and a conversion of the address of one of the last
+    member's elements to the struct itself is `bad-cast`. Test
+    `test/Guards/cast-trailing.c`.
+32. **What a block with no type holds (D5).** D5 let such a block take the type of
+    its first checked conversion, whatever it held. Safe code could write text
+    in it first (`memcpy(p, text, n)` through the `void *`, `strdup`,
+    `getline`, the bytes after a header, a `memdup` of a string) and convert it
+    to a struct with a pointer: a forged pointer, in every build. Now:
+
+    - a block takes a type also from what safe code does with it before. A
+      pointer to a type without pointers that becomes a `void *` gives it that
+      type (`__weavec_rt_opens`; a pointer to a struct does when the block has
+      its size). What the C library writes through a `void *`
+      (`__weavec_rt_written`) makes it text, except a copy of an object of a
+      known type (the new row clause `copies(aN)`: `memcpy`, `memmove`,
+      `mempcpy`, `bcopy`), which makes it an array of that type, and zeroes,
+      which leave it without one. In a block that has a type with pointers, a
+      write that covers one is `bad-cast`, unless it copies the same members of
+      the same type, permutes whole elements or clears whole pointers;
+    - the bytes after a block's first object, and those of a last member that
+      runs on, are believed only for a type without a pointer or a `bool`;
+    - a wrapper's local that only passes the block on (`char *block =
+      hook(n); if (!block) abort(); return block;`, a `memset` to zero
+      included) says nothing of it, and its allocation gets no type (it stopped
+      a correct program with `bad-cast`);
+    - **a function that is not safe may divide a block.** When it returns, as a
+      `void *`, a pointer into bytes (`return arena->base + at;`, `size_t *head
+      = malloc(n + 8); return head + 1;`), the block is _divided_
+      (`__weavec_rt_divides`): it leaves its pool, and conversions in it are
+      believed (S-A1). At the start of a block of plain bytes the block has no
+      type again.
+
+    A safe function that divides a block of bytes among objects with pointers
+    stopped nowhere before and stops at run time now. Where the unit shows it
+    (the value, or a `return` of the safe function called, is followed through
+    locals to an array of bytes, or to a member that is only ever given blocks
+    allocated as bytes), it is a `pointer-cast` error, with a choice: that
+    function `WEAVEC_GUARDED`. The fixer does not write it, since it is trust.
+    An arena in safe code could not be sound: nothing tells the parts it gave
+    out from those that it writes as text. What stays believed: memory that is
+    no block of the heap and has no record, and a block given out by code that
+    is not safe. Tests `test/Guards/cast-untyped.c`,
+    `test/Safe/bytes-given-out.c`, `test/Convert/string-intern.c`.
+33. **`container_of` from an array and through a cast (§2.1 (c)).** `(struct text
+    *)(key - offsetof(struct text, bytes))`, where `bytes` is `char[]` and `key`
+    a `const char *`, was a view of plain bytes, bounded by the array, and
+    stopped with `pointer-out-of-bounds` when the struct was a member of the
+    block's type; for a struct with a pointer it was `pointer-cast`. The member
+    may now be an array whose element the pointer points to, and any cast around
+    the pointer may give it the member's type (`(char *)(struct link *)p`). The
+    runtime answers as for every `container_of`. Test
+    `test/Guards/cast-container-array.c`.
 
 ## Measured gates
 

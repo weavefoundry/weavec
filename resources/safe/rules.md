@@ -142,6 +142,22 @@ int third(const int *p) { return p[2]; }
 
 A declared bound is still better. It costs less to check, and it stops at the end of what you meant and not at the end of the block. The audit lists the declarations without one, and `weavec fix --bounds` writes the bounds that their uses suggest.
 
+### Structs that run on
+
+A struct that ends in a flexible array (`char bytes[]`, or `char bytes[1]` in older code) may be followed by more of the array. If the struct also holds a pointer, you cannot index or step a pointer to it: the array's bytes would be read as a pointer.
+
+```c rejected
+struct text { struct text *next; char bytes[]; };
+struct text *second(struct text *t) { return &t[1]; }
+```
+
+```c accepted
+struct text { struct text *next; char bytes[]; };
+struct text *second(struct text **t) { return t[1]; }
+```
+
+**Fix:** put each struct in a block of its own, and keep an array of pointers to them. If the last member always has one element, declare it without the array.
+
 ### With declared bounds only
 
 Under `-fweavec-safe-bounds=declared`, a pointer that declares no bound points to one object. You can use `*p` and `p->f`, but not `p[1]`.
@@ -293,6 +309,46 @@ Two more are checked: `container_of`, written `(struct d *)((char *)m - offsetof
 Going the other way, from a struct to its first member, needs no check.
 
 Memory that has no record of its type is believed. That is a block from another allocator, or a local of code that another compiler built. `WEAVEC_RT_STATS=1` counts these.
+
+### Memory that a function divides
+
+An arena gives out parts of one block of bytes. Safe code can write any value in those bytes, so a struct that holds a pointer (or a `bool`) cannot be read from them:
+
+```c rejected
+struct arena { size_t used; char data[4096]; };
+struct word { struct word *next; int count; };
+static void *arena_alloc(struct arena *a, size_t size) {
+  void *part = a->data + a->used;
+  a->used += (size + 15) & ~(size_t)15;
+  return part;
+}
+struct word *new_word(struct arena *a) {
+  return arena_alloc(a, sizeof(struct word));
+}
+```
+
+Allocate each struct on its own, or keep them in one array and refer to them by index. If you need the arena, declare the function that divides the block `WEAVEC_GUARDED`. It is trusted to give out each part once, and `weavec audit` lists it. The rest of the program stays safe:
+
+```c accepted
+struct arena { size_t used; _Alignas(16) char data[4096]; };
+struct word { struct word *next; int count; };
+WEAVEC_GUARDED static void *arena_alloc(struct arena *a, size_t size) {
+  size = (size + 15) & ~(size_t)15;
+  if (size > sizeof a->data - a->used)
+    return NULL;
+  void *part = a->data + a->used;
+  a->used += size;
+  return part;
+}
+struct word *new_word(struct arena *a) {
+  struct word *w = arena_alloc(a, sizeof *w);
+  if (w)
+    *w = (struct word){0};
+  return w;
+}
+```
+
+An arena of text only, or of numbers, needs nothing.
 
 ### Between unrelated types
 

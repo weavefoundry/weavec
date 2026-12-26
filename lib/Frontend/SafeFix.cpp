@@ -1860,9 +1860,11 @@ struct FixPlanner::Impl {
       }
       void starts(const clang::FieldDecl *field, const clang::Expr &with) {
         clang::Expr::EvalResult value;
-        if (with.EvaluateAsInt(value, ast) && value.Val.getInt() == 1)
+        if (!with.EvaluateAsInt(value, ast))
+          others.insert(field);
+        else if (value.Val.getInt() == 1)
           ones.insert(field);
-        else
+        else if (!onlyImmortal(clang::BO_EQ, value.Val.getInt()))
           others.insert(field);
       }
       bool VisitCallExpr(clang::CallExpr *call) {
@@ -1942,15 +1944,58 @@ struct FixPlanner::Impl {
     });
   }
 
+  /// The function that a global pointer to one points to first.
+  static const clang::FunctionDecl *startsAs(const clang::Expr &callee) {
+    const clang::Expr *at = callee.IgnoreParenImpCasts();
+    if (const auto *star = llvm::dyn_cast<clang::UnaryOperator>(at);
+        star != nullptr && star->getOpcode() == clang::UO_Deref)
+      at = star->getSubExpr()->IgnoreParenImpCasts();
+    const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(at);
+    const auto *pointer = name == nullptr
+                              ? nullptr
+                              : llvm::dyn_cast<clang::VarDecl>(name->getDecl());
+    const clang::Expr *first =
+        pointer == nullptr || !pointer->hasGlobalStorage()
+            ? nullptr
+            : pointer->getAnyInitializer();
+    if (first == nullptr)
+      return nullptr;
+    first = first->IgnoreParenCasts();
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(first);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+      first = address->getSubExpr()->IgnoreParenCasts();
+    const auto *function = llvm::dyn_cast<clang::DeclRefExpr>(first);
+    return function == nullptr
+               ? nullptr
+               : llvm::dyn_cast<clang::FunctionDecl>(function->getDecl());
+  }
+
   /// Whether `call` releases the block of what is written `place`.
   bool givesBack(const clang::CallExpr &call, const std::string &place,
                  unsigned depth = 0) const {
-    const clang::FunctionDecl *callee = call.getDirectCallee();
-    if (callee == nullptr || depth == 3)
+    if (depth == 3)
       return false;
-    const core::LibraryMatch row = rowOf(call);
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    // (`static void (*do_free)(void *) = free;`)
+    if (callee == nullptr)
+      callee = startsAs(*call.getCallee());
+    const core::LibraryMatch row =
+        callee == nullptr ? core::LibraryMatch()
+                          : libraryRowOf(*callee, call.getNumArgs())
+                                .value_or(core::LibraryMatch());
+    const clang::QualType called = call.getCallee()->getType();
+    const auto *type =
+        called->isPointerType()
+            ? called->getPointeeType()->getAs<clang::FunctionProtoType>()
+            : nullptr;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       if (spelledPlace(call.getArg(i)) != place)
+        continue;
+      if (type != nullptr && i < type->getNumParams() &&
+          hasAnnotation(annotationsOf(type->getParamType(i), ast),
+                        OwnedAnnotation))
+        return true;
+      if (callee == nullptr)
         continue;
       const int at = row.entry == nullptr ? -1 : row.rowArgument(i);
       const core::LibraryParam *param =

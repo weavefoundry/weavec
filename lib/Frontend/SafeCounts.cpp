@@ -70,6 +70,78 @@ std::optional<CountPlace> countPlace(const clang::Expr *lvalue, bool declared) {
   return CountPlace{.object = member->getBase(), .field = field};
 }
 
+/// Amendment 9: no block has so many owners; a count that is told by a test
+/// to be at least this belongs to an object that is never released.
+constexpr std::uint64_t LeastImmortal = 0x7FFF;
+
+bool onlyImmortal(clang::BinaryOperatorKind op, const llvm::APSInt &against) {
+  const bool negative = against.isNegative();
+  const std::uint64_t with = negative ? 0 : against.getLimitedValue();
+  switch (op) {
+  case clang::BO_EQ:
+    return negative || with >= LeastImmortal;
+  case clang::BO_LT:
+    return negative || with == 0;
+  case clang::BO_LE:
+    return negative;
+  case clang::BO_GT:
+    return !negative && with >= LeastImmortal - 1;
+  case clang::BO_GE:
+    return !negative && with >= LeastImmortal;
+  default:
+    return false;
+  }
+}
+
+/// The initializer of the first member of `type` that counts, of `init`.
+static const clang::Expr *countInit(clang::QualType type,
+                                    const clang::Expr *init) {
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  record = record == nullptr ? nullptr : record->getDefinition();
+  const auto *list = llvm::dyn_cast_or_null<clang::InitListExpr>(init);
+  if (record == nullptr || record->isUnion() || list == nullptr)
+    return nullptr;
+  if (const clang::InitListExpr *semantic = list->getSemanticForm())
+    list = semantic;
+  for (const clang::FieldDecl *field : record->fields()) {
+    if (field->isUnnamedBitField())
+      continue;
+    const unsigned at = field->getFieldIndex();
+    if (at >= list->getNumInits())
+      return nullptr;
+    if (isCount(*field))
+      return list->getInit(at);
+    if (field->getType()->isRecordType() && refcountOf(field->getType()))
+      return countInit(field->getType(), list->getInit(at));
+  }
+  return nullptr;
+}
+
+bool immortalObject(const clang::Expr *address, const clang::ASTContext &ast) {
+  const auto *of =
+      llvm::dyn_cast<clang::UnaryOperator>(address->IgnoreParenImpCasts());
+  if (of == nullptr || of->getOpcode() != clang::UO_AddrOf)
+    return false;
+  const clang::Expr *object = of->getSubExpr()->IgnoreParens();
+  while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(object)) {
+    if (member->isArrow())
+      return false;
+    object = member->getBase()->IgnoreParens();
+  }
+  const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(object);
+  const auto *variable = name == nullptr
+                             ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(name->getDecl());
+  if (variable == nullptr || !variable->hasGlobalStorage() ||
+      variable->getTLSKind() != clang::VarDecl::TLS_None)
+    return false;
+  const clang::Expr *count =
+      countInit(variable->getType(), variable->getAnyInitializer());
+  clang::Expr::EvalResult result;
+  return count != nullptr && count->EvaluateAsInt(result, ast) &&
+         onlyImmortal(clang::BO_EQ, result.Val.getInt());
+}
+
 /// The constant that `value` is, if it is a small one.
 static std::optional<int> smallConstant(const clang::Expr *value,
                                         const clang::ASTContext &ast) {

@@ -1299,6 +1299,25 @@ building it and from what S0 and the gates found. They override the body.
     Printing with cJSON, whose buffer is chosen this way, asked 71 million
     questions in a benchmark and asks 32 million, in 0.73 of the time. Test
     `test/Guards/ir-found-bounds.c`.
+56. **A struct that runs on has no next one (§1, B-A2).** With `struct text {
+    int *next; char bytes[]; }` and a block of `sizeof(struct text) + 16`, safe
+    code could write 16 characters into `p->bytes` and read `p[1].next`: both are
+    inside the block, and a pointer was made of text. `char bytes[1]`, the older
+    form, did the same with two structs from `calloc`. A pointer to a struct that
+    holds a pointer and whose last member may run on (an array of no size, or of
+    at most one element, its own or its last member's) is now not indexed,
+    stepped or offset, whatever its bound: `index-single` (`runsOn`). Such
+    structs are kept apart in every program we know, since each has its own size.
+    A struct with no pointer in it is not affected, nor is one whose last array
+    has two elements or more, which cannot run on. (Amendment 55 is the Safe C++
+    work's.) Test `test/Safe/trailing-array-step.c`.
+57. **What a hook allocates (§1).** `void *WEAVEC_SIZED_BY(size) my_malloc(size_t
+    size) { return hook(size); }`, where `hook` is a function pointer whose type
+    says nothing of its result, was `call-args` (_points to one object_), though
+    a `void *` with no declared bound is found everywhere else. The bytes at a
+    `void *` that must have a bound are now asked for when the program runs: a
+    hook that gives too few stops where it is returned or stored. Test
+    `test/Guards/found-bounds-hook.c`.
 
 ## Measured gates
 

@@ -583,6 +583,19 @@ libraryRow(const ModuleContext &module, llvm::StringRef name,
 /// table.
 const SafeUnit::Contract *contractOf(const ModuleContext &module,
                                      llvm::StringRef name);
+/// RFC 0054 amendment 32: what a call of the C library, or the intrinsic it
+/// became, writes through its operand `written`.
+struct WrittenBytes {
+  /// How many bytes; null when the table does not say.
+  llvm::Value *bytes = nullptr;
+  /// The pointer whose bytes they are, for a row that copies.
+  llvm::Value *from = nullptr;
+  /// The size of what a row that permutes moves.
+  llvm::Value *element = nullptr;
+};
+[[nodiscard]] WrittenBytes writtenBytes(ModuleContext &module,
+                                        llvm::Function &function,
+                                        llvm::CallBase &call, unsigned written);
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late);
 

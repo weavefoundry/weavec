@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
     total = get(heap->a, 3) + get(local.a, 3) + get(global.b, 3) + get(grid->m[1], 3) +
             p[3] + through(local.a + 3);
     fill(named->name, sizeof named->name);
-    put(items[1].data, 0);
+    put(items->data, 0);
     struct holder holder;
     holder.data = malloc(16);
     if (holder.data == NULL)

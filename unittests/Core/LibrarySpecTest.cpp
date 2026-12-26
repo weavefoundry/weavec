@@ -140,6 +140,8 @@ static std::string renderClauses(const LibraryEntry &entry) {
     clauses.push_back("fills=" + entry.fills->str());
   if (entry.permutes)
     clauses.push_back("permutes=" + entry.permutes->str());
+  if (entry.copies)
+    clauses.push_back("copies=a" + std::to_string(*entry.copies));
   if (entry.typed)
     clauses.push_back("typed=" + entry.typed->name + "/" +
                       std::to_string(entry.typedFlags));
@@ -314,6 +316,12 @@ TEST(LibrarySpecTest, ParserErrorsNameTheLineAndTheProblem) {
       {"f (w:bytes(a1), int) -> void wrapper(f,limit,limit);",
        "after the wrapper name"},
       {"f (int, int) -> void fills(0);", "'fills' needs a written argument"},
+      {"f (r:bytes(a1), int) -> void copies(a0);",
+       "'copies' needs a written argument"},
+      {"f (w:bytes(a1), int) -> void copies(a1);",
+       "'copies(a1)' names no pointer the call reads through"},
+      {"f (w:bytes(a1), int, r) -> void copies(a2) copies(a2);",
+       "duplicate clause 'copies'"},
       {"f (r:bytes(a1), int) -> void permutes(a1);",
        "'permutes' needs a written argument"},
       {"f (w:bytes(a1), int) -> void fills(a3);",
@@ -838,11 +846,12 @@ static constexpr auto HeapExpectations = std::to_array<Expectation>({
 static constexpr auto StringExpectations = std::to_array<Expectation>({
     {"memcpy", "W bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
      "ptr is=a0",
-     "disjoint=0/1/a2 chk=__builtin___memcpy_chk:0/1/2/size "
+     "disjoint=0/1/a2 copies=a1 chk=__builtin___memcpy_chk:0/1/2/size "
      "chk=__memcpy_chk:0/1/2/size"},
     {"memmove", "W bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
      "ptr is=a0",
-     "chk=__builtin___memmove_chk:0/1/2/size chk=__memmove_chk:0/1/2/size"},
+     "copies=a1 chk=__builtin___memmove_chk:0/1/2/size "
+     "chk=__memmove_chk:0/1/2/size"},
     {"memset", "W bytes=a2 nullable-if=a2, int, int", "ptr is=a0",
      "fills=a1 chk=__builtin___memset_chk:0/1/2/size "
      "chk=__memset_chk:0/1/2/size"},
@@ -857,7 +866,7 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
      "ptr of=a0", ""},
     {"mempcpy", "W bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int",
      "ptr of=a0",
-     "disjoint=0/1/a2 chk=__builtin___mempcpy_chk:0/1/2/size "
+     "disjoint=0/1/a2 copies=a1 chk=__builtin___mempcpy_chk:0/1/2/size "
      "chk=__mempcpy_chk:0/1/2/size"},
     {"memccpy",
      "W bytes=min(a3,strlen(a1)+1) nullable-if=a3, R "
@@ -934,7 +943,7 @@ static constexpr auto StringExpectations = std::to_array<Expectation>({
      "fills=a2"},
     {"bzero", "W bytes=a1 nullable-if=a1, int", "void", "fills=0"},
     {"bcopy", "R bytes=a2 nullable-if=a2, W bytes=a2 nullable-if=a2, int",
-     "void", ""},
+     "void", "copies=a0"},
     {"bcmp", "R bytes=a2 nullable-if=a2, R bytes=a2 nullable-if=a2, int", "int",
      "chk=__memcmpeq:0/1/2"},
     {"index", "R str scan=1, int", "ptr of=a0", ""},

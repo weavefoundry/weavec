@@ -184,6 +184,16 @@ inline constexpr llvm::StringLiteral ChangeMarker = "__weavec.change";
 /// `ptr __weavec.empty(ptr place, i64 index)`, after a call that gives up the
 /// block of `place`: null is stored there if the mark is needed.
 inline constexpr llvm::StringLiteral EmptyMarker = "__weavec.empty";
+/// RFC 0054 amendment 32: `ptr __weavec.memory(ptr pointer, i64 index)`: what
+/// the use of a pointer says of memory whose type nothing records yet
+/// (SafeUnit::memory): around a pointer converted to `void *`, around what a
+/// library call writes bytes through a `void *` to, and around an allocation
+/// that is to have no type.
+inline constexpr llvm::StringLiteral MemoryMarker = "__weavec.memory";
+/// RFC 0054 amendment 32: `ptr __weavec.divides(ptr pointer, i64 0)`, around a
+/// pointer into bytes that a function that is not safe returns as a `void *`:
+/// the block it is in is divided among objects.
+inline constexpr llvm::StringLiteral DividesMarker = "__weavec.divides";
 /// RFC 0056 §2: `{ptr, ptr} __weavec.bound(ptr pointer, ptr element, ptr
 /// question, i64 low, i64 high)`: the question GuardSafe places for an
 /// arrival whose bound is needed. `low` and `high` are the bound a safe
@@ -390,6 +400,8 @@ struct HeldTypes {
   TypeSet borrowed;
   TypeSet released;
 };
+
+class DividedMemory;
 
 /// The unit's table (§8), filled at the end of the unit, before the guard
 /// passes run.
@@ -613,6 +625,29 @@ struct SafeUnit {
     bool released = false;
   };
   std::vector<MovedElements> movedElements;
+  /// RFC 0054 amendment 32: the same for `__weavec.memory`.
+  struct Memory {
+    enum class Kind : std::uint8_t {
+      /// A pointer to `layout` becomes a `void *`.
+      Opens,
+      /// A call writes bytes there: of any value; those another argument
+      /// points to, an object of `layout` if the call names one; the object's
+      /// own elements in another order; or zero.
+      Text,
+      Copies,
+      Permutes,
+      Zeroes,
+      /// An allocation that is to have no type.
+      Untyped,
+    };
+    Kind kind = Kind::Opens;
+    std::string layout;
+  };
+  std::vector<Memory> memory;
+  /// Amendment 32: the C unit's memory that is given out as bytes.
+  std::shared_ptr<DividedMemory> divided;
+  /// The layout of `char`, by its key, once a call writes such bytes.
+  std::string textLayout;
   std::vector<const clang::CallExpr *> closes;
   /// Amendment 136: the same for `__weavec.taken`; `takes`, the elements that
   /// the rules found to be given away.
