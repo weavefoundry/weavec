@@ -129,7 +129,8 @@ struct CountSet {
   const clang::FieldDecl *field = nullptr;
   const clang::Expr *value = nullptr;
 };
-[[nodiscard]] std::optional<CountSet> countSet(const clang::Stmt &statement);
+[[nodiscard]] std::optional<CountSet> countSet(const clang::Stmt &statement,
+                                               bool declared = true);
 
 /// How a program names a place, to compare two; none if it does more than name
 /// one (a call, `i++`).

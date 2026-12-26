@@ -232,6 +232,11 @@ different program.
 7. **The comparison when the program runs** is made at the library's releases
    and at functions whose parameter is a `void *WEAVEC_OWNED`, of a local or a
    parameter. Of another function that takes the struct, the body makes it.
+8. **What starts with one.** The number of a trie node's children, or of the
+   steps that a task has left, is made one less and leads to a `free` when it is
+   zero, too. The fixer takes a member for a count only if nothing else than one
+   is assigned to it, and if the unit that allocates such structs gives it one
+   somewhere. Test `test/Safe/fix-counts.c`.
 
 ## Measured gates
 

@@ -1816,7 +1816,7 @@ struct FixPlanner::Impl {
   /// RFC 0064 §5: the member of a struct that counts its owners, by what the
   /// unit does with it: a function gives its struct's block back under a test
   /// of the count that it made one less (`if (--o->refs == 0) free(o);`), and
-  /// a new one starts with one.
+  /// a new one starts with one, where the unit makes one.
   void findCounts() const {
     countsKnown = true;
     if (ast.getLangOpts().CPlusPlus)
@@ -1826,26 +1826,60 @@ struct FixPlanner::Impl {
       std::vector<std::pair<std::string, CountStep>> less;
       std::set<const clang::FieldDecl *> tested;
       std::vector<const clang::CallExpr *> calls;
+      std::set<const clang::FieldDecl *> ones;
       std::set<const clang::FieldDecl *> others;
+      std::set<const clang::TagDecl *> made;
       explicit Uses(const clang::ASTContext &unit) : ast(unit) {}
       // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
       bool VisitExpr(clang::Expr *e) {
-        if (const auto step = countStep(*e, ast, /*declared=*/false);
-            step && step->by == -1)
-          if (const auto name = spelledPlace(step->object))
+        if (const auto step = countStep(*e, ast, /*declared=*/false)) {
+          if (const auto name = spelledPlace(step->object);
+              name && step->by == -1)
             less.emplace_back(*name, *step);
-        if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(e);
-            assign != nullptr && assign->getOpcode() == clang::BO_Assign)
-          if (const auto place = countPlace(assign->getLHS(), false)) {
-            clang::Expr::EvalResult value;
-            if (assign->getRHS()->EvaluateAsInt(value, ast) &&
-                value.Val.getInt() != 1)
-              others.insert(place->field);
+        } else if (const auto set = countSet(*e, /*declared=*/false)) {
+          starts(set->field, *set->value);
+        }
+        return true;
+      }
+      // (`{.refs = 1}`.)
+      bool VisitInitListExpr(clang::InitListExpr *list) {
+        if (const clang::InitListExpr *whole = list->getSemanticForm())
+          list = const_cast<clang::InitListExpr *>(whole); // NOLINT
+        const clang::RecordDecl *record = list->getType()->getAsRecordDecl();
+        if (record == nullptr || record->isUnion())
+          return true;
+        unsigned at = 0;
+        for (const clang::FieldDecl *field : record->fields())
+          if (!field->isUnnamedBitField() && at < list->getNumInits()) {
+            const clang::Expr *value = list->getInit(at++);
+            if (value != nullptr && field->getType()->isIntegerType() &&
+                !llvm::isa<clang::ImplicitValueInitExpr>(value))
+              starts(field, *value);
           }
         return true;
       }
+      void starts(const clang::FieldDecl *field, const clang::Expr &with) {
+        clang::Expr::EvalResult value;
+        if (with.EvaluateAsInt(value, ast) && value.Val.getInt() == 1)
+          ones.insert(field);
+        else
+          others.insert(field);
+      }
       bool VisitCallExpr(clang::CallExpr *call) {
         calls.push_back(call);
+        return true;
+      }
+      // (`struct obj *o = malloc(…);`: this unit makes them.)
+      bool VisitCastExpr(clang::CastExpr *cast) {
+        const auto *call =
+            llvm::dyn_cast<clang::CallExpr>(cast->getSubExpr()->IgnoreParens());
+        const core::LibraryMatch row =
+            call == nullptr ? core::LibraryMatch() : rowOf(*call);
+        if (row.entry != nullptr && row.entry->owned &&
+            cast->getType()->isPointerType())
+          if (const auto *record =
+                  cast->getType()->getPointeeType()->getAsRecordDecl())
+            made.insert(record->getCanonicalDecl());
         return true;
       }
       void test(const clang::Expr *condition) {
@@ -1872,32 +1906,39 @@ struct FixPlanner::Impl {
       }
       // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     };
+    std::set<const clang::FieldDecl *> ones;
     std::set<const clang::FieldDecl *> otherwise;
+    std::set<const clang::TagDecl *> allocated;
     for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
       const auto *function = llvm::dyn_cast<clang::FunctionDecl>(each);
       if (function == nullptr || !function->doesThisDeclarationHaveABody() ||
           sources.isInSystemHeader(function->getLocation()))
         continue;
-      Uses made(ast);
+      Uses body(ast);
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-      made.TraverseStmt(const_cast<clang::Stmt *>(function->getBody()));
-      otherwise.insert(made.others.begin(), made.others.end());
-      for (const auto &[name, step] : made.less) {
+      body.TraverseStmt(const_cast<clang::Stmt *>(function->getBody()));
+      ones.insert(body.ones.begin(), body.ones.end());
+      otherwise.insert(body.others.begin(), body.others.end());
+      allocated.insert(body.made.begin(), body.made.end());
+      for (const auto &[name, step] : body.less) {
         const clang::RecordDecl *record =
             step.object->getType()->getPointeeType()->getAsRecordDecl();
-        if (record == nullptr || !made.tested.contains(step.field) ||
+        if (record == nullptr || !body.tested.contains(step.field) ||
             refcountOf(step.object->getType()->getPointeeType()) != nullptr ||
             hasAnnotateAttr(*step.field, RefcountAnnotation))
           continue;
-        if (llvm::any_of(made.calls,
+        if (llvm::any_of(body.calls,
                          [&, &object = name](const clang::CallExpr *call) {
                            return givesBack(*call, object);
                          }))
           foundCounts.try_emplace(record->getCanonicalDecl(), step.field);
       }
     }
+    // (One that starts otherwise counts something else: a trie's children, a
+    // task's steps.)
     std::erase_if(foundCounts, [&](const auto &each) {
-      return otherwise.contains(each.second);
+      return otherwise.contains(each.second) ||
+             (allocated.contains(each.first) && !ones.contains(each.second));
     });
   }
 
@@ -1929,7 +1970,7 @@ struct FixPlanner::Impl {
               own->getCanonicalDecl()->getLocation().getRawEncoding());
       struct Calls : clang::RecursiveASTVisitor<Calls> {
         std::vector<const clang::CallExpr *> all;
-        // NOLINTNEXTLINE(readability-identifier-naming)
+        // NOLINTNEXTLINE(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
         bool VisitCallExpr(clang::CallExpr *each) {
           all.push_back(each);
           return true;
@@ -1985,10 +2026,12 @@ struct FixPlanner::Impl {
     if (fact.kind != "refcount") {
       const auto *function = llvm::dyn_cast<clang::FunctionDecl>(target);
       const auto *value = llvm::dyn_cast<clang::ValueDecl>(target);
-      const clang::FieldDecl *count =
-          unsaidCount(function != nullptr ? function->getReturnType()
-                      : value != nullptr  ? value->getType()
-                                          : clang::QualType());
+      clang::QualType type;
+      if (function != nullptr)
+        type = function->getReturnType();
+      else if (value != nullptr)
+        type = value->getType();
+      const clang::FieldDecl *count = unsaidCount(type);
       if (count != nullptr)
         return plan(count, {.kind = "refcount", .name = "", .parameter = -1},
                     "certain", "refcount", "");
@@ -2742,8 +2785,8 @@ struct FixPlanner::Impl {
           const auto paired = [&](const Store &one, const Store &two) {
             const std::string base = baseOf(one.at);
             const std::string other = baseOf(two.at);
-            return !base.empty() && !other.empty() &&
-                   base == text(two.value) && other == text(one.value);
+            return !base.empty() && !other.empty() && base == text(two.value) &&
+                   other == text(one.value);
           };
           if (same || paired(*first, *second)) {
             all[first->to].rivals.insert(second->to);

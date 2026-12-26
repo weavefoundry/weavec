@@ -196,8 +196,8 @@ private:
                address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
       const clang::Expr *at = address->getSubExpr()->IgnoreParens();
       if (!llvm::isa<clang::MemberExpr>(at) &&
-          !(llvm::isa<clang::ArraySubscriptExpr>(at) &&
-            elementRead(at) == nullptr))
+          (!llvm::isa<clang::ArraySubscriptExpr>(at) ||
+           elementRead(at) != nullptr))
         return false;
       element = at->getType();
       if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at))

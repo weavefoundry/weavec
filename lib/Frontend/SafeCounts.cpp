@@ -83,12 +83,14 @@ static std::optional<int> smallConstant(const clang::Expr *value,
 }
 
 /// The parts of an atomic operation that adds to an object, or takes from it.
+namespace {
 struct AtomicStep {
   const clang::Expr *pointer = nullptr;
   const clang::Expr *value = nullptr;
   bool adds = false;
   bool before = false;
 };
+} // namespace
 
 static std::optional<AtomicStep> atomicStep(const clang::Stmt &statement) {
   if (const auto *atomic = llvm::dyn_cast<clang::AtomicExpr>(&statement)) {
@@ -208,7 +210,7 @@ std::optional<CountStep> countStep(const clang::Stmt &statement,
   return make(address->getSubExpr(), by, atomic->before, true);
 }
 
-std::optional<CountSet> countSet(const clang::Stmt &statement) {
+std::optional<CountSet> countSet(const clang::Stmt &statement, bool declared) {
   const clang::Expr *lvalue = nullptr;
   const clang::Expr *value = nullptr;
   if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(&statement)) {
@@ -230,7 +232,7 @@ std::optional<CountSet> countSet(const clang::Stmt &statement) {
   } else {
     return std::nullopt;
   }
-  const std::optional<CountPlace> place = countPlace(lvalue);
+  const std::optional<CountPlace> place = countPlace(lvalue, declared);
   if (!place)
     return std::nullopt;
   return CountSet{

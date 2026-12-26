@@ -4521,10 +4521,11 @@ private:
       const auto *declared = llvm::dyn_cast<clang::DeclStmt>(one);
       const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(one);
       const auto givesIt = [&](const clang::Decl *decl) {
-        return (decl == &variable && variable.hasInit() &&
-                givenFrom(variable.getInit()) == walker) ||
-               (decl == walker && walker->hasInit() &&
-                reads(walker->getInit(), variable));
+        const clang::Expr *from =
+            decl == &variable ? variable.getInit() : nullptr;
+        const clang::Expr *start = decl == walker ? walker->getInit() : nullptr;
+        return (from != nullptr && givenFrom(from) == walker) ||
+               (start != nullptr && reads(start, variable));
       };
       const bool taken =
           (declared != nullptr && llvm::any_of(declared->decls(), givesIt)) ||
@@ -6726,6 +6727,11 @@ private:
         wanted = Want{.kind = Want::Kind::Subject,
                       .declaration = located.place.root,
                       .subjects = {}};
+      std::string gone = "moved";
+      if (state.how == How::Released)
+        gone = "released";
+      else if (givesShare(state.cause))
+        gone = "given up";
       error(at->getExprLoc(), rule::OwnerMoved,
             (spelled == name ? "'" + name + "' is used after it "
                              : "'" + spelled + "' is '" + name + "', which ") +
@@ -6734,9 +6740,7 @@ private:
             locationOf(state.cause),
             releasedAgain(state, at)
                 ? takesNote(state, at, spelled)
-                : std::string(state.how == How::Released ? "released"
-                              : givesShare(state.cause)  ? "given up"
-                                                         : "moved") +
+                : gone +
                       " here; use it before this, or keep what you need from "
                       "it in a local first",
             std::move(wanted));
@@ -8794,9 +8798,9 @@ private:
       return named;
     };
     const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
-    const clang::Expr *gone = released != nullptr ? released
-                              : assign != nullptr ? assign->getLHS()
-                                                  : nullptr;
+    const clang::Expr *gone = released;
+    if (gone == nullptr && assign != nullptr)
+      gone = assign->getLHS();
     return gone != nullptr && !names(statement, array) &&
            !names(array, gone->IgnoreParenImpCasts());
   }
@@ -9396,8 +9400,8 @@ private:
 
   /// Whether `statement` gives another local the pointer in `root`, through
   /// which it may then read what `root` leads to.
-  [[nodiscard]] bool copies(const clang::Stmt *statement,
-                            const clang::VarDecl *root) const {
+  [[nodiscard]] static bool copies(const clang::Stmt *statement,
+                                   const clang::VarDecl *root) {
     if (root == nullptr || !root->getType()->isPointerType())
       return false;
     if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(statement))
@@ -15345,8 +15349,8 @@ private:
   sharingFunction(clang::QualType pointer) const {
     const auto same = [&](clang::QualType type) {
       return type->isPointerType() &&
-             ast.hasSameUnqualifiedType(type->getPointeeType(),
-                                        pointer->getPointeeType());
+             clang::ASTContext::hasSameUnqualifiedType(
+                 type->getPointeeType(), pointer->getPointeeType());
     };
     for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls())
       if (const auto *candidate = llvm::dyn_cast<clang::FunctionDecl>(each);
@@ -15679,7 +15683,7 @@ private:
           (local == nullptr || isOwnerVariable(*local))) {
         if (takenFirst.try_emplace(assign, mine.call).second)
           --mine.left;
-      } else if (into || assign->HasSideEffects(ast, false) == false) {
+      } else if (into || !assign->HasSideEffects(ast, false)) {
         return;
       }
       bool calls = false;
@@ -16243,8 +16247,7 @@ private:
 
   /// `place`, which a test found null, or empty by its tag: it has no share.
   void noneCounted(Flow &flow, const Place &place) {
-    const auto *lent = llvm::dyn_cast_or_null<clang::VarDecl>(place.root);
-    const bool record = lent != nullptr && lentRecords.contains(lent);
+    const bool record = lentRecords.contains(place.root);
     if (place.root == nullptr || (countedNames.empty() && !record))
       return;
     std::string key = spelledPlace(nameOf(*place.root)).value_or("");
@@ -18557,6 +18560,13 @@ private:
                        ret != nullptr ? static_cast<const clang::Stmt *>(ret)
                                       : function.getBody()));
         }
+        if (!given && onlyLent(parameter))
+          given = lentWant(parameter);
+        if (!given)
+          given =
+              lostWant(state, place,
+                       ret != nullptr ? static_cast<const clang::Stmt *>(ret)
+                                      : function.getBody());
         error(at, rule::OwnerLeak,
               cat("returning while '", name, "' may still own its block",
                   heldWhen(place)),
@@ -18565,13 +18575,7 @@ private:
                   "', return it as a 'WEAVEC_OWNED' result, or store it in an "
                   "owner before this" +
                   left,
-              given ? *std::move(given)
-              : onlyLent(parameter)
-                  ? lentWant(parameter)
-                  : lostWant(state, place,
-                             ret != nullptr
-                                 ? static_cast<const clang::Stmt *>(ret)
-                                 : function.getBody()));
+              *std::move(given));
       }
       // A WEAVEC_DROPS parameter's owners are all null when it returns.
       if (!isDrops(parameter->getType()))
