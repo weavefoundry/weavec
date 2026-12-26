@@ -36,6 +36,7 @@ weavec_add_library(
           SafeVariadic.cpp
           # RFC 0057: contracts for code WeaveC did not compile.
           SafeForeign.cpp
+          SafeGlobals.cpp
           # RFC 0049: the fixes of the rules' errors, and weavec fix.
           SafeFix.cpp
           Fixer.cpp

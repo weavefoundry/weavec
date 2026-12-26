@@ -3746,7 +3746,7 @@ private:
 
 The rules do not follow some constructs. They reject them, since a guess could be wrong. Write it another way, or make the function `WEAVEC_GUARDED`.
 
-In C, that is a call that starts a thread, such as `pthread_create`. Safe C does not check what a thread is given.
+In C, that is a thread whose function the call does not name: write `pthread_create(&t, NULL, worker, &work)`, and put what it is to do in `work`.
 
 ### In C++
 
@@ -3790,7 +3790,7 @@ void both(std::mutex &a, std::mutex &b) {
 
 ## thread-send
 
-This rule is for C++. What you give a thread by value has to be _sendable_: it owns what it holds, and every pointer in it points to something that two threads can use. This covers the arguments of `std::thread`, `std::jthread` and `std::async`, and what the lambda captures by copy.
+What you give a thread by value has to be _sendable_: it owns what it holds, and every pointer in it points to something that two threads can use. This covers the arguments of `std::thread`, `std::jthread` and `std::async`, and what the lambda captures by copy.
 
 ```cpp rejected
 struct State { std::map<int, std::string> names; };
@@ -3852,11 +3852,83 @@ public:
 };
 ```
 
-Design: [RFC 0046](/rfcs/0046-thread-safety/).
+### In C
+
+A thread is given one pointer. It may point to:
+
+- something that two threads may use: a struct with a lock, or one whose members are atomic;
+- a block that goes with the thread, where the thread's function takes a `void *WEAVEC_OWNED`;
+- a local that the function lends until it has joined the thread ([`thread-lent`](#thread-lent)).
+
+The last two may hold no plain pointer to something that this thread goes on using:
+
+```c rejected
+struct work { int *WEAVEC_BORROWED counts; int n; };
+static void *count(void *given) {
+  struct work *work = given;
+  work->counts[work->n]++;
+  return NULL;
+}
+int start(int *shared) {
+  struct work work = {shared, 1};
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, count, &work) != 0)
+    return 1;
+  return pthread_join(thread, NULL);
+}
+```
+
+Own what it points to, make it a pointer to `const`, or put the counts in the struct:
+
+```c accepted
+struct work { const int *WEAVEC_BORROWED in; int n; long total; };
+static void *sum(void *given) {
+  struct work *work = given;
+  for (int i = 0; i < work->n; i++)
+    work->total += work->in[i];
+  return NULL;
+}
+long start(const int *in, int n) {
+  struct work work = {in, n, 0};
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, sum, &work) != 0)
+    return -1;
+  pthread_join(thread, NULL);
+  return work.total;
+}
+```
+
+A connection that its thread closes and frees is given away:
+
+```c accepted
+struct connection { int fd; };
+static void *serve(void *WEAVEC_OWNED given) {
+  struct connection *c = given;
+  printf("%d\n", c->fd);
+  free(c);
+  return NULL;
+}
+int accept_one(int fd) {
+  struct connection *c = malloc(sizeof *c);
+  if (c == NULL)
+    return -1;
+  c->fd = fd;
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, serve, c) != 0) {
+    free(c);
+    return -1;
+  }
+  return pthread_detach(thread);
+}
+```
+
+Store a result in what the thread is given. What `pthread_join` gives back has no owner, so a thread does not return a block.
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
 ## thread-share
 
-This rule is for C++. What several threads can reach has to be _shareable_, or never change.
+What several threads can reach has to be _shareable_, or never change. The first part is for C++. The part for C follows it.
 
 Shareable means an atomic, a mutex, or a class whose one mutex guards its other members. Never changing means `const`, with no `mutable` member behind it.
 
@@ -3949,11 +4021,75 @@ Make a `std::shared_ptr<const T>` with `std::make_shared<const T>`. You can also
 
 `strtok`, `localtime`, `rand`, `strerror`, `setenv` and `putenv` share state between calls, so safe code does not call them. Use the `_r` forms, `<random>` or `<chrono>`.
 
-Design: [RFC 0046](/rfcs/0046-thread-safety/).
+### In C
+
+#### Globals
+
+A global that only the first thread uses needs nothing. If a function that a thread may run uses it too, one of these has to be so:
+
+- It is `_Atomic`, `const` or `_Thread_local`.
+- It is a struct with a lock ([`lock-held`](#lock-held)).
+- It is `static`, and each use of it is under one lock of the file.
+- Only the function that `pthread_once` calls sets it, and each use comes after such a call.
+- Threads only read it, and nobody keeps its address. The other functions change it before a thread starts or after it was joined: options that `main` parses, for example. The program checks that when it runs ([`use-while-shared`](/reference/reports/#use-while-shared)).
+
+```c rejected
+static int requests;
+static void *serve(void *unused) {
+  requests++;
+  return NULL;
+}
+int start(void) {
+  pthread_t thread;
+  return pthread_create(&thread, NULL, serve, NULL);
+}
+```
+
+```c accepted
+static _Atomic int requests;
+static bool verbose;
+static void *serve(void *unused) {
+  requests++;
+  if (verbose)
+    puts("served");
+  return NULL;
+}
+int main(int argc, char **argv) {
+  verbose = argc > 1;
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, serve, NULL) != 0)
+    return 1;
+  pthread_join(thread, NULL);
+  return 0;
+}
+```
+
+An option of another file is declared in a header that both include. A link and `weavec check` compare the files, and name the one that keeps the address of such a global.
+
+#### A lock that is made or destroyed
+
+`pthread_mutex_init` and `pthread_mutex_destroy` are for an object that no other thread has. A function that calls one for its parameter says `WEAVEC_UNSHARED`, and its callers have to have the object for themselves. `weavec fix` writes it.
+
+```c accepted
+struct counter {
+  pthread_mutex_t lock;
+  long value;
+};
+int counter_init(struct counter *WEAVEC_UNSHARED c) {
+  c->value = 0;
+  return pthread_mutex_init(&c->lock, NULL);
+}
+```
+
+#### C functions with hidden state
+
+`strtok`, `localtime`, `rand` and `strerror` keep a state of their own between calls. In a function that a thread may run, use `strtok_r`, `localtime_r`, `rand_r` and `strerror_r`.
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
 ## thread-lent
 
-This rule is for C++. While a thread borrows a local, the function leaves it alone.
+While a thread borrows a local, the function leaves it alone.
 
 ```cpp rejected
 std::size_t used_meanwhile() {
@@ -4011,11 +4147,64 @@ int slots() {
 
 This does not work for `std::vector<bool>`, which packs several elements into a byte.
 
-Design: [RFC 0046](/rfcs/0046-thread-safety/).
+### In C
+
+A local that `pthread_create` was given is the thread's until it is joined, on every path to a `return`.
+
+```c rejected
+struct sum { int from, to; long total; };
+static void *add(void *given) {
+  struct sum *sum = given;
+  for (int i = sum->from; i < sum->to; i++)
+    sum->total += i;
+  return NULL;
+}
+long early(void) {
+  struct sum sum = {0, 10, 0};
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, add, &sum) != 0)
+    return -1;
+  return sum.total;
+}
+```
+
+In a loop, each thread gets an element of its own, and another loop joins them:
+
+```c accepted
+struct sum { int from, to; long total; };
+static void *add(void *given) {
+  struct sum *sum = given;
+  for (int i = sum->from; i < sum->to; i++)
+    sum->total += i;
+  return NULL;
+}
+long all(void) {
+  struct sum sums[4] = {0};
+  pthread_t threads[4];
+  int started = 0;
+  for (; started < 4; started++) {
+    sums[started] = (struct sum){10 * started, 10 * started + 10, 0};
+    if (pthread_create(&threads[started], NULL, add, &sums[started]) != 0)
+      break;
+  }
+  long total = 0;
+  for (int i = 0; i < started; i++)
+    pthread_join(threads[i], NULL);
+  for (int i = 0; i < started; i++)
+    total += sums[i].total;
+  return total;
+}
+```
+
+If the thread only reads the local, other threads may be given it too, and the function may read it.
+
+A struct that holds the handles of its threads, such as a pool, may leave the function while they run. It is released after a call that joins them. If a thread still runs when an object that it was given is released, the program stops ([`release-while-shared`](/reference/reports/#release-while-shared)).
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
 ## lock-held
 
-This rule is for C++. In a class with one mutex, the mutex guards every other member. Take the lock before you use them.
+In a class or a struct with one mutex, the mutex guards every other member. Take the lock before you use them. The first part is for C++. The part for C follows it.
 
 ```cpp rejected
 class Queue {
@@ -4185,7 +4374,104 @@ public:
 };
 ```
 
-Design: [RFC 0046](/rfcs/0046-thread-safety/).
+### In C
+
+A struct with one `pthread_mutex_t`, `pthread_rwlock_t`, `pthread_spinlock_t` or `mtx_t` is guarded by it, member by member.
+
+```c rejected
+struct counter {
+  pthread_mutex_t lock;
+  long value;
+};
+void counter_add(struct counter *c) { c->value++; }
+```
+
+```c accepted
+struct counter {
+  pthread_mutex_t lock;
+  long value;
+};
+void counter_add(struct counter *c) {
+  pthread_mutex_lock(&c->lock);
+  c->value++;
+  pthread_mutex_unlock(&c->lock);
+}
+```
+
+No lock is needed for an atomic or a `const` member, for one that nothing in the file changes once other threads have the object, or for an object that no other thread has: a local, a block that the function just made, or one that it owns.
+
+C has no guard that unlocks on every path, so these are errors too: taking the lock twice, giving it back twice, and returning while it is held.
+
+#### A lock of the file
+
+A `static` global that one function changes under a `static` lock is guarded by that lock. The other uses are the ones to look at:
+
+```c rejected
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static long total;
+static void *add(void *unused) {
+  pthread_mutex_lock(&lock);
+  total++;
+  pthread_mutex_unlock(&lock);
+  return NULL;
+}
+long current(void) { return total; }
+int start(void) {
+  pthread_t thread;
+  return pthread_create(&thread, NULL, add, NULL);
+}
+```
+
+`main` needs no lock before it starts a thread and after it has joined each. The program checks that when it runs ([`use-while-shared`](/reference/reports/#use-while-shared)).
+
+#### Helpers that expect the lock
+
+Say so with `WEAVEC_LOCKED` on the parameter. The callers then have to hold the lock. `weavec fix` writes it where every call in the file does.
+
+```c accepted
+struct job { struct job *WEAVEC_OWNED next; int id; };
+struct queue {
+  pthread_mutex_t lock;
+  struct job *WEAVEC_OWNED head;
+};
+static struct job *WEAVEC_OWNED take(struct queue *WEAVEC_LOCKED q) {
+  struct job *job = q->head;
+  if (job != NULL) {
+    q->head = job->next;
+    job->next = NULL;
+  }
+  return job;
+}
+struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
+  pthread_mutex_lock(&q->lock);
+  struct job *job = take(q);
+  pthread_mutex_unlock(&q->lock);
+  return job;
+}
+```
+
+A `static` function that takes the lock and leaves it to its caller, or gives it back, needs nothing: `static void enter(struct queue *q) { pthread_mutex_lock(&q->lock); }`. The address of the lock may go to such a function, and to those of the library. It may not be stored, or go to a function of another file.
+
+#### What you took out
+
+A pointer into what the lock guards ends when the lock is given back. Copy what you need, or take the block out and own it, as `queue_pop` does.
+
+```c rejected stale-borrow
+struct user { int id; char name[32]; };
+struct users {
+  pthread_mutex_t lock;
+  struct user *WEAVEC_OWNED WEAVEC_COUNTED_BY(count) all;
+  int count;
+};
+int first_id(struct users *u) {
+  pthread_mutex_lock(&u->lock);
+  struct user *first = u->count > 0 ? &u->all[0] : NULL;
+  pthread_mutex_unlock(&u->lock);
+  return first != NULL ? first->id : -1;
+}
+```
+
+Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
 ## defined
 

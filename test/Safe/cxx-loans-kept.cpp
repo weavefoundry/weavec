@@ -61,6 +61,7 @@ int hole() {
   b.fire();
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'fire', which may call 'b', which may change what 'b' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
+  return 0;
 }
 } // namespace k04_kept_bindfront
 #endif
@@ -94,6 +95,7 @@ int hole() {
   b.fire();
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'fire', which may call 'b', which may change what 'b' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
+  return 0;
 }
 } // namespace k08_kept_memfn
 #endif
@@ -109,7 +111,7 @@ struct C {
   void setup() { cb = std::bind_front(&C::flip, this); } // expected-error {{'std::bind_front(&C::flip, this)' is kept by 'this->cb' and holds a borrow of 'this object' [weavec-safe:escape]}}
   void run() { std::string &s = std::get<std::string>(v); cb(); s[0] = 'Z'; }
 };
-int hole() { C c; c.setup(); c.run(); std::printf("long now %lx\n", std::get<long>(c.v)); }
+int hole() { C c; c.setup(); c.run(); std::printf("long now %lx\n", std::get<long>(c.v)); return 0; }
 } // namespace k12_this_bindfront
 #endif
 
@@ -147,6 +149,7 @@ __attribute__((noinline)) long smash() { volatile long a[32]; for (int i = 0; i 
 __attribute__((noinline)) std::function<long()> mk() { long x = 5; return std::bind_front([](long *y) { return *y; }, &x); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 int hole() {
   auto r = mk(); smash(); std::printf("%lx\n", r());
+  return 0;
 }
 } // namespace v19_ret_fn_bind
 #endif

@@ -75,7 +75,7 @@ KINDS = (
     "stack-exhaustion",
     # RFC 0054: one of several types, checked where it is chosen.
     "bad-cast", "union-member", "owner-leak", "owner-count",
-    "release-while-shared",
+    "release-while-shared", "use-while-shared",
     # RFC 0065: under WEAVEC_RT_LEAKS=1, when the program ends.
     "leak",
     # RFC 0057 section 6: a foreign function wrote past what its contract gives.

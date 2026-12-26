@@ -193,6 +193,7 @@ public:
     std::vector<llvm::CallInst *> gives;
     std::vector<llvm::CallInst *> takes;
     std::vector<llvm::CallInst *> memory;
+    std::vector<llvm::CallInst *> named;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -214,7 +215,11 @@ public:
           takes.push_back(call);
         else if (isMarker(callee, MemoryMarker))
           memory.push_back(call);
+        else if (isMarker(callee, AloneMarker))
+          named.push_back(call);
       }
+    for (llvm::CallInst *call : named)
+      alone(*call);
     for (llvm::CallInst *call : moves)
       move(*call);
     for (llvm::CallInst *call : starts)
@@ -327,6 +332,57 @@ private:
                                  llvm::ConstantInt::get(module.i64, 0)),
             llvm::MaybeAlign(1));
     }
+  }
+
+  /// RFC 0067 §7: a global that the function changes, or uses without its lock:
+  /// no thread runs, before the use and after a call that is given it.
+  void alone(llvm::CallInst &call) {
+    llvm::Value *global = call.getArgOperand(0);
+    if (const auto index = indexOf(call, unit.aloneUses.size());
+        index && unit.aloneUses[*index].asked) {
+      const std::string &text = unit.aloneUses[*index].text;
+      llvm::SmallSetVector<llvm::Instruction *, 4> given;
+      llvm::SmallSetVector<llvm::Instruction *, 8> left;
+      left.insert(&call);
+      for (std::size_t i = 0; i < left.size(); ++i)
+        for (llvm::User *user : left[i]->users()) {
+          auto *next = llvm::dyn_cast<llvm::Instruction>(user);
+          if (llvm::isa_and_nonnull<llvm::GetElementPtrInst, llvm::PHINode,
+                                    llvm::SelectInst, llvm::CastInst,
+                                    llvm::LoadInst>(next))
+            left.insert(next);
+          else if (llvm::isa_and_nonnull<llvm::CallInst>(next) &&
+                   !llvm::isa<llvm::MemIntrinsic>(next) &&
+                   next->getType() != nullptr)
+            given.insert(next);
+        }
+      unlessAlone(call, &call, text, llvm::AtomicOrdering::Acquire);
+      for (llvm::Instruction *after : given)
+        unlessAlone(call, after->getNextNode(), text,
+                    llvm::AtomicOrdering::Acquire);
+    }
+    eraseMarker(call, global);
+  }
+
+  /// Stops the program before `at` if a thread that safe code started runs.
+  void unlessAlone(const llvm::CallInst &call, llvm::Instruction *at,
+                   const std::string &text, llvm::AtomicOrdering order) {
+    if (llvm::isa<llvm::UnreachableInst>(at))
+      return;
+    llvm::Type *count = llvm::Type::getInt32Ty(module.context);
+    llvm::IRBuilder<> builder(at);
+    builder.SetCurrentDebugLocation(call.getDebugLoc());
+    llvm::LoadInst *running = builder.CreateAlignedLoad(
+        count, module.module.getOrInsertGlobal("__weavec_rt_running", count),
+        llvm::Align(4));
+    running->setAtomic(order);
+    llvm::IRBuilder<> report(coldIf(builder.CreateIsNotNull(running), at));
+    report.SetCurrentDebugLocation(call.getDebugLoc());
+    report.CreateCall(
+        module.runtime("not_alone", llvm::FunctionType::get(
+                                        llvm::Type::getVoidTy(module.context),
+                                        {module.ptr, module.ptr}, false)),
+        {module.text(text), module.site(call.getDebugLoc(), 0)});
   }
 
   /// RFC 0043 amendment 49: the link that the statement assigns, compared
@@ -830,7 +886,7 @@ void expandTypeMarkers(ModuleContext &module, llvm::Function &function) {
 void dropTypeMarkerDeclarations(const llvm::Module &ir) {
   for (const llvm::StringRef name :
        {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker,
-        UnlinksMarker, GivenMarker, TakenMarker, MemoryMarker})
+        UnlinksMarker, GivenMarker, TakenMarker, MemoryMarker, AloneMarker})
     for (const std::string &symbol : {name.str(), "\1" + name.str()})
       if (llvm::Function *function = ir.getFunction(symbol);
           function != nullptr && function->use_empty())

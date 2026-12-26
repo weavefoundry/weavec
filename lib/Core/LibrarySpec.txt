@@ -41,6 +41,7 @@
 #              | 'spawns' [ '(a' N ',a' N ',a' N ')' ] | 'locks(a' N [ ',shared' ] ')'
 #              | 'trylocks(a' N [ ',shared' ] ')' | 'unlocks(a' N ')' | 'waits(a' N ')'
 #              | 'makeslock(a' N ')' | 'joins(a' N ')' | 'detaches(a' N ')'
+#              | 'once(a' N ')'
 #   carg     ::= INT | '_' | 'size'
 #   term     ::= INT | 'a' N | '*a' N | 'strlen(a' N ')' | 'a' N '-' 'a' N
 #              | term '*' term | term '+' term | term '-' INT | term '/' INT
@@ -309,7 +310,9 @@
 #   if it did), unlocks, waits (it gives the lock back and takes it again) and
 #   makeslock (it initializes or destroys it): the lock that the argument
 #   points to; shared, several readers may hold it. joins and detaches: the
-#   thread whose handle the argument is.
+#   thread whose handle the argument is. once: the first call with the object
+#   that the argument points to calls the row's function, and each other call
+#   returns after that did.
 #
 # CONTRACTS (RFC 0057)
 #   A safe function calls a function that no code WeaveC compiled defines
@@ -1010,7 +1013,7 @@ pthread_spin_unlock (rw) -> int unlocks(a0);
 pthread_barrier_init (w, r:null-ok, int) -> int;
 pthread_barrier_wait (rw) -> int;
 pthread_barrier_destroy (rw) -> int;
-pthread_once (rw, fn) -> int;
+pthread_once (rw, fn) -> int once(a0);
 # Destructors run at thread exit, concurrently with other threads.
 pthread_key_create (w, fn) -> int;
 pthread_sigmask (int, r:null-ok, w:null-ok) -> int;
@@ -1040,7 +1043,7 @@ cnd_wait (rw, rw) -> int waits(a1);
 cnd_timedwait (rw, rw, r) -> int waits(a1);
 cnd_destroy (rw) -> void;
 tss_create (w, fn) -> int;
-call_once (rw, fn) -> void;
+call_once (rw, fn) -> void once(a0);
 
 sigaction (int, r:null-ok, w:null-ok) -> int handler;
 signal (int, none:null-ok) -> ptr handler;

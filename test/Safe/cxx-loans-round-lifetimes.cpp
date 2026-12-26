@@ -434,6 +434,7 @@ int hole() {
   auto out = std::ranges::to<std::vector<int>>(r);
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call to 'to', which may call 'r', which may change what 'r' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx %zu\n", std::get<long>(v), out.size());
+  return 0;
 }
 } // namespace h03_transform_to
 #endif

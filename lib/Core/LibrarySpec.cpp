@@ -824,7 +824,7 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
 /// RFC 0067 §1: what `clause` says a function does with a lock or a thread.
 static std::optional<LibThread::Does> threadClause(std::string_view clause) {
   using Does = LibThread::Does;
-  static constexpr std::array<std::pair<std::string_view, Does>, 7> Clauses{{
+  static constexpr std::array<std::pair<std::string_view, Does>, 8> Clauses{{
       {"locks", Does::Locks},
       {"trylocks", Does::TryLocks},
       {"unlocks", Does::Unlocks},
@@ -832,6 +832,7 @@ static std::optional<LibThread::Does> threadClause(std::string_view clause) {
       {"makeslock", Does::MakesLock},
       {"joins", Does::Joins},
       {"detaches", Does::Detaches},
+      {"once", Does::Once},
   }};
   for (const auto &[name, does] : Clauses)
     if (name == clause)

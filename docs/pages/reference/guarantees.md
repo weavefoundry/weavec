@@ -68,7 +68,7 @@ In [a safe function](/guides/safe-c/), the compiler settles more before the prog
 
 **Nothing is undefined.** Every operation has one result, or stops the program. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
 
-**Safe C++ has no data races,** but for [one hole in today's compiler](/guides/safe-cxx/threads/#a-pool), in classes that keep callables. Safe C functions cannot start threads, so threads that guarded code starts remain that code's business.
+**Safe C++ has no data races,** but for [one hole in today's compiler](/guides/safe-cxx/threads/#a-pool), in classes that keep callables. <!-- since 0.26.0 -->The same goes for [threads that Safe C starts](/guides/safe-c/threads/), where a few cases are checked when the program runs. <!-- /since -->What guarded code does with threads remains that code's business.
 
 Compared with guarded code, that closes the gaps above about stray pointers, walking between fields, returned locals and hidden pointers. Four things remain:
 
@@ -84,7 +84,7 @@ Compared with guarded code, that closes the gaps above about stray pointers, wal
 - one that is kept in memory reads its own old block, cleared. The block is not reused while the pointer is there;
 - one in a local variable, or in a member of an object that is itself a local, may read another object, always of the same type.
 
-Two threads that free the same block at the same moment can also cause this. Safe C++ rejects such a program, and Safe C cannot start threads, but guarded code can.
+Two threads that free the same block at the same moment can also cause this. Safe C and Safe C++ reject such a program, but guarded code can do it.
 
 One mistake rests on the rules alone: a reference into storage that changes type, such as what a `std::variant` holds, used after the change. The rules reject it wherever they can see it.
 

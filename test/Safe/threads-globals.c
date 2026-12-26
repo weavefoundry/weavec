@@ -6,8 +6,8 @@
 #include <string.h>
 #include <weavec.h>
 
-static int total; // expected-note {{a thread runs 'work', which may call this function: put it in a struct with the lock that guards it, make it '_Atomic' or 'const', or '_Thread_local' if each thread is to have its own}}
-static int limit = 3; // expected-note {{fix (certain): declare it 'static const int limit'}}
+static int total; // expected-note {{a thread runs 'work', which may call this function: hold one lock of the file at each use of it ('static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;'), make it '_Atomic' or 'const', or '_Thread_local' if each thread is to have its own}}
+static int limit = 3;
 static const char *const names[] = {"a", "b"};
 static _Thread_local int depth;
 static _Atomic int hits;
@@ -15,7 +15,8 @@ static struct {
   pthread_mutex_t lock;
   int value;
 } locked = {PTHREAD_MUTEX_INITIALIZER, 0};
-static int mainOnly; // expected-note {{a thread runs 'work', which may call this function}}
+// (Threads read it; 'notReached' asks, when it runs, that none does.)
+static int mainOnly;
 
 struct op {
   int (*run)(int);
@@ -33,7 +34,7 @@ static int notReached(long x) {
 static int byName(const void *a, const void *b) {
   (void)a;
   (void)b;
-  return mainOnly; // expected-error {{'mainOnly' may be used by two threads at once, in 'byName'}}
+  return mainOnly;
 }
 static void *work(void *arg) {
   (void)arg;
@@ -42,7 +43,7 @@ static void *work(void *arg) {
   pthread_mutex_lock(&locked.lock);
   locked.value++;
   pthread_mutex_unlock(&locked.lock);
-  for (int i = 0; i < limit; i++) // expected-error {{'limit' may be used by two threads at once, in 'work'}}
+  for (int i = 0; i < limit; i++)
     printf("%s\n", names[i % 2]);
   char words[] = "a b";
   if (strtok(words, " ") != NULL) // expected-error {{'strtok' keeps a state of its own between calls, and two threads may call it at once, in 'work'}} expected-note {{use the form that is given its state}}
@@ -59,4 +60,3 @@ int main(void) {
   pthread_join(t, NULL);
   return f(2) + mainOnly;
 }
-// expected-note@* {{errors carry a fix}}

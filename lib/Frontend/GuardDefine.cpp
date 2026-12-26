@@ -363,10 +363,10 @@ static void zeroLarge(const ModuleContext &module, llvm::Function &function) {
   }
 }
 
-/// RFC 0067 §6: before a thread is started with an object that it borrows, the
-/// runtime is told which; and after, whether it was started.
+/// RFC 0067 §6: before a thread is started, the runtime is told so, and with
+/// which object that it borrows; and after, whether it was started.
 static void lendToThreads(ModuleContext &module, llvm::Function &function) {
-  if (module.options.safe->threadBorrows.empty())
+  if (!module.options.safe->startsThreads)
     return;
   std::vector<std::pair<llvm::CallInst *, llvm::Value *>> starts;
   for (llvm::Instruction &instruction : llvm::instructions(function)) {
@@ -384,10 +384,12 @@ static void lendToThreads(ModuleContext &module, llvm::Function &function) {
       continue;
     const llvm::Value *runs =
         call->getArgOperand(row->entry->spawn->function)->stripPointerCasts();
-    if (llvm::isa<llvm::Function>(runs) &&
-        module.options.safe->threadBorrows.contains(runs->getName()))
-      starts.emplace_back(call,
-                          call->getArgOperand(row->entry->spawn->argument));
+    const bool borrows =
+        llvm::isa<llvm::Function>(runs) &&
+        module.options.safe->threadBorrows.contains(runs->getName());
+    starts.emplace_back(
+        call, borrows ? call->getArgOperand(row->entry->spawn->argument)
+                      : llvm::ConstantPointerNull::get(module.ptr));
   }
   llvm::Type *none = llvm::Type::getVoidTy(module.context);
   for (const auto &[call, object] : starts) {

@@ -51,7 +51,11 @@
 //   R  the same of a function that other units can call, or whose address is
 //      taken (by its type)
 //   H  a use of a global that is not safe to share, by one of those: its name,
-//      the use's place, and what is wrong with it (the description)
+//      the use's place, and what is wrong with it (the description); in
+//      `users`, the global, if it is only read and that is wrong only where
+//      some unit has a V of it
+//   V  a global that other units can name, which the unit may change while a
+//      thread runs, unseen: the place, and how (the description)
 //
 // `key` is a hash of the kind and the name, `hash` of what the units must
 // agree on. Records follow one another with nothing between them (an ELF
@@ -355,12 +359,21 @@ public:
            .usersText = llvm::join(each.calls, "\t")});
       for (const SafeUnit::ThreadReach::Use &use : each.uses)
         add({.kind = 'H',
-             .name = each.name,
+             // (Two files may each have a `worker`.)
+             .name = each.started ? each.name + "@" + each.place : each.name,
              .hash = 0,
              .place = use.place,
              .description = use.message,
-             .users = {}});
+             .users = {},
+             .usersText = use.global});
     }
+    for (const SafeUnit::ThreadReach::Use &kept : unit.threadKept)
+      add({.kind = 'V',
+           .name = kept.global,
+           .hash = 0,
+           .place = kept.place,
+           .description = kept.message,
+           .users = {}});
   }
 
   /// The record: its header, then the entries, and (C) the tags the
@@ -1398,12 +1411,15 @@ static void checkThreadUses(const std::vector<Records> &each,
     return;
   llvm::StringMap<llvm::SmallVector<const Recorded *, 1>> calls;
   llvm::StringMap<llvm::SmallVector<const Recorded *, 1>> uses;
+  llvm::StringMap<const Recorded *> kept;
   for (const Records &one : each)
     for (const Recorded &entry : one.entries)
       if (entry.kind == 'R')
         calls[entry.text(entry.name)].push_back(&entry);
       else if (entry.kind == 'H')
         uses[entry.text(entry.name)].push_back(&entry);
+      else if (entry.kind == 'V')
+        kept.try_emplace(entry.text(entry.name), &entry);
   std::set<std::pair<std::string, std::string>> said;
   for (const Recorded *start : starts) {
     llvm::StringSet<> seen;
@@ -1415,17 +1431,16 @@ static void checkThreadUses(const std::vector<Records> &each,
         if (seen.insert(name).second)
           left.push_back(name);
     };
-    follow(*start);
-    while (!left.empty()) {
-      const llvm::StringRef name = left.back();
-      left.pop_back();
-      if (const auto there = calls.find(name); there != calls.end())
-        for (const Recorded *entry : there->second)
-          follow(*entry);
+    const auto check = [&](llvm::StringRef name) {
       const auto there = uses.find(name);
       if (there == uses.end())
-        continue;
+        return;
       for (const Recorded *use : there->second) {
+        // (One that is only read is as safe as the units that change it.)
+        const llvm::StringRef global = use->text(use->users);
+        const auto other = kept.find(global);
+        if (!global.empty() && other == kept.end())
+          continue;
         const std::string place = use->text(use->place).str();
         const std::string message = use->text(use->description).str();
         if (!said.emplace(place, message).second)
@@ -1443,6 +1458,14 @@ static void checkThreadUses(const std::vector<Records> &each,
                          start->text(start->name) + "', which reaches it")
                             .str(),
              .input = names[start->from].str()});
+        if (!global.empty()) {
+          const Recorded &by = *other->second;
+          error.notes.push_back({.place = by.text(by.place).str(),
+                                 .message = by.text(by.description).str(),
+                                 .input = names[by.from].str()});
+          errors.push_back(std::move(error));
+          continue;
+        }
         error.notes.push_back(
             {.place = "",
              .message = "put it in a struct with the lock that guards it, make "
@@ -1451,6 +1474,16 @@ static void checkThreadUses(const std::vector<Records> &each,
              .input = ""});
         errors.push_back(std::move(error));
       }
+    };
+    follow(*start);
+    check((start->text(start->name) + "@" + start->text(start->place)).str());
+    while (!left.empty()) {
+      const llvm::StringRef name = left.back();
+      left.pop_back();
+      if (const auto there = calls.find(name); there != calls.end())
+        for (const Recorded *entry : there->second)
+          follow(*entry);
+      check(name);
     }
   }
 }

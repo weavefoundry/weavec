@@ -120,9 +120,9 @@ static std::string renderResult(const LibraryEntry &entry) {
 }
 
 static std::string renderThread(const weavec::core::LibThread &thread) {
-  static constexpr std::array<const char *, 7> Names{
-      "locks",     "trylocks", "unlocks", "waits",
-      "makeslock", "joins",    "detaches"};
+  static constexpr std::array<const char *, 8> Names{
+      "locks",     "trylocks", "unlocks",  "waits",
+      "makeslock", "joins",    "detaches", "once"};
   return std::string(Names.at(static_cast<std::size_t>(thread.does))) + "=" +
          std::to_string(thread.argument) + (thread.shared ? "/shared" : "");
 }
@@ -1417,7 +1417,7 @@ static constexpr auto ThreadExpectations = std::to_array<Expectation>({
     {"pthread_barrier_init", "W, R nullable, int", "int", ""},
     {"pthread_barrier_wait", "RW", "int", ""},
     {"pthread_barrier_destroy", "RW", "int", ""},
-    {"pthread_once", "RW, fn", "int", ""},
+    {"pthread_once", "RW, fn", "int", "once=0"},
     {"pthread_key_create", "W, fn", "int", ""},
     {"pthread_sigmask", "int, R nullable, W nullable", "int", ""},
     {"pthread_setname_np", "other, R str", "int", ""},
@@ -1443,7 +1443,7 @@ static constexpr auto ThreadExpectations = std::to_array<Expectation>({
     {"cnd_timedwait", "RW, RW, R", "int", "waits=1"},
     {"cnd_destroy", "RW", "void", ""},
     {"tss_create", "W, fn", "int", ""},
-    {"call_once", "RW, fn", "void", ""},
+    {"call_once", "RW, fn", "void", "once=0"},
 });
 
 // Signals (handlers are entry points), non-local jumps (§5.4), scheduling,

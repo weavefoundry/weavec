@@ -11,11 +11,25 @@
 |* thread runs, no other thread releases that object. What is given has a mark
 |* (RFC 0058), so that only the slow path of a release asks.
 |*
+|* Section 7: how many of the threads that safe code started run
+|* (__weavec_rt_running). Safe code that sets a global which threads read asks
+|* that there be none.
+|*
 \*===----------------------------------------------------------------------===*/
 
 #include "weavec_rt.h"
 
 #include <pthread.h>
+#include <stdio.h>
+
+uint32_t __weavec_rt_running;
+
+void __weavec_rt_not_alone(const char *what,
+                           const struct __weavec_rt_site *site) {
+  char message[320];
+  (void)snprintf(message, sizeof message, "%s while another thread runs", what);
+  weavecRtFailTyped("use-while-shared", message, 0, site);
+}
 
 /* Those that run now. A program with more of them than this is not watched
  * for the rest. */
@@ -34,22 +48,26 @@ unsigned weavecRtThreadsGiven;
  * counts the threads that are about to, so that others (Darwin's hook) read
  * no thread-local variable. */
 static __thread uintptr_t lent;
+static __thread int starting;
 static __thread unsigned last;
 static __thread struct weavecRtInherited *lentRecords;
 static unsigned pending;
 
+/* (What a thread is given that borrows nothing: no object is there.) */
+static const uintptr_t Nothing = 1;
+
 void __weavec_rt_lend(const void *object) {
-  if (object == NULL)
-    return;
-  lent = (uintptr_t)object;
+  lent = object == NULL ? Nothing : (uintptr_t)object;
   last = 0;
-  lentRecords = weavecRtCopyRecords();
+  starting = 1;
+  lentRecords = object == NULL ? NULL : weavecRtCopyRecords();
   (void)__atomic_add_fetch(&pending, 1, __ATOMIC_RELAXED);
 }
 
 void __weavec_rt_lent(int status) {
   const unsigned number = last;
-  if (lent != 0) {
+  if (starting) {
+    starting = 0;
     (void)__atomic_sub_fetch(&pending, 1, __ATOMIC_RELAXED);
     weavecRtDropRecords(lentRecords);
   }
@@ -66,8 +84,9 @@ void weavecRtThreadsLock(void) {
 void weavecRtThreadsUnlock(int child) {
   if (child) {
     used = 0;
+    __atomic_store_n(&__weavec_rt_running, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&weavecRtThreadsGiven, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&pending, lent != 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&pending, (unsigned)starting, __ATOMIC_RELAXED);
   }
   (void)pthread_mutex_unlock(&lock);
 }
@@ -88,8 +107,9 @@ unsigned weavecRtGivenTo(uintptr_t handle) {
 unsigned weavecRtGive(uintptr_t handle) {
   uintptr_t object;
   unsigned at = 0;
-  if (__atomic_load_n(&pending, __ATOMIC_RELAXED) == 0 || lent == 0)
+  if (__atomic_load_n(&pending, __ATOMIC_RELAXED) == 0 || !starting)
     return 0;
+  starting = 0;
   object = lent;
   lent = 0;
   (void)__atomic_sub_fetch(&pending, 1, __ATOMIC_RELAXED);
@@ -104,6 +124,7 @@ unsigned weavecRtGive(uintptr_t handle) {
     given[at].object = object;
     given[at].records = lentRecords;
     (void)__atomic_add_fetch(&weavecRtThreadsGiven, 1, __ATOMIC_RELEASE);
+    (void)__atomic_add_fetch(&__weavec_rt_running, 1, __ATOMIC_RELEASE);
   }
   (void)pthread_mutex_unlock(&lock);
   if (at == MaxGiven)
@@ -132,6 +153,7 @@ void weavecRtGiveBack(unsigned number) {
     while (used != 0 && given[used - 1].object == 0)
       --used;
     (void)__atomic_sub_fetch(&weavecRtThreadsGiven, 1, __ATOMIC_RELEASE);
+    (void)__atomic_sub_fetch(&__weavec_rt_running, 1, __ATOMIC_RELEASE);
   }
   (void)pthread_mutex_unlock(&lock);
   weavecRtDropRecords(records);

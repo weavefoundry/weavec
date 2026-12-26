@@ -1480,6 +1480,50 @@ void TypeMarks::emptied(clang::Stmt **slot, const clang::Expr &place,
   rewrites.back().apply();
 }
 
+void TypeMarks::globals(clang::Stmt &statement) {
+  if (llvm::isa<clang::UnaryExprOrTypeTraitExpr>(statement))
+    return;
+  if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(&statement);
+      declared != nullptr &&
+      llvm::any_of(declared->decls(), [](const clang::Decl *each) {
+        const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
+        return variable != nullptr && variable->hasGlobalStorage();
+      }))
+    return; // (Its initializer is a constant.)
+  for (clang::Stmt *&child : statement.children()) {
+    if (child == nullptr)
+      continue;
+    auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(child);
+    const auto *variable =
+        reference == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+    if (variable == nullptr) {
+      globals(*child);
+      continue;
+    }
+    if (!variable->hasGlobalStorage() ||
+        variable->getTLSKind() != clang::VarDecl::TLS_None ||
+        ast.getBaseElementType(variable->getType()).isConstQualified() ||
+        ast.getSourceManager().isInSystemHeader(variable->getLocation()))
+      continue;
+    const auto [at, added] =
+        globalNames.try_emplace(reference, unit.aloneUses.size());
+    if (added)
+      unit.aloneUses.emplace_back();
+    rewrites.push_back({.node = nullptr,
+                        .original = reference,
+                        .replacement = wrap(AloneMarker, reference, at->second),
+                        .slot = &child});
+    rewrites.back().apply();
+  }
+}
+
+void TypeMarks::asks(const clang::DeclRefExpr &name, const std::string &text) {
+  if (const auto at = globalNames.find(&name); at != globalNames.end())
+    unit.aloneUses[at->second] = {.text = text, .asked = true};
+}
+
 void TypeMarks::around(clang::CallExpr &call, std::uint64_t index) {
   kept(&*call.child_begin(), index);
 }
@@ -3013,6 +3057,8 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
     if (allocationCall(*cast->getSubExpr()))
       memory(*cast, SafeUnit::Memory::Kind::Untyped, {});
   UntypedMemory(*this, ast, passed).TraverseStmt(function.getBody());
+  if (!ast.getLangOpts().CPlusPlus)
+    globals(*function.getBody());
 }
 
 void TypeMarks::arrivalsOf(clang::FunctionDecl &function) {

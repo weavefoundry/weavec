@@ -142,7 +142,8 @@ struct LibWrapper {
 /// argument names: `locks(aN)` and `trylocks(aN)`, each with `, shared` for a
 /// lock that several readers may hold, `unlocks(aN)`, `waits(aN)` (it gives
 /// the lock back and takes it again), `makeslock(aN)` (it initializes or
-/// destroys it), `joins(aN)` and `detaches(aN)`.
+/// destroys it), `joins(aN)`, `detaches(aN)`, and `once(aN)` (of the calls with
+/// that argument, the first calls the row's function, and the others wait).
 struct LibThread {
   enum class Does : std::uint8_t {
     Locks,
@@ -152,6 +153,7 @@ struct LibThread {
     MakesLock,
     Joins,
     Detaches,
+    Once,
   };
   Does does = Does::Locks;
   unsigned argument = 0;

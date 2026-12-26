@@ -22,6 +22,8 @@ keywords:
     WEAVEC_NULL_TERMINATED,
     WEAVEC_NULL_TERMINATED_OR_NULL,
     WEAVEC_OWNED,
+    WEAVEC_LOCKED,
+    WEAVEC_UNSHARED,
     WEAVEC_PRESERVES,
     WEAVEC_SAFE,
     WEAVEC_SAFE_FILE,
@@ -102,6 +104,8 @@ Who frees a block. In C++, an owner is an object such as a `std::unique_ptr`, an
 | -------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `T *WEAVEC_OWNED_IF(return == 0) p`    | Parameter                  | The function takes the block with these results, and leaves it to the caller with the others                                                                          |
 | `T *WEAVEC_OWNED_IF(return == 0) *out` | What a parameter points to | The function leaves a block in `*out` with these results, and nothing with the others                                                                                 |
+| `T *WEAVEC_LOCKED p`                   | Parameter                  | The caller holds the lock of `*p`. See [threads in C](/guides/safe-c/threads/). `weavec fix` writes it                                                                |
+| `T *WEAVEC_UNSHARED p`                 | Parameter                  | No other thread has `*p`: for a function that makes or destroys its lock. `weavec fix` writes it                                                                      |
 | `T *WEAVEC_PRESERVES p`                | Parameter                  | The function releases nothing that `*p` owns but arrays of pointers, which it may move, so that its callers keep their pointers into the rest. `weavec fix` writes it |
 
 | Annotation                   | Where                                  | Meaning                                                                                            |

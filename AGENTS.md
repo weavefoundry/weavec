@@ -214,10 +214,17 @@ value (`WEAVEC_BORROWED` on the parameter). Since RFC 0066
 `WEAVEC_PRESERVES` on a parameter says that a function releases nothing below
 it but tables of pointers: its body is checked for it, its callers keep their
 borrows across the call, and `<weavec/arena.h>`, an arena in safe C, is made of
-such functions.
+such functions. Since RFC 0067 a Safe C function may start a thread
+(`pthread_create`, `thrd_create`): the rules of Safe C++'s threads hold in C
+too, with a struct and its lock, locals lent until the join, and globals by
+their uses in the file (under one lock, set once, or changed only while no
+thread runs, which the program asks: `use-while-shared`); two annotations,
+`WEAVEC_LOCKED` and `WEAVEC_UNSHARED`; and a block that a thread was given is
+not released while the thread runs (`release-while-shared`).
 Full picture:
 `docs/architecture.md`. Design and the reasoning behind it: `docs/rfcs/`.
-Read `0066-what-a-call-preserves.md` (`WEAVEC_PRESERVES`, the arena),
+Read `0067-threads-in-safe-c.md` (threads in C: what crosses, locks, globals),
+`0066-what-a-call-preserves.md` (`WEAVEC_PRESERVES`, the arena),
 `0065-leaks-at-exit.md` (the runtime's leak check),
 `0064-blocks-with-several-owners.md` (reference counts: shares, what
 counts and gives up one, the last share, structs lent by value, the fixer),
@@ -365,8 +372,8 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
    `-Wformat-security`, `-Wformat-nonliteral` and `-Wunsequenced` (and in C
    `-Wdeprecated-non-prototype`) are errors under Clang's own names
    (`test/Safe/defined.cpp`, `defined.c`), and a link's
-   `definition-mismatch` and `foreign-call` (RFC 0057,
-   `test/Driver/foreign-link.c`) end in the rule's tag. A new run-time report
+   `definition-mismatch`, `foreign-call` (RFC 0057,
+   `test/Driver/foreign-link.c`) and `thread-share` (RFC 0067) end in the rule's tag. A new run-time report
    kind gets a `test/Guards/` test that pins its exact report line, and an
    entry in the reports reference (`docs/pages/reference/reports.md`); the case
    runner's list of kinds (`scripts/run-cases.py`) must know it too.
@@ -466,6 +473,7 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 | Change owners by the result (`WEAVEC_OWNED_IF`; RFC 0063) | `resultsIf`, `ownedIf` and `checkConditions` (where it may stand) in `lib/Frontend/SafeCheck.cpp`, `PointerBounds::ownedIf`; in `lib/Frontend/SafeOwnership.cpp` `leavesWith` and `givenUnless` (a call), `leavesNull` (what `*out` holds), `resultOf` and `refineOutcome` (tests of the result, a pointer's too), `GivenParts` (what the block owned before the call), `eachOutcome`, `checkConditions` and `putThere` (the body), `conditionsDiffer` (functions given to pointers), `conditionWant`, `underResult` and `reportTaken` (the fixes); `ownedSignature` in `SafeFix.cpp`; tests `test/Safe/ownership-result.c`, `ownership-result-errors.c`, `test/Driver/safe-fix-owned-if.c`, `test/Guards/owned-if.c`; the guide `docs/pages/guides/safe-c/ownership.md`, `docs/pages/reference/specification.md` (O1) |
 | Change reference counts, or structs lent by value (`WEAVEC_REFCOUNT`, `WEAVEC_SHARES`, `WEAVEC_BORROWED` on a parameter; RFC 0064) | `lib/Frontend/SafeCounts.cpp` (what is a count, and a step of one: `refcountOf`, `countStep`, `countSet`; `countReleased`; objects that are never released: `onlyImmortal`, `immortalObject`); the section *Shares* of `lib/Frontend/SafeOwnership.cpp` (`findCounts`, `countUp`, `takeShare`, `countDown`, `givesShare`, `refineCount`, `untested`, `checkShare`, `exitCounted`; `dropAround`, `underLast`: a decrement and its release as one statement; `isLent`, `takeShares`, `lendRecord`, `lentWant`; `refineSwitch`: tags and `switch` labels), `OwnerState::shared`; `checkCount`, `checkShares` and `sharedParameters` in `SafeCheck.cpp`; the comparison when the program runs: `TypeMarks::drops` (`SafeTypes.cpp`), `start` in `GuardTypes.cpp`, `__weavec_rt_link_fail` (`owner-count`); the fixer: `countOf`, `givesBack`, `unsaidCount`, `standingOfShare` in `SafeFix.cpp`, `merge` in `Fixer.cpp`; tests `test/Safe/shares*.c`, `tagged-switch.c`, `test/Guards/owner-count.c`, `test/Convert/counted-*.c`, `shared-buffer.c`, `interned-names.c`; the rule's page `owner-count`, the guide `docs/pages/guides/safe-c/ownership.md`, `docs/pages/reference/specification.md` (O6) |
 | Change what a call preserves, or the arena (`WEAVEC_PRESERVES`, `<weavec/arena.h>`; RFC 0066) | `PreservesAnnotation` in `include/weavec/Frontend/SafeCheck.h`; where it may stand: `checkPreserves` in `lib/Frontend/SafeCheck.cpp`; in `lib/Frontend/SafeOwnership.cpp` `preservedBy`, `movedBy`, `inTable` and `outlastsTables` (a caller), `breaksUp` and `checkPreserves` (the body; `Releases::why`, `where`, `tables`), `functionsDiffer` (pointers to functions), `preservesWant` (the fixer, by the fact `preserves`); values of statement expressions: `findValueLocals`, `endValueLocals`; `resources/include/weavec/arena.h`, checked as the program's code is (`SafeFilePragma` in `SafeCheck.cpp`); tests `test/Safe/ownership-preserves.c`, `ownership-statement-values.c`, `arena.c`, `test/Guards/arena.c`, `test/Driver/safe-fix-preserves.c`; the guide `docs/pages/guides/safe-c/ownership.md`, `docs/pages/reference/specification.md` (O2) |
+| Change threads in Safe C (RFC 0067) | `lib/Frontend/SafeThreads.cpp` and `.h` (`ThreadKinds`: what is shareable, sendable, a lock; `Threads`, a dataflow over the CFG: held locks, lent locals, objects that no other thread has, lock wrappers; `ThreadFacts`: what the rounds over a unit's functions find), `lib/Frontend/SafeGlobals.cpp` (which functions a thread may run, how the uses of a global keep it safe: `Decision`), `WEAVEC_LOCKED` and `WEAVEC_UNSHARED` in `SafeCheck.h`; the `spawns`, `lock`, `locks`, `once` clauses and the `type … : lock` rows of `lib/Core/LibrarySpec.txt`; the end of borrows at an unlock in `SafeOwnership.cpp` (`givenBack`); the records `S`, `R`, `H`, `V` in `Definitions.cpp` (`checkThreadUses`); the marker `__weavec.alone` (`TypeMarks::globals`, `GuardTypes.cpp`); `runtime/weavec_threads.c` (`__weavec_rt_lend`, `__weavec_rt_running`; the reports `release-while-shared` and `use-while-shared`); tests `test/Safe/threads-*.c`, `test/Convert/thread-*.c`, `test/Guards/release-while-shared.c`, `use-while-shared.c`, `threads-c11.c`, `test/Driver/threads-*.c`; the guide `docs/pages/guides/safe-c/threads.md`, `docs/pages/reference/specification.md` (K1)–(K6) |
 | Change `weavec::cell` (shared state in one thread; RFC 0060) | `resources/include/weavec/cell.h`; its row (`class weavec::cell : unsynchronized;`) in `lib/Core/LibrarySpec.txt`, read by `computeLibrary` in `lib/Frontend/SafeCxxKinds.h`; tests `test/Safe/cxx-cell.cpp`, `test/Guards/cell.cpp`; the guide `docs/pages/guides/safe-cxx/patterns.md` |
 | Add an annotation                    | Don't, without an RFC: `WEAVEC_UNSAFE`, Safe C's and RFC 0057's `WEAVEC_FOREIGN` are the only ones (`UnsafeRegions.h`, `SafeCheck.h`, `weavec.h`, `docs/pages/reference/annotations.md`) |
 | Change build flags / warnings        | `cmake/WeaveCWarnings.cmake`, `cmake/WeaveCLLVM.cmake` |

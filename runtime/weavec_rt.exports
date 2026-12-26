@@ -84,6 +84,7 @@ __weavec_rt_missing_return
 __weavec_rt_mmap
 __weavec_rt_munmap
 __weavec_rt_new_typed
+__weavec_rt_not_alone
 __weavec_rt_note_type
 __weavec_rt_null
 __weavec_rt_opens
@@ -102,6 +103,7 @@ __weavec_rt_reallocf_at
 __weavec_rt_realpath
 __weavec_rt_recvfrom
 __weavec_rt_recvmsg
+__weavec_rt_running
 __weavec_rt_scanf
 __weavec_rt_sendmsg
 __weavec_rt_shadow

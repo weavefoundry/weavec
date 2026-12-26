@@ -507,10 +507,16 @@ __weavec_rt_division(const struct __weavec_rt_site *site, unsigned bits);
  * the fault handler reports a full stack (`stack-exhaustion`): made when
  * the thread has none, given back when it ends. */
 /* RFC 0067 section 6 (weavec_threads.c): safe code is about to start a thread
- * that it lends `object` to, or shares it with. */
+ * that it lends `object` to, or shares it with (null: neither). */
 WEAVEC_RT_API void __weavec_rt_lend(const void *object);
 /* The call that was to start it is back, with `status` (0: it runs). */
 WEAVEC_RT_API void __weavec_rt_lent(int status);
+/* Section 7: how many of the threads that safe code started run; and what safe
+ * code calls that found one where it asked for none: `what`, "'verbose' is
+ * changed" (`use-while-shared`). */
+WEAVEC_RT_API extern uint32_t __weavec_rt_running;
+WEAVEC_RT_API void __weavec_rt_not_alone(const char *what,
+                                         const struct __weavec_rt_site *site);
 /* The call that starts it (`handle`, where the platform tells of the thread
  * apart from the call): a number for what it is given (0: nothing that is
  * watched); the thread, as it begins; as it ends, or was not started. */

@@ -294,6 +294,10 @@ public:
   /// `(call, mark(&place))`.
   void emptied(clang::Stmt **slot, const clang::Expr &place,
                std::uint64_t index);
+  /// RFC 0067 §7: marks each global that a safe function of C names; `asks`,
+  /// that no thread may run where it does.
+  void globals(clang::Stmt &statement);
+  void asks(const clang::DeclRefExpr &name, const std::string &text);
   /// The mark on the function that `call` calls.
   void around(clang::CallExpr &call, std::uint64_t index);
 
@@ -331,6 +335,8 @@ private:
   llvm::DenseMap<const clang::BinaryOperator *, std::size_t> giving;
   /// The same of `SafeUnit::takenElements`.
   llvm::DenseMap<const clang::Expr *, std::size_t> taking;
+  /// The same of `SafeUnit::aloneUses`.
+  llvm::DenseMap<const clang::DeclRefExpr *, std::size_t> globalNames;
   /// The same of `SafeUnit::movedElements`.
   llvm::DenseMap<const clang::CallExpr *, std::size_t> copies;
   clang::FunctionDecl *marker(llvm::StringRef name);

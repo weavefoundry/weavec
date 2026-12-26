@@ -38,6 +38,7 @@ export const sections = [
         page('Bounds', 'guides/safe-c/bounds'),
         page('Ownership', 'guides/safe-c/ownership'),
         page('Values of several types', 'guides/safe-c/variants'),
+        page('Threads in C', 'guides/safe-c/threads'),
         page('Convert existing C', 'guides/convert-c'),
       ]),
       group('Write Safe C++', [

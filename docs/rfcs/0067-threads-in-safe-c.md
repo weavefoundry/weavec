@@ -24,8 +24,9 @@ Now it is checked, by three ideas:
   struct with a lock may be shared. A block that the thread owns is its own. A
   local struct is lent: the function keeps off it until it has joined the
   thread.
-- **A global that two threads reach** is atomic, `const`, `_Thread_local`, or a
-  struct with a lock.
+- **A global that two threads reach** is atomic, `const`, `_Thread_local`, a
+  struct with a lock, used under one lock of the file, set by `pthread_once`, or
+  changed only while no thread runs.
 
 ```c
 struct queue {
@@ -48,7 +49,9 @@ int queue_length(struct queue *q) {
 }
 ```
 
-Nothing is declared of which lock guards what, so nothing can be forgotten. A
+Nothing is declared of which lock guards what, so nothing can be forgotten: a
+global that is used under a lock in one place is an error without it in another.
+A
 helper that is called with the lock held says `WEAVEC_LOCKED` on its parameter,
 and one that needs the object for itself (it initializes or destroys the lock)
 says `WEAVEC_UNSHARED`. `weavec fix` writes both where the calls show them.
@@ -77,29 +80,31 @@ someone who is writing C.
 
 ### The guarantee
 
-For a program that meets T-A1 to T-A4:
+For a program that meets K-A1 to K-A4:
 
-- **(T1) A locked member is used under its lock.** A safe function reads, writes
+- **(K1) A locked member is used under its lock.** A safe function reads, writes
   or takes the address of a locked member of an object only while it holds that
   object's lock, or while no other thread has the object: it is a local that no
   thread was given, a block that the function made or owns, or a
   `WEAVEC_UNSHARED` parameter.
-- **(T2) Nothing leaves a lock but by value or by owner.** A pointer into what a
+- **(K2) Nothing leaves a lock but by value or by owner.** A pointer into what a
   lock guards is not used after the lock was given back, nor is it stored
   outside the object. A block that was taken out of the object is the
   function's.
-- **(T3) What crosses into a thread is safe to share, given away or lent.**
-- **(T4) What is lent is used by one side.** From the start of a thread to its
+- **(K3) What crosses into a thread is safe to share, given away or lent.**
+- **(K4) What is lent is used by one side.** From the start of a thread to its
   join, the function that lent it a local does not use the local.
-- **(T5) A global that two threads reach is safe to share.**
-- **(T6) An object outlives the threads it was given to**, or the program stops
+- **(K5) A global that two threads reach is safe to share**, or each use of it in
+  the file shows that two never meet (§7).
+- **(K6) An object outlives the threads it was given to**, or the program stops
   with a report (`release-while-shared`) before the object's memory is anything
   else.
 
-(T1) to (T5) are decided when the program compiles; (T5) across files, when
-`weavec check` or a link sees them together. (T6) is decided when it compiles
+(K1) to (K5) are decided when the program compiles; (K5) across files, when
+`weavec check` or a link sees them together. (K6) is decided when it compiles
 where one function starts the thread and joins it, and when the program runs
-elsewhere.
+elsewhere. So is the part of (K5) that rests on no thread running
+(`use-while-shared`).
 
 O-A3 ("no other thread moves, releases or replaces an owner while a safe
 function uses it") and S-A3 (one thread at a time for a tagged union) stop being
@@ -109,12 +114,12 @@ assumptions about safe C code.
 
 | | Assumption |
 | --- | --- |
-| **T-A1** | Code that is not safe gives no other thread an object that safe code does not share, and uses what safe code shares under its lock. |
-| **T-A2** | What a thread reads through a pointer to `const` is not written while it runs. A function that starts the thread is checked for it (§5); who else may write is not known. |
-| **T-A3** | A pointer that is not an owner, in an object of a type that a lock guards, to another object of such a type (`prev`, `parent`, `tail`), points into what the same lock guards. |
-| **T-A4** | A library function with state of its own that the table does not mark is not called by two threads at once. |
+| **K-A1** | Code that is not safe gives no other thread an object that safe code does not share, and uses what safe code shares under its lock. |
+| **K-A2** | What a thread reads through a pointer to `const` is not written while it runs. A function that starts the thread is checked for it (§5); who else may write is not known. |
+| **K-A3** | A pointer that is not an owner, in an object of a type that a lock guards, to another object of such a type (`prev`, `parent`, `tail`), points into what the same lock guards. |
+| **K-A4** | A library function with state of its own that the table does not mark is not called by two threads at once. |
 
-What T-A2 and T-A3 leave open is a data race, not a use of memory that is gone:
+What K-A2 and K-A3 leave open is a data race, not a use of memory that is gone:
 a block that is read by a stale pointer is of its own type (RFC 0045), and is
 not reused while a pointer in memory leads to it (RFC 0058).
 
@@ -127,16 +132,14 @@ not reused while a pointer in memory leads to it (RFC 0058).
 
 ### Accepted rejections
 
-- **A lock that is not beside its data.** `static pthread_mutex_t m; static
-  struct entry *table;` becomes one struct with both. So does a struct with two
-  locks: each lock gets a struct of its own.
+- **A lock that is neither beside its data nor in its file.** A global that
+  other files can name, and that threads change, goes into one struct with its
+  lock. So does a struct with two locks: each lock gets a struct of its own.
 - **Threads that write parts of one array** (`&out[start]`): each gets a block of
   its own, or the parts are taken in the thread's struct and copied after the
   join.
 - **Lock-free structures**: an atomic pointer to a plain struct is not safe to
   share. That is a `WEAVEC_GUARDED` function's work.
-- **Options that `main` parses into a global and threads read**: a
-  `const` pointer in what the thread is given, or a struct with a lock.
 
 ## Detailed design
 
@@ -145,10 +148,10 @@ not reused while a pointer in memory leads to it (RFC 0058).
 The table names C's types by their typedefs, as it names C++'s classes:
 
 ```text
-class pthread_mutex_t : lock;      class pthread_cond_t : shareable;
-class pthread_rwlock_t : lock;     class cnd_t : shareable;
-class pthread_spinlock_t : lock;   class sem_t : shareable;
-class mtx_t : lock;                class pthread_t : thread;
+type pthread_mutex_t : lock;      type pthread_cond_t : shareable;
+type pthread_rwlock_t : lock;     type cnd_t : shareable;
+type pthread_spinlock_t : lock;   type sem_t : shareable;
+type mtx_t : lock;                type pthread_t : thread;
 ```
 
 A function's row says what it does with a lock or a thread, by the argument:
@@ -158,7 +161,7 @@ clause ::= ... | 'locks' '(' aN [ ',' 'shared' ] ')' | 'trylocks' '(' ... ')'
          | 'unlocks' '(' aN ')' | 'waits' '(' aN ')'
          | 'spawns' '(' aHANDLE ',' aFUNCTION ',' aARGUMENT ')'
          | 'joins' '(' aN ')' | 'detaches' '(' aN ')'
-         | 'makeslock' '(' aN ')'
+         | 'makeslock' '(' aN ')' | 'once' '(' aN ')'
 ```
 
 `pthread_cond_wait` `waits(a2)`: it gives the lock back and takes it again.
@@ -180,7 +183,7 @@ clause ::= ... | 'locks' '(' aN [ ',' 'shared' ] ')' | 'trylocks' '(' ... ')'
   a sendable type, a pointer to a shareable type, a pointer to `const` of a
   frozen type, or a struct or an array of sendable types. A pointer that is not
   an owner is sendable too if what it points to is of a type that the object
-  owns some of (T-A3).
+  owns some of (K-A3).
 
 A `void *` is not sendable, unless it is what a thread start is given.
 
@@ -193,7 +196,7 @@ knows of it. After a call that `trylocks`, it holds the lock where the result wa
 found to be zero (`thrd_success`).
 
 - **`lock-held`** is reported for a use of a locked member of an object whose
-  lock is not held (T1); for a write, or a borrow that can write, where the lock
+  lock is not held (K1); for a write, or a borrow that can write, where the lock
   is held `shared` (`pthread_rwlock_rdlock`); for a lock that is taken while it
   is held; for one that is given back and is not held; and for a `return` while a
   lock is held that the function took.
@@ -211,6 +214,12 @@ found to be zero (`thrd_success`).
 - **What goes in.** A pointer that is stored in a locked member, or in what one
   owns, is an owner that is given up, a pointer into the same object, or one to
   what is safe to share: else `thread-share`.
+
+- **Wrappers.** A `static` function that is only called may take a lock and leave
+  it to its caller, or give back one that its caller took: `static void
+  table_lock(void)`, `queue_enter(q)`, `xlock(&q->lock)`. The call takes the lock
+  or gives it back. For any other use, the address of a lock that guards
+  something is `lock-held`: whoever has it could give the lock back unseen.
 
 ### 4. `WEAVEC_LOCKED` and `WEAVEC_UNSHARED`
 
@@ -312,19 +321,60 @@ with a mark (RFC 0058), whose release is not the short one.
 ### 7. Globals
 
 A global or a `static` local of a safe unit that is not `const`, `_Thread_local`
-or shareable is `thread-share` if a function that a thread may run names it. A
-thread may run the functions that safe code starts threads with, what those call,
-and, if one of them calls through a pointer, every function whose address is
-taken. The same goes for the library's functions that keep state between calls
-(`unshared` rows: `strtok`, `localtime`).
+or shareable is `thread-share` if a function that a thread may run names it, and
+nothing below says why that is no race. A thread may run the functions that safe
+code starts threads with, what those call, and, if one of them calls through a
+pointer, every function of that type whose address is taken. The same goes for
+the library's functions that keep state between calls (`unshared` rows: `strtok`,
+`localtime`).
 
-A unit sees its own calls. Across files, the record that each safe unit leaves
+Most globals of a program with threads are not shared all the time. The uses of
+a global in its file show three patterns:
+
+- **A lock of the file.** A `static` global of a sendable type that some function
+  changes while it holds one lock of the file, `static pthread_mutex_t lock`, is
+  guarded by that lock: each other use without it is `lock-held`, with a note at
+  one that has it. What was read from such a global ends with the lock, as what
+  was read from a struct's member does (§3). A pointer that is not an owner
+  (`queue_tail`) is guarded too, if a global under the same lock owns something
+  of its type (K-A3). The lock that is held at every call of a `static` function
+  is held in it: `find(key)` needs no annotation.
+- **Set once.** What only the function that `pthread_once(&flag, f)` calls
+  changes is read after such a call in the same function.
+- **Settled.** What the functions that a thread runs only read, of a frozen type,
+  whose address nobody keeps, is changed by the other functions while no thread
+  runs. In the function that starts one and has not joined it, a change is
+  `thread-share`. Anywhere else the program asks when it runs.
+
+The same goes for `main`, before it starts a thread and after it has joined each:
+it uses what a lock guards without the lock, and makes or destroys the lock. So
+does a `static` function that only `main` calls, then.
+
+**When the program runs.** The runtime counts the threads that safe code started
+and that have not ended. At each change of a settled global, and at each use
+without its lock of one that a lock guards, by code that is alone as far as the
+compiler sees, the program compares the count with zero, and after a call that
+was given the global's address, once more. It stops if a thread runs:
+
+```text
+weavec: use-while-shared at main.c:18:5: 'verbose' is changed while another
+thread runs
+```
+
+That a thread has ended is seen by an acquiring load of the count, so that what
+the thread wrote is there. A read that a thread makes costs nothing.
+
+**Across files.** A unit sees its own calls. The record that each safe unit leaves
 (RFC 0051 §5) lists for each function what it calls and which such globals it
 names, and the link and `weavec check` follow them from the threads' functions.
+A global that other files can name is settled if each of them only changes it by
+its name, which the unit that does it makes its program ask about: a unit that
+keeps its address, or that changes one it does not know to be shared (no header
+declares it), is named in the error.
 
 ### 8. The report and the fixes
 
-`release-while-shared` is the one new report. The rules are RFC 0046's:
+`release-while-shared` and `use-while-shared` are the new reports. The rules are RFC 0046's:
 `lock-held`, `thread-share`, `thread-send` and `thread-lent`, whose pages get a
 part for C.
 
@@ -336,9 +386,15 @@ audit no longer counts a thread as a reason to be `WEAVEC_GUARDED`.
 ## Alternatives
 
 - **Naming the lock** (`guarded_by(lock)`, as Clang's analysis has it). It allows
-  two locks in a struct, and a global lock beside global data. It also allows a
-  member that says nothing, which is the bug to catch, and the agent that forgot
-  the lock writes the attribute. RFC 0046 decided this for C++ (D3).
+  two locks in a struct. It also allows a member that says nothing, which is the
+  bug to catch, and the agent that forgot the lock writes the attribute. RFC 0046
+  decided this for C++ (D3). For a global of the file nothing has to be said: the
+  uses say it, and the one that differs is the error.
+- **Rejecting every global that is not a struct with its lock**, as the first
+  version of this RFC did. A lock beside its data at file scope, and options
+  that `main` sets before it starts a thread, are how C is written: a rewrite
+  that starts with moving each of those into a struct is not one that a team
+  begins.
 - **Reading the argument's type at the thread's function**, from its first
   conversion, rather than asking the runtime. The conversion is checked already.
 - **Asking for a join when the program compiles, always.** Pools and servers join
@@ -354,4 +410,47 @@ None.
 ## Future work
 
 - Parts of one array for several threads (`chunks_mut`).
-- Lock wrappers of the program's own that are not macros (`queue_lock(q)`).
+- A counted share (RFC 0064) for a thread, by the `void *` that starts it.
+- The queue whose `tail` is the address of its last link (`q->tail = &j->next`).
+
+## Implementation amendments
+
+1. **`type` rows (§1).** What the C library names by a typedef has a row of its
+   own kind, `type pthread_mutex_t : lock;`, since `class` rows are by the names
+   of C++'s classes. `FILE` is shareable: the library locks it. A `pthread_t` is
+   a pointer on some platforms, and is a handle all the same: the address of a
+   member that is one is no address of a pointer field.
+2. **Members that settle (§3).** A locked member that no function of the file
+   changes while other threads have the object (`q->capacity`, which only the
+   function that made the queue sets) is read without the lock. The struct must
+   be one of the unit's own source file, so that all its uses are seen.
+3. **Members of the owner alone (§6).** Of a struct that has its threads, a
+   member that no function that a thread runs names (`pool->started`) is used by
+   the function that owns the struct without the lock.
+4. **A whole struct (§3)** that has a lock is not copied or assigned without the
+   lock being held.
+5. **A lock that is held to read (§3).** A call that is given the object while its
+   lock is held `shared` is `lock-held` if the function may change what the lock
+   guards: its parameter is not `const` and its body writes, or is not seen.
+6. **Calls through pointers (§7)** reach the functions of the same type.
+7. **Structs of the system's headers** are opaque to `thread-send`: what is in a
+   `struct addrinfo` is the library's affair.
+8. **Structs with atomics.** A struct with an atomic member and no lock (`struct
+   ticker { atomic_bool stop; …; unsigned every; }`) is shared all the same if
+   what is not atomic in it settles.
+9. **What a lent struct points to (§5).** A local whose address is only in the
+   struct that is lent is lent with it, and is the function's again after the
+   join.
+10. **What a thread only reads (§5).** A local that is lent to a thread whose
+    function only reads it may be lent to the next one too, and be read
+    meanwhile. A change before the join is `thread-lent`.
+11. **`thrd_create`** runs over `pthread_create` in a guarded program, with the
+    same questions.
+12. **Records (§7)**: `S`, a function that safe code starts a thread with; `R`, a
+    function that other files can call, with what it calls; `H`, a use of a
+    global that is not safe to share; `V`, a global that a file may change
+    unseen.
+13. **What a pointer passed to a function does (§7).** A function that is given
+    the address of a settled global may change it. The program asks after the
+    call, not while it runs: a function that starts and joins a thread and writes
+    through such a parameter meanwhile is not found.

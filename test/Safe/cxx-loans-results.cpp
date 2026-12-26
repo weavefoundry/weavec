@@ -101,6 +101,7 @@ struct L { long x = 5; long get() const { return x; } };
 __attribute__((noinline)) auto mk() { L l; return std::bind_front(&L::get, &l); } // expected-error {{'std::bind_front(&L::get, &l)' holds a borrow of 'l' and is returned [weavec-safe:escape]}}
 int hole() {
   auto r = mk(); smash(); std::printf("%lx\n", r());
+  return 0;
 }
 } // namespace v20_ret_memfn
 #endif
@@ -112,7 +113,7 @@ namespace v20b_ret_memfn_write {
 struct L { long x = 5; void set() { x = 0x4444444444444444L; } };
 __attribute__((noinline)) auto mk() { L l; return std::bind_front(&L::set, &l); } // expected-error {{'std::bind_front(&L::set, &l)' holds a borrow of 'l' and is returned [weavec-safe:escape]}}
 template <class F> __attribute__((noinline)) void victim(F &f) { volatile long a[8] = {1, 1, 1, 1, 1, 1, 1, 1}; f(); long m = 0; for (int i = 0; i < 8; i++) m |= a[i]; std::printf("victim locals OR (should be 1): %lx\n", m); }
-int hole() { auto r = mk(); victim(r); }
+int hole() { auto r = mk(); victim(r); return 0; }
 } // namespace v20b_ret_memfn_write
 #endif
 
@@ -129,7 +130,7 @@ __attribute__((noinline)) long probe2() { volatile long a[16]; long m = 0; for (
 __attribute__((noinline)) void reg(Bus &b) {
   L l; b.f = std::bind_front(&L::flip, &l); std::printf("x %ld\n", l.x); // expected-error {{'std::bind_front(&L::flip, &l)' is kept by 'b.f' and holds a borrow of 'l' [weavec-safe:escape]}}
 }
-int hole() { Bus b; reg(b); probe(); b.f(); std::printf("dead frame read %lx\n", probe2()); }
+int hole() { Bus b; reg(b); probe(); b.f(); std::printf("dead frame read %lx\n", probe2()); return 0; }
 } // namespace d03_dead_memfn
 #endif
 
@@ -146,6 +147,7 @@ int hole() {
   auto other = std::make_unique<L>();
   b.f();
   std::printf("other L, never written: %lx\n", other->x);
+  return 0;
 }
 } // namespace d03b_dead_memfn_reuse
 #endif
@@ -163,6 +165,7 @@ int hole() {
   Bus b;
   reg(b);
   victim(b);
+  return 0;
 }
 } // namespace d03c_dead_memfn_frame
 #endif

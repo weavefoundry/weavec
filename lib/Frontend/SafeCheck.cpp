@@ -4327,6 +4327,9 @@ private:
       if (member == nullptr)
         return false;
       const clang::QualType type = member->getType();
+      // (`&t->thread`: a handle, whatever it is made of.)
+      if (libraryType(type, ast))
+        return false;
       if (array)
         return type->isArrayType() &&
                type->getAsArrayTypeUnsafe()->getElementType()->isPointerType();
@@ -6527,24 +6530,29 @@ public:
                llvm::StringRef note) {
           report(at, rule, message, note, noteAt);
         };
-    if (!safe.empty() || out->survey) {
-      std::vector<const clang::FunctionDecl *> checked = safe;
-      if (out->survey)
-        for (const auto &[function, index] : guarded)
-          checked.push_back(function);
-      findThreadReach(ast, checked, threads, facts, *out);
-    }
-    // (Twice when it finds a struct to be shared all the same.)
-    for (std::size_t loose = 0;;) {
+    std::vector<const clang::FunctionDecl *> checked = safe;
+    if (out->survey)
+      for (const auto &[function, index] : guarded)
+        checked.push_back(function);
+    findThreadReach(ast, checked, threads, facts, *out);
+    // (Again as long as they find more of one another.)
+    for (std::size_t loose = 0, round = 0; round < 8; ++round) {
+      facts.changed.clear();
+      facts.given.clear();
+      for (auto &[variable, global] : facts.globals)
+        global.uses.clear();
       for (const clang::FunctionDecl *function : safe)
         checkThreads(ast, *function, threads, facts, nullptr, nullptr);
       if (out->survey)
         for (const auto &[function, index] : guarded)
           checkThreads(ast, *function, threads, facts, nullptr, nullptr);
-      if (threads.looseCount() == loose)
+      const bool more = facts.advance();
+      if (!more && threads.looseCount() == loose)
         break;
       loose = threads.looseCount();
     }
+    settleGlobals(ast, threads, facts, *out);
+    recordThreadReach(ast, facts, *out);
     out->divided = std::make_shared<DividedMemory>(ast);
     for (const clang::FunctionDecl *function : safe) {
       owner = ownerOf(*function, false);
@@ -6565,7 +6573,8 @@ public:
             report(at, rule, message, note, noteAt);
           },
           summaries, &fixes());
-      checkThreads(ast, *function, threads, facts, &threadReport, &fixes());
+      checkThreads(ast, *function, threads, facts, &threadReport, &fixes(),
+                   out.get());
       checkThreadGlobals(*function, facts, threadReport, &fixes());
       // RFC 0054 §3.2: tagged unions' rules.
       checkTaggedUnions(ast, *function, typeReport(), &fixes());
@@ -6599,7 +6608,8 @@ public:
               report(at, rule, message, note, noteAt);
             },
             summaries, &fixes());
-        checkThreads(ast, *function, threads, facts, &threadReport, &fixes());
+        checkThreads(ast, *function, threads, facts, &threadReport, &fixes(),
+                     out.get());
         checkThreadGlobals(*function, facts, threadReport, &fixes());
         checkTaggedUnions(ast, *function, typeReport(), &fixes());
         reportChecked(*function, before);
@@ -6750,6 +6760,9 @@ private:
     for (const SafeUnit::Takes &each : out->takes)
       typeMarks->taken(each);
     out->takes.clear();
+    for (const auto &[name, text] : out->alone)
+      typeMarks->asks(*name, text);
+    out->alone.clear();
     // (C++: the walk before the rules found the functions and the sites.)
     if (typeMarks->walked) {
       for (clang::FunctionDecl *function : typeMarks->found)

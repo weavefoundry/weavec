@@ -98,6 +98,7 @@ int hole() {
   f();
   s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call of 'f', which may change what 'f' holds, 'v' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
+  return 0;
 }
 } // namespace q10_bind_front
 #endif
@@ -243,6 +244,7 @@ int hole() {
   V v = std::string("hello");
   M m{v}; run(v, std::bind_front(&M::flip, m)); // expected-error {{'std::bind_front(&M::flip, m)' may change 'v', which is passed with it [weavec-safe:call-alias]}}
   std::printf("long now %lx\n", std::get<long>(v));
+  return 0;
 }
 } // namespace q56_run_memfn
 #endif

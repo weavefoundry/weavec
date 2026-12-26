@@ -50,9 +50,11 @@ class DiagnosticsEngine;
 class FunctionDecl;
 class BinaryOperator;
 class CallExpr;
+class DeclRefExpr;
 class Expr;
 class FieldDecl;
 class MemberExpr;
+class VarDecl;
 class Stmt;
 class Type;
 } // namespace clang
@@ -183,6 +185,12 @@ inline constexpr llvm::StringLiteral GivenMetadata = "weavec.given";
 /// reads to give it on: where the rules find that the function does not look
 /// at the element again (SafeUnit::takenElements), GuardInsert clears it.
 inline constexpr llvm::StringLiteral TakenMarker = "__weavec.taken";
+/// RFC 0067 §7: `ptr __weavec.alone(ptr global, i64 index)`, which the checker
+/// puts around a global that a function names: where the rules find that no
+/// other thread may run then (SafeUnit::aloneUses), the program asks the
+/// runtime, before the use and after a call that is given it
+/// (`use-while-shared`).
+inline constexpr llvm::StringLiteral AloneMarker = "__weavec.alone";
 /// RFC 0062: `ptr __weavec.change(ptr value, i64 index)`, which the checker
 /// puts on the called function of a call, or on the pointer it releases, and
 /// on a pointer that is read out of an owner's place: `SafeUnit::unfollowed`
@@ -726,6 +734,8 @@ struct SafeUnit {
   /// where a safe function indexes or steps it; `declared` (false) keeps
   /// `index-single` and `call-args` for it.
   bool foundBounds = true;
+  /// RFC 0067: a function of the unit starts a thread.
+  bool startsThreads = false;
   /// RFC 0056 §2: what a `__weavec.arrival` mark names: the layout of the
   /// pointer's element (a key of `layouts`) and the text of the expression
   /// (`p`, `b->data`), which a report and the statistics print.
@@ -779,10 +789,27 @@ struct SafeUnit {
     struct Use {
       std::string message;
       std::string place;
+      /// A global that other files can name and that is only read here: it is
+      /// wrong only if one of them keeps its address (`threadKept`).
+      std::string global;
     };
     std::vector<Use> uses;
   };
   std::vector<ThreadReach> threadReach;
+  std::vector<ThreadReach::Use> threadKept;
+  /// §7: what safe code asks when it runs: that no other thread does, where it
+  /// changes a global that threads read (`changed`), or uses one that a lock
+  /// guards without it. By the index of an `__weavec.alone` mark; `alone`, the
+  /// uses that the rules found to need it.
+  struct AloneUse {
+    std::string text;
+    bool asked = false;
+  };
+  std::vector<AloneUse> aloneUses;
+  std::vector<std::pair<const clang::DeclRefExpr *, std::string>> alone;
+  /// The globals that a lock of the file guards, each by one of its uses.
+  std::map<const clang::VarDecl *, std::vector<const clang::DeclRefExpr *>>
+      lockGuards;
   /// §6: the functions threads start with that borrow what they are given.
   llvm::StringSet<> threadBorrows;
   std::vector<ForeignUse> unchecked;

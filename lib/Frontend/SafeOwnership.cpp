@@ -3687,6 +3687,28 @@ private:
     return owns(object) ? lock : nullptr;
   }
 
+  /// §7: the lock of the file that `call` gives back, if owners are used under
+  /// it, or null; `guarded`, each of those globals by one of its uses.
+  [[nodiscard]] const clang::VarDecl *
+  givenBack(const clang::CallExpr &call,
+            llvm::SmallVectorImpl<const clang::DeclRefExpr *> &guarded) const {
+    const core::LibraryMatch row = rowOf(call);
+    if (unit.lockGuards.empty() || row.entry == nullptr || !row.entry->thread ||
+        (row.entry->thread->does != core::LibThread::Does::Unlocks &&
+         row.entry->thread->does != core::LibThread::Does::Waits) ||
+        row.entry->thread->argument >= call.getNumArgs())
+      return nullptr;
+    const clang::VarDecl *lock =
+        fileObject(call.getArg(row.entry->thread->argument));
+    const auto guards = unit.lockGuards.find(lock);
+    if (guards == unit.lockGuards.end())
+      return nullptr;
+    for (const clang::DeclRefExpr *each : guards->second)
+      if (owns(ast.getBaseElementType(each->getType())))
+        guarded.push_back(each);
+    return guarded.empty() ? nullptr : lock;
+  }
+
   [[nodiscard]] Value classify(const clang::Expr *expression) const {
     Value value;
     const clang::Expr *e = throughValue(expression);
@@ -4105,8 +4127,8 @@ private:
           // a thread's function takes is what the thread is given.)
           if (rowOf(*call).entry == nullptr ||
               (effectOf(*call, i) == Effect::Borrow &&
-               !(rowOf(*call).entry->spawn &&
-                 rowOf(*call).entry->spawn->function == i)))
+               (!rowOf(*call).entry->spawn ||
+                rowOf(*call).entry->spawn->function != i)))
             then(parameterType(*call, i), call->getArg(i),
                  "parameter " + std::to_string(i + 1) + " of '" +
                      calleeName(*call) + "'",
@@ -6802,10 +6824,15 @@ private:
     std::string message;
     std::string note;
     std::optional<Want> wanted;
+    llvm::SmallVector<const clang::DeclRefExpr *, 4> globals;
+    const clang::VarDecl *guard = borrow.how == How::Call && call != nullptr
+                                      ? givenBack(*call, globals)
+                                      : nullptr;
     if (borrow.how == How::Call && call != nullptr &&
-        givenBack(*call) != nullptr) {
+        (givenBack(*call) != nullptr || guard != nullptr)) {
       const clang::MemberExpr *lock = givenBack(*call);
-      message = cat("'", name, "' points into what '", text(lock),
+      message = cat("'", name, "' points into what '",
+                    lock != nullptr ? text(lock) : guard->getName().str(),
                     "' guards, which was given back");
       note = "given back here: use it before this, copy what is needed, or "
              "take the block out and own it";
@@ -14529,6 +14556,10 @@ private:
                                   !preservedBy(*call));
       if (const clang::MemberExpr *lock = givenBack(*call))
         change(lock->getBase());
+      llvm::SmallVector<const clang::DeclRefExpr *, 4> globals;
+      if (givenBack(*call, globals) != nullptr)
+        for (const clang::DeclRefExpr *global : globals)
+          change(global);
       if (definition != nullptr)
         out.callees.insert(definition);
       for (unsigned i = 0; i < call->getNumArgs(); ++i) {
@@ -17066,6 +17097,8 @@ private:
       bool owners = false;
     };
     const clang::MemberExpr *unlocked = givenBack(call);
+    llvm::SmallVector<const clang::DeclRefExpr *, 4> guarded;
+    std::ignore = givenBack(call, guarded);
     llvm::SmallVector<Argument, 6> arguments;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       Argument argument;
@@ -17099,6 +17132,14 @@ private:
         argument.value = unlocked->isArrow() ? classify(unlocked->getBase())
                                              : addressOf(unlocked->getBase());
         argument.reach = reachOf(flow, argument.value);
+        argument.owners = argument.changing = true;
+      }
+      if (!guarded.empty() && i == rowOf(call).entry->thread->argument) {
+        argument.value = addressOf(guarded.front());
+        argument.reach.clear();
+        for (const clang::DeclRefExpr *each : guarded)
+          for (const Anchor &anchor : reachOf(flow, addressOf(each)))
+            addUnique(argument.reach, anchor);
         argument.owners = argument.changing = true;
       }
       arguments.push_back(std::move(argument));

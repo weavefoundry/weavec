@@ -852,11 +852,10 @@ private:
       break;
     }
     case End::Why::Object: {
-      const std::string which =
-          end.with == nullptr
-              ? std::string("the call's object")
-              : (end.with->isPRValue() ? "what the call is given"
-                                       : spell(end.with, ast));
+      std::string which = "the call's object";
+      if (end.with != nullptr)
+        which = end.with->isPRValue() ? "what the call is given"
+                                      : spell(end.with, ast);
       message = (loop ? "the loop over '" + *loop + "' continues after "
                       : name + " points into " + owner + ", and ") +
                 callTo(end.by) + (loop ? ", which" : "") +
@@ -1361,7 +1360,7 @@ private:
       const clang::VarDecl *variable = loan.root.variable();
       const auto found = variable == nullptr ? flow.borrows.end()
                                              : flow.borrows.find(variable);
-      if (found != flow.borrows.end() &&
+      if (variable != nullptr && found != flow.borrows.end() &&
           !typeOf(*variable)->isReferenceType() &&
           !typeOf(*variable)->isPointerType()) {
         for (const Loan &inner : found->second.loans)

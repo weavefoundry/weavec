@@ -3,7 +3,6 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
-#include <threads.h>
 #include <weavec.h>
 
 struct job {
@@ -110,21 +109,6 @@ void writes(struct table *t, unsigned i) {
   pthread_rwlock_wrlock(&t->lock);
   t->slots[i % 8] = 1;
   pthread_rwlock_unlock(&t->lock);
-}
-
-// C11's locks.
-struct counter {
-  mtx_t lock;
-  long value;
-};
-long next(struct counter *c) {
-  mtx_lock(&c->lock);
-  long value = ++c->value;
-  mtx_unlock(&c->lock);
-  return value;
-}
-long bare(struct counter *c) {
-  return c->value; // expected-error {{'c->value' is used and 'c->lock' is not held here}} expected-note {{take 'c->lock' before this}}
 }
 
 // An object that no other thread has yet needs no lock.

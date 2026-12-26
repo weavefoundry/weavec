@@ -91,6 +91,12 @@ weavec-cc -fsyntax-only -fweavec-safe session.c
 
 **[Types](/guides/safe-c/variants/).** A union says which of its members is stored. A `void *` that becomes a struct is checked against what is really there.
 
+<!-- since 0.26.0 -->
+
+**[Threads](/guides/safe-c/threads/).** What a thread is given is its own, or is safe to share. Data beside a lock is used while the lock is held.
+
+<!-- /since -->
+
 **[Undefined behavior](/reference/undefined/).** Arithmetic wraps. Dividing by zero, or running off the end of a function that returns a value, stops the program. Nothing is left for the optimizer to assume.
 
 Each rule has [its own page](/reference/rules/), with an example that is rejected and one that is accepted. The compiler prints the same page:
