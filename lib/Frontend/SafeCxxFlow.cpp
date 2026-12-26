@@ -135,6 +135,9 @@ struct Loan {
   /// Amendment 98: a call whose body the unit does not have gave it: it may be
   /// at `depth`, or deeper in the root.
   bool deeper = false;
+  /// Amendment 110: it was taken from a view that writes nothing (a
+  /// `std::string_view`): nor does what keeps it.
+  bool reads = false;
   /// Amendment 107: a local through which it is reached: what the local, an
   /// object the borrow's holder refers to, borrows itself.
   const clang::VarDecl *via = nullptr;
@@ -4559,6 +4562,9 @@ private:
   [[nodiscard]] Value stored(const Flow &flow, const Call::Argument &argument,
                              const Call *into = nullptr) {
     Value value = storedBy(flow, argument, into);
+    if (onlyReads(argument.expression->getType()))
+      for (Loan &loan : value.loans)
+        loan.reads = true;
     // Amendment 98: `readers.emplace_back(table)`.
     if (const clang::QualType given = argument.expression->getType();
         into != nullptr && into->object != nullptr && into->callee != nullptr &&
@@ -8795,16 +8801,20 @@ private:
       if (facts.has_value() && !facts->runs && !facts->changesGiven)
         return {};
     }
+    const auto written = [&](Value value) {
+      llvm::erase_if(value.loans, [](const Loan &loan) { return loan.reads; });
+      return deepen(flow, std::move(value));
+    };
     if (&given != call.object)
-      return deepen(flow, onlyPolymorphic(type) && !given.isPRValue()
-                              ? known(flow, &given)
-                              : points(flow, &given));
+      return written(onlyPolymorphic(type) && !given.isPRValue()
+                         ? known(flow, &given)
+                         : points(flow, &given));
     if (!writesThroughObject(call) || leavesHeld(call))
       return {};
     if (!llvm::isa<clang::CXXThisExpr>(given.IgnoreParenImpCasts()))
-      return deepen(flow, onlyPolymorphic(type)
-                              ? known(flow, &given)
-                              : viewOf(flow, objectOf(flow, call)));
+      return written(onlyPolymorphic(type)
+                         ? known(flow, &given)
+                         : viewOf(flow, objectOf(flow, call)));
     Value own;
     if (!call.method->isConst() && !onlyPolymorphic(type))
       own.add({.root = {.kind = RootKind::This, .beyond = true}, .depth = 0});

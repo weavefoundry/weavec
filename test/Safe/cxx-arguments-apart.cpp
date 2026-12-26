@@ -287,3 +287,36 @@ public:
   void first() { clear(all_[0]); }
 };
 } // namespace elements
+
+// Amendment 110: what an object holds as a view that writes nothing, no call
+// changes through it.
+struct Environment {
+  virtual ~Environment() = default;
+  virtual std::string lookup(std::string_view name) const = 0;
+};
+class Scope : public Environment {
+public:
+  Scope() = default;
+  explicit Scope(std::string &log WEAVEC_LIFETIMEBOUND); // expected-error {{expected ')'}}
+  std::string lookup(std::string_view name) const override;
+  void load(std::string_view path);
+
+private:
+  std::vector<std::string_view> paths_;
+};
+struct Settings {
+  std::string manifest;
+};
+int run(const Settings &settings, Scope &scope);
+
+int only_read(std::string manifest) {
+  Settings settings{std::move(manifest)};
+  Scope scope;
+  scope.load(settings.manifest);
+  return run(settings, scope);
+}
+int written(std::string manifest) {
+  Settings settings{std::move(manifest)};
+  Scope scope(settings.manifest);
+  return run(settings, scope); // expected-error {{'run' may change 'settings.manifest' through 'scope', which is passed with 'settings' [weavec-safe:call-alias]}}
+}

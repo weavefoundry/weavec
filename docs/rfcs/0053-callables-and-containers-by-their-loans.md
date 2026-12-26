@@ -1741,6 +1741,13 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     its other arguments, so `Builder builder(graph, *runner, observers);` does
     not make `runner` a borrow of what the observers write to. Test:
     `test/Safe/cxx-arguments-apart.cpp`.
+110. **What only reads stays so (amendment 109).** A `Graph` that was given
+    `load(options.manifest)`, by a `std::string_view`, may hold that view. `run(
+    options, graph)` was an error, as the graph holds objects of a program's
+    polymorphic class, which could write. But not through this: what a function
+    takes from a view that writes nothing cannot be used to write. A loan says
+    so (`Loan::reads`), and amendment 109 skips it. One that was taken from a
+    reference to what is not `const` counts as before.
 
 ## Measured gates
 

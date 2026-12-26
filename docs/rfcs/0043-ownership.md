@@ -2833,3 +2833,18 @@ R is the Safe C sources with `clang -O2`; both print the same line.
        releases a block or moves an owner out of an array. The rest leaves what
        it found.
      Test `test/Safe/ownership-fresh-table.c`.
+164. **Elements one at a time (amendments 10 and 97).** Plain C fills and
+     releases small arrays with no loop. Two more of its forms are accepted.
+     - *An element that turned out to be null.* After `t[0].name = strdup(s);
+       if (!t[0].name) { free(t); return 1; }` nothing was stored, and what is
+       known of the table is what was known before the store. The test is of the
+       same element, in the statement right after the store or around it, and
+       neither changes an index.
+     - *Elements released before their array ends.* `free(t[1].name);
+       free(t[0].name); free(t);` needs no `t[1].name = NULL;`, nor does
+       `free(names[0]); free(names[1]); return 1;` for a local array `names`
+       that is only indexed or lent to a call. What comes between the release
+       (or the move) and the array's end names only elements that a constant
+       index or another member tells apart from the slot; a loop, a `break` or
+       an index that is not a constant leaves the rule of §4 as it was.
+     Test `test/Safe/ownership-elements-ended.c`.
