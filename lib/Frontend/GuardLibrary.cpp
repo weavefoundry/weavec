@@ -1059,9 +1059,9 @@ static bool readsNoString(const core::LibTerm &term) {
 
 WrittenBytes writtenBytes(ModuleContext &module, llvm::Function &function,
                           llvm::CallBase &call, unsigned written) {
-  if (auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(&call))
+  if (const auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(&call))
     return {.bytes = copy->getLength(), .from = copy->getRawSource()};
-  if (auto *set = llvm::dyn_cast<llvm::MemSetInst>(&call))
+  if (const auto *set = llvm::dyn_cast<llvm::MemSetInst>(&call))
     return {.bytes = set->getLength()};
   const llvm::Function *callee = call.getCalledFunction();
   if (callee == nullptr)

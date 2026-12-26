@@ -47,8 +47,18 @@ void through_a_local(const struct list *l) {
   clear(m);
 }
 void through_a_void(const struct list *l) {
-  void *p = (void *)l; // expected-error {{writing 'const struct list' as bytes could forge the pointers it holds [weavec-safe:pointer-bytes]}}
-  (void)p;
+  void *p = (void *)l; // expected-error {{'(void *)l' points to const, and 'p' would let the owners below it change [weavec-safe:owner-path]}}
+  clear(p);
+}
+void through_two_voids(const void *context) {
+  void *p = (void *)context; // expected-error {{'(void *)context' points to const, and 'p' would let the owners below it change}}
+  struct list *l = p;
+  clear(l);
+}
+void only_read(const struct list *l) {
+  const void *p = l;
+  const struct list *back = p;
+  (void)back;
 }
 void from_a_void(const void *context) {
   struct list *l = (void *)context; // expected-error {{'(void *)context' points to const, and 'l' would let the owners below it change}}

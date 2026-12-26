@@ -35,7 +35,7 @@ using V = std::variant<std::string, long>;
 
 // lifetimes/a14_any_ptr
 namespace a14_any_ptr {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::any a = &v;
   std::string &s = std::get<std::string>(v);
@@ -47,7 +47,7 @@ int hole() {
 
 // lifetimes/a24_structured
 namespace a24_structured {
-int hole() {
+void hole() {
   std::pair<V, int> p{std::string("hello"), 1};
   auto &[a, b] = p;
   std::string &s = std::get<std::string>(a);
@@ -59,7 +59,7 @@ int hole() {
 
 // lifetimes/b04_bind_tuple
 namespace b04_bind_tuple {
-int hole() {
+void hole() {
   std::tuple<V, int> t{std::string("hello"), 1};
   auto &[a, b] = t;
   std::string &s = std::get<std::string>(a);
@@ -71,7 +71,7 @@ int hole() {
 
 // lifetimes/b11_tuple_ref_assign
 namespace b11_tuple_ref_assign {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::tuple<V &> t{v};
   std::string &s = std::get<std::string>(v);
@@ -83,7 +83,7 @@ int hole() {
 
 // lifetimes/b12_pair_ref_assign
 namespace b12_pair_ref_assign {
-int hole() {
+void hole() {
   V v = std::string("hello");
   int n = 0;
   std::pair<V &, int &> p{v, n};
@@ -96,7 +96,7 @@ int hole() {
 
 // lifetimes/b14_any_refwrap
 namespace b14_any_refwrap {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::any a = std::ref(v);
   std::string &s = std::get<std::string>(v);
@@ -108,7 +108,7 @@ int hole() {
 
 // lifetimes/c01_pair_assign
 namespace c01_pair_assign {
-int hole() {
+void hole() {
   std::pair<V, int> p{std::string("hello"), 1};
   std::string &s = std::get<std::string>(p.first);
   p = {V(K), 2};
@@ -119,7 +119,7 @@ int hole() {
 
 // lifetimes/c02_pair_assign2
 namespace c02_pair_assign2 {
-int hole() {
+void hole() {
   std::pair<V, int> p{std::string("hello"), 1};
   std::string &s = std::get<std::string>(p.first);
   p = std::pair<V, int>(V(K), 2);
@@ -130,7 +130,7 @@ int hole() {
 
 // lifetimes/c03_tuple_assign
 namespace c03_tuple_assign {
-int hole() {
+void hole() {
   std::tuple<V, int> t{std::string("hello"), 1};
   std::string &s = std::get<std::string>(std::get<0>(t));
   t = std::tuple<V, int>{V(K), 2};
@@ -142,7 +142,7 @@ int hole() {
 // lifetimes/c09_pair_vec
 namespace c09_pair_vec {
 using P = std::pair<V, int>;
-int hole() {
+void hole() {
   std::vector<P> ps;
   ps.emplace_back(std::string("hello"), 1);
   std::string &s = std::get<std::string>(ps[0].first);
@@ -155,7 +155,7 @@ int hole() {
 // lifetimes/c10_pair_heap_uaf
 namespace c10_pair_heap_uaf {
 using P = std::pair<std::string, int>;
-int hole() {
+void hole() {
   P p{std::string("hello-a-long-string-not-in-sso-buffer-xxxxxxxx"), 1};
   std::string_view sv = p.first;
   p = P(std::string("other-long-string-not-in-sso-buffer-yyyyyyyyyy"), 2);
@@ -167,7 +167,7 @@ int hole() {
 // lifetimes/c11_pair_lvalue_assign
 namespace c11_pair_lvalue_assign {
 using P = std::pair<V, int>;
-int hole() {
+void hole() {
   P p{std::string("hello"), 1};
   P q{V(K), 2};
   std::string &s = std::get<std::string>(p.first);
@@ -179,7 +179,7 @@ int hole() {
 
 // lifetimes/d05_any_assign_valcast
 namespace d05_any_assign_valcast {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::any a;
   a = &v;
@@ -192,7 +192,7 @@ int hole() {
 
 // lifetimes/d06_any_local_ptr
 namespace d06_any_local_ptr {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::any a = &v;
   V *p = std::any_cast<V *>(a);
@@ -205,7 +205,7 @@ int hole() {
 
 // lifetimes/d10_tuple_vec_view
 namespace d10_tuple_vec_view {
-int hole() {
+void hole() {
   std::tuple<std::vector<long>, int> t{std::vector<long>{1, 2, 3, 4, 5, 6, 7, 8}, 1};
   std::span<long> sp = std::get<0>(t);
   t = std::tuple<std::vector<long>, int>{std::vector<long>{9}, 2};
@@ -217,7 +217,7 @@ int hole() {
 // lifetimes/e01_swap_pair
 namespace e01_swap_pair {
 using P = std::pair<V, int>;
-int hole() {
+void hole() {
   P p{std::string("hello"), 1};
   P q{V(K), 2};
   std::string &s = std::get<std::string>(p.first);
@@ -230,7 +230,7 @@ int hole() {
 // lifetimes/e02_swap_tuple
 namespace e02_swap_tuple {
 using T = std::tuple<V, int>;
-int hole() {
+void hole() {
   T p{std::string("hello"), 1};
   T q{V(K), 2};
   std::string &s = std::get<std::string>(std::get<0>(p));
@@ -243,7 +243,7 @@ int hole() {
 // lifetimes/e03_vec_pair_push
 namespace e03_vec_pair_push {
 using P = std::pair<std::vector<long>, int>;
-int hole() {
+void hole() {
   P p{std::vector<long>{1, 2, 3, 4, 5, 6, 7, 8}, 1};
   long &r = p.first[5];
   p = P{std::vector<long>{9}, 2};
@@ -257,7 +257,7 @@ namespace e07_base_ptr_member {
 struct Base { virtual void run() = 0; virtual ~Base() = default; };
 struct D : Base { V &v; explicit D(V &v) : v(v) {} void run() override { v = K; } };
 struct Holder { Base &b; void go() { b.run(); } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   D d(v);
   Holder h{d};
@@ -274,7 +274,7 @@ struct Base { virtual void run() = 0; virtual ~Base() = default; };
 struct D : Base { V &v; explicit D(V &v) : v(v) {} void run() override { v = K; } };
 struct Holder { Base &b; };
 void go(Holder &h) { h.b.run(); }
-int hole() {
+void hole() {
   V v = std::string("hello");
   D d(v);
   Holder h{d};
@@ -291,7 +291,7 @@ struct Base { virtual void run() = 0; virtual ~Base() = default; };
 struct D : Base { V &v; explicit D(V &v) : v(v) {} void run() override { v = K; } };
 struct M { V &v; void flip() { v = K; } };
 struct Holder { M &m; void go() { m.flip(); } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v};
   Holder h{m};
@@ -307,7 +307,7 @@ namespace f12_holder_ptr_base {
 struct Base { virtual void run() = 0; virtual ~Base() = default; };
 struct D : Base { V &v; explicit D(V &v) : v(v) {} void run() override { v = K; } };
 struct Holder { Base *b; void go() { b->run(); } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   D d(v);
   Holder h{&d};
@@ -323,7 +323,7 @@ namespace g01_view2_fn {
 struct M { V &v; void flip() { v = K; } };
 struct Holder { M &m; };
 void go(Holder &h) { h.m.flip(); }
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v};
   Holder h{m};
@@ -338,7 +338,7 @@ int hole() {
 namespace g02_view2_ptr {
 struct M { V &v; void flip() { v = K; } };
 struct Holder { M *m; void go() { m->flip(); } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v};
   Holder h{&m};
@@ -354,7 +354,7 @@ namespace g09_view3 {
 struct M { V &v; void flip() { v = K; } };
 struct H1 { M &m; void go() { m.flip(); } };
 struct H2 { H1 &h; void go() { h.go(); } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v};
   H1 h1{m};
@@ -369,7 +369,7 @@ int hole() {
 // lifetimes/g15_transform_view
 namespace g15_transform_view {
 struct M { V &v; void flip() { v = K; } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::vector<int> xs{1};
   auto r = xs | std::views::transform([&v](int x) { v = K; return x; });
@@ -384,7 +384,7 @@ int hole() {
 namespace g19_mem_fn_ptr_view2 {
 struct M { V &v; void flip() { v = K; } };
 struct Holder { M &m; void go() { m.flip(); } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v};
   Holder h{m};
@@ -398,7 +398,7 @@ int hole() {
 
 // lifetimes/h01_filter_view
 namespace h01_filter_view {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::vector<int> xs{1};
   auto r = xs | std::views::filter([&v](int) { v = K; return true; });
@@ -411,7 +411,7 @@ int hole() {
 
 // lifetimes/h02_transform_begin
 namespace h02_transform_begin {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::vector<int> xs{1};
   auto r = xs | std::views::transform([&v](int x) { v = K; return x; });
@@ -441,7 +441,7 @@ int hole() {
 // lifetimes/h08_view2_transform
 namespace h08_view2_transform {
 struct M { V &v; void flip() { v = K; } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   M m{v};
   std::vector<int> xs{1};
@@ -455,7 +455,7 @@ int hole() {
 
 // lifetimes/h10_transform_view_ctor
 namespace h10_transform_view_ctor {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::vector<int> xs{1};
   auto lam = [&v](int x) { v = K; return x; };
@@ -472,7 +472,7 @@ namespace i03_tl_foreach_fnptr {
 thread_local V g = std::string("hello");
 void flip() { g = K; }
 void flipInt(int) { g = K; }
-int hole() {
+void hole() {
   std::vector<int> xs{1};
   std::string &s = std::get<std::string>(g);
   std::for_each(xs.begin(), xs.end(), flipInt);
@@ -486,7 +486,7 @@ namespace i04_tl_fnptr_local {
 thread_local V g = std::string("hello");
 void flip() { g = K; }
 void flipInt(int) { g = K; }
-int hole() {
+void hole() {
   void (*fp)() = flip;
   std::string &s = std::get<std::string>(g);
   fp();
@@ -500,7 +500,7 @@ namespace i05_tl_invoke {
 thread_local V g = std::string("hello");
 void flip() { g = K; }
 void flipInt(int) { g = K; }
-int hole() {
+void hole() {
   std::string &s = std::get<std::string>(g);
   std::invoke(flip);
   s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which the call to 'invoke' may change [weavec-safe:stale-borrow]}}
@@ -514,7 +514,7 @@ thread_local V g = std::string("hello");
 void flip() { g = K; }
 void flipInt(int) { g = K; }
 bool lessFlip(int a, int b) { g = K; return a < b; }
-int hole() {
+void hole() {
   std::vector<int> xs{2, 1};
   std::string &s = std::get<std::string>(g);
   std::sort(xs.begin(), xs.end(), lessFlip);
@@ -529,7 +529,7 @@ thread_local V g = std::string("hello");
 void flip() { g = K; }
 void flipInt(int) { g = K; }
 struct Flipper { ~Flipper() { g = K; } };
-int hole() {
+void hole() {
   std::string &s = std::get<std::string>(g);
   { Flipper f; }
   s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which the call to 'Flipper' may change [weavec-safe:stale-borrow]}}
@@ -543,7 +543,7 @@ thread_local V g = std::string("hello");
 void flip() { g = K; }
 void flipInt(int) { g = K; }
 struct Flipper { Flipper() { g = K; } };
-int hole() {
+void hole() {
   std::string &s = std::get<std::string>(g);
   Flipper f;
   s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which the call to 'Flipper' may change [weavec-safe:stale-borrow]}}
@@ -554,7 +554,7 @@ int hole() {
 // lifetimes/j01_view_dtor
 namespace j01_view_dtor {
 struct F { V &v; ~F() { v = K; } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::string &s = std::get<std::string>(v);
   { F f{v}; }
@@ -566,7 +566,7 @@ int hole() {
 // lifetimes/j04_view_dtor_uptr
 namespace j04_view_dtor_uptr {
 struct F { V &v; explicit F(V &v) : v(v) {} ~F() { v = K; } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   auto u = std::make_unique<F>(v);
   std::string &s = std::get<std::string>(v);
@@ -579,7 +579,7 @@ int hole() {
 // lifetimes/j05_view_dtor_temp
 namespace j05_view_dtor_temp {
 struct F { V &v; ~F() { v = K; } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::string &s = std::get<std::string>(v);
   (void)F{v};

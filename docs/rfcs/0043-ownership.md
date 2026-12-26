@@ -2533,3 +2533,45 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      given `n` and releases that block alone, not one that it reached from it
      (`BorrowState::after`, `Releases::inside`). Test
      `test/Safe/ownership-next-kept.c`.
+142. **A node passed beside its list** (O2, `call-alias`). `insert(l, l->head, n)`,
+     which puts `n` before a node, was rejected: `insert` may change the owners
+     that `l` leads to, and `l->head` is below them. The rule protects what the
+     callee's own check rests on, that no other name reaches the owners it
+     changes. A `static` function that names no owner in what the parameter
+     points to (`at->prev`, `at->v`, a comparison), and releases no block that
+     this may be in, uses it as it would a reference that it loaded, and those
+     may point anywhere already. Such an argument is no alias (`onlyRefers`).
+     Where the callee is in another file and takes the pointer to `const`, the
+     note says what helps there: a key by value. Test
+     `test/Safe/ownership-beside-list.c`.
+143. **A block stored through a local (amendments 37, 75 and 100).** `struct
+     table *t = &d->tables[g]; t->buckets[i] = e;` and `struct entry **bucket =
+     &t->buckets[i]; *bucket = e;` store `e` below the parameter `d`, and a
+     function that says `WEAVEC_OWNED WEAVEC_ESCAPES e` was told that it does
+     not, unless it named the whole path. A local that is given nothing but
+     addresses inside what one parameter points to, through owners at most,
+     stands for that parameter (`insideParameter`). A block given to
+     `*bucket`, where `bucket` is given only the addresses of owners, has moved
+     as it has through a member, so that `e->chain` is still known to be null
+     where the function returns without taking `e` (`throughSlot`).
+
+     A function that returns a pointer says with it what it took: after `p =
+     malloc(...); if (!p) return NULL;`, `return p;` returns no null, and
+     `if (p) p->value = value; return p;` is followed as its two results
+     (`WEAVEC_OWNED_IF(return)`). And the note no longer offers
+     `WEAVEC_ESCAPES` for a parameter that is taken with some results only,
+     which is an error. Tests `test/Safe/ownership-through-slots.c`,
+     `ownership-result.c`.
+
+     Amendment 53 keeps the `const` that callers go by. Now that a struct may
+     become a `void *` anywhere (RFC 0054 amendment 34), a pointer to `const`
+     that is given to a `void *` that is not is `owner-path` too, as it is for
+     a struct with owners.
+144. **A view of the struct itself (§5).** `struct session s =
+     session_new(store); tick(store); session_run(&s);` was `stale-borrow`,
+     though a `struct session` holds the `struct store *` it was given and
+     nothing that the store owns. If no pointer in what a function returned can
+     point, by its type, into a block that the parameter's struct owns, at any
+     depth, the result is taken to point where the argument does
+     (`pointsAtItself`), and ends when that ends. Test
+     `test/Safe/ownership-view-of-itself.c`.

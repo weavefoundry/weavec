@@ -40,6 +40,8 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/Builtins.h"
+#include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 
@@ -48,6 +50,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <optional>
 #include <set>
 #include <string>
@@ -474,6 +477,11 @@ public:
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr)
       return true;
+    if (callee->hasAttr<clang::FormatAttr>())
+      silenced(call->getExprLoc(), "-Wformat",
+               {clang::diag::warn_format_conversion_argument_type_mismatch,
+                clang::diag::warn_format_nonliteral,
+                clang::diag::warn_format_nonliteral_noargs});
     switch (callee->getBuiltinID()) {
     case clang::Builtin::BI__builtin_assume:
     case clang::Builtin::BI__builtin_assume_separate_storage:
@@ -574,6 +582,13 @@ public:
       if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(
               op->getLHS()->IgnoreParenImpCasts()))
         assigned.insert(member);
+    if (op->isAssignmentOp())
+      unsequenced(op->getExprLoc());
+    return true;
+  }
+  bool VisitUnaryOperator(clang::UnaryOperator *op) {
+    if (op->isIncrementDecrementOp())
+      unsequenced(op->getExprLoc());
     return true;
   }
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
@@ -584,6 +599,38 @@ private:
   const Report &report;
   FixPlanner *fixes;
   std::set<const clang::Decl *> attributed;
+  std::set<std::string> said;
+
+  void unsequenced(clang::SourceLocation at) {
+    silenced(at, "-Wunsequenced",
+             {clang::diag::warn_unsequenced_mod_mod,
+              clang::diag::warn_unsequenced_mod_use});
+  }
+
+  /// Amendment 25: a pragma keeps one of `diagnostics`, which are errors of a
+  /// safe unit, from being one at `at`. Once for each `flag`.
+  void silenced(clang::SourceLocation at, const char *flag,
+                std::initializer_list<unsigned> diagnostics) {
+    const clang::DiagnosticsEngine &engine = ast.getDiagnostics();
+    const clang::SourceLocation start =
+        sources.getLocForStartOfFile(sources.getMainFileID());
+    if (at.isInvalid() || sources.isInSystemMacro(at) ||
+        llvm::none_of(diagnostics,
+                      [&](unsigned each) {
+                        // (Not in a unit that is not compiled as safe.)
+                        return engine.getDiagnosticLevel(each, start) >=
+                                   clang::DiagnosticsEngine::Error &&
+                               engine.getDiagnosticLevel(each, at) <
+                                   clang::DiagnosticsEngine::Error;
+                      }) ||
+        !said.insert(flag).second)
+      return;
+    report(at, rule::Assumed,
+           std::string("a pragma silences '") + flag +
+               "' here, whose errors are rules of a safe function",
+           "delete the pragma, or put what needs it in a WEAVEC_GUARDED "
+           "function");
+  }
   llvm::DenseSet<const clang::MemberExpr *> assigned;
 
   /// The file's text of `range`.
@@ -928,7 +975,7 @@ private:
     if (clang::Expr::EvalResult signal;
         call.getNumArgs() > 0 && !call.getArg(0)->isValueDependent() &&
         call.getArg(0)->EvaluateAsInt(signal, ast))
-      switch (signal.Val.getInt().getExtValue()) {
+      switch (wordOf(signal.Val.getInt())) {
       case SIGFPE:
       case SIGILL:
       case SIGSEGV:

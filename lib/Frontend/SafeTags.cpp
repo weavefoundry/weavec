@@ -88,7 +88,7 @@ private:
     clang::Expr::EvalResult result;
     if (!e->EvaluateAsInt(result, ast))
       return std::nullopt;
-    return static_cast<std::uint64_t>(result.Val.getInt().getExtValue()) &
+    return static_cast<std::uint64_t>(wordOf(result.Val.getInt())) &
            tagged.mask;
   }
 
@@ -300,7 +300,7 @@ std::optional<TagTest> tagTest(const clang::Expr &condition,
         !e->EvaluateAsInt(result, ast) ||
         result.Val.getInt().getActiveBits() > 63)
       return std::nullopt;
-    return result.Val.getInt().getExtValue();
+    return wordOf(result.Val.getInt());
   };
   TagTest test;
   const clang::Expr *tested = condition.IgnoreParenImpCasts();

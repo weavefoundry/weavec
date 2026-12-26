@@ -1119,6 +1119,16 @@ bytes at <address>` (the destination is not named); its object line is
     that says nothing and a definition that does, stays an error: a caller in
     another file reads the header alone. So does a later declaration that says
     something else. Test `test/Safe/inherited-annotations.c`.
+33. **A pointer to another type points elsewhere (§3, `escape`).** What a
+    function returns from a `WEAVEC_LIFETIMEBOUND` parameter was a borrow of
+    that parameter, so that `struct entry *e = find(s, v); s->newest = e;` was
+    `escape`, with `WEAVEC_ESCAPES` on `s` as a certain fix, which then asked
+    for it of every caller. The rule keeps the address of an object that may
+    be on a stack out of memory. An object of `s`'s type holds no `struct
+    entry`, so `e` points into a block that `s` owns or refers to, and may be
+    stored as any reference may. The types must be complete structs, neither a
+    part of the other, and `s`'s has no `WEAVEC_BORROWED` member (`elsewhere`).
+    Test `test/Safe/ownership-view-of-itself.c`.
 
 ## Measured gates
 

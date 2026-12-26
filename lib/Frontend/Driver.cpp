@@ -613,6 +613,18 @@ static bool applyAsanCompat(clang::CompilerInstance &compiler,
 /// between (amendment); in C, a call through a declaration without a
 /// prototype.
 static void promoteSafeWarnings(clang::DiagnosticsEngine &diagnostics, bool c) {
+  // `-w` silences what a group is mapped to as well: silence each warning by
+  // itself instead (amendment 25).
+  if (diagnostics.getIgnoreAllWarnings()) {
+    diagnostics.setIgnoreAllWarnings(false);
+    std::vector<clang::diag::kind> all;
+    clang::DiagnosticIDs::getAllDiagnostics(clang::diag::Flavor::WarningOrError,
+                                            all);
+    for (const clang::diag::kind each : all)
+      if (diagnostics.getDiagnosticIDs()->isWarningOrExtension(each) &&
+          !diagnostics.getDiagnosticIDs()->isDefaultMappingAsError(each))
+        diagnostics.setSeverity(each, clang::diag::Severity::Ignored, {});
+  }
   llvm::SmallVector<llvm::StringRef, 7> groups{
       "return-type",     "invalid-noreturn",  "format",
       "format-security", "format-nonliteral", "unsequenced"};

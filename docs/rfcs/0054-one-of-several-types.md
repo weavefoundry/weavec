@@ -1056,6 +1056,17 @@ building it and from what S0 and the gates found. They override the body.
     the pointer may give it the member's type (`(char *)(struct link *)p`). The
     runtime answers as for every `container_of`. Test
     `test/Guards/cast-container-array.c`.
+34. **A `void *` that states no bound is a handle everywhere (§2.1,
+    `pointer-bytes`).** Amendment 18 let a struct that holds pointers be passed
+    as a plain `void *`, since its bytes are reached only through a conversion
+    that is checked, or a library call whose written bytes are (amendment 32).
+    Both are true of any other plain `void *`: a function that returns one
+    (`void *iter(const struct list *l)`), a local, and a member
+    (`s.data = &context;`), which were `pointer-bytes`. They are accepted, for
+    a value, an initializer and the operands of `?:`. A `void *` that states a
+    size (`WEAVEC_SIZED_BY`) is bytes, as before. The report for bytes written
+    over a `bool` says so. Tests `test/Safe/handles.c`,
+    `test/Guards/cast-handle.c`.
 
 ## Measured gates
 

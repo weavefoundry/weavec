@@ -193,6 +193,16 @@ uint32_t __weavec_rt_frame_push(const void *address,
   struct ThreadRecords *const records = ownRecords();
   struct FrameRecord *list;
   uint32_t top = depth;
+  /* A local that was placed on the heap: its block takes the type. */
+  const struct weavecRtHeapObject block =
+      weavecRtHeapObjectAt((uintptr_t)address);
+  if (block.found) {
+    const uint32_t index =
+        block.live && block.type == 0 ? weavecRtTypeIndex(layout) : 0;
+    if (index != 0)
+      weavecRtSetBlockType(block.base, index);
+    return depth;
+  }
   if (records == NULL)
     return depth;
   list = records->frames;
@@ -608,10 +618,16 @@ static __attribute__((noinline)) void
 badWrite(uintptr_t to, uint64_t bytes, const struct __weavec_rt_layout *object,
          const struct __weavec_rt_site *site) {
   char message[320];
+  uint32_t i = 0;
+  while (i < object->count &&
+         ((object->parts[i].flags & WeavecRtPartPointer) == 0 ||
+          (object->parts[i].flags & WeavecRtPartBool) != 0))
+    ++i;
   (void)snprintf(message, sizeof message,
-                 "0x%lx is in a '%s', whose pointers the %llu byte%s written "
+                 "0x%lx is in a '%s', whose %s the %llu byte%s written "
                  "there would forge",
                  (unsigned long)to, weavecRtLayoutName(object),
+                 i < object->count ? "pointers" : "'bool' members",
                  (unsigned long long)bytes, bytes == 1 ? "" : "s");
   weavecRtFailTyped("bad-cast", message, to, site);
 }

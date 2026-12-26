@@ -21,6 +21,7 @@
 #include "clang/AST/Type.h"
 #include "clang/Basic/SourceLocation.h"
 
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -340,6 +341,12 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 /// RFC 0051 §8: the calls of `function` that register a signal handler
 /// (the table's `handler` rows), for the audit of code that is not safe.
 [[nodiscard]] unsigned countHandlers(const clang::FunctionDecl &function);
+
+/// `value` in 64 bits, with its sign: one that no `std::int64_t` holds
+/// (`SIZE_MAX`) wraps, as a conversion does.
+[[nodiscard]] inline std::int64_t wordOf(const llvm::APSInt &value) {
+  return value.extOrTrunc(64).getSExtValue();
+}
 
 /// Whether `type` is a struct (or an array of them) with a field, at some
 /// depth, marked `WEAVEC_BORROWED`.

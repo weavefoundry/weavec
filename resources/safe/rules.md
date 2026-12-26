@@ -504,6 +504,22 @@ int load(FILE *file, struct header *h) {
 }
 ```
 
+### A `void *` that names an object
+
+A plain `void *` may hold any object: a callback's context, a value in a table. What reads it converts it back, and that is checked when it runs. One that states a size, such as `WEAVEC_SIZED_BY(n)`, means the bytes, and so does a `char *`.
+
+```c accepted
+struct item { char *WEAVEC_OWNED name; int v; };
+int seen(void *context) {
+  struct item *it = context;
+  return it->v;
+}
+int visit(struct item *it, int (*callback)(void *context)) {
+  void *context = it;
+  return callback(context);
+}
+```
+
 ### The address of `memcpy`
 
 A safe function does not take the address of a library function that writes through a pointer, such as `memcpy`, `memset` or `read`. Called through a pointer, it could write over anything. Call it by name.
@@ -1641,7 +1657,8 @@ These are rejected:
 - `[[assume(e)]]`, `__builtin_assume` and its relatives;
 - `restrict`, and `static` in an array parameter such as `int a[static 4]`;
 - the attributes `pure`, `const`, `malloc`, `returns_nonnull`, `nonnull`, `alloc_size`, `alloc_align` and `assume_aligned`;
-- `#pragma clang loop vectorize(assume_safety)`, and the same for `interleave`.
+- `#pragma clang loop vectorize(assume_safety)`, and the same for `interleave`;
+- `#pragma clang diagnostic ignored` for `-Wformat`, `-Wformat-nonliteral` or `-Wunsequenced`, around a call with a format string or an assignment. These warnings are errors of safe code.
 
 An attribute counts on a function that you call too, if your own files declare it. The three about allocations are the exception, since a project's own allocator needs them.
 

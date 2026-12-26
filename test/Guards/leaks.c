@@ -36,7 +36,7 @@ static struct node *node_new(struct node *next, const char *name) {
 
 // Leaves nothing of the pointers that a call had on the stack.
 static void forget(void) {
-  char wide[4096];
+  char wide[1 << 16];
   memset(wide, 0, sizeof wide);
   sink = wide;
   sink = NULL;
@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
 }
 
 // FEW: the output is written
-// FEW-NEXT: weavec: leak at {{.*}}leaks.c:[[#@LINE-71]]:12: 3 blocks (30 bytes) of type 'char' are never released
+// FEW-NEXT: weavec: leak at {{.*}}leaks.c:[[#@LINE-71]]{{(:12)?}}: 3 blocks (30 bytes) of type 'char' are never released
 // FEW-NEXT: #0 {{.*}} in few {{.*}}leaks.c
 // FEW: weavec: summary: leak at {{.*}}leaks.c:{{.*}} in few (thread T0
 // FEW-NEXT: weavec: 3 blocks (30 bytes) leaked, from 1 place

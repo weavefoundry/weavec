@@ -1491,6 +1491,16 @@ building it and from what the gates found. They override the body.
     Not for the signals of a fault (`SIGFPE`, `SIGILL`, `SIGSEGV`, `SIGBUS`,
     `SIGABRT`, `SIGTRAP`), whose handlers do not return. Tests
     `test/Safe/signal-flag.c`, `signal-handler.cpp`.
+25. **Warnings that are errors stay errors (§4.4).** `-w`, which many build
+    systems pass for code that is not their own, silenced Clang's warnings
+    that §4.4 makes errors, so that `printf("%s", 5L)` compiled in a safe
+    unit; so did `#pragma clang diagnostic ignored "-Wformat"`. `-w` now
+    silences every other warning. A pragma keeps its meaning, since what it is
+    around may be a function that is not checked; in a safe function, a call
+    with a format string, or an assignment, that stands where a pragma
+    silences `-Wformat`, `-Wformat-nonliteral` or `-Wunsequenced` is
+    `assumed`. (`-Wreturn-type` and `-Winvalid-noreturn` need none: what they
+    warn of stops the program.) Test `test/Safe/silenced.c`.
 
 ## Measured gates
 

@@ -458,7 +458,7 @@ static void checkCountedInit(clang::ASTContext &ast,
           clang::Expr::EvalResult value;
           if (j < list.getNumInits() &&
               list.getInit(j)->EvaluateAsInt(value, ast))
-            count = value.Val.getInt().getExtValue();
+            count = wordOf(value.Val.getInt());
           else if (j >= list.getNumInits())
             count = 0;
         }
@@ -4880,12 +4880,50 @@ private:
   mutable llvm::DenseMap<const clang::ParmVarDecl *, TakenOut> takenOuts;
   mutable std::map<const clang::ParmVarDecl *, bool> sharedParameters;
 
+  /// Whether an object of type `inner` is an object of type `outer`, or a part
+  /// of one.
+  static bool isPartOf(clang::QualType inner, clang::QualType outer,
+                       unsigned depth = 0) {
+    outer = outer.getCanonicalType().getUnqualifiedType();
+    if (depth > 8 || inner.getCanonicalType().getUnqualifiedType() == outer)
+      return true;
+    if (const auto *array =
+            llvm::dyn_cast<clang::ArrayType>(outer.getTypePtr()))
+      return isPartOf(inner, array->getElementType(), depth + 1);
+    const clang::RecordDecl *record = outer->getAsRecordDecl();
+    return record != nullptr &&
+           (record->getDefinition() == nullptr ||
+            llvm::any_of(record->getDefinition()->fields(),
+                         [&](const clang::FieldDecl *field) {
+                           return isPartOf(inner, field->getType(), depth + 1);
+                         }));
+  }
+
+  /// RFC 0042 amendment 33: whether a pointer of type `type` that comes from
+  /// what the parameter `origin` points to points outside of that object, by
+  /// the types: into what it owns or refers to, which is on no stack.
+  bool elsewhere(const clang::NamedDecl &origin, clang::QualType type) const {
+    const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(&origin);
+    if (parameter == nullptr || !type->isPointerType() ||
+        !parameter->getType()->isPointerType())
+      return false;
+    const clang::QualType to = type->getPointeeType();
+    const clang::QualType from = parameter->getType()->getPointeeType();
+    return to->isRecordType() && from->isRecordType() &&
+           !to->isIncompleteType() && !from->isIncompleteType() &&
+           !holdsBorrowed(from, ast) && !isPartOf(to, from) &&
+           !isPartOf(from, to);
+  }
+
   /// `keeper`: the plain field of a local struct it is stored in; `into`:
   /// where it is stored, if that is known.
   void storesBorrowed(const clang::Expr *value, clang::SourceLocation at,
                       const clang::FieldDecl *keeper = nullptr,
                       const clang::Expr *into = nullptr) {
-    const Origins origins = originsOf(value);
+    Origins origins = originsOf(value);
+    origins.remove_if([&](const clang::NamedDecl *origin) {
+      return elsewhere(*origin, value->getType());
+    });
     if (origins.empty() ||
         // (An owner: ownership's rules say what it may be given,
         // `owner-source`; RFC 0043 amendments 105 and 128.)
@@ -5391,7 +5429,7 @@ private:
       const clang::Expr *argument = argumentOf(i);
       if (argument != nullptr && !argument->isValueDependent() &&
           argument->EvaluateAsInt(result, ast))
-        return result.Val.getInt().getExtValue();
+        return wordOf(result.Val.getInt());
       return std::nullopt;
     };
     const std::vector<core::LibraryParam> &params = match->entry->params;
@@ -5865,16 +5903,60 @@ private:
     return handler.address && !handler.other;
   }
 
-  /// A byte view of `from`, which holds pointers, may be made only as an
-  /// argument: to a function that is not safe (its own code is guarded and
-  /// keeps the object's pointers as it found them, S-A2), to a release, to
-  /// a library call that reads it, or to a copy whose other side has the
-  /// same type, or a fill with zero.
+  /// RFC 0054 amendment 34: whether the `void *` that `expression` makes is
+  /// returned, or given to a variable or a member, whose declaration states no
+  /// bound: a handle, as such a parameter is (§2.1).
+  bool becomesHandle(const clang::Expr &expression) const {
+    const auto plain = [&](clang::QualType type) {
+      return type->isVoidPointerType() && !boundedBy(annotationsOf(type, ast));
+    };
+    const clang::Expr *current = &expression;
+    for (unsigned depth = 0; depth < 8; ++depth) {
+      const auto above = ast.getParents(*current);
+      if (above.empty())
+        return false;
+      if (above[0].get<clang::ReturnStmt>() != nullptr)
+        return plain(function.getReturnType());
+      if (const auto *variable = above[0].get<clang::VarDecl>())
+        return plain(variable->getType());
+      const auto *next = above[0].get<clang::Expr>();
+      if (next == nullptr)
+        return false;
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next))
+        return assign->getOpcode() == clang::BO_Assign &&
+               assign->getRHS() == current &&
+               plain(assign->getLHS()->IgnoreParens()->getType());
+      if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(next)) {
+        const clang::RecordDecl *record = list->getType()->getAsRecordDecl();
+        if (record == nullptr || record->isUnion())
+          return false;
+        for (const clang::FieldDecl *field : record->fields())
+          if (field->getFieldIndex() < list->getNumInits() &&
+              list->getInit(field->getFieldIndex()) == current)
+            return plain(field->getType());
+        return false;
+      }
+      const auto *choice = llvm::dyn_cast<clang::ConditionalOperator>(next);
+      if (!(llvm::isa<clang::ParenExpr, clang::ImplicitCastExpr>(next) ||
+            (choice != nullptr && choice->getCond() != current)) ||
+          !next->getType()->isVoidPointerType())
+        return false;
+      current = next;
+    }
+    return false;
+  }
+
+  /// A byte view of `from`, which holds pointers, may be made only as a handle
+  /// (a `void *` that states no bound) or as an argument: to a function that is
+  /// not safe (its own code is guarded and keeps the object's pointers as it
+  /// found them, S-A2), to a release, to a library call that reads it, or to a
+  /// copy whose other side has the same type, or a fill with zero.
   bool byteViewAllowed(const clang::CastExpr &cast,
                        clang::QualType from) const {
     const auto [call, index] = argumentOf(cast);
     if (call == nullptr)
-      return false;
+      return cast.getType()->getPointeeType()->isVoidType() &&
+             becomesHandle(cast);
     if (printsAddress(*call, index, ast))
       return true;
     const clang::FunctionDecl *callee = call->getDirectCallee();

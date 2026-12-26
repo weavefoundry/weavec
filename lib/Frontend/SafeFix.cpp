@@ -523,7 +523,7 @@ struct FixPlanner::Impl {
       if (e->EvaluateAsInt(result, ast) && !result.Val.getInt().isNegative() &&
           !global(target))
         return Fact{.kind = kind.str(),
-                    .name = std::to_string(result.Val.getInt().getExtValue()),
+                    .name = std::to_string(wordOf(result.Val.getInt())),
                     .parameter = -1};
       return std::nullopt;
     }
@@ -1076,8 +1076,7 @@ struct FixPlanner::Impl {
       clang::Expr::EvalResult result;
       const clang::Expr *index = subscript->getIdx();
       if (!index->isValueDependent() && index->EvaluateAsInt(result, ast)) {
-        found.highest =
-            std::max(found.highest, result.Val.getInt().getExtValue());
+        found.highest = std::max(found.highest, wordOf(result.Val.getInt()));
       } else {
         found.other = true;
         if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
@@ -1319,7 +1318,7 @@ struct FixPlanner::Impl {
                sized->getDecl() == counted->getDecl()) ||
               (length && !count->isValueDependent() &&
                count->EvaluateAsInt(result, ast) &&
-               result.Val.getInt().getExtValue() ==
+               wordOf(result.Val.getInt()) ==
                    static_cast<std::int64_t>(length->getZExtValue()));
           if (same)
             found.clues.push_back(
@@ -1860,11 +1859,10 @@ struct FixPlanner::Impl {
       }
       void starts(const clang::FieldDecl *field, const clang::Expr &with) {
         clang::Expr::EvalResult value;
-        if (!with.EvaluateAsInt(value, ast))
-          others.insert(field);
-        else if (value.Val.getInt() == 1)
+        const bool known = with.EvaluateAsInt(value, ast);
+        if (known && value.Val.getInt() == 1)
           ones.insert(field);
-        else if (!onlyImmortal(clang::BO_EQ, value.Val.getInt()))
+        else if (!known || !onlyImmortal(clang::BO_EQ, value.Val.getInt()))
           others.insert(field);
       }
       bool VisitCallExpr(clang::CallExpr *call) {
@@ -3939,7 +3937,7 @@ struct FixPlanner::Impl {
         clang::Expr::EvalResult result;
         return !count->isValueDependent() &&
                count->EvaluateAsInt(result, ast) &&
-               result.Val.getInt().getExtValue() ==
+               wordOf(result.Val.getInt()) ==
                    static_cast<std::int64_t>(array->getSize().getZExtValue());
       }
       const clang::ValueDecl *declaration = nullptr;

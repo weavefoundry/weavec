@@ -193,7 +193,7 @@ std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
     if (tagged->args_size() > 1)
       if (const clang::Expr *value = bare(*std::next(tagged->args_begin()));
           value != nullptr && value->EvaluateAsInt(result, ast))
-        mask = static_cast<std::uint64_t>(result.Val.getInt().getExtValue());
+        mask = static_cast<std::uint64_t>(wordOf(result.Val.getInt()));
     if (!mask) {
       out.problem = "the mask of 'WEAVEC_TAGGED_BY(" + text->getString().str() +
                     ")' is not an integer constant";
@@ -241,9 +241,8 @@ std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
                       member->getNameAsString() + "' are not constants";
         continue;
       }
-      values.push_back(
-          static_cast<std::uint64_t>(result.Val.getInt().getExtValue()) &
-          out.mask);
+      values.push_back(static_cast<std::uint64_t>(wordOf(result.Val.getInt())) &
+                       out.mask);
     }
   }
   // Two members for one value: only if neither can forge the other's
@@ -307,7 +306,7 @@ bool wholeObjects(const clang::Expr &size, clang::QualType type,
   const std::int64_t bytes = ast.getTypeSizeInChars(type).getQuantity();
   clang::Expr::EvalResult value;
   if (size.EvaluateAsInt(value, ast))
-    return bytes != 0 && value.Val.getInt().getExtValue() % bytes == 0;
+    return bytes != 0 && wordOf(value.Val.getInt()) % bytes == 0;
   const auto *op =
       llvm::dyn_cast<clang::BinaryOperator>(size.IgnoreParenImpCasts());
   return op != nullptr && op->getOpcode() == clang::BO_Mul &&
@@ -2652,6 +2651,12 @@ public:
   }
   bool VisitCallExpr(clang::CallExpr *call) {
     const clang::FunctionDecl *callee = call->getDirectCallee();
+    // (What Darwin's `memset`, a macro, asks of its argument.)
+    if (const unsigned builtin = callee != nullptr ? callee->getBuiltinID() : 0;
+        (builtin == clang::Builtin::BI__builtin_object_size ||
+         builtin == clang::Builtin::BI__builtin_dynamic_object_size) &&
+        call->getNumArgs() > 0)
+      harmless(call->getArg(0));
     const auto match = callee != nullptr && callee->getIdentifier() != nullptr
                            ? libraryRowOf(*callee, call->getNumArgs())
                            : std::nullopt;

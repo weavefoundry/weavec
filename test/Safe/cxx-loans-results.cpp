@@ -36,7 +36,7 @@ using V = std::variant<std::string, long>;
 // lifetimes/r02_ptrstruct_member
 namespace r02_ptrstruct_member {
 struct P { V *p; std::string &s() const { return std::get<std::string>(*p); } };
-int hole() {
+void hole() {
   V v = std::string("hello");
   P pp{&v}; std::string &s = pp.s();
   v = K;
@@ -48,7 +48,7 @@ int hole() {
 // lifetimes/r03_lifetimebound_wrong
 namespace r03_lifetimebound_wrong {
 std::string &pick(V &a [[clang::lifetimebound]], V &b) { (void)a; return std::get<std::string>(b); } // expected-error {{what is returned points into 'b', which is not marked WEAVEC_LIFETIMEBOUND [weavec-safe:escape]}}
-int hole() {
+void hole() {
   V v = std::string("hello");
   V other = 2L; std::string &s = pick(other, v);
   v = K;
@@ -60,7 +60,7 @@ int hole() {
 // lifetimes/r03b_lifetimebound_tmp
 namespace r03b_lifetimebound_tmp {
 const std::string &pick(const std::string &a [[clang::lifetimebound]], const std::string &b) { (void)a; return b; } // expected-error {{what is returned points into 'b', which is not marked WEAVEC_LIFETIMEBOUND [weavec-safe:escape]}}
-int hole() {
+void hole() {
   std::string keep = "kept";
   const std::string &r = pick(keep, std::string(40, 'T'));
   std::string other(40, 'Q');
@@ -71,7 +71,7 @@ int hole() {
 // lifetimes/r04_fn_result
 namespace r04_fn_result {
 void dummy() {}
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::function<std::string &()> f = [&v]() -> std::string & { return std::get<std::string>(v); }; std::string &s = f();
   v = K;
@@ -82,7 +82,7 @@ int hole() {
 
 // lifetimes/w13_fn_ref_result
 namespace w13_fn_ref_result {
-int hole() {
+void hole() {
   V v = std::string("hello");
   std::function<V &()> f = [&v]() -> V & { return v; };
   std::string &s = std::get<std::string>(v);

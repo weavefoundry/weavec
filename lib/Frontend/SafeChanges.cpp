@@ -720,7 +720,8 @@ Origin UnfollowedChanges::Impl::valueOrigin(const Body &body,
     default:
       origin = valueOrigin(body, inner, visiting);
       // (A `void *` is what was converted to it.)
-      if (inner->getType()->isPointerType() &&
+      if (cast->getType()->isPointerType() &&
+          inner->getType()->isPointerType() &&
           !inner->getType()->isVoidPointerType() &&
           !inner->getType()->isFunctionPointerType() &&
           typeBit(cast->getType()->getPointeeType(), ast) !=

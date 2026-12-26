@@ -36,7 +36,7 @@ using V = std::variant<std::string, long>;
 namespace k03_kept_bind {
 struct Bus { std::function<void()> f; void fire() const { f(); } };
 void set(V &v) { v = K; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   Bus b;
   b.f = std::bind(set, std::ref(v));
@@ -69,7 +69,7 @@ int hole() {
 namespace k07_kept_factory {
 struct Bus { std::function<void()> f; void fire() const { f(); } };
 auto mk(V &v) { return [&v] { v = K; }; }
-int hole() {
+void hole() {
   V v = std::string("hello");
   Bus b;
   b.f = mk(v);
@@ -116,7 +116,7 @@ int hole() { C c; c.setup(); c.run(); std::printf("long now %lx\n", std::get<lon
 // types/t36a_functor_ref_function
 namespace t36a_functor_ref_function {
 struct Flip { V &v; void operator()() const { v = K; } };
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   std::function<void()> f = Flip{v};
   const std::string &s = std::get<std::string>(v);
@@ -129,7 +129,7 @@ int hole() {
 namespace t36b_functor_kept {
 struct Flip { V &v; void operator()() const { v = K; } };
 struct Holder { std::function<void()> f; };
-int hole() {
+void hole() {
   V v = std::string(48, 'x');
   Holder h;
   h.f = Flip{v};

@@ -513,6 +513,11 @@ private:
         llvm::Constant *none = llvm::ConstantPointerNull::get(module.ptr);
         // (A copy whose source the call does not name is of any bytes.)
         const bool copies = kind == Kind::Copies && written.from != nullptr;
+        unsigned how = copies ? 1 : 0;
+        if (kind == Kind::Permutes)
+          how = 2;
+        else if (kind == Kind::Zeroes)
+          how = 3;
         builder.CreateCall(
             module.runtime("written",
                            llvm::FunctionType::get(nothing,
@@ -522,11 +527,7 @@ private:
                                                    false)),
             {pointer,
              wide(kind == Kind::Permutes ? written.element : written.bytes),
-             llvm::ConstantInt::get(i32, kind == Kind::Permutes ? 2U
-                                         : kind == Kind::Zeroes ? 3U
-                                         : copies               ? 1U
-                                                                : 0U),
-             copies ? written.from : none,
+             llvm::ConstantInt::get(i32, how), copies ? written.from : none,
              copies && layout != nullptr ? layout : none, text,
              module.site(writer->getDebugLoc(), SiteWrite)});
       }
