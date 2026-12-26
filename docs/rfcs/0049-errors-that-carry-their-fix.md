@@ -1291,6 +1291,14 @@ building it and from what the gates found. They override the body.
     agreements of overriding functions too), and withdraws all of it if there
     are fewer. A chain that ends well stays, and so does one that is followed
     by more errors of other rules, if they are there without it.
+28. **What was withdrawn rests on what was read (§6; amendment 6).** The next
+    run in the same place did not try a withdrawn fix again, whatever had
+    happened since. `weavec fix --level=certain` wrote a `WEAVEC_ESCAPES` whose
+    callers need a likely one, withdrew it, and a plain `weavec fix` afterwards
+    had "nothing to apply" to a file that it repairs. So did a second run after
+    the program was edited. The log now has the `state` it was written in, a
+    hash of the files that the units read and the level, and what was withdrawn
+    is read back only in that state. Test `test/Driver/safe-fix-again.c`.
 
 ## Measured gates
 

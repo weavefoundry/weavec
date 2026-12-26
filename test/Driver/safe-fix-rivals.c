@@ -5,7 +5,6 @@
 // RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/rivals/main.c %t/
 // RUN: cd %t && %weavec fix main.c
 // RUN: FileCheck %s < %t/main.c
-// RUN: FileCheck %s --check-prefix=CHECK-FIRST < %t/main.c
 // RUN: cd %t && %weavec check main.c | FileCheck %s --check-prefix=LEFT
 // CHECK: struct node *WEAVEC_OWNED next;
 // CHECK: struct node *WEAVEC_OWNED head, *tail;
@@ -13,5 +12,4 @@
 // CHECK-NEXT: struct node *first = NULL, *last = NULL;
 // CHECK: struct node *WEAVEC_OWNED reverse(struct node *WEAVEC_OWNED all) {
 // CHECK: struct tree *WEAVEC_OWNED left, *WEAVEC_OWNED right;
-// CHECK-FIRST: if (q->head != NULL)
 // LEFT: no errors

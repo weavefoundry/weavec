@@ -201,3 +201,36 @@ None that hold this back.
 
 Bounds by the result: `ssize_t read(…)` fills as many bytes as it returns, which
 the table says of the library's functions only.
+
+## Implementation amendments
+
+1. **A struct that a function fills in (§1, §2, §3).** `if (!parser_init(&p))
+   return 1;` is how C makes an object that owns several blocks, and there was no
+   way to say that a failed `parser_init` leaves nothing in `p`: its caller had
+   to release `p` on both paths, or was `owner-leak`. The condition may stand on
+   the struct that a parameter points to:
+
+   ```c
+   int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p);
+   ```
+
+   With the other results the function leaves no owner in it: each is null, or as
+   it was. The body is checked at each `return`, as for `*out`, and a caller
+   whose test says that it failed has nothing to release. On a struct that is
+   passed by value, or further than one pointer away, it is `bad-annotation`.
+
+   `weavec fix` writes it. Where a caller loses what the call may have left, the
+   rules know the results with which it is there (`if (!next(&p, &token)) {
+   failed = 1; break; }`, and a loop that releases the others): the fix asks for
+   the condition that leaves nothing with those; the file
+   that defines the function reports the results with which it leaves nothing
+   (the fact `empty`), and the annotation is written if they agree. If they do
+   not, the fix is the release in the caller.
+   Tests `test/Safe/ownership-result-struct.c`,
+   `test/Driver/safe-fix-owned-if-struct.c`.
+
+   *Alternative:* the condition on every owner in the struct. It belongs to the
+   struct's type there, which other functions fill in too.
+2. **`return realloc(p, n);`** with `WEAVEC_OWNED_IF(return != NULL)` on `p` was
+   an error: null was said to come back after `p` was released. `realloc` leaves
+   the block where it returns null, so the wrapper does what it declares.

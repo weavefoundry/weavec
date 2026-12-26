@@ -311,6 +311,33 @@ std::optional<CountSet> countSet(const clang::Stmt &statement, bool declared) {
       .object = place->object, .field = place->field, .value = value};
 }
 
+std::string spelledOut(const clang::Expr *expression) {
+  const clang::Expr *bare = expression->IgnoreParenImpCasts();
+  if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(bare))
+    return reference->getDecl()->getName().str();
+  if (const auto *load = llvm::dyn_cast<clang::UnaryOperator>(bare);
+      load != nullptr && load->getOpcode() == clang::UO_Deref) {
+    const std::string pointer = spelledOut(load->getSubExpr());
+    return pointer.empty() ? pointer : cat("*", pointer);
+  }
+  const auto *member = llvm::dyn_cast<clang::MemberExpr>(bare);
+  if (member == nullptr)
+    return {};
+  const clang::Expr *base = member->getBase()->IgnoreParenImpCasts();
+  const char *step = member->isArrow() ? "->" : ".";
+  if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(base);
+      address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+    base = address->getSubExpr();
+    step = ".";
+  }
+  std::string object = spelledOut(base);
+  if (object.empty() || member->getMemberDecl()->getName().empty())
+    return object;
+  const bool star = object.front() == '*';
+  return cat(star ? "(" : "", object, star ? ")" : "", step,
+             member->getMemberDecl()->getName().str());
+}
+
 std::optional<std::string> spelledPlace(const clang::Expr *expression) {
   const clang::Expr *e = expression->IgnoreParenCasts();
   if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {

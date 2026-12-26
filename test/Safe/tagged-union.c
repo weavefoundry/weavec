@@ -59,7 +59,7 @@ struct value twoWraps(struct list *WEAVEC_OWNED items) {
   struct value v = {.kind = KIND_LIST, .as.items = items};
   struct value w = {.kind = KIND_LIST, .as.items = items}; // expected-error {{'items' is used after it was moved into 'v' [weavec-safe:owner-moved]}}
   (void)w;
-  return v;
+  return v; // expected-error {{returning while 'w.as.items' may still own its block [weavec-safe:owner-leak]}}
 }
 // A pointer to `const` of a member that holds no pointer.
 double peek(const struct value *v) {

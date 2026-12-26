@@ -635,9 +635,8 @@ private:
 
   /// The file's text of `range`.
   std::string text(clang::SourceRange range) const {
-    return clang::Lexer::getSourceText(
-               clang::CharSourceRange::getTokenRange(range), sources,
-               ast.getLangOpts())
+    return sourceText(clang::CharSourceRange::getTokenRange(range), sources,
+                      ast.getLangOpts())
         .str();
   }
 

@@ -74,9 +74,10 @@ static int split(struct inner *p, int i) {
 
 #ifndef RUN
 // One that is not set on every path is not started.
+void node_free(struct node *WEAVEC_OWNED n);
 int tail_first(struct queue *q, struct node *WEAVEC_OWNED n) {
   if (q->tail)
-    q->tail->next = n;
+    node_free(n);
   else
     q->head = n; // expected-error {{'q->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
   q->tail = q->head;

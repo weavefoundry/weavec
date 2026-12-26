@@ -64,6 +64,23 @@ struct TypeAnnotation {
 [[nodiscard]] std::vector<TypeAnnotation>
 annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
+/// Takes the parentheses out of a C function's body, before its rules read it
+/// and its code is made: Clang has used what they say by then.
+void dropParentheses(const clang::FunctionDecl &function);
+/// `range` with the parentheses that it has one of: `(a)->n` begins at `a`,
+/// once its parentheses are out of the tree. In a file.
+clang::CharSourceRange balanced(clang::CharSourceRange range,
+                                const clang::SourceManager &sources,
+                                const clang::LangOptions &options);
+/// `at`, or where the parentheses that open just before it do.
+clang::SourceLocation beforeParentheses(clang::SourceLocation at,
+                                        const clang::SourceManager &sources);
+/// What the source says at `range`, its parentheses in pairs.
+llvm::StringRef sourceText(clang::CharSourceRange range,
+                           const clang::SourceManager &sources,
+                           const clang::LangOptions &options,
+                           bool *invalid = nullptr);
+
 /// Gives the pointers that `function`'s declaration says nothing of the
 /// annotations of an earlier one.
 void inheritAnnotations(clang::FunctionDecl &function);
@@ -155,6 +172,11 @@ struct CountSet {
 /// one (a call, `i++`).
 [[nodiscard]] std::optional<std::string>
 spelledPlace(const clang::Expr *expression);
+
+/// `s->ready.first`, which a macro spells `(&s->ready)->first`, for a message;
+/// empty for what is no path of members from a variable.
+[[nodiscard]] std::string spelledOut(const clang::Expr *expression);
+
 /// RFC 0064 §2: the argument of `call` that gives a block back whole, as what
 /// a `void *` points to, where it is a local or a parameter that points to a
 /// struct that counts its owners; the member and where it is.
@@ -417,7 +439,43 @@ public:
   /// What the local `next` is given, `n->next`, if that is all it ever holds.
   [[nodiscard]] clang::Expr *savedIn(const clang::VarDecl &local) const;
 
+  /// Amendment 152: `n->prev`, where `assign` takes `n`, the last of its list,
+  /// out of it: `n->prev->next = NULL;`, or `l->head = NULL;` on the other
+  /// branch.
+  [[nodiscard]] clang::MemberExpr *
+  lastOf(const clang::BinaryOperator &assign) const {
+    return closing.lookup(&assign);
+  }
+
+  /// Amendment 153: whether `assign` is `l->head = n;` where the other branch
+  /// puts the same `n` after a node, `l->tail->next = n;`: the list was empty.
+  [[nodiscard]] bool startsList(const clang::BinaryOperator &assign) const {
+    return firsts.contains(&assign);
+  }
+
+  /// Whether an assignment takes `node` out as the last of its list.
+  [[nodiscard]] bool wasLast(const clang::VarDecl &node) const {
+    return ends.contains(&node);
+  }
+
 private:
+  /// What the constructor finds in the body.
+  struct Parts {
+    std::vector<const clang::BinaryOperator *> assigns;
+    /// The assignments on the two ways that an `if` goes: in its branches, or
+    /// in the one that returns and in what follows the `if`.
+    using Way = std::vector<const clang::BinaryOperator *>;
+    std::vector<std::pair<Way, Way>> ways;
+    /// What locals and places are given, and calls.
+    std::vector<const clang::Expr *> given;
+  };
+  void findLast(const Parts &parts, const clang::ASTContext &ast);
+  void findFirst(const Parts &parts, const clang::ASTContext &ast);
+
+  llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 2>
+      closing;
+  llvm::SmallPtrSet<const clang::VarDecl *, 2> ends;
+  llvm::SmallPtrSet<const clang::BinaryOperator *, 2> firsts;
   /// Amendment 150: of locals with no initializer, the one value of each.
   llvm::SmallDenseMap<const clang::VarDecl *, clang::Expr *, 4> saved;
   llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 2> links;
@@ -431,6 +489,7 @@ private:
 /// and a link `next` of its struct, where P is a pointer to that struct too:
 /// null for any other assignment.
 /// Amendment 120: `old->next` for `P = r` where `r` takes the place of `old`.
+/// Amendment 152: `n->prev` for `P = NULL` where `n` was the last there.
 [[nodiscard]] clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
                                             const Replacements &replaced,
                                             const clang::ASTContext &ast);
@@ -482,6 +541,9 @@ struct OwnerSummary {
   bool fresh = false;
   /// Those that are, by their path.
   std::set<std::vector<const clang::FieldDecl *>> nulls;
+  /// Amendment 152: the links of the node it returns, which it took out as the
+  /// last of its list, of which it knows nothing.
+  std::set<const clang::FieldDecl *> lasts;
   /// The parameters below which an owner may still have its block when it
   /// returns (RFC 0061 §3).
   std::set<unsigned> keeps;
@@ -522,6 +584,9 @@ struct OwnerSummary {
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> nulls;
     /// Those it has not touched, which are null if they were (amendment 37).
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> untouched;
+    /// And those it leaves null, or with a block that it allocated and stored
+    /// nothing in: an array whose elements own nothing yet.
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> blank;
     /// For a parameter that is an owner: the parameters and globals its block
     /// is below then (none: it was null); `lost`, that it may not be
     /// (amendment 50).

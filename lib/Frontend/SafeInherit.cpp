@@ -18,6 +18,7 @@
 #include "SafeCheckImpl.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecursiveASTVisitor.h"
@@ -111,7 +112,7 @@ static clang::QualType inNames(clang::QualType type,
   }
   if (const auto *macro =
           llvm::dyn_cast<clang::MacroQualifiedType>(type.getTypePtr()))
-    return inNames(macro->getModifiedType(), names, ast);
+    return inNames(macro->getUnderlyingType(), names, ast);
   if (const auto *paren = llvm::dyn_cast<clang::ParenType>(type.getTypePtr()))
     return inNames(paren->getInnerType(), names, ast);
   if (const auto *pointer =
@@ -196,6 +197,10 @@ void inheritAnnotations(clang::FunctionDecl &function) {
         parameter->setType(type);
         reads.changed.insert(parameter);
       }
+      // (`WEAVEC_LIFETIMEBOUND` is said after the name.)
+      if (earlier->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>() &&
+          !parameter->hasAttr<clang::LifetimeBoundAttr>())
+        parameter->addAttr(clang::LifetimeBoundAttr::CreateImplicit(ast));
     }
     const auto *prototype =
         function.getType()->getAs<clang::FunctionProtoType>();

@@ -192,9 +192,13 @@ weavec: alloc-release-mismatch at size.cpp:2:36: operator delete of 0x76af800000
 
 The block was freed with the wrong form: `delete` for `new[]`, `free` for `new`, or `delete` for `malloc`. A wrong size means an object was deleted through a base class with no virtual destructor.
 
+### `release-while-shared`
+
 <!-- since 0.26.0 -->
 
-### `release-while-shared`
+Version %VERSION% does not report this.
+
+<!-- /since -->
 
 ```text
 weavec: release-while-shared at pool.c:88:3: free of 0x7739bc4a0000: a thread that was started with it still runs
@@ -217,8 +221,6 @@ weavec: overlap-while-shared at sort.c:27:7: 'data' reaches into what another th
 ```
 
 Safe code gave a thread, or a function that it called while a thread ran, a part of an array that overlaps the part of another thread that was not joined yet, and one of the two may write it. The names are those of the members that point to the parts. Check where each part begins and its count, or join the other thread first. If both only read, make the members pointers to `const`. See [parts of one array](/guides/safe-c/threads/#give-a-thread-something-to-work-on).
-
-<!-- /since -->
 
 ## Invalid pointers and values
 
@@ -246,9 +248,13 @@ weavec: union-member at value.c:3:57: 'real' read while 'kind' is 0
 
 A safe function used a member of a [tagged union](/guides/safe-c/variants/) while its tag said another member was stored.
 
+### `owner-leak`
+
 <!-- since 0.26.0 -->
 
-### `owner-leak`
+Version %VERSION% does not report this.
+
+<!-- /since -->
 
 ```text
 weavec: owner-leak at queue.c:14:11: 'next' is assigned over while it owns a block
@@ -276,19 +282,19 @@ weavec: owner-count at object.c:12:3: 'o' is released while 'o->refs' counts 2 o
 
 A safe function freed a struct whose [count](/guides/safe-c/ownership/#blocks-with-several-owners) says that others still own it. Give the share up instead, with the function that counts down, and free the block only when the count is zero.
 
-<!-- /since -->
+### `leak`
 
 <!-- since 0.26.0 -->
 
-### `leak`
+Version %VERSION% does not report this.
+
+<!-- /since -->
 
 ```text
 weavec: leak at list.c:14:20: 1 block (16 bytes) of type 'struct node' is never released, and 7 blocks (64 bytes) that only it points to
 ```
 
 Nothing pointed to the block any more when the program ended, and it was never freed. The place is where it was allocated. Only a program that runs with [`WEAVEC_RT_LEAKS=1`](/reference/runtime/#weavec_rt_leaks) looks for leaks. When a whole list or tree is lost, the report is of the block at its head.
-
-<!-- /since -->
 
 ### `overlapping-copy`
 

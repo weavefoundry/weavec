@@ -2680,3 +2680,143 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      *Alternative:* rows of the library table that say the system's macros own.
      A macro leaves no declaration to hang a row on, and its expansion differs
      from one system to the next.
+152. **The last node of a list (amendments 24 and 70).** In a list that is linked
+     both ways, the last node leaves through the link of the one before it, which
+     nothing read from the node says is its owner:
+
+     ```c
+     struct job *j = q->tail;
+     q->tail = j->prev;
+     if (q->tail) q->tail->next = NULL;   // or j->prev->next = NULL
+     else q->head = NULL;
+     free(j);
+     ```
+
+     Storing null in `j->prev->next`, or in the owner `P` where the other way of
+     the same `if` does that (or returns after it), takes `j` out: `j` owns its
+     block afterwards, as after `j->prev->next = j->next`. The program compares
+     the owner with `j` before the store and stops with `owner-leak` if it held
+     another block (`__weavec.unlinks`), as amendment 70 has it do. `prev`
+     may be read before, into `q->tail` or a local (`Replacements::lastOf`).
+
+     - The node was the last, so its own link has nothing behind it. That is a
+       fact of the program as well: where the node is released, the compiler adds
+       the test of `j->next` that amendment 117 adds (`dropsLink`), and so it
+       does in a `static` function that is given such a node. A function that
+       returns one tells its callers so (`OwnerSummary::lasts`).
+     - Where the block that the owner held was read before, to be given
+       elsewhere (`rest = n->prev->next; n->prev->next = NULL;`), the store cuts
+       a list in two and takes no node out.
+     - `weavec fix` tells the ends of such a list apart by its links
+       (`ownerLinkOf`, `ownerEnd`). The link whose name does not say that it
+       leads back (`prev`, `parent`, `back`, `up`) owns, and so does the end that
+       it leads from, whichever end the program takes its nodes from. A name is
+       used only to choose between two annotations that would both do. The rules
+       check the one that is written.
+
+     Tests `test/Safe/ownership-last-node.c`, `test/Guards/last-node.c`,
+     `test/Convert/browser-history.c`.
+153. **The first node of a list (amendment 49).** `if (q->tail) q->tail->next =
+     j; else q->head = j;` was an error at `q->head = j`: that `tail` is null
+     says nothing of `head`. It is how most of C appends. One way of the `if`
+     stores `j` in the link of a node that the function holds no other name of,
+     and the other stores the same `j` in an owner of the same kind. The second
+     starts the list, and the program tests that the owner is null there
+     (`__weavec.starts`, amendment 49), stopping with `owner-leak` if it is not.
+     The condition may be anything: `q->tail`, a count, a flag. An owner that
+     the function knows to hold a block stays an error.
+     Test `test/Guards/last-node.c`.
+
+     *Alternative:* the likely fix of RFC 0061 amendment 2, which tests the owner
+     in place of the tail. It asks for a change of a program that is correct, and
+     its check costs the same.
+154. **An argument into a block that another argument owns.** `call-alias`
+     compared the owners that a callee may change with the arguments that have
+     owners below them. `push(v, &v->items[i])`, where `push` may move the block
+     of `items`, was accepted if an item owns nothing: the callee then read a
+     block that it had released. An argument that points into a block which the
+     other argument's object owns is `call-alias` too, if the callee may release
+     that block: for a function of the file, by what its body releases; for any
+     other, if its parameter is neither to `const` nor `WEAVEC_PRESERVES`. A
+     pointer into the object itself, such as `&t->n`, is in none of its blocks.
+     Test `test/Safe/ownership-alias-block.c`.
+
+     This was accepted before, and what it read was the released block: in a fast
+     build zeroed memory of its own type, never another object.
+155. **A reference read in the call (`call-alias`).** `mark(h, h->gray[--h->count])`
+     was `call-alias`, and `o = h->gray[--h->count]; mark(h, o);` was not. A
+     pointer that is read from a place that only refers leads to nothing that `h`
+     owns, as far as the rules follow it, whether a local is given it first or
+     not. (What it points to was marked when it was stored, so it is not reused
+     while the callee has it: RFC 0058.) Given twice, `merge(l->cur, l->cur)`, it
+     is still an error. Test `test/Safe/ownership-alias-block.c`.
+
+156. **Parentheses change nothing.** `(v)->items = realloc(v->items, n);`, as a
+     macro writes it, was another place than `v->items`, and `(a[i]).name`
+     another than `a[i].name`: false `owner-leak`, `owner-slot`, `owner-source`
+     and `stale-borrow`, and a pointer stepped in parentheses, `(p += 1)`, was
+     stepped twice when the program ran. The rules now read a C function's body
+     with no parentheses in it: they are taken out when Clang has built the tree,
+     which says without them which operand belongs to what. Reports name a place
+     without them too. Tests `test/Safe/ownership-parentheses.c`,
+     `test/Guards/parentheses.c`.
+157. **What a tagged union holds is not lost (`owner-leak`).** `struct value v =
+     parse(s); if (v.kind == INT) return v.as.n; return 0;` leaked the string
+     that `v` may hold, and nothing said so: a union's member is an owner only
+     under its tag, so that the check at the end of a local left unions out. The
+     owners in a tagged union of a local, or of a parameter given by value, are
+     now looked at with the others where the function leaves it. None is there
+     if the tag that is known on the path is for another member (a test, an
+     assignment, an initializer, a callee of the file that leaves another tag),
+     if the member is null, moved or released, or after `v.as.n` is used, which
+     stops the program under any other tag (RFC 0054 §2). The error says which
+     member and under which tags, and the fix is the release of the struct where
+     the program has a function for it, or `WEAVEC_BORROWED` on a parameter
+     that the function only reads. A copy of the whole struct moves what it
+     holds, as before. Test `test/Safe/ownership-union-leak.c`.
+
+     *Alternative:* to test the tag when the program runs, and stop with
+     `owner-leak`. A leak that is found on the path that a test does not take is
+     not found; Rust drops the value there.
+158. **What a macro makes of a statement.** Four more spellings mean what the
+     plain statement does. In `(memset(&e, 0, sizeof(e)), e.mark = mark, e.tag =
+     n->tag); n->tag = NULL;` the parts of the comma before the move ran before
+     it, and nothing but the move stands between it and the assignment of the
+     slot. `memset(p, 0, sizeof(*p))` assigns the slot `*p`, as `*p = (struct
+     t){0}` does. `&*p` is `p`, taken out of the tree with the parentheses. A
+     `void *` argument is what it is under `?:` as well. And an address that is
+     given to a call whose result nothing uses, as to that `memset`, or whose
+     result is a struct with no member that borrows, was lent for the call and
+     is not kept, so that other calls do not reach the local.
+     Test `test/Safe/ownership-spellings.c`.
+159. **The arm that gave a value (amendment 123).** `#define PUSH(p, t)
+     (push(p, t) ? 1 : ((p)->error = MEMORY, 0))`, and `if (!PUSH(p, t)) {
+     free(t); return 0; }`: that the value is 0 says that `push` failed, and
+     `free(t)` was `owner-moved`. Where a `?:`, a `&&` or a `||` that is tested,
+     or given to a flag, has an arm that is a constant (or ends in one, after a
+     comma), the paths through its arms are kept apart, and the test goes the
+     way of the constant. As with the flags of amendment 123, this is done only
+     if it leaves fewer errors. Test `test/Safe/ownership-choices.c`.
+160. **Functions with many tests (amendment 123).** The paths that flags and
+     repeated tests tell apart are looked at one by one up to a limit, and a
+     scanner's function, which asks for the next character again and again, is
+     over it: its `if (is_tag)` was then as if the flag were unknown. An answer
+     is now forgotten where nothing asks for it any more (what it reads has
+     changed on every way there, or no test of it follows), so that paths which
+     differ in nothing else are one. If there are still too many, the flags
+     alone tell them apart. Test `test/Safe/ownership-flags-many.c`.
+161. **An out parameter's block, given on (amendment 96).** `static int
+     one(int s, char **out) { char *n = NULL; if (!name_of(s, &n)) return 0;
+     *out = n; return 1; }`, where `name_of` is in another file: `*out` was
+     taken to be as `name_of` found it, as an owner in a struct is that such a
+     function was given. A caller of `one` that forgot the block was no error. It
+     is so only for what lies behind the parameter that the call was given.
+     Test `test/Safe/ownership-out-again.c`.
+162. **Another member is another place (amendment 130).** `h = token->handle; s =
+     token->suffix; token->handle = NULL; token->suffix = NULL;`, where `token`
+     is a reference: the first store was one that may change what any reference
+     leads to, `suffix` with it, and `free(s)` was `owner-moved`. A store to one
+     member changes no other, whatever objects the names lead to, unless one is
+     on the way to the other, both are in a union, or the store is of a struct
+     that holds owners or of a union's tag.
+     Test `test/Safe/ownership-other-field.c`.

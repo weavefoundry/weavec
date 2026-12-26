@@ -71,9 +71,13 @@ int item_check(const char *WEAVEC_NULL_TERMINATED name) {
 
 The compiler starts every local at zero, so `goto fail` works too: at the label, each owner is null or holds its block, and freeing null does nothing.
 
+### A flag that says who owns
+
 <!-- since 0.26.0 -->
 
-### A flag that says who owns
+Version %VERSION% does not follow a flag. Copy the block, so that one local always owns it.
+
+<!-- /since -->
 
 A block that is owned on some paths only needs a flag, or a test that is made again where it is freed. The compiler follows the paths apart:
 
@@ -98,8 +102,6 @@ int shout(const char *text) {
 ```
 
 The flag is a local variable whose address is not taken. A test of a member, such as `if (n == list->head)`, says the same when it is made again, until something changes a member of that name or a function is called that may.
-
-<!-- /since -->
 
 ## Replace what a field owns
 
@@ -437,9 +439,13 @@ struct part first_word(const char *WEAVEC_NULL_TERMINATED line WEAVEC_LIFETIMEBO
 
 Using the struct after its text was freed is an error, as it is for a pointer. The struct cannot be stored in memory that outlives the call, so a lexer that keeps its tokens gives them an offset and a length in place of a pointer.
 
+## Functions that can fail
+
 <!-- since 0.26.0 -->
 
-## Functions that can fail
+Version %VERSION% does not have `WEAVEC_OWNED_IF`. A function there takes the block whatever it returns, and frees it when it fails.
+
+<!-- /since -->
 
 Many functions take a block, or fill in a pointer, only if they succeed. Say with which results they do so with `WEAVEC_OWNED_IF`:
 
@@ -472,13 +478,20 @@ int copy(FILE *from, FILE *to) {
 
 - The condition compares the function's result, `return`, with zero: `return == 0`, `return >= 0`, `return != NULL`, or only `return` or `!return`. An enumerator that is zero, such as `LIST_OK`, works too.
 - On a parameter, the function takes the block with those results and leaves it alone with the others. Behind a parameter's first `*`, as in `*out`, the function leaves a block there with those results and nothing with the others.
+- For a function that fills in a struct, put it before the `*`: `int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p)`. When it fails, it leaves nothing in the struct, so `if (!parser_init(&p)) return 1;` is complete.
 - The caller tests the result before it uses, frees or forgets the block. The function's own body is checked as well, at each `return`.
 - A `static` function needs none of this. The compiler reads it from the body.
 - `realloc` in a table of functions is `void *WEAVEC_OWNED (*grow)(void *WEAVEC_OWNED_IF(return != NULL), size_t)`.
 
-`weavec fix` writes the condition for a parameter when the body shows it.
+`weavec fix` writes the condition for a parameter, or a struct it points to, when the body shows it.
 
 ## Blocks with several owners
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not check reference counts.
+
+<!-- /since -->
 
 An interpreter's strings or a cache's buffers have many owners, and a count says how many. Mark the count with `WEAVEC_REFCOUNT`, and write the rest as you always have:
 
@@ -518,8 +531,6 @@ int list_add(struct list *l, struct obj *o) {
 
 `weavec fix` recognizes a count by the test that leads to a release. It marks the count and the owners for you.
 
-<!-- /since -->
-
 ## Pointers that only refer
 
 A pointer field marked neither `WEAVEC_OWNED` nor `WEAVEC_BORROWED` is a _reference_: a parent pointer, a cache entry, the last element of a list. You can store one whenever you like. The rules do not follow it, so the runtime does.
@@ -536,6 +547,10 @@ If a block is freed after a reference to it was stored, it cannot be reused at o
 You may change what an object owns through a reference, so a queue can keep a `tail`:
 
 <!-- since 0.26.0 -->
+
+Version %VERSION% wants a test of `q->head`, or a change through the owner, in most of what follows on lists.
+
+<!-- /since -->
 
 ```c accepted
 struct job { struct job *WEAVEC_OWNED next; int id; };
@@ -567,7 +582,7 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 }
 ```
 
-Test the owner, `q->head`, and not `q->tail` or a count. The rules know which owners are empty from the tests of those owners, and do not know what your other fields say about them. `weavec fix` writes the test for you.
+You may test `q->tail` or a count in place of `q->head`. That one says something about the other is known only to your program, so the compiler adds a test: storing the first job stops with [`owner-leak`](/reference/reports/#owner-leak) if `head` already owns one.
 
 A queue may also keep the address of its last link, as `sys/queue.h` does. Declare it for what it points to, an owner: `struct job *WEAVEC_OWNED *tail`. Then `q->tail = &q->head` starts an empty queue, and `*q->tail = job; q->tail = &job->next;` appends. When you take out the last job, point `tail` at `head` again.
 
@@ -619,10 +634,9 @@ void list_remove(struct list *l, struct node *n) {
 
 - That `n->prev->next` is `n` is something that only the program knows. So the compiler adds the test, and the program stops with [`owner-leak`](/reference/reports/#owner-leak) if `n` is not in this list, or its links are wrong.
 - After that assignment `n` owns its block. Free it, store it somewhere else, or return it as `struct node *WEAVEC_OWNED`. The compiler tells you if you forget.
+- The last node leaves in the same way: `n = l->tail; l->tail = n->prev; if (l->tail) l->tail->next = NULL; else l->head = NULL; free(n);`.
 - To move a node to the front, as an LRU cache does, take it out and then prepend it in the same way as above.
 - A `static void detach(struct list *l, struct node *n)` may take the node out and do nothing more. The node is then its caller's, to free or to attach again. If other files call the function, let it return the node as `struct node *WEAVEC_OWNED`.
-
-<!-- since 0.26.0 -->
 
 The links may be in a struct of their own (`n->link.next`), and a node may leave while you walk the list:
 
@@ -648,6 +662,12 @@ void tick(struct tasks *s) {
 ```
 
 ### The lists of sys/queue.h
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have this header.
+
+<!-- /since -->
 
 If you know the macros of `<sys/queue.h>`, include `<weavec/queue.h>` in its place. It has the same `SLIST`, `STAILQ`, `SIMPLEQ`, `LIST` and `TAILQ`, and its lists own their nodes. An insertion gives the list a node, and a removal gives it back to you:
 
@@ -703,8 +723,6 @@ void pop(struct jobs *q) {
 - One list owns a node. If a second list only refers to nodes that another one owns, give it plain pointers of its own.
 - `weavec fix` changes the include for you where a file uses the system's header, or a copy of it.
 
-<!-- /since -->
-
 ### Trees with links to the parent
 
 `left` and `right` own the nodes below, and `parent` is a plain pointer. The usual insert and the usual rotation need nothing else:
@@ -757,6 +775,12 @@ int key_after(struct tree *t, struct node *x) {
 
 ## Objects that live together
 
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have this header.
+
+<!-- /since -->
+
 The nodes of a syntax tree, or the symbols of a file, point to one another in every direction, and all go at the same time. No owner fits each of them alone. Give them to an arena, which comes with the compiler:
 
 ```c accepted
@@ -804,11 +828,13 @@ int seven(void) {
 
 The arena is safe code itself. Each index is checked against the array an object is in, and no memory is used for two types.
 
-<!-- /since -->
-
 ## What a call may free
 
 <!-- since 0.26.0 -->
+
+Version %VERSION% ends them at each call of a function in another file, unless the parameter points to `const`.
+
+<!-- /since -->
 
 A call ends the pointers you hold into what its argument owns, because it may free that. The compiler knows better in three cases:
 
@@ -837,8 +863,6 @@ int uses_of_both(struct symbols *t) {
 The compiler checks the function's body for it. The function may replace an array of pointers, such as `slots`, with a larger one: the symbols stay where they are, and only a pointer into the array itself ends. A function that frees or evicts an entry is an [`owner-path`](/reference/rules/owner-path/) error. `weavec fix` writes the annotation when it sees both files.
 
 ### Changes through another pointer
-
-<!-- /since -->
 
 The rules follow what a function does to the pointers it is given. If `logout(r->app)` came before the last line here, that line would be a [`stale-borrow`](/reference/rules/stale-borrow/) error. A change can also arrive through another pointer to the same object, a global, or a context that a callback was given:
 
@@ -872,6 +896,10 @@ A global that owns a block is `WEAVEC_OWNED`, and nothing asks you to free it be
 
 <!-- since 0.26.0 -->
 
+Version %VERSION% does not have `weavec_leak`.
+
+<!-- /since -->
+
 If a place holds a string literal at one time and a block at another, nothing can free what it holds. When you mean the block to stay, say so with `weavec_leak`, from `weavec.h`. It takes the block over and gives you a plain pointer:
 
 ```c accepted
@@ -887,8 +915,6 @@ int set_scheme(const char *WEAVEC_NULL_TERMINATED text) {
 ```
 
 It is Rust's `Box::leak`, and as easy to search for.
-
-<!-- /since -->
 
 ## Structs that hold owners
 

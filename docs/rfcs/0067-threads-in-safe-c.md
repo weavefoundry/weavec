@@ -519,6 +519,28 @@ None.
     would not know what its thread returns (`thread-send`). Threads whose
     handles are elements of one array are told apart by constant indexes.
     Test `test/Safe/threads-exit.c`.
+19. **Linked queues behind a lock (§3, §6).** A queue whose jobs are linked both
+    ways, or that keeps the address of its last link, was an error in four places.
+
+    - `job->prev = q->tail` stores a pointer into what the lock guards in a job
+      that this thread still owns alone. It is accepted if the job goes into what
+      the same lock guards before the lock is given back: stored in an owner
+      there, or given as `WEAVEC_OWNED` beside something of that lock. If it does
+      not, or it is released or assigned first, the store is `escape`, reported
+      where it is (`State::within`).
+    - The pointer to an owner that the lock guards (`struct job *WEAVEC_OWNED
+      *tail`) is a pointer into the same object as `prev` is (K-A3).
+    - A job that was taken out through its own links (RFC 0043, amendments 70 and
+      152) belongs to the function, and may be used after the lock is given back.
+      What its `prev` still points to is another matter: reading that is a data
+      race, which K-A3 leaves open.
+    - An address that an object keeps of itself (`q->tail = &q->head`, in a
+      function that makes the queue) is not known to another thread, so the
+      object stays `WEAVEC_UNSHARED`. A call of a function of the file whose
+      `WEAVEC_ESCAPES` parameter is kept in no other way does not end that for
+      the caller either (`ThreadFacts::keeps`).
+
+    Tests `test/Safe/threads-linked-queue.c`, `test/Convert/thread-queue.c`.
 
 ## Measured gates
 

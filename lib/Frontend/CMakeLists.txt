@@ -56,6 +56,7 @@ weavec_add_library(
           SafeInherit.cpp
           SafePaths.cpp
           SafeRefills.cpp
+          SafeSpelling.cpp
           SafeTags.cpp
           SafeThreads.cpp
           SafeTypes.cpp

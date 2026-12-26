@@ -7,6 +7,10 @@ keywords: [pthread, pthread_create, mutex, data race, thrd_create, WEAVEC_LOCKED
 
 <!-- since 0.26.0 -->
 
+Version %VERSION% has no rules for threads in C. A safe function there may not start one.
+
+<!-- /since -->
+
 Write threads the way C programs do, with `pthread_create` or C11's `thrd_create`. Then run `weavec fix`: it writes the annotations that this page mentions where it can see that they are right. What is left are the errors to think about.
 
 ## A struct and its lock
@@ -50,6 +54,8 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 You declare nothing about which member needs the lock. All of them do, except atomics, `const` members, and members that no function in the file changes once other threads have the object, such as a size that is set when the queue is made.
 
 A pointer into what the lock guards is good until the lock is given back. `pthread_cond_wait` gives it back too. After that, use a copy, or take the block out and own it, as `queue_pop` does. Anything else is [`stale-borrow`](/reference/rules/stale-borrow/).
+
+The queue may be linked both ways, or be one of [`<weavec/queue.h>`](/guides/safe-c/ownership/#the-lists-of-sysqueueh). `job->prev = q->tail;` then stores a pointer that needs the lock in a job of your own, so put the job into the queue before you give the lock back.
 
 Two annotations say what a helper expects from its callers:
 
@@ -295,5 +301,3 @@ A small number needs no block. `(void *)(intptr_t)i` may be the argument or the 
 - Lock-free structures. An atomic pointer to a plain struct is rejected; keep such code in a [`WEAVEC_GUARDED` function](/guides/unsafe/).
 - What guarded code does with threads.
 - Whether two parameters of a function that starts a thread point to the same memory.
-
-<!-- /since -->

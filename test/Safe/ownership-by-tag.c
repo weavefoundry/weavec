@@ -144,6 +144,12 @@ struct value label_past(const struct value *v, int n) {
 }
 #endif
 
+static void drop(struct value v) {
+  if (v.type == TEXT)
+    free(v.as.s);
+  else if (v.type == LIST && v.as.next)
+    abort();
+}
 int main(void) {
   struct value a = {.type = INT, .as = {.i = 7}};
   struct value t = text("text");
@@ -158,9 +164,10 @@ int main(void) {
   int good = c.type == TEXT && strcmp(c.as.s, "text") == 0 && d.type == INT &&
              d.as.i == 7 && e.type == INT && f.type == NONE &&
              to[1].type == REAL && to[1].as.d == 2;
-  if (c.type == TEXT)
-    free(c.as.s);
-  if (t.type == TEXT)
-    free(t.as.s);
+  drop(c);
+  drop(t);
+  drop(d);
+  drop(e);
+  drop(f);
   return good ? 0 : 1;
 }

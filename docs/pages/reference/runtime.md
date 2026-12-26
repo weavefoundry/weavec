@@ -71,9 +71,13 @@ Keeping them costs a program that allocates constantly some CPU time, so `0` is 
 
 `WEAVEC_RT_FAULTS=0` installs no handlers for `SIGSEGV` and `SIGBUS`, so there are no `memory-fault` reports.
 
+### `WEAVEC_RT_LEAKS`
+
 <!-- since 0.26.0 -->
 
-### `WEAVEC_RT_LEAKS`
+Version %VERSION% does not have this variable.
+
+<!-- /since -->
 
 `WEAVEC_RT_LEAKS=1` reports, when the program ends, each heap block that was not freed and that nothing points to any more, by the place that allocated it. If there is one, the program exits with status 23 in place of its own:
 
@@ -89,8 +93,6 @@ weavec: 2 blocks (12 bytes) leaked, from 1 place
 A block that a global, a local of a running function or another reachable block points to is not a leak. So a program that ends with `exit(1)` from the middle of its work, or that keeps a table until the end, reports nothing for them. A program that a signal or a report ends is not checked.
 
 This is for tests: the program keeps a stack for each allocation, and safe code's [fast allocator](/guides/builds/) is off. `__lsan_ignore_object(p)`, from `<sanitizer/lsan_interface.h>`, says that a block is meant to stay, and so does [`weavec_leak(p)`](/guides/safe-c/ownership/#blocks-that-live-until-the-program-ends). `__lsan_disable()`, `__lsan_enable()` and `__lsan_do_recoverable_leak_check()` do what they do under LeakSanitizer.
-
-<!-- /since -->
 
 ## When a sweep runs
 

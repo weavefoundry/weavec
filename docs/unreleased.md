@@ -19,6 +19,8 @@ These come with the next version. The pages they changed say so. To use them now
 - **Forgetting to release a struct is one error**, which names the function to call, not one for each of its members.
 - **`weavec_leak(p)`** says that a block lives until the program ends. See [blocks that live until the program ends](/guides/safe-c/ownership/#blocks-that-live-until-the-program-ends).
 - **Doubly linked lists work as plain C.** A node leaves the list in constant time through its `prev` link, with nothing declared but the owner. The compiler adds the one test this needs. See [lists linked both ways](/guides/safe-c/ownership/#lists-linked-both-ways).
+- **Queues with a `tail` compile as plain C.** `if (q->tail) q->tail->next = n; else q->head = n;` appends, whatever you test, and the last node of a list that is linked both ways can be taken off its end. The compiler adds the test that `head` agrees with `tail`. Such a queue may be behind a lock that several threads take.
+- **A pointer into an array that a call may move is an error.** `push(v, &v->items[0])` was accepted if the items own nothing, and `push` could read the old block after the array grew. See [`call-alias`](/reference/rules/call-alias/).
 - **The lists of `<sys/queue.h>` are safe with one include.** [`<weavec/queue.h>`](/guides/safe-c/ownership/#the-lists-of-sysqueueh) has the same macros, and its lists own their nodes: a node that is lost, freed while it is in a list, or used after that does not compile. `weavec fix` changes the include.
 - **A node may leave a list while you walk it**, with `next = n->next;` read first, by its links, through a function, or into another list. Its links may be in a struct within the node.
 - **More of the ways C walks a list compile as plain C.** `while (p) { n = p; p = p->next; free(n); }`; a node put into a sorted list, or taken out of one, with `if (p == l->head)` in place of `if (!prev)`; and a global list, where the functions called on the way are in the file and change no global.
@@ -53,7 +55,10 @@ These come with the next version. The pages they changed say so. To use them now
 - **`container_of` from a program argument** or an environment variable stops with `bad-cast` when the struct holds a pointer. What the user typed can no longer become a pointer.
 - **Write an annotation once.** A definition that leaves out what its header says of a pointer now means the same as the header, whatever it calls its parameters.
 - **`weavec check` compares a program with the libraries it uses**, so a header and a source that disagree across two CMake targets are found before the link.
-- **Releasing a struct whose tagged union may own a block** without looking at the tag is an error, with the code to write.
+- **Releasing a struct whose tagged union may own a block** without looking at the tag is an error, with the code to write. So is a local that ends with a block in its union.
+- **A constructor may fail and leave nothing.** `int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p)` says so, and `if (!parser_init(&p)) return 1;` is complete. `weavec fix` writes it across files. See [functions that can fail](/guides/safe-c/ownership/#functions-that-can-fail).
+- **Macros may wrap ownership.** Parentheses change nothing, `memset` clears an owner as an assignment does, and `PUSH(p, t)`, which sets an error and gives 0 when it fails, tells the compiler as much as the function it calls.
+- **`weavec fix` tries again** a fix that it withdrew once you have changed the file.
 - **An annotation in the wrong place** says where it goes: `WEAVEC_DROPS` after the `*`, `WEAVEC_LIFETIMEBOUND` after the name.
 - **One tag may say what several unions hold**, each with a mask of its own, which a macro may name, and a test of the tag tells which members own nothing. See [tagged unions](/guides/safe-c/variants/).
 - **`const` holds for what a function returns.** A finder that takes a pointer to `const` and returns one without it may be called for either. What it returns from a `const` list cannot be used to free the list's nodes. See [`owner-path`](/reference/rules/owner-path/).

@@ -241,6 +241,10 @@ struct ThreadFacts {
   std::set<const clang::ParmVarDecl *> writes;
   /// Those that the function releases: an owner's block is its alone.
   std::set<const clang::ParmVarDecl *> releases;
+  /// Those that are `WEAVEC_ESCAPES`: whether the function keeps the address
+  /// anywhere but in the object itself (`q->tail = &q->head;`).
+  std::map<const clang::ParmVarDecl *, bool> keeps;
+  std::size_t kept = 0;
   /// Those whose threads (their handles are in what they point to) it joins.
   std::set<const clang::ParmVarDecl *> joins;
   /// The locked members that a function of the file changes while other threads

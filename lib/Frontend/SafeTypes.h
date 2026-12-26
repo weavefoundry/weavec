@@ -274,6 +274,9 @@ public:
   void starts(clang::MemberExpr &member);
   /// Amendment 148: `*q->tail = job`, with the address of a link in memory.
   void startsSlot(clang::UnaryOperator &slot);
+  /// Amendment 153: the same for `l->head = n`, the first of a list, whose
+  /// place is given as it is.
+  void startsList(clang::BinaryOperator &assign);
   void compare(const clang::Expr &member);
   /// Amendment 117: the same for `free(n)`, of each link of what `n` points
   /// to.
@@ -281,6 +284,8 @@ public:
   void compare(const clang::CallExpr &call, const clang::FieldDecl &link);
   /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
   void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
+  /// `P = v`, as `P = (compared, v)`.
+  void before(clang::BinaryOperator &assign, clang::Expr &compared);
   /// RFC 0043 amendment 136: marks each element of an array of owners that
   /// `value` reads to give it on; `taken`, that it is cleared.
   void takes(clang::Expr *value);

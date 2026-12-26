@@ -310,8 +310,13 @@ ThreadKinds::stays(clang::QualType type,
     const clang::QualType pointee = type->getPointeeType();
     if (saysOwner(type, ast))
       return stays(pointee, own, seen);
+    // (`struct job *WEAVEC_OWNED *tail`, the place of the last one.)
+    const clang::QualType object =
+        pointee->isPointerType() && saysOwner(pointee, ast)
+            ? pointee->getPointeeType()
+            : pointee;
     if (own.contains(
-            pointee.getCanonicalType().getUnqualifiedType().getTypePtr()) ||
+            object.getCanonicalType().getUnqualifiedType().getTypePtr()) ||
         shareable(pointee) || (pointee.isConstQualified() && frozen(pointee)))
       return std::nullopt;
     return Stays{.field = nullptr, .type = type};
@@ -539,6 +544,14 @@ struct State {
   std::map<std::string, Running> running;
   /// The flags that `pthread_once` was called with.
   std::set<const clang::VarDecl *> after;
+  /// The blocks of the thread that point into what the lock `key` guards, by
+  /// `value`: they must go there too before it is given back (amendment 19).
+  struct Within {
+    std::string key;
+    const clang::Expr *value = nullptr;
+    bool operator==(const Within &) const = default;
+  };
+  std::map<const clang::VarDecl *, Within> within;
   bool operator==(const State &) const = default;
 };
 
@@ -571,6 +584,7 @@ private:
   /// The handles that each loop joins.
   llvm::DenseMap<const clang::Stmt *, std::set<std::string>> joinedBy;
   std::optional<std::vector<Link>> links;
+  std::optional<Replacements> replacing;
   /// The block that each local is declared in.
   llvm::DenseMap<const clang::VarDecl *, const clang::Stmt *> blockOf;
 
@@ -919,9 +933,12 @@ private:
     const clang::CharSourceRange range = clang::Lexer::makeFileCharRange(
         clang::CharSourceRange::getTokenRange(e->getSourceRange()),
         ast.getSourceManager(), ast.getLangOpts());
-    return clang::Lexer::getSourceText(range, ast.getSourceManager(),
-                                       ast.getLangOpts())
-        .str();
+    std::string spelled =
+        sourceText(range, ast.getSourceManager(), ast.getLangOpts()).str();
+    // (Made by a macro.)
+    if (spelled.empty())
+      spelled = spelledOut(e);
+    return spelled.empty() ? "the value" : spelled;
   }
 
   /// `q->lock`, for a use of `q->head`.
@@ -1001,8 +1018,28 @@ private:
   void checkStruct(const clang::FieldDecl &lock, clang::SourceLocation at);
   void leave(State &state, clang::SourceLocation at);
   void refine(State &state, const clang::Stmt *condition, bool holds) const;
-  static void giveBack(State &state, const std::string &key,
-                       const clang::CallExpr &by);
+  void giveBack(State &state, const std::string &key,
+                const clang::CallExpr &by);
+  /// Amendment 19: each block of the thread that still points into what the
+  /// lock `key` guards; empty: any lock.
+  void keepsWithin(State &state, const std::string &key);
+  /// Whether `argument` points into what the lock `key` guards, or to the
+  /// object that the lock is in.
+  [[nodiscard]] bool isWithin(const State &state, const clang::Expr *argument,
+                              const std::string &key) const {
+    if (const auto behind = leads(state, argument))
+      return behind->key == key;
+    const std::optional<Name> whole = pointeeName(argument);
+    const clang::FieldDecl *of =
+        !argument->getType()->isPointerType()
+            ? nullptr
+            : kinds.lockOf(argument->getType()->getPointeeType());
+    return whole && of != nullptr && holdKey(*whole, *of) == key;
+  }
+  /// Amendment 19: `p->head = n->next;`, or as `unlinkedBy` says: `n` is out of
+  /// what the lock guards, and ownership's rules follow it.
+  void takesOut(State &state, const clang::BinaryOperator &assign);
+
   [[nodiscard]] const clang::VarDecl *
   searchedUnder(const clang::CallExpr &call) const;
   [[nodiscard]] std::optional<Behind> leads(const State &state,
@@ -1151,6 +1188,7 @@ bool Threads::meet(State &into, const State &from, bool first) {
     if (!added && at->second.ended == nullptr && behind.ended != nullptr)
       at->second = behind;
   }
+  into.within.insert(from.within.begin(), from.within.end());
   for (const Lend &lend : from.lends) {
     if (llvm::is_contained(into.lends, lend))
       continue;
@@ -1349,6 +1387,11 @@ void Threads::run() {
   parents = std::make_unique<clang::ParentMap>(const_cast<clang::Stmt *>(body));
   for (const auto &[single, written] : cfg->synthetic_stmts())
     parents->setParent(single, written);
+  for (const clang::ParmVarDecl *each : function.parameters())
+    if (const auto says = annotationsOf(each->getType(), ast);
+        hasAnnotation(says, EscapesAnnotation) &&
+        !hasAnnotation(says, OwnedAnnotation))
+      facts.keeps.try_emplace(each, false);
   llvm::SmallVector<const clang::Stmt *, 4> loops;
   findJoins(body, loops);
   findResults(*body);
@@ -2139,6 +2182,8 @@ void Threads::keep(State &state, const clang::Expr *pointer) {
   const std::optional<Name> object = pointeeName(pointer);
   if (!object || object->root == nullptr)
     return;
+  if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(object->root))
+    facts.keeps[parameter] = true;
   const clang::VarDecl *holder = holderOf(pointer);
   if (holder != nullptr && holder != object->root && isAlone(state, *object) &&
       !state.heldBy.contains(object->root)) {
@@ -2215,6 +2260,7 @@ void Threads::assigned(State &state, const clang::VarDecl &variable,
     }
   }
   changed(state, variable, /*stepped=*/false);
+  state.within.erase(&variable);
   leadsElsewhere(state, variable, value);
   if (variable.getType()->isPointerType()) {
     state.alone.erase(&variable);
@@ -2240,6 +2286,8 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
   const clang::Expr *value = assign.getRHS();
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(to))
     changed(state, *member->getMemberDecl(), /*stepped=*/false);
+  if (assign.getOpcode() == clang::BO_Assign)
+    takesOut(state, assign);
   if (assign.getOpcode() != clang::BO_Assign ||
       !value->getType()->isPointerType() || isNull(value, ast))
     return;
@@ -2253,7 +2301,8 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
     into = found->key;
   }
   Name name;
-  if (!into && place(to, name) && name.root != nullptr) {
+  const bool named = place(to, name) && name.root != nullptr;
+  if (!into && named) {
     if (const auto behind = state.behind.find(name.root);
         behind != state.behind.end()) {
       into = behind->second.key;
@@ -2261,6 +2310,13 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
       state.behind[name.root] = *from;
       return;
     }
+  }
+  if (from && !owner && !into && isLocal(name.root) &&
+      partOf(name, name.root)) {
+    // `j->prev = p->tail;`: `j` goes into the list.
+    state.within.try_emplace(name.root,
+                             State::Within{.key = from->key, .value = value});
+    return;
   }
   if (from && !owner && (!into || (*into != from->key && !alone))) {
     error(value->getExprLoc(), rule::Escape,
@@ -2299,8 +2355,17 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
   // `p->head = j;`: from here on `j` points into what the lock guards.
   if (const clang::VarDecl *variable = variableOf(strip(value));
       into && !alone && owner && !from && variable != nullptr &&
-      isLocal(variable))
+      isLocal(variable)) {
     state.behind[variable] = Behind{.key = *into};
+    if (const auto within = state.within.find(variable);
+        within != state.within.end() && within->second.key == *into)
+      state.within.erase(within);
+  }
+  // (`q->tail = &q->head;`: who has one has the other.)
+  if (const std::optional<Name> object = pointeeName(value);
+      object && object->root != nullptr && object->root == name.root &&
+      partOf(*object, object->root) && partOf(name, name.root))
+    return;
   keep(state, value);
 }
 
@@ -2310,9 +2375,40 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
 
 void Threads::giveBack(State &state, const std::string &key,
                        const clang::CallExpr &by) {
+  keepsWithin(state, key);
   for (auto &[variable, behind] : state.behind)
     if (behind.key == key && behind.ended == nullptr)
       behind.ended = &by;
+}
+
+void Threads::keepsWithin(State &state, const std::string &key) {
+  for (auto it = state.within.begin(); it != state.within.end();) {
+    if (!key.empty() && it->second.key != key) {
+      ++it;
+      continue;
+    }
+    const clang::Expr *value = it->second.value;
+    error(value->getExprLoc(), rule::Escape,
+          "'" + text(value) +
+              "' points into what a lock guards, and is kept where the lock is "
+              "not needed to use it",
+          {},
+          "copy what is needed; or put '" + it->first->getName().str() +
+              "' into what the lock guards before the lock is given back");
+    it = state.within.erase(it);
+  }
+}
+
+void Threads::takesOut(State &state, const clang::BinaryOperator &assign) {
+  if (!replacing)
+    replacing.emplace(function.getBody(), ast);
+  const clang::MemberExpr *link = unlinkedBy(assign, *replacing, ast);
+  if (link == nullptr)
+    return;
+  if (const auto behind =
+          state.behind.find(variableOf(link->getBase()->IgnoreParenImpCasts()));
+      behind != state.behind.end())
+    behind->second.owner = true;
 }
 
 void Threads::unlend(State &state,
@@ -3579,9 +3675,18 @@ void Threads::call(State &state, const clang::CallExpr &call) {
     if (hasAnnotation(says, OwnedAnnotation))
       if (const std::optional<Name> block = pointeeName(given);
           block && block->root != nullptr &&
-          block->key == keyOf(block->root) + "*")
+          block->key == keyOf(block->root) + "*") {
+        // (`push(p, j)`, while the lock is held.)
+        if (const auto within = state.within.find(block->root);
+            within != state.within.end() &&
+            llvm::any_of(call.arguments(), [&](const clang::Expr *other) {
+              return other != given &&
+                     isWithin(state, other, within->second.key);
+            }))
+          state.within.erase(within);
         if (const auto *root = llvm::dyn_cast<clang::ParmVarDecl>(block->root))
           facts.releases.insert(root);
+      }
     if (hasAnnotation(says, EscapesAnnotation) ||
         hasAnnotation(says, OwnedAnnotation)) {
       if (hasAnnotation(says, EscapesAnnotation) &&
@@ -3590,17 +3695,7 @@ void Threads::call(State &state, const clang::CallExpr &call) {
           // (Kept in the object that it is in.)
           const bool same =
               llvm::any_of(call.arguments(), [&](const clang::Expr *other) {
-                if (other == given)
-                  return false;
-                if (const auto also = leads(state, other))
-                  return also->key == behind->key;
-                const std::optional<Name> whole = pointeeName(other);
-                const clang::FieldDecl *of =
-                    !other->getType()->isPointerType()
-                        ? nullptr
-                        : kinds.lockOf(other->getType()->getPointeeType());
-                return whole && of != nullptr &&
-                       holdKey(*whole, *of) == behind->key;
+                return other != given && isWithin(state, other, behind->key);
               });
           if (!same)
             error(given->getExprLoc(), rule::Escape,
@@ -3611,6 +3706,14 @@ void Threads::call(State &state, const clang::CallExpr &call) {
                   "copy what is needed; or take the object out of what the "
                   "lock guards and own it");
         }
+      // (`queue_init(&q)`, which keeps it in the object itself.)
+      const clang::FunctionDecl *definition =
+          callee == nullptr ? nullptr : callee->getDefinition();
+      if (definition != nullptr && !definition->isWeak() &&
+          i < definition->getNumParams())
+        if (const auto known = facts.keeps.find(definition->getParamDecl(i));
+            known != facts.keeps.end() && !known->second)
+          continue;
       keep(state, given);
     }
   }
@@ -3831,6 +3934,7 @@ void Threads::released(State &state, const clang::Expr *pointer,
   if (!object || object->root == nullptr)
     return;
   if (object->key == keyOf(object->root) + "*") {
+    state.within.erase(object->root);
     if (const auto *parameter =
             llvm::dyn_cast<clang::ParmVarDecl>(object->root))
       facts.releases.insert(parameter);
@@ -3877,6 +3981,7 @@ void Threads::behindShared(const State &state, const clang::Expr *place) {
 
 /// The function returns.
 void Threads::leave(State &state, clang::SourceLocation at) {
+  keepsWithin(state, {});
   const auto known = facts.left.find(function.getCanonicalDecl());
   std::map<std::string, Hold> taken;
   for (const auto &[key, hold] : state.held)

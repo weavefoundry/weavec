@@ -891,7 +891,10 @@ bool ThreadFacts::advance() {
   std::erase_if(leaves, [&](const auto &each) {
     return !isOnlyCalled(*each.first, *this);
   });
-  const bool same = next == entries && leaves == left;
+  const auto keeping = static_cast<std::size_t>(
+      llvm::count_if(keeps, [](const auto &each) { return each.second; }));
+  const bool same = next == entries && leaves == left && keeping == kept;
+  kept = keeping;
   entries = std::move(next);
   left = std::move(leaves);
   leaves.clear();

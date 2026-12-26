@@ -1795,7 +1795,7 @@ int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
 
 Every declaration of a function gives it the same bounds.
 
-`WEAVEC_OWNED_IF` compares the function's result with zero, and is for a parameter or for what one points to:
+`WEAVEC_OWNED_IF` compares the function's result with zero, and is for a parameter or for what one points to, a block or a struct:
 
 ```c rejected
 int list_add(struct item *WEAVEC_OWNED_IF(return == 7) it);
@@ -2291,7 +2291,60 @@ int queue_from(FILE *f) {
 
 The function itself is checked for it: with a result that says the block was taken, no path may still hold it.
 
+A function that fills in a struct says it before the `*`. Its caller has nothing to release where it failed:
+
+```c accepted
+struct doc { char *WEAVEC_OWNED title; char *WEAVEC_OWNED body; };
+int doc_open(struct doc WEAVEC_OWNED_IF(return != 0) *d, const char *path);
+void doc_close(struct doc *WEAVEC_DROPS d);
+int doc_check(const char *path) {
+  struct doc d;
+  if (!doc_open(&d, path))
+    return 1;
+  doc_close(&d);
+  return 0;
+}
+```
+
 A function that returns a block declares its result `WEAVEC_OWNED`. A local that receives one, as in `char *p = malloc(n)`, is an owner without saying so.
+
+A struct with a tagged union may own what the union holds. Release it on every path where the tag may say so:
+
+```c rejected
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+struct value parse(const char *s);
+double number_in(const char *s) {
+  struct value v = parse(s);
+  return v.kind == NUMBER ? v.as.number : 0;
+}
+```
+
+```c accepted
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+struct value parse(const char *s);
+double number_in(const char *s) {
+  struct value v = parse(s);
+  if (v.kind == NUMBER)
+    return v.as.number;
+  if (v.kind == TEXT)
+    free(v.as.text);
+  return 0;
+}
+```
 
 A block may also live until the program ends. Say so with `weavec_leak`, which gives a plain pointer that any place may hold:
 
@@ -3506,6 +3559,22 @@ void again(struct bag *b) {
 ```
 
 Pass only the object and an index into it. Or make the parameter for the object `const`, if the function does not change it.
+
+It is the same where the pointer leads into a block that the object owns, such as an element of its array, or its text. If the function lets the array grow, the element is gone before it is read:
+
+```c rejected
+struct longs {
+  long *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  size_t cap;
+};
+void longs_put(struct longs *v, const long *x);
+void put_again(struct longs *v) {
+  if (v->cap > 0)
+    longs_put(v, &v->items[0]);
+}
+```
+
+Give it a copy: `long x = v->items[0]; longs_put(v, &x);`. If the function is in the same file, the compiler sees what it releases, and the rest is accepted. If it is in another and releases nothing of `*v`, declare the parameter `WEAVEC_PRESERVES`.
 
 A function in the same file that only compares the other pointer, or stores it in a member, does not read through it, and is given both:
 

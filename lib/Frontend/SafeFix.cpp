@@ -1797,9 +1797,9 @@ struct FixPlanner::Impl {
   /// What a declaration reads as with the insertions at it: the note's
   /// text.
   std::string textOf(const clang::Expr *expression) const {
-    return clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(
-                                           expression->getSourceRange()),
-                                       sources, ast.getLangOpts())
+    return sourceText(clang::CharSourceRange::getTokenRange(
+                          expression->getSourceRange()),
+                      sources, ast.getLangOpts())
         .str();
   }
 
@@ -2453,6 +2453,58 @@ struct FixPlanner::Impl {
   //===--------------------------------------------------------------------===//
 
   using Slot = std::pair<const clang::Decl *, unsigned>;
+  /// The links to a node of its own kind that a node has, `next` and `prev`;
+  /// none for a list that is linked one way.
+  [[nodiscard]] llvm::SmallVector<const clang::FieldDecl *, 4>
+  linksOf(clang::QualType node) const {
+    llvm::SmallVector<const clang::FieldDecl *, 4> links;
+    const clang::RecordDecl *record =
+        node.isNull() ? nullptr : node->getAsRecordDecl();
+    record = record == nullptr ? nullptr : record->getDefinition();
+    if (record != nullptr)
+      for (const clang::FieldDecl *field : record->fields())
+        if (field->getType()->isPointerType() &&
+            clang::ASTContext::hasSameUnqualifiedType(
+                field->getType()->getPointeeType(),
+                ast.getCanonicalTagType(record)))
+          links.push_back(field);
+    if (links.size() < 2)
+      links.clear();
+    return links;
+  }
+
+  /// Whether the name of a link says that it leads back.
+  [[nodiscard]] static bool leadsBack(const clang::FieldDecl &link) {
+    const llvm::StringRef name = link.getName();
+    return name.contains_insensitive("prev") ||
+           name.contains_insensitive("parent") ||
+           name.contains_insensitive("back") ||
+           name.contains_insensitive("blink") || name.equals_insensitive("up");
+  }
+
+  /// Of those, the one that owns the next node: the only one that does not lead
+  /// back; null where the program says another, and for a tree.
+  [[nodiscard]] const clang::FieldDecl *
+  ownerLinkOf(clang::QualType node) const {
+    const clang::FieldDecl *found = nullptr;
+    for (const clang::FieldDecl *link : linksOf(node)) {
+      const bool said =
+          hasAnnotation(annotationsOf(link->getType(), ast), OwnedAnnotation);
+      if (leadsBack(*link) ? said : found != nullptr)
+        return nullptr;
+      if (!leadsBack(*link))
+        found = link;
+    }
+    return found;
+  }
+
+  /// What the pointers at `slot` point to; null for what is no pointer.
+  [[nodiscard]] static clang::QualType nodeAt(const Slot &slot) {
+    const clang::QualType type = behind(slot.first, slot.second);
+    return type.isNull() || !type->isPointerType() ? clang::QualType()
+                                                   : type->getPointeeType();
+  }
+
   /// What the unit shows of a place that holds a block.
   struct Holder {
     /// Its block is released, given to an owner or returned.
@@ -2465,6 +2517,9 @@ struct FixPlanner::Impl {
     std::set<const clang::FunctionDecl *> returned;
     std::set<Slot> before;
     std::set<Slot> rivals;
+    /// Of an end of a list that is linked both ways: the links by which nodes
+    /// come to it and go (`n->next = l->head;`, `l->tail = n->prev;`).
+    std::set<const clang::FieldDecl *> by;
   };
   std::optional<std::map<Slot, Holder>> holders;
 
@@ -2930,8 +2985,19 @@ struct FixPlanner::Impl {
           all[store.to].returned.insert(function->getCanonicalDecl());
         from(store.value, [&](const Slot &slot) {
           const auto *local = llvm::dyn_cast<clang::VarDecl>(slot.first);
-          if (local == nullptr || !local->isLocalVarDeclOrParm())
-            all[store.to].before.insert(slot);
+          if (local != nullptr && local->isLocalVarDeclOrParm())
+            return;
+          all[store.to].before.insert(slot);
+          for (const auto &[end, link] :
+               {std::pair(store.to, slot), std::pair(slot, store.to)})
+            if (const auto *field =
+                    llvm::dyn_cast<clang::FieldDecl>(link.first);
+                field != nullptr && link.second == 0) {
+              const auto links = linksOf(nodeAt(end));
+              if (llvm::is_contained(links, field) &&
+                  !llvm::is_contained(links, end.first))
+                all[end].by.insert(field);
+            }
         });
       }
       // A local that goes along a member goes along what it starts from too.
@@ -2963,10 +3029,9 @@ struct FixPlanner::Impl {
       }
       const clang::ParentMap &map = parents(function);
       const auto text = [&](const clang::Expr *e) {
-        return clang::Lexer::getSourceText(
-                   clang::CharSourceRange::getTokenRange(
-                       e->IgnoreParenCasts()->getSourceRange()),
-                   sources, ast.getLangOpts())
+        return sourceText(clang::CharSourceRange::getTokenRange(
+                              e->IgnoreParenCasts()->getSourceRange()),
+                          sources, ast.getLangOpts())
             .str();
       };
       const auto baseOf = [&](const clang::Expr *at) {
@@ -3054,6 +3119,35 @@ struct FixPlanner::Impl {
     return refers(slot) ? std::optional(Standing::Reference) : std::nullopt;
   }
 
+  /// Of the ends of a list that is linked both ways, of which `slot` is one,
+  /// the one that the link `link`, which owns, leads from; none if the unit
+  /// does not show which it is.
+  std::optional<Slot> ownerEnd(const Slot &slot, const clang::FieldDecl &link) {
+    const std::map<Slot, Holder> &all = holding();
+    const auto links = linksOf(nodeAt(slot));
+    const auto found = all.find(slot);
+    if (found == all.end() || llvm::is_contained(links, slot.first))
+      return std::nullopt;
+    // (`by` may show nothing of the first, where none is taken from it.)
+    const auto refers = [&](const Holder &end) {
+      return !end.by.empty() && !end.by.contains(&link);
+    };
+    if (!refers(found->second) && !found->second.by.empty())
+      return slot;
+    std::optional<Slot> other;
+    bool any = false;
+    for (const Slot &rival : found->second.rivals) {
+      if (llvm::is_contained(links, rival.first))
+        continue;
+      any = true;
+      if (!refers(all.at(rival)))
+        other = rival;
+    }
+    if (refers(found->second))
+      return other;
+    return any && !other ? std::optional(slot) : std::nullopt;
+  }
+
   Standing standing(const Owner &owner, std::string &others) {
     const std::map<Slot, Holder> &all = holding();
     if (const std::optional<Standing> shares = standingOfShare(owner))
@@ -3080,6 +3174,16 @@ struct FixPlanner::Impl {
       return std::tuple(says(each, OwnedAnnotation), holder.taken,
                         holder.walked);
     };
+    // A list that is linked both ways: the end that its owner link leads to
+    // owns the nodes, whichever end they are taken from.
+    if (const clang::FieldDecl *link = ownerLinkOf(nodeAt(found->first))) {
+      if (found->first.first == link)
+        return Standing::Owner;
+      if (llvm::is_contained(linksOf(nodeAt(found->first)), found->first.first))
+        return Standing::Reference;
+      if (const std::optional<Slot> end = ownerEnd(found->first, *link))
+        return *end == found->first ? Standing::Owner : Standing::Reference;
+    }
     const auto own = rank(found->first, found->second);
     Standing result = Standing::Owner;
     std::set<std::string> names;
@@ -3574,7 +3678,8 @@ struct FixPlanner::Impl {
       for (const clang::VarDecl *local : reached.locals)
         found.push_back({.declaration = local});
     std::vector<Planned> planned;
-    for (const Owner &owner : found) {
+    for (std::size_t i = 0; i < found.size(); ++i) {
+      const Owner owner = found[i];
       const clang::QualType type = behind(owner.declaration, owner.depth);
       if (isLibrary(*pattern(owner.declaration)) || type.isNull() ||
           !type->isPointerType() || type->isFunctionPointerType() ||
@@ -3590,8 +3695,20 @@ struct FixPlanner::Impl {
           (owner.depth != 0 ||
            !llvm::isa<clang::FunctionDecl>(owner.declaration))) {
         const Standing stands = standing(owner, others);
-        if (stands == Standing::Reference)
+        if (stands == Standing::Reference) {
+          // (`free(l->tail)`: what owns it is the other end.)
+          const Slot slot{pattern(owner.declaration), owner.depth};
+          const clang::FieldDecl *link = ownerLinkOf(nodeAt(slot));
+          if (const auto end =
+                  link == nullptr ? std::nullopt : ownerEnd(slot, *link);
+              end && *end != slot)
+            for (const Owner &each :
+                 {Owner{.declaration = end->first, .depth = end->second},
+                  Owner{.declaration = link}})
+              if (!llvm::is_contained(found, each))
+                found.push_back(each);
           continue;
+        }
         if (stands == Standing::Unknown) {
           planned.push_back(
               choice(owner.declaration, "owned" + std::string(owner.depth, '*'),
@@ -3821,14 +3938,19 @@ struct FixPlanner::Impl {
       return planned;
     case Want::Kind::Says:
       subject(want.declaration);
-      if (auto each =
-              plan(want.declaration,
-                   {.kind = want.annotation == "WEAVEC_LOCKED" ? "locked"
-                                                               : "unshared",
-                    .name = "",
-                    .parameter = -1},
-                   "likely", "calls", want.description))
-        planned.push_back(std::move(*each));
+      // (It says so already, and that is not enough.)
+      if (const bool locked = want.annotation == "WEAVEC_LOCKED";
+          !hasAnnotation(
+              annotationsOf(
+                  llvm::cast<clang::ValueDecl>(want.declaration)->getType(),
+                  ast),
+              locked ? LockedAnnotation : UnsharedAnnotation))
+        if (auto each = plan(want.declaration,
+                             {.kind = locked ? "locked" : "unshared",
+                              .name = "",
+                              .parameter = -1},
+                             "likely", "calls", want.description))
+          planned.push_back(std::move(*each));
       return planned;
     case Want::Kind::Drops: {
       const auto *call =
@@ -3880,6 +4002,7 @@ struct FixPlanner::Impl {
     range = sources.getExpansionRange(range);
     if (range.isInvalid() || range.getBegin().isMacroID())
       return std::nullopt;
+    range = balanced(range, sources, ast.getLangOpts());
     const clang::SourceLocation begin = range.getBegin();
     const clang::SourceLocation end =
         range.isTokenRange()
@@ -3934,16 +4057,25 @@ struct FixPlanner::Impl {
       const clang::SourceLocation spelled = sources.getFileLoc(at);
       if (spelled.isInvalid())
         return std::nullopt;
-      planned.insertions.emplace_back(spelled, text);
+      // (`(free(p));`: a statement goes before the parenthesis.)
+      const llvm::StringRef statement = llvm::StringRef(text).trim();
+      planned.insertions.emplace_back(statement.ends_with(";") ||
+                                              statement.starts_with("if (")
+                                          ? beforeParentheses(spelled, sources)
+                                          : spelled,
+                                      text);
     }
     std::string removed;
     if (want.removal.isValid()) {
+      // (In a macro's body it is not what this file says, and an argument may
+      // be used more than once.)
+      if (want.removal.getBegin().isMacroID() ||
+          want.removal.getEnd().isMacroID())
+        return std::nullopt;
       const clang::CharSourceRange range =
-          sources.getExpansionRange(want.removal);
+          balanced(want.removal, sources, ast.getLangOpts());
       bool invalid = false;
-      removed = clang::Lexer::getSourceText(range, sources, ast.getLangOpts(),
-                                            &invalid)
-                    .str();
+      removed = sourceText(range, sources, ast.getLangOpts(), &invalid).str();
       if (invalid || removed.empty())
         return std::nullopt;
       planned.removals.push_back(clang::CharSourceRange::getCharRange(
@@ -4524,9 +4656,13 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
     planned = impl->wanted(taken->want, function, error.subjects);
     if (planned.empty() && taken->want.otherwise != nullptr)
       planned = impl->wanted(*taken->want.otherwise, function, error.subjects);
-    if (taken->want.also != nullptr)
-      llvm::append_range(
-          planned, impl->wanted(*taken->want.also, function, error.subjects));
+    if (const Want *also = taken->want.also.get()) {
+      std::vector<Planned> other =
+          impl->wanted(*also, function, error.subjects);
+      if (other.empty() && also->otherwise != nullptr)
+        other = impl->wanted(*also->otherwise, function, error.subjects);
+      llvm::append_range(planned, std::move(other));
+    }
   } else {
     planned = impl->fromMessage(error, function, error.subjects);
   }

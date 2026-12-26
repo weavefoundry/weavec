@@ -17,6 +17,8 @@ int make(char *WEAVEC_OWNED *out);
 static int first(const int *WEAVEC_COUNTED_BY(n), size_t n);
 void give(char *WEAVEC_OWNED p);
 int unnamed(const int *WEAVEC_COUNTED_BY(n) values, size_t n);
+const char *end_of(const char *WEAVEC_COUNTED_BY(n) text WEAVEC_LIFETIMEBOUND,
+                   size_t n);
 
 void take(char *p) { free(p); }
 void text_clear(struct text *t) {
@@ -54,3 +56,4 @@ int leaks(void) {
   char *c = copy("x");
   return c != NULL; // expected-error {{'c' may still own its block}}
 }
+const char *end_of(const char *t, size_t length) { return t + length; }

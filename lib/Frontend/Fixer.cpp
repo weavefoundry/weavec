@@ -502,6 +502,38 @@ struct Fixer {
     return true;
   }
 
+  /// What the units read, and whether likely fixes are written: what was
+  /// withdrawn rests on both.
+  [[nodiscard]] std::string state() const {
+    std::set<std::string> read;
+    for (const auto &[key, unit] : units)
+      for (const ReadFile &file : unit.files)
+        read.insert(file.path + "\n" + file.hash);
+    return llvm::utohexstr(llvm::xxh3_64bits(llvm::join(read, "\n"))) +
+           (certainOnly ? "-certain" : "-likely");
+  }
+
+  /// What an earlier run in this place took out stays out, unless a file has
+  /// changed since, or it did not write what goes with it.
+  void remember() {
+    const auto earlier = llvm::MemoryBuffer::getFile(work + "/weavec-fix.json");
+    if (!earlier)
+      return;
+    llvm::Expected<llvm::json::Value> last =
+        llvm::json::parse((*earlier)->getBuffer());
+    if (!last)
+      llvm::consumeError(last.takeError());
+    const llvm::json::Object *object = last ? last->getAsObject() : nullptr;
+    const llvm::json::Array *out =
+        object == nullptr ? nullptr : object->getArray("withdrawn");
+    if (out == nullptr || object->getString("state").value_or("") != state())
+      return;
+    for (const llvm::json::Value &each : *out)
+      if (const llvm::json::Object *entry = each.getAsObject())
+        withdrawn[entry->getString("fix").value_or("").str()] =
+            entry->getString("fact").value_or("").str();
+  }
+
   /// The hash the units recorded for `file` matches what is on disk.
   bool unchanged(const std::string &file) {
     if (!load(file))
@@ -1233,21 +1265,6 @@ int runFix(llvm::ArrayRef<const char *> operands,
   std::ignore = llvm::sys::fs::make_absolute(work);
   std::ignore = llvm::sys::fs::create_directories(work);
   fixer.work = work.str().str();
-  // What an earlier run took out stays out.
-  if (auto earlier =
-          llvm::MemoryBuffer::getFile(fixer.work + "/weavec-fix.json")) {
-    llvm::Expected<llvm::json::Value> log =
-        llvm::json::parse((*earlier)->getBuffer());
-    if (!log)
-      llvm::consumeError(log.takeError());
-    const llvm::json::Object *object = log ? log->getAsObject() : nullptr;
-    if (const llvm::json::Array *out =
-            object == nullptr ? nullptr : object->getArray("withdrawn"))
-      for (const llvm::json::Value &each : *out)
-        if (const llvm::json::Object *entry = each.getAsObject())
-          fixer.withdrawn[entry->getString("fix").value_or("").str()] =
-              entry->getString("fact").value_or("").str();
-  }
   // RFC 0059 §8: the project's units, surveyed first.
   std::set<Fixer::Survey> surveys;
   for (const ProjectUnit &unit : project.units) {
@@ -1282,6 +1299,7 @@ int runFix(llvm::ArrayRef<const char *> operands,
     llvm::errs() << "weavec: fix: no ledger to read\n";
     return 1;
   }
+  fixer.remember();
   const std::size_t before = fixer.errors().size();
   const std::size_t foundBefore = fixer.foundBounds().size();
   std::map<std::string, std::string> choices;
@@ -1320,6 +1338,7 @@ int runFix(llvm::ArrayRef<const char *> operands,
                    {.K = "schema", .V = "weavec-fix"},
                    {.K = "version", .V = 1},
                    {.K = "status", .V = status},
+                   {.K = "state", .V = fixer.state()},
                    {.K = "rounds", .V = llvm::json::Array(fixer.log)},
                    {.K = "withdrawn", .V = std::move(withdrawn)},
                    {.K = "choices", .V = std::move(chosen)},

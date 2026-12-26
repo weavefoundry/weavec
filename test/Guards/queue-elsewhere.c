@@ -7,7 +7,7 @@
 // FINE: before
 // FINE-NEXT: after
 // CHECK: before
-// CHECK-NEXT: weavec: owner-leak at {{.*}}queue-elsewhere.c:[[#LINE:]]{{(:27)?}}: 't' is taken out of '*(t)->link.tqe_at', which owns no block
+// CHECK-NEXT: weavec: owner-leak at {{.*}}queue-elsewhere.c:[[#LINE:]]{{(:27)?}}: 't' is taken out of '*t->link.tqe_at', which owns no block
 // TWICE: before
 // TWICE-NEXT: weavec: {{null-dereference|memory-fault}} at
 // TWICE-NOT: after

@@ -104,6 +104,49 @@ struct value value_copy(const struct value *v) {
 }
 ```
 
+A local whose union may own something must be released before the function returns, unless a test of the tag says that nothing is there. A function that releases the struct is the simplest way:
+
+```c rejected owner-leak
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+struct value parse(const char *s);
+
+double number_in(const char *s) {
+  struct value v = parse(s);
+  if (v.kind == NUMBER)
+    return v.as.number;
+  return 0;  // the text is lost
+}
+```
+
+```c accepted
+enum kind { NUMBER, TEXT };
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(NUMBER);
+    char *WEAVEC_OWNED text WEAVEC_WHEN(TEXT);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+struct value parse(const char *s);
+void value_free(struct value *WEAVEC_DROPS v);
+
+double number_in(const char *s) {
+  struct value v = parse(s);
+  double n = v.kind == NUMBER ? v.as.number : 0;
+  value_free(&v);
+  return n;
+}
+```
+
+A function that takes such a struct by value and only reads it declares the parameter `struct value WEAVEC_BORROWED v`.
+
 Copy the whole struct and not the union alone, and do not take the address of a member. If the tag shares its field with other bits, give a mask: `WEAVEC_TAGGED_BY(flags, 0x3f)`. The mask may be a macro of your program. One field may be the tag of several unions of the struct, each with its own mask.
 
 A union with no tag can still be read as any member that holds no pointer, as you would to see the bits of a `float`.

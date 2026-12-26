@@ -267,7 +267,7 @@ std::optional<unsigned> resultsIf(llvm::StringRef condition,
 
 std::optional<unsigned> ownedIf(clang::QualType type,
                                 const clang::ASTContext &ast) {
-  if (!type->isPointerType())
+  if (!type->isPointerType() && !type->isRecordType())
     return std::nullopt;
   for (const TypeAnnotation &annotation : annotationsOf(type, ast))
     if (annotation.name == OwnedAnnotation && !annotation.argument.empty())
@@ -732,11 +732,41 @@ static const clang::VarDecl *variableNamed(const clang::Expr &lvalue) {
                           : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
 }
 
+/// The assignments that `statements` are, each of `p->tail = p->head = NULL`.
+template <typename Statements>
+static std::vector<const clang::BinaryOperator *>
+assignmentsOf(const Statements &statements) {
+  std::vector<const clang::BinaryOperator *> all;
+  for (const clang::Stmt *statement : statements) {
+    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+    while (assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+      all.push_back(assign);
+      assign = llvm::dyn_cast<clang::BinaryOperator>(
+          assign->getRHS()->IgnoreParenImpCasts());
+    }
+  }
+  return all;
+}
+
+/// The same of the branch of an `if`; `leaves`, only if it returns.
+static std::vector<const clang::BinaryOperator *>
+assignmentsIn(const clang::Stmt *branch, bool leaves = false) {
+  const auto *list = llvm::dyn_cast<clang::CompoundStmt>(branch);
+  if (list == nullptr)
+    return leaves ? std::vector<const clang::BinaryOperator *>()
+                  : assignmentsOf(llvm::ArrayRef(branch));
+  if (leaves &&
+      (list->body_empty() || !llvm::isa<clang::ReturnStmt>(list->body_back())))
+    return {};
+  return assignmentsOf(list->body());
+}
+
 Replacements::Replacements(const clang::Stmt *body,
                            const clang::ASTContext &ast) {
   using Assigns = llvm::SmallVector<const clang::BinaryOperator *, 8>;
   Assigns passes;
   Assigns stores;
+  Parts parts;
   std::vector<const clang::Stmt *> left;
   if (!ast.getLangOpts().CPlusPlus)
     left.push_back(body);
@@ -751,9 +781,33 @@ Replacements::Replacements(const clang::Stmt *body,
       if (const clang::VarDecl *local =
               variableNamed(*address->getSubExpr()->IgnoreParens()))
         saved[local] = nullptr;
+    if (const auto *test = llvm::dyn_cast<clang::IfStmt>(each);
+        test != nullptr && test->getElse() != nullptr)
+      parts.ways.emplace_back(assignmentsIn(test->getThen()),
+                              assignmentsIn(test->getElse()));
+    if (const auto *list = llvm::dyn_cast<clang::CompoundStmt>(each))
+      for (std::size_t i = 0; i < list->size(); ++i)
+        if (const auto *test =
+                llvm::dyn_cast<clang::IfStmt>(list->body_begin()[i]);
+            test != nullptr && test->getElse() == nullptr)
+          if (auto then = assignmentsIn(test->getThen(), /*leaves=*/true);
+              !then.empty())
+            parts.ways.emplace_back(
+                std::move(then),
+                assignmentsOf(llvm::drop_begin(list->body(), i + 1)));
+    if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(each)) {
+      for (const clang::Decl *declared : declaration->decls())
+        if (const auto *local = llvm::dyn_cast<clang::VarDecl>(declared);
+            local != nullptr && local->hasInit())
+          parts.given.push_back(local->getInit());
+    } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each)) {
+      parts.given.insert(parts.given.end(), call->arg_begin(), call->arg_end());
+    }
     const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
     if (assign == nullptr || assign->getOpcode() != clang::BO_Assign)
       continue;
+    parts.assigns.push_back(assign);
+    parts.given.push_back(assign->getRHS());
     if (const clang::VarDecl *local =
             variableNamed(*assign->getLHS()->IgnoreParens());
         local != nullptr && local->getType()->isPointerType()) {
@@ -821,6 +875,176 @@ Replacements::Replacements(const clang::Stmt *body,
       if (variableRead(*store->getRHS()) == into)
         putting.insert(store);
   }
+  findLast(parts, ast);
+  findFirst(parts, ast);
+}
+
+/// Whether `value` is null, or what `p->head = p->tail = NULL` gives.
+static bool givesNull(const clang::Expr *value, const clang::ASTContext &ast) {
+  while (const auto *inner = llvm::dyn_cast<clang::BinaryOperator>(
+             value->IgnoreParenImpCasts())) {
+    if (inner->getOpcode() != clang::BO_Assign)
+      return false;
+    value = inner->getRHS();
+  }
+  // (It asks for a context that is not `const`, and changes nothing of it.)
+  return value->isNullPointerConstant(
+             const_cast<clang::ASTContext &>(ast), // NOLINT(*-const-cast)
+             clang::Expr::NPC_ValueDependentIsNotNull) !=
+         clang::Expr::NPCK_NotNull;
+}
+
+/// Whether `place`, no local, is an owner.
+static bool ownsPlace(const clang::Expr &place, const clang::ASTContext &ast) {
+  const clang::Expr *bare = place.IgnoreParens();
+  return (!llvm::isa<clang::DeclRefExpr>(bare) ||
+          variableRead(*bare) == nullptr) &&
+         place.getType()->isPointerType() &&
+         hasAnnotation(annotationsOf(place.getType(), ast), OwnedAnnotation);
+}
+
+void Replacements::findFirst(const Parts &parts, const clang::ASTContext &ast) {
+  // What `l->head = l->tail = n` gives.
+  const auto given = [](const clang::BinaryOperator &store) {
+    const clang::Expr *value = store.getRHS();
+    while (const auto *inner = llvm::dyn_cast<clang::BinaryOperator>(
+               value->IgnoreParenImpCasts())) {
+      if (inner->getOpcode() != clang::BO_Assign)
+        break;
+      value = inner->getRHS();
+    }
+    return variableRead(*value);
+  };
+  const auto linkOf = [&](const clang::Expr *place) {
+    const auto *link = llvm::dyn_cast<clang::MemberExpr>(place->IgnoreParens());
+    return link != nullptr && nodeMember(*link) != nullptr &&
+                   ownerLink(*link->getMemberDecl(), ast)
+               ? nodeMember(*link)
+               : nullptr;
+  };
+  // A member of a struct that is no node, or a global.
+  const auto throughOne = [&](const clang::Expr *value) {
+    value = value->IgnoreParenCasts();
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(value))
+      return !clang::ASTContext::hasSameUnqualifiedType(
+          member->getType()->getPointeeType(),
+          member->getBase()->getType()->isPointerType()
+              ? member->getBase()->getType()->getPointeeType()
+              : member->getBase()->getType());
+    return llvm::isa<clang::DeclRefExpr>(value) &&
+           variableRead(*value) == nullptr;
+  };
+  const auto look = [&](const Parts::Way &after, const Parts::Way &start) {
+    const auto link = llvm::find_if(after, [&](const auto *store) {
+      const clang::MemberExpr *in = linkOf(store->getLHS());
+      if (in == nullptr)
+        return false;
+      // (`l->tail->next`, or of a local that is `l->tail`: a `prev` that walks
+      // the list is null where the list says so.)
+      const clang::VarDecl *local = variableRead(*in->getBase());
+      if (local == nullptr)
+        return true;
+      const clang::Expr *tail = savedIn(*local);
+      return tail != nullptr && throughOne(tail);
+    });
+    const clang::VarDecl *node = link == after.end() ? nullptr : given(**link);
+    if (node == nullptr)
+      return;
+    for (const clang::BinaryOperator *store : start)
+      if (ownsPlace(*store->getLHS(), ast) &&
+          linkOf(store->getLHS()) == nullptr && given(*store) == node)
+        firsts.insert(store);
+  };
+  for (const auto &[one, other] : parts.ways) {
+    look(one, other);
+    look(other, one);
+  }
+}
+
+void Replacements::findLast(const Parts &parts, const clang::ASTContext &ast) {
+  // `n->prev`, of a local `n`: no owner, and of the type that `n` has.
+  const auto backOf = [&](clang::Expr *value) -> clang::MemberExpr * {
+    auto *member = llvm::dyn_cast<clang::MemberExpr>(throughCasts(value));
+    clang::MemberExpr *in = member == nullptr ? nullptr : nodeMember(*member);
+    const auto *node = in == nullptr
+                           ? nullptr
+                           : llvm::dyn_cast<clang::DeclRefExpr>(
+                                 in->getBase()->IgnoreParenImpCasts());
+    const clang::VarDecl *local =
+        node == nullptr ? nullptr : variableRead(*node);
+    if (local == nullptr || !member->getType()->isPointerType() ||
+        ownerLink(*member->getMemberDecl(), ast) ||
+        !clang::ASTContext::hasSameUnqualifiedType(
+            member->getType()->getPointeeType(),
+            local->getType()->getPointeeType()))
+      return nullptr;
+    return in;
+  };
+  const auto same = [&](const clang::Expr *a, const clang::Expr *b) {
+    llvm::FoldingSetNodeID one;
+    llvm::FoldingSetNodeID other;
+    a->IgnoreParenImpCasts()->Profile(one, ast, /*Canonical=*/true);
+    b->IgnoreParenImpCasts()->Profile(other, ast, /*Canonical=*/true);
+    return one == other;
+  };
+  // The node whose `prev` a pointer is: `n->prev`, `prev`, or `p->tail`, which
+  // was given one of them.
+  const auto before = [&](clang::Expr *pointer) -> clang::MemberExpr * {
+    const auto direct = [&](clang::Expr *value) {
+      clang::MemberExpr *back = backOf(value);
+      if (const clang::VarDecl *local =
+              back == nullptr ? variableRead(*value) : nullptr)
+        if (clang::Expr *first = savedIn(*local))
+          back = backOf(first);
+      return back;
+    };
+    if (clang::MemberExpr *back = direct(pointer))
+      return back;
+    if (!llvm::isa<clang::MemberExpr>(pointer->IgnoreParenImpCasts()))
+      return nullptr;
+    for (const clang::BinaryOperator *assign : parts.assigns)
+      if (same(assign->getLHS(), pointer))
+        if (clang::MemberExpr *back = direct(assign->getRHS()))
+          return back;
+    return nullptr;
+  };
+  for (const clang::BinaryOperator *assign : parts.assigns) {
+    clang::Expr *place = assign->getLHS()->IgnoreParens();
+    if (!ownsPlace(*place, ast) || !givesNull(assign->getRHS(), ast))
+      continue;
+    // `n->prev->next = NULL;`
+    clang::MemberExpr *node = nullptr;
+    if (auto *link = llvm::dyn_cast<clang::MemberExpr>(place)) {
+      const clang::MemberExpr *in = nodeMember(*link);
+      if (in != nullptr && ownerLink(*link->getMemberDecl(), ast))
+        node = before(in->getBase());
+    }
+    // (`next = n->prev->next; n->prev->next = NULL;`: it was moved.)
+    if (node == nullptr || llvm::any_of(parts.given, [&](const auto *value) {
+          return same(value->IgnoreParenCasts(), place);
+        }))
+      continue;
+    closing.try_emplace(assign, node);
+    ends.insert(variableRead(*node->getBase()));
+  }
+  // `else l->head = NULL;`: that one was the first too.
+  const auto look = [&](const Parts::Way &one, const Parts::Way &other) {
+    const auto found = llvm::find_if(
+        one, [&](const auto *store) { return closing.contains(store); });
+    if (found == one.end())
+      return;
+    clang::MemberExpr *node = closing.lookup(*found);
+    for (const clang::BinaryOperator *store : other)
+      if (ownsPlace(*store->getLHS(), ast) && givesNull(store->getRHS(), ast) &&
+          clang::ASTContext::hasSameUnqualifiedType(
+              store->getLHS()->getType()->getPointeeType(),
+              node->getBase()->getType()->getPointeeType()))
+        closing.try_emplace(store, node);
+  };
+  for (const auto &[one, other] : parts.ways) {
+    look(one, other);
+    look(other, one);
+  }
 }
 
 clang::Expr *Replacements::savedIn(const clang::VarDecl &local) const {
@@ -836,6 +1060,8 @@ clang::Expr *Replacements::savedIn(const clang::VarDecl &local) const {
 clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
                               const Replacements &replaced,
                               const clang::ASTContext &ast) {
+  if (clang::MemberExpr *back = replaced.lastOf(assign))
+    return back;
   if (replaced.passesOn(assign))
     return nullptr;
   clang::Expr *value = throughCasts(assign.getRHS());
@@ -970,9 +1196,8 @@ linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast) {
       !record->isUnion())
     eachLink(*record->getDefinition(), *record->getDefinition(), 0, "", ast,
              LinkDepth,
-             [&](const clang::FieldDecl &field, std::uint64_t, std::string) {
-               links.push_back(&field);
-             });
+             [&](const clang::FieldDecl &field, std::uint64_t,
+                 const std::string &) { links.push_back(&field); });
   return links;
 }
 
@@ -1141,16 +1366,20 @@ checkConditions(clang::QualType type, clang::SourceLocation at,
         checkConditions(parameter, at, ast, report, &returned);
       return;
     }
-    if (!type->isPointerType())
+    // RFC 0063 amendment 1: a struct that a parameter points to.
+    const bool record = type->isRecordType();
+    if (!type->isPointerType() && !record)
       return;
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
       if (annotation.name != OwnedAnnotation || annotation.argument.empty())
         continue;
-      if (result == nullptr || depth > 1)
+      if (result == nullptr || depth > 1 || (record && depth == 0))
         report(at, rule::BadAnnotation,
                "WEAVEC_OWNED_IF says when a function takes or leaves a "
                "block, and is for a parameter or what one points to",
-               "write 'WEAVEC_OWNED' here");
+               record ? "a struct is passed with what it owns: say "
+                        "'WEAVEC_BORROWED' if the function only reads it"
+                      : "write 'WEAVEC_OWNED' here");
       else if (!(*result)->isScalarType())
         report(at, rule::BadAnnotation,
                "WEAVEC_OWNED_IF is over a result that is a number or a "
@@ -1165,6 +1394,8 @@ checkConditions(clang::QualType type, clang::SourceLocation at,
                "NULL', 'return < 0', or 'return' alone; the other results "
                "are not told apart");
     }
+    if (record)
+      return;
     type = type->getPointeeType();
   }
 }
@@ -2670,7 +2901,10 @@ public:
                                    BorrowedAnnotation)) ||
                     element->getType()->isRecordType()))
         continue;
-      storesBorrowed(element, element->getExprLoc(), local ? field : nullptr);
+      storesBorrowed(element, element->getExprLoc(),
+                     local && !leavesLocals(*list) && !leavesLocals(*visited)
+                         ? field
+                         : nullptr);
     }
     return true;
   }
@@ -3750,6 +3984,33 @@ private:
         return true;
       const auto *next = parents[0].get<clang::InitListExpr>();
       if (next == nullptr)
+        return false;
+      current = next;
+    }
+    return false;
+  }
+
+  /// Whether `list` makes a struct in place that is stored at once in memory
+  /// that is no local's: `*n = (struct node){.parent = parent};`. A member that
+  /// borrows would be no use to it.
+  bool leavesLocals(const clang::Expr &list) const {
+    const clang::Expr *current = &list;
+    for (unsigned depth = 0; depth < 12; ++depth) {
+      const auto above = ast.getParents(*current);
+      const auto *next = above.empty() ? nullptr : above[0].get<clang::Expr>();
+      if (next == nullptr)
+        return false;
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next)) {
+        const auto *variable = assign->getOpcode() == clang::BO_Assign &&
+                                       assign->getRHS() == current
+                                   ? llvm::dyn_cast<clang::DeclRefExpr>(
+                                         assign->getLHS()->IgnoreParens())
+                                   : nullptr;
+        return variable == nullptr && assign->getRHS() == current &&
+               localField(assign->getLHS()) == nullptr;
+      }
+      if (!llvm::isa<clang::InitListExpr, clang::CompoundLiteralExpr,
+                     clang::CastExpr, clang::ParenExpr>(next))
         return false;
       current = next;
     }
@@ -5370,7 +5631,7 @@ private:
 
   std::string text(const clang::Expr *expression) const {
     const clang::SourceManager &sources = ast.getSourceManager();
-    const llvm::StringRef spelled = clang::Lexer::getSourceText(
+    const llvm::StringRef spelled = sourceText(
         clang::CharSourceRange::getTokenRange(expression->getSourceRange()),
         sources, ast.getLangOpts());
     if (!spelled.empty() && spelled.size() <= 48)
@@ -5933,7 +6194,8 @@ private:
   }
 
   /// The call `expression` is directly an argument of (through parentheses
-  /// and implicit conversions), and the argument's index.
+  /// and implicit conversions, or as an arm of a `?:`), and the argument's
+  /// index.
   std::pair<const clang::CallExpr *, unsigned>
   argumentOf(const clang::Expr &expression) const {
     const clang::Expr *current = &expression;
@@ -5948,8 +6210,13 @@ private:
         return {nullptr, 0};
       }
       const auto *next = parents[0].get<clang::Expr>();
-      if (next == nullptr || !(llvm::isa<clang::ParenExpr>(next) ||
-                               llvm::isa<clang::ImplicitCastExpr>(next)))
+      const auto *either =
+          llvm::dyn_cast_or_null<clang::ConditionalOperator>(next);
+      const bool same =
+          llvm::isa_and_nonnull<clang::ParenExpr, clang::ImplicitCastExpr>(
+              next) ||
+          (either != nullptr && either->getCond() != current);
+      if (!same)
         return {nullptr, 0};
       current = next;
     }
@@ -6492,6 +6759,7 @@ public:
     if (auto *function = llvm::dyn_cast<clang::FunctionDecl>(&declaration)) {
       // RFC 0057 §3.1: before the code of any function that follows.
       adoptContract(*function);
+      dropParentheses(*function);
       inheritAnnotations(*function);
       markPlaced(*function);
       markTypes(*function);

@@ -22,11 +22,13 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
 namespace clang {
 class ASTContext;
+class BinaryOperator;
 class Expr;
 class FieldDecl;
 class Stmt;
@@ -36,10 +38,12 @@ class VarDecl;
 namespace weavec::frontend {
 
 /// What the tests and the assignments on a path say: the answers of the tests
-/// that the function makes again, and the numbers that its flags hold.
+/// that the function makes again, the numbers that its flags hold, and those
+/// that a `?:`, a `&&` or a `||` which is tested has.
 struct PathFacts {
   std::map<unsigned, bool> tests;
   std::map<const clang::VarDecl *, std::int64_t> flags;
+  std::map<const clang::Expr *, std::int64_t> choices;
   bool operator==(const PathFacts &) const = default;
 };
 
@@ -57,6 +61,17 @@ public:
   /// Reads the branches of `graph`; whether two of them may depend on each
   /// other.
   bool find(const clang::CFG &graph);
+
+  /// Keeps no answers of tests, for a function that asks too much; whether
+  /// something is left that tells paths apart.
+  bool onlyFlags() {
+    answers = false;
+    return !flags.empty() || !arms.empty();
+  }
+
+  /// Forgets what nothing asks for from the start of `block` on: paths that
+  /// differ in nothing else are one.
+  void prune(PathFacts &facts, const clang::CFGBlock &block) const;
 
   /// The branch on `condition` went the way `truth`: false if the path cannot.
   bool decide(PathFacts &facts, const clang::Expr &condition, bool truth) const;
@@ -93,8 +108,14 @@ private:
   /// What `expression` reads; false if it does more than read.
   bool reads(const clang::Stmt &expression, Test &out) const;
   [[nodiscard]] const clang::VarDecl *flagOf(const clang::Expr &value) const;
+  /// `value` is tested, or given to a flag: what tells which arm gave it.
+  void noteChoice(const clang::Expr *value);
+  void noteSides(const clang::Expr *side, const clang::BinaryOperator &of);
   void stored(PathFacts &facts, const clang::Expr &target,
               const clang::Expr *value) const;
+
+  /// What the blocks of `graph` still ask for.
+  void findAsked(const clang::CFG &graph);
 
   const clang::ASTContext &ast;
   std::function<bool(const clang::VarDecl *)> addressed;
@@ -102,6 +123,20 @@ private:
   std::map<llvm::FoldingSetNodeID, unsigned> indices;
   std::vector<Test> known;
   llvm::SmallPtrSet<const clang::VarDecl *, 4> flags;
+  /// The arms of a `?:`, and the right side of a `&&` or `||`, that are
+  /// constants, and which it is the value of then.
+  std::map<const clang::Expr *, std::pair<const clang::Expr *, std::int64_t>>
+      arms;
+  /// The tests on the left of a `||` (`&&`) that make it true (false).
+  std::map<const clang::Expr *, const clang::BinaryOperator *> sides;
+  bool answers = true;
+  /// By the block: the tests and the flags that are asked for from there on,
+  /// before what they read may have changed.
+  struct Asked {
+    std::set<unsigned> tests;
+    std::set<const clang::VarDecl *> flags;
+  };
+  std::vector<Asked> asked;
 };
 
 } // namespace weavec::frontend

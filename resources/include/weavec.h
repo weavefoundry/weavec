@@ -185,6 +185,11 @@
  *   int list_add(struct list *l, struct item *WEAVEC_OWNED_IF(return == 0) i);
  *   int read_file(const char *path, char *WEAVEC_OWNED_IF(return == 0) *out);
  *
+ * On a struct that a parameter points to: the function leaves what it owns in
+ * the struct if the condition holds, and nothing if not.
+ *
+ *   int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p);
+ *
  * The condition is `return`, `!return`, or `return` compared with 0, NULL,
  * true, false or an enumerator that is zero. The body is checked against it,
  * and each caller tests the result.

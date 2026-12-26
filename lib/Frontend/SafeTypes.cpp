@@ -1064,7 +1064,7 @@ void TypeMarks::Rewrite::undo() const {
 /// variable's or a member's name otherwise.
 static std::string arrivalText(const clang::Expr &expression,
                                const clang::ASTContext &ast) {
-  const llvm::StringRef spelled = clang::Lexer::getSourceText(
+  const llvm::StringRef spelled = sourceText(
       clang::CharSourceRange::getTokenRange(expression.getSourceRange()),
       ast.getSourceManager(), ast.getLangOpts());
   if (!spelled.empty() && spelled.size() <= 48 && !spelled.contains('\n'))
@@ -1351,6 +1351,39 @@ void TypeMarks::compare(const clang::Expr &member) {
     unit.startedLinks[link->second].compared = true;
 }
 
+void TypeMarks::before(clang::BinaryOperator &assign, clang::Expr &compared) {
+  clang::Expr *value = assign.getRHS();
+  auto *both = clang::BinaryOperator::Create(
+      ast, &compared, value, clang::BO_Comma, value->getType(),
+      clang::VK_PRValue, clang::OK_Ordinary, value->getExprLoc(),
+      clang::FPOptionsOverride());
+  rewritten.insert(&compared);
+  rewritten.insert(both);
+  rewrites.push_back({.node = nullptr,
+                      .original = value,
+                      .replacement = both,
+                      .slot = &*std::next(assign.child_begin())});
+  rewrites.back().apply();
+}
+
+void TypeMarks::startsList(clang::BinaryOperator &assign) {
+  clang::Expr *place = assign.getLHS();
+  const std::uint64_t index = unit.startedLinks.size();
+  if (place->HasSideEffects(ast) || !links.try_emplace(&assign, index).second)
+    return;
+  std::string text;
+  llvm::raw_string_ostream stream(text);
+  place->IgnoreParens()->printPretty(stream, nullptr, ast.getPrintingPolicy());
+  unit.startedLinks.push_back({.member = text, .offset = 0, .released = {}});
+  const clang::SourceLocation at = assign.getRHS()->getExprLoc();
+  auto *address = clang::UnaryOperator::Create(
+      ast, place, clang::UO_AddrOf, ast.getPointerType(place->getType()),
+      clang::VK_PRValue, clang::OK_Ordinary, at, false,
+      clang::FPOptionsOverride());
+  rewritten.insert(address);
+  before(assign, *call(StartsMarker, address, index, at));
+}
+
 void TypeMarks::unlinks(clang::BinaryOperator &assign,
                         clang::MemberExpr &link) {
   if (assign.getLHS()->HasSideEffects(ast) ||
@@ -1368,9 +1401,9 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
   unit.unlinked.push_back(
       {.place = written(*assign.getLHS()->IgnoreParens()),
        .node = written(*expression->IgnoreParenImpCasts())});
-  if (llvm::isa<clang::DeclRefExpr>(assign.getRHS()->IgnoreParenCasts())) {
-    // `next = n->next; … l->head = next;`: `l->head = (mark(n), next);`.
-    slot = &*std::next(assign.child_begin());
+  if (!llvm::isa<clang::MemberExpr>(assign.getRHS()->IgnoreParenCasts())) {
+    // `next = n->next; … l->head = next;`: `l->head = (mark(n), next);`, and
+    // `n->prev->next = NULL;` as well.
     auto *node =
         llvm::cast<clang::DeclRefExpr>(expression->IgnoreParenImpCasts());
     const clang::SourceLocation at = assign.getRHS()->getExprLoc();
@@ -1382,20 +1415,10 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
         clang::VK_PRValue, clang::FPOptionsOverride());
     clang::Expr *compared =
         call(UnlinksMarker, value, index, at, assign.getLHS());
-    auto *both = clang::BinaryOperator::Create(
-        ast, compared, assign.getRHS(), clang::BO_Comma,
-        assign.getRHS()->getType(), clang::VK_PRValue, clang::OK_Ordinary, at,
-        clang::FPOptionsOverride());
     for (const clang::Expr *made : {static_cast<const clang::Expr *>(named),
-                                    static_cast<const clang::Expr *>(value),
-                                    static_cast<const clang::Expr *>(compared),
-                                    static_cast<const clang::Expr *>(both)})
+                                    static_cast<const clang::Expr *>(value)})
       rewritten.insert(made);
-    rewrites.push_back({.node = nullptr,
-                        .original = assign.getRHS(),
-                        .replacement = both,
-                        .slot = slot});
-    rewrites.back().apply();
+    before(assign, *compared);
     return;
   }
   rewrites.push_back({.node = nullptr,
@@ -1707,9 +1730,12 @@ public:
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
         marks.takes(op->getRHS());
       // (Before the marks below: the text of the left side is the program's.)
-      if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
+      if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus) {
         if (clang::MemberExpr *link = unlinkedBy(*op, replaced, ast))
           marks.unlinks(*op, *link);
+        else if (replaced.startsList(*op))
+          marks.startsList(*op);
+      }
       // RFC 0058 amendment 23. (A member says itself whether it owns.)
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus &&
           op->getLHS()->getType()->isPointerType() &&
@@ -2224,7 +2250,9 @@ public:
                      voidArguments.lookup(expression));
         continue;
       }
-      if (stepsInMemory(*expression))
+      // (Of `(p++)`, what is in the parentheses, found next.)
+      if (!llvm::isa<clang::ParenExpr>(expression) &&
+          stepsInMemory(*expression))
         steps.push_back({.slot = &child, .local = localIn(*expression)});
       // (An array indexed where it is named is compared with its own
       // bound already, `index-out-of-bounds`, but one Clang takes as
@@ -3353,9 +3381,9 @@ static std::string sourceText(const clang::Expr &expression,
   // is what is written there, not the whole call.)
   const clang::CharSourceRange written = clang::Lexer::makeFileCharRange(
       clang::CharSourceRange::getTokenRange(range), sources, ast.getLangOpts());
-  return clang::Lexer::getSourceText(
-             written.isValid() ? written : sources.getExpansionRange(range),
-             sources, ast.getLangOpts())
+  return sourceText(written.isValid() ? written
+                                      : sources.getExpansionRange(range),
+                    sources, ast.getLangOpts())
       .str();
 }
 
@@ -4131,9 +4159,8 @@ private:
       return;
     const clang::SourceLocation end = semicolon->getEndLoc();
     const std::string text =
-        clang::Lexer::getSourceText(
-            clang::CharSourceRange::getCharRange(begin, end), sources,
-            ast.getLangOpts())
+        sourceText(clang::CharSourceRange::getCharRange(begin, end), sources,
+                   ast.getLangOpts())
             .str();
     // The tag's line goes, with its indentation and its end; it is written
     // again on a line of its own before the member's, indented as that is.

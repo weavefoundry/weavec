@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     char *text = strcmp(argv[2], "whole") == 0 ? argv[1] : getenv("V");
     if (!text)
       return 0;
-    // WHOLE: weavec: bad-cast at {{.*}}cast-arguments.c:25:25: 0x{{[0-9a-f]+}} is not a 'struct pair'
+    // WHOLE: weavec: bad-cast at {{.*}}cast-arguments.c:25:31: 0x{{[0-9a-f]+}} is not a 'struct pair'
     struct pair *p = whole(text);
     printf("%d\n", *p->next);
     return 0;
