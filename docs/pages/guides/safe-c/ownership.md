@@ -661,6 +661,49 @@ void tick(struct tasks *s) {
 }
 ```
 
+### A container by macro
+
+A macro can make one stack, queue or table for each type. Give it the function that releases an element, and name an owning pointer with a `typedef`, which carries `WEAVEC_OWNED` into the macro:
+
+```c accepted
+#include <stdlib.h>
+#include <weavec.h>
+
+#define DECLARE_STACK(name, T, drop)                                 \
+  struct name {                                                      \
+    T *WEAVEC_OWNED WEAVEC_COUNTED_BY(capacity) items;               \
+    size_t count, capacity;                                          \
+  };                                                                 \
+  static int name##_push(struct name *s, T item) {                   \
+    if (s->count == s->capacity) {                                   \
+      size_t capacity = s->capacity ? 2 * s->capacity : 8;           \
+      T *items = realloc(s->items, capacity * sizeof *items);        \
+      if (!items) {                                                  \
+        drop(item);                                                  \
+        return 0;                                                    \
+      }                                                              \
+      s->items = items;                                              \
+      s->capacity = capacity;                                        \
+    }                                                                \
+    s->items[s->count++] = item;                                     \
+    return 1;                                                        \
+  }                                                                  \
+  static void name##_free(struct name *s) {                          \
+    for (size_t i = 0; i < s->count; i++)                            \
+      drop(s->items[i]);                                             \
+    free(s->items);                                                  \
+    *s = (struct name){0};                                           \
+  }
+
+typedef char *WEAVEC_OWNED text;
+static void nothing(int n) { (void)n; }
+
+DECLARE_STACK(texts, text, free)
+DECLARE_STACK(numbers, int, nothing)
+```
+
+`texts_push` takes the block it is given, and `numbers_push` copies a number. A mistake in the macro is reported where the macro is used, with a note at its line.
+
 ### The lists of sys/queue.h
 
 <!-- since 0.26.0 -->

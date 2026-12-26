@@ -738,6 +738,8 @@ public:
                   "a base is converted to a derived class without a check",
                   "'dynamic_cast' checks the object's type; a 'std::variant' "
                   "names the alternatives");
+      else
+        checkDowncast(*cast);
       return true;
     case clang::CK_BitCast:
     case clang::CK_LValueBitCast:
@@ -1069,6 +1071,33 @@ private:
            "value itself, a 'std::shared_ptr<const T>', or a class that locks "
            "its members" +
            own;
+  }
+
+  /// RFC 0053, amendment 112: who gives a function a `Base &` goes by what a
+  /// `Base` owns, and may borrow from the rest of the object it is a part of.
+  void checkDowncast(const clang::CastExpr &cast) {
+    const auto pointee = [](clang::QualType type) {
+      return type->isPointerType() ? type->getPointeeType()
+                                   : type.getNonReferenceType();
+    };
+    const clang::CXXRecordDecl *base =
+        pointee(cast.getSubExpr()->getType())->getAsCXXRecordDecl();
+    const clang::CXXRecordDecl *derived =
+        pointee(cast.getType())->getAsCXXRecordDecl();
+    if (base == nullptr || derived == nullptr || !base->hasDefinition() ||
+        !derived->hasDefinition() ||
+        kinds.tellsDerived(*base->getDefinition(), *derived->getDefinition()))
+      return;
+    const std::string name = base->getNameAsString();
+    const std::string to = derived->getNameAsString();
+    castError(cast.getExprLoc(),
+              "a '" + name + "' is converted to a '" + to +
+                  "', which owns more, and nothing tells a caller that a '" +
+                  name + "' may be one",
+              "give '" + name + "' a virtual destructor, 'virtual ~" + name +
+                  "() = default;': callers then expect any class derived from "
+                  "it; or take a '" +
+                  to + "'");
   }
 
   void castError(clang::SourceLocation at, const std::string &message,

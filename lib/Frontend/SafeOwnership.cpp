@@ -7075,6 +7075,8 @@ private:
           break;
         if (!isOwnerType(block)) {
           ownedTypes(block, found, depth + 1);
+          for (const clang::QualType whole : wholes(block))
+            ownedTypes(whole, found, depth + 1);
           break;
         }
         block = block->getPointeeType();
@@ -7231,7 +7233,7 @@ private:
         const clang::QualType type = parameterType(*call, i);
         if (!type.isNull() && type->isPointerType() &&
             !type->getPointeeType().isConstQualified() &&
-            owns(type->getPointeeType()))
+            ownsAt(type->getPointeeType()))
           changing.push_back(i);
       }
       if (changing.size() == 1 && fixes != nullptr && emit) {
@@ -8588,7 +8590,7 @@ private:
                      (value.kind == Value::Kind::Load && value.place.owner &&
                       value.place.barrier == Barrier::None);
     return (!own && !pointee.isNull() && pointee.isConstQualified() &&
-            owns(pointee)) ||
+            ownsAt(pointee)) ||
            (((value.kind == Value::Kind::Load && value.place.owner) ||
              value.kind == Value::Kind::Address) &&
             value.place.known && value.place.barrier == Barrier::Const);
@@ -8628,7 +8630,7 @@ private:
   [[nodiscard]] bool leadsToResult(const Signature &of, unsigned i) const {
     const clang::QualType type = of.types[i];
     if (type.isNull() || !type->isPointerType() ||
-        !owns(type->getPointeeType()))
+        !ownsAt(type->getPointeeType()))
       return false;
     const clang::RecordDecl *result = of.result->getAsRecordDecl();
     const clang::RecordDecl *given = type->getPointeeType()->getAsRecordDecl();
@@ -8656,7 +8658,7 @@ private:
   [[nodiscard]] bool returnsChanging(clang::QualType type) const {
     return type->isPointerType() && !isOwnerType(type) &&
            !type->getPointeeType().isConstQualified() &&
-           (owns(type->getPointeeType()) || type->isVoidPointerType());
+           (ownsAt(type->getPointeeType()) || type->isVoidPointerType());
   }
 
   /// The argument of `call`, reached through a pointer to `const` here, that
@@ -8722,7 +8724,7 @@ private:
         const clang::QualType type = cast->getType();
         if (!type->isPointerType() ||
             type->getPointeeType().isConstQualified() ||
-            (!type->isVoidPointerType() && !owns(type->getPointeeType()) &&
+            (!type->isVoidPointerType() && !ownsAt(type->getPointeeType()) &&
              !isOwnerType(type)))
           return true;
         at = cast;
@@ -8819,7 +8821,7 @@ private:
                         unsigned) {
       if (taken.isNull() || value == nullptr || !taken->isPointerType() ||
           taken->getPointeeType().isConstQualified() ||
-          (!owns(taken->getPointeeType()) &&
+          (!ownsAt(taken->getPointeeType()) &&
            // (Amendment 143: a handle becomes any pointer again.)
            !taken->isVoidPointerType()))
         return;
@@ -8831,7 +8833,7 @@ private:
       eachValue(value, [&](const clang::Expr *each) {
         const clang::QualType pointee = pointeeGiven(each);
         if (pointee.isNull() || !pointee.isConstQualified() ||
-            (!owns(pointee) && !pointee->isVoidType()) ||
+            (!ownsAt(pointee) && !pointee->isVoidType()) ||
             isOwnerType(stripCasts(each)->getType()) ||
             each->IgnoreParenCasts()->isNullPointerConstant(
                 ast, clang::Expr::NPC_ValueDependentIsNotNull) ||
@@ -10054,7 +10056,7 @@ private:
       return llvm::none_of(call.arguments(), [&](const clang::Expr *argument) {
         const clang::QualType type = argument->getType();
         return type->isFunctionPointerType() ||
-               (type->isPointerType() && owns(pointeeGiven(argument)) &&
+               (type->isPointerType() && ownsAt(pointeeGiven(argument)) &&
                 !type->getPointeeType().isConstQualified());
       });
     const clang::FunctionDecl *definition = definitionOf(call);
@@ -14409,7 +14411,7 @@ private:
                 ? holdsOwners(given)
                 : given->isPointerType() &&
                       !given->getPointeeType().isConstQualified() &&
-                      owns(pointeeGiven(call.getArg(i))))
+                      ownsAt(pointeeGiven(call.getArg(i))))
           return false;
         continue;
       }
@@ -14418,8 +14420,8 @@ private:
         continue;
       if (hasAnnotation(annotationsOf(type, ast), PreservesAnnotation))
         any = true;
-      else if (owns(type->getPointeeType()) ||
-               owns(pointeeGiven(call.getArg(i))))
+      else if (ownsAt(type->getPointeeType()) ||
+               ownsAt(pointeeGiven(call.getArg(i))))
         return false;
     }
     return any;
@@ -14448,6 +14450,19 @@ private:
   [[nodiscard]] bool owns(clang::QualType type) const {
     return !type.isNull() && (isOwnerType(type) || holdsOwners(type));
   }
+  /// RFC 0062 amendment 5: what a pointer to a `pointee` points to, which may
+  /// be a part of a larger struct.
+  [[nodiscard]] bool ownsAt(clang::QualType pointee) const {
+    return owns(pointee) ||
+           llvm::any_of(wholes(pointee),
+                        [&](clang::QualType whole) { return owns(whole); });
+  }
+  [[nodiscard]] llvm::ArrayRef<clang::QualType>
+  wholes(clang::QualType pointee) const {
+    if (!summaries.wholes)
+      summaries.wholes = std::make_shared<const WholeObjects>(ast);
+    return summaries.wholes->of(pointee);
+  }
 
   /// Whether a call may change an owner below argument `index`, which it only
   /// borrows. (Through a `void *` too, amendment 53, which the callee converts
@@ -14460,8 +14475,8 @@ private:
     if (effectOf(call, index) != Effect::Borrow || !type->isPointerType() ||
         type->getPointeeType().isConstQualified())
       return false;
-    if (!owns(type->isVoidPointerType() ? pointeeGiven(call.getArg(index))
-                                        : type->getPointeeType()))
+    if (!ownsAt(type->isVoidPointerType() ? pointeeGiven(call.getArg(index))
+                                          : type->getPointeeType()))
       return false;
     // (The C library changes no owner through what it reads or writes; nor
     // does `printf` through what `%p` prints.)
@@ -15331,7 +15346,7 @@ private:
           reached = ast.getAsArrayType(actual)->getElementType();
         else if (actual->isPointerType())
           reached = actual->getPointeeType();
-        if (!owns(type->getPointeeType()) && !owns(reached))
+        if (!ownsAt(type->getPointeeType()) && !ownsAt(reached))
           continue;
         if (definition != nullptr && i < definition->getNumParams()) {
           OwnerChanges::Given given;
@@ -18134,7 +18149,7 @@ private:
       // (Through a `void *`, what the argument is. Not as a number, which
       // reaches nothing.)
       argument.owners = !call.getArg(i)->getType()->isIntegerType() &&
-                        owns(pointeeGiven(call.getArg(i)));
+                        ownsAt(pointeeGiven(call.getArg(i)));
       // (The address of an owner, for a function that puts another there.)
       argument.changing = argument.effect == Effect::Update ||
                           argument.effect == Effect::Replace ||
@@ -20513,7 +20528,11 @@ private:
     return llvm::any_of(types, [&](const clang::Type *released) {
       if (released->isVoidType() ||
           (released->isCharType() && !holdsOwners(to)) ||
-          holdsType(released, pointee))
+          holdsType(released, pointee) ||
+          llvm::any_of(wholes(clang::QualType(released, 0)),
+                       [&](clang::QualType whole) {
+                         return holdsType(whole.getTypePtr(), pointee);
+                       }))
         return true;
       // (`free(&r->base)` releases the struct that `base` begins.)
       const clang::Type *at = pointee;
@@ -21824,7 +21843,7 @@ private:
       // to may be.)
       if (from != &parameter &&
           (isOwnerType(from->getType()) || !from->getType()->isPointerType() ||
-           owns(from->getType()->getPointeeType())))
+           ownsAt(from->getType()->getPointeeType())))
         continue;
       if (auto broken = release(types, from == &parameter))
         return broken;
@@ -21869,7 +21888,7 @@ private:
       const bool declared =
           hasAnnotation(annotationsOf(type, ast), PreservesAnnotation);
       if (!declared && (fixes == nullptr || !function.isExternallyVisible() ||
-                        !owns(type->getPointeeType())))
+                        !ownsAt(type->getPointeeType())))
         continue;
       const auto broken = breaksUp(*parameter);
       if (!broken) {
@@ -23708,7 +23727,7 @@ private:
                  argument->IgnoreParenCasts()->getType();
              return type->isFunctionPointerType() || type->isFunctionType() ||
                     type->isVoidPointerType() ||
-                    (type->isPointerType() && owns(type->getPointeeType())) ||
+                    (type->isPointerType() && ownsAt(type->getPointeeType())) ||
                     (type->isArrayType() && owns(type));
            });
   }

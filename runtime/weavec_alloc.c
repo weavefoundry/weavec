@@ -3483,6 +3483,17 @@ struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address) {
   return object;
 }
 
+uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t size) {
+  if (__builtin_expect(inArena(address) && slotTypes != NULL, 1)) {
+    const SlotRef ref = slotOf(address);
+    const uint32_t word = wordOf(ref);
+    if (ref.base == address && (word & WeavecRtWordState) == WeavecRtLive &&
+        weavecRtLiveSize(word) == size)
+      return __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+  }
+  return 0;
+}
+
 /*===-- Found bounds (RFC 0056 section 7) ----------------------------------===*/
 
 /* The short path: a live slot with no type, or whose type is the one the

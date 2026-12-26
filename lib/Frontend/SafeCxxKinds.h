@@ -547,7 +547,10 @@ public:
     if (record == nullptr)
       return false;
     record = record->getDefinition();
-    return record == nullptr || !record->hasTrivialDestructor();
+    return record == nullptr || !record->hasTrivialDestructor() ||
+           namedDerived(*record, [&](clang::QualType whole) {
+             return holdsOwners(whole);
+           });
   }
 
   /// An object of `type` owns something that a borrow could be into. (A
@@ -1666,7 +1669,11 @@ public:
       return false;
     // RFC 0053 §6 (D5): a class derived from a polymorphic one may write
     // through what it holds.
-    if (!how.exact && derivable(*record))
+    if (!how.exact && (derivable(*record) ||
+                       namedDerived(*record, [&](clang::QualType whole) {
+                         return writesThrough(whole, depth + 1,
+                                              {.exact = true});
+                       })))
       return true;
     return held(how.owned ? privateWriters : writers, record,
                 [&] { return computeWrites(*record, depth, how.owned); });
@@ -1866,6 +1873,34 @@ public:
         return false;
     }
     return names && !ownsItsOwn(given);
+  }
+
+  /// Whether functions that are given a `base` can tell that it may be a
+  /// `of`, a class derived from it: by its virtual functions, or its name; or
+  /// have no need to, since the rest of an `of` owns nothing that a borrow can
+  /// be into.
+  [[nodiscard]] bool tellsDerived(const clang::CXXRecordDecl &base,
+                                  const clang::CXXRecordDecl &of) {
+    if (base.isPolymorphic() || namedDerived(base, [&](clang::QualType whole) {
+          return related(whole, ast.getCanonicalTagType(&of));
+        }))
+      return true;
+    const auto owns = [&](clang::QualType part) {
+      return lendsParts(part) || switchesAny(part, /*strings=*/true);
+    };
+    return llvm::none_of(of.fields(),
+                         [&](const clang::FieldDecl *field) {
+                           return owns(field->getType());
+                         }) &&
+           llvm::all_of(of.bases(), [&](const clang::CXXBaseSpecifier &each) {
+             const clang::CXXRecordDecl *of =
+                 each.getType()->getAsCXXRecordDecl();
+             return of == nullptr || !of->hasDefinition() ||
+                    declaresSameEntity(of, &base) ||
+                    (of->isDerivedFrom(&base)
+                         ? tellsDerived(base, *of->getDefinition())
+                         : !owns(each.getType()));
+           });
   }
 
   /// Whether an object of type `given` keeps, in a block it owns or in a
@@ -3799,6 +3834,12 @@ private:
     if (record == nullptr || depth > Deepest || erased(type) ||
         (how.all && !how.exact && mayDerive(*record)))
       return false;
+    if (how.all && !how.exact &&
+        namedDerived(*record, [&](clang::QualType whole) {
+          return !pointees(whole, named, seen, depth + 1,
+                           {.exact = true, .all = true, .calls = how.calls});
+        }))
+      return false;
     if (synchronizer(*record) ||
         !seen.insert({record, how.owned ? 1U : 0U}).second)
       return true;
@@ -3967,6 +4008,11 @@ private:
       return true;
     if (!how.exact && mayDerive(*record))
       return true;
+    if (!how.exact && namedDerived(*record, [&](clang::QualType whole) {
+          return search(whole, target, seen, depth + 1,
+                        {.exact = true, .alone = how.alone, .near = how.near});
+        }))
+      return true;
     if (synchronizer(*record) ||
         !seen.insert({record, how.owned ? 1U : 0U}).second ||
         (how.alone && shared(record)) ||
@@ -4074,6 +4120,23 @@ private:
            !record.hasAttr<clang::FinalAttr>();
   }
 
+  /// RFC 0053, amendment 112: whether `holds` of a class that `record`, a
+  /// `Base<Derived>`, names and that is derived from it: its functions convert
+  /// `*this` to that.
+  [[nodiscard]] bool
+  namedDerived(const clang::CXXRecordDecl &record,
+               llvm::function_ref<bool(clang::QualType)> holds) const {
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+    return !asWritten && specialization != nullptr && !isLibrary(record) &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType argument) {
+                          const clang::CXXRecordDecl *of =
+                              argument->getAsCXXRecordDecl();
+                          return of != nullptr && of->hasDefinition() &&
+                                 of->isDerivedFrom(&record) && holds(argument);
+                        });
+  }
   /// RFC 0053, amendment 107: the types of objects are read as they are
   /// written: what a derived class adds is not asked for.
   bool asWritten = false;

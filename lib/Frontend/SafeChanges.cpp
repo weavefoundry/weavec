@@ -328,6 +328,8 @@ private:
   std::map<const clang::FunctionDecl *, Facts> facts;
   std::map<Purpose, std::uint64_t> placed;
   std::map<const void *, Reach> reaches;
+  /// Amendment 5: known once every body is.
+  std::optional<WholeObjects> wholes;
   llvm::SmallPtrSet<const clang::FunctionDecl *, 16> marked;
 
   // Types.
@@ -339,6 +341,25 @@ private:
   struct Seen {
     std::set<std::pair<const clang::RecordDecl *, Path>> records;
   };
+  /// Calls `visit` with `pointee`, and with each struct that what a pointer to
+  /// it points to may be a part of.
+  template <typename VisitT>
+  void eachWhole(clang::QualType pointee, VisitT visit) const {
+    visit(pointee);
+    if (wholes)
+      for (clang::QualType larger : wholes->of(elementOf(pointee, ast))) {
+        if (pointee.isConstQualified())
+          larger.addConst();
+        visit(larger);
+      }
+  }
+  /// `blockTypes` of what a pointer to a `pointee` points to.
+  [[nodiscard]] TypeSet typesAt(clang::QualType pointee) const {
+    TypeSet types;
+    eachWhole(pointee,
+              [&](clang::QualType each) { types.add(blockTypes(each, ast)); });
+    return types;
+  }
   void reachFrom(clang::QualType type, Path path, Reach &out, Seen &seen) const;
   void follow(clang::QualType pointer, Path path, Reach &out, Seen &seen) const;
   const Reach &reachOf(clang::QualType pointee);
@@ -350,7 +371,7 @@ private:
   }
   /// And all that they hold: what ends with them.
   [[nodiscard]] TypeSet treeOf(clang::QualType pointee) {
-    TypeSet tree = blockTypes(pointee, ast);
+    TypeSet tree = typesAt(pointee);
     tree.add(reachOf(pointee.getUnqualifiedType()).below);
     return tree;
   }
@@ -535,21 +556,26 @@ void UnfollowedChanges::Impl::follow(clang::QualType pointer, Path path,
   if (isOwner(pointer)) {
     if (path == Path::Owned) {
       out.owned.bits |= typeBit(pointee, ast);
-      out.below.add(blockTypes(pointee, ast));
-      out.leading.add(leadingTypes(pointee, ast));
+      out.below.add(typesAt(pointee));
+      eachWhole(pointee, [&](clang::QualType each) {
+        out.leading.add(leadingTypes(each, ast));
+      });
     } else if (path == Path::Reference) {
-      out.beyond.add(blockTypes(pointee, ast));
+      out.beyond.add(typesAt(pointee));
     }
-    reachFrom(pointee, path, out, seen);
+    eachWhole(pointee,
+              [&](clang::QualType each) { reachFrom(each, path, out, seen); });
     return;
   }
   if (pointee->isVoidType()) {
     out.beyond.bits = TypeSet::All;
     return;
   }
-  reachFrom(pointee,
-            pointee.isConstQualified() ? Path::Constant : Path::Reference, out,
-            seen);
+  eachWhole(pointee, [&](clang::QualType each) {
+    reachFrom(each,
+              pointee.isConstQualified() ? Path::Constant : Path::Reference,
+              out, seen);
+  });
 }
 
 /// What a callee given a pointer to `pointee` may change.
@@ -558,9 +584,10 @@ const Reach &UnfollowedChanges::Impl::reachOf(clang::QualType pointee) {
   if (added) {
     Seen seen;
     Reach made;
-    reachFrom(pointee,
-              pointee.isConstQualified() ? Path::Constant : Path::Owned, made,
-              seen);
+    eachWhole(pointee, [&](clang::QualType each) {
+      reachFrom(each, pointee.isConstQualified() ? Path::Constant : Path::Owned,
+                made, seen);
+    });
     found->second = made;
   }
   return found->second;
@@ -959,7 +986,7 @@ Change UnfollowedChanges::Impl::callChange(const Body &body,
       if (!pointee.isNull())
         change.at.push_back(
             {.from = originOf(body, argument),
-             .types = library ? blockTypes(pointee, ast) : treeOf(pointee),
+             .types = library ? typesAt(pointee) : treeOf(pointee),
              .blocks = library ? TypeSet{.bits = typeBit(pointee, ast)}
                                : blocksOf(pointee),
              .beyond = {},
@@ -1106,8 +1133,10 @@ std::uint64_t UnfollowedChanges::Impl::keptIn(
       return 0;
     const bool leads =
         pointee->isVoidType() || !leadingTypes(pointee, ast).empty();
-    return (isOwner(type) || !leads ? 0 : typeBit(pointee, ast)) |
-           keptIn(pointee, seen);
+    std::uint64_t all = isOwner(type) || !leads ? 0 : typeBit(pointee, ast);
+    eachWhole(pointee,
+              [&](clang::QualType each) { all |= keptIn(each, seen); });
+    return all;
   }
   const clang::RecordDecl *record = type->getAsRecordDecl();
   if (record == nullptr || isSystems(*record, ast))
@@ -1150,7 +1179,9 @@ bool UnfollowedChanges::Impl::mayKeep(const clang::CallExpr &call,
     if (other == index || into.isNull() || into.isConstQualified())
       return false;
     llvm::SmallPtrSet<const clang::RecordDecl *, 8> seen;
-    return leading.meets({.bits = keptIn(into, seen)});
+    std::uint64_t kept = 0;
+    eachWhole(into, [&](clang::QualType each) { kept |= keptIn(each, seen); });
+    return leading.meets({.bits = kept});
   });
 }
 
@@ -1822,7 +1853,11 @@ bool UnfollowedChanges::Impl::ownerIn(clang::QualType type,
     const bool owner = isOwner(type);
     if (!owned && owner && keyOf(to) == pointee)
       return true;
-    return ownerIn(to, pointee, owned && owner, seen);
+    bool any = false;
+    eachWhole(to, [&](clang::QualType each) {
+      any = any || ownerIn(each, pointee, owned && owner, seen);
+    });
+    return any;
   }
   const clang::RecordDecl *record = type->getAsRecordDecl();
   if (record == nullptr || isSystems(*record, ast))
@@ -1850,9 +1885,13 @@ bool UnfollowedChanges::Impl::mayRead(const clang::CallExpr &call,
     return true;
   return llvm::any_of(llvm::seq(call.getNumArgs()), [&](unsigned i) {
     const clang::QualType given = parameterOf(call, i);
-    return given->isPointerType()
-               ? ownerIn(given->getPointeeType(), pointee, isOwner(given), seen)
-               : given->isRecordType() && ownerIn(given, pointee, false, seen);
+    if (!given->isPointerType())
+      return given->isRecordType() && ownerIn(given, pointee, false, seen);
+    bool any = false;
+    eachWhole(given->getPointeeType(), [&](clang::QualType each) {
+      any = any || ownerIn(each, pointee, isOwner(given), seen);
+    });
+    return any;
   });
 }
 
@@ -1878,6 +1917,8 @@ void UnfollowedChanges::Impl::decideLeft() {
 
 void UnfollowedChanges::Impl::decide() {
   whole = true;
+  wholes.emplace(ast);
+  reaches.clear();
   for (const auto &[function, body] : bodies)
     facts[function] = {};
   for (bool more = true; more;) {

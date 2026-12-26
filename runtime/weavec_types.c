@@ -827,9 +827,9 @@ void __weavec_rt_written(const void *to, uint64_t bytes, uint32_t how,
   }
 }
 
-uint64_t __weavec_rt_cast(const void *address,
-                          const struct __weavec_rt_layout *target,
-                          const struct __weavec_rt_site *site) {
+static __attribute__((noinline)) uint64_t
+castSlow(const void *address, const struct __weavec_rt_layout *target,
+         const struct __weavec_rt_site *site) {
   enum Answer result;
   uint64_t run;
   if (address == NULL || target == NULL)
@@ -864,6 +864,20 @@ uint64_t __weavec_rt_cast(const void *address,
   }
   /* Never less than the one object the conversion gives (section 2.1). */
   return run > target->size ? run : target->size;
+}
+
+uint64_t __weavec_rt_cast(const void *address,
+                          const struct __weavec_rt_layout *target,
+                          const struct __weavec_rt_site *site) {
+  /* RFC 0054 amendment 36: one object of the type, which has a block of its
+   * own, as a tree's node or a request does. */
+  if (__builtin_expect(target != NULL && !weavecRtStatsOn, 1)) {
+    const struct __weavec_rt_layout *object =
+        weavecRtTypeLayout(weavecRtTypeOfWhole((uintptr_t)address, target->size));
+    if (object != NULL && object->identity == target->identity)
+      return target->size;
+  }
+  return castSlow(address, target, site);
 }
 
 void __weavec_rt_cast_fail(const void *address,

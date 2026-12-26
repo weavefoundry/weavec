@@ -309,6 +309,24 @@ its structs that they lead to any type.
    counts. With both, a server that built its answers as trees through a
    callback held 42 blocks in place of 2.7 million. Test
    `test/Guards/changes-context.c`.
+5. **A part of a larger object (§1, §3).** What a pointer to a struct points to
+   may be a part of a larger struct: `struct shape *` of a `struct circle` that
+   begins with one. `free(holder->shape)` then releases the circle, and a
+   pointer to the circle's center was neither rejected nor held, since no shape
+   holds a point. It read the next circle. A function given a `struct node *`
+   that frees what the larger struct owns had the same gap.
+
+   A file now knows, for each struct, which larger ones it may be a part of
+   (`WholeObjects` in `SafeTypes.cpp`): those between which the file converts
+   pointers, in either direction, directly, by `container_of`, or through
+   `void *`. Where only another file converts, its accessor says so: a function
+   that returns a `struct point *` from a `struct shape *` declared
+   `WEAVEC_LIFETIMEBOUND`, though no shape leads to a point, says that a shape's
+   block may hold one. Every question that a type answers asks for the larger
+   structs too: what a release ends (RFC 0043, amendment 139), what an argument
+   owns, what a call may change, and what is held. Tests
+   `test/Safe/borrowed-from-derived.c`, `test/Guards/changes-derived.c`. Safe
+   C++ has a rule instead (RFC 0053, amendment 112).
 
 ## Gates
 

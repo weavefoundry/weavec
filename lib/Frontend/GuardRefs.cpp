@@ -447,7 +447,8 @@ ownersOf(const ModuleContext &module) {
   if (module.options.safe == nullptr || module.options.safe->cxx)
     return owners;
   llvm::StringSet<> several;
-  for (const auto &[key, layout] : module.options.safe->layouts) {
+  for (const SafeUnit::TypeLayout &layout :
+       llvm::make_second_range(module.options.safe->layouts)) {
     // (`typedef struct { … } pair;` has the name of its type.)
     llvm::StringRef name = layout.display;
     name.consume_front("struct ");
@@ -481,7 +482,7 @@ ownersIn(const llvm::StringMap<llvm::SmallVector<std::uint64_t, 4>> &owners,
 
 /// Amendment 24: `(struct pair){key, value}` gives its members no name, and so
 /// the stores into its owners no annotation.
-static void linkByOffsets(ModuleContext &module, llvm::Module &ir,
+static void linkByOffsets(const ModuleContext &module, llvm::Module &ir,
                           llvm::MDNode *link) {
   const auto owners = ownersOf(module);
   if (owners.empty())

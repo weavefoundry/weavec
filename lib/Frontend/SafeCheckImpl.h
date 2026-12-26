@@ -698,6 +698,9 @@ struct Releases {
   const clang::Stmt *why = nullptr;
   std::map<const clang::Type *, const clang::Stmt *> where;
 };
+
+class WholeObjects;
+
 struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
@@ -742,6 +745,8 @@ struct OwnerSummaries {
         callers;
   };
   std::optional<Uses> uses;
+  /// RFC 0062 amendment 5.
+  std::shared_ptr<const WholeObjects> wholes;
   /// Amendment 112: an owner in the block that a function takes as a
   /// parameter, by the members that lead to it.
   struct Taken {

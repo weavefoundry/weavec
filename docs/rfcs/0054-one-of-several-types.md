@@ -1105,6 +1105,13 @@ building it and from what S0 and the gates found. They override the body.
 
     Tests `test/Safe/tagged-union-lent.c`, `test/Guards/union-lent.c`,
     `test/Convert/nested-lists.c`, `rt_test` `lent-unions`.
+36. **The common conversion, first (§2).** Nearly every checked conversion is
+    of a pointer to an object that has a block of its own: a node of a tree, a
+    value of an interpreter, a request that a callback is given. The runtime
+    asks that first, with one read of the slot's word and one of its type, and
+    looks for globals, locals and parts only when it is not so: 6 ns in place
+    of 16, in a loop that does nothing else. With `WEAVEC_RT_STATS` every
+    conversion takes the long way, which counts it.
 
 ## Measured gates
 

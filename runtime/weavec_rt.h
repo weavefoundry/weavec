@@ -676,6 +676,9 @@ struct weavecRtHeapObject {
   uint32_t type;
 };
 struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address);
+/* The type of the live block of `size` bytes that starts at `address`; 0 when
+ * there is none, or it has none. */
+uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t size);
 /* The end of the arena slot `address` lies in (the bytes after it are
  * another slot's, whatever their shadow says), or 0 outside the arena. */
 uintptr_t weavecRtHeapSlotEnd(uintptr_t address);

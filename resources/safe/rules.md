@@ -310,6 +310,32 @@ Going the other way, from a struct to its first member, needs no check.
 
 Memory that has no record of its type is believed. That is a block from another allocator, or a local of code that another compiler built. `WEAVEC_RT_STATS=1` counts these.
 
+### A base class without virtual functions
+
+In C++, a base class converts to a derived class that owns more only if functions given the base can tell that there may be more: the base has a virtual function. Otherwise a caller would keep a reference into the rest of the object across a call that changes it.
+
+```cpp rejected
+struct Block { int kind = 0; };
+struct Paragraph : Block { std::vector<std::string> lines; };
+void clear(Block &block) {
+  if (block.kind == 1)
+    static_cast<Paragraph &>(block).lines.clear();
+}
+```
+
+A virtual destructor is enough:
+
+```cpp accepted
+struct Block { int kind = 0; virtual ~Block() = default; };
+struct Paragraph : Block { std::vector<std::string> lines; };
+void clear(Block &block) {
+  if (block.kind == 1)
+    static_cast<Paragraph &>(block).lines.clear();
+}
+```
+
+A base that names the derived class, as in `struct Table : Resets<Table>`, needs none. Nor does a derived class that adds only numbers.
+
 ### What is declared `const`
 
 A cast cannot make a `const` member or local change. The compiler goes by the `const`, and other threads read such a member without a lock.

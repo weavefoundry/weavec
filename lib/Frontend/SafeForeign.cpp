@@ -228,7 +228,7 @@ static std::string declared(clang::QualType type, std::string declarator,
                             const std::string &more = {}) {
   while (true) {
     const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
-    const clang::PointerType *pointer = type->getAs<clang::PointerType>();
+    const auto *pointer = type->getAs<clang::PointerType>();
     if (pointer == nullptr || type->isFunctionPointerType() ||
         (annotations.empty() && more.empty() && !type->isPointerType()))
       break;

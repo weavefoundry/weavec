@@ -657,6 +657,162 @@ std::optional<Conversion> checkedConversion(const clang::CastExpr &cast,
   return std::nullopt;
 }
 
+namespace {
+/// The structs that the program defines, and between which of them it converts
+/// pointers.
+class Conversions final : public clang::RecursiveASTVisitor<Conversions> {
+public:
+  explicit Conversions(const clang::ASTContext &ast) : ast(ast) {}
+
+  llvm::SmallVector<clang::QualType, 16> records;
+  /// A part, and what it was converted to or from.
+  llvm::SmallVector<std::pair<clang::QualType, clang::QualType>, 8> pairs;
+  /// The structs that a `void *` was converted to.
+  llvm::SmallVector<clang::QualType, 8> untyped;
+
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  bool VisitRecordDecl(clang::RecordDecl *record) {
+    if (record->isCompleteDefinition())
+      records.push_back(ast.getCanonicalTagType(record));
+    return true;
+  }
+  /// (`struct leaf *leaf_of(struct node *n WEAVEC_LIFETIMEBOUND)`: if no node
+  /// leads to a leaf by its type, the file that defines the function converts
+  /// it.)
+  bool VisitFunctionDecl(clang::FunctionDecl *function) {
+    const clang::QualType result = function->getReturnType();
+    if (function->isDefined() || !result->isPointerType() ||
+        result->getPointeeType()->isIncompleteType() ||
+        result->getPointeeType()->isFunctionType())
+      return true;
+    const clang::QualType to =
+        ast.getBaseElementType(result->getPointeeType()).getCanonicalType();
+    for (const clang::ParmVarDecl *parameter : function->parameters())
+      if (const clang::QualType type = parameter->getType();
+          type->isPointerType() &&
+          parameter->hasAttr<clang::LifetimeBoundAttr>()) {
+        llvm::SmallPtrSet<const clang::RecordDecl *, 8> seen;
+        if (completeRecord(type->getPointeeType()) != nullptr &&
+            !leads(type->getPointeeType(), to, seen))
+          pairs.emplace_back(type->getPointeeType(), to);
+      }
+    return true;
+  }
+  bool VisitCastExpr(clang::CastExpr *cast) {
+    const clang::Expr *sub = cast->getSubExpr();
+    if (cast->getCastKind() != clang::CK_BitCast ||
+        !cast->getType()->isPointerType() || !sub->getType()->isPointerType() ||
+        allocationCall(*sub))
+      return true;
+    const clang::QualType from = sub->getType()->getPointeeType();
+    const clang::QualType to = cast->getType()->getPointeeType();
+    if (completeRecord(to) == nullptr)
+      return true;
+    if (from->isVoidType()) {
+      untyped.push_back(to);
+    } else if (completeRecord(from) != nullptr) {
+      pairs.emplace_back(from, to);
+      pairs.emplace_back(to, from);
+    } else if (byteType(from)) {
+      // (C's container_of.)
+      if (const clang::FieldDecl *member = offsetIn(sub))
+        pairs.emplace_back(ast.getBaseElementType(member->getType()), to);
+    }
+    return true;
+  }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+private:
+  const clang::ASTContext &ast;
+
+  /// Whether an object of type `from`, or what its pointers lead to, holds a
+  /// `to`, as far as the types say.
+  bool leads(clang::QualType from, clang::QualType to,
+             llvm::SmallPtrSetImpl<const clang::RecordDecl *> &seen) const {
+    from = ast.getBaseElementType(from);
+    if (clang::ASTContext::hasSameUnqualifiedType(from, to))
+      return true;
+    if (from->isPointerType())
+      return from->isVoidPointerType() ||
+             leads(from->getPointeeType(), to, seen);
+    const clang::RecordDecl *record = from->getAsRecordDecl();
+    if (record == nullptr)
+      return false;
+    const clang::RecordDecl *definition = record->getDefinition();
+    return definition == nullptr ||
+           (seen.insert(definition).second &&
+            llvm::any_of(definition->fields(),
+                         [&](const clang::FieldDecl *field) {
+                           return leads(field->getType(), to, seen);
+                         }));
+  }
+
+  static const clang::FieldDecl *offsetIn(const clang::Stmt *statement) {
+    if (const auto *offset =
+            llvm::dyn_cast_or_null<clang::OffsetOfExpr>(statement)) {
+      const unsigned last = offset->getNumComponents() - 1;
+      return offset->getComponent(last).getKind() == clang::OffsetOfNode::Field
+                 ? offset->getComponent(last).getField()
+                 : nullptr;
+    }
+    if (statement != nullptr)
+      for (const clang::Stmt *child : statement->children())
+        if (const clang::FieldDecl *member = offsetIn(child))
+          return member;
+    return nullptr;
+  }
+};
+} // namespace
+
+WholeObjects::WholeObjects(clang::ASTContext &ast) {
+  Conversions found(ast);
+  for (clang::Decl *each : ast.getTranslationUnitDecl()->decls())
+    if (!ast.getSourceManager().isInSystemHeader(each->getLocation()))
+      found.TraverseDecl(each);
+  const auto add = [&](clang::QualType part, clang::QualType whole) {
+    const clang::RecordDecl *key = completeRecord(part);
+    whole = whole.getCanonicalType().getUnqualifiedType();
+    if (key == nullptr || key == completeRecord(whole))
+      return false;
+    auto &known = wholes[key];
+    if (llvm::is_contained(known, whole))
+      return false;
+    known.push_back(whole);
+    return true;
+  };
+  for (const auto &[from, to] : found.pairs)
+    if (!beginsWith(from, to))
+      add(from, to);
+  // (What a `void *` was before may be a part of the struct, or the whole that
+  // begins with it.)
+  for (const clang::QualType type : found.untyped)
+    for (const clang::QualType record : found.records) {
+      if (beginsWith(record, type))
+        add(type, record);
+      if (beginsWith(type, record))
+        add(record, type);
+    }
+  for (bool more = true; more;) {
+    more = false;
+    llvm::SmallVector<const clang::RecordDecl *, 8> parts(
+        llvm::make_first_range(wholes));
+    for (const clang::RecordDecl *part : parts) {
+      const clang::QualType type = ast.getCanonicalTagType(part);
+      for (const clang::QualType middle : llvm::to_vector(wholes[part]))
+        for (const clang::QualType whole : llvm::to_vector(of(middle)))
+          more = add(type, whole) || more;
+    }
+  }
+}
+
+llvm::ArrayRef<clang::QualType> WholeObjects::of(clang::QualType part) const {
+  if (part.isNull() || wholes.empty())
+    return {};
+  const auto known = wholes.find(completeRecord(part));
+  return known == wholes.end() ? llvm::ArrayRef<clang::QualType>()
+                               : llvm::ArrayRef(known->second);
+}
+
 bool convertsAndCalls(const clang::FunctionDecl &function) {
   const auto *body =
       llvm::dyn_cast_or_null<clang::CompoundStmt>(function.getBody());

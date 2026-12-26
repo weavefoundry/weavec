@@ -104,6 +104,24 @@ struct Conversion {
   /// (c): the subtraction of the field's offset.
   const clang::BinaryOperator *arithmetic = nullptr;
 };
+
+/// RFC 0062 amendment 5: the structs of a C unit that an object seen as another
+/// struct may be a part of, by the conversions that the unit makes between them
+/// (`(struct derived *)base`, and back), directly or through `void *`; and what
+/// a function of another file returns from below such an object.
+class WholeObjects final {
+public:
+  explicit WholeObjects(clang::ASTContext &ast);
+  /// Those that what a pointer to a `part` points to may be in. None if the
+  /// unit converts none.
+  [[nodiscard]] llvm::ArrayRef<clang::QualType> of(clang::QualType part) const;
+
+private:
+  llvm::DenseMap<const clang::RecordDecl *,
+                 llvm::SmallVector<clang::QualType, 2>>
+      wholes;
+};
+
 /// Whether the program defines `function`: a C library function with a body
 /// (glibc's fortified inlines) is the library's all the same.
 [[nodiscard]] bool programDefines(const clang::FunctionDecl &function,

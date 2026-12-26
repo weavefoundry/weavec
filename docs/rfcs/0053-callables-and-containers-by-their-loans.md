@@ -1775,6 +1775,29 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
 
     Test: `test/Safe/cxx-parts-apart.cpp`.
 
+112. **A part of a larger object (§6).** The rules read what a call may change
+    from types, and a `Base &` may be a part of a `Derived`. For a polymorphic
+    base they expect any class (D5). For another they expected none, so
+    `trim(derived)`, with `static_cast<Derived &>(base).items.clear()` in a
+    function that takes a `Base &`, left a reference into `items` alive. Nor
+    could the caller know of it, when `trim` is in another file.
+
+    The place that can know is the conversion. Safe code converts a base to a
+    derived class only where whoever sees the base can tell: it is polymorphic,
+    or names the class (`Base<Derived>`), or the rest of the derived class owns
+    nothing that a borrow can be into. The rest is `pointer-cast`, and the note
+    gives the base a virtual destructor. A `const` conversion is no exception,
+    since a function may return a reference to what it finds there.
+
+    A class that names a class derived from it reaches what that one does:
+    `table.reset()`, inherited from `Resets<Table>`, may change the table's
+    rows, and its body says which.
+
+    What is left is a base that becomes a `void *` first and is then read as
+    the derived class. The run-time check of that conversion passes, as the
+    object is there, and no rule connects the two. Test
+    `test/Safe/cxx-derived-owners.cpp`.
+
 ## Measured gates
 
 darwin-arm64, Homebrew LLVM 23.1.0, main at `0af7123f` (RFC 0052, PR 79),
