@@ -1303,6 +1303,41 @@ void weavecRtMarkHeap(void);
 /* RFC 0045 section 9: calls `visit` with each live heap block's start and
  * size (a late fast unit clears what containers marked). */
 void weavecRtEachLive(void (*visit)(uintptr_t base, size_t size));
+
+/* RFC 0065: leaks at exit. `WEAVEC_RT_LEAKS=1` was set. */
+extern int weavecRtLeaks;
+/* The stack of a block that is meant to stay (`__lsan_ignore_object`): no
+ * stack has this id. */
+enum { WeavecRtStays = 0xFFFFFFFFu };
+/* Lost blocks with one allocation stack and one type; `below` are those that
+ * only they point to. */
+struct weavecRtLeak {
+  uint32_t stack;
+  uint32_t type;
+  size_t blocks;
+  size_t bytes;
+  size_t below;
+  size_t belowBytes;
+};
+/* Reports what is lost now: 1 if anything is, 0 if nothing is, -1 if the
+ * threads could not be stopped or the memory not read (weavec_sweep.c). */
+int weavecRtFindLeaks(void);
+/* The mark's side (weavec_alloc.c), with every thread stopped: maps what it
+ * needs (0: it could not); then weavecRtMarkWords marks what the roots reach;
+ * the last marks the rest of what is reached and finds what is lost. */
+int weavecRtLeaksBegin(void);
+void weavecRtLeaksEnd(int scanned);
+/* With the threads running: the lost blocks, as `count` leaks, the largest
+ * first. */
+const struct weavecRtLeak *weavecRtLeaksFound(size_t *count);
+/* Marks the block that `address` is in as one that stays; what the calling
+ * thread allocates between the two calls stays as well. */
+void weavecRtStay(uintptr_t address);
+void weavecRtStaying(int on);
+/* The reports (weavec_report.c). */
+void weavecRtReportLeaks(const struct weavecRtLeak *leaks, size_t count);
+/* Ends the program after a report of leaks. */
+void weavecRtLeaksExit(void);
 /* RFC 0042 section 9: clears the marked released blocks, in a program with
  * typed code (weavecRtTypedProgram). */
 extern int weavecRtTypedProgram;

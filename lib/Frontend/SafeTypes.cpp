@@ -1396,7 +1396,8 @@ void TypeMarks::given(const clang::BinaryOperator &assign) {
 void TypeMarks::takes(clang::Expr *value) {
   while (true) {
     value = value->IgnoreParens();
-    if (const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(value)) {
+    if (const auto *either =
+            llvm::dyn_cast<clang::ConditionalOperator>(value)) {
       takes(either->getTrueExpr());
       value = either->getFalseExpr();
       continue;

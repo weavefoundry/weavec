@@ -315,6 +315,8 @@ static struct Report {
   uintptr_t frameBase;
   int local;
   const struct __weavec_rt_global *global;
+  /* RFC 0065: lost blocks. */
+  const struct weavecRtLeak *leak;
   /* RFC 0051: the location is the first frame that has one (a full stack
    * faults in a prologue, which has no line). */
   int locate;
@@ -951,6 +953,18 @@ static void writeJson(struct Line *line) {
     put(line, "}");
   } else if (report.foreign) {
     put(line, ",\"contract\":\"table\"");
+  }
+  /* RFC 0065. */
+  if (report.leak != NULL) {
+    putNumber(line, ",\"leak\":{\"blocks\":", report.leak->blocks);
+    putNumber(line, ",\"bytes\":", report.leak->bytes);
+    putNumber(line, ",\"below\":", report.leak->below);
+    putNumber(line, ",\"belowBytes\":", report.leak->belowBytes);
+    if (report.leak->type != 0) {
+      put(line, ",\"type\":");
+      putJson(line, weavecRtLayoutName(weavecRtTypeLayout(report.leak->type)));
+    }
+    put(line, "}");
   }
   if (report.memory == HeapMemory) {
     putJsonHex(line, ",\"object\":{\"memory\":\"heap\",\"base\":", report.heap.base);
@@ -1754,6 +1768,97 @@ __attribute__((constructor)) static void watchFaults(void) {
     sigemptyset(&action.sa_mask);
     (void)sigaction(Faults[i], &action, NULL);
   }
+}
+
+/*===-- Leaks at exit (RFC 0065) --------------------------------------------===*/
+
+static void putBlocks(struct Line *line, size_t blocks, size_t bytes) {
+  putUnsigned(line, blocks, 10);
+  put(line, blocks == 1 ? " block (" : " blocks (");
+  putUnsigned(line, bytes, 10);
+  put(line, bytes == 1 ? " byte)" : " bytes)");
+}
+
+void weavecRtReportLeaks(const struct weavecRtLeak *leaks, size_t count) {
+  enum { MostLeaks = 50 };
+  size_t blocks = 0;
+  size_t bytes = 0;
+  size_t i;
+  for (i = 0; i < count; ++i) {
+    const struct weavecRtLeak *leak = &leaks[i];
+    blocks += leak->blocks + leak->below;
+    bytes += leak->bytes + leak->belowBytes;
+    if (i < MostLeaks && begin("leak", NULL)) {
+      struct Line line = {report.what, report.what + sizeof report.what - 1};
+      report.leak = leak;
+      report.locate = 1;
+      loadStack(&report.stack, leak->stack);
+      putBlocks(&line, leak->blocks, leak->bytes);
+      if (leak->type != 0) {
+        put(&line, " of type '");
+        put(&line, weavecRtLayoutName(weavecRtTypeLayout(leak->type)));
+        put(&line, "'");
+      }
+      put(&line,
+          leak->blocks == 1 ? " is never released" : " are never released");
+      if (leak->below != 0) {
+        put(&line, ", and ");
+        putBlocks(&line, leak->below, leak->belowBytes);
+        put(&line, leak->blocks == 1 ? " that only it points to"
+                                     : " that only they point to");
+      }
+      if (report.stack.count == 0)
+        put(&line, noStack());
+      *line.at = 0;
+      finish();
+    }
+  }
+  if (!jsonSetting) {
+    char text[200];
+    struct Line line = {text, text + sizeof text - 2};
+    put(&line, "weavec: ");
+    putBlocks(&line, blocks, bytes);
+    put(&line, " leaked, from ");
+    putUnsigned(&line, count, 10);
+    put(&line, count == 1 ? " place" : " places");
+    if (count > MostLeaks)
+      put(&line, " (the 50 largest are above)");
+    put(&line, "\n");
+    emit(text, (size_t)(line.at - text));
+  }
+}
+
+void weavecRtLeaksExit(void) {
+  (void)fflush(NULL);
+  _exit(23);
+}
+
+static void checkLeaks(void *none) {
+  int found;
+  (void)none;
+  if (!weavecRtLeaks)
+    return;
+  /* (What the program printed comes first.) */
+  (void)fflush(NULL);
+  found = weavecRtFindLeaks();
+  if (found == 1)
+    weavecRtLeaksExit();
+  if (found < 0) {
+    static const char text[] = "weavec: leaks were not checked: the program's "
+                               "threads could not be stopped\n";
+    emit(text, sizeof text - 1);
+  }
+}
+
+extern int __cxa_atexit(void (*function)(void *), void *argument, void *image);
+
+/* The first handler that the process registers is the last to run, after the
+ * destructors of the program and its libraries. It belongs to no image, so
+ * that the loader does not run it with this library's destructors, below a
+ * frame of its own that leaves many old words of the stack as they are. */
+__attribute__((constructor(102))) static void readyLeaks(void) {
+  if (weavecRtLeaks)
+    (void)__cxa_atexit(checkLeaks, NULL, NULL);
 }
 
 /*===-- Statistics ----------------------------------------------------------===*/

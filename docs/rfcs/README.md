@@ -115,5 +115,6 @@ decision is a new RFC that supersedes the relevant section.
 | [0062](0062-changes-no-rule-follows.md) | Changes no rule follows | Accepted |
 | [0063](0063-owners-by-the-result.md) | Owners by the result | Accepted |
 | [0064](0064-blocks-with-several-owners.md) | Blocks with several owners | Accepted |
+| [0065](0065-leaks-at-exit.md) | Leaks at exit | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

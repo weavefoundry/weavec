@@ -71,6 +71,27 @@ Keeping them costs a program that allocates constantly some CPU time, so `0` is 
 
 `WEAVEC_RT_FAULTS=0` installs no handlers for `SIGSEGV` and `SIGBUS`, so there are no `memory-fault` reports.
 
+<!-- since 0.26.0 -->
+
+### `WEAVEC_RT_LEAKS`
+
+`WEAVEC_RT_LEAKS=1` reports, when the program ends, each heap block that was not freed and that nothing points to any more, by the place that allocated it. If there is one, the program exits with status 23 in place of its own:
+
+```text
+weavec: leak at todo.c:27:14: 2 blocks (12 bytes) are never released
+    #0 0x55d0c1a2f1c4 in xstrdup todo.c:27:14
+    #1 0x55d0c1a2f3f0 in todo_add todo.c:44:15
+    #2 0x55d0c1a2f8a1 in main todo.c:80:3
+weavec: summary: leak at todo.c:27:14 in xstrdup (thread T0)
+weavec: 2 blocks (12 bytes) leaked, from 1 place
+```
+
+A block that a global, a local of a running function or another reachable block points to is not a leak. So a program that ends with `exit(1)` from the middle of its work, or that keeps a table until the end, reports nothing for them. A program that a signal or a report ends is not checked.
+
+This is for tests: the program keeps a stack for each allocation, and safe code's [fast allocator](/guides/builds/) is off. `__lsan_ignore_object(p)`, from `<sanitizer/lsan_interface.h>`, says that a block is meant to stay, and so does [`weavec_leak(p)`](/guides/safe-c/ownership/#blocks-that-live-until-the-program-ends). `__lsan_disable()`, `__lsan_enable()` and `__lsan_do_recoverable_leak_check()` do what they do under LeakSanitizer.
+
+<!-- /since -->
+
 ## When a sweep runs
 
 A freed block is reused once a _sweep_ finds no pointer to it. A sweep stops the program's threads, looks through their registers and stacks, the program's writable memory and every live heap block, and returns the freed blocks that nothing points to. Blocks something still points to wait for a later one.

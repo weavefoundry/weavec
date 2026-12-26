@@ -5,11 +5,11 @@
 // RUN: rm -rf %t && mkdir -p %t && cd %t
 // RUN: %weavec new --lang=c one | FileCheck %s --check-prefix=C
 // RUN: cd %t/one && env WEAVEC_CACHE_DIR=%t/cache %weavec check --deny-exempt src test -- -Isrc | FileCheck %s --check-prefix=CLEAN
-// RUN: cd %t/one && %weavec_cc -fweavec-safe -Wall -Wextra -Werror -Isrc src/words.c test/words_test.c -o test-one && ./test-one
+// RUN: cd %t/one && %weavec_cc -fweavec-safe -Wall -Wextra -Werror -Isrc src/words.c test/words_test.c -o test-one && env WEAVEC_RT_LEAKS=1 ./test-one
 // RUN: cd %t/one && %weavec_cc -O2 -fweavec-safe -Isrc src/words.c src/main.c -o one && echo "a b  a" | ./one a c | FileCheck %s --check-prefix=RUNC
 // RUN: cd %t && %weavec new "2nd project" | FileCheck %s --check-prefix=CXX
 // RUN: cd "%t/2nd project" && env WEAVEC_CACHE_DIR=%t/cache %weavec check --deny-exempt src test -- -Isrc -std=c++23 | FileCheck %s --check-prefix=CLEAN
-// RUN: cd "%t/2nd project" && %weavec_cxx -std=c++23 -fweavec-safe -Wall -Wextra -Werror -Isrc src/words.cpp test/words_test.cpp -o test-two && ./test-two
+// RUN: cd "%t/2nd project" && %weavec_cxx -std=c++23 -fweavec-safe -Wall -Wextra -Werror -Isrc src/words.cpp test/words_test.cpp -o test-two && env WEAVEC_RT_LEAKS=1 ./test-two
 // RUN: cd "%t/2nd project" && %weavec_cxx -std=c++23 -O2 -fweavec-safe -Isrc src/words.cpp src/main.cpp -o two && echo "a b  a" | ./two | FileCheck %s --check-prefix=RUNCXX
 // RUN: cd %t && not grep -r "@" one "2nd project" --include=*.txt --include=*.md --include=*.json --include=*.h
 //

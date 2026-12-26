@@ -227,10 +227,14 @@ void __weavec_rt_typed_program(void) {
     weavecRtHeapStacks = 0;
 }
 
+int weavecRtLeaks;
+
 /* WEAVEC_RT_HEAP_STACKS=<frames> (0: none), read before the program's
- * constructors. */
+ * constructors. RFC 0065: WEAVEC_RT_LEAKS=1 needs them, in a typed program
+ * too. */
 __attribute__((constructor(101))) static void readStackSettings(void) {
   const char *value = getenv("WEAVEC_RT_HEAP_STACKS");
+  const char *leaks = getenv("WEAVEC_RT_LEAKS");
 #if defined(__APPLE__)
   if (pthread_key_create(&threadKey, NULL) == 0)
     __atomic_store_n(&threadKeyReady, 1, __ATOMIC_RELEASE);
@@ -241,6 +245,10 @@ __attribute__((constructor(101))) static void readStackSettings(void) {
     weavecRtHeapStacksSet = 1;
     weavecRtHeapStacks = frames < WeavecRtHeapFramesMax ? (unsigned)frames
                                                         : WeavecRtHeapFramesMax;
+  }
+  if (leaks != NULL && strcmp(leaks, "1") == 0) {
+    weavecRtLeaks = 1;
+    weavecRtHeapStacksSet = 1;
   }
   (void)inRuntime(0);
 }

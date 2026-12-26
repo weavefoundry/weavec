@@ -250,6 +250,18 @@ A safe function freed a struct whose [count](/guides/safe-c/ownership/#blocks-wi
 
 <!-- /since -->
 
+<!-- since 0.26.0 -->
+
+### `leak`
+
+```text
+weavec: leak at list.c:14:20: 1 block (16 bytes) of type 'struct node' is never released, and 7 blocks (64 bytes) that only it points to
+```
+
+Nothing pointed to the block any more when the program ended, and it was never freed. The place is where it was allocated. Only a program that runs with [`WEAVEC_RT_LEAKS=1`](/reference/runtime/#weavec_rt_leaks) looks for leaks. When a whole list or tree is lost, the report is of the block at its head.
+
+<!-- /since -->
+
 ### `overlapping-copy`
 
 ```text

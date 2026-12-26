@@ -15,7 +15,14 @@ Some habits help:
 - **Do not hide standard error.** If your runner does, set [`WEAVEC_RT_REPORT_LOG`](/reference/runtime/#weavec_rt_report_log).
 - **Test the error paths.** Memory bugs gather where a function cleans up early.
 
-This build can replace an AddressSanitizer job, with one loss: ASan on Linux also reports leaks. Keep LeakSanitizer if you rely on that, and keep ThreadSanitizer and MemorySanitizer, since WeaveC does not look for races or uninitialized reads in guarded code. A program cannot use WeaveC's runtime and one of these at once, so give each its own build.
+<!-- since 0.26.0 -->
+
+- **Look for leaks.** With [`WEAVEC_RT_LEAKS=1`](/reference/runtime/#weavec_rt_leaks) in its environment, a program reports the heap blocks it lost when it ends, and exits with status 23. No rebuild is needed.
+
+Version %VERSION% does not look for leaks. Keep a LeakSanitizer build for that.
+<!-- /since -->
+
+This build can replace an AddressSanitizer job. Keep ThreadSanitizer and MemorySanitizer, since WeaveC does not look for races or uninitialized reads in guarded code. A program cannot use WeaveC's runtime and one of these at once, so give each its own build.
 
 ## Fuzzing
 

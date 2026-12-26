@@ -7,7 +7,7 @@ This project is compiled by WeaveC (`weavec-cc`, `weavec-c++`), which rejects C 
 1. Edit.
 2. Run `weavec check`. It checks every file of the project in seconds and builds nothing. `weavec check <path>...` checks some files, and `--format=json` prints one JSON object for each error.
 3. Fix the first errors first. Each names its rule and the line says what to write instead. `weavec fix` writes the fixes that `weavec check` counts as fixable. `weavec explain <rule>` prints the rule with an example that is rejected and its rewrite.
-4. When nothing is left, build and run the tests with the checked build. A report such as `weavec: heap-buffer-overflow at file.c:12:3` is a bug at that line.
+4. When nothing is left, build and run the tests with the checked build. A report such as `weavec: heap-buffer-overflow at file.c:12:3` is a bug at that line. Set `WEAVEC_RT_LEAKS=1` for the tests: a program then reports the heap blocks it lost when it ends, by where they were allocated, and exits with status 23. The compiler does not see every leak (an element of an array that is freed without them, a cycle).
 
 ### What not to do
 

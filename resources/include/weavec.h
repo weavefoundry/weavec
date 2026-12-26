@@ -315,7 +315,15 @@
  * the same type, that any place may hold, and nothing releases.
  */
 #if !defined(__cplusplus) && defined(__GNUC__)
+#if defined(__WEAVEC__) && defined(__SANITIZE_ADDRESS__)
+/* (RFC 0065: a program that looks for leaks finds none here.) */
+extern void __lsan_ignore_object(const void *__p);
+#define WEAVEC_STAYS_(block) __lsan_ignore_object(block)
+#else
+#define WEAVEC_STAYS_(block) ((void)0)
+#endif
 WEAVEC_GUARDED static __inline__ void *weavec_leak(void *WEAVEC_OWNED block) {
+  WEAVEC_STAYS_(block);
   return block;
 }
 #define weavec_leak(block) ((__typeof__(block))weavec_leak(block))

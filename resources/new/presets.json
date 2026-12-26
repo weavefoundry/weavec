@@ -28,11 +28,13 @@
     {
       "name": "checked",
       "configurePreset": "checked",
+      "environment": { "WEAVEC_RT_LEAKS": "1" },
       "output": { "outputOnFailure": true }
     },
     {
       "name": "fast",
       "configurePreset": "fast",
+      "environment": { "WEAVEC_RT_LEAKS": "1" },
       "output": { "outputOnFailure": true }
     }
   ]
