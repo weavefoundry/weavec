@@ -15261,6 +15261,18 @@ private:
         observed->stored.push_back(parameter->getFunctionScopeIndex());
   }
 
+  /// For what a callable changes, how it and the function may share it: a
+  /// `std::shared_ptr` alone gives no right to change what it owns.
+  [[nodiscard]] std::string sharedInstead(const Root &root) const {
+    const clang::VarDecl *variable = root.variable();
+    if (variable == nullptr || variable->getType()->isReferenceType() ||
+        variable->getType().isConstQualified())
+      return "";
+    return ", or a 'std::shared_ptr<weavec::cell<" +
+           shownType(variable->getType(), ast) +
+           ">>' (weavec/cell.h) if it changes " + nameOf(root);
+  }
+
   /// A struct, or a container of them, that holds a callable with a borrow of
   /// a local, given to a function of the program by reference: it may copy the
   /// callable where it outlives the local, which its body, if the unit has it,
@@ -15301,8 +15313,13 @@ private:
                 " may keep a copy of it",
             call.at,
             "capture by value what the callable needs ('[count]', "
-            "'[p = std::move(p)]', a 'std::shared_ptr'); or pass the callable "
-            "itself, by reference to const");
+            "'[p = std::move(p)]', a 'std::shared_ptr')" +
+                sharedInstead(loan->root) +
+                "; or pass the callable itself, by reference to const" +
+                (call.callee->isDefined()
+                     ? std::string()
+                     : ", or define " + called(call.callee) +
+                           " where this file sees that it keeps none"));
       return;
     }
   }

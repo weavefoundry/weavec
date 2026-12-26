@@ -1615,6 +1615,15 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
 
     The note that proposes a parameter in place of the capture keeps the
     object's `const` and its grammar. Test: `test/Safe/cxx-kept-by-const.cpp`.
+105. **The note on an object whose callables borrow (amendment 64's facts).**
+    `history.execute(sheet, make())`, where an observer of `sheet` adds to a
+    local, is `escape`: a function that this file does not see may copy the
+    sheet, and with it the callable, into the history, or into something that a
+    command shares. That everything named here ends before the local does not
+    show that it does not, so the rule stays. The note now also names what the
+    callable can hold where it changes the local, a
+    `std::shared_ptr<weavec::cell<int>>`, and that a function whose body the
+    file has is read. Test: `test/Safe/cxx-observed-lent.cpp`.
 
 ## Measured gates
 
