@@ -1117,6 +1117,17 @@ building it and from what S0 and the gates found. They override the body.
     element of an array of pointers that points to it is taken for the owner.
     A member is still judged by its declaration. Tests
     `test/Guards/ir-refs.c`, `refs-owned-array.c`.
+24. **What a struct's copy stores, in Safe C** (§4.1). `t->pairs[n++] = (struct
+    pair){key, value};` marked the blocks of `key` and `value`, although both
+    members are owners: a literal's initializers name no member to annotate, and
+    the optimizer turns the copy of the literal into stores of its own, with no
+    record. A table's every entry then went through the quarantine and a sweep
+    when it was released. A store into a local struct at an owner's offset is
+    now an owner's store, and a copy of a local struct that has owners is made
+    member by member (up to eight), each with the record of its member: an
+    owner's marks nothing, a reference's marks as before. A union in the struct,
+    or two structs of one name in the file, and the copy stays as it was. Test
+    `test/Guards/ir-refs-literal.c`.
 
 ## Measured gates
 

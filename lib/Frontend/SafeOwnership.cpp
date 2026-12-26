@@ -7940,12 +7940,17 @@ private:
     for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
          ++i) {
       const clang::Expr *given = call->getArg(i)->IgnoreParenCasts();
+      // (A struct within one that the function made: `&s->queue`.)
+      Located filled;
       if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(given);
-          address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+          address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
         given = address->getSubExpr()->IgnoreParens();
+        filled = placeOf(given);
+      }
       const clang::QualType type = callee->getParamDecl(i)->getType();
-      if (variableOf(given) == place.root && type->isPointerType() &&
-          type->getPointeeType()->isRecordType() &&
+      if ((variableOf(given) == place.root ||
+           (filled.known && filled.place.covers(place))) &&
+          type->isPointerType() && type->getPointeeType()->isRecordType() &&
           !type->getPointeeType().isConstQualified() && !isOwnerType(type) &&
           !isDrops(type) && !ownedIf(type->getPointeeType(), ast))
         index = i;
@@ -8445,6 +8450,8 @@ private:
           continue;
         if (!given && dropsLink(flow, located, field, by))
           continue;
+        Want release = stoppedWant(state, field, by);
+        std::optional<Want> failed = failedWant(state, field, release);
         error(
             expr->getExprLoc(), rule::OwnerLeak,
             cat("'", inner, "' may still own its block when '", name,
@@ -8458,7 +8465,7 @@ private:
                 "release '", inner, "' first: '", freeing(field, inner, state),
                 "'; or, if it is always null here, say so: 'if (", inner,
                 ") abort();'"),
-            stoppedWant(state, field, by));
+            failed ? *std::move(failed) : std::move(release));
       }
     } else if (stateOf(flow, located.place).bits != StateNull) {
       // (Null after an error: that its owners were released is no other one.)

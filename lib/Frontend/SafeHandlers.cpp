@@ -142,10 +142,24 @@ private:
            type.isPODType(ast);
   }
 
+  /// What `*(int *)&(status)`, the way macOS's `WIFEXITED` reads its argument,
+  /// is a view of; `place` itself for anything else.
+  static const clang::Expr *viewed(const clang::Expr *place) {
+    place = unmarked(place);
+    const auto *read = llvm::dyn_cast<clang::UnaryOperator>(place);
+    if (read == nullptr || read->getOpcode() != clang::UO_Deref)
+      return place;
+    const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+        read->getSubExpr()->IgnoreParenCasts());
+    return address != nullptr && address->getOpcode() == clang::UO_AddrOf
+               ? unmarked(address->getSubExpr())
+               : place;
+  }
+
   /// Whether `place` is a local, a parameter, or a part of one.
   static bool ownPlace(const clang::Expr *place) {
     while (true) {
-      place = unmarked(place);
+      place = viewed(place);
       if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(place);
           member != nullptr && !member->isArrow()) {
         place = member->getBase();
@@ -213,7 +227,7 @@ private:
       return e;
     // (The indexes in it.)
     while (true) {
-      e = unmarked(e);
+      e = viewed(e);
       if (const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
         if (const clang::Stmt *found = value(element->getIdx()))
           return found;
@@ -327,7 +341,7 @@ private:
       if (unary->getOpcode() == clang::UO_AddrOf)
         return ownPlace(unary->getSubExpr()) ? nullptr : e;
       if (unary->getOpcode() == clang::UO_Deref)
-        return errorNumber(e) ? nullptr : e;
+        return place(e);
       return value(unary->getSubExpr());
     }
     if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e)) {

@@ -1431,6 +1431,53 @@ checkConditions(clang::QualType type, clang::SourceLocation at,
   }
 }
 
+/// Whether `body` tests `parameter` for null: `if (path)`, `path == NULL`.
+static bool testsNull(const clang::Stmt *body,
+                      const clang::ParmVarDecl &parameter,
+                      clang::ASTContext &ast) {
+  if (body == nullptr)
+    return false;
+  const auto names = [&](const clang::Expr *e) {
+    const auto *named =
+        llvm::dyn_cast<clang::DeclRefExpr>(e->IgnoreParenImpCasts());
+    return named != nullptr && named->getDecl() == &parameter;
+  };
+  if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(body);
+      cast != nullptr && cast->getCastKind() == clang::CK_PointerToBoolean &&
+      names(cast->getSubExpr()))
+    return true;
+  // (In C, the condition is the pointer itself.)
+  const clang::Expr *condition = nullptr;
+  if (const auto *test = llvm::dyn_cast<clang::IfStmt>(body))
+    condition = test->getCond();
+  else if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(body))
+    condition = loop->getCond();
+  else if (const auto *either =
+               llvm::dyn_cast<clang::AbstractConditionalOperator>(body))
+    condition = either->getCond();
+  else if (const auto *negation = llvm::dyn_cast<clang::UnaryOperator>(body);
+           negation != nullptr && negation->getOpcode() == clang::UO_LNot)
+    condition = negation->getSubExpr();
+  if (condition != nullptr && names(condition))
+    return true;
+  if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(body)) {
+    const auto null = [&](const clang::Expr *e) {
+      return e->isNullPointerConstant(
+                 ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+             clang::Expr::NPCK_NotNull;
+    };
+    if (binary->isLogicalOp()
+            ? names(binary->getLHS()) || names(binary->getRHS())
+            : binary->isEqualityOp() &&
+                  ((names(binary->getLHS()) && null(binary->getRHS())) ||
+                   (names(binary->getRHS()) && null(binary->getLHS()))))
+      return true;
+  }
+  return llvm::any_of(body->children(), [&](const clang::Stmt *child) {
+    return testsNull(child, parameter, ast);
+  });
+}
+
 namespace {
 
 /// The parameters' and result's bounds a declaration gives (§2).
@@ -1910,6 +1957,13 @@ public:
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       PointerBounds bounds =
           boundsOf(function, parameter->getType(), parameter->getLocation());
+      // RFC 0041 amendment 32: a string that the body tests for null may be.
+      if (const clang::FunctionDecl *definition = function.getDefinition();
+          definition != nullptr && !bounds.orNull &&
+          bounds.kind == PointerBounds::Kind::NullTerminated)
+        bounds.orNull = testsNull(
+            definition->getBody(),
+            *definition->getParamDecl(parameter->getFunctionScopeIndex()), ast);
       bounds.lifetimeBound = parameter->hasAttr<clang::LifetimeBoundAttr>();
       bounds.slots = argumentSlots(ast, parameter->getType());
       table.parameters.push_back(bounds);
@@ -5717,8 +5771,8 @@ private:
       report(argument.getExprLoc(), rule::CallArgs,
              "null passed for " + name + " of '" + callee.getNameAsString() +
                  "', which points to a string",
-             "declare the parameter WEAVEC_NULL_TERMINATED_OR_NULL if it "
-             "may be null, or pass a string");
+             "declare the parameter WEAVEC_NULL_TERMINATED_OR_NULL if the "
+             "function tests it for null, or pass a string");
     if (!null && !bounded(&argument))
       want(argument.getExprLoc(), {.kind = Want::Kind::Bound,
                                    .declaration = nullptr,

@@ -69,7 +69,7 @@ How far a pointer reaches. Use them on parameters, results, fields and globals. 
 | `char *WEAVEC_NULL_TERMINATED p` | A string, with its zero byte                              |
 | `T *WEAVEC_COUNTED_BY(0) p`      | No element. It is an end, to compare with and not to read |
 
-`n` names an integer parameter or a field of the same struct, or is a constant. Where the pointer may be null, use `WEAVEC_COUNTED_BY_OR_NULL`, `WEAVEC_SIZED_BY_OR_NULL` or `WEAVEC_NULL_TERMINATED_OR_NULL`.
+`n` names an integer parameter or a field of the same struct, or is a constant. Where the pointer may be null, use `WEAVEC_COUNTED_BY_OR_NULL`, `WEAVEC_SIZED_BY_OR_NULL` or `WEAVEC_NULL_TERMINATED_OR_NULL`. A result or a field may always be null. A parameter that is `WEAVEC_NULL_TERMINATED` may be if the function tests it for null.
 
 Every declaration of a function has to give the same bounds, and in C++ every override as well. Clang's `counted_by`, `sized_by` and their `_or_null` forms on struct fields mean the same as these.
 

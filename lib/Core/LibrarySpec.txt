@@ -99,6 +99,7 @@
 #   ptr:owned-if-null(aN)
 #                    (RFC 0043 amendment 166) the same of a call that gives
 #                    null for argument N: `realpath(path, NULL)`.
+#   ptr:owned:str    the block holds a string (RFC 0042 amendment 35).
 #   ptr:str, ptr:bytes(t), ptr:of(aN)
 #                    (RFC 0057 section 4.2) the result points to a string,
 #                    to t bytes, or into what argument N points to or owns.
@@ -397,9 +398,9 @@ realpath (r:str:null-ok, w:null-ok) -> ptr:of(a1):owned-if-null(a1) \
     wrapper(realpath) \
     chk(__realpath_chk:0,1,size);
 
-strdup (r:str) -> ptr:owned typed(strdup_typed, 8);
-strndup (r:bytes(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> ptr:owned \
-    typed(strndup_typed, 8);
+strdup (r:str) -> ptr:owned:str typed(strdup_typed, 8);
+strndup (r:bytes(min(a1,strlen(a0)+1)):null-if-zero(a1), int) -> \
+    ptr:owned:str typed(strndup_typed, 8);
 
 wcsdup (r:str) -> ptr:owned wide;
 

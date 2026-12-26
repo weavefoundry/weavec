@@ -21,6 +21,9 @@ static void on_stop(int number) {
   signal(number, on_stop);
 }
 
+// The status as macOS's <sys/wait.h> reads it.
+#define EXITED(x) (((*(int *)&(x)) & 0177) == 0)
+
 // A pipe that wakes the program's loop.
 static void on_wake(int number) {
   const int saved = errno;
@@ -35,7 +38,7 @@ static void on_child(int number) {
   int saved = errno, status;
   pid_t child;
   while ((child = waitpid(-1, &status, WNOHANG)) > 0)
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 7)
+    if (WIFEXITED(status) && EXITED(status) && WEXITSTATUS(status) == 7)
       reaped++;
   errno = saved;
 }
@@ -109,13 +112,13 @@ static void two_lines(int number) {
 }
 extern void elsewhere(int);
 void refused(void (*given)(int)) {
-  signal(SIGINT, counted); // expected-error {{'signal' registers a handler that runs between any two instructions of the program}} expected-note {{'counts' (line 92) may be half changed in a handler: declare it 'volatile sig_atomic_t'; let the handler set a flag that the program reads, or write a byte to a pipe; or wait for the signal with 'sigwait' on a thread; or register the handler in a WEAVEC_GUARDED function}} expected-note {{explains this rule}}
-  signal(SIGINT, woken);     // expected-error {{'signal' registers}} expected-note {{'wake_ends[1]' (line 95) may}}
-  signal(SIGINT, told);      // expected-error {{'signal' registers}} expected-note {{(line 97): 'printf' is no function that a handler may call ('write' and '_exit' are);}}
-  signal(SIGINT, leaves);    // expected-error {{'signal' registers}} expected-note {{'exit(number)' (line 98): 'exit' is no function}}
-  signal(SIGINT, outer);     // expected-error {{'signal' registers}} expected-note {{'state.n' (line 99) may}}
-  signal(SIGINT, kept);      // expected-error {{'signal' registers}} expected-note {{'static int calls;' (line 102) is more than a handler may do}}
-  signal(SIGINT, two_lines); // expected-error {{'signal' registers}} expected-note {{'fprintf(stderr, …' (line 107)}}
+  signal(SIGINT, counted); // expected-error {{'signal' registers a handler that runs between any two instructions of the program}} expected-note {{'counts' (line 95) may be half changed in a handler: declare it 'volatile sig_atomic_t'; let the handler set a flag that the program reads, or write a byte to a pipe; or wait for the signal with 'sigwait' on a thread; or register the handler in a WEAVEC_GUARDED function}} expected-note {{explains this rule}}
+  signal(SIGINT, woken);     // expected-error {{'signal' registers}} expected-note {{'wake_ends[1]' (line 98) may}}
+  signal(SIGINT, told);      // expected-error {{'signal' registers}} expected-note {{(line 100): 'printf' is no function that a handler may call ('write' and '_exit' are);}}
+  signal(SIGINT, leaves);    // expected-error {{'signal' registers}} expected-note {{'exit(number)' (line 101): 'exit' is no function}}
+  signal(SIGINT, outer);     // expected-error {{'signal' registers}} expected-note {{'state.n' (line 102) may}}
+  signal(SIGINT, kept);      // expected-error {{'signal' registers}} expected-note {{'static int calls;' (line 105) is more than a handler may do}}
+  signal(SIGINT, two_lines); // expected-error {{'signal' registers}} expected-note {{'fprintf(stderr, …' (line 110)}}
   signal(SIGINT, elsewhere); // expected-error {{'signal' registers}} expected-note {{define 'elsewhere' in this file; let}}
   signal(SIGINT, given);     // expected-error {{'signal' registers}} expected-note {{name the handler here; let}}
   signal(SIGSEGV, on_stop);  // expected-error {{'signal' registers}} expected-note {{this signal says that the program did something wrong, and the runtime already reports what; to handle it yourself, register the handler in a WEAVEC_GUARDED function}}

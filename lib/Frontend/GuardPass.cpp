@@ -1332,6 +1332,7 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
       guard::verified(function);
     }
   guard::pruneHeld(context);
+  guard::splitCopies(context, module);
   return llvm::PreservedAnalyses::none();
 }
 

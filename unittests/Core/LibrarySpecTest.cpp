@@ -105,7 +105,7 @@ static std::string renderResult(const LibraryEntry &entry) {
     return entry.value ? "int value=" + entry.value->str() : "int";
   case LibraryEntry::Result::Pointer:
     if (entry.resultString)
-      return "ptr str";
+      return entry.owned ? "ptr owned str" : "ptr str";
     if (entry.resultBytes)
       return "ptr bytes=" + entry.resultBytes->str();
     if (entry.resultOf)
@@ -893,9 +893,9 @@ static constexpr auto HeapExpectations = std::to_array<Expectation>({
     {"canonicalize_file_name", "R str nullable", "ptr owned", ""},
     {"realpath", "R str nullable, W nullable", "ptr of=a1 owned if a1=null",
      "wrapper=realpath chk=__realpath_chk:0/1/size"},
-    {"strdup", "R str", "ptr owned", "typed=strdup_typed/8"},
-    {"strndup", "R bytes=min(a1,strlen(a0)+1) nullable-if=a1, int", "ptr owned",
-     "typed=strndup_typed/8"},
+    {"strdup", "R str", "ptr owned str", "typed=strdup_typed/8"},
+    {"strndup", "R bytes=min(a1,strlen(a0)+1) nullable-if=a1, int",
+     "ptr owned str", "typed=strndup_typed/8"},
     {"wcsdup", "R str", "ptr owned", "wide"},
     {"asprintf", "W bytes=8 owner>= 0, R str, ...", "int",
      "printf=1/2 wrapper=asprintf chk=__asprintf_chk:0/_/1/2"},

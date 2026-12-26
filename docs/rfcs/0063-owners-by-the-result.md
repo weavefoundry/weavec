@@ -234,3 +234,8 @@ the table says of the library's functions only.
 2. **`return realloc(p, n);`** with `WEAVEC_OWNED_IF(return != NULL)` on `p` was
    an error: null was said to come back after `p` was released. `realloc` leaves
    the block where it returns null, so the wrapper does what it declares.
+3. **A struct within one that the caller made (amendment 1).** `if (queue_init(
+   &s->queue, 8) != 0) { free(s); return NULL; }` had one fix, to release the
+   queue that was not made. The condition on `queue_init`'s parameter is proposed
+   first there too, as it is where a local ends. Test
+   `test/Safe/ownership-result-struct.c`.

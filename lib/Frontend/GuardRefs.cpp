@@ -42,6 +42,8 @@
 
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -51,6 +53,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -124,6 +127,10 @@ constexpr llvm::StringLiteral HolderName = "__weavec.mark.holder";
 constexpr std::uint64_t HeapBase = 0;
 constexpr std::uint64_t HeapMarks = 16;
 constexpr std::uint64_t HeapMarked = 24;
+
+/// The flags of a layout's parts (runtime/weavec_rt.h).
+constexpr std::uint32_t PartUnion = 1;
+constexpr std::uint32_t PartLink = 8;
 
 } // namespace
 
@@ -429,6 +436,164 @@ static void linkByTags(llvm::Module &ir, llvm::MDNode *link) {
   for (llvm::Instruction *instruction : others)
     if (tags.contains(instruction->getMetadata(llvm::LLVMContext::MD_tbaa)))
       addScope(*instruction, link);
+}
+
+/// Amendment 24: where the owners of each struct of a safe C unit are, by the
+/// name the struct has in the code (`struct.pair`). (None in a union: another
+/// member may be there.)
+static llvm::StringMap<llvm::SmallVector<std::uint64_t, 4>>
+ownersOf(const ModuleContext &module) {
+  llvm::StringMap<llvm::SmallVector<std::uint64_t, 4>> owners;
+  if (module.options.safe == nullptr || module.options.safe->cxx)
+    return owners;
+  llvm::StringSet<> several;
+  for (const auto &[key, layout] : module.options.safe->layouts) {
+    // (`typedef struct { … } pair;` has the name of its type.)
+    llvm::StringRef name = layout.display;
+    name.consume_front("struct ");
+    const auto [at, added] = owners.try_emplace(("struct." + name).str());
+    if (!added)
+      several.insert(at->getKey());
+    for (const auto &part : layout.parts)
+      if ((part.flags & PartLink) != 0 && (part.flags & PartUnion) == 0)
+        for (std::uint32_t i = 0; i < std::min(part.elements, 16U); ++i)
+          at->getValue().push_back(part.offset +
+                                   (std::uint64_t{part.stride} * i));
+  }
+  // (Two of one name, in two scopes.)
+  for (const auto &each : several)
+    owners.erase(each.getKey());
+  return owners;
+}
+
+/// The owners of the struct that the local `alloca` is; null when it has none.
+static const llvm::SmallVector<std::uint64_t, 4> *
+ownersIn(const llvm::StringMap<llvm::SmallVector<std::uint64_t, 4>> &owners,
+         const llvm::AllocaInst &alloca) {
+  const auto *record =
+      llvm::dyn_cast<llvm::StructType>(alloca.getAllocatedType());
+  if (record == nullptr || !record->hasName())
+    return nullptr;
+  const auto at = owners.find(record->getName());
+  return at == owners.end() || at->getValue().empty() ? nullptr
+                                                      : &at->getValue();
+}
+
+/// Amendment 24: `(struct pair){key, value}` gives its members no name, and so
+/// the stores into its owners no annotation.
+static void linkByOffsets(ModuleContext &module, llvm::Module &ir,
+                          llvm::MDNode *link) {
+  const auto owners = ownersOf(module);
+  if (owners.empty())
+    return;
+  const llvm::DataLayout &layout = ir.getDataLayout();
+  for (llvm::Function &function : ir)
+    for (llvm::Instruction &instruction : llvm::instructions(function)) {
+      auto *store = llvm::dyn_cast<llvm::StoreInst>(&instruction);
+      if (store == nullptr ||
+          !store->getValueOperand()->getType()->isPointerTy() ||
+          hasFact(*store, LinkFact))
+        continue;
+      llvm::APInt offset(64, 0);
+      const auto *local = llvm::dyn_cast<llvm::AllocaInst>(
+          store->getPointerOperand()->stripAndAccumulateConstantOffsets(
+              layout, offset, /*AllowNonInbounds=*/false));
+      const auto *places =
+          local == nullptr ? nullptr : ownersIn(owners, *local);
+      if (places != nullptr &&
+          llvm::is_contained(*places, offset.getZExtValue()))
+        addScope(*store, link);
+    }
+}
+
+namespace {
+
+/// One scalar of a struct, and where it is.
+struct Leaf {
+  std::uint64_t offset = 0;
+  llvm::Type *type = nullptr;
+};
+
+} // namespace
+
+/// The scalars of `type`, which is `offset` bytes into a struct; false when
+/// they are too many to copy one by one, or are not known (a union).
+static bool leavesOf(llvm::Type *type, std::uint64_t offset,
+                     const llvm::DataLayout &layout,
+                     llvm::SmallVectorImpl<Leaf> &leaves) {
+  constexpr std::size_t MaxLeaves = 8;
+  if (auto *record = llvm::dyn_cast<llvm::StructType>(type)) {
+    if (record->hasName() && record->getName().starts_with("union."))
+      return false;
+    const llvm::StructLayout *places = layout.getStructLayout(record);
+    for (unsigned i = 0; i < record->getNumElements(); ++i)
+      if (!leavesOf(record->getElementType(i),
+                    offset + places->getElementOffset(i), layout, leaves))
+        return false;
+    return true;
+  }
+  if (!type->isSingleValueType() || leaves.size() == MaxLeaves)
+    return false;
+  leaves.push_back({.offset = offset, .type = type});
+  return true;
+}
+
+void splitCopies(ModuleContext &module, llvm::Module &ir) {
+  const auto owners = ownersOf(module);
+  if (owners.empty())
+    return;
+  const llvm::DataLayout &layout = ir.getDataLayout();
+  llvm::MDBuilder scopes(module.context);
+  llvm::MDNode *link = llvm::MDNode::get(
+      module.context,
+      scopes.createAnonymousAliasScope(
+          scopes.createAnonymousAliasScopeDomain(ScopeDomain), LinkFact));
+  // (A safe function's copies are moves, RFC 0051.)
+  std::vector<llvm::MemTransferInst *> copies;
+  for (llvm::Function &function : ir)
+    if (!skips(function))
+      for (llvm::Instruction &instruction : llvm::instructions(function))
+        if (auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(&instruction);
+            copy != nullptr && !copy->isVolatile())
+          copies.push_back(copy);
+  for (llvm::MemTransferInst *copy : copies) {
+    const auto *from = llvm::dyn_cast<llvm::AllocaInst>(copy->getRawSource());
+    const auto *size = llvm::dyn_cast<llvm::ConstantInt>(copy->getLength());
+    if (from == nullptr || size == nullptr ||
+        llvm::isa<llvm::AllocaInst>(copy->getRawDest()))
+      continue;
+    const auto *places = ownersIn(owners, *from);
+    llvm::SmallVector<Leaf, 8> leaves;
+    if (places == nullptr ||
+        layout.getTypeAllocSize(from->getAllocatedType()) !=
+            size->getZExtValue() ||
+        !leavesOf(from->getAllocatedType(), 0, layout, leaves))
+      continue;
+    llvm::IRBuilder<> builder(copy);
+    llvm::AAMDNodes tags = copy->getAAMetadata();
+    const auto at = [&](llvm::Value *base, std::uint64_t offset) {
+      return offset == 0 ? base
+                         : builder.CreateConstInBoundsGEP1_64(
+                               builder.getInt8Ty(), base, offset);
+    };
+    llvm::SmallVector<llvm::Value *, 8> values;
+    for (const Leaf &leaf : leaves)
+      values.push_back(builder.CreateAlignedLoad(
+          leaf.type, at(copy->getRawSource(), leaf.offset),
+          llvm::commonAlignment(copy->getSourceAlign().valueOrOne(),
+                                leaf.offset)));
+    for (const auto &[leaf, value] : llvm::zip_equal(leaves, values)) {
+      llvm::StoreInst *store = builder.CreateAlignedStore(
+          value, at(copy->getRawDest(), leaf.offset),
+          llvm::commonAlignment(copy->getDestAlign().valueOrOne(),
+                                leaf.offset));
+      store->setAAMetadata(
+          tags.adjustForAccess(leaf.offset, leaf.type, layout));
+      if (leaf.type->isPointerTy() && llvm::is_contained(*places, leaf.offset))
+        addScope(*store, link);
+    }
+    copy->eraseFromParent();
+  }
 }
 
 namespace {
@@ -774,6 +939,7 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
           addScope(instruction, link);
       }
   linkByTags(ir, link);
+  linkByOffsets(module, ir, link);
   keepHolders(ir);
   for (llvm::Function &function : ir)
     if (!skips(function)) {

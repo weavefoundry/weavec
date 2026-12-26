@@ -219,6 +219,39 @@ static bool countName(llvm::StringRef name, llvm::StringRef pointer) {
          text == "length" || text == "n" || text == "sz" || text == "cap";
 }
 
+/// `declarator`, declared to be of `type` as a header writes it: the
+/// annotations of each pointer as their macros, which Clang prints as
+/// attributes with no arguments. `more` is one that the pointer has not.
+static std::string declared(clang::QualType type, std::string declarator,
+                            const clang::PrintingPolicy &policy,
+                            const clang::ASTContext &ast,
+                            const std::string &more = {}) {
+  while (true) {
+    const std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
+    const clang::PointerType *pointer = type->getAs<clang::PointerType>();
+    if (pointer == nullptr || type->isFunctionPointerType() ||
+        (annotations.empty() && more.empty() && !type->isPointerType()))
+      break;
+    std::string macros;
+    for (const TypeAnnotation &each : llvm::reverse(annotations)) {
+      llvm::StringRef name = each.name;
+      if (!name.consume_front("weavec."))
+        continue;
+      macros += (llvm::Twine("WEAVEC_") + name.upper() +
+                 (each.argument.empty() ? "" : "(" + each.argument + ")") + " ")
+                    .str();
+    }
+    if (!more.empty() && declarator.front() != '*')
+      macros += more + " ";
+    declarator = (llvm::Twine("*") + (type.isConstQualified() ? "const " : "") +
+                  macros + declarator)
+                     .str();
+    type = pointer->getPointeeType();
+  }
+  type.getAsStringInternal(declarator, policy);
+  return declarator;
+}
+
 std::string proposeContract(const clang::FunctionDecl &function) {
   const clang::ASTContext &ast = function.getASTContext();
   clang::PrintingPolicy policy(ast.getPrintingPolicy());
@@ -238,15 +271,19 @@ std::string proposeContract(const clang::FunctionDecl &function) {
     const clang::QualType each = type(i);
     return each->isFunctionPointerType() || each->isBlockPointerType();
   };
-  std::string text = "WEAVEC_FOREIGN " +
-                     function.getReturnType().getAsString(policy) + " " +
-                     function.getQualifiedNameAsString() + "(";
+  std::string text =
+      "WEAVEC_FOREIGN " +
+      declared(function.getReturnType(), function.getQualifiedNameAsString(),
+               policy, ast) +
+      "(";
   for (unsigned i = 0; i < count; ++i) {
     if (i != 0)
       text += ", ";
     const clang::QualType each = type(i);
     std::string annotation;
-    if (each->isPointerType() && !functionPointer(i)) {
+    // (What the declaration says already is not said again.)
+    if (each->isPointerType() && !functionPointer(i) &&
+        annotationsOf(each, ast).empty()) {
       const clang::QualType pointee = each->getPointeeType();
       const bool handle = pointee->isIncompleteType() &&
                           !pointee->isVoidType() && !pointee->isArrayType();
@@ -270,7 +307,7 @@ std::string proposeContract(const clang::FunctionDecl &function) {
           pointee->isVoidType() && ((i > 0 && functionPointer(i - 1)) ||
                                     (i + 1 < count && functionPointer(i + 1)));
       if (handle) {
-        annotation.clear();
+        // (What the library made, and names itself.)
       } else if (nextToCallback) {
         annotation = "WEAVEC_ESCAPES";
       } else if (!counted.empty()) {
@@ -280,20 +317,10 @@ std::string proposeContract(const clang::FunctionDecl &function) {
       } else if (pointee->isCharType() && pointee.isConstQualified()) {
         annotation = "WEAVEC_NULL_TERMINATED";
       }
-      if (!annotation.empty() && !pointee->isFunctionType() &&
-          !pointee->isArrayType()) {
-        std::string spelled = pointee.getAsString(policy);
-        text += spelled;
-        text += llvm::StringRef(spelled).ends_with("*") ? "*" : " *";
-        text += annotation;
-        text += ' ';
-        text += names[i];
-        continue;
-      }
+      if (pointee->isFunctionType() || pointee->isArrayType())
+        annotation.clear();
     }
-    std::string declarator = names[i];
-    each.getAsStringInternal(declarator, policy);
-    text += declarator;
+    text += declared(each, names[i], policy, ast, annotation);
   }
   if (function.isVariadic())
     text += count == 0 ? "..." : ", ...";

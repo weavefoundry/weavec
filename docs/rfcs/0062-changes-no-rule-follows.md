@@ -126,6 +126,10 @@ stack's.
 A stale borrow of this kind is not reported by the fast build; it reads zeros
 from its own block. The checked build stops at the access, as before.
 
+A struct whose block is passed as a pointer to its first member, that member
+having no pointer in it, converted to `void *` and then back to that type, is
+taken for what the last conversion says (amendment 3).
+
 ## Design
 
 ### 1. What a call may change
@@ -292,6 +296,19 @@ its structs that they lead to any type.
    and every local that points into that block, is a borrow that no rule
    follows, and the types it leads to are held while a call runs that may
    release them. Test `test/Guards/changes-stored.c`.
+3. **A context that is converted back (§1).** `struct store *s = context;` was a
+   borrow of a block of any type, since a `void *` says nothing, so that every
+   release below a callback waited for a sweep. The conversion is checked when
+   the program runs (RFC 0054): an object of the type is there. The borrow is
+   one of the block of a type that the struct may be in, or, where the struct
+   has no pointer in it, also of bytes.
+4. **What a kept reference may change (§1).** A call `show(v, &mine)` may keep
+   `mine`, or what it owns, in a member of `*v`, so that a later release through
+   `v` may be of what the function borrows from `mine`. A reference to an object
+   with no pointer in it (`const char *`) leads to no owner, and no longer
+   counts. With both, a server that built its answers as trees through a
+   callback held 42 blocks in place of 2.7 million. Test
+   `test/Guards/changes-context.c`.
 
 ## Gates
 

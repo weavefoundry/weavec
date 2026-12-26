@@ -163,6 +163,9 @@ enum class VoidAccess : std::uint8_t {
                                     const clang::ASTContext &ast);
 [[nodiscard]] std::optional<Conversion>
 checkedConversion(const clang::CastExpr &cast, const clang::ASTContext &ast);
+/// Whether an object of `type` has a pointer, a reference or a `bool` in its
+/// own bytes: nothing but a record of one is taken for it (§2.1).
+[[nodiscard]] bool pointersInside(clang::QualType type);
 /// §2.1: `D *` to the type of `D`'s first member (C), which needs no check.
 [[nodiscard]] bool upcastToFirstMember(clang::QualType from,
                                        clang::QualType to);

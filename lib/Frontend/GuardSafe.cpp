@@ -37,6 +37,7 @@
 #include "weavec/Frontend/SafeCheck.h"
 
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -2820,11 +2821,67 @@ private:
              bounds, /*write=*/false);
   }
 
+  /// RFC 0042 amendment 35: whether `value` is a string that a function of the
+  /// library made for its caller (`strdup`), or one of several, or null, and
+  /// nothing can have changed it on the way to `at`: until then the function
+  /// only compared it and read it.
+  bool madeString(const llvm::Value *value, const llvm::Instruction &at) {
+    llvm::SmallVector<const llvm::Value *, 4> work{value};
+    llvm::SmallPtrSet<const llvm::Value *, 4> joined;
+    const llvm::CallInst *only = nullptr;
+    bool several = false;
+    while (!work.empty()) {
+      const llvm::Value *next = work.pop_back_val();
+      if (stringLike(next) || !joined.insert(next).second)
+        continue;
+      if (const auto *phi = llvm::dyn_cast<llvm::PHINode>(next)) {
+        work.append(phi->value_op_begin(), phi->value_op_end());
+      } else if (const auto *select = llvm::dyn_cast<llvm::SelectInst>(next)) {
+        work.append({select->getTrueValue(), select->getFalseValue()});
+      } else {
+        const std::optional<core::LibraryMatch> match = resultRow(next);
+        if (!match || !match->entry->owned || !match->entry->resultString)
+          return false;
+        several = several || only != nullptr;
+        only = llvm::cast<llvm::CallInst>(next);
+      }
+    }
+    // (In the call's own block, what comes after `at` meets the call again
+    // before it.)
+    const bool sameBlock =
+        !several && only != nullptr && only->getParent() == at.getParent();
+    // (The passes' own markers write nothing, and safe code makes no pointer
+    // from an integer: what the comparisons with a bound use.)
+    const auto reads = [](const llvm::User *user) {
+      const auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+      return llvm::isa<llvm::ICmpInst, llvm::LoadInst, llvm::PtrToIntInst>(
+                 user) ||
+             (call != nullptr && call->getCalledFunction() != nullptr &&
+              call->getCalledFunction()->getName().starts_with("__weavec."));
+    };
+    const auto keeps = [&](const llvm::User *each) {
+      const auto *user = llvm::cast<llvm::Instruction>(each);
+      if (user == &at || joined.contains(user) || reads(user) ||
+          (llvm::isa<llvm::GetElementPtrInst>(user) &&
+           llvm::all_of(user->users(), reads)))
+        return true;
+      return sameBlock
+                 ? user->getParent() != at.getParent() || at.comesBefore(user)
+                 : !llvm::isPotentiallyReachable(user, &at);
+    };
+    return !joined.empty() &&
+           llvm::all_of(joined, [&](const llvm::Value *each) {
+             return llvm::all_of(each->users(), keeps);
+           });
+  }
+
   /// RFC 0042 §6: `value` goes where a string is declared: a string or a
   /// literal as it is; a bounded value is searched for its zero byte; a
   /// value without bounds is scanned against the shadow.
   void convertString(llvm::Instruction &before, llvm::Value *value) {
     if (stringLike(value) || llvm::isa<llvm::UndefValue>(value))
+      return;
+    if (!module.options.safe->full && madeString(value, before))
       return;
     llvm::IRBuilder<> builder(&before);
     builder.SetCurrentDebugLocation(before.getDebugLoc());
@@ -3078,17 +3135,25 @@ private:
       return field != nullptr && !field->count &&
              field->field.kind == FieldBounds::Kind::NullTerminated;
     }
-    if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value)) {
+    if (const auto *call = llvm::dyn_cast<llvm::CallInst>(value))
       if (const FunctionBounds *callee = calleeBounds(module, *call))
         return callee->result.kind == PointerBounds::Kind::NullTerminated;
-      const llvm::Function *callee = call->getCalledFunction();
-      if (callee == nullptr || !callee->isDeclarationForLinker())
-        return false;
-      const std::optional<core::LibraryMatch> match =
-          libraryRow(module, libraryName(callee->getName()), call->arg_size());
-      return match && match->entry != nullptr && match->entry->resultString;
-    }
-    return false;
+    const std::optional<core::LibraryMatch> match = resultRow(value);
+    return match && match->entry->resultString;
+  }
+
+  /// The row of the library's function whose result `value` is.
+  std::optional<core::LibraryMatch> resultRow(const llvm::Value *value) const {
+    const auto *call = llvm::dyn_cast<llvm::CallInst>(value);
+    const llvm::Function *callee =
+        call == nullptr ? nullptr : call->getCalledFunction();
+    if (callee == nullptr || !callee->isDeclarationForLinker())
+      return std::nullopt;
+    std::optional<core::LibraryMatch> match =
+        libraryRow(module, libraryName(callee->getName()), call->arg_size());
+    if (match && match->entry == nullptr)
+      return std::nullopt;
+    return match;
   }
 
   /// Amendment 40: whether the function indexes or steps `leaf`, a declared

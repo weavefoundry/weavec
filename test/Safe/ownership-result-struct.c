@@ -81,3 +81,25 @@ int too_deep(struct object WEAVEC_OWNED_IF(return != 0) **o);
 void *WEAVEC_OWNED resize(void *WEAVEC_OWNED_IF(return != NULL) p, size_t n) {
   return realloc(p, n);
 }
+
+// A struct within one that the caller made: what the function fills in is a
+// member. The condition is proposed before a release of what may not be there.
+int part_init(struct object *o, int n);
+void part_close(struct object *WEAVEC_DROPS o);
+struct whole {
+  struct object part;
+  int n;
+};
+struct whole *WEAVEC_OWNED whole_new(void) {
+  struct whole *w = calloc(1, sizeof *w);
+  if (!w)
+    return NULL;
+  if (part_init(&w->part, 8) != 0) {
+    // CHECK-DAG: [[@LINE+3]]:{{[0-9]+}}: error: 'w->part.b' may still own its block when 'w' is released [weavec-safe:owner-leak]
+    // CHECK-DAG: [[@LINE+2]]:{{[0-9]+}}: error: 'w->part.a' may still own its block when 'w' is released [weavec-safe:owner-leak]
+    // CHECK-DAG: note: choice: if 'part_init' leaves nothing in 'o' where it fails, declare that: 'struct object WEAVEC_OWNED_IF(return == 0) *o'
+    free(w);
+    return NULL;
+  }
+  return w;
+}

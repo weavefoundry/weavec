@@ -65,6 +65,9 @@ struct Reach {
   /// that they hold by value.
   TypeSet owned;
   TypeSet below;
+  /// Of those, the types with a pointer in them: a reference to one is a way
+  /// to change what is below it.
+  TypeSet leading;
   /// The same of what its references lead to, however far.
   TypeSet beyond;
 };
@@ -477,6 +480,23 @@ TypeSet blockTypes(clang::QualType type, const clang::ASTContext &ast) {
   return types;
 }
 
+/// Those of `blockTypes` that have a pointer in them.
+static TypeSet leadingTypes(clang::QualType type,
+                            const clang::ASTContext &ast) {
+  type = elementOf(type, ast);
+  if (type->isPointerType())
+    return {.bits = typeBit(type, ast)};
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  if (record == nullptr || record->getDefinition() == nullptr)
+    return record == nullptr ? TypeSet{} : blockTypes(type, ast);
+  TypeSet types;
+  for (const clang::FieldDecl *field : record->getDefinition()->fields())
+    types.add(leadingTypes(field->getType(), ast));
+  if (!types.empty())
+    types.bits |= typeBit(type, ast);
+  return types;
+}
+
 /// What the pointers in a `type` lead to, along `path`.
 void UnfollowedChanges::Impl::reachFrom(clang::QualType type, Path path,
                                         Reach &out, Seen &seen) const {
@@ -496,6 +516,8 @@ void UnfollowedChanges::Impl::reachFrom(clang::QualType type, Path path,
       out.owned.owned |= named;
     if (path != Path::Constant)
       (path == Path::Owned ? out.below : out.beyond).below |= named;
+    if (path == Path::Owned)
+      out.leading.below |= named;
     out.beyond.beyond |= named;
     return;
   }
@@ -514,6 +536,7 @@ void UnfollowedChanges::Impl::follow(clang::QualType pointer, Path path,
     if (path == Path::Owned) {
       out.owned.bits |= typeBit(pointee, ast);
       out.below.add(blockTypes(pointee, ast));
+      out.leading.add(leadingTypes(pointee, ast));
     } else if (path == Path::Reference) {
       out.beyond.add(blockTypes(pointee, ast));
     }
@@ -722,6 +745,13 @@ Origin UnfollowedChanges::Impl::valueOrigin(const Body &body,
       return unknown();
     default:
       origin = valueOrigin(body, inner, visiting);
+      // RFC 0062 amendment 3: an object of the type is there, which the program
+      // asks: the block holds the type, or, if that has no pointer, bytes.
+      if (const auto conversion = checkedConversion(*cast, ast);
+          conversion && conversion->form == Conversion::Form::Void &&
+          conversion->target->isRecordType())
+        origin.was =
+            pointersInside(conversion->target) ? 0 : typeBit(ast.CharTy, ast);
       // (A `void *` is what was converted to it.)
       if (cast->getType()->isPointerType() &&
           inner->getType()->isPointerType() &&
@@ -1063,8 +1093,9 @@ Facts UnfollowedChanges::Impl::factsOf(const Body &body) {
   return out;
 }
 
-/// What the references that are found in an object of `type` point to: what a
-/// function given the object may keep there.
+/// What the references that are found in an object of `type` point to, of the
+/// types with a pointer in them: what a function given the object may keep
+/// there and change something through.
 std::uint64_t UnfollowedChanges::Impl::keptIn(
     clang::QualType type,
     llvm::SmallPtrSetImpl<const clang::RecordDecl *> &seen) const {
@@ -1073,7 +1104,10 @@ std::uint64_t UnfollowedChanges::Impl::keptIn(
     const clang::QualType pointee = type->getPointeeType();
     if (pointee->isFunctionType())
       return 0;
-    return (isOwner(type) ? 0 : typeBit(pointee, ast)) | keptIn(pointee, seen);
+    const bool leads =
+        pointee->isVoidType() || !leadingTypes(pointee, ast).empty();
+    return (isOwner(type) || !leads ? 0 : typeBit(pointee, ast)) |
+           keptIn(pointee, seen);
   }
   const clang::RecordDecl *record = type->getAsRecordDecl();
   if (record == nullptr || isSystems(*record, ast))
@@ -1090,7 +1124,8 @@ std::uint64_t UnfollowedChanges::Impl::keptIn(
 }
 
 /// Whether `call` may leave its argument `index`, or what is below it, in
-/// what another argument leads to.
+/// what another argument leads to, where it is a way to change what the
+/// argument owns. (A reference to text is none: amendment 4.)
 bool UnfollowedChanges::Impl::mayKeep(const clang::CallExpr &call,
                                       unsigned index) {
   const core::LibraryMatch row = rowOf(call);
@@ -1109,13 +1144,13 @@ bool UnfollowedChanges::Impl::mayKeep(const clang::CallExpr &call,
   if (pointee.isNull())
     return false;
   // (The argument itself is kept only if its type says so: `escape`.)
-  const TypeSet &below = reachOf(pointee.getUnqualifiedType()).below;
+  const TypeSet &leading = reachOf(pointee.getUnqualifiedType()).leading;
   return llvm::any_of(llvm::seq(call.getNumArgs()), [&](unsigned other) {
     const clang::QualType into = givenPointee(call.getArg(other), ast);
     if (other == index || into.isNull() || into.isConstQualified())
       return false;
     llvm::SmallPtrSet<const clang::RecordDecl *, 8> seen;
-    return below.meets({.bits = keptIn(into, seen)});
+    return leading.meets({.bits = keptIn(into, seen)});
   });
 }
 

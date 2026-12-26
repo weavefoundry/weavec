@@ -658,6 +658,10 @@ llvm::Value *colorRoot(llvm::Value *base, RootCache *cache = nullptr);
 /// its mark: links and copied references from the checker's annotations,
 /// and in a fast C++ unit the library's moves and its own addresses.
 void recordReferences(ModuleContext &module, llvm::Module &ir);
+/// Amendment 24: a struct with owners that is copied from a local of the
+/// function (`v[n++] = (struct pair){key, value};`) is copied member by member,
+/// each store of an owner recorded as one.
+void splitCopies(ModuleContext &module, llvm::Module &ir);
 /// RFC 0058 amendment 20: a mark of `pointer`'s block, made before inlining.
 void markEarly(llvm::Instruction &before, llvm::Value *pointer);
 /// RFC 0062 §4: the runtime's words for what the thread's callers borrow, and

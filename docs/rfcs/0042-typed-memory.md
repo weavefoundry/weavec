@@ -1136,6 +1136,14 @@ bytes at <address>` (the destination is not named); its object line is
     store, is now zeroed where the expression starts, as a local is where it is
     declared. What the checker asks between the two stores (`__weavec.alone`,
     `__weavec.arrival`, `__weavec.cast`) no longer parts them.
+35. **A string that was just made (§6, §8).** `m->key = strdup(key)` looked up
+    the bound of the new block and searched it for its zero byte. The rows of
+    `strdup` and `strndup` say that the result is a string (`ptr:owned:str`),
+    and it goes where a string is declared as it is, if nothing can have
+    written to it since: on the way there the function only compared it, read
+    it, or chose between it and null. Any other use, and the end is searched for
+    as before. The checked build always searches. Test
+    `test/Guards/made-string.c`.
 
 ## Measured gates
 

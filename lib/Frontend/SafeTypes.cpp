@@ -540,6 +540,10 @@ static bool pointsToMember(const clang::Expr &pointer,
   return false;
 }
 
+bool pointersInside(clang::QualType type) {
+  return notPlain(type);
+}
+
 std::optional<Conversion> checkedConversion(const clang::CastExpr &cast,
                                             const clang::ASTContext &ast) {
   const bool cxx = ast.getLangOpts().CPlusPlus;

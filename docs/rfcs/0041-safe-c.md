@@ -1229,6 +1229,16 @@ They override the body.
     `escape` now. And the survey (RFC 0049 §7) infers lifetimes as the rules
     do for a safe function, where `weavec fix` counted an error that `weavec
     check` does not have. Test `test/Safe/escape.c`.
+32. **A string that is tested for null (§2).** A result or a field that is
+    `WEAVEC_NULL_TERMINATED` may be null and a parameter may not, so
+    `int log_open(const char *WEAVEC_NULL_TERMINATED path)` with `if (path)` in
+    its body compiled, and stopped at its entry when it was given a null field,
+    with a report of a read that the function does not make. A body that tests
+    the parameter for null (`if (path)`, `!path`, `path == NULL`) now says what
+    `WEAVEC_NULL_TERMINATED_OR_NULL` does. A null that is written in a call
+    (`log_open(NULL)`) from another file is an error until the declaration says
+    it, as the caller sees nothing else. Test
+    `test/Guards/null-tested-string.c`.
 
 ## Measured gates
 

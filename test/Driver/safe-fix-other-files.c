@@ -21,7 +21,7 @@
 // NOTHING-NEXT: return 1;
 //
 // WRITER: if (buffer_put(&w->out, '#') < 0) {
-// WRITER-NEXT: free(w->out.data);
+// WRITER-NEXT: buffer_free(&w->out);
 // WRITER-NEXT: free(w);
 // WRITER: writer_name(
 // WRITER-NEXT: free(w->name);
