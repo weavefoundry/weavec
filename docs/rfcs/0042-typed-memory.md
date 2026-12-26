@@ -1129,6 +1129,13 @@ bytes at <address>` (the destination is not named); its object line is
     stored as any reference may. The types must be complete structs, neither a
     part of the other, and `s`'s has no `WEAVEC_BORROWED` member (`elsewhere`).
     Test `test/Safe/ownership-view-of-itself.c`.
+34. **Pairs in a literal (§6).** `use(&(struct part){in, f(), n})` stores a
+    pointer and its count with a call between them, so they are no pair, and the
+    first was compared with what the memory of the literal held before: a false
+    `bounds-conversion`. An object that an expression makes, and that has such a
+    store, is now zeroed where the expression starts, as a local is where it is
+    declared. What the checker asks between the two stores (`__weavec.alone`,
+    `__weavec.arrival`, `__weavec.cast`) no longer parts them.
 
 ## Measured gates
 

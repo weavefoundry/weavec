@@ -29,6 +29,8 @@
 
 #include "GuardPassImpl.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Operator.h"
@@ -250,6 +252,13 @@ static bool keepsPair(const llvm::Instruction &instruction,
     if (ModuleContext::markerOf(*call).has_value() ||
         ModuleContext::isScope(*call))
       return true;
+    // (The checker's questions, which change nothing: another element of the
+    // initializer that is converted, or is a global that threads use.)
+    if (const llvm::Function *callee = call->getCalledFunction();
+        callee != nullptr &&
+        (callee->getName() == AloneMarker ||
+         callee->getName() == ArrivalMarker || callee->getName() == CastMarker))
+      return true;
     const auto *intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call);
     return intrinsic != nullptr && (intrinsic->isDebugOrPseudoInst() ||
                                     intrinsic->isLifetimeStartOrEnd() ||
@@ -449,6 +458,55 @@ static void zeroPointerLocals(const ModuleContext &module,
   }
 }
 
+/// §6: an object that an expression makes (a compound literal) is not zeroed as
+/// a local is. Where a pointer and its count are not stored as a pair (a call
+/// between them), the first of the two is checked against what the memory held,
+/// so it is zeroed before the first use, which starts the expression.
+static void zeroMade(const ModuleContext &module, llvm::Function &function,
+                     llvm::ArrayRef<llvm::StoreInst *> stores) {
+  llvm::SmallPtrSet<llvm::AllocaInst *, 8> made;
+  for (llvm::StoreInst *store : stores) {
+    if (module.typedState.pairs.contains(store) ||
+        typedFieldOf(module, store->getPointerOperand()) == nullptr)
+      continue;
+    auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(
+        llvm::getUnderlyingObject(store->getPointerOperand()));
+    if (alloca != nullptr && alloca->isStaticAlloca() &&
+        holdsPointer(alloca->getAllocatedType()))
+      made.insert(alloca);
+  }
+  if (made.empty())
+    return;
+  // (The blocks are in the order of the source.)
+  std::vector<std::pair<llvm::AllocaInst *, llvm::Instruction *>> firsts;
+  for (llvm::Instruction &instruction : llvm::instructions(function)) {
+    if (made.empty())
+      break;
+    if (const auto *intrinsic =
+            llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+        intrinsic != nullptr && (intrinsic->isDebugOrPseudoInst() ||
+                                 intrinsic->isLifetimeStartOrEnd() ||
+                                 intrinsic->isAssumeLikeIntrinsic()))
+      continue;
+    for (llvm::Value *operand : instruction.operands())
+      if (auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(operand);
+          alloca != nullptr && made.erase(alloca))
+        firsts.emplace_back(alloca, &instruction);
+  }
+  for (const auto &[alloca, first] : firsts) {
+    // (Clang's zero initialization, or a copy of all of it.)
+    if (const auto *fill = llvm::dyn_cast<llvm::MemIntrinsic>(first);
+        fill != nullptr && fill->getRawDest() == alloca)
+      continue;
+    const auto size = alloca->getAllocationSize(module.layout);
+    if (!size.has_value() || llvm::isa<llvm::PHINode>(first))
+      continue;
+    llvm::IRBuilder<> builder(first);
+    builder.CreateMemSet(alloca, llvm::ConstantInt::get(module.i8, 0),
+                         size->getFixedValue(), alloca->getAlign());
+  }
+}
+
 void prepareTyped(ModuleContext &module, llvm::Function &function) {
   TypedState &state = module.typedState;
   zeroPointerLocals(module, function);
@@ -506,6 +564,7 @@ void prepareTyped(ModuleContext &module, llvm::Function &function) {
       }
     }
   }
+  zeroMade(module, function, stores);
   for (llvm::StoreInst *store : stores) {
     const TypedField *field = typedFieldOf(module, store->getPointerOperand());
     if (field == nullptr || state.pairs.contains(store))
