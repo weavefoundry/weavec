@@ -3149,3 +3149,18 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      pointer of the global's type or calls a function of the program (`steady`,
      amendment 34's condition for elements). The test is no longer made for
      these.
+191. **A lookup in a structure that is `const`.** (2026-12-27) What a function
+     of the file returns below a parameter is a borrow of the argument
+     (amendment 139 and RFC 0061, amendment 6), but not if the parameter was a
+     pointer to `const`: `static const struct entry *find(const struct map *m,
+     const char *key)` gave a reference, as a function of another file does. A
+     read of the entry after the map was cleared was no error, and read a zeroed
+     block (RFC 0062). It is an error now, as it is for a lookup without the
+     `const`. A pointer to `const` that walks (`for (const struct entry *e = …;
+     e; e = e->next)`) stays below what it started from, as one that is not to
+     `const` does: that no owner may change through it is another question. A
+     string literal among the results (`return e ? e->key : "none";`) is nothing
+     to borrow. And where a slot is moved out and the next statement assigns the
+     same place, with a call in its index (`e->next = t[hash(k)]; t[hash(k)] =
+     e;`), the note of `owner-slot` says that the second call may give another
+     index. Tests `test/Safe/ownership-lookups.c`, `ownership-lookup-results.c`.

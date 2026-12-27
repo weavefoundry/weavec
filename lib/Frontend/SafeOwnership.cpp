@@ -1779,6 +1779,12 @@ private:
   /// Borrow locals that only ever hold pointers reached from parameters
   /// and owners (`owner-path` may go through them).
   llvm::DenseSet<const clang::VarDecl *> pathLocals;
+  /// Amendment 191: pointers to `const` that are those, but for that `const`:
+  /// no owner may change through them.
+  llvm::DenseSet<const clang::VarDecl *> constLocals;
+  [[nodiscard]] bool staysBelow(const clang::VarDecl *local) const {
+    return pathLocals.contains(local) || constLocals.contains(local);
+  }
   /// Amendment 32: the owner locals with no annotation that start as a
   /// borrow (`T *n = find(t, k); if (!n) n = make(k);`).
   llvm::DenseSet<const clang::VarDecl *> foundLocals;
@@ -3842,7 +3848,7 @@ private:
           located.barrier = Barrier::Global;
           located.barrierAt = e;
         } else if (!holder.owner && !parameter &&
-                   !(borrow && (pathLocals.contains(root) || lent(root)))) {
+                   !(borrow && (staysBelow(root) || lent(root)))) {
           located.barrier = Barrier::Reference;
           located.barrierAt = e;
         } else if (located.type.isConstQualified()) {
@@ -3869,7 +3875,7 @@ private:
       located.named = false;
       located.through.push_back(holder.place.root);
       located.storageVia = holder.place.root;
-      if (!pathLocals.contains(holder.place.root) && !lent(holder.place.root)) {
+      if (!staysBelow(holder.place.root) && !lent(holder.place.root)) {
         located.barrier = Barrier::Reference;
         located.barrierAt = e;
       } else if (located.type.isConstQualified()) {
@@ -4835,6 +4841,20 @@ private:
             break;
           }
       }
+    }
+    for (const clang::VarDecl *variable : borrowLocals)
+      if (toConst(*variable) && !pathLocals.contains(variable))
+        constLocals.insert(variable);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const clang::VarDecl *variable : borrowLocals)
+        if (constLocals.contains(variable) &&
+            !llvm::all_of(assigned[variable], [&](const clang::Expr *value) {
+              return onPathExpr(value, /*reading=*/true);
+            })) {
+          constLocals.erase(variable);
+          changed = true;
+        }
     }
   }
 
@@ -6232,13 +6252,20 @@ private:
                         });
   }
 
-  /// `c ? &a->p : &b->q` is on a path when both arms are.
-  [[nodiscard]] bool onPathExpr(const clang::Expr *expression) const {
+  [[nodiscard]] static bool toConst(const clang::VarDecl &local) {
+    return local.getType()->isPointerType() &&
+           local.getType()->getPointeeType().isConstQualified();
+  }
+
+  /// `c ? &a->p : &b->q` is on a path when both arms are. `reading`: a pointer
+  /// to `const` on the way does not matter.
+  [[nodiscard]] bool onPathExpr(const clang::Expr *expression,
+                                bool reading = false) const {
     if (const auto *conditional =
             llvm::dyn_cast<clang::AbstractConditionalOperator>(
                 stripCasts(expression)))
-      return onPathExpr(conditional->getTrueExpr()) &&
-             onPathExpr(conditional->getFalseExpr());
+      return onPathExpr(conditional->getTrueExpr(), reading) &&
+             onPathExpr(conditional->getFalseExpr(), reading);
     const Value value = classify(expression);
     // What a call returns through a `lifetimebound` parameter is below its
     // argument (amendment 9), kept in a local or not.
@@ -6250,25 +6277,26 @@ private:
           const clang::Expr *argument = value.call->getArg(i);
           const clang::QualType given =
               argument->IgnoreParenImpCasts()->getType();
-          if (!onPathExpr(argument) ||
-              (given->isPointerType() &&
+          if (!onPathExpr(argument, reading) ||
+              (!reading && given->isPointerType() &&
                given->getPointeeType().isConstQualified()))
             return false;
           bound = true;
         }
       return bound;
     }
-    return onPath(value);
+    return onPath(value, reading);
   }
 
-  [[nodiscard]] bool onPath(const Value &value) const {
+  [[nodiscard]] bool onPath(const Value &value, bool reading = false) const {
     switch (value.kind) {
     case Value::Kind::Null:
       return true;
     case Value::Kind::Load:
     case Value::Kind::Address: {
       const Located &place = value.place;
-      if (place.barrier != Barrier::None)
+      if (place.barrier != Barrier::None &&
+          !(reading && place.barrier == Barrier::Const))
         return false;
       if (place.place.path.empty() && !place.place.root->hasLocalStorage())
         return false;
@@ -6281,7 +6309,7 @@ private:
       Value inner;
       inner.kind = value.inner;
       inner.place = value.place;
-      return onPath(inner);
+      return onPath(inner, reading);
     }
     default:
       return false;
@@ -14241,9 +14269,40 @@ private:
           return effectOf(*call, i) == Effect::Realloc;
         }))
       wantAssigned(slot, by, how, "NULL");
+    const std::string twice = calledTwice(slot, by);
     error(slot->getExprLoc(), rule::OwnerSlot,
           "'" + name + "' is moved out and still holds the pointer", {},
-          "assign it in the next statement: '" + name + " = NULL;'");
+          twice.empty()
+              ? "assign it in the next statement: '" + name + " = NULL;'"
+              : "the next statement assigns the same place only if '" + twice +
+                    "' gives the same index again: keep the index in a local, "
+                    "and use it in both");
+  }
+
+  /// `e->next = m->slots[hash(key)]; m->slots[hash(key)] = e;`: the call in the
+  /// index of `slot`, which `by` moves out and the statement after it assigns,
+  /// as it is written; empty if there is none.
+  [[nodiscard]] std::string calledTwice(const clang::Expr *slot,
+                                        const clang::Stmt *by) const {
+    const auto *element =
+        llvm::dyn_cast<clang::ArraySubscriptExpr>(slot->IgnoreParenImpCasts());
+    const auto [compound, statement] = statementOf(by);
+    if (element == nullptr || compound == nullptr)
+      return {};
+    const clang::Expr *call = nullptr;
+    forEachStatement(element->getIdx(), [&](const clang::Stmt *each) {
+      if (call == nullptr)
+        call = llvm::dyn_cast<clang::CallExpr>(each);
+    });
+    const auto *it = llvm::find(compound->body(), statement);
+    if (call == nullptr || it == compound->body_end() ||
+        std::next(it) == compound->body_end())
+      return {};
+    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(*std::next(it));
+    return assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+                   text(assign->getLHS()) == text(slot)
+               ? text(call)
+               : std::string();
   }
 
   /// Amendment 25: whether the store or the clear of `place`, an owner in
@@ -16913,27 +16972,28 @@ private:
     bool other = false;
     std::set<unsigned> found;
     eachArm(*value, [&](const clang::Expr &arm) {
-      if (classify(&arm).kind == Value::Kind::Null)
+      // (`e ? e->key : "none"`: a literal is there for good.)
+      if (classify(&arm).kind == Value::Kind::Null ||
+          llvm::isa<clang::StringLiteral>(arm.IgnoreParenCasts()))
         return;
       const BorrowState borrow = borrowOf(flow, &arm);
       const clang::VarDecl *local = variableOf(arm.IgnoreParenCasts());
       other = other || borrow.ended || borrow.gone ||
               (local != nullptr && borrowLocals.contains(local) &&
-               !pathLocals.contains(local));
+               !staysBelow(local));
       bool any = false;
       const auto add = [&](const clang::VarDecl *root) {
         const auto *parameter =
             llvm::dyn_cast_or_null<clang::ParmVarDecl>(root);
         if (parameter != nullptr && !reassigned.contains(parameter) &&
-            parameter->getType()->isPointerType() &&
-            !parameter->getType()->getPointeeType().isConstQualified()) {
+            parameter->getType()->isPointerType()) {
           found.insert(parameter->getFunctionScopeIndex());
           any = true;
           return;
         }
         // (What it was read through is below that, too.)
         other = other || parameter != nullptr || root == nullptr ||
-                !pathLocals.contains(root);
+                !staysBelow(root);
       };
       for (const Anchor &anchor : borrow.anchors)
         add(anchor.place.root);
@@ -24718,6 +24778,8 @@ private:
       borrowLocals.insert(local);
       if (onPathExpr(&call))
         pathLocals.insert(local);
+      else if (toConst(*local) && onPathExpr(&call, /*reading=*/true))
+        constLocals.insert(local);
       resultLocals[&call] = local;
       return local;
     }
