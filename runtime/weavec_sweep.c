@@ -1198,6 +1198,16 @@ static int firstArgument(const ucontext_t *uc, const uint32_t *code,
   for (i = 1; i <= 8; ++i) {
     const uint32_t each = code[-i];
     const unsigned into = each & 31U;
+    /* Other arguments, loaded: ldp xA, xB, [xN, #n], and ldr xA, [xN, #n]. */
+    if ((each & 0xffc00000U) == 0xa9400000U ||
+        (each & 0xffc00000U) == 0xf9400000U) {
+      const unsigned second =
+          (each & 0xffc00000U) == 0xa9400000U ? each >> 10 & 31U : into;
+      if (into == 0 || into > 8 || second == 0 || second > 8)
+        return 0;
+      written |= 1U << into | 1U << second;
+      continue;
+    }
     if (into != 0) {
       /* Only a move or an address into the registers of other arguments. */
       if (into > 8 || ((each & 0x1c000000U) != 0x10000000U &&
