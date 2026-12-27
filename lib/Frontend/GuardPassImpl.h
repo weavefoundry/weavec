@@ -33,6 +33,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ValueMap.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include <cstdint>
 #include <map>
@@ -40,6 +41,13 @@
 #include <string>
 #include <tuple>
 #include <vector>
+
+namespace llvm {
+class DominatorTree;
+class Loop;
+class LoopInfo;
+class ScalarEvolution;
+} // namespace llvm
 
 namespace weavec::frontend::guard {
 
@@ -642,6 +650,19 @@ void pruneGuards(ModuleContext &module, llvm::Function &function);
 /// whose offsets the optimizer bounds; whether it removed one.
 bool dropBounded(ModuleContext &module, llvm::Function &function,
                  llvm::FunctionAnalysisManager &analyses);
+/// Copies `loop`, whose preheader `test` has one predecessor: the original
+/// runs after `test` where `enough` (known in the predecessor) and `answer`
+/// hold, the copy (`map`, `blocks`) otherwise.
+void copyLoop(llvm::Loop &loop, llvm::Value *enough, llvm::BasicBlock *test,
+              llvm::Value *answer, llvm::ValueToValueMapTy &map,
+              llvm::SmallVectorImpl<llvm::BasicBlock *> &blocks,
+              llvm::DominatorTree &dominators, llvm::LoopInfo &loops);
+/// RFC 0042 amendment 37: gives `loop`, which is in simplified and LCSSA
+/// form, a version without the comparisons that hold in every iteration if
+/// they do in the first and the last; whether it did.
+bool liftComparisons(ModuleContext &module, llvm::Loop &loop,
+                     llvm::DominatorTree &dominators, llvm::LoopInfo &loops,
+                     llvm::ScalarEvolution &evolution);
 /// Rule 6.4: versions the loops whose guards one range per access covers;
 /// whether it changed the function.
 bool versionLoops(ModuleContext &module, llvm::Function &function,

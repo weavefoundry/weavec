@@ -199,9 +199,11 @@ The guards of one block on one base, at constant offsets that together span at m
 
 `GuardLoop` makes two versions of a loop that has a known trip count, one exit and nothing that may end a lifetime. In front of it, `__weavec_rt_range_ok` asks whether everything the loop will touch is addressable. If so, and if the trip has at least 16 iterations, a copy without those guards runs, which LLVM may vectorize. If not, the guarded loop runs and stops at the access that fails.
 
+The comparisons of safe code leave their loops in the same way (`GuardCompares.cpp`). What each compares must move by one step, and its bound must not change. Then it holds in every iteration if it holds in the first and the last, which the code in front of the loop computes and tests with no call.
+
 Verify mode does not make the second version.
 
-Design: [RFC 0035](rfcs/0035-guard-by-default.md) amendment 6.
+Design: [RFC 0035](rfcs/0035-guard-by-default.md) amendment 6, [RFC 0042](rfcs/0042-typed-memory.md) amendment 37.
 
 ## Stack and global objects
 
@@ -653,7 +655,7 @@ CMake embeds the text, and `LibrarySpec::shipped()` parses it once. How a librar
 | Files | What they do |
 | --- | --- |
 | `Driver.cpp`, `ResourceDir.cpp` | `weavec-cc`: WeaveC's options, the compile in the same process, the link line, and where the toolchain's files are |
-| `GuardPass.cpp`, `GuardInsert.cpp`, `GuardLibrary.cpp`, `GuardLoops.cpp`, `GuardExpand.cpp` | The guards: [Guards and the shadow](#guards-and-the-shadow), [Removing guards](#removing-guards), [Library calls](#library-calls) |
+| `GuardPass.cpp`, `GuardInsert.cpp`, `GuardLibrary.cpp`, `GuardLoops.cpp`, `GuardCompares.cpp`, `GuardExpand.cpp` | The guards: [Guards and the shadow](#guards-and-the-shadow), [Removing guards](#removing-guards), [Library calls](#library-calls) |
 | `GuardFrames.cpp`, `GuardGlobals.cpp` | [Stack and global objects](#stack-and-global-objects) |
 | `GuardRefs.cpp` | [References](#references) |
 | `GuardSafe.cpp`, `GuardTyped.cpp`, `GuardTypes.cpp`, `GuardFast.cpp`, `GuardDefine.cpp` | What safe functions compile to |

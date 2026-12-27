@@ -4777,7 +4777,7 @@ private:
         return {};
       llvm::Type *type = step->getSourceElementType();
       for (const llvm::Use &index : llvm::drop_begin(indices)) {
-        if (auto *array = llvm::dyn_cast<llvm::ArrayType>(type)) {
+        if (const auto *array = llvm::dyn_cast<llvm::ArrayType>(type)) {
           if (!below(*index, array->getNumElements(), marker, tree))
             return {};
           type = array->getElementType();

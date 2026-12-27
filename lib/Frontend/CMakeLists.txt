@@ -16,6 +16,7 @@ weavec_add_library(
           GuardExpand.cpp
           GuardFrames.cpp
           GuardLoops.cpp
+          GuardCompares.cpp
           GuardGlobals.cpp
           GuardInsert.cpp
           GuardLibrary.cpp

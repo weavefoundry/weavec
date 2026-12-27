@@ -1149,6 +1149,29 @@ bytes at <address>` (the destination is not named); its object line is
     be given to a call, as `&s->first` may, and so may `s->slots` itself. In a
     tagged union it may where the program can watch the union during the call
     (RFC 0054 amendment 35).
+37. **Comparisons leave their loops** (§7, and what amendment 1 left). Before
+    the vectorizer, an innermost loop of a safe function in which every
+    iteration compares an offset or an index with a bound gets a second version
+    (`lib/Frontend/GuardCompares.cpp`). What is compared must move by one step,
+    which the loop does not change and which may be no constant (`a[i * width +
+    j]`), and the bound must not change; then it holds in every iteration if it
+    does in the first and in the last, and if what moves does not wrap on the
+    way. The preheader computes the last from the most iterations that the loop
+    can run, in 64 bits and with overflow tests, and asks all of it; the version
+    without the comparisons runs if every answer is yes and there are at least
+    12 iterations. The loop as it was runs otherwise, and stops where it did,
+    after the same effects. Conversions of narrower numbers, which may wrap (RFC
+    0051 makes them), are asked about too. The most iterations come from LLVM's
+    analysis, or, where a loop goes on while `i <= n` or `p >= start`, for which
+    it has no answer because `i` may wrap, from the distance and a question
+    whether one step from the bound is still a number. A loop with other exits
+    (`break`) has an upper bound, which is enough. Nothing in a comparison can
+    change during the loop: the bounds are values of the function, not of
+    memory. Verify mode keeps every comparison. Measured against plain Clang on
+    small kernels: a matrix product 1.82 to 1.01, a grid 2.20 to 0.94, a longest
+    common subsequence 1.55 to 1.08, base64 1.78 to 1.23. A random program
+    generator compared 3400 runs of such loops, with extreme starts, steps and
+    ends, with the unoptimized build: the same results, and the same stops.
 
 ## Measured gates
 
