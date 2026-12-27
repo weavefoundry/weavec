@@ -1,6 +1,9 @@
 // RFC 0047 amendment 25: `std::sort` and `std::stable_sort` with a lambda are
 // the library's code, whose iterators the rules follow: they mark no element's
 // block and none of the vector's, and each goes back to its pool.
+// (An older libc++ keeps the buffer it sorts in in a `std::unique_ptr` that is
+// no link: RFC 0058 amendment 18.)
+// UNSUPPORTED: libcxx-before-20
 // RUN: %weavec_cxx -std=c++20 -O2 -w -fweavec-safe %s -o %t
 // RUN: env WEAVEC_RT_STATS=1 %t 2>&1 | FileCheck %s
 #include <algorithm>

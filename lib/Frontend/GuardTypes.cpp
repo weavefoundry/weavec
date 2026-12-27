@@ -59,14 +59,9 @@ namespace weavec::frontend::guard {
 static llvm::cl::opt<bool> typeChecks("weavec-type-checks",
                                       llvm::cl::init(true), llvm::cl::Hidden);
 
-/// A marker Clang declared: by its name, or by the name an `asm` label gives
-/// it (`\01` first, so that no prefix is added).
+/// A marker the checker put in the code.
 static bool isMarker(const llvm::Function *callee, llvm::StringRef name) {
-  if (callee == nullptr)
-    return false;
-  llvm::StringRef own = callee->getName();
-  own.consume_front("\1");
-  return own == name;
+  return callee != nullptr && callee->getName() == name;
 }
 
 llvm::Constant *layoutGlobal(ModuleContext &module, llvm::StringRef key) {
@@ -982,8 +977,7 @@ private:
       if (call == nullptr || !call->isArgOperand(&*value->use_begin()))
         return nullptr;
       const llvm::Function *callee = call->getCalledFunction();
-      if (callee == nullptr ||
-          !callee->getName().ltrim('\1').starts_with("__weavec."))
+      if (callee == nullptr || !callee->getName().starts_with("__weavec."))
         return call;
       value = call;
     }
@@ -1073,10 +1067,9 @@ void dropTypeMarkerDeclarations(const llvm::Module &ir) {
        {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker,
         UnlinksMarker, GivenMarker, TakenMarker, MemoryMarker, AloneMarker,
         PartsMarker, LendMarker, WholeMarker})
-    for (const std::string &symbol : {name.str(), "\1" + name.str()})
-      if (llvm::Function *function = ir.getFunction(symbol);
-          function != nullptr && function->use_empty())
-        function->eraseFromParent();
+    if (llvm::Function *function = ir.getFunction(name);
+        function != nullptr && function->use_empty())
+      function->eraseFromParent();
 }
 
 /// RFC 0056 amendment 49: PositionMetadata on the instruction of `use`: a
@@ -1096,11 +1089,7 @@ static void notePosition(ModuleContext &module, const llvm::Use &use) {
 void readArrivals(ModuleContext &module, const llvm::Module &ir) {
   const bool found =
       module.options.safe != nullptr && module.options.safe->foundBounds;
-  for (const std::string &symbol :
-       {ArrivalMarker.str(), "\1" + ArrivalMarker.str()}) {
-    llvm::Function *marker = ir.getFunction(symbol);
-    if (marker == nullptr)
-      continue;
+  if (llvm::Function *marker = ir.getFunction(ArrivalMarker)) {
     std::vector<llvm::CallInst *> calls;
     for (llvm::User *user : marker->users())
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
@@ -1120,11 +1109,7 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
       marker->eraseFromParent();
   }
   // Amendment 49: the instruction that takes the marked pointer says so.
-  for (const std::string &symbol :
-       {PositionMarker.str(), "\1" + PositionMarker.str()}) {
-    llvm::Function *marker = ir.getFunction(symbol);
-    if (marker == nullptr)
-      continue;
+  if (llvm::Function *marker = ir.getFunction(PositionMarker)) {
     std::vector<llvm::CallInst *> calls;
     for (llvm::User *user : marker->users())
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
@@ -1141,11 +1126,7 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
   }
   // RFC 0054 amendment 32: a function that is not safe gives out part of a
   // block.
-  for (const std::string &symbol :
-       {DividesMarker.str(), "\1" + DividesMarker.str()}) {
-    llvm::Function *marker = ir.getFunction(symbol);
-    if (marker == nullptr)
-      continue;
+  if (llvm::Function *marker = ir.getFunction(DividesMarker)) {
     std::vector<llvm::CallInst *> calls;
     for (llvm::User *user : marker->users())
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
@@ -1167,11 +1148,7 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
   // Amendment 29: an array a safe function converts to a pointer, or a
   // string call writes to (RFC 0037 amendment 17), is one object of its
   // bytes.
-  for (const std::string &symbol :
-       {ExtentMarker.str(), "\1" + ExtentMarker.str()}) {
-    llvm::Function *marker = ir.getFunction(symbol);
-    if (marker == nullptr)
-      continue;
+  if (llvm::Function *marker = ir.getFunction(ExtentMarker)) {
     std::vector<llvm::CallInst *> calls;
     for (llvm::User *user : marker->users())
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);

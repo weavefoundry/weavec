@@ -16220,7 +16220,8 @@ private:
     llvm::erase_if(into.loans, [](const Loan &loan) {
       return loan.root.kind == RootKind::Guard;
     });
-    if (!container.isNull() && kinds.tracked(container)) {
+    if (!container.isNull() && kinds.tracked(container) &&
+        !CxxKinds::tableIs(container, "context")) {
       keepWithin(flow, into, source);
       if (!pointsIntoItself(into, source, container, call.at,
                             spell(&through, ast)) &&

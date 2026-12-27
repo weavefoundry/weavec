@@ -1267,10 +1267,20 @@ static void verified([[maybe_unused]] const llvm::Function &function) {
 
 } // namespace guard
 
+/// The checker's markers are declared with an `asm` label, which Clang writes
+/// with `\01` first where the platform prefixes C's names (Darwin). They are
+/// known by the label alone from here on.
+static void nameMarkers(llvm::Module &module) {
+  for (llvm::Function &function : module)
+    if (function.getName().starts_with("\1__weavec."))
+      function.setName(function.getName().drop_front().str());
+}
+
 llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
                                              llvm::ModuleAnalysisManager &) {
   if (module.getDataLayout().getPointerSizeInBits() != 64)
     return llvm::PreservedAnalyses::all();
+  nameMarkers(module);
   // Code that no path reaches (what follows a label that no `goto` names) is
   // still there without optimization. It needs no guard, and it has no place
   // in the dominator trees that the passes ask.

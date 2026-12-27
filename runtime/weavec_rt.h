@@ -652,7 +652,8 @@ WEAVEC_RT_API size_t __weavec_rt_size(const void *p);
  * (free, operator delete, operator delete[]: weavecRtReleaseName) of `size`
  * bytes, SIZE_MAX when not sized, called from `caller` (or null); the form a
  * release called from `caller` checks (any, from Darwin's shared cache:
- * amendment 1); a block another allocator's call returned recorded as
+ * amendment 1; for `free`, from a library with an `operator delete` of its
+ * own: amendment 21); a block another allocator's call returned recorded as
  * `form`; an invalid release by another form (`size` SIZE_MAX) or size. */
 void *weavecRtAllocForm(size_t size, size_t alignment, unsigned form);
 /* (RFC 0040 section 5.5: `site` is a guarded call's, or null.) */

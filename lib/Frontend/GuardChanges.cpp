@@ -187,7 +187,7 @@ static void callsOf(llvm::Value &value,
     if (call == nullptr)
       continue;
     const llvm::Function *callee = call->getCalledFunction();
-    if (callee != nullptr && callee->getName().ends_with(ChangeMarker))
+    if (callee != nullptr && callee->getName() == ChangeMarker)
       callsOf(*call, calls);
     else
       calls.push_back(call);
@@ -198,20 +198,18 @@ static void callsOf(llvm::Value &value,
 static std::vector<llvm::CallInst *> marksOf(const llvm::Module &ir,
                                              llvm::StringRef name) {
   std::vector<llvm::CallInst *> marks;
-  for (const std::string &symbol : {name.str(), "\1" + name.str()})
-    if (llvm::Function *marker = ir.getFunction(symbol))
-      for (llvm::User *user : marker->users())
-        if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
-            call != nullptr && call->getCalledFunction() == marker)
-          marks.push_back(call);
+  if (llvm::Function *marker = ir.getFunction(name))
+    for (llvm::User *user : marker->users())
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->getCalledFunction() == marker)
+        marks.push_back(call);
   return marks;
 }
 
 static void eraseMarker(const llvm::Module &ir, llvm::StringRef name) {
-  for (const std::string &symbol : {name.str(), "\1" + name.str()})
-    if (llvm::Function *marker = ir.getFunction(symbol);
-        marker != nullptr && marker->use_empty())
-      marker->eraseFromParent();
+  if (llvm::Function *marker = ir.getFunction(name);
+      marker != nullptr && marker->use_empty())
+    marker->eraseFromParent();
 }
 
 void expandChanges(ModuleContext &module, llvm::Module &ir) {

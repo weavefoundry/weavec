@@ -1943,7 +1943,9 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     formatted part for one that `context` keeps. The library makes a context for
     the call: its members return a copy of what the library put in it, and it
     keeps nothing of what is formatted. The table says so (`class
-    std::basic_format_context : context`, and the parse context). An iterator
+    std::basic_format_context : context`, the parse context, and the buffer
+    that libc++'s `out()` writes to, which an older one refers to its owner from
+    with a `void *`). An iterator
     into a buffer of the function's own is still not returned. Test
     `test/Safe/cxx-formatters.cpp`.
 

@@ -1602,9 +1602,10 @@ static int hugeFind(uintptr_t address, HugeBlock *out) {
 }
 
 /* Releases the live huge block at `address`, by `form` with `bytes`
- * (SIZE_MAX: unsized); false when there is none. */
+ * (SIZE_MAX: unsized), called from `caller`; false when there is none. */
 static int hugeFree(uintptr_t address, unsigned form, size_t bytes,
-                    uint32_t stack, const struct __weavec_rt_site *site) {
+                    const void *caller, uint32_t stack,
+                    const struct __weavec_rt_site *site) {
   long index;
   int ok = 0;
   if (!maybeHuge(address))
@@ -1622,6 +1623,8 @@ static int hugeFree(uintptr_t address, unsigned form, size_t bytes,
           block->form,              block->form != form ? SIZE_MAX : bytes,
           site};
       give(&hugeLock);
+      if (weavecRtCallerForm(form, caller) == WeavecRtFormAny)
+        return hugeFree(address, WeavecRtFormAny, SIZE_MAX, NULL, stack, site);
       weavecRtFailRelease(&bad);
     }
     block->dead = ++hugeReleases;
@@ -2179,7 +2182,7 @@ static void release(void *p, unsigned form, size_t bytes, const void *caller,
       retire(ref);
     return;
   }
-  if (hugeFree(address, weavecRtCallerForm(form, caller), bytes, stack, site)) {
+  if (hugeFree(address, form, bytes, caller, stack, site)) {
     if (overBudget())
       weavecRtSweep();
     return;
@@ -2321,10 +2324,15 @@ releaseSlow(void *p, unsigned form, size_t size, const void *caller,
   if (self != NULL && flushEntry(self, p, site) && poolGive(p, form, size, site))
     return;
   if (self != NULL && self->depth != 0 && self->locks != 0) {
-    /* (A release that does not fit waits for no one: the block stays.) */
+    /* (A release that does not fit waits for no one: the block stays. The
+     * loader is not asked here whose `free` this is.) */
     if (self->deferredCount < sizeof self->deferred / sizeof self->deferred[0]) {
-      self->deferredForm[self->deferredCount] =
-          (unsigned char)weavecRtCallerForm(form, caller);
+#if defined(__APPLE__)
+      form = weavecRtCallerForm(form, caller);
+#else
+      form = form == WeavecRtFormMalloc ? WeavecRtFormAny : form;
+#endif
+      self->deferredForm[self->deferredCount] = (unsigned char)form;
       self->deferred[self->deferredCount++] = p;
     }
     return;
@@ -2343,7 +2351,32 @@ releaseSlow(void *p, unsigned form, size_t size, const void *caller,
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 #endif
 
+#if !defined(__APPLE__)
+extern void *dlopen(const char *, int) __attribute__((weak));
+extern int dlclose(void *) __attribute__((weak));
+
+/* RFC 0039 amendment 21: whether the library that holds `caller` has an
+ * `operator delete` of its own. */
+static int bindsDelete(const void *caller) {
+  Dl_info in, of;
+  void *library, *own;
+  if (caller == NULL || dladdr == NULL || dlopen == NULL || dlclose == NULL ||
+      dlsym == NULL || dladdr(caller, &in) == 0 || in.dli_fname == NULL)
+    return 0;
+  library = dlopen(in.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
+  if (library == NULL)
+    return 0;
+  own = dlsym(library, "_ZdlPv");
+  dlclose(library);
+  return own != NULL && dladdr(own, &of) != 0 && of.dli_fbase == in.dli_fbase;
+}
+#endif
+
 unsigned weavecRtCallerForm(unsigned form, const void *caller) {
+#if !defined(__APPLE__)
+  if (form == WeavecRtFormMalloc && bindsDelete(caller))
+    return WeavecRtFormAny;
+#endif
 #if defined(__APPLE__)
   static uintptr_t cacheLow, cacheEnd; /* (cacheEnd is the end + 1) */
   if (__atomic_load_n(&cacheEnd, __ATOMIC_ACQUIRE) == 0) {

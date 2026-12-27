@@ -2071,6 +2071,8 @@ class std::basic_format_string : formats;
 # RFC 0053, amendment 120: what a `std::formatter` of the program is given.
 class std::basic_format_context : context;
 class std::basic_format_parse_context : context;
+# (libc++'s: where its `out()` writes.)
+class std::__format::__output_buffer : context;
 class std::basic_istream : counted(read, 0, 1), counted(get, 0, 1), counted(getline, 0, 1);
 
 #============================================================================

@@ -589,6 +589,7 @@ TEST(LibrarySpecTest, ClassRowsNameFormats) {
   EXPECT_FALSE(table.classIs("std::basic_string_view", "formats"));
   EXPECT_TRUE(table.classIs("std::basic_format_context", "context"));
   EXPECT_TRUE(table.classIs("std::basic_format_parse_context", "context"));
+  EXPECT_TRUE(table.classIs("std::__format::__output_buffer", "context"));
 }
 
 // RFC 0047 section 1: members that take or return a pointer with a count.

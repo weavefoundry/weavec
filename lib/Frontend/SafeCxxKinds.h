@@ -893,7 +893,8 @@ public:
   /// Amendment 89: whether an object of `type`, or one it leads to by a
   /// reference or a pointer that may change it, has a place for a copy of a
   /// view of type `given`. A stream has none, whatever it is derived from; nor
-  /// has a callable, which keeps no borrow of a parameter (§5.3).
+  /// has a callable, which keeps no borrow of a parameter (§5.3), or what the
+  /// library makes for a call of the program (amendment 120).
   [[nodiscard]] bool keepsSomewhere(clang::QualType type, clang::QualType given,
                                     unsigned depth = 0) {
     type = type.getNonReferenceType();
@@ -906,8 +907,9 @@ public:
     if (record == nullptr)
       return !type->isArithmeticType() && !type->isEnumeralType();
     record = record->getDefinition();
-    if (record != nullptr && isLibrary(*record) && anyCallable(type) &&
-        !anyCallable(given))
+    if (record != nullptr && isLibrary(*record) &&
+        (tableIs(type, "context") ||
+         (anyCallable(type) && !anyCallable(given))))
       return false;
     if (record == nullptr || depth > 6 || erased(type) || derivable(*record) ||
         declaresBorrows(*record))
@@ -1992,7 +1994,8 @@ public:
     llvm::SmallPtrSet<const clang::Type *, 8> visited;
     for (std::size_t at = 0; at < objects.size(); ++at) {
       const clang::QualType object = objects[at];
-      if (object->isFunctionType())
+      // (What the library makes for a call refers to the library's objects.)
+      if (object->isFunctionType() || tableIs(object, "context"))
         continue;
       if (object->isVoidType() || object->isIncompleteType())
         return true;
