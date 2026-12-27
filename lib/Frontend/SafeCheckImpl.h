@@ -742,7 +742,10 @@ struct Releases {
   /// RFC 0066: it may release a table of pointers of what an argument owns, in
   /// a function that says it preserves the rest.
   bool tables = false;
-  /// What makes `any` so, and, for each type, one that releases it.
+  /// Some of `types` are what a function that the unit does not have may
+  /// release, by the types of its arguments (amendment 194).
+  bool unseen = false;
+  /// What makes `any` or `unseen` so, and, for each type, one that releases it.
   const clang::Stmt *why = nullptr;
   std::map<const clang::Type *, const clang::Stmt *> where;
 };

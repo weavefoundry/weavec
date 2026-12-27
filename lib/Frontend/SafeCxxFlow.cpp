@@ -3356,6 +3356,21 @@ private:
                : type->getPointeeType();
   }
 
+  /// Amendment 3: `holder`, the type of an owner that borrows nothing but
+  /// objects of aliased classes (a tree with links back), outlives `root`,
+  /// which it was taken from: those objects are in blocks, not in `root`.
+  [[nodiscard]] bool outlivesRoot(clang::QualType holder, const Root &root) {
+    if (root.beyond || root.field != nullptr || !kinds.refersToAliased(holder))
+      return false;
+    const clang::QualType type = rootType(root);
+    // (What only refers to one does too, if it is of what `root` refers to and
+    // does not own: `return &*it;`, of an iterator over a tree.)
+    return !type.isNull() && !type->isPointerType() &&
+           !kinds.endsWithAliased(type) &&
+           ((holder->isRecordType() && kinds.holdsOwners(holder)) ||
+            !kinds.mayOwn(type, holder, /*near=*/false));
+  }
+
   /// §3: a place in an object, or the object, which may be, or own, one of an
   /// aliased class.
   struct Reached {
@@ -3475,6 +3490,16 @@ private:
                 });
             borrow.reference = borrow.reference || held;
             return held;
+          });
+    // (Nor does the end of what an owner of such objects was taken from.)
+    if (why == End::Why::Destroyed)
+      for (auto &[variable, borrow] : flow.borrows)
+        if (borrow.end.why == End::Why::None)
+          llvm::erase_if(borrow.loans, [&](const Loan &loan) {
+            return outlivesRoot(typeOf(*variable), loan.root) &&
+                   llvm::any_of(objects.loans, [&](const Loan &object) {
+                     return loan.root.overlaps(object.root);
+                   });
           });
     const bool stays = why == End::Why::Moved ||
                        (change && (by == nullptr || !isLibrary(*by) ||
@@ -5273,6 +5298,24 @@ private:
   [[nodiscard]] Value stored(const Flow &flow, const Call::Argument &argument,
                              const Call *into = nullptr) {
     Value value = storedBy(flow, argument, into);
+    // RFC 0068 amendment 3: what the object of a call keeps of an object of an
+    // aliased class that is not given to be kept is a reference to it: a member
+    // function that kept a view of a part of it would be an error itself.
+    if (into != nullptr && into->object != nullptr &&
+        argument.parameter != nullptr &&
+        (into->callee == nullptr || !isLibrary(*into->callee)) &&
+        CxxKinds::pointerLike(argument.parameter->getType()) &&
+        !argument.parameter->getType()->isRValueReferenceType() &&
+        !argument.parameter->hasAttr<clang::LifetimeBoundAttr>() &&
+        !keeps(argument.parameter) &&
+        kinds.refersToAliased(argument.parameter->getType())) {
+      llvm::erase_if(value.loans, [&](const Loan &loan) {
+        return loan.depth > 0 || !localRoot(loan.root);
+      });
+      for (Loan &loan : value.loans)
+        loan.deeper = false;
+      value.reference = {};
+    }
     if (onlyReads(argument.expression->getType()) || givenConst(argument))
       for (Loan &loan : value.loans)
         loan.reads = true;
@@ -8009,7 +8052,13 @@ private:
           changed.by = call.callee;
       }
       noteCalled(call, changed);
+      const auto *plain = llvm::dyn_cast<clang::CallExpr>(expression);
+      // (`std::as_const`; what `std::move` is given may be moved from.)
+      const bool passes = plain != nullptr && passesThrough(*plain) &&
+                          plain->getType().isConstQualified();
       for (const Call::Argument &argument : call.arguments) {
+        if (passes)
+          break;
         if (changedBy(call, argument) != Change::Nothing ||
             (!llvm::isa<clang::CXXConstructExpr>(expression) &&
              (call.callee == nullptr || !isLibrary(*call.callee)) &&
@@ -8837,8 +8886,23 @@ private:
         if (call.method != nullptr && isLibrary(*call.method))
           return;
       }
+      // (What a function of the library returns to be changed is nothing that
+      // it was given as `const`: `out << name << '\n'`.)
+      const auto lentConst = [&](const Call::Argument &argument) {
+        return call.callee != nullptr && isLibrary(*call.callee) &&
+               call.callee->getReturnType()->isLValueReferenceType() &&
+               !call.callee->getReturnType()
+                    ->getPointeeType()
+                    .isConstQualified() &&
+               argument.parameter != nullptr &&
+               argument.parameter->getType()->isReferenceType() &&
+               argument.parameter->getType()
+                   ->getPointeeType()
+                   .isConstQualified() &&
+               !kinds.tracked(argument.expression->getType());
+      };
       for (const Call::Argument &argument : call.arguments)
-        if (names(argument.expression))
+        if (names(argument.expression) && !lentConst(argument))
           noteChanged(argument.expression, changed, nullptr, depth + 1);
       return;
     }
@@ -9521,6 +9585,18 @@ private:
            loan.depth == 0 && change.depth == 0 &&
            loan.root.beyond == change.root.beyond && !kinds.holdsOwners(type) &&
            !kinds.tracked(type);
+  }
+
+  /// RFC 0053, amendment 131: `given` is `*this`, the object of `call`, and
+  /// what `change` is of is named by a reference member that the body of the
+  /// callee does not use: `list(names, [this](auto &n) { out_ << n; })`.
+  [[nodiscard]] bool leavesNamed(const Call &call, const clang::Expr *given,
+                                 const Loan &change) {
+    return given != nullptr && given == call.object &&
+           llvm::isa<clang::CXXThisExpr>(given->IgnoreParenImpCasts()) &&
+           change.root.kind == RootKind::This && change.root.field != nullptr &&
+           change.root.field->getType()->isReferenceType() &&
+           leavesPart(call, nullptr, change.root.field);
   }
 
   /// RFC 0049, amendment 24: the parameter that takes the place of a
@@ -10248,6 +10324,38 @@ private:
     return own;
   }
 
+  /// The object that a temporary, given as `expression`, was converted from;
+  /// itself if it was not; null if it is no temporary.
+  [[nodiscard]] static const clang::Expr *
+  madeFromOne(const clang::Expr &expression) {
+    const clang::Expr *made = &expression;
+    bool temporary = false;
+    while (true) {
+      made = made->IgnoreParens();
+      if (llvm::isa<clang::ImplicitCastExpr, clang::CXXFunctionalCastExpr>(
+              made)) {
+        made = llvm::cast<clang::CastExpr>(made)->getSubExpr();
+      } else if (const auto *kept =
+                     llvm::dyn_cast<clang::MaterializeTemporaryExpr>(made)) {
+        temporary = true;
+        made = kept->getSubExpr();
+      } else if (const auto *bound =
+                     llvm::dyn_cast<clang::CXXBindTemporaryExpr>(made)) {
+        made = bound->getSubExpr();
+      } else if (const auto *built =
+                     llvm::dyn_cast<clang::CXXConstructExpr>(made);
+                 built != nullptr && built->getNumArgs() == 1 &&
+                 isLibrary(*built->getConstructor())) {
+        made = built->getArg(0);
+      } else {
+        return temporary && made->getType()->isRecordType() &&
+                       !llvm::isa<clang::DeclRefExpr, clang::MemberExpr>(made)
+                   ? made
+                   : nullptr;
+      }
+    }
+  }
+
   /// RFC 0043 §5's rule, and the callable a library function is given.
   /// True for an error.
   bool alias(const Flow &flow, const Call &call, const Value *target,
@@ -10323,8 +10431,20 @@ private:
                         .parameter = argument.parameter});
     }
     // RFC 0068 §2: a pointer or a reference to an object of an aliased class,
-    // which the callee may use whatever it changes.
+    // which the callee may use whatever it changes. (Or an owner that holds
+    // nothing else, given by value: `node->append(parse(text))`.)
     const auto refers = [&](const Passed &each) {
+      if (!library && each.parameter != nullptr && each.expression != nullptr &&
+          each.expression->getType()->isRecordType() &&
+          !each.parameter->getType()->isReferenceType())
+        return kinds.refersToAliased(each.parameter->getType());
+      // (Or a temporary made from such: an event that says which node changed,
+      // converted to a `std::variant` of events.)
+      if (!library && each.parameter != nullptr && each.expression != nullptr &&
+          each.parameter->getType()->isReferenceType())
+        if (const clang::Expr *made = madeFromOne(*each.expression);
+            made != nullptr && kinds.refersToAliased(made->getType()))
+          return true;
       return !library && !each.place.isNull() &&
              CxxKinds::aliased(each.place->getAsCXXRecordDecl()) &&
              (each.parameter == nullptr ||
@@ -10365,7 +10485,8 @@ private:
                      ? loan.depth > change.depth
                      : loan.depth >= change.depth) &&
                 (closure || at >= own ||
-                 !staysInside(other.place, loan, change))) {
+                 !staysInside(other.place, loan, change)) &&
+                !leavesNamed(call, other.expression, change)) {
               if (which >= changed && !closure && at < own &&
                   !other.place.isNull() &&
                   outlasts(call, callable.parameter, *callable.expression,
@@ -18495,6 +18616,9 @@ private:
     } else {
       value = keptBy(flow, returnedName(expression));
     }
+    llvm::erase_if(value.loans, [&](const Loan &loan) {
+      return outlivesRoot(type, loan.root);
+    });
     // Amendment 83: a copy of a callable of an object that may have captured
     // it.
     if (!CxxKinds::pointerLike(type) && !kinds.pureView(type))

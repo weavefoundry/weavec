@@ -3184,3 +3184,16 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      leaves the function; and what the condition of a `?:` does is always done,
      as in `return pthread_mutex_init(&h->lock, NULL) == 0 ? 0 : -1;`. Test
      `test/Safe/ownership-starts.c`.
+194. **What a function releases through one of another file.** (2026-12-27)
+     `cancel(p, p->jobs[0])` was `call-alias` if `cancel` calls
+     `heap_remove(&p->ready, job)`, a function of another file, for that was
+     taken to release anything. By amendment 167 such a call releases what its
+     arguments own by their types, and the function that makes it now releases
+     no more: here an array of plain pointers. And two arguments may overlap if
+     the callee names no owner through the second (`job->state = 1;`), and
+     releases no block that this points to, or that is below it, by the types of
+     what it releases: what it borrows through one stays whatever the other
+     changes. A release of such a block through a pointer that no rule follows
+     is RFC 0062's, as before. A function that says `WEAVEC_PRESERVES` still may
+     not call one that does not. Test
+     `test/Safe/ownership-released-elsewhere.c`.

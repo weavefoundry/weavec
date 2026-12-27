@@ -3220,8 +3220,14 @@ void Threads::lockCall(State &state, const clang::CallExpr &call,
           "'" + name +
               "' is made or destroyed, and another thread may have the object",
           {},
-          "the function releases '" + parameter->getName().str() +
-              "': declare it 'WEAVEC_OWNED', and no other thread has it");
+          hasAnnotation(annotationsOf(parameter->getType(), ast),
+                        OwnedAnnotation)
+              ? "nothing here shows that the threads whose handles are in '" +
+                    parameter->getName().str() +
+                    "' have ended: join them in this function, or in one of "
+                    "this file that it calls"
+              : "the function releases '" + parameter->getName().str() +
+                    "': declare it 'WEAVEC_OWNED', and no other thread has it");
       return;
     }
     if (parameter != nullptr) {

@@ -1538,6 +1538,14 @@ building it and from what the gates found. They override the body.
     is shareable. So is what a container's element or a member of a local owns,
     also in the thread's own lambda. Resetting, assigning or lending the owner
     itself still changes it. Test `test/Safe/cxx-thread-owned.cpp`.
+48. **Constant tables that own what they hold (§4).** (2026-12-27) `static const
+    std::map<std::string_view, Content> kinds = {{"code", Code{}}};` was
+    `thread-share` when `Content` owns a string, for a `std::string_view` may
+    view one: each half of a pair is now read against the argument that it is
+    made from. And a table of lambdas that capture nothing was one if a lambda
+    calls a function of another file: what its body does is no matter to the
+    table if no caller gets a view from it. Test
+    `test/Safe/cxx-constant-tables.cpp`.
 
 ## Measured gates
 

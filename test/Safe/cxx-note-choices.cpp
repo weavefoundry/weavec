@@ -36,7 +36,7 @@ void share(const std::shared_ptr<Env> &env) {
 class WEAVEC_ALIASED Kept {
   Value value_;
   // CHECK: 'Kept' is WEAVEC_ALIASED and owns 'value_', whose contents change type in place
-  // CHECK: note: drop WEAVEC_ALIASED, share the object by 'std::shared_ptr', and put what changes in a 'weavec::cell<...>'
+  // CHECK: note: keep it in a 'std::shared_ptr<const Value>', in which a change puts a new one; or drop WEAVEC_ALIASED, share the object by 'std::shared_ptr', and put what changes in a 'weavec::cell<...>'
 };
 class Watched {
   Value value_;

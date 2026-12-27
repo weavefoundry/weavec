@@ -4021,7 +4021,7 @@ struct FixPlanner::Impl {
                    {.kind = "escapes", .name = "", .parameter = -1},
                    want.expression == nullptr ? "certain" : "likely", "escapes",
                    want.expression == nullptr
-                       ? ""
+                       ? want.description
                        : "it may only be kept in '" + textOf(want.expression) +
                              "', a local"))
         planned.push_back(std::move(*each));

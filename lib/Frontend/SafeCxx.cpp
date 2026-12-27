@@ -166,7 +166,7 @@ private:
                           [&](const clang::Expr *init) {
                             return leaves(init, inner);
                           }) &&
-             leaves(lambda->getBody(), true);
+             (givesNumbers(*lambda) || leaves(lambda->getBody(), true));
     if (const auto *argument =
             llvm::dyn_cast<clang::CXXDefaultArgExpr>(statement))
       return leaves(argument->getExpr(), true);
@@ -197,6 +197,24 @@ private:
     return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
       return leaves(child, inner);
     });
+  }
+
+  /// A lambda that captures nothing, and that whoever calls it gets no view
+  /// from: neither its result nor what it is given can hold one. (Its body may
+  /// call what another file defines.)
+  [[nodiscard]] bool givesNumbers(const clang::LambdaExpr &lambda) {
+    const clang::CXXMethodDecl *call = lambda.getCallOperator();
+    return lambda.capture_size() == 0 && call != nullptr &&
+           !call->getType()->isDependentType() &&
+           !call->getReturnType()->isDependentType() &&
+           !CxxKinds::pointerLike(call->getReturnType()) &&
+           !kinds.tracked(call->getReturnType()) &&
+           llvm::all_of(call->parameters(), [](const clang::ParmVarDecl *each) {
+             const clang::QualType type = each->getType();
+             return !type->isDependentType() &&
+                    (!CxxKinds::pointerLike(type) ||
+                     type->getPointeeType().isConstQualified());
+           });
   }
 
   /// A function of the program, whose body is here.
@@ -266,6 +284,7 @@ private:
   /// (and does not only copy it).
   [[nodiscard]] bool viewsTemporary(const clang::Expr &made,
                                     const clang::Expr *given) {
+    const clang::Expr *const written = given;
     bool temporary = false;
     for (;;) {
       given = given->IgnoreParens();
@@ -317,7 +336,18 @@ private:
                        }))
         return false;
     }
-    return kinds.mayBorrow(record, from);
+    if (!kinds.mayBorrow(record, from))
+      return false;
+    // (A pair makes each half from the argument for it.)
+    const auto *construct = llvm::dyn_cast<clang::CXXConstructExpr>(&made);
+    if (construct == nullptr)
+      return true;
+    unsigned index = 0;
+    while (index < construct->getNumArgs() &&
+           construct->getArg(index) != written)
+      ++index;
+    return index == construct->getNumArgs() ||
+           kinds.keepsArgument(*record, from, index, construct->getNumArgs());
   }
 };
 
@@ -2187,26 +2217,37 @@ private:
   void aliasedOwns(const clang::CXXRecordDecl &record) {
     if (!CxxKinds::aliased(&record))
       return;
-    const auto refuse = [&](clang::SourceLocation at, const std::string &what) {
-      report(at, "owner-path",
-             "'" + record.getNameAsString() + "' is WEAVEC_ALIASED and owns " +
-                 what + ", whose contents change type in place",
-             at,
-             "drop WEAVEC_ALIASED, share the object by 'std::shared_ptr', and "
-             "put what changes in a 'weavec::cell<...>' (weavec/cell.h), "
-             "whose write() checks when it runs; or change '" +
-                 record.getNameAsString() + "' only from what owns it");
+    const auto refuse = [&](clang::SourceLocation at, const std::string &what,
+                            clang::QualType type) {
+      // (A `std::function` or a `std::any` may hide what it holds.)
+      const std::string shared =
+          kinds.holdsErased(type)
+              ? std::string()
+              : "keep it in a 'std::shared_ptr<const " + shownType(type, ast) +
+                    ">', in which a change puts a new one; or ";
+      report(
+          at, "owner-path",
+          "'" + record.getNameAsString() + "' is WEAVEC_ALIASED and owns " +
+              what + ", whose contents change type in place",
+          at,
+          shared +
+              "drop WEAVEC_ALIASED, share the object by 'std::shared_ptr', "
+              "and put what changes in a 'weavec::cell<...>' (weavec/cell.h), "
+              "whose write() checks when it runs; or change '" +
+              record.getNameAsString() + "' only from what owns it");
     };
     for (const clang::FieldDecl *field : record.fields())
       if (kinds.switchesAny(field->getType())) {
-        refuse(field->getLocation(), "'" + field->getNameAsString() + "'");
+        refuse(field->getLocation(), "'" + field->getNameAsString() + "'",
+               field->getType());
         return;
       }
     for (const clang::CXXBaseSpecifier &base : record.bases())
       if (!CxxKinds::aliased(base.getType()->getAsCXXRecordDecl()) &&
           kinds.switchesAny(base.getType())) {
         refuse(base.getBeginLoc(),
-               "its base '" + shownType(base.getType(), ast) + "'");
+               "its base '" + shownType(base.getType(), ast) + "'",
+               base.getType());
         return;
       }
   }
@@ -2876,10 +2917,17 @@ public:
       else if (const auto *named =
                    llvm::dyn_cast<clang::CXXMemberCallExpr>(call))
         object = named->getImplicitObjectArgument();
-      if (object != nullptr && keepsThis(*method))
+      if (object != nullptr && keepsThis(*method) && !bodyLetsObject(*method)) {
+        const llvm::SaveAndRestore<std::string> unless(
+            letting,
+            hasAnnotation(annotationsOf(method->getType(), ast),
+                          EscapesAnnotation)
+                ? ""
+                : lettingHint(*method, "its object", "its parameter list"));
         keep(object->getType()->isPointerType() ? valueOrigins(object)
                                                 : objectOrigins(object),
              call->getExprLoc(), "'" + method->getNameAsString() + "'");
+      }
       if (isLibrary(*method))
         storedIn = object;
       inOwn = storedIn != nullptr && inOwnLocal(storedIn);
@@ -2957,6 +3005,8 @@ private:
   };
   std::shared_ptr<Bodies> bodies = std::make_shared<Bodies>();
 
+  /// What the note says of a callee that may keep nothing.
+  std::string letting;
   /// Where what is being kept is stored, if that is known.
   const clang::Expr *storedIn = nullptr;
   /// The flow follows what is stored there.
@@ -3591,6 +3641,18 @@ private:
            !keptBy(*definition).contains(definition->getParamDecl(index));
   }
 
+  /// RFC 0053 amendment 130: the same of the object that `method` is called on
+  /// (`int id() const { return id_; }`).
+  bool bodyLetsObject(const clang::CXXMethodDecl &method) {
+    const clang::FunctionDecl *definition = nullptr;
+    return !hasAnnotation(annotationsOf(method.getType(), ast),
+                          EscapesAnnotation) &&
+           !isLibrary(method) && !method.isVirtual() &&
+           method.hasBody(definition) && !definition->isDependentContext() &&
+           !definition->hasAttr<clang::AnnotateAttr>() &&
+           !keptBy(*definition).contains(nullptr);
+  }
+
   /// The program wrote no copy or move of `record`, or of its bases and
   /// members, which could keep the address of what is copied.
   static bool copiesPlainly(const clang::CXXRecordDecl *record,
@@ -3765,6 +3827,19 @@ private:
                         });
   }
 
+  /// What to write if `callee`, a function of the program that another file
+  /// has the body of, keeps nothing of what it is given: only its class says
+  /// that it may.
+  static std::string lettingHint(const clang::FunctionDecl &callee,
+                                 const std::string &what,
+                                 const std::string &where) {
+    const clang::FunctionDecl *definition = nullptr;
+    if (isLibrary(callee) || callee.hasBody(definition))
+      return {};
+    return "if '" + callee.getNameAsString() + "' keeps no address of " + what +
+           ", write WEAVEC_BORROWED after " + where + " instead";
+  }
+
   void argument(const clang::FunctionDecl &callee,
                 const clang::ParmVarDecl &parameter,
                 const clang::Expr &argument, clang::SourceLocation at) {
@@ -3806,6 +3881,17 @@ private:
       keep(origins, at, what);
       return;
     }
+    const llvm::SaveAndRestore<std::string> unless(
+        letting,
+        keeps(type) &&
+                !hasAnnotation(annotationsOf(type, ast), EscapesAnnotation)
+            ? lettingHint(callee,
+                          "what '" + parameter.getNameAsString() +
+                              "' refers to",
+                          type->isPointerType() ? "that parameter's '*'"
+                                                : "that parameter's "
+                                                  "'&'")
+            : "");
     // (The constructor of an element says what it does with the pointer.)
     const llvm::SaveAndRestore<bool> own(
         inOwn, inOwn && !keeps(type) && !madeKeeps(callee, parameter, given));
@@ -4196,7 +4282,8 @@ private:
                          .declaration = parameter,
                          .expression = nullptr,
                          .keeper = keeper,
-                         .subjects = {}});
+                         .subjects = {},
+                         .description = letting});
       note = "declare the parameter WEAVEC_ESCAPES (after its '*' or '&') "
              "if '" +
              function.getNameAsString() +
@@ -4219,7 +4306,8 @@ private:
                          .declaration = &function,
                          .expression = nullptr,
                          .keeper = nullptr,
-                         .subjects = {}});
+                         .subjects = {},
+                         .description = letting});
       note = llvm::isa<clang::CXXDestructorDecl>(method)
                  ? "the object ends here: what keeps its address must let go "
                    "of it first, or only borrow it"

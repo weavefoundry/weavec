@@ -2086,6 +2086,24 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      result is of what its views point to. A function that marks a parameter
      returns a borrow of its object only if it marks that too. Test
      `test/Safe/cxx-results-of-references.cpp`.
+130. **Member functions of aliased classes that keep nothing.** (2026-12-27) A
+     function that takes an object of an aliased class as `WEAVEC_BORROWED`
+     could call none of its member functions that does not say `WEAVEC_BORROWED`
+     too, not a getter (`return id_;`), and `editor.document().root()` asked
+     each caller to say that it keeps the editor. What a member function that is
+     not virtual, and whose body the unit has, keeps of its object is now read
+     from the body, as it is for a parameter. Test
+     `test/Safe/cxx-aliased-getters.cpp`.
+131. **A callback beside a member that nothing else uses.** (2026-12-27)
+     `list(names, [this](const std::string &name) { out_ << name; });`, with a
+     member `std::ostream &out_`, was `call-alias`, for `list` is called on the
+     object that refers to the stream. It is none if the body of `list` is in
+     the unit and does not use the member, as for a member that the object has
+     in it (amendment 66). A handler that is kept in a map of the object may
+     write what the map holds to a stream (`std::cout << name << '\n'`): what
+     `operator<<` returns to be changed is not what it was given as `const`. And
+     `std::as_const` changes nothing. Test
+     `test/Safe/cxx-callbacks-beside-members.cpp`.
 
 ## Measured gates
 

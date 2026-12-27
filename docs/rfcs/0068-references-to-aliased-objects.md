@@ -274,6 +274,29 @@ None.
    in a block. An object in the function's own frame, in another's own bytes or
    a parameter's is borrowed as before, by the rule of kept addresses. Tests
    `test/Safe/cxx-made-from-members.cpp`, `cxx-lru-pools.cpp`.
+3. **Owners of aliased objects borrow nothing (§2).** (2026-12-27) A document
+   editor written in Safe C++, with a tree as the guide describes one (`Node
+   *parent; std::vector<std::unique_ptr<Node>> children;`), found that the tree
+   could not be built by a recursive function, copied, or taken apart in a loop:
+   `node->append(parse(text))` was `call-alias`, and a node moved out of its
+   parent ended with what that changed. A type is a reference to aliased objects
+   (§2) if all that it borrows is, and `Node` was not, for its members lead to
+   `Node` again. A type that is being looked into is now taken to be one, so a
+   `std::unique_ptr<Node>` is. This follows. An owner that borrows nothing else,
+   given by value, is apart from what the call changes. One that was taken out
+   of a local or a temporary (`return Reader(text).read();`) outlives it, unless
+   the local holds an aliased object in its own bytes (a member, a
+   `std::optional`), to which a node may point; a pointer to an object whose
+   owner ends is an error as before. What the object of a call keeps of an
+   aliased object that it is given, and that no `WEAVEC_ESCAPES` says is kept
+   (`command->apply(document)`, `count(node)`), is a reference: a member
+   function that kept a view of a part would be the error itself. A temporary
+   made from references only (`hub_.notify(Detaching{node})`, converted to a
+   `std::variant` of events) is one beside what the call changes. And what is
+   found through an iterator over a tree (`return &node;`, in a loop) outlives
+   the iterator, which refers to the node and does not own it. A node that also
+   has a `std::string_view` borrows what that is into. Tests
+   `test/Safe/cxx-aliased-owners.cpp`, `cxx-aliased-events.cpp`.
 
 ## Measured gates
 

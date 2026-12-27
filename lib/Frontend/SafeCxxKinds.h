@@ -39,6 +39,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -1278,6 +1279,39 @@ public:
         return held;
     return nullptr;
   }
+  /// RFC 0068 amendment 3: whether an object of `type` may have one of an
+  /// aliased class in its own bytes, which ends with it; not one that it keeps
+  /// in a block.
+  [[nodiscard]] bool endsWithAliased(clang::QualType type, unsigned depth = 0) {
+    if (type->isReferenceType() || type->isPointerType())
+      return false;
+    const clang::CXXRecordDecl *record = recordIn(type);
+    if (record == nullptr)
+      return false;
+    record = record->getDefinition();
+    if (record == nullptr || depth > 8 || aliased(record) || erased(type))
+      return true;
+    if (isLibrary(*record)) {
+      if (!record->lookup(&ast.Idents.get("allocator_type")).empty() ||
+          apart(type) || shared(record))
+        return false;
+      if (const auto *specialization =
+              llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+          specialization != nullptr &&
+          llvm::any_of(typeArguments(*specialization),
+                       [&](clang::QualType each) {
+                         return endsWithAliased(each, depth + 1);
+                       }))
+        return true;
+    }
+    return llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return endsWithAliased(base.getType(), depth + 1);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return endsWithAliased(field->getType(), depth + 1);
+           });
+  }
   /// The class of a `type`, of its elements if it is an array.
   [[nodiscard]] const clang::CXXRecordDecl *
   recordIn(clang::QualType type) const {
@@ -1359,6 +1393,11 @@ public:
       record = record->getDefinition();
     if (record == nullptr || record->isLambda() || erased(type))
       return false;
+    // (A tree: `Node *parent; std::vector<std::unique_ptr<Node>> children;`.)
+    if (llvm::is_contained(referring, record))
+      return true;
+    referring.push_back(record);
+    const llvm::scope_exit done([this] { referring.pop_back(); });
     bool any = false;
     const auto refers = [&](clang::QualType part) {
       // (A container's allocator holds nothing.)
@@ -1387,6 +1426,8 @@ public:
                         }) &&
            any;
   }
+  /// The classes that it is looking into.
+  llvm::SmallVector<const clang::CXXRecordDecl *, 4> referring;
 
   /// A struct of the C library that a program holds and cannot look into: one
   /// that the headers only declare (`DIR`), or whose members all have reserved

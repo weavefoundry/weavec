@@ -15827,6 +15827,7 @@ private:
     OwnerMembers members;
     OwnerMembers within;
     bool all = false;
+    bool handed = false;
     for (std::size_t at = 0; at < left.size() && !all; ++at) {
       const auto [each, given] = left[at];
       const clang::ParmVarDecl *parameter = each->getParamDecl(given);
@@ -15873,12 +15874,19 @@ private:
               left.push_back(next);
             return;
           }
+        // (Amendment 194: what one of another file does is known by types.)
+        if (call != nullptr && call->getDirectCallee() != nullptr &&
+            callee == nullptr && rowOf(*call).entry == nullptr) {
+          handed = true;
+          return;
+        }
         all = all || !onlyNames(above, *use);
       });
     }
     std::optional<OwnerMembers> &kept = summaries.touched[{&of, index}];
     if (!all) {
-      kept = std::move(members);
+      if (!handed)
+        kept = std::move(members);
       summaries.touchedWithin[{&of, index}] = std::move(within);
     }
     return kept;
@@ -16411,6 +16419,29 @@ private:
            !mayBeWithin(to, types);
   }
 
+  /// Whether a parameter of what `call` calls says `WEAVEC_DROPS`.
+  [[nodiscard]] bool leavesDropped(const clang::CallExpr &call) const {
+    return llvm::any_of(llvm::seq(call.getNumArgs()), [&](unsigned i) {
+      const clang::QualType type = parameterType(call, i);
+      return !type.isNull() &&
+             hasAnnotation(annotationsOf(type, ast), DropsAnnotation);
+    });
+  }
+
+  /// Amendment 194: what `call`, of a function whose body the unit does not
+  /// have, may release, by the types of its arguments; false if they do not
+  /// tell.
+  [[nodiscard]] bool
+  releasesByTypes(const clang::CallExpr &call,
+                  std::set<const clang::Type *> &types) const {
+    return definitionOf(call) == nullptr && rowOf(call).entry == nullptr &&
+           call.getBuiltinCallee() == 0 && !leavesDropped(call) &&
+           llvm::all_of(
+               llvm::seq(call.getNumArgs()),
+               [&](unsigned i) { return reachesUnder(call, i, types); }) &&
+           (call.getType()->isVoidType() || ownedUnder(call.getType(), types));
+  }
+
   /// Amendment 167: whether no block that `call`, of a function whose body the
   /// unit does not have, may release or move holds a `held`'s object. (Given
   /// `variable`, which has that pointer, nothing below the object holds it.)
@@ -16419,11 +16450,7 @@ private:
                                      const clang::VarDecl *variable) const {
     // (What a parameter that is `WEAVEC_DROPS` leaves holds owners that are
     // gone, which another pointer to it would read.)
-    if (llvm::any_of(llvm::seq(call.getNumArgs()), [&](unsigned i) {
-          const clang::QualType type = parameterType(call, i);
-          return !type.isNull() &&
-                 hasAnnotation(annotationsOf(type, ast), DropsAnnotation);
-        }))
+    if (leavesDropped(call))
       return false;
     if (definitionOf(call) != nullptr || rowOf(call).entry != nullptr ||
         call.getBuiltinCallee() != 0 || held.isNull() ||
@@ -16453,6 +16480,12 @@ private:
            !mayBeWithin(held->getPointeeType(), types);
   }
 
+  /// Whether what names `member` names an owner, or may.
+  [[nodiscard]] bool leadsToOwner(const clang::FieldDecl &member) const {
+    return isOwnerType(member.getType()) || holdsOwners(member.getType()) ||
+           member.getType()->isArrayType();
+  }
+
   /// Amendment 142: whether the callee uses argument `index` as a reference:
   /// it names no owner in the struct it points to (`at->prev`), and releases
   /// nothing that this may be in. What the callee knows of owners then does
@@ -16466,12 +16499,11 @@ private:
       return false;
     if (!touchedBy(*definition, index))
       return false;
+    const auto namesOwner = [&](const clang::FieldDecl *member) {
+      return leadsToOwner(*member);
+    };
     const OwnerMembers &members = summaries.touchedWithin[{definition, index}];
-    if (llvm::any_of(members, [&](const clang::FieldDecl *member) {
-          return isOwnerType(member->getType()) ||
-                 holdsOwners(member->getType()) ||
-                 member->getType()->isArrayType();
-        }))
+    if (llvm::any_of(members, namesOwner))
       return false;
     const Releases &releases = releasesOf(call);
     std::set<const clang::Type *> types = releases.types;
@@ -16479,6 +16511,42 @@ private:
       types.insert(released.begin(), released.end());
     return !releases.any && !mayBeIn(type->getPointeeType(), types) &&
            !(releases.tables && type->getPointeeType()->isPointerType());
+  }
+
+  /// Amendment 194: whether the callee, whose body the unit has, names no
+  /// owner through argument `index`, and releases no block that this points
+  /// to, or that is below it, by the types of what it releases: whatever else
+  /// leads there, it stays.
+  [[nodiscard]] bool releasesNoneOf(const clang::CallExpr &call,
+                                    unsigned index) {
+    const clang::FunctionDecl *definition = definitionOf(call);
+    if (definition == nullptr || index >= definition->getNumParams())
+      return false;
+    const clang::QualType type = definition->getParamDecl(index)->getType();
+    if (!type->isPointerType() || isOwnerType(type) ||
+        type->getPointeeType()->isPointerType())
+      return false;
+    const Releases &releases = releasesOf(call);
+    std::set<const clang::Type *> types = releases.types;
+    for (const auto &[from, released] : releases.from)
+      types.insert(released.begin(), released.end());
+    const auto namesOwner = [&](const clang::FieldDecl *member) {
+      return leadsToOwner(*member);
+    };
+    std::ignore = touchedBy(*definition, index);
+    const auto touched = summaries.touchedWithin.find({definition, index});
+    if (touched == summaries.touchedWithin.end() ||
+        llvm::any_of(touched->second, namesOwner))
+      return false;
+    const clang::QualType pointee = pointeeGiven(call.getArg(index));
+    std::set<const clang::Type *> below;
+    if (releases.any || releases.tables || pointee.isNull() ||
+        !pointee->isRecordType() || !ownedUnder(pointee, below))
+      return false;
+    below.insert(pointee.getCanonicalType().getUnqualifiedType().getTypePtr());
+    return llvm::none_of(below, [&](const clang::Type *each) {
+      return mayBeWithin(clang::QualType(each, 0), types);
+    });
   }
 
   /// Whether the pointer that `use` names is only compared, or stored in a
@@ -20116,7 +20184,8 @@ private:
             touchesApart(flow, call, static_cast<unsigned>(i),
                          arguments[j].reach) ||
             onlyRefers(call, static_cast<unsigned>(i)) ||
-            onlyRefers(call, static_cast<unsigned>(j)))
+            onlyRefers(call, static_cast<unsigned>(j)) ||
+            releasesNoneOf(call, static_cast<unsigned>(j)))
           continue;
         const clang::Expr *other = call.getArg(static_cast<unsigned>(j));
         const clang::Expr *changed = call.getArg(static_cast<unsigned>(i));
@@ -22378,6 +22447,17 @@ private:
               given[i] = {.index = FromHere, .inside = false, .given = false};
             else if (const std::optional<Origin> from = fromOf(call->getArg(i)))
               given[i] = *from;
+          if (std::set<const clang::Type *> types;
+              callee != nullptr && definitionOf(callee) == nullptr &&
+              releasesByTypes(*call, types)) {
+            if (!found.unseen)
+              found.why = by;
+            found.unseen = true;
+            for (const clang::Type *type : types)
+              found.where.try_emplace(type, by);
+            found.types.insert(types.begin(), types.end());
+            return;
+          }
           runs(callee,
                callee == nullptr
                    ? 0
@@ -23054,7 +23134,8 @@ private:
     const Releases &releases = releasesOf(call);
     const bool empties =
         !callee.settled || callee.empties || returnsOwner(call) ||
-        releases.any || releases.tables || !releases.types.empty() ||
+        releases.any || releases.unseen || releases.tables ||
+        !releases.types.empty() ||
         llvm::any_of(releases.from,
                      [](const auto &each) { return !each.second.empty(); });
     if (empties && summary != nullptr)
@@ -23902,7 +23983,7 @@ private:
     using Broken = std::pair<const clang::Stmt *, std::string>;
     const std::string name = parameter.getName().str();
     const Releases &releases = releasesOf(function);
-    if (releases.any) {
+    if (releases.any || releases.unseen) {
       const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(releases.why);
       return Broken{releases.why,
                     call == nullptr
