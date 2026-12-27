@@ -51,7 +51,7 @@ weavec: 'weavec explain stale-borrow c++' has the rule and examples
 
 An error in a header appears once, however many files include it. Errors with the same cause appear as one, with a list of the places. Errors of the language, such as a name that is not declared, come first.
 
-**Which files.** All of those in `compile_commands.json`, each with its own flags. It is looked for in the current directory, in its parents up to the root of the repository, and in their `build*` and `out*` directories. CMake writes it with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, Meson always, and [Bear](https://github.com/rizsotto/Bear) for any other build. The build may use another compiler. A path limits the check to one file or directory. For a header, that is the files that include it.
+**Which files.** All of those in `compile_commands.json`, each with its own flags. It is looked for in the current directory, in its parents up to the root of the repository, and in their `build*` and `out*` directories. If there are several, it takes one that says `-fweavec-safe`, and of those the newest. A build where every compile says `-fno-weavec` has nothing to check, and that is a failure. CMake writes it with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, Meson always, and [Bear](https://github.com/rizsotto/Bear) for any other build. The build may use another compiler. A path limits the check to one file or directory. For a header, that is the files that include it.
 
 Without such a file, name the sources, and give the flags after `--`:
 

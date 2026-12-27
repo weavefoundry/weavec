@@ -342,21 +342,38 @@ static std::optional<ProjectUnit> unitOf(std::vector<std::string> words,
 // The compile database
 //===----------------------------------------------------------------------===//
 
+/// How much of what the database `file` compiles the rules are asked for: 0 if
+/// nothing (a build with -fno-weavec, to compare with), 2 if it says
+/// -fweavec-safe.
+static unsigned safetyOf(const std::string &file) {
+  const auto buffer = llvm::MemoryBuffer::getFile(file);
+  if (!buffer)
+    return 0;
+  const llvm::StringRef text = (*buffer)->getBuffer();
+  if (text.contains("-fweavec-safe"))
+    return 2;
+  return text.contains("-fno-weavec") ? 0 : 1;
+}
+
 /// The database of the directory people are in: its own, a parent's, or one
 /// in a build directory of either (`build`, `build/debug`, `out`); of
-/// several, the one written last.
+/// several, one of a safe build, and then the one written last.
 static std::string discover() {
   std::string found;
   fs::file_status best;
+  unsigned safety = 0;
   const auto look = [&](const std::string &directory) {
     const std::string file = directory + "/compile_commands.json";
     fs::file_status status;
     if (fs::status(file, status) || !fs::is_regular_file(status))
       return;
-    if (found.empty() ||
-        status.getLastModificationTime() > best.getLastModificationTime()) {
+    const unsigned own = safetyOf(file);
+    if (found.empty() || own > safety ||
+        (own == safety &&
+         status.getLastModificationTime() > best.getLastModificationTime())) {
       found = file;
       best = status;
+      safety = own;
     }
   };
   std::string here = currentDirectory();

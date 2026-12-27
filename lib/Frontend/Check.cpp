@@ -1035,9 +1035,11 @@ int Check::run() {
   if (options.denyExempt)
     all.insert(all.end(), exempt.begin(), exempt.end());
   merge(std::move(all));
+  // (A build that WeaveC does not compile says nothing of the program.)
+  const bool nothing = units.empty() && !project.units.empty();
   if (options.json) {
     printJson();
-    return errors == 0 ? 0 : 1;
+    return errors == 0 && !nothing ? 0 : 1;
   }
   printText();
   llvm::raw_ostream &out = llvm::outs();
@@ -1070,6 +1072,10 @@ int Check::run() {
     out << "weavec: " << marked
         << (marked == 1 ? " declaration is" : " declarations are")
         << " exempt from the rules (--deny-exempt lists them)\n";
+  if (nothing)
+    out << "weavec: nothing was checked: every compile of "
+        << shownPath(project.database)
+        << " says -fno-weavec (name another build with '-p <dir>')\n";
   if (!project.guessed.empty())
     out << "weavec: " << shownPath(project.database) << " does not have "
         << listed(project.guessed)
@@ -1092,7 +1098,7 @@ int Check::run() {
         << counted(units.size(), "file")
         << " as safe: add -fweavec-safe to its flags, or WEAVEC_SAFE_FILE to "
            "the files\n";
-  return errors == 0 ? 0 : 1;
+  return errors == 0 && !nothing ? 0 : 1;
 }
 
 static constexpr llvm::StringLiteral CheckHelp =

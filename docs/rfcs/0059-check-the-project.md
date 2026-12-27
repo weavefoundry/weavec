@@ -350,6 +350,13 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
     A bound's parameters are compared by their positions, there and at a link
     (`weavec-defs 4`): `WEAVEC_COUNTED_BY(size)` and `WEAVEC_COUNTED_BY(count)`
     on the same parameter are one bound. Test `test/Driver/check-targets.c`.
+16. **Which build is checked** (§2). Of several compile databases, `weavec
+    check` took the one written last, and a build with `-fno-weavec`, made to
+    compare speeds, then said that there were no errors, with 0. It takes one
+    that says `-fweavec-safe` first, then one that WeaveC compiles, and the last
+    written of those that are equal. If every compile that it was given says
+    `-fno-weavec`, it says that nothing was checked, and fails. Test
+    `test/Driver/check-builds.c`.
 
 ## Measured gates
 
