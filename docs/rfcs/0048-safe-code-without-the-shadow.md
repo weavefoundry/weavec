@@ -1328,6 +1328,25 @@ building it and from what the gates found. They override the body.
     and their like keep nothing of what a reference to `const` names.
     `std::replace` compares one value and stores the other, and is as it was.
     Test `test/Safe/cxx-searched.cpp`.
+27. **Elements of arrays in objects (§2.1).** The type tag of an access to an
+    element of an array (`plain_.rows[1]`, `m_[i][j]`) names the element's type
+    and no member, so that each such access in a fast C++ unit kept its guard,
+    and one at an index that is no constant kept the guard with colors, beside
+    Clang's comparison of the index. Such an access is believed as a member's
+    is, if its address is made by steps of Clang's own types from an object that
+    is believed (`this`, a reference, a pointer that the function did not
+    compute), and each index that is no constant was compared with its array's
+    length on every way there. Where the end of the object lies beyond what the
+    fault of a null pointer covers (4 KiB), the object's address is compared
+    with null in place of the guard, and the guard runs only if it is. Kernels
+    in ms (plain Clang, before, now): a 16 by 16 matrix 5.6, 30.9, 5.2; one of
+    64 by 64 17.3, 50.0, 16.6; a ring buffer of 256 numbers 8.6, 14.9, 8.0.
+    Tests `test/Guards/ir-member-arrays.cpp`, `member-array-null.cpp`.
+28. **`std::move` keeps nothing (§4).** A parameter of an aliased class taken by
+    value and moved into what keeps it (`indexes_.push_back(std::move(index))`)
+    was "kept by 'move'". The casts of the library (`std::move`, `std::forward`,
+    `std::as_const`) keep nothing; what is given their result may. Test
+    `test/Safe/cxx-made-from-members.cpp`.
 
 ## Measured gates
 

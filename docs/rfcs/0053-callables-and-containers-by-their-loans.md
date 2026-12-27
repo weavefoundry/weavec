@@ -1976,6 +1976,31 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      own pointers lead to. Only a borrow through the variable that is named is
      left out. Tests `test/Safe/cxx-says-kept.cpp`, `cxx-loaded-structs.cpp`,
      `cxx-constructor-changes.cpp`.
+124. **What a member function returns.** Four things about a value that the type
+     of a result does not show, or that a body here does: (a) a member function
+     that returned an object of a class with virtual functions made from what
+     `*this` holds or refers to (`return std::make_unique<Names>(scope_);`, a
+     `std::unique_ptr<Evaluator>`) was accepted, and its callers saw no borrow.
+     This was a hole: the evaluator read a scope that had ended. It is `escape`
+     now, unless `[[clang::lifetimebound]]` stands after the function's
+     parameter list; and callers read that attribute for such a result, which
+     they did not. If the body is here and returns only borrows of what the
+     object refers to, the borrow is of that; otherwise it is of the object. (b)
+     A call operator of the program's own class is read as a function with a
+     name is, in place of as a callable that may give out anything. (c) What a
+     function called on `this` returns, `catalog_.table(name)`, is what that
+     body reached and nothing in `*this` (`root_ =
+     std::make_unique<Scan>(table(name));`). (d) A class whose only views are
+     iterators into its own list keeps no other view that it is given: an
+     iterator's link to its own type was followed to a depth and then called a
+     maybe. Tests `test/Safe/cxx-made-from-members.cpp`, `cxx-lru-pools.cpp`.
+125. **A parameter that says it is kept.** What is returned may hold a reference
+     to a parameter marked `WEAVEC_ESCAPES` in a type that does not show it: the
+     caller knows that the address may be kept (its local is placed in typed
+     memory, and a block waits for a sweep), as if it had been stored in a
+     member. What the parameter's object owns may still not go there. The note
+     proposes `WEAVEC_ESCAPES` where the class is `WEAVEC_ALIASED`. Test
+     `test/Guards/refs-returned.cpp`.
 
 ## Measured gates
 

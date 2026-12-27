@@ -1091,6 +1091,28 @@ std::unique_ptr<Task> counting(int &count WEAVEC_LIFETIMEBOUND) {
 }
 ```
 
+A member function that makes the object from a part of its own, or from what its members refer to, says so of its object, with `[[clang::lifetimebound]]` after its parameters:
+
+```cpp accepted
+struct Task {
+  virtual void run() = 0;
+  virtual ~Task() = default;
+};
+struct Count : Task {
+  int &count;
+  explicit Count(int &count) : count(count) {}
+  void run() override { ++count; }
+};
+struct Counter {
+  int &count;
+  std::unique_ptr<Task> task() const [[clang::lifetimebound]] {
+    return std::make_unique<Count>(count);
+  }
+};
+```
+
+An object that is made to keep what it refers to for longer than one function is a [kept reference](#escape): mark the parameter `WEAVEC_ESCAPES`. Nothing has to be said of a reference to an object of a `WEAVEC_ALIASED` class that a container or a `std::unique_ptr` holds.
+
 #### Returning a reference into a global
 
 A later call may change the global, so return a copy, unless the global is `const`.

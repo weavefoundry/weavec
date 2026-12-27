@@ -3768,6 +3768,17 @@ private:
   void argument(const clang::FunctionDecl &callee,
                 const clang::ParmVarDecl &parameter,
                 const clang::Expr &argument, clang::SourceLocation at) {
+    // (`std::move(x)` is a cast: what it is given to may keep it.)
+    switch (callee.getBuiltinID()) {
+    case clang::Builtin::BImove:
+    case clang::Builtin::BImove_if_noexcept:
+    case clang::Builtin::BIforward:
+    case clang::Builtin::BIforward_like:
+    case clang::Builtin::BIas_const:
+      return;
+    default:
+      break;
+    }
     const clang::QualType type = parameter.getType();
     const std::string what = "'" + callee.getNameAsString() + "'";
     const clang::QualType given = argument.IgnoreParenImpCasts()->getType();

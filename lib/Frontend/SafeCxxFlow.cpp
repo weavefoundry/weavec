@@ -314,6 +314,9 @@ struct MemberFacts {
   /// The parts of `*this` it may return, beside what its arguments name
   /// (`name.empty() ? name_ : name`); nothing when they are not known.
   std::optional<Value> returnsPart;
+  /// The parts of `*this`, and what the references and views in it lead to
+  /// (`return catalog_.table(name);`); nothing when it is not known.
+  std::optional<Value> returnsReached;
   /// Amendment 93: its result, a reference, a pointer or a view, points only
   /// into `*this`, or where the views in it do (or is null).
   bool returnsOwn = false;
@@ -646,6 +649,8 @@ public:
     if (CxxKinds::pointerLike(type) || kinds.pureView(type))
       found.returns.emplace();
     found.returnsPart = found.returns;
+    if (kinds.tracked(type) || CxxKinds::pointerLike(type))
+      found.returnsReached.emplace();
     found.returnsOwn = found.returns.has_value();
     observed = &found;
     found.known = run();
@@ -2161,7 +2166,7 @@ private:
       if (kinds.tracked(objectType(call)))
         value.add(sharedBy(flow, call));
     } else if (call.object != nullptr && (!marked || boundThis) && !owning &&
-               (names || type->isPointerType() ||
+               (names || type->isPointerType() || boundThis ||
                 !onlyPolymorphic(expression->getType()) ||
                 kinds.mayBorrow(expression->getType()->getAsCXXRecordDecl(),
                                 objectType(call)))) {
@@ -2196,6 +2201,15 @@ private:
                ? CxxKinds::tableIs(pointerType(call), "context")
                : !kinds.mayBorrow(made, objectType(call))))
         given = seenThrough(flow, viewOf(flow, objectOf(flow, call)), *made);
+      // Amendment 124: `[[clang::lifetimebound]]` says that a value borrows
+      // the object, whatever its type shows; unless the body, read here, says
+      // that it borrows only what the object refers to.
+      if (boundThis && !names && !type->isPointerType() &&
+          !returnsWhatItNames(call)) {
+        const Value bound = objectOf(flow, call);
+        given.add(bound);
+        given.add(bound.inside());
+      }
       value.add(given);
     }
     // §7: but what it copies out of a local that was given a callable with a
@@ -2341,7 +2355,13 @@ private:
     // callable's loans reach.
     if (call.method != nullptr && call.object != nullptr &&
         call.method->getOverloadedOperator() == clang::OO_Call &&
-        CxxKinds::anyCallable(objectType(call))) {
+        CxxKinds::anyCallable(objectType(call)) &&
+        // (A class of the program whose call operator makes an object of a
+        // class with virtual functions says of it what a function with a name
+        // does: its body is checked.)
+        (isLibrary(*call.method) || call.method->getParent()->isLambda() ||
+         !onlyPolymorphic(type) || !call.method->hasBody() ||
+         kinds.mayBorrow(type->getAsCXXRecordDecl(), objectType(call)))) {
       Value reached = reachOf(flow, call.object);
       // (A token that a lambda cuts from a view it captured by reference, and
       // steps, points where the view does: it could not name the view.)
@@ -2386,6 +2406,9 @@ private:
            .depth = 0});
     if (names || type->isPointerType())
       value = fit(value, type);
+    else if (call.object != nullptr && !constructs && !part.has_value() &&
+             !kinds.erased(type))
+      value = atObjects(value, type);
     // Amendment 98: nothing says where in its arguments the result points.
     if (!part.has_value() && hidesWhere(call, type))
       hideWhere(value,
@@ -2551,6 +2574,29 @@ private:
       const clang::QualType root = rootType(loan.root);
       if (!root.isNull() && !CxxKinds::related(root, type))
         loan.depth = 1;
+    }
+    Value unique;
+    unique.add(value);
+    return unique;
+  }
+
+  /// RFC 0052 amendment 27: `Session Server::connect()`: a value whose borrows
+  /// name nothing that an object of the root's type owns, but such an object
+  /// itself (its one member that borrows is a `Server &`), refers to the object
+  /// and not into it.
+  [[nodiscard]] Value atObjects(Value value, clang::QualType type) const {
+    llvm::SmallVector<clang::QualType, 4> named;
+    for (Loan &loan : value.loans) {
+      const clang::QualType root = rootType(loan.root);
+      if (loan.root.except != nullptr || loan.depth != 1 || root.isNull() ||
+          root->isPointerType() || kinds.mayOwn(root, type, /*near=*/false))
+        continue;
+      if (named.empty() && !kinds.namedBy(type, named))
+        break;
+      if (llvm::any_of(named, [&](clang::QualType target) {
+            return CxxKinds::related(root, target);
+          }))
+        loan.depth = 0;
     }
     Value unique;
     unique.add(value);
@@ -2882,12 +2928,35 @@ private:
       // at it (`std::ref(v)`, a span of an array). (An array of views holds
       // them itself: a span of one points into it.)
       const clang::CXXRecordDecl *made = type->getAsCXXRecordDecl();
+      Value named = object(flow, expression);
+      if (onlyRefersToAliased(type, given))
+        llvm::erase_if(named.loans, [&](const Loan &loan) {
+          return loan.depth > 0 && !localRoot(loan.root);
+        });
       if (made != nullptr && kinds.pointsAt(made, given))
-        value.add(object(flow, expression));
+        value.add(named);
       else
-        value.add(object(flow, expression).inside());
+        value.add(named.inside());
     }
     return value;
+  }
+
+  /// RFC 0068 amendment 2: what is made (`type`, or what the `std::unique_ptr`
+  /// owns) can keep of `given`, an object of an aliased class, a reference to
+  /// it and nothing that it owns. One that some owner holds in a block outlives
+  /// every reference to it.
+  [[nodiscard]] bool onlyRefersToAliased(clang::QualType type,
+                                         clang::QualType given) {
+    given = given.getNonReferenceType();
+    if (!kinds.refersToAliased(ast.getLValueReferenceType(given)))
+      return false;
+    if (kinds.polymorphicHolder(type))
+      if (const auto *holder =
+              llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                  type->getAsCXXRecordDecl());
+          holder != nullptr && !CxxKinds::typeArguments(*holder).empty())
+        type = CxxKinds::typeArguments(*holder).front();
+    return !kinds.mayOwn(given, type, /*near=*/false);
   }
 
   //===--------------------------------------------------------------------===//
@@ -3921,8 +3990,16 @@ private:
   [[nodiscard]] std::optional<Value> returnedPart(const Flow &flow,
                                                   const Call &call) {
     const std::optional<MemberFacts> facts = factsOf(call);
-    if (!facts.has_value() || !facts->returns.has_value() ||
-        facts->returns->loans.empty())
+    if (!facts.has_value())
+      return std::nullopt;
+    // (`table(name)`, of this object: what the body reached is what this
+    // function reaches.)
+    if (!facts->returns.has_value() && facts->returnsReached.has_value() &&
+        !facts->returnsReached->loans.empty() &&
+        llvm::isa<clang::CXXThisExpr>(
+            strip(call.object)->IgnoreParenImpCasts()))
+      return facts->returnsReached;
+    if (!facts->returns.has_value() || facts->returns->loans.empty())
       return std::nullopt;
     const Value objects = objectOf(flow, call);
     Value value;
@@ -3931,6 +4008,16 @@ private:
     for (const Loan &part : facts->returns->loans)
       value.add(placed(objects, part));
     return value;
+  }
+
+  /// The member function `call` calls returns only borrows of what the
+  /// references and views in its object lead to, its body says.
+  [[nodiscard]] bool returnsWhatItNames(const Call &call) {
+    const std::optional<MemberFacts> facts = factsOf(call);
+    return facts.has_value() && facts->returnsReached.has_value() &&
+           !facts->returnsReached->loans.empty() &&
+           llvm::all_of(facts->returnsReached->loans,
+                        [](const Loan &loan) { return loan.root.beyond; });
   }
 
   /// `facts`: a `return` of `value`, made from `expression`.
@@ -3943,8 +4030,14 @@ private:
     const auto outside = [](const Loan &loan) {
       return loan.root.kind != RootKind::This;
     };
-    if (value.loans.empty() || llvm::any_of(value.loans, outside))
+    if (value.loans.empty() || llvm::any_of(value.loans, outside)) {
       observed->returnsOwn = false;
+      observed->returnsReached.reset();
+    }
+    if (observed->returnsReached.has_value()) {
+      observed->returnsReached->add(value);
+      observed->returnsReached->through.clear();
+    }
     if (value.loans.empty() || llvm::any_of(value.loans, [](const Loan &loan) {
           return loan.root.kind == RootKind::This
                      ? loan.root.beyond
@@ -11017,17 +11110,22 @@ private:
       return typeName(object) +
              " has two lock members; give each lock and the members it "
              "guards a class of their own";
-    if (const clang::FieldDecl *field =
-            kinds.blocker(object, toShare || viaShared)) {
-      const std::string name = "'" + field->getNameAsString() + "'";
-      if (!toShare && !viaShared && CxxKinds::pointerLike(field->getType()))
+    bool shares = toShare || viaShared;
+    if (const clang::FieldDecl *field = kinds.innerBlocker(object, shares)) {
+      const auto *in = llvm::dyn_cast<clang::CXXRecordDecl>(field->getParent());
+      const std::string name =
+          "'" + field->getNameAsString() + "'" +
+          (record != nullptr && in != nullptr &&
+                   in->getCanonicalDecl() != record->getCanonicalDecl()
+               ? " of " + typeName(ast.getCanonicalTagType(in))
+               : "");
+      if (!shares && CxxKinds::pointerLike(field->getType()))
         return name + " points to " +
                typeName(field->getType()->getPointeeType()) +
                ", which another thread could change at the same time; keep "
                "an owner or an index instead, or point to an object that is "
                "safe to share";
-      if (!toShare && !viaShared &&
-          CxxKinds::shared(field->getType()->getAsCXXRecordDecl()))
+      if (!shares && CxxKinds::shared(field->getType()->getAsCXXRecordDecl()))
         return name + " shares " + typeName(subject(field->getType())) +
                " with owners in other threads, which could change it at the "
                "same time; own it, or share an object of a class that locks "
@@ -17996,13 +18094,47 @@ private:
             parameter->hasAttr<clang::LifetimeBoundAttr>() ||
             shows(record, *parameter, loan))
           continue;
+        // Amendment 125: what a caller gives a parameter marked
+        // `WEAVEC_ESCAPES` is one whose address may be kept, as a reference.
+        const bool itself = loan.depth == 0 && !loan.deeper &&
+                            !loan.root.beyond && loan.root.field == nullptr &&
+                            CxxKinds::pointerLike(parameter->getType());
+        if (itself && keeps(parameter))
+          continue;
         error(statement.getReturnLoc(), rule::Escape,
               "what is returned holds a borrow of " + nameOf(loan.root) +
                   ", which its type " + typeName(type) + " does not show",
               statement.getReturnLoc(),
-              "mark the parameter WEAVEC_LIFETIMEBOUND, so that callers see "
-              "what the result borrows; or return a type whose members show "
-              "it");
+              itself && kinds.refersToAliased(parameter->getType())
+                  ? "mark the parameter WEAVEC_ESCAPES: what is returned "
+                    "keeps a reference to an object of an aliased class"
+                  : "mark the parameter WEAVEC_LIFETIMEBOUND, so that callers "
+                    "see what the result borrows; or return a type whose "
+                    "members show it");
+        return;
+      }
+    // Amendment 124: nor does a caller see, in an object of a class with
+    // virtual functions that a member function returns, a borrow of the object
+    // or of what that refers to (`make_unique<Names>(scope_)`).
+    if (const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+        record != nullptr && thisClass() != nullptr &&
+        !type->isReferenceType() && !kinds.erased(type) &&
+        onlyPolymorphic(type) && !lifetimeBoundThis(function) &&
+        !kinds.mayBorrow(record, ast.getCanonicalTagType(thisClass())))
+      for (const Loan &loan : value.loans) {
+        if (loan.root.kind != RootKind::This)
+          continue;
+        const std::string held =
+            loan.root.beyond ? "what " + nameOf(loan.root) + " refers to"
+                             : nameOf(loan.root);
+        error(statement.getReturnLoc(), rule::Escape,
+              "what is returned holds a borrow of " + held +
+                  ", which its type " + typeName(type) + " does not show",
+              statement.getReturnLoc(),
+              "write [[clang::lifetimebound]] after the parameter list of '" +
+                  function.getNameAsString() +
+                  "', so that callers see that the result borrows from its "
+                  "object; or give what is returned a copy of what it needs");
         return;
       }
     // RFC 0053 §7 (D6): a caller reads a reference or pointer a function
@@ -18519,7 +18651,14 @@ private:
     Value target;
     target.loans.push_back(
         {.root = {.kind = RootKind::This, .field = field}, .depth = 0});
-    const bool views = !type->isPointerType() && viewOrErased(type);
+    const bool views =
+        !type->isPointerType() && viewOrErased(type) &&
+        (value.loans.empty() ||
+         !llvm::all_of(value.loans, [&](const Loan &loan) {
+           const clang::QualType place = rootType(loan.root);
+           return loan.depth == 0 && !place.isNull() &&
+                  kinds.keepsAsReference(type, place.getNonReferenceType());
+         }));
     const std::string name = "'" + field->getNameAsString() + "'";
     if (encloses) {
       storeCallables(target, value, initializer.getSourceLocation(), name,

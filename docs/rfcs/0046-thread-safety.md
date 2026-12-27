@@ -1525,6 +1525,12 @@ building it and from what the gates found. They override the body.
     where `handle` is a `void *`, converts the first operand, and the conversion
     had counted as a use that could change the object, so that an immutable
     object behind a `shared_ptr` was said to be changed.
+46. **The member that is the reason.** The note of `thread-share` and
+    `thread-send` named the member of the class that is shared, though that may
+    have a lock of its own, and the reason be a raw pointer in what the lock
+    guards. It names the member that is the reason, and the class that it is in
+    (`'catalog_' of 'Database' points to 'Storage', ...`). Test
+    `test/Safe/cxx-thread-inner-member.cpp`.
 
 ## Measured gates
 

@@ -3,7 +3,9 @@
 // the object of std::make_shared, of std::optional.
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t
 // RUN: %t | FileCheck %s
-// RUN: not --crash %t x 2>&1 | FileCheck %s --check-prefix=OTHER
+// (The blocks of the nodes that libc++ makes before 20 have no type, in which an
+// object is believed.)
+// RUN: %if !libcxx-before-20 %{ not --crash %t x 2>&1 | FileCheck %s --check-prefix=OTHER %}
 // CHECK: 1 2 3 4 5
 // OTHER: weavec: bad-cast at {{.*}}cast-library-storage.cpp
 #include <cstdio>

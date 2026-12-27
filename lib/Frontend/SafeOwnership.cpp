@@ -9735,7 +9735,8 @@ private:
     // (`t[(int)i]`: an implicit cast is not looked at, nor is one that says
     // the same.)
     if (const auto *x = llvm::dyn_cast<clang::CStyleCastExpr>(a))
-      return ast.hasSameUnqualifiedType(x->getType(), b->getType()) &&
+      return clang::ASTContext::hasSameUnqualifiedType(x->getType(),
+                                                       b->getType()) &&
              sameSlot(x->getSubExpr(),
                       llvm::cast<clang::CStyleCastExpr>(b)->getSubExpr());
     if (const auto *x = llvm::dyn_cast<clang::IntegerLiteral>(a))

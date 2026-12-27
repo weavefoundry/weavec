@@ -966,6 +966,13 @@ building it and from what S0 and the gates found. They override the body.
     the block. An object with a view in it is as before: a `std::string_view`
     made from a `const char *` is stored with no annotation. Test
     `test/Safe/cxx-says-kept.cpp`.
+26. **A value that refers to the object it came from.** `Session
+    Server::connect();`, where the one borrow of a `Session` is its `Server &`:
+    the session was read as pointing into the server, and the next call of a
+    function that changes the server ended it. A value that a member function
+    returns, whose types can name nothing that an object of the class owns but
+    such an object itself, refers to the object: only the object's end, and a
+    move of what holds it, ends the borrow. Test `test/Safe/cxx-sessions.cpp`.
 
 ## Measured gates
 

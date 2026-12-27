@@ -112,7 +112,7 @@ parse(std::string_view line WEAVEC_LIFETIMEBOUND) {
 }
 ```
 
-A `std::unique_ptr` to a base class does not show what a derived class borrows. If you make the derived object from a parameter, mark the parameter. An object you were given by value you may return as it is, or in another object. Your caller made it, and knows what it holds:
+A `std::unique_ptr` to a base class does not show what a derived class borrows. If you make the derived object from a parameter, mark the parameter. If a member function makes it from something the object holds or refers to, write `[[clang::lifetimebound]]` after the parameter list. An object you were given by value you may return as it is, or in another object. Your caller made it, and knows what it holds:
 
 ```cpp accepted
 struct Node { virtual ~Node() = default; };

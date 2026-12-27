@@ -265,6 +265,15 @@ None.
    says so gives up errors that the rules would find, for zeros that the program
    reads. Tests: `test/Safe/aliased-structs.c`, `test/Guards/aliased-structs.c`,
    `test/Guards/aliased-heap.c`.
+2. **Members and what is made from an object (§2).** A reference member to an
+   object of an aliased class is a reference, as a pointer member is: a class
+   with one is no view for it. What is made from an object of such a class, and
+   can keep a reference to it and to nothing that it owns
+   (`std::make_unique<Scan>(table(name))`, which returns a
+   `std::unique_ptr<Operator>`), borrows nothing of it when some owner holds it
+   in a block. An object in the function's own frame, in another's own bytes or
+   a parameter's is borrowed as before, by the rule of kept addresses. Tests
+   `test/Safe/cxx-made-from-members.cpp`, `cxx-lru-pools.cpp`.
 
 ## Measured gates
 

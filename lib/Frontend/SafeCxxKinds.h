@@ -540,6 +540,34 @@ public:
     return nullptr;
   }
 
+  /// `blocker`, down to the member that is the reason: one that has a lock of
+  /// its own, or is guarded by one, is no reason, but what is in it may be (a
+  /// raw pointer in what the lock guards). `toShare`: whether that member may
+  /// not be shared, or not be sent.
+  [[nodiscard]] const clang::FieldDecl *innerBlocker(clang::QualType type,
+                                                     bool &toShare) {
+    const clang::FieldDecl *field = blocker(type, toShare);
+    for (unsigned depth = 0; field != nullptr && depth < 8; ++depth) {
+      const clang::CXXRecordDecl *record =
+          field->getType()->getAsCXXRecordDecl();
+      const auto *in = llvm::dyn_cast<clang::CXXRecordDecl>(field->getParent());
+      bool share = toShare;
+      if (toShare && in != nullptr && lockedClass(*in).locked.contains(field))
+        share = false;
+      else if (toShare && (record == nullptr || !record->hasDefinition() ||
+                           lockedClass(*record).lock == nullptr))
+        break;
+      const clang::FieldDecl *inner = blocker(field->getType(), share);
+      if (inner == nullptr && share == toShare)
+        break;
+      toShare = share;
+      if (inner == nullptr)
+        break;
+      field = inner;
+    }
+    return field;
+  }
+
   /// An object of `type` has a destructor to run: changing it can end a
   /// borrow, and moving it leaves it moved.
   [[nodiscard]] bool holdsOwners(clang::QualType type) const {
@@ -897,8 +925,15 @@ public:
   /// view of type `given`. A stream has none, whatever it is derived from; nor
   /// has a callable, which keeps no borrow of a parameter (§5.3), or what the
   /// library makes for a call of the program (amendment 120).
-  [[nodiscard]] bool keepsSomewhere(clang::QualType type, clang::QualType given,
-                                    unsigned depth = 0) {
+  [[nodiscard]] bool keepsSomewhere(clang::QualType type,
+                                    clang::QualType given) {
+    llvm::SmallPtrSet<const clang::CXXRecordDecl *, 8> seen;
+    return keepsSomewhere(type, given, seen, 0);
+  }
+  [[nodiscard]] bool
+  keepsSomewhere(clang::QualType type, clang::QualType given,
+                 llvm::SmallPtrSetImpl<const clang::CXXRecordDecl *> &seen,
+                 unsigned depth) {
     type = type.getNonReferenceType();
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
@@ -913,7 +948,10 @@ public:
         (tableIs(type, "context") ||
          (anyCallable(type) && !anyCallable(given))))
       return false;
-    if (record == nullptr || depth > 6 || erased(type) || derivable(*record) ||
+    // (A node of a list leads to another.)
+    if (record != nullptr && !seen.insert(record).second)
+      return false;
+    if (record == nullptr || depth > 24 || erased(type) || derivable(*record) ||
         declaresBorrows(*record))
       return true;
     if (isLibrary(*record) && record->isPolymorphic() &&
@@ -925,7 +963,7 @@ public:
               *llvm::cast<clang::ClassTemplateSpecializationDecl>(record)),
           [&](clang::QualType argument) {
             return (argument->isPointerType() || tracked(argument)) &&
-                   keepsSomewhere(argument, given, depth + 1);
+                   keepsSomewhere(argument, given, seen, depth + 1);
           });
     if (hasPlace(*record, given))
       return true;
@@ -933,7 +971,7 @@ public:
     return !leadsTo(type, named) ||
            llvm::any_of(named, [&](clang::QualType pointee) {
              return !pointee.isConstQualified() &&
-                    keepsSomewhere(pointee, given, depth + 1);
+                    keepsSomewhere(pointee, given, seen, depth + 1);
            });
   }
 
@@ -3185,8 +3223,9 @@ public:
   /// `adds`: a list, a tree), which stay with their element however the
   /// object changes or moves.
   using Iterators = llvm::SmallPtrSet<const clang::Type *, 4>;
-  void nodeIterators(clang::QualType type, Iterators &found,
-                     unsigned depth = 0) const {
+  void nodeIterators(
+      clang::QualType type, Iterators &found, unsigned depth = 0,
+      llvm::SmallVectorImpl<clang::QualType> *containers = nullptr) const {
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
@@ -3199,6 +3238,8 @@ public:
       if (!table.classMember(name, "adds", "insert") &&
           !table.classMember(name, "adds", "push_front"))
         return;
+      if (containers != nullptr)
+        containers->push_back(type);
       for (const llvm::StringRef member : {"iterator", "const_iterator"})
         for (const clang::NamedDecl *each :
              record->lookup(&ast.Idents.get(member)))
@@ -3209,9 +3250,9 @@ public:
       return;
     }
     for (const clang::CXXBaseSpecifier &base : record->bases())
-      nodeIterators(base.getType(), found, depth + 1);
+      nodeIterators(base.getType(), found, depth + 1, containers);
     for (const clang::FieldDecl *field : record->fields())
-      nodeIterators(field->getType(), found, depth + 1);
+      nodeIterators(field->getType(), found, depth + 1, containers);
   }
 
   /// Every borrow an object of `type` keeps is one of `iterators`.
@@ -3250,6 +3291,31 @@ public:
                         [&](clang::QualType part) { return tracked(part); }) &&
            llvm::all_of(parts, [&](clang::QualType part) {
              return keepsOnly(part, iterators, depth + 1);
+           });
+  }
+
+  /// Every view that an object of `type`, a class of the program, keeps is an
+  /// iterator of one of its own lists or trees, and `given` has no such list
+  /// and no such iterator: what the object keeps of `given` is a pointer
+  /// member, a reference.
+  [[nodiscard]] bool keepsAsReference(clang::QualType type,
+                                      clang::QualType given) {
+    type = type.getNonReferenceType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || isLibrary(*record))
+      return false;
+    Iterators iterators;
+    llvm::SmallVector<clang::QualType, 4> containers;
+    nodeIterators(type, iterators, 0, &containers);
+    return !iterators.empty() && keepsOnly(type, iterators) &&
+           llvm::none_of(containers,
+                         [&](clang::QualType container) {
+                           return reaches(given, container);
+                         }) &&
+           llvm::none_of(iterators, [&](const clang::Type *iterator) {
+             // (One that nothing made has no object.)
+             return !iterator->isIncompleteType() &&
+                    reaches(given, clang::QualType(iterator, 0));
            });
   }
 
@@ -4517,8 +4583,12 @@ private:
         return true;
     for (const clang::FieldDecl *field : record.fields()) {
       clang::QualType type = field->getType();
-      if (type->isReferenceType())
-        return true;
+      if (type->isReferenceType()) {
+        // (RFC 0068 §2: to an aliased object, what a pointer member is.)
+        if (record.isLambda() || !refersToAliased(type))
+          return true;
+        continue;
+      }
       while (const clang::ArrayType *array = ast.getAsArrayType(type))
         type = array->getElementType();
       if (type->isPointerType()) {

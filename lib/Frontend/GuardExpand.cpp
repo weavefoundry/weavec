@@ -1006,6 +1006,16 @@ static void loadRootShadows(FunctionContext &context,
   }
 }
 
+/// A pointer that the caller passed: a parameter, or a part of one that came
+/// in registers as numbers (AArch64 passes a `std::span` as an array of two).
+static bool passed(const llvm::Value *value) {
+  if (const auto *cast = llvm::dyn_cast<llvm::IntToPtrInst>(value))
+    value = cast->getOperand(0);
+  if (const auto *part = llvm::dyn_cast<llvm::ExtractValueInst>(value))
+    value = part->getAggregateOperand();
+  return llvm::isa<llvm::Argument>(value);
+}
+
 /// Whether the two operands of a copy can never overlap: one is in a local of
 /// the function whose address nothing keeps, or that a parameter cannot be
 /// (`memcpy(&value, bytes, sizeof value)`), and the other is not in it.
@@ -1022,9 +1032,9 @@ static bool neverOverlap(const llvm::CallInst &marker) {
       const bool kept =
           llvm::PointerMayBeCaptured(local, /*ReturnCaptures=*/false);
       return llvm::all_of(others, [&](const llvm::Value *other) {
-        return other != local && (llvm::isa<llvm::Argument>(other) ||
-                                  llvm::isIdentifiedObject(other) ||
-                                  (!kept && llvm::isa<llvm::LoadInst>(other)));
+        return other != local &&
+               (passed(other) || llvm::isIdentifiedObject(other) ||
+                (!kept && llvm::isa<llvm::LoadInst>(other)));
       });
     });
   };

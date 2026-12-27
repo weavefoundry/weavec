@@ -1305,6 +1305,7 @@ public:
     // RFC 0056 §2: the arrivals whose bound is needed are roots.
     findArrivals();
     validateParameters();
+    findElements(markers);
     // Before the checks below change the blocks: the strings, and the
     // bounds of each counted pointer loaded from a field, built beside its
     // count (unused ones are dead code).
@@ -1319,6 +1320,8 @@ public:
     }
     for (llvm::CallInst *marker : markers)
       bound(*marker);
+    if (!module.verify())
+      guardLarge();
     {
       for (llvm::CallInst *marker : strings)
         boundString(*marker);
@@ -1425,6 +1428,9 @@ private:
   /// of its type (whose `dereferenceable` bytes leave out the tail a
   /// derived class may reuse).
   llvm::DenseSet<const llvm::Value *> referents;
+  /// Guards of an element of an array in an object that is believed.
+  llvm::DenseSet<const llvm::CallInst *> inObjects;
+  llvm::MapVector<llvm::CallInst *, llvm::Value *> inLarge;
   /// Accesses through a string that `strlen` measured where they are.
   llvm::DenseMap<const llvm::CallInst *, llvm::CallInst *> measured;
   llvm::DenseMap<const llvm::CallInst *, Bounds> lengths;
@@ -4560,6 +4566,8 @@ private:
     const auto *row =
         llvm::cast<llvm::ConstantInt>(marker.getArgOperand(rowArgument));
     const bool guard = ModuleContext::markerOf(marker) == MarkerGuard;
+    if (inLarge.contains(&marker) && !module.verify())
+      return;
     // (RFC 0056: a pointer whose bound is found is believed where it would
     // be with no found bound.)
     if ((!rooted(pointer) || fromFound(pointer)) && typedAccess(marker)) {
@@ -4703,6 +4711,153 @@ private:
     return true;
   }
 
+  /// Amendment 27: finds the guards of an element of an array that is a member
+  /// of an object of a class (`p.rows[i]`), whose type tag names no member:
+  /// the address is steps by Clang's own types from the object, and each index
+  /// that is no constant was compared with its array's length on the way there.
+  void findElements(const std::vector<llvm::CallInst *> &markers) {
+    if (!shadowless(module) || !module.options.safe->cxx)
+      return;
+    std::optional<llvm::DominatorTree> tree;
+    for (llvm::CallInst *marker : markers) {
+      if (ModuleContext::markerOf(*marker) != MarkerGuard)
+        continue;
+      const Element element = elementOf(*marker, tree);
+      if (element.object == nullptr)
+        continue;
+      if (element.end <= NullPage) {
+        if (guard::believedObject(module, function, element.object) >=
+                element.end ||
+            typedPointer(element.object))
+          inObjects.insert(marker);
+      } else if (referents.contains(element.object) ||
+                 typedPointer(element.object)) {
+        inLarge.insert({marker, element.object});
+      }
+    }
+  }
+
+  /// The guards of elements beyond what a null pointer's fault covers: each
+  /// runs only where the object's address is null.
+  void guardLarge() {
+    for (const auto &[marker, object] : inLarge) {
+      llvm::IRBuilder<> builder(marker);
+      llvm::Instruction *cold = llvm::SplitBlockAndInsertIfThen(
+          builder.CreateIsNull(object), marker->getIterator(),
+          /*Unreachable=*/false,
+          llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
+      marker->moveBefore(cold->getIterator());
+    }
+  }
+
+  /// The object that a guard of an element is inside of, and the end, from the
+  /// object's start, of the last byte that it may be of; null for anything
+  /// else.
+  struct Element {
+    llvm::Value *object = nullptr;
+    std::uint64_t end = 0;
+  };
+  [[nodiscard]] Element
+  elementOf(const llvm::CallInst &marker,
+            std::optional<llvm::DominatorTree> &tree) const {
+    const auto *width =
+        llvm::dyn_cast<llvm::ConstantInt>(marker.getArgOperand(1));
+    std::uint64_t end = width != nullptr ? width->getZExtValue() : 0;
+    const auto *step =
+        llvm::dyn_cast<llvm::GEPOperator>(marker.getArgOperand(0));
+    if (width == nullptr || step == nullptr ||
+        !step->getResultElementType()->isSized() ||
+        module.layout.getTypeStoreSize(step->getResultElementType()) !=
+            width->getZExtValue())
+      return {};
+    while (true) {
+      auto indices = llvm::make_range(step->idx_begin(), step->idx_end());
+      const auto *first = llvm::dyn_cast<llvm::ConstantInt>(*indices.begin());
+      if (first == nullptr || !first->isZero())
+        return {};
+      llvm::Type *type = step->getSourceElementType();
+      for (const llvm::Use &index : llvm::drop_begin(indices)) {
+        if (auto *array = llvm::dyn_cast<llvm::ArrayType>(type)) {
+          if (!below(*index, array->getNumElements(), marker, tree))
+            return {};
+          type = array->getElementType();
+          const auto *at = llvm::dyn_cast<llvm::ConstantInt>(index);
+          end += module.layout.getTypeAllocSize(type).getFixedValue() *
+                 (at != nullptr ? at->getZExtValue()
+                                : array->getNumElements() - 1);
+        } else if (auto *record = llvm::dyn_cast<llvm::StructType>(type)) {
+          const auto field = static_cast<unsigned>(
+              llvm::cast<llvm::ConstantInt>(index)->getZExtValue());
+          end += module.layout.getStructLayout(record)
+                     ->getElementOffset(field)
+                     .getFixedValue();
+          type = record->getElementType(field);
+        } else {
+          return {};
+        }
+      }
+      const auto *next =
+          llvm::dyn_cast<llvm::GEPOperator>(step->getPointerOperand());
+      if (next == nullptr)
+        break;
+      if (next->getResultElementType() != step->getSourceElementType())
+        return {};
+      step = next;
+    }
+    const auto *object =
+        llvm::dyn_cast<llvm::StructType>(step->getSourceElementType());
+    if (object == nullptr || !object->hasName() ||
+        !(object->getName().starts_with("class.") ||
+          object->getName().starts_with("struct.")))
+      return {};
+    return {.object = step->getOperand(0), .end = end};
+  }
+
+  /// `index` is less than `length` where `at` is: a constant, or compared on
+  /// every way there (Clang's check of an array's subscript).
+  [[nodiscard]] bool below(const llvm::Value &index, std::uint64_t length,
+                           const llvm::Instruction &at,
+                           std::optional<llvm::DominatorTree> &tree) const {
+    if (const auto *constant = llvm::dyn_cast<llvm::ConstantInt>(&index))
+      return constant->getValue().ult(length);
+    const auto compared = [&](const llvm::Value &value) {
+      return llvm::any_of(value.users(), [&](const llvm::User *user) {
+        const auto *compare = llvm::dyn_cast<llvm::ICmpInst>(user);
+        const auto *limit =
+            compare == nullptr
+                ? nullptr
+                : llvm::dyn_cast<llvm::ConstantInt>(compare->getOperand(1));
+        if (limit == nullptr || compare->getOperand(0) != &value ||
+            compare->getPredicate() != llvm::CmpInst::ICMP_ULT ||
+            limit->getValue().ugt(length))
+          return false;
+        return llvm::any_of(compare->users(), [&](const llvm::User *test) {
+          const auto *branch = llvm::dyn_cast<llvm::CondBrInst>(test);
+          if (branch == nullptr ||
+              branch->getSuccessor(0) == branch->getSuccessor(1))
+            return false;
+          if (!tree.has_value())
+            tree.emplace(function);
+          return tree->dominates(llvm::BasicBlockEdge(branch->getParent(),
+                                                      branch->getSuccessor(0)),
+                                 at.getParent());
+        });
+      });
+    };
+    if (compared(index))
+      return true;
+    // (`zext i32 %i to i64`, made once for the check and once for the use.)
+    const auto *cast = llvm::dyn_cast<llvm::CastInst>(&index);
+    return cast != nullptr &&
+           llvm::any_of(
+               cast->getOperand(0)->users(), [&](const llvm::User *user) {
+                 const auto *twin = llvm::dyn_cast<llvm::CastInst>(user);
+                 return twin != nullptr && twin != cast &&
+                        twin->getOpcode() == cast->getOpcode() &&
+                        twin->getType() == cast->getType() && compared(*twin);
+               });
+  }
+
   /// RFC 0048 §2.1: whether the guard `marker` is of a load or store at a
   /// constant offset through a pointer the function did not compute, that
   /// the access's type tag places in a member of the class the tag names
@@ -4723,6 +4878,8 @@ private:
             "vtable pointer" &&
         !slot.isNegative() &&
         slot.getZExtValue() + width->getZExtValue() <= NullPage)
+      return true;
+    if (inObjects.contains(&marker))
       return true;
     const llvm::Instruction *access = accessAfter(marker);
     const llvm::MDNode *tag =
