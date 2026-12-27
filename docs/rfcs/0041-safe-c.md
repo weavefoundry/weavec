@@ -1279,6 +1279,16 @@ They override the body.
     20). *Alternative:* the test in the checked build only. That is what `-O0`
     compiles, and what a project runs its tests with. Tests
     `test/Guards/plain-callers.c`, `kept-from-guarded.cpp`, `safe-escape.c`.
+37. **A struct with two borrowed members is not one borrow** (amendment 30). A
+    call that is given the address of a struct could, by amendment 30, put what
+    one member holds in any other, so each such call made every member a borrow
+    of all of them, and a member that was set again did not help: a stream whose
+    `next_out` is moved to a larger buffer stayed `stale-borrow` for what its
+    `next_in` was taken to hold. A call now mixes only the members that the
+    callee's body, or one that it calls in the file, gives another member's
+    value; a function of another file is taken to keep them apart, as it is
+    taken to keep no pointer that its declaration does not show. One that does
+    not reads a reference (RFC 0058). Test `test/Safe/borrowed-members-apart.c`.
 
 ## Measured gates
 

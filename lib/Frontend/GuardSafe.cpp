@@ -483,8 +483,11 @@ static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
                        Scopes &scopes) {
   llvm::SmallVector<const llvm::Value *, 16> work{&alloca};
   llvm::SmallPtrSet<const llvm::Value *, 16> seen{&alloca};
-  auto derive = [&](const llvm::Value *value) {
-    if (seen.insert(value).second)
+  // RFC 0070 §4: of these, the pointers to blocks that refer to the local.
+  llvm::SmallPtrSet<const llvm::Value *, 4> holders;
+  auto derive = [&](const llvm::Value *value, bool holder) {
+    const bool added = seen.insert(value).second;
+    if ((holder && holders.insert(value).second) || added)
       work.push_back(value);
   };
   while (!work.empty()) {
@@ -518,7 +521,7 @@ static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
       // Address arithmetic is not a use: what uses its result is.
       if (llvm::isa<llvm::GetElementPtrInst, llvm::PHINode, llvm::SelectInst,
                     llvm::AddrSpaceCastInst>(user)) {
-        derive(user);
+        derive(user, holders.contains(value));
         continue;
       }
       if (scopes.mayBeOutOfScope(alloca, *user))
@@ -543,7 +546,7 @@ static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
         const unsigned index = call->getArgOperandNo(&use);
         // RFC 0056 amendment 29: a member's pointer is the local's.
         if (checkedObject(*call) || intoArgument(*call)) {
-          derive(call);
+          derive(call, holders.contains(value));
           continue;
         }
         // The callee writes its result there and keeps nothing.
@@ -558,20 +561,30 @@ static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
             }))
           return true;
         const FunctionBounds *table = calleeBounds(module, *call);
+        const auto row =
+            call->getCalledFunction() == nullptr
+                ? std::nullopt
+                : libraryRow(module,
+                             libraryName(call->getCalledFunction()->getName()),
+                             call->arg_size());
         // (What a library's function reads of its `...`, it does not keep.)
-        if (index >= call->getFunctionType()->getNumParams() &&
-            call->getCalledFunction() != nullptr &&
-            libraryRow(module,
-                       libraryName(call->getCalledFunction()->getName()),
-                       call->arg_size()))
+        if (index >= call->getFunctionType()->getNumParams() && row)
           continue;
+        // RFC 0070 §4: a block that refers to the local, which goes on.
+        if (row && row->entry != nullptr && row->entry->resultOver &&
+            row->rowArgument(index) ==
+                static_cast<int>(*row->entry->resultOver))
+          derive(call, /*holder=*/true);
         if (table != nullptr && !table->parameters.empty()) {
           // An argument the table cannot place may escape.
           const auto source = sourceParameter(*call, index, table->parameters);
           if (!source || table->parameters[*source].escapes)
             return true;
+          // (What takes the block may keep it, and with it the address.)
+          if (table->parameters[*source].owned && holders.contains(value))
+            return true;
           if (table->parameters[*source].lifetimeBound)
-            derive(call);
+            derive(call, table->result.owned);
         }
         continue;
       }

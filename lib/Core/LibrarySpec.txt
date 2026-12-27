@@ -75,8 +75,8 @@
 #                    the call consumes (realloc: when its result is not null).
 #   owner            the pointer points to a place the call stores an owner
 #                    in (RFC 0043 section 2): asprintf's first argument.
-#                    owner(== 0) and owner(>= 0): only with these results
-#                    (amendment 166); owner(== 0, N): N releases it, as in
+#                    owner(== 0), owner(>= 0) and owner(!= 0): only with
+#                    these results (amendments 166, 198); owner(== 0, N): N releases it, as in
 #                    ptr:owned(N).
 #   handle           (RFC 0057 section 4.2) the call accesses no byte of the
 #                    caller's through the pointer (a FILE *, a pointer to a
@@ -106,6 +106,9 @@
 #                    These are what a declared contract's result lowers to
 #                    (WEAVEC_FOREIGN, section 4.1); a row of this file says
 #                    them where they hold.
+#   ptr:owned:over(aN)
+#                    (RFC 0070 section 4) the block refers to what argument N
+#                    points to until it is released (fmemopen's buffer).
 #   ptr:is(aN)       the result is argument N itself: a block it owns goes
 #                    where the result goes (`strcpy(malloc(n), s)`, RFC 0043
 #                    section 2). It is ptr:of(aN) too.
@@ -554,8 +557,9 @@ strncasecmp_l (r:bytes(min(a2,strlen(a0)+1)):null-if-zero(a2), \
 fopen (r:str, r:str) -> ptr:owned(fclose);
 fdopen (int, r:str) -> ptr:owned(fclose);
 freopen (r:str:null-ok, r:str, rw) -> ptr:is(a2);
-fmemopen (w:bytes(a1):null-ok, int, r:str) -> ptr:owned(fclose);
-open_memstream (w:null-ok:bytes(8), w:null-ok) -> ptr:owned(fclose);
+fmemopen (w:bytes(a1):null-ok, int, r:str) -> ptr:owned(fclose):over(a0);
+open_memstream (w:bytes(8):owner(!= 0, free), w) \
+    -> ptr:owned(fclose):over(a0);
 popen (r:str, r:str) -> ptr:owned(pclose);
 fflush (rw:null-ok) -> int;
 fpurge (rw) -> int;
@@ -1447,7 +1451,8 @@ vfwscanf (rw, r:str, other) -> int scanf(1,2) chk(__isoc99_vfwscanf:0,1,2) \
 vswscanf (r:str, r:str, other) -> int scanf(1,2) chk(__isoc99_vswscanf:0,1,2) \
     chk(__isoc23_vswscanf:0,1,2) wide;
 wcsftime (w:count(a1):null-if-zero(a1), int, r:str, r) -> int wide;
-open_wmemstream (w:null-ok:bytes(8), w:null-ok) -> ptr wide;
+open_wmemstream (w:bytes(8):owner(!= 0, free), w) \
+    -> ptr:owned(fclose):over(a0) wide;
 
 wctype (r:str) -> int;
 wctrans (r:str) -> int;

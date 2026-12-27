@@ -627,6 +627,13 @@ written by hand.
     fixer wrote there did not compile, and was withdrawn with no word of the
     header. The fix now brings the include. Test
     `test/Driver/safe-fix-declares-free.c`.
+49. **What is no owner.** `weavec fix` does not propose `WEAVEC_OWNED` for a
+    member that the program steps (`*z->next_out++`), wherever it does, for a
+    pointer that came from the strings that `main` is given, or that a caller
+    gives one of those; and it stores null in a pointer that a release left, and
+    compares it with null, only for the link of a list. The result of a function
+    is the owner, and not a `WEAVEC_BORROWED` member that the block was also
+    stored in. Test `test/Driver/safe-fix-not-owners.c`.
 
 ## Measured gates
 

@@ -16,7 +16,7 @@ void no_such(struct lexer *lx, const char *WEAVEC_KEPT_BY(ly) s);
 void holds_none(struct plain *p, const char *WEAVEC_KEPT_BY(p) s);
 // expected-error@+1 {{WEAVEC_KEPT_BY on 's' names 'lx', which is no pointer to a struct that the function may change [weavec-safe:bad-annotation]}}
 void changes_none(const struct lexer *lx, const char *WEAVEC_KEPT_BY(lx) s);
-// expected-error@+1 {{WEAVEC_KEPT_BY is on 's', which is no pointer that is borrowed [weavec-safe:bad-annotation]}}
+// expected-error@+1 {{WEAVEC_KEPT_BY is on 's', which is no pointer that is borrowed, nor a struct that holds one [weavec-safe:bad-annotation]}}
 void owns(struct lexer *lx, char *WEAVEC_KEPT_BY(lx) WEAVEC_OWNED s);
 // expected-error@+1 {{WEAVEC_KEPT_BY on 'lx' names no other parameter of 'itself' [weavec-safe:bad-annotation]}}
 void itself(struct lexer *WEAVEC_KEPT_BY(lx) lx);

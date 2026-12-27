@@ -196,6 +196,22 @@ calls it and says so itself; the body of the template is then checked with that.
 `function-pointer-keeps.c`; `test/Driver/safe-fix-kept-by.c`,
 `definitions-kept-by.c`.
 
+## Implementation amendments
+
+1. **A struct given by value** (§1, §2). A library takes its reader as a struct
+   of a function and its context (`struct source { …; void *WEAVEC_BORROWED user;
+   }`), and copies it whole: `d->src = src;`. Nothing could be written that
+   allowed it. `WEAVEC_KEPT_BY(d)` may now stand on a parameter that is a struct
+   with `WEAVEC_BORROWED` members, before its name: `struct source
+   WEAVEC_KEPT_BY(d) src`. What those members point to is kept in `*d`, so the
+   caller's struct is a borrow of each. The body may store the struct, a member
+   of it, or a struct made of parameters that are kept by `d`, in a member of
+   `*d` or in all of it. It is inferred, and written by `weavec fix`, as for a
+   pointer. A struct that is reached through a pointer (`d->src = *src;`) stays
+   `escape`: the caller sees that `src` is kept, and not what it holds; the note
+   says to take it by value. Tests `test/Safe/kept-by-value.c`,
+   `test/Guards/kept-by-value.c`, `test/Driver/safe-fix-kept-by-value.c`.
+
 ## Measured gates
 
 The rules decide when a file compiles; the only change to what is compiled is

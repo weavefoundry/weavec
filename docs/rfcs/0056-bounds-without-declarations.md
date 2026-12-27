@@ -1439,6 +1439,15 @@ building it and from what S0 and the gates found. They override the body.
     stopped. A constant index is evidence only for a pointer that goes nowhere
     else, and only a positive number is a count. Test
     `test/Driver/safe-fix-bounds-evidence.c`.
+68. **Evidence against a bound** (§6). `weavec fix --bounds` took a loop's count
+    for the bound of a pointer though another access went beyond it, and bytes
+    that are compared with 0 for a text. An index that the function computes
+    from the count but that may pass it (`2 * i`, `n + 1`) is evidence against
+    that count now, and so is an access that no loop covers; indexes that stay
+    below it (`n / 2`, `n - 1`, `n >> k`) are not. A pointer with constant
+    indexes and an integer parameter right after it that is compared with a
+    constant is bounded by that parameter. Test
+    `test/Driver/safe-fix-not-owners.c`.
 
 ## Measured gates
 

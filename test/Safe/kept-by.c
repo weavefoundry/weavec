@@ -158,13 +158,18 @@ int copied(struct box *b) {
 // expected-error@+1 {{'copy.at' was taken from 'b' before the call to 'drop', which may release or replace what 'b' owns [weavec-safe:stale-borrow]}}
   return *copy.at;
 }
-void longer(const char *s) {
+// RFC 0070 §3: a block that this function made may refer to it.
+void made(const char *s) {
   struct lexer *lx = lexer_new();
   if (!lx)
     return;
-// expected-error@+1 {{'s' is borrowed for this call and cannot be passed to 'lexer_set', which keeps it in a struct that is not this function's [weavec-safe:escape]}}
   lexer_set(lx, s);
   free(lx);
+}
+struct lexer *kept_lexer;
+void longer(const char *s) {
+// expected-error@+1 {{'s' is borrowed for this call and cannot be passed to 'lexer_set', which keeps it in a struct that is not this function's [weavec-safe:escape]}}
+  lexer_set(kept_lexer, s);
 }
 // Each is held by what it was given to, and by nothing else.
 int apart(void) {

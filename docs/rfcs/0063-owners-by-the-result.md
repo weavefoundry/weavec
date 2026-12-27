@@ -251,3 +251,10 @@ the table says of the library's functions only.
    annotation of a type it is, and so is one on a number. In C++ a member
    function says there that it keeps its object (`WEAVEC_ESCAPES`) or does not
    (`WEAVEC_BORROWED`), which stays. Test `test/Safe/annotation-places.c`.
+6. **Flags.** `ok = decode(img, f);` says with which results `img` owns a block,
+   and what `ok` says was forgotten where two ways met of which one knew more:
+   after `if (!ok) report();` the state is null on one of them and "as `ok`
+   says" on the other. Both say what `ok` does, so what `ok` says stays. A flag
+   may also be a comparison of the result with null (`ok = error == NULL`).
+   Tests `test/Safe/ownership-result-flags.c`,
+   `ownership-result-flags-errors.c`.

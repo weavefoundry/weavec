@@ -225,7 +225,7 @@ struct LibraryParam {
   /// an owner in (`asprintf`'s first argument).
   bool owner = false;
   /// `owner(== 0)` (RFC 0043 amendment 166): the results with which it does,
-  /// compared with zero (`== 0`, `>= 0`); empty for all.
+  /// compared with zero (`== 0`, `>= 0`, `!= 0`); empty for all.
   // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
   std::string ownerWith = {};
   /// `owner(== 0, NAME)`: `NAME` releases the block, as in `releasedBy`.
@@ -283,23 +283,30 @@ struct LibraryEntry {
   /// `ptr:owned` (RFC 0043 §2): the caller owns the block the result
   /// points to.
   bool owned = false;
+  /// `ptr:owned-if-null(aN)` (RFC 0043 amendment 166): the same of a
+  /// call whose argument N is null (`realpath(path, NULL)`).
+  std::optional<std::uint8_t> ownedIfNull;
   /// `ptr:owned(NAME)` (RFC 0043 amendment 54): `NAME` releases the block, and
   /// no other function of the library does (`mmap`'s is `munmap`).
   // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
   std::string releasedBy = {};
-  /// `ptr:owned-if-null(aN)` (RFC 0043 amendment 166): the same of a call
-  /// whose argument N is null (`realpath(path, NULL)`).
-  std::optional<std::uint8_t> ownedIfNull;
   /// `value(t)` (Int): the result equals `t` (`strlen` is `strlen(a0)`).
   std::optional<LibTerm> value;
   /// RFC 0057 §4.2: `ptr:str`, the result points to a terminated string;
   /// `ptr:bytes(t)`, to `t` bytes; `ptr:of(aN)`, into what argument N
   /// points to or owns (a borrow of it).
-  bool resultString = false;
   std::optional<LibTerm> resultBytes;
-  std::optional<std::uint8_t> resultOf;
+  bool resultString = false;
   /// `ptr:is(aN)`: the result is argument N itself, always.
   bool resultIsArgument = false;
+  /// `wide`: the row's strings end in a zero `wchar_t`, and `count` and
+  /// `strlen(aN)` count `wchar_t` elements (`wcslen`).
+  bool wide = false;
+  /// (`ptr:of(aN)`)
+  std::optional<std::uint8_t> resultOf;
+  /// `ptr:owned:over(aN)` (RFC 0070 §4): the block refers to what argument N
+  /// points to until it is released.
+  std::optional<std::uint8_t> resultOver;
   /// `ptr:table(M, N)`: the result points to a pointer into a table of the
   /// library's, which has M bytes before what it points to and N from
   /// there on (glibc's `__ctype_b_loc`, indexed from -128 to 255).
@@ -320,9 +327,6 @@ struct LibraryEntry {
   std::optional<unsigned> copies;
   // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
   std::vector<LibDisjoint> disjoint = {};
-  /// `wide`: the row's strings end in a zero `wchar_t`, and `count` and
-  /// `strlen(aN)` count `wchar_t` elements (`wcslen`).
-  bool wide = false;
   std::optional<LibFormat> format;
   std::optional<LibWrapper> wrapper;
   /// RFC 0045 §2, RFC 0055 §7: `typed(N, F)`, the runtime's typed entry
@@ -342,13 +346,13 @@ struct LibraryEntry {
   /// function keeps state of its own between calls (`strtok`, `localtime`).
   bool spawns = false;
   bool unshared = false;
-  /// `unshared(NAME)`: what does the same and keeps no state (`localtime_r`).
-  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
-  std::string unsharedForm = {};
   /// `alone` (RFC 0046 amendment 43): the function changes what others of the
   /// library read (`setenv`, `setlocale`), and nothing takes its place: safe
   /// code calls it while no other thread runs, which the program asks.
   bool alone = false;
+  /// `unshared(NAME)`: what does the same and keeps no state (`localtime_r`).
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
+  std::string unsharedForm = {};
   /// `requests(aN, NUMBER: TYPE, ...)` (RFC 0057 amendment 26): argument N says
   /// what the pointer that a call passes through `...` is to: with `NUMBER`, to
   /// an object of `TYPE`, which `w NUMBER` stores into.
@@ -373,6 +377,8 @@ struct LibraryEntry {
   /// The function that releases the block the call returns, or stores behind
   /// an argument (`fclose`, `freeaddrinfo`); empty for `free`, or no block.
   [[nodiscard]] std::string_view releaser() const noexcept;
+  /// The same of the block that it stores behind an argument.
+  [[nodiscard]] std::string_view storedReleaser() const noexcept;
   /// The argument the call writes first: the one a field's limit and a
   /// fortified form's object size are of (and no other).
   [[nodiscard]] std::optional<unsigned> firstWritten() const noexcept;

@@ -118,7 +118,9 @@ static std::string renderResult(const LibraryEntry &entry) {
       return "ptr table=" + std::to_string(entry.resultTable->below) + "," +
              std::to_string(entry.resultTable->from);
     if (!entry.releasedBy.empty())
-      return "ptr owned=" + entry.releasedBy;
+      return "ptr owned=" + entry.releasedBy +
+             (entry.resultOver ? " over=a" + std::to_string(*entry.resultOver)
+                               : "");
     return entry.owned ? "ptr owned" : "ptr";
   }
   return "?";
@@ -1073,9 +1075,10 @@ static constexpr auto StdioExpectations = std::to_array<Expectation>({
     {"fopen", "R str, R str", "ptr owned=fclose", ""},
     {"fdopen", "int, R str", "ptr owned=fclose", ""},
     {"freopen", "R str nullable, R str, RW", "ptr is=a2", ""},
-    {"fmemopen", "W bytes=a1 nullable, int, R str", "ptr owned=fclose", ""},
-    {"open_memstream", "W bytes=8 nullable, W nullable", "ptr owned=fclose",
+    {"fmemopen", "W bytes=a1 nullable, int, R str", "ptr owned=fclose over=a0",
      ""},
+    {"open_memstream", "W bytes=8 owner!= 0/free, W",
+     "ptr owned=fclose over=a0", ""},
     {"popen", "R str, R str", "ptr owned=pclose", ""},
     {"fflush", "RW nullable", "int", ""},
     {"fpurge", "RW", "int", ""},
@@ -1839,7 +1842,8 @@ static constexpr auto WideExpectations = std::to_array<Expectation>({
     {"vswscanf", "R str, R str, other", "int",
      "wide scanf=1/2 chk=__isoc99_vswscanf:0/1/2 chk=__isoc23_vswscanf:0/1/2"},
     {"wcsftime", "W count=a1 nullable-if=a1, int, R str, R", "int", "wide"},
-    {"open_wmemstream", "W bytes=8 nullable, W nullable", "ptr", "wide"},
+    {"open_wmemstream", "W bytes=8 owner!= 0/free, W",
+     "ptr owned=fclose over=a0", "wide"},
     {"wctype", "R str", "int", ""},
     {"wctrans", "R str", "int", ""},
     {"mbrtoc8",

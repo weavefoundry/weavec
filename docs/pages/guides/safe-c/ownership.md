@@ -469,6 +469,21 @@ int first_char(const char *source) {
 
 `first_char` may pass a pointer that it only borrows, because `lx` ends before the text does. If the text is freed first, the next use of `lx.at` is an error. `WEAVEC_ESCAPES` would allow `lexer_init` to keep the text anywhere, and then each caller would have to be allowed that too. `weavec fix` writes `WEAVEC_KEPT_BY`, and a function that only its own file declares needs nothing.
 
+It goes on a struct that is given by value too, before its name, if the function copies the struct whole:
+
+```c accepted
+struct source {
+  size_t (*read)(void *user, unsigned char *buffer, size_t size);
+  void *WEAVEC_BORROWED user;
+};
+struct decoder { struct source from; size_t total; };
+
+void decoder_init(struct decoder *d, struct source WEAVEC_KEPT_BY(d) from) {
+  d->from = from;
+  d->total = 0;
+}
+```
+
 <!-- since 0.26.0 -->
 
 Version %VERSION% does not have `WEAVEC_KEPT_BY`. There, a function returns the struct by value.
@@ -489,6 +504,36 @@ struct part first_word(const char *WEAVEC_NULL_TERMINATED line WEAVEC_LIFETIMEBO
 ```
 
 Using the struct after its text was freed is an error, as it is for a pointer. The struct cannot be stored in memory that outlives the call, so a lexer that keeps its tokens gives them an offset and a length in place of a pointer.
+
+An object on the heap may hold a borrowed pointer too. The function that makes it says so in the same way, and its result is then both an owner and a borrow:
+
+```c accepted
+struct lexer { const char *WEAVEC_BORROWED at; int line; };
+
+struct lexer *WEAVEC_OWNED lexer_new(const char *source WEAVEC_LIFETIMEBOUND) {
+  struct lexer *lx = malloc(sizeof *lx);
+  if (lx == NULL)
+    return NULL;
+  lx->at = source;
+  lx->line = 1;
+  return lx;
+}
+void lexer_free(struct lexer *WEAVEC_OWNED lx) { free(lx); }
+
+int first(const char *source) {
+  struct lexer *lx = lexer_new(source);
+  int c = lx != NULL ? *lx->at : 0;
+  lexer_free(lx);
+  return c;
+}
+```
+
+Free the lexer before the text. The other order is [`stale-borrow`](/reference/rules/stale-borrow/), because `lexer_free` may read the text. Storing the lexer in a caller's object, or returning one that refers to a local, is [`escape`](/reference/rules/escape/).
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not accept `lexer_new`. There, `source` is `WEAVEC_ESCAPES`, and so is each caller's pointer.
+<!-- /since -->
 
 A function that keeps a parameter can be given to a function pointer whose type says the same: `void (*init)(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx) source)`, or `WEAVEC_ESCAPES`. A type also says that a result points into a parameter: `char *(*skip)(char *p WEAVEC_LIFETIMEBOUND)`. Otherwise the caller could pass a local that is gone when the pointer is used.
 

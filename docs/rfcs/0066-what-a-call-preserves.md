@@ -202,6 +202,13 @@ functions: a C++ program has containers.
    that leads to an owner, as its callers already believed. A caller of a
    function of the file that makes such a call keeps its borrows too. Test
    `test/Safe/ownership-preserves-numbers.c`.
+5. **Structures of the function's own.** A `WEAVEC_PRESERVES` function was not
+   allowed to call one that ends a local structure, if what the parameter leads
+   to holds one of that type: by the types, it could be that one. A local
+   structure that was given nothing from outside (its owners are made here, or
+   by calls that are given only such structures) is not. A `va_list` owns
+   nothing, and `va_start` releases nothing. Test
+   `test/Safe/ownership-preserves-structs.c`.
 
 ## Measured gates
 

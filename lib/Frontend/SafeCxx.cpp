@@ -447,7 +447,12 @@ public:
     return true;
   }
   bool VisitCallExpr(clang::CallExpr *call) {
-    compared(*call->getCallee());
+    // (`(fast ? put : keep)(p)`: one type for both.)
+    if (llvm::isa<clang::AbstractConditionalOperator>(
+            call->getCallee()->IgnoreParenImpCasts()))
+      given(call->getCallee()->getType(), nullptr, call->getCallee());
+    else
+      compared(*call->getCallee());
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr) {
       const auto *prototype = call->getCallee()->getType()->isPointerType()

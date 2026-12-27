@@ -482,7 +482,7 @@ std::optional<int> keptThrough(const clang::Expr &function, unsigned index,
 std::optional<int> keptAt(const clang::CallExpr &call, unsigned index,
                           const clang::ASTContext &ast) {
   const std::optional<int> at = keptThrough(*call.getCallee(), index, ast);
-  return at && *at >= static_cast<int>(call.getNumArgs()) ? -1 : at;
+  return at && std::cmp_greater_equal(*at, call.getNumArgs()) ? -1 : at;
 }
 
 bool isParameters(llvm::StringRef name) {
@@ -848,8 +848,22 @@ bool resultPointsInto(const clang::CallExpr &call, unsigned index) {
       callee->getParamDecl(index)->hasAttr<clang::LifetimeBoundAttr>())
     return true;
   const core::LibraryMatch row = rowOf(call);
-  return row.entry != nullptr && row.entry->resultOf &&
-         row.rowArgument(index) == static_cast<int>(*row.entry->resultOf);
+  if (row.entry == nullptr)
+    return false;
+  const std::optional<std::uint8_t> &of =
+      row.entry->resultOver ? row.entry->resultOver : row.entry->resultOf;
+  return of && row.rowArgument(index) == static_cast<int>(*of);
+}
+
+bool madeOwner(const clang::CallExpr &call, const clang::ASTContext &ast) {
+  if (hasAnnotation(annotationsOf(call.getType(), ast), OwnedAnnotation))
+    return true;
+  if (call.getDirectCallee() == nullptr)
+    return false;
+  return hasAnnotation(
+             annotationsOf(call.getDirectCallee()->getReturnType(), ast),
+             OwnedAnnotation) ||
+         givesBlock(call, rowOf(call));
 }
 
 bool ownsWithin(clang::QualType type, const clang::ASTContext &ast,
@@ -2224,11 +2238,15 @@ public:
                   "', whose struct has no WEAVEC_BORROWED member to keep it in",
               "declare the member that keeps it WEAVEC_BORROWED (after its "
               "'*'), or the parameter WEAVEC_ESCAPES");
-      else if (!parameter->getType()->isPointerType() ||
+      else if ((!parameter->getType()->isPointerType() &&
+                (!parameter->getType()->isRecordType() ||
+                 !holdsBorrowed(parameter->getType(), ast))) ||
                hasAnnotation(annotationsOf(parameter->getType(), ast),
                              OwnedAnnotation))
         wrong(parameter->getLocation(),
-              "is on '" + name + "', which is no pointer that is borrowed",
+              "is on '" + name +
+                  "', which is no pointer that is borrowed, nor a struct that "
+                  "holds one",
               "remove it");
     }
   }
@@ -2750,6 +2768,8 @@ public:
   /// may point into, as `VisitReturnStmt` finds them.
   [[nodiscard]] llvm::SmallVector<const clang::ParmVarDecl *, 2> returned() {
     inferLocals();
+    const bool owned = hasAnnotation(
+        annotationsOf(function.getReturnType(), ast), OwnedAnnotation);
     llvm::SmallVector<const clang::ParmVarDecl *, 2> parameters;
     const auto visit = [&](const clang::Stmt *statement,
                            const auto &self) -> void {
@@ -2759,8 +2779,22 @@ public:
           made != nullptr && made->getRetValue() != nullptr)
         for (const clang::NamedDecl *origin : originsOf(made->getRetValue()))
           if (const auto *parameter =
-                  llvm::dyn_cast<clang::ParmVarDecl>(origin))
+                  llvm::dyn_cast<clang::ParmVarDecl>(origin);
+              parameter != nullptr && !owned)
             parameters.push_back(parameter);
+      if (const auto *made = llvm::dyn_cast<clang::ReturnStmt>(statement);
+          made != nullptr && made->getRetValue() != nullptr && owned) {
+        llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
+        eachLent(
+            *made->getRetValue(),
+            [&](const clang::Expr &lent) {
+              for (const clang::NamedDecl *origin : originsOf(&lent))
+                if (const auto *parameter =
+                        llvm::dyn_cast<clang::ParmVarDecl>(origin))
+                  parameters.push_back(parameter);
+            },
+            seen);
+      }
       for (const clang::Stmt *child : statement->children())
         self(child, self);
     };
@@ -2785,7 +2819,8 @@ public:
     eachPart(function.getBody(), [&](const clang::Stmt *each) {
       if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
           assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
-          assign->getType()->isPointerType())
+          (assign->getType()->isPointerType() ||
+           assign->getType()->isRecordType()))
         if (const clang::VarDecl *into = keeperIn(assign->getLHS()))
           note(*assign->getRHS(), *into);
       const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
@@ -3149,9 +3184,13 @@ public:
               : nullptr;
       if (bounds != nullptr)
         callArgument(*argument, *parameter, *callee, *bounds);
-      if (bounds != nullptr && bounds->escapes &&
-          !hasAnnotation(annotationsOf(parameter->getType(), ast),
-                         OwnedAnnotation))
+      if (hasAnnotation(annotationsOf(parameter->getType(), ast),
+                        OwnedAnnotation))
+        givesBorrow(*call, i,
+                    hasAnnotation(annotationsOf(parameter->getType(), ast),
+                                  EscapesAnnotation));
+      else if ((bounds != nullptr && bounds->escapes) ||
+               (parameter->getType()->isRecordType() && keptAt(*call, i, ast)))
         passedToKeeper(*call, i, parameter);
     }
     return true;
@@ -3172,6 +3211,17 @@ public:
         keptWithin(*argument, *call.getArg(static_cast<unsigned>(*keeper)),
                    lacking))
       return;
+    // RFC 0070 §3: or a block that this function made.
+    if (const clang::VarDecl *block =
+            inOne && !cxx
+                ? localPointerOf(call.getArg(static_cast<unsigned>(*keeper)))
+                : nullptr;
+        block != nullptr && isMade(*block))
+      return;
+    if (argument->getType()->isRecordType()) {
+      passesWhole(call, *argument, origins, lacking);
+      return;
+    }
     // (RFC 0064 §2: a caller knows that one may be kept. Amendment 10:
     // and a pointer to one that was read from an object with none inside
     // it does not point into that object.)
@@ -3229,6 +3279,36 @@ public:
                    : "mark '" + (*origins.begin())->getName().str() +
                          "' WEAVEC_ESCAPES too, or pass a copy of what it "
                          "points to");
+  }
+
+  /// RFC 0069 amendment 1: `call` keeps what the struct `argument` holds, in
+  /// one that is not this function's.
+  void passesWhole(const clang::CallExpr &call, const clang::Expr &argument,
+                   const Origins &origins, const KeptPairs &lacking) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    const std::string where =
+        " and cannot be passed to " +
+        (callee == nullptr
+             ? std::string("a function that keeps it")
+             : "'" + callee->getNameAsString() + "', which keeps it") +
+        " in a struct that is not this function's";
+    if (const auto own = ownStorage(argument, /*all=*/true)) {
+      report(argument.getExprLoc(), rule::Escape,
+             "'" + text(&argument) + "' points to " + *own + "," + where,
+             "give it something that lives as long as that struct");
+      return;
+    }
+    if (origins.empty())
+      return;
+    wantKeepers(lacking, argument.getExprLoc());
+    report(argument.getExprLoc(), rule::Escape,
+           borrowed(**origins.begin()) + where, keptWhole());
+  }
+  /// The note for a struct whose contents are kept, and nothing says so.
+  static std::string keptWhole() {
+    return "take the struct by value, and say where what its WEAVEC_BORROWED "
+           "members point to is kept: 'struct s WEAVEC_KEPT_BY(p) v', for a "
+           "struct that the parameter 'p' points to";
   }
 
   /// Whether an object of `type` may have one inside it that counts its
@@ -3294,7 +3374,8 @@ public:
                          &function);
       return true;
     }
-    if (const auto own = ownStorage(*value, /*all=*/false))
+    const auto own = ownStorage(*value, /*all=*/false);
+    if (own)
       report(value->getExprLoc(), rule::Escape,
              "the address of " + *own +
                  " cannot be returned: it is gone when "
@@ -3304,8 +3385,11 @@ public:
              "passes, or allocate it and return a WEAVEC_OWNED pointer");
     // (An owner is returned, or `owner-source` says that it is none.)
     if (hasAnnotation(annotationsOf(function.getReturnType(), ast),
-                      OwnedAnnotation))
+                      OwnedAnnotation)) {
+      if (!own)
+        leavesWithBorrow(*value, value->getExprLoc(), Leaves::Returned);
       return true;
+    }
     for (const clang::NamedDecl *origin : originsOf(value))
       if (!origin->hasAttr<clang::LifetimeBoundAttr>() ||
           !llvm::isa<clang::ParmVarDecl>(origin)) {
@@ -3488,6 +3572,13 @@ private:
   /// the struct too.
   llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
       valuesOf;
+  /// RFC 0070 §3: what the function stores in the WEAVEC_BORROWED members of a
+  /// block that it made, by the local that owns the block.
+  llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
+      storedInBlock;
+  /// And in its WEAVEC_OWNED members.
+  llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
+      ownersInBlock;
   /// Local structs with `WEAVEC_BORROWED` fields that hold nothing but what
   /// `localOrigins` says: pointers from the function's parameters, from
   /// memory and to globals, never to its own locals or blocks.
@@ -3626,6 +3717,16 @@ private:
           valuesOf[slots].push_back(op->getRHS());
         else if (const clang::VarDecl *base = structOf(op->getLHS()))
           valuesOf[base].push_back(op->getRHS());
+        else if (const clang::VarDecl *block = blockOf(*op->getLHS()))
+          storedInBlock[block].push_back(op->getRHS());
+        else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+                     op->getLHS()->IgnoreParens());
+                 member != nullptr && member->isArrow() &&
+                 hasAnnotation(
+                     annotationsOf(member->getMemberDecl()->getType(), ast),
+                     OwnedAnnotation))
+          if (const clang::VarDecl *made = localPointerOf(member->getBase()))
+            ownersInBlock[made].push_back(op->getRHS());
       }
       if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(statement);
           address != nullptr && address->getOpcode() == clang::UO_AddrOf)
@@ -3639,6 +3740,20 @@ private:
         }
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
         for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+          if (const clang::FunctionDecl *callee = call->getDirectCallee();
+              callee != nullptr && i < callee->getNumParams() &&
+              hasAnnotation(
+                  annotationsOf(callee->getParamDecl(i)->getType(), ast),
+                  OwnedAnnotation))
+            for (unsigned j = 0; j < call->getNumArgs(); ++j)
+              if (const clang::VarDecl *block = localPointerOf(call->getArg(j));
+                  block != nullptr && mayKeepBlock(*call, j, i))
+                ownersInBlock[block].push_back(call->getArg(i));
+          if (const std::optional<int> at = keptAt(*call, i, ast);
+              at && *at >= 0)
+            if (const clang::VarDecl *block =
+                    localPointerOf(call->getArg(static_cast<unsigned>(*at))))
+              storedInBlock[block].push_back(call->getArg(i));
           const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
               call->getArg(i)->IgnoreParenCasts());
           if (address == nullptr || address->getOpcode() != clang::UO_AddrOf)
@@ -3675,6 +3790,11 @@ private:
         for (const clang::Expr *value : values)
           for (const clang::NamedDecl *origin : originsOf(value))
             origins.insert(origin);
+        if (const auto stored = storedInBlock.find(variable);
+            stored != storedInBlock.end())
+          for (const clang::Expr *value : stored->second)
+            for (const clang::NamedDecl *origin : originsOf(value))
+              origins.insert(origin);
         Origins &known = localOrigins[variable];
         const std::size_t before = known.size();
         known.insert(origins.begin(), origins.end());
@@ -3877,7 +3997,7 @@ private:
     for (unsigned i = 0; i < call->getNumArgs(); ++i)
       if (const std::optional<int> at = keeperOf(*callee, i, ast);
           i != index &&
-          (at ? *at < 0 || static_cast<unsigned>(*at) == index
+          (at ? *at < 0 || std::cmp_equal(*at, index)
               : i < callee->getNumParams() &&
                     escapesAnywhere(callee->getParamDecl(i)->getType(), ast)))
         values.push_back(call->getArg(i));
@@ -4250,7 +4370,8 @@ private:
       for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
            ++i)
         if (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>() ||
-            (match && match->entry != nullptr && match->entry->resultOf == i))
+            (match && match->entry != nullptr &&
+             (match->entry->resultOf == i || match->entry->resultOver == i)))
           if (const auto own = ownStorage(*call->getArg(i), all))
             return own;
     }
@@ -5848,6 +5969,24 @@ private:
     return structAt(*at->getBase());
   }
 
+  /// RFC 0069 amendment 1: the parameter that `value` is, or is a member of,
+  /// if that is a struct given by value: it holds the caller's pointers.
+  static const clang::ParmVarDecl *givenWhole(const clang::Expr &value) {
+    const clang::Expr *e = value.IgnoreParenImpCasts();
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
+      if (member->isArrow())
+        return nullptr;
+      e = member->getBase()->IgnoreParenImpCasts();
+    }
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e);
+    const auto *parameter =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::ParmVarDecl>(named->getDecl());
+    return parameter != nullptr && parameter->getType()->isRecordType()
+               ? parameter
+               : nullptr;
+  }
+
   /// Whether `value` is a pointer that a parameter gives, or one into what that
   /// points to: not what a WEAVEC_BORROWED member of it holds.
   bool givenItself(const clang::Expr &value,
@@ -5855,10 +5994,19 @@ private:
     if (originsOf(&value).empty())
       return true;
     const clang::Expr *e = value.IgnoreParens();
-    if (e->getType()->isRecordType())
-      return false;
+    if (givenWhole(*e) != nullptr)
+      return true;
+    // (`(struct source){read, user}`)
+    if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(e))
+      return givenItself(*literal->getInitializer(), seen);
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e))
+      return llvm::all_of(list->inits(), [&](const clang::Expr *each) {
+        return each == nullptr || givenItself(*each, seen);
+      });
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e))
       return givenItself(*cast->getSubExpr(), seen);
+    if (e->getType()->isRecordType())
+      return false;
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
       return !hasAnnotation(
                  annotationsOf(member->getMemberDecl()->getType(), ast),
@@ -5950,7 +6098,7 @@ private:
         return false;
       const std::optional<int> says =
           keeperOf(function, given->getFunctionScopeIndex(), ast);
-      if (says && *says == static_cast<int>(keeper->getFunctionScopeIndex()))
+      if (says && std::cmp_equal(*says, keeper->getFunctionScopeIndex()))
         continue;
       all = false;
       if (says || keeper->getName().empty()) {
@@ -5972,12 +6120,225 @@ private:
     return !lacking.empty();
   }
 
-  /// The struct with the WEAVEC_BORROWED member `into`, as `structAt` finds it.
+  /// RFC 0070 §3: the local pointer to the block that `lvalue` is in, where it
+  /// may hold what is borrowed: `lx->at`, `lx->part.at`, `*lx`.
+  static const clang::VarDecl *blockOf(const clang::Expr &lvalue,
+                                       const clang::ASTContext &ast) {
+    const clang::Expr *e = lvalue.IgnoreParenImpCasts();
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e);
+        member != nullptr && member->getType()->isPointerType() &&
+        !hasAnnotation(annotationsOf(member->getMemberDecl()->getType(), ast),
+                       BorrowedAnnotation))
+      return nullptr;
+    if (e->getType()->isRecordType() && !holdsBorrowed(e->getType(), ast))
+      return nullptr;
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
+      e = member->getBase()->IgnoreParenImpCasts();
+      if (member->isArrow())
+        return localPointerOf(e);
+    }
+    const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e);
+    return op != nullptr && op->getOpcode() == clang::UO_Deref
+               ? localPointerOf(op->getSubExpr())
+               : nullptr;
+  }
+  [[nodiscard]] const clang::VarDecl *blockOf(const clang::Expr &lvalue) const {
+    return blockOf(lvalue, ast);
+  }
+
+  /// Whether every block that `local` owns was made by a call here.
+  [[nodiscard]] bool isMade(const clang::VarDecl &local) const {
+    const auto values = valuesOf.find(&local);
+    return values != valuesOf.end() &&
+           llvm::all_of(values->second, [&](const clang::Expr *value) {
+             const clang::Expr *e = value->IgnoreParenCasts();
+             if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e))
+               return madeOwner(*call, ast);
+             return e->isNullPointerConstant(
+                        ast, clang::Expr::NPC_ValueDependentIsNotNull) !=
+                    clang::Expr::NPCK_NotNull;
+           });
+  }
+
+  /// RFC 0070 §2: calls `then` for what the blocks that `value`, an owner, may
+  /// own refer to, where the function's calls and stores show it.
+  void eachLent(const clang::Expr &value,
+                llvm::function_ref<void(const clang::Expr &)> then,
+                llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
+    const clang::Expr *e = value.IgnoreParenCasts();
+    if (const auto *either =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
+      eachLent(*either->getTrueExpr(), then, seen);
+      eachLent(*either->getFalseExpr(), then, seen);
+      return;
+    }
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e);
+        op != nullptr && (op->getOpcode() == clang::BO_Assign ||
+                          op->getOpcode() == clang::BO_Comma)) {
+      eachLent(*op->getRHS(), then, seen);
+      return;
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
+      if (!madeOwner(*call, ast))
+        return;
+      for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+        if (resultPointsInto(*call, i))
+          then(*call->getArg(i));
+        // (`lexer_with(lx, flags)`, which takes `lx` and returns it.)
+        else if (call->getArg(i)->getType()->isPointerType())
+          eachLent(*call->getArg(i), then, seen);
+      }
+      return;
+    }
+    const clang::VarDecl *local = localPointerOf(e);
+    if (local == nullptr || !seen.insert(local).second)
+      return;
+    if (const auto values = valuesOf.find(local); values != valuesOf.end())
+      for (const clang::Expr *each : values->second)
+        eachLent(*each, then, seen);
+    if (const auto stored = storedInBlock.find(local);
+        stored != storedInBlock.end() && isMade(*local))
+      for (const clang::Expr *each : stored->second)
+        then(*each);
+    // (`p->lexer = lexer_new(text);`, in a block that is made here too.)
+    if (const auto stored = ownersInBlock.find(local);
+        stored != ownersInBlock.end() && isMade(*local))
+      for (const clang::Expr *each : stored->second)
+        eachLent(*each, then, seen);
+  }
+
+  /// Whether an object of `type`, or what it leads to, has a place that may own
+  /// a block of `block`.
+  bool mayOwn(clang::QualType type, clang::QualType block,
+              llvm::SmallPtrSetImpl<const clang::RecordDecl *> &seen) const {
+    if (type->isPointerType()) {
+      const clang::QualType to = type->getPointeeType();
+      if (hasAnnotation(annotationsOf(type, ast), OwnedAnnotation) &&
+          (to->isVoidType() ||
+           clang::ASTContext::hasSameUnqualifiedType(to, block)))
+        return true;
+      return !to.isConstQualified() && mayOwn(to, block, seen);
+    }
+    if (const auto *array = ast.getAsArrayType(type))
+      return mayOwn(array->getElementType(), block, seen);
+    const clang::RecordDecl *record = type->getAsRecordDecl();
+    record = record == nullptr ? nullptr : record->getDefinition();
+    return record != nullptr && seen.insert(record).second &&
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return mayOwn(field->getType(), block, seen);
+           });
+  }
+
+  /// Whether what argument `place` of `call` points to has a place that may own
+  /// the block that argument `i` gives.
+  bool mayKeepBlock(const clang::CallExpr &call, unsigned place,
+                    unsigned i) const {
+    const clang::QualType type = call.getArg(place)->getType();
+    const clang::QualType given = call.getArg(i)->getType();
+    llvm::SmallPtrSet<const clang::RecordDecl *, 8> seen;
+    return place != i && type->isPointerType() && given->isPointerType() &&
+           !type->getPointeeType().isConstQualified() &&
+           mayOwn(type->getPointeeType(), given->getPointeeType(), seen);
+  }
+
+  /// RFC 0070 §2: `call` takes the block of its argument `i`: to release it,
+  /// or, if it says WEAVEC_ESCAPES or is given a place for it too, to keep it.
+  void givesBorrow(const clang::CallExpr &call, unsigned i, bool escapes) {
+    const clang::Expr &given = *call.getArg(i);
+    if (rowOf(call).entry != nullptr || !given.getType()->isPointerType())
+      return;
+    for (unsigned j = 0; j < call.getNumArgs() && !escapes; ++j) {
+      if (!mayKeepBlock(call, j, i))
+        continue;
+      // (A struct or a block of this function's goes when it says.)
+      const clang::VarDecl *into = structAt(*call.getArg(j));
+      const clang::VarDecl *block = localPointerOf(call.getArg(j));
+      escapes = (into == nullptr || llvm::isa<clang::ParmVarDecl>(into)) &&
+                (block == nullptr || !isMade(*block));
+    }
+    if (escapes)
+      leavesWithBorrow(given, given.getExprLoc(), Leaves::Given);
+  }
+
+  /// How a block leaves the function that has it.
+  enum class Leaves : std::uint8_t { Stored, Given, Returned };
+
+  /// RFC 0070 §2: `value`, an owner, leaves the function at `at`: what its
+  /// block refers to has to be there as long. (Callers know what
+  /// WEAVEC_LIFETIMEBOUND says of a result.)
+  void leavesWithBorrow(const clang::Expr &value, clang::SourceLocation at,
+                        Leaves how) {
+    const bool returned = how == Leaves::Returned;
+    std::string where = "stored where it outlives the call";
+    if (returned)
+      where = "returned";
+    else if (how == Leaves::Given)
+      where = "given to what may keep it longer";
+    bool done = false;
+    llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
+    eachLent(
+        value,
+        [&](const clang::Expr &lent) {
+          if (done)
+            return;
+          const std::string name = "'" + text(&value) + "'";
+          if (const auto own = ownStorage(lent, /*all=*/true)) {
+            done = true;
+            report(at, rule::Escape,
+                   "what " + name + " owns refers to " + *own +
+                       ", and cannot be " + where,
+                   "keep it in a local pointer and release it here, or give "
+                   "it something that lives as long");
+            return;
+          }
+          for (const clang::NamedDecl *origin : originsOf(&lent)) {
+            const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(origin);
+            if (parameter != nullptr && returned &&
+                parameter->hasAttr<clang::LifetimeBoundAttr>())
+              continue;
+            done = true;
+            if (parameter != nullptr)
+              want(at, {.kind = returned ? Want::Kind::Lifetime
+                                         : Want::Kind::Escapes,
+                        .declaration = parameter,
+                        .expression = nullptr,
+                        .keeper = nullptr,
+                        .subjects = {}});
+            report(at, rule::Escape,
+                   "what " + name + " owns refers to '" +
+                       origin->getName().str() +
+                       "', which is borrowed for "
+                       "this call, and cannot be " +
+                       where,
+                   returned ? "mark the parameter WEAVEC_LIFETIMEBOUND (after "
+                              "its name), so that callers keep what they give "
+                              "for as long as the result"
+                            : "mark the parameter WEAVEC_ESCAPES (after its "
+                              "'*'), or keep it in a local pointer and release "
+                              "it here");
+            return;
+          }
+        },
+        seen);
+  }
+
+  /// The struct with the WEAVEC_BORROWED member `into`, as `structAt` finds it,
+  /// or with the struct `into` that has some, or that one itself (`*d`).
   const clang::VarDecl *keeperIn(const clang::Expr *into) const {
-    const auto *member =
-        into == nullptr
-            ? nullptr
-            : llvm::dyn_cast<clang::MemberExpr>(into->IgnoreParenImpCasts());
+    if (into == nullptr)
+      return nullptr;
+    const clang::Expr *place = into->IgnoreParenImpCasts();
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(place);
+    if (place->getType()->isRecordType()) {
+      if (!holdsBorrowed(place->getType(), ast))
+        return nullptr;
+      if (member != nullptr)
+        return structOfMember(*member);
+      const auto *op = llvm::dyn_cast<clang::UnaryOperator>(place);
+      return op != nullptr && op->getOpcode() == clang::UO_Deref
+                 ? structAt(*op->getSubExpr())
+                 : nullptr;
+    }
     return member == nullptr ||
                    !hasAnnotation(
                        annotationsOf(member->getMemberDecl()->getType(), ast),
@@ -6215,14 +6576,43 @@ private:
     origins.remove_if([&](const clang::NamedDecl *origin) {
       return elsewhere(*origin, value->getType());
     });
-    if (origins.empty() ||
-        // (An owner: ownership's rules say what it may be given,
-        // `owner-source`; RFC 0043 amendments 105 and 128.)
-        (keeper != nullptr &&
+    // (An owner: ownership's rules say what it may be given, `owner-source`;
+    // RFC 0043 amendments 105 and 128. What its block refers to: RFC 0070.)
+    if ((keeper != nullptr &&
          hasAnnotation(annotationsOf(keeper->getType(), ast),
                        OwnedAnnotation)) ||
         (into != nullptr &&
-         hasAnnotation(annotationsOf(into->getType(), ast), OwnedAnnotation)))
+         hasAnnotation(annotationsOf(into->getType(), ast), OwnedAnnotation))) {
+      // (A block that this function made: where that goes is looked at.)
+      const auto *member =
+          into == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::MemberExpr>(into->IgnoreParens());
+      const clang::VarDecl *block = member == nullptr || !member->isArrow()
+                                        ? nullptr
+                                        : localPointerOf(member->getBase());
+      const clang::Expr *base = into;
+      while (const auto *part =
+                 llvm::dyn_cast_or_null<clang::MemberExpr>(base)) {
+        if (part->isArrow())
+          break;
+        base = part->getBase()->IgnoreParens();
+      }
+      const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(base);
+      const auto *own = named == nullptr
+                            ? nullptr
+                            : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+      if (!cxx && (block == nullptr || !isMade(*block)) &&
+          (own == nullptr || !isOwnStruct(*own)))
+        leavesWithBorrow(*value, at, Leaves::Stored);
+      return;
+    }
+    if (origins.empty())
+      return;
+    // RFC 0070 §3: `lx->at = text;`, in a block that this function made.
+    if (const clang::VarDecl *block =
+            into == nullptr || cxx ? nullptr : blockOf(*into);
+        block != nullptr && isMade(*block))
       return;
     llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
     if (const clang::ParmVarDecl *parameter =
@@ -6242,25 +6632,32 @@ private:
     // RFC 0069 §2: `lx->at = text;`, with `text` WEAVEC_KEPT_BY(lx).
     KeptPairs lacking;
     if (const clang::VarDecl *of = keeperIn(into);
-        of != nullptr && value->getType()->isPointerType() &&
+        of != nullptr &&
+        (value->getType()->isPointerType() ||
+         value->getType()->isRecordType()) &&
         keptWithin(*value, *of, lacking))
       return;
     const bool field = llvm::isa<clang::FieldDecl>(**origins.begin());
-    if (!field && !wantKeepers(lacking, at))
+    const bool whole = !cxx && value->getType()->isRecordType();
+    if (!field && !wantKeepers(lacking, at) && !whole)
       want(at, {.kind = Want::Kind::Escapes,
                 .declaration = *origins.begin(),
                 .expression = nullptr,
                 .keeper = keeper,
                 .subjects = {}});
+    std::string note =
+        "mark the parameter WEAVEC_ESCAPES (after its '*'; callers then cannot "
+        "pass a stack address), store a copy of what it points to, or, to "
+        "carry it in a local struct, make the field WEAVEC_BORROWED";
+    if (whole)
+      note = keptWhole();
+    else if (field)
+      note = "keep an offset beside the borrowed field and advance the offset, "
+             "not the pointer, through a pointer to the struct";
     report(at, rule::Escape,
            borrowed(**origins.begin()) +
                " and cannot be stored where it outlives the call",
-           field ? "keep an offset beside the borrowed field and advance the "
-                   "offset, not the pointer, through a pointer to the struct"
-                 : "mark the parameter WEAVEC_ESCAPES (after its '*'; callers "
-                   "then cannot pass a stack address), store a copy of what "
-                   "it points to, or, to carry it in a local struct, make "
-                   "the field WEAVEC_BORROWED");
+           note);
   }
 
   /// RFC 0054 §2.1 (c): the parts of each container_of the function
@@ -8752,8 +9149,7 @@ private:
              return inSourceFile(sources, each->getLocation());
            }))) {
         const clang::QualType result = function->getReturnType();
-        if ((result->isPointerType() || result->isRecordType()) &&
-            !hasAnnotation(annotationsOf(result, ast), OwnedAnnotation))
+        if (result->isPointerType() || result->isRecordType())
           open.push_back(function);
         if (function->getNumParams() > 1 &&
             llvm::any_of(function->parameters(), [&](const auto *each) {

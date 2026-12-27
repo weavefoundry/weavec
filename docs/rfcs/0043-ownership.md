@@ -3231,3 +3231,14 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      always there was taken for an owned result where the other arm was one, so
      that the arms were not followed apart (amendment 114). Each arm now says
      what it gives. Test `test/Safe/ownership-own-or-stdin.c`.
+198. **Streams of memory.** `open_memstream`, `open_wmemstream` and `fmemopen`
+     return owners that `fclose` releases. The text that the first two store
+     through their first argument is another owner, which `free` releases (the
+     row's `owner(!= 0, free)`), whether the stream was closed or not.
+     `fmemopen`'s stream refers to its buffer until it is closed (RFC 0070).
+     Test `test/Safe/memory-streams.c`.
+199. **A `realloc` that failed took nothing** (§5). Where the result of
+     `realloc` is known to be null, the old block is still its owner's; now what
+     points into it does still, too, so that a stream over it can be ended
+     before it is freed. A borrow that ended in two ways before stays ended.
+     Test `test/Safe/ownership-realloc-failed.c`.

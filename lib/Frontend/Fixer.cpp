@@ -396,6 +396,10 @@ struct Fixer {
         // (RFC 0063 §5: of two ways, the one that the callers show.)
         if (fix.aspect == "if" && fix.level == "choice" && !shown(fix, late))
           continue;
+        // (RFC 0061 amendment 49: a member that another file steps.)
+        if (fix.aspect == "owned" &&
+            !unitOf("stepped " + fix.declaration).empty())
+          continue;
         if ((fix.level != "choice" || shown(fix, late)) &&
             !withdrawn.contains(keyOf(fix)) && !applied.contains(keyOf(fix)) &&
             (!certainOnly || fix.level == "certain"))

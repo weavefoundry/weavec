@@ -461,6 +461,15 @@ core::LibraryMatch rowOf(const clang::CallExpr &call);
 /// Whether `call`, to the function of `row`, returns a block that its caller
 /// owns (`realpath(path, NULL)` does, and `realpath(path, buffer)` does not).
 bool givesBlock(const clang::CallExpr &call, const core::LibraryMatch &row);
+/// Calls `visit` for a statement and all that is in it.
+void forEachStatement(const clang::Stmt *statement,
+                      const std::function<void(const clang::Stmt *)> &visit);
+/// RFC 0061 amendment 49: the pointer member that `statement` steps
+/// (`*s->next++ = c;`): it does not hold the start of a block, and owns none.
+[[nodiscard]] const clang::FieldDecl *
+steppedField(const clang::Stmt &statement);
+/// Whether what `call` returns is an owner of a block.
+bool madeOwner(const clang::CallExpr &call, const clang::ASTContext &ast);
 /// Whether argument `index` of `count` that C++ code gives C's `callee` is
 /// released by it: a stream (`fclose`), or what a declaration says it takes
 /// (`WEAVEC_OWNED`).
@@ -815,6 +824,10 @@ struct OwnerSummaries {
       converted;
   /// Those that return only blocks that they made.
   std::map<const clang::FunctionDecl *, bool> makes;
+  /// The WEAVEC_BORROWED members that each, or what it calls, may store a
+  /// pointer in that another member held (RFC 0041 amendment 37).
+  std::map<const clang::FunctionDecl *, std::set<const clang::FieldDecl *>>
+      mixes;
   /// Whether each stores owners that it did not make below a parameter.
   std::map<std::pair<const clang::FunctionDecl *, unsigned>, bool> gives;
   /// What each returns, by the parameters it is below (amendment 91).

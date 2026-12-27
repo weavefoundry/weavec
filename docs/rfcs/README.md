@@ -120,5 +120,6 @@ decision is a new RFC that supersedes the relevant section.
 | [0067](0067-threads-in-safe-c.md) | Threads in safe C | Accepted |
 | [0068](0068-references-to-aliased-objects.md) | References to aliased objects | Accepted |
 | [0069](0069-kept-by-another-parameter.md) | Kept by another parameter | Accepted |
+| [0070](0070-blocks-that-borrow.md) | Blocks that borrow | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

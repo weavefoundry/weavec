@@ -215,6 +215,13 @@ std::string_view LibraryEntry::releaser() const noexcept {
   return {};
 }
 
+std::string_view LibraryEntry::storedReleaser() const noexcept {
+  for (const LibraryParam &param : params)
+    if (param.owner && param.releasedBy != "free")
+      return param.releasedBy;
+  return {};
+}
+
 std::optional<unsigned> LibraryEntry::firstWritten() const noexcept {
   for (unsigned index = 0; index < params.size(); ++index)
     if (params[index].type == LibraryParam::Type::Pointer &&
@@ -688,18 +695,18 @@ bool LibrarySpecParser::parseRequests(LibraryEntry &entry) {
   return expect(')', "after 'requests(…'");
 }
 
-/// `== 0`, `>= 0`, and the function that releases the block, up to the `)`
-/// of `owner(`.
+/// `== 0`, `>= 0` or `!= 0`, and the function that releases the block, up to
+/// the `)` of `owner(`.
 bool LibrarySpecParser::ownerCondition(LibraryParam &param) {
   skipSpace();
   const std::string_view rest = std::string_view(line->text).substr(pos);
-  for (const std::string_view with : {"== 0", ">= 0"})
+  for (const std::string_view with : {"== 0", ">= 0", "!= 0"})
     if (rest.starts_with(with)) {
       param.ownerWith = with;
       pos += with.size();
     }
   if (param.ownerWith.empty())
-    return fail("expected '== 0' or '>= 0' after 'owner('");
+    return fail("expected '== 0', '>= 0' or '!= 0' after 'owner('");
   if (accept(',')) {
     auto releases = name("the function that releases the block");
     if (!releases)
@@ -858,14 +865,14 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
         entry.resultBytes = parenthesisedTerm("bytes");
         if (!entry.resultBytes)
           return false;
-      } else if (flag == "of" || flag == "is") {
+      } else if (flag == "of" || flag == "is" || flag == "over") {
         if (!expect('(', "after '" + flag + "'") || !accept('a'))
           return fail("expected '" + flag + "(aN)' after 'ptr:'");
         const auto argument = index("an argument index");
         if (!argument || !expect(')', "after '" + flag + "(aN'"))
           return false;
-        entry.resultOf = argument;
-        entry.resultIsArgument = flag == "is";
+        (flag == "over" ? entry.resultOver : entry.resultOf) = argument;
+        entry.resultIsArgument = entry.resultIsArgument || flag == "is";
       } else if (flag == "table") {
         if (!expect('(', "after 'table'"))
           return false;
@@ -878,13 +885,15 @@ bool LibrarySpecParser::parseResult(LibraryEntry &entry) {
         entry.resultTable = LibTable{.below = *below, .from = *from};
       } else {
         return fail("expected 'owned', 'str', 'bytes(…)', 'of(aN)', "
-                    "'is(aN)' or 'table(M, N)' after 'ptr:'");
+                    "'over(aN)', 'is(aN)' or 'table(M, N)' after 'ptr:'");
       }
     }
     if (entry.resultString && entry.resultBytes)
       return fail("'ptr:str' and 'ptr:bytes' exclude each other");
     if (entry.owned && entry.resultOf)
       return fail("'ptr:owned' and 'ptr:of' exclude each other");
+    if (entry.resultOver && !entry.owned)
+      return fail("'ptr:over' needs 'ptr:owned'");
   } else if (kind == "int") {
     entry.result = LibraryEntry::Result::Int;
     if (accept(':')) {
@@ -1220,11 +1229,12 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
   if (entry.resultBytes &&
       !validateTerm(entry, *entry.resultBytes, "the result"))
     return false;
-  if (entry.resultOf &&
-      (*entry.resultOf >= entry.params.size() ||
-       entry.params[*entry.resultOf].type != LibraryParam::Type::Pointer))
-    return fail("'ptr:of(a" + std::to_string(*entry.resultOf) +
-                ")' names no pointer parameter");
+  for (const std::optional<std::uint8_t> &names :
+       {entry.resultOf, entry.resultOver})
+    if (names && (*names >= entry.params.size() ||
+                  entry.params[*names].type != LibraryParam::Type::Pointer))
+      return fail((entry.resultOver ? "'ptr:over(a" : "'ptr:of(a") +
+                  std::to_string(*names) + ")' names no pointer parameter");
   for (const LibraryParam &param : entry.params)
     if (param.into &&
         ((param.access != LibraryParam::Access::Write &&

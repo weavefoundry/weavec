@@ -615,6 +615,18 @@ struct FixPlanner::Impl {
     b = b->IgnoreParenImpCasts();
     if (llvm::isa<clang::CXXThisExpr>(a) && llvm::isa<clang::CXXThisExpr>(b))
       return true;
+    // (`parts[i].out[k]` under `k < parts[i].n`.)
+    if (const auto *one = llvm::dyn_cast<clang::ArraySubscriptExpr>(a),
+        *other = llvm::dyn_cast<clang::ArraySubscriptExpr>(b);
+        one != nullptr && other != nullptr) {
+      const auto *left =
+          llvm::dyn_cast<clang::DeclRefExpr>(one->getIdx()->IgnoreParenCasts());
+      const auto *right = llvm::dyn_cast<clang::DeclRefExpr>(
+          other->getIdx()->IgnoreParenCasts());
+      return left != nullptr && right != nullptr &&
+             left->getDecl() == right->getDecl() &&
+             sameObject(one->getBase(), other->getBase());
+    }
     const auto *left = llvm::dyn_cast<clang::DeclRefExpr>(a);
     const auto *right = llvm::dyn_cast<clang::DeclRefExpr>(b);
     return left != nullptr && right != nullptr &&
@@ -682,8 +694,10 @@ struct FixPlanner::Impl {
     const auto [at, added] = needs.try_emplace(parameter);
     if (!added)
       return at->second;
-    const std::vector<Clue> decided = decide(gather(parameter), parameter);
+    const Evidence found = gather(parameter);
+    const std::vector<Clue> decided = decide(found, parameter);
     if (decided.size() != 1 || decided.front().fact.kind != "counted_by" ||
+        uncovered(decided.front(), found) != 0 ||
         llvm::none_of(definition->parameters(),
                       [&](const clang::ParmVarDecl *each) {
                         return each->getName() == decided.front().fact.name;
@@ -933,6 +947,15 @@ struct FixPlanner::Impl {
             llvm::cast<clang::BinaryOperator>(up)->isLogicalOp());
   }
 
+  /// Whether that test ends a loop, as one for the end of a string does.
+  bool loopsToZero(const clang::FunctionDecl *function,
+                   const clang::Expr *read) {
+    const clang::Stmt *up = climb(function, read, nullptr);
+    return llvm::isa_and_nonnull<clang::WhileStmt, clang::ForStmt,
+                                 clang::DoStmt>(up) ||
+           (up != nullptr && loops(function, up));
+  }
+
   /// The value given to member `count` of `object`'s object in `function`
   /// (its initializer, or an assignment).
   static const clang::Expr *givenTo(const clang::FunctionDecl *function,
@@ -1087,6 +1110,10 @@ struct FixPlanner::Impl {
     /// or steps it.
     std::int64_t highest = -1;
     bool other = false;
+    /// RFC 0056 amendment 68: the line of a use that goes on from it by what
+    /// no comparison bounds (`row + 2 * i`), which a count would have to cover.
+    /// By what it goes on, and where.
+    std::vector<std::pair<std::string, unsigned>> strays;
     /// A use writes through it, or hands it where it may be written: it is
     /// no string (safe code only reads one).
     bool written = false;
@@ -1102,6 +1129,65 @@ struct FixPlanner::Impl {
       return op->isIncrementDecrementOp() ||
              op->getOpcode() == clang::UO_AddrOf;
     return false;
+  }
+
+  /// Whether `found` says of an index or an offset more than it did when it had
+  /// `before` clues: that it is bounded, or that nothing here bounds it.
+  void stray(const clang::Expr *index, std::size_t before,
+             clang::SourceLocation at, Evidence &found) const {
+    clang::Expr::EvalResult result;
+    if (found.clues.size() != before || index->isValueDependent() ||
+        index->EvaluateAsInt(result, ast))
+      return;
+    index = partOf(index);
+    std::string name;
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(index))
+      name = named->getNameInfo().getAsString();
+    else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(index))
+      name = member->getMemberNameInfo().getAsString();
+    found.strays.emplace_back(name, sources.getExpansionLineNumber(at));
+  }
+  /// The value that `index` is no more than: `n` for `n / 2`, `n - 1`, and for
+  /// a local that is made so.
+  const clang::Expr *partOf(const clang::Expr *index) const {
+    for (unsigned steps = 0; steps < 8; ++steps) {
+      index = index->IgnoreParenCasts();
+      if (const auto *part = llvm::dyn_cast<clang::BinaryOperator>(index);
+          part != nullptr &&
+          (part->getOpcode() == clang::BO_Sub ||
+           part->getOpcode() == clang::BO_Div ||
+           part->getOpcode() == clang::BO_Shr) &&
+          part->getRHS()->isIntegerConstantExpr(ast)) {
+        index = part->getLHS();
+        continue;
+      }
+      // (`data[length++] = copy;`, after which `length` covers it.)
+      if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(index);
+          step != nullptr && step->isIncrementDecrementOp()) {
+        index = step->getSubExpr();
+        continue;
+      }
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(index);
+      const auto *local =
+          named == nullptr ? nullptr
+                           : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+      if (local == nullptr || !local->isLocalVarDecl() ||
+          local->getInit() == nullptr ||
+          llvm::isa<clang::IntegerLiteral>(
+              local->getInit()->IgnoreParenImpCasts()))
+        return index;
+      index = local->getInit();
+    }
+    return index;
+  }
+  /// `i` of `i` and of `i - 1`, which is below what `i` is.
+  const clang::DeclRefExpr *indexOf(const clang::Expr *index) const {
+    index = index->IgnoreParenImpCasts();
+    if (const auto *less = llvm::dyn_cast<clang::BinaryOperator>(index);
+        less != nullptr && less->getOpcode() == clang::BO_Sub &&
+        less->getRHS()->isIntegerConstantExpr(ast))
+      index = less->getLHS()->IgnoreParenImpCasts();
+    return llvm::dyn_cast<clang::DeclRefExpr>(index);
   }
 
   void use(const clang::Expr *expression, const clang::Decl *target,
@@ -1165,16 +1251,18 @@ struct FixPlanner::Impl {
         found.highest = std::max(found.highest, wordOf(result.Val.getInt()));
       } else {
         found.other = true;
-        if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
-                index->IgnoreParenImpCasts());
-            pure && named != nullptr)
+        const std::size_t before = found.clues.size();
+        if (const auto *named = indexOf(index); pure && named != nullptr)
           if (const auto *variable =
                   llvm::dyn_cast<clang::VarDecl>(named->getDecl()))
             guarded(subscript, variable, expression, target, function,
                     found.clues);
+        stray(index, before, at, found);
       }
       found.written = found.written || writes(function, subscript);
-      if (pure && testsZero(function, subscript))
+      // (`data[4] != 0` looks at a byte of a record.)
+      if (pure && !subscript->getIdx()->isIntegerConstantExpr(ast) &&
+          testsZero(function, subscript))
         found.clues.push_back(
             {.fact = {.kind = "null_terminated", .name = "", .parameter = -1},
              .why = "a byte of it is tested against zero at line " +
@@ -1186,7 +1274,10 @@ struct FixPlanner::Impl {
       if (op->getOpcode() == clang::UO_Deref) {
         found.highest = std::max<std::int64_t>(found.highest, 0);
         found.written = found.written || writes(function, op);
-        if (testsZero(function, op))
+        if (testsZero(function, op) &&
+            (clang::ASTContext::hasSameUnqualifiedType(op->getType(),
+                                                       ast.CharTy) ||
+             loopsToZero(function, op)))
           found.clues.push_back(
               {.fact = {.kind = "null_terminated", .name = "", .parameter = -1},
                .why = "its byte is tested against zero at line " +
@@ -1216,12 +1307,14 @@ struct FixPlanner::Impl {
         op->getLHS() == top ? op->getRHS() : op->getLHS();
     if (op->isAdditiveOp() || op->isCompoundAssignmentOp()) {
       found.other = true;
-      if (const auto *named =
-              llvm::dyn_cast<clang::DeclRefExpr>(other->IgnoreParenImpCasts());
+      const std::size_t before = found.clues.size();
+      if (const auto *named = indexOf(other);
           pure && named != nullptr && op->getOpcode() == clang::BO_Add)
         if (const auto *variable =
                 llvm::dyn_cast<clang::VarDecl>(named->getDecl()))
           guarded(op, variable, expression, target, function, found.clues);
+      if (op->getOpcode() == clang::BO_Add)
+        stray(other, before, at, found);
       return;
     }
     if (op->isComparisonOp()) {
@@ -1559,6 +1652,49 @@ struct FixPlanner::Impl {
     visit(definition->getBody(), visit);
   }
 
+  /// The use that a count which `clue` states would have to cover, and that
+  /// nothing shows it does: its line, or 0.
+  static unsigned uncovered(const Clue &clue, const Evidence &found) {
+    if (clue.exact ||
+        (clue.fact.kind != "counted_by" && clue.fact.kind != "sized_by"))
+      return 0;
+    const auto stray = llvm::find_if(found.strays, [&](const auto &each) {
+      return each.first != clue.fact.name;
+    });
+    return stray == found.strays.end() ? 0 : stray->second;
+  }
+
+  /// The integer parameter after `pointer` that the function's body compares
+  /// with a constant.
+  static const clang::ParmVarDecl *
+  lengthBeside(const clang::ParmVarDecl &pointer) {
+    const auto *function =
+        llvm::dyn_cast<clang::FunctionDecl>(pointer.getDeclContext());
+    function = function == nullptr ? nullptr : function->getDefinition();
+    const unsigned next = pointer.getFunctionScopeIndex() + 1;
+    if (function == nullptr || next >= function->getNumParams())
+      return nullptr;
+    const clang::ParmVarDecl *length = function->getParamDecl(next);
+    if (!length->getType()->isIntegerType() ||
+        length->getType()->isBooleanType() || length->getName().empty())
+      return nullptr;
+    bool compared = false;
+    forEachStatement(function->getBody(), [&](const clang::Stmt *each) {
+      const auto *op = llvm::dyn_cast<clang::BinaryOperator>(each);
+      if (op == nullptr || !op->isComparisonOp())
+        return;
+      const auto is = [&](const clang::Expr *a, const clang::Expr *b) {
+        return variableOf(a->IgnoreParenImpCasts()) == length &&
+               !b->isValueDependent() &&
+               b->isIntegerConstantExpr(length->getASTContext()) &&
+               b->EvaluateKnownConstInt(length->getASTContext()) != 0;
+      };
+      compared = compared || is(op->getLHS(), op->getRHS()) ||
+                 is(op->getRHS(), op->getLHS());
+    });
+    return compared ? length : nullptr;
+  }
+
   /// §3.2: the facts the evidence agrees on: one is likely, several a
   /// choice.
   static std::vector<Clue> decide(const Evidence &found,
@@ -1582,6 +1718,23 @@ struct FixPlanner::Impl {
             return each.fact.str() == clue.fact.str();
           }))
         decided.push_back(clue);
+    }
+    // Amendment 68: `if (len < 3) return; p[2]`: what is compared with a
+    // constant is the count, not the constant.
+    const auto *pointer = llvm::dyn_cast<clang::ParmVarDecl>(target);
+    if (const clang::ParmVarDecl *length =
+            pointer == nullptr || found.highest < 0 ? nullptr
+                                                    : lengthBeside(*pointer);
+        length != nullptr && decided.empty() && !found.other) {
+      decided.push_back({.fact = {.kind = "counted_by",
+                                  .name = length->getName().str(),
+                                  .parameter = static_cast<int>(
+                                      length->getFunctionScopeIndex())},
+                         .why = "'" + length->getName().str() +
+                                "' is compared with a constant before its "
+                                "elements are read",
+                         .weak = false});
+      return decided;
     }
     // E5: constant indices only.
     if (decided.empty() && found.highest >= 0 && !found.other &&
@@ -1833,14 +1986,19 @@ struct FixPlanner::Impl {
           any = true;
           continue;
         }
-        if (fact.kind == "borrowed" && own->getType()->isRecordType()) {
+        if ((fact.kind == "borrowed" || fact.kind == "kept_by") &&
+            !fact.signature && own->getType()->isRecordType()) {
           // `value WEAVEC_BORROWED v`, and `void show(value);`.
+          const std::string argument = name(each);
+          if (fact.kind == "kept_by" && argument.empty())
+            return false;
+          const std::string says = macroOf(fact, argument);
           if (own->getName().empty()) {
-            if (!after(own->getTypeSourceInfo()->getTypeLoc().getEndLoc(),
-                       "WEAVEC_BORROWED", out, /*leading=*/true))
+            if (!after(own->getTypeSourceInfo()->getTypeLoc().getEndLoc(), says,
+                       out, /*leading=*/true))
               return false;
           } else if (own->getLocation().isFileID()) {
-            out.emplace_back(own->getLocation(), "WEAVEC_BORROWED ");
+            out.emplace_back(own->getLocation(), says + " ");
           } else {
             return false;
           }
@@ -2429,13 +2587,25 @@ struct FixPlanner::Impl {
             : llvm::cast<clang::ValueDecl>(target)->getType();
     if (!type->isPointerType() || type->isFunctionPointerType())
       return {};
-    std::vector<Clue> decided = decide(gather(target), target);
+    const Evidence found = gather(target);
+    std::vector<Clue> decided = decide(found, target);
     // A string is a character type's.
     llvm::erase_if(decided, [&](const Clue &clue) {
       return llvm::StringRef(clue.fact.kind).starts_with("null_terminated") &&
              !type->getPointeeType()->isAnyCharacterType();
     });
     std::vector<Planned> planned;
+    if (const unsigned line =
+            decided.size() == 1 ? uncovered(decided.front(), found) : 0;
+        line != 0) {
+      const Clue &clue = decided.front();
+      planned.push_back(choice(target, "bound", clue.fact.str(),
+                               "'" + nameOf(target) + "' is " +
+                                   macroOf(clue.fact, clue.fact.name) + " (" +
+                                   clue.why + "), if that covers what line " +
+                                   std::to_string(line) + " reaches"));
+      return planned;
+    }
     if (decided.size() == 1) {
       // (RFC 0056 amendment 49: a cursor over structs that declares nothing
       // stops where its end is made, so that nothing else can be meant.)
@@ -3463,6 +3633,7 @@ struct FixPlanner::Impl {
   /// block has its owner there, and what is returned is a reference to it.
   static bool storesResult(const clang::FunctionDecl &function) {
     struct Results : clang::RecursiveASTVisitor<Results> {
+      const clang::ASTContext *context = nullptr;
       std::set<const clang::ValueDecl *> returned;
       std::set<const clang::ValueDecl *> stored;
       static const clang::ValueDecl *named(const clang::Expr *value) {
@@ -3478,13 +3649,17 @@ struct FixPlanner::Impl {
       bool VisitBinaryOperator(clang::BinaryOperator *binary) {
         const auto *target =
             llvm::dyn_cast_or_null<clang::VarDecl>(named(binary->getLHS()));
+        // (Not in a place that says it is a reference.)
         if (binary->getOpcode() == clang::BO_Assign &&
-            (target == nullptr || !target->hasLocalStorage()))
+            (target == nullptr || !target->hasLocalStorage()) &&
+            !hasAnnotation(annotationsOf(binary->getLHS()->getType(), *context),
+                           BorrowedAnnotation))
           stored.insert(named(binary->getRHS()));
         return true;
       }
       // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     } results;
+    results.context = &function.getASTContext();
     // A visitor takes a mutable body, and does not change it.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     results.TraverseStmt(const_cast<clang::Stmt *>(function.getBody()));
@@ -3789,6 +3964,94 @@ struct FixPlanner::Impl {
     }
     // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   };
+  /// Amendment 49: the members that the unit steps.
+  std::optional<llvm::DenseSet<const clang::Decl *>> steppedMembers;
+  bool isStepped(const clang::Decl &declaration) {
+    if (!steppedMembers) {
+      steppedMembers.emplace();
+      for (const clang::FunctionDecl *function : definitions)
+        forEachStatement(function->getBody(), [&](const clang::Stmt *at) {
+          if (const clang::FieldDecl *field = steppedField(*at))
+            steppedMembers->insert(field->getCanonicalDecl());
+        });
+    }
+    return steppedMembers->contains(declaration.getCanonicalDecl());
+  }
+
+  /// Amendment 49: the parameters that are given `argv` of `main`, and the
+  /// members and variables that are given a string of it.
+  struct FromSystem {
+    llvm::DenseSet<const clang::Decl *> arrays;
+    llvm::DenseSet<const clang::Decl *> strings;
+  };
+  std::optional<FromSystem> fromSystem;
+  const FromSystem &systemStrings() {
+    if (fromSystem)
+      return *fromSystem;
+    fromSystem.emplace();
+    FromSystem &found = *fromSystem;
+    // Whether `value` is one of the strings, or, with `array`, the array.
+    const auto is = [&](const clang::Expr *value, bool array) {
+      value = value->IgnoreParenCasts();
+      if (!array) {
+        if (const auto *element =
+                llvm::dyn_cast<clang::ArraySubscriptExpr>(value))
+          value = element->getBase()->IgnoreParenCasts();
+        else if (const auto *load = llvm::dyn_cast<clang::UnaryOperator>(value);
+                 load != nullptr && load->getOpcode() == clang::UO_Deref)
+          value = load->getSubExpr()->IgnoreParenCasts();
+        else
+          return variableOf(value) != nullptr &&
+                 found.strings.contains(variableOf(value)->getCanonicalDecl());
+      }
+      const clang::VarDecl *variable = variableOf(value);
+      return variable != nullptr &&
+             (systemOwns(*variable) ||
+              found.arrays.contains(variable->getCanonicalDecl()));
+    };
+    const auto give = [&](const clang::Decl *to, const clang::Expr *value) {
+      if (to == nullptr || value == nullptr ||
+          !value->getType()->isPointerType())
+        return false;
+      const bool array = value->getType()->getPointeeType()->isPointerType();
+      return is(value, array) && (array ? found.arrays : found.strings)
+                                     .insert(to->getCanonicalDecl())
+                                     .second;
+    };
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const clang::FunctionDecl *function : definitions)
+        forEachStatement(function->getBody(), [&](const clang::Stmt *at) {
+          if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at)) {
+            const clang::FunctionDecl *callee = call->getDirectCallee();
+            callee = callee == nullptr ? nullptr : callee->getDefinition();
+            for (unsigned i = 0; callee != nullptr && i < call->getNumArgs() &&
+                                 i < callee->getNumParams();
+                 ++i)
+              changed =
+                  give(callee->getParamDecl(i), call->getArg(i)) || changed;
+          } else if (const auto *declared =
+                         llvm::dyn_cast<clang::DeclStmt>(at)) {
+            for (const clang::Decl *one : declared->decls())
+              if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(one))
+                changed = give(variable, variable->getInit()) || changed;
+          } else if (const auto *assign =
+                         llvm::dyn_cast<clang::BinaryOperator>(at);
+                     assign != nullptr &&
+                     assign->getOpcode() == clang::BO_Assign) {
+            const clang::Expr *to = assign->getLHS()->IgnoreParens();
+            const auto *member = llvm::dyn_cast<clang::MemberExpr>(to);
+            changed = give(member != nullptr ? static_cast<const clang::Decl *>(
+                                                   member->getMemberDecl())
+                                             : variableOf(to),
+                           assign->getRHS()) ||
+                      changed;
+          }
+        });
+    }
+    return found;
+  }
+
   std::optional<Literals> literals;
   bool givenLiteral(const clang::Decl &declaration) {
     if (!literals)
@@ -3864,6 +4127,27 @@ struct FixPlanner::Impl {
           hasAnnotation(annotationsOf(type, ast), OwnedAnnotation) ||
           givenLiteral(*owner.declaration) || systemOwns(*owner.declaration))
         continue;
+      if (const FromSystem &system = systemStrings();
+          (owner.depth == 0 ? system.strings : system.arrays)
+              .contains(owner.declaration->getCanonicalDecl())) {
+        if (llvm::isa<clang::FieldDecl>(owner.declaration))
+          planned.push_back(choice(
+              owner.declaration, "owned", "owned",
+              "'" + nameOf(owner.declaration) +
+                  "' is given a string of 'argv' too, which nothing can "
+                  "release: declare it 'WEAVEC_OWNED' and give it a copy "
+                  "('strdup')"));
+        continue;
+      }
+      if (owner.depth == 0 && isStepped(*owner.declaration)) {
+        planned.push_back(choice(
+            owner.declaration, "owned", "owned",
+            "'" + nameOf(owner.declaration) +
+                "' is stepped, so that it does not keep where its block "
+                "starts: keep that in another member, 'WEAVEC_OWNED', and "
+                "declare this one 'WEAVEC_BORROWED'"));
+        continue;
+      }
       if (const auto *finder =
               llvm::dyn_cast<clang::FunctionDecl>(owner.declaration);
           finder != nullptr && owner.depth == 0 && onlyFinds(*finder))

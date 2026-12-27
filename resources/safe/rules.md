@@ -795,6 +795,7 @@ Say what the function does with it:
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
 | Takes over the block and always stores it below another argument | `T *WEAVEC_OWNED WEAVEC_ESCAPES p` |
 | Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
+| Keeps it in a block that it makes and returns | `T *p WEAVEC_LIFETIMEBOUND`, and a `WEAVEC_BORROWED` field in the block |
 | Copies a `WEAVEC_BORROWED` field into another field of the same struct | `WEAVEC_BORROWED` on both fields |
 | Puts it in a local array of pointers | Nothing: `cols[n++] = p` stays in the function |
 
@@ -817,6 +818,34 @@ void lexer_init(struct lexer *lx, const char *source) {
   lx->line = 1;
 }
 ```
+
+A function that makes such an object on the heap says that the result refers to the text:
+
+```c accepted
+struct lexer { const char *WEAVEC_BORROWED at; int line; };
+struct lexer *WEAVEC_OWNED lexer_new(const char *source WEAVEC_LIFETIMEBOUND) {
+  struct lexer *lx = malloc(sizeof *lx);
+  if (lx == NULL)
+    return NULL;
+  lx->at = source;
+  lx->line = 1;
+  return lx;
+}
+```
+
+Its caller owns the block, and may use it as long as the text is there. The block cannot go where it would outlive the text:
+
+```c rejected
+struct lexer { const char *WEAVEC_BORROWED at; int line; };
+struct parser { struct lexer *WEAVEC_OWNED lexer; };
+struct lexer *WEAVEC_OWNED lexer_new(const char *source WEAVEC_LIFETIMEBOUND);
+void parser_set(struct parser *p, const char *source) {
+  free(p->lexer);
+  p->lexer = lexer_new(source);   /* `source` is the caller's */
+}
+```
+
+Give `parser_set` the finished lexer (`struct lexer *WEAVEC_OWNED lexer`), or make the parser in the function that has the text.
 
 A struct may move a borrowed pointer among its own fields, as a lexer does with its place and its token:
 
