@@ -6475,14 +6475,16 @@ private:
   [[nodiscard]] static bool declaresGuard(const clang::Stmt *statement) {
     if (statement == nullptr)
       return false;
-    if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(statement))
-      if (llvm::any_of(declared->decls(), [](const clang::Decl *each) {
-            const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
-            return variable != nullptr &&
-                   CxxKinds::guardClass(variable->getType());
-          }))
-        return true;
-    return llvm::any_of(statement->children(), declaresGuard);
+    const auto *declared = llvm::dyn_cast<clang::DeclStmt>(statement);
+    return (declared != nullptr &&
+            llvm::any_of(declared->decls(),
+                         [](const clang::Decl *each) {
+                           const auto *variable =
+                               llvm::dyn_cast<clang::VarDecl>(each);
+                           return variable != nullptr &&
+                                  CxxKinds::guardClass(variable->getType());
+                         })) ||
+           llvm::any_of(statement->children(), declaresGuard);
   }
 
   /// RFC 0049, amendment 25: how to change, as `by` does at `at`, what a

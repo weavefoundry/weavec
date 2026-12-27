@@ -7341,8 +7341,9 @@ private:
     const clang::VarDecl *block = variableIn(given);
     const clang::VarDecl *bytes = variableIn(size);
     if (block == nullptr || bytes == nullptr || !block->hasInit() ||
-        !ast.hasSameType(size.getType(), ast.getSizeType()) ||
-        !ast.hasSameUnqualifiedType(bytes->getType(), ast.getSizeType()))
+        !clang::ASTContext::hasSameType(size.getType(), ast.getSizeType()) ||
+        !clang::ASTContext::hasSameUnqualifiedType(bytes->getType(),
+                                                   ast.getSizeType()))
       return false;
     const auto *made =
         llvm::dyn_cast<clang::CallExpr>(block->getInit()->IgnoreParenCasts());

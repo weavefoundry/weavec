@@ -2,8 +2,10 @@
 // a call that changed the object through a pointer that no rule follows: what
 // it is into is not reused while the function that borrows runs, so it reads
 // zeros, and not another object's bytes. A function that keeps no such borrow
-// holds nothing.
+// holds nothing. (The blocks of an older libc++'s containers have no type:
+// they wait, and keep what they held.)
 //
+// UNSUPPORTED: libcxx-before-20
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t
 // RUN: %t | FileCheck %s
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o /dev/null \

@@ -2370,24 +2370,23 @@ public:
       const std::string field = member != nullptr
                                     ? "'" + member->getNameAsString() + "'"
                                     : "a member";
+      std::string how =
+          " could be changed by two threads with no lock; give the class a "
+          "'std::mutex' member, or make the member a 'std::atomic'";
+      if (sends)
+        how = " leads to what another thread could change at the same time; "
+              "own it, or share an object of a class that locks its members";
+      else if (frozen)
+        how = " is changed by its 'const' functions, with no lock; give the "
+              "class a 'std::mutex' member, or make the member a "
+              "'std::atomic'";
       unit.unfitClasses.push_back(
           {.subject = name + " is derived from '" + nameOf(*on.record) +
                       "', and is not safe to " + (sends ? "send" : "share"),
            .key = keyOf(on),
            .place = placeIn(ast, member != nullptr ? member->getLocation()
                                                    : unfit.getLocation()),
-           .message =
-               field +
-               (sends ? " leads to what another thread could change at the "
-                        "same time; own it, or share an object of a class "
-                        "that locks its members"
-                : frozen
-                    ? " is changed by its 'const' functions, with no lock; "
-                      "give the class a 'std::mutex' member, or make the "
-                      "member a 'std::atomic'"
-                    : " could be changed by two threads with no lock; give "
-                      "the class a 'std::mutex' member, or make the member a "
-                      "'std::atomic'")});
+           .message = field + how});
     });
   }
 

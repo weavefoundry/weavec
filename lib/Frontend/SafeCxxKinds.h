@@ -661,9 +661,9 @@ public:
       if (specialization == nullptr)
         return {};
       for (const clang::QualType argument : typeArguments(*specialization)) {
-        const Fact asked = !shared(record)               ? which
-                           : argument.isConstQualified() ? Fact::Frozen
-                                                         : Fact::Shareable;
+        Fact asked = which;
+        if (shared(record))
+          asked = argument.isConstQualified() ? Fact::Frozen : Fact::Shareable;
         if (shared(record) || apart(type))
           if (const clang::CXXRecordDecl *unfit =
                   fact(asked, argument) ? failing(asked, argument) : nullptr) {
@@ -4145,7 +4145,7 @@ private:
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (collecting && record != nullptr && record->hasDefinition() &&
         derivable(*record->getDefinition()))
-      pending.push_back({asked, record->getCanonicalDecl()});
+      pending.push_back({.which = asked, .record = record->getCanonicalDecl()});
     return true;
   }
 
@@ -4224,7 +4224,7 @@ public:
         const clang::QualType type = ast.getCanonicalTagType(base);
         if (fact(which, type))
           if (const clang::CXXRecordDecl *unfit = failing(which, type))
-            each({which, base}, *unfit);
+            each({.which = which, .record = base}, *unfit);
       }
   }
 

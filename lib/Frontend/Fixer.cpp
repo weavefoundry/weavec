@@ -382,7 +382,7 @@ struct Fixer {
     for (const llvm::StringRef value : values)
       if (!llvm::is_contained(have, value))
         into.text += ", " + value.str();
-    into.text += ")";
+    into.text += ')';
     return true;
   }
 
