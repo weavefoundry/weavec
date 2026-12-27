@@ -101,3 +101,36 @@ void push(struct map *m, const char *WEAVEC_NULL_TERMINATED key) {
   e->next = m->buckets[hash(key) % 8]; // expected-error {{'m->buckets[hash(key) % 8]' is moved out and still holds the pointer [weavec-safe:owner-slot]}} expected-note {{the next statement assigns the same place only if 'hash(key)' gives the same index again: keep the index in a local, and use it in both}}
   m->buckets[hash(key) % 8] = e;
 }
+
+// A pointer to `const` that walks may still be given to what changes the
+// objects: the function was not given a pointer to `const` itself.
+struct index;
+struct index_node {
+  struct index *WEAVEC_OWNED index;
+  struct index_node *WEAVEC_OWNED next;
+};
+int index_update(struct index *index, int key);
+int updateAll(struct index_node *all, int key) {
+  for (const struct index_node *n = all; n; n = n->next)
+    if (index_update(n->index, key))
+      return -1;
+  return 0;
+}
+
+// What a member refers to is not below the struct.
+struct scope {
+  char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED name;
+  const struct scope *parent;
+};
+static const char *WEAVEC_NULL_TERMINATED outermost(const struct scope *s) {
+  const struct scope *p = s;
+  while (p->parent)
+    p = p->parent;
+  return p->name;
+}
+int outer(struct scope *s) {
+  const char *text = outermost(s);
+  free(s->name);
+  s->name = NULL;
+  return text ? text[0] : 0;
+}

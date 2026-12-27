@@ -175,6 +175,10 @@ struct Located {
   /// The borrow locals the place is reached through.
   llvm::SmallVector<const clang::VarDecl *, 2> through;
   Barrier barrier = Barrier::None;
+  /// Amendment 191: it may be elsewhere than below the variable it is named by:
+  /// a pointer on the way is a reference. (A pointer to `const` that stays
+  /// below what it was read from is none, but a `barrier`.)
+  bool outside = false;
   const clang::Expr *barrierAt = nullptr;
   /// The owner whose block holds the place (null: a local, a parameter's
   /// memory, or not known), exactly or (`storageBelow`) somewhere below.
@@ -3806,6 +3810,8 @@ private:
           target->barrier = Barrier::Const;
           target->barrierAt = e;
         }
+        target->outside = target->outside || holder.outside ||
+                          target->barrier == Barrier::Reference;
         return *target;
       }
       Located located = holder;
@@ -3820,6 +3826,9 @@ private:
       const bool global = rootVariable && !root->hasLocalStorage();
       const bool borrow = rootVariable && borrows(root);
       located.storageVia = nullptr;
+      located.outside = holder.outside || global ||
+                        (!holder.owner && !parameter &&
+                         !(borrow && (staysBelow(root) || lent(root))));
       if (holder.owner) {
         located.storage = Anchor{.place = holder.place, .below = !holder.named};
         if (!holder.named)
@@ -3848,7 +3857,7 @@ private:
           located.barrier = Barrier::Global;
           located.barrierAt = e;
         } else if (!holder.owner && !parameter &&
-                   !(borrow && (staysBelow(root) || lent(root)))) {
+                   !(borrow && (pathLocals.contains(root) || lent(root)))) {
           located.barrier = Barrier::Reference;
           located.barrierAt = e;
         } else if (located.type.isConstQualified()) {
@@ -3875,7 +3884,9 @@ private:
       located.named = false;
       located.through.push_back(holder.place.root);
       located.storageVia = holder.place.root;
-      if (!staysBelow(holder.place.root) && !lent(holder.place.root)) {
+      located.outside =
+          !staysBelow(holder.place.root) && !lent(holder.place.root);
+      if (!pathLocals.contains(holder.place.root) && !lent(holder.place.root)) {
         located.barrier = Barrier::Reference;
         located.barrierAt = e;
       } else if (located.type.isConstQualified()) {
@@ -6295,8 +6306,7 @@ private:
     case Value::Kind::Load:
     case Value::Kind::Address: {
       const Located &place = value.place;
-      if (place.barrier != Barrier::None &&
-          !(reading && place.barrier == Barrier::Const))
+      if (reading ? place.outside : place.barrier != Barrier::None)
         return false;
       if (place.place.path.empty() && !place.place.root->hasLocalStorage())
         return false;
