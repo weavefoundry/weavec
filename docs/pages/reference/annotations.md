@@ -123,13 +123,14 @@ Version %VERSION% has none of these.
 | `T *WEAVEC_UNSHARED p`                     | Parameter                    | No other thread has `*p`: for a function that makes or destroys its lock. `weavec fix` writes it                                                                      |
 | `T *WEAVEC_PRESERVES p`                    | Parameter                    | The function releases nothing that `*p` owns but arrays of pointers, which it may move, so that its callers keep their pointers into the rest. `weavec fix` writes it |
 
-| Annotation                   | Where                                  | Meaning                                                                                            |
-| ---------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `int WEAVEC_REFCOUNT refs`   | Member of a struct, an integer         | It counts the struct's owners. Each `WEAVEC_OWNED` pointer to the struct is one share of the block |
-| `T *WEAVEC_SHARES p`         | Parameter that points to such a struct | The function counts one more share, which the caller has when it returns                           |
-| `struct T WEAVEC_BORROWED v` | Parameter that is a struct with owners | The caller keeps the owners. Without it, a struct passed by value takes them with it               |
+| Annotation                   | Where                                  | Meaning                                                                                                |
+| ---------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `int WEAVEC_REFCOUNT refs`   | Member of a struct, an integer         | It counts the struct's owners. Each `WEAVEC_OWNED` pointer to the struct is one share of the block     |
+| `T *WEAVEC_SHARES p`         | Parameter that points to such a struct | The function counts one more share, which the caller has when it returns                               |
+| `struct T WEAVEC_BORROWED v` | Parameter that is a struct with owners | The caller keeps the owners. Without it, a struct passed by value takes them with it                   |
+| `struct WEAVEC_ALIASED T`    | After `struct`                         | Other objects keep pointers to a `struct T`, and no call ends one. Also for structs that contain a `T` |
 
-See [blocks with several owners](/guides/safe-c/ownership/#blocks-with-several-owners) and [structs that hold owners](/guides/safe-c/ownership/#structs-that-hold-owners).
+See [blocks with several owners](/guides/safe-c/ownership/#blocks-with-several-owners), [structs that hold owners](/guides/safe-c/ownership/#structs-that-hold-owners) and [a collected heap](/guides/safe-c/ownership/#a-collected-heap).
 
 The condition of `WEAVEC_OWNED_IF` is `return` or `!return`, or compares `return` with `0`, `NULL`, `false` or an enumerator that is zero. See [functions that can fail](/guides/safe-c/ownership/#functions-that-can-fail).
 
@@ -139,7 +140,7 @@ The condition of `WEAVEC_OWNED_IF` is `return` or `!return`, or compares `return
 
 | Annotation                             | Where                     | Meaning                                                                                                                                                       |
 | -------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `class WEAVEC_ALIASED T`               | After `class` or `struct` | Objects of the class are changed through pointers that others keep. See [Shared objects](/guides/safe-cxx/patterns/#shared-objects)                           |
+| `class WEAVEC_ALIASED T`               | After `class` or `struct` | The same for a class: its objects are changed through pointers that others keep. See [Shared objects](/guides/safe-cxx/patterns/#shared-objects)              |
 | `std::function<void()> WEAVEC_SENDS f` | Parameter, after its type | The function may run `f` on another thread, so callers can only capture what [may be sent](/guides/safe-cxx/threads/). Also on a struct that holds a callable |
 
 ## Tagged unions

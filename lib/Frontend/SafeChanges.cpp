@@ -83,6 +83,9 @@ struct Origin {
   /// Amendment 6: it was a pointer to a part of the object, which is all that a
   /// caller knows of.
   bool widened = false;
+  /// RFC 0068 amendment 1: it leads through an object of an aliased struct,
+  /// which other pointers may lead to.
+  bool aliased = false;
   /// The variables it starts at, or may lead to through what is there.
   std::set<const clang::VarDecl *> globals;
   std::set<const clang::VarDecl *> locals;
@@ -93,6 +96,7 @@ struct Origin {
     block = block || other.block;
     was |= other.was;
     widened = widened || other.widened;
+    aliased = aliased || other.aliased;
     globals.insert(other.globals.begin(), other.globals.end());
     locals.insert(other.locals.begin(), other.locals.end());
     parameters.insert(other.parameters.begin(), other.parameters.end());
@@ -144,6 +148,7 @@ struct Facts {
            result.block == other.result.block &&
            result.was == other.result.was &&
            result.widened == other.result.widened &&
+           result.aliased == other.result.aliased &&
            result.globals == other.result.globals &&
            result.parameters == other.result.parameters;
   }
@@ -396,6 +401,9 @@ private:
   Origin callOrigin(const Body &body, const clang::CallExpr &call,
                     Visiting &visiting);
   [[nodiscard]] bool unexpected(const Body &body, const Origin &from) const;
+  /// Whether an object of `type`, or a block below it that its owners lead to,
+  /// is of an aliased struct.
+  [[nodiscard]] bool leadsToAliased(clang::QualType type) const;
   /// Whether an object of type `larger` may have what a pointer to a `part`
   /// points to as a part.
   [[nodiscard]] bool widens(clang::QualType part,
@@ -654,14 +662,19 @@ Origin UnfollowedChanges::Impl::placeOrigin(const Body &body,
                                             const clang::Expr *place,
                                             Visiting &visiting) {
   const clang::Expr *e = place->IgnoreParens();
+  const auto behind = [&](const clang::Expr *pointer) {
+    Origin origin = valueOrigin(body, pointer, visiting);
+    origin.aliased = origin.aliased || refersToAliased(pointer->getType(), ast);
+    return origin;
+  };
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
-    return member->isArrow() ? valueOrigin(body, member->getBase(), visiting)
+    return member->isArrow() ? behind(member->getBase())
                              : placeOrigin(body, member->getBase(), visiting);
   if (const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(e))
-    return valueOrigin(body, element->getBase(), visiting);
+    return behind(element->getBase());
   if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e);
       unary != nullptr && unary->getOpcode() == clang::UO_Deref)
-    return valueOrigin(body, unary->getSubExpr(), visiting);
+    return behind(unary->getSubExpr());
   if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
     Origin origin;
     const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
@@ -849,6 +862,30 @@ Origin UnfollowedChanges::Impl::valueOrigin(const Body &body,
              : unknown();
 }
 
+bool UnfollowedChanges::Impl::leadsToAliased(clang::QualType type) const {
+  llvm::SmallPtrSet<const clang::RecordDecl *, 8> seen;
+  llvm::SmallVector<clang::QualType, 8> left = {type};
+  while (!left.empty()) {
+    clang::QualType next = left.pop_back_val();
+    if (next.isNull())
+      continue;
+    next = elementOf(next, ast);
+    if (isOwner(next)) {
+      left.push_back(next->getPointeeType());
+      continue;
+    }
+    if (holdsAliased(next, ast))
+      return true;
+    const clang::RecordDecl *record = next->getAsRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr ||
+        !seen.insert(record->getDefinition()).second)
+      continue;
+    for (const clang::FieldDecl *field : record->getDefinition()->fields())
+      left.push_back(field->getType());
+  }
+  return false;
+}
+
 /// Where what a call returned leads from.
 Origin UnfollowedChanges::Impl::callOrigin(const Body &body,
                                            const clang::CallExpr &call,
@@ -879,6 +916,7 @@ Origin UnfollowedChanges::Impl::callOrigin(const Body &body,
                                           call.getType()->isPointerType()
                                               ? call.getType()->getPointeeType()
                                               : clang::QualType());
+    from.aliased = from.aliased || leadsToAliased(givenPointee(argument, ast));
     origin.add(from);
   };
   if (const clang::FunctionDecl *definition = definitionOf(callee)) {
@@ -887,6 +925,7 @@ Origin UnfollowedChanges::Impl::callOrigin(const Body &body,
     origin.block = made.block;
     origin.was = made.was;
     origin.widened = made.widened;
+    origin.aliased = made.aliased;
     origin.globals = made.globals;
     for (const unsigned index : made.parameters)
       if (index < call.getNumArgs() &&
@@ -1660,12 +1699,15 @@ UnfollowedChanges::Impl::heldDuring(const Body &body,
   // A borrow of a block of one of the `types`; `argument`: it is that one's,
   // and what the callee does through it the callee sees to.
   const auto hold = [&](std::uint64_t pointed, TypeSet types,
-                        const Origin &from, int argument) {
+                        const Origin &from, int argument,
+                        bool aliased = false) {
     if (from.block)
       types.bits |= pointed | from.was;
     if (types.empty())
       return;
-    const bool followed = follows(body, from);
+    // (Whatever changes what an object of an aliased struct owns may do so
+    // through any pointer: RFC 0068 amendment 1.)
+    const bool followed = follows(body, from) && !from.aliased && !aliased;
     const auto released = [&](const TypeSet &some) { held.hold(types, some); };
     for (const ChangedAt &at : change.at) {
       if (at.argument == argument && argument >= 0)
@@ -1717,7 +1759,8 @@ UnfollowedChanges::Impl::heldDuring(const Body &body,
               ast, clang::Expr::NPC_ValueDependentIsNotNull))
         continue;
       hold(typeBit(pointee, ast), reachOf(pointee.getUnqualifiedType()).owned,
-           originOf(body, argument), static_cast<int>(i));
+           originOf(body, argument), static_cast<int>(i),
+           holdsAliased(pointee, ast));
     }
   // What no caller expects to change is kept from reuse whoever borrows it.
   for (const ChangedAt &at : change.at)

@@ -5128,9 +5128,9 @@ private:
   /// Whether `body` assigns `node->link`. (Where a list is turned around,
   /// `next = cur->next; cur->next = prev; prev = cur; cur = next;`, nothing
   /// assigns `prev->next`.)
-  [[nodiscard]] bool assignsLink(const clang::VarDecl &node,
-                                 const clang::FieldDecl &link,
-                                 const clang::Stmt *body) const {
+  [[nodiscard]] static bool assignsLink(const clang::VarDecl &node,
+                                        const clang::FieldDecl &link,
+                                        const clang::Stmt *body) {
     bool assigns = false;
     forEachStatement(body, [&](const clang::Stmt *each) {
       const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
@@ -6056,21 +6056,44 @@ private:
     borrow.answers.reset();
   }
 
+  /// RFC 0068 amendment 1: whether `variable`, or the member `view` of a local
+  /// struct, points to an object of an aliased struct: no function of the
+  /// program ends such a borrow. (`by`: what would.)
+  [[nodiscard]] static bool keepsAliased(const clang::VarDecl &variable,
+                                         const Place *view,
+                                         const clang::Stmt *by) {
+    const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(by);
+    return call != nullptr && rowOf(*call).entry == nullptr &&
+           refersToAliased(view != nullptr ? typeAt(*view) : variable.getType(),
+                           variable.getASTContext());
+  }
+
+  /// The same: whether `place` is in what a parameter refers to, which another
+  /// parameter may refer to, too: what is given up there is cleared at once.
+  [[nodiscard]] bool inAliased(const Place &place) const {
+    return place.path.size() > 1 && place.path.front() == StepDeref &&
+           llvm::isa_and_nonnull<clang::ParmVarDecl>(place.root) &&
+           !isOwnerType(place.root->getType()) &&
+           refersToAliased(place.root->getType(), ast);
+  }
+
   /// §5 rule 1: an owner the function names was moved, released or
   /// replaced.
   /// `followed`: it was moved, and what may point into it knows where to.
   static void endBelow(Flow &flow, const Place &place, How how,
                        const clang::Stmt *by, bool followed = false) {
-    eachBorrow(
-        flow, [&](const clang::VarDecl *, const Place *, BorrowState &borrow) {
-          for (const Anchor &anchor : borrow.anchors)
-            if (place.covers(anchor.place) ||
-                (!followed && anchor.below && anchor.place.covers(place)) ||
-                (borrow.walks && place.covers(*borrow.walks))) {
-              endBorrow(borrow, how, by, place);
-              break;
-            }
-        });
+    eachBorrow(flow, [&](const clang::VarDecl *variable, const Place *view,
+                         BorrowState &borrow) {
+      if (keepsAliased(*variable, view, by))
+        return;
+      for (const Anchor &anchor : borrow.anchors)
+        if (place.covers(anchor.place) ||
+            (!followed && anchor.below && anchor.place.covers(place)) ||
+            (borrow.walks && place.covers(*borrow.walks))) {
+          endBorrow(borrow, how, by, place);
+          break;
+        }
+    });
   }
 
   /// Every borrow the flow follows: a borrow local's, and a local struct's
@@ -6504,6 +6527,7 @@ private:
                          BorrowState &borrow) {
       if (llvm::is_contained(located.through, variable) ||
           (view == nullptr && holder == variable) ||
+          keepsAliased(*variable, view, by) ||
           (borrow.from && apart(*borrow.from, located.place)) ||
           (borrow.walks && apart(*borrow.walks, located.place)) ||
           inAnother(flow, borrow, located, element))
@@ -6706,6 +6730,12 @@ private:
         if (x.place.covers(y.place) || y.place.covers(x.place))
           return true;
     return false;
+  }
+
+  /// The type of argument `index`, as it was written.
+  [[nodiscard]] static clang::QualType givenAs(const clang::CallExpr &call,
+                                               unsigned index) {
+    return call.getArg(index)->IgnoreParenImpCasts()->getType();
   }
 
   /// Amendment 73: where a cursor that is given `value`, which is `source`,
@@ -7532,7 +7562,9 @@ private:
                    " if '", calleeName(*call), "' changes no owner",
                    definitionOf(*call) != nullptr
                        ? ""
-                       : ", or WEAVEC_PRESERVES if it releases none");
+                       : ", or WEAVEC_PRESERVES if it releases none",
+                   held->isPointerType() ? aliasedHint(held->getPointeeType())
+                                         : std::string());
     } else if (owner == name) {
       // Amendment 70: the call released the block itself.
       message = "'" + name + "' is used after it was " +
@@ -8788,6 +8820,8 @@ private:
         endUnnamed(flow, located, how, by, expr);
       return;
     }
+    if (inAliased(located.place))
+      checkSlot(expr, by, how);
     if (located.place.path.empty() &&
         insideLocals.contains(located.place.root) &&
         (stateOf(flow, located.place).bits & StateInside) != 0) {
@@ -15542,6 +15576,72 @@ private:
   /// argument `j` is below.
   [[nodiscard]] std::string aliasNote(const clang::CallExpr &call, unsigned i,
                                       unsigned j) const {
+    const clang::QualType given = givenAs(call, j);
+    return overlapNote(call, i, j) +
+           (given->isPointerType() ? aliasedHint(given->getPointeeType()) : "");
+  }
+
+  /// RFC 0068 amendment 1: what else to do about a borrow of a `type` that a
+  /// call ends, or may not be given: where members of other structs refer to
+  /// such objects, as a collected heap's and a tree's do, to say so.
+  [[nodiscard]] std::string aliasedHint(clang::QualType type) const {
+    const auto *record = type->getAsRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr ||
+        !holdsOwners(type) || holdsAliased(type, ast))
+      return "";
+    // (`struct env { struct obj obj; … }`: the header, which all begin with.)
+    llvm::SmallPtrSet<const clang::Decl *, 4> chain;
+    while (record != nullptr && record->getDefinition() != nullptr) {
+      chain.insert(record->getCanonicalDecl());
+      const auto fields = record->getDefinition()->fields();
+      const clang::RecordDecl *first =
+          fields.empty() ? nullptr
+                         : (*fields.begin())->getType()->getAsRecordDecl();
+      if (first == nullptr || first->isUnion() ||
+          !holdsOwners(ast.getCanonicalTagType(first)))
+        break;
+      record = first;
+    }
+    if (record->getIdentifier() == nullptr ||
+        !refersTo(*ast.getTranslationUnitDecl(), chain))
+      return "";
+    return cat("; or, if other objects keep pointers to one, as in a collected "
+               "heap or a tree, declare '",
+               record->getKindName().str(), " WEAVEC_ALIASED ",
+               record->getName().str(),
+               "': no call ends a pointer to one then, and it reads zeros once "
+               "the object was released");
+  }
+
+  /// Whether a struct that `context` defines has a member that is no owner and
+  /// points to one of the `records`.
+  [[nodiscard]] bool
+  refersTo(const clang::DeclContext &context,
+           const llvm::SmallPtrSetImpl<const clang::Decl *> &records) const {
+    return llvm::any_of(context.decls(), [&](const clang::Decl *each) {
+      if (const auto *field = llvm::dyn_cast<clang::FieldDecl>(each)) {
+        clang::QualType type = field->getType();
+        while (const clang::ArrayType *array = ast.getAsArrayType(type))
+          type = array->getElementType();
+        while (type->isPointerType() && isOwnerType(type) &&
+               type->getPointeeType()->isPointerType())
+          type = type->getPointeeType();
+        const clang::RecordDecl *pointee =
+            type->isPointerType() && !isOwnerType(type)
+                ? type->getPointeeType()->getAsRecordDecl()
+                : nullptr;
+        return pointee != nullptr &&
+               records.contains(pointee->getCanonicalDecl());
+      }
+      const auto *record = llvm::dyn_cast<clang::RecordDecl>(each);
+      return record != nullptr &&
+             !sources.isInSystemHeader(record->getLocation()) &&
+             refersTo(*record, records);
+    });
+  }
+
+  [[nodiscard]] std::string overlapNote(const clang::CallExpr &call, unsigned i,
+                                        unsigned j) const {
     const clang::Expr *changed = call.getArg(i);
     const clang::Expr *other = call.getArg(j);
     const std::string callee = calleeName(call);
@@ -15694,6 +15794,29 @@ private:
       return !mayBeWithin(to, types);
     };
     return outside(one, other) && outside(other, one);
+  }
+
+  /// RFC 0068 amendment 1: whether the argument `changed` is a reference to an
+  /// object of an aliased struct that owns, by the types, no `other`: a heap
+  /// that is given with one of its objects.
+  [[nodiscard]] bool besideAliased(const clang::CallExpr &call,
+                                   unsigned changed, unsigned other) const {
+    const clang::QualType to = pointeeGiven(call.getArg(other));
+    if (!refersToAliased(givenAs(call, changed), ast) || to.isNull() ||
+        !to->isRecordType())
+      return false;
+    const clang::QualType pointee = pointeeGiven(call.getArg(changed));
+    std::set<const clang::Type *> types;
+    ownedTypes(pointee, types);
+    for (const clang::QualType whole : wholes(pointee))
+      ownedTypes(whole, types);
+    std::set<const clang::Type *> below;
+    return ownedUnder(pointee, below) &&
+           llvm::all_of(types,
+                        [&](const clang::Type *type) {
+                          return ownedUnder(clang::QualType(type, 0), below);
+                        }) &&
+           !mayBeWithin(to, types);
   }
 
   /// Amendment 167: whether no block that `call`, of a function whose body the
@@ -17184,11 +17307,11 @@ private:
     if (trail == nullptr)
       return {};
     // (Where `prev` is null, `cur` was read from no node's link.)
-    const Behind unknown{.first = Behind::Part::Unknown,
-                         .head = {},
-                         .later = flow.nulls.contains(trail->prior)
-                                      ? Behind::Part::Never
-                                      : Behind::Part::Unknown};
+    Behind unknown{.first = Behind::Part::Unknown,
+                   .head = {},
+                   .later = flow.nulls.contains(trail->prior)
+                                ? Behind::Part::Never
+                                : Behind::Part::Unknown};
     // The node of the link that `at` was read from, if `prev` is that one.
     const auto after = [&](const clang::VarDecl *node) -> Behind {
       const auto before = flow.borrows.find(node);
@@ -18480,6 +18603,8 @@ private:
     }
     checkWhole(flow, from.place, lvalue,
                [&] { return cat("'", text(lvalue), "' is copied"); });
+    if (inAliased(from.place))
+      checkSlot(lvalue, by, how);
     for (const Place &field : fields) {
       const Place owner = below(from.place, field);
       if ((stateOf(flow, owner).bits & StatePending) != 0) {
@@ -18988,8 +19113,8 @@ private:
   }
 
   /// Whether `body` gives `variable` another value, or takes its address.
-  [[nodiscard]] bool assignedIn(const clang::Stmt *body,
-                                const clang::VarDecl &variable) const {
+  [[nodiscard]] static bool assignedIn(const clang::Stmt *body,
+                                       const clang::VarDecl &variable) {
     bool changes = false;
     forEachStatement(body, [&](const clang::Stmt *each) {
       const clang::Expr *changed = nullptr;
@@ -19285,6 +19410,10 @@ private:
             arguments[j].effect == Effect::Realloc || apart ||
             arguments[j].reach.empty() ||
             !overlaps(arguments[i].reach, arguments[j].reach) ||
+            // (RFC 0068 amendment 1: a reference, beside what may change it.)
+            refersToAliased(givenAs(call, static_cast<unsigned>(j)), ast) ||
+            besideAliased(call, static_cast<unsigned>(i),
+                          static_cast<unsigned>(j)) ||
             // (Amendment 155: unless both are the same one.)
             ((readsReference(arguments[i].value) ||
               readsReference(arguments[j].value)) &&
@@ -21465,12 +21594,12 @@ private:
     };
     // `zeroed`: the parameters that it is given the constant 0 for.
     const auto runs = [&](const clang::FunctionDecl *callee,
-                          ZeroArguments zeroed, Origins given) {
+                          ZeroArguments zeroed, const Origins &given) {
       const clang::FunctionDecl *definition = definitionOf(callee);
       unknown(definition == nullptr || seen.size() > 64);
       if (definition == nullptr)
         return;
-      Run run{{definition, zeroed}, std::move(given)};
+      Run run{{definition, zeroed}, given};
       if (seen.insert(run).second) {
         calls.try_emplace(run, by);
         left.push_back(std::move(run));
@@ -21533,7 +21662,7 @@ private:
                callee == nullptr
                    ? 0
                    : zeroArguments(*call, *callee, ast, body, kept),
-               std::move(given));
+               given);
           return;
         }
         for (unsigned i = 0; i < call->getNumArgs(); ++i) {
@@ -21805,7 +21934,7 @@ private:
       above = given->second.above;
     eachBorrow(flow, [&](const clang::VarDecl *variable, const Place *view,
                          BorrowState &borrow) {
-      if (variable == self ||
+      if (variable == self || keepsAliased(*variable, view, &call) ||
           (view == nullptr && llvm::is_contained(above, variable)))
         return;
       for (const Anchor &anchor : borrow.anchors)

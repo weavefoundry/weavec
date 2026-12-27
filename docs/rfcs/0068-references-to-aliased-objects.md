@@ -226,6 +226,46 @@ _Patterns in Safe C++_; the specification, (X3), (X6) and (R2).
 
 None.
 
+## Implementation amendments
+
+1. **In C (§1, §2; RFC 0047 §5).** A garbage-collected heap in C owns its
+   objects by a list, and everything else refers to them: `struct env *scope =
+   make_env(h, outer);`. The rules took `scope` for a borrow below `h`, so that
+   `define(h, scope, name, value)` was `call-alias`, and `scope` was
+   `stale-borrow` after any call given `h`. Where the functions were in other
+   files, and the types showed no more, the same program was accepted. RFC 0047
+   left `WEAVEC_ALIASED` out of C because a change through a reference was
+   `owner-path` there; since RFC 0062 it is not.
+
+   `struct WEAVEC_ALIASED obj { … }` says of a struct what it says of a class. A
+   struct that has one as a member, such as the `struct env { struct obj obj;
+   … }` of an interpreter, is one too. Then, in Safe C:
+
+   - the block of such an object always waits for a sweep (§1);
+   - a local or a parameter that points to one is a reference: no call of a
+     function of the program ends it. What the function itself releases by
+     `free` it does not use afterwards, as before;
+   - one may be passed beside what the callee changes; and what may change
+     something through one may be passed beside an object that, by the types,
+     none of the blocks it owns can hold, such as the heap;
+   - what is borrowed _through_ one (`s = o->name;`) ends as before where the
+     function sees the change. Two parameters may refer to one object now, which
+     a function took to be apart. A change through the other is one that no rule
+     follows, and RFC 0062 §2 applies: the type of the borrow is held for the
+     call, so that its block is not reused. A caller holds what it borrowed
+     through one, too;
+   - an owner in what a parameter refers to is cleared in the statement after it
+     was given up, as one behind any reference is (`owner-slot`).
+
+   A parameter that is kept says `WEAVEC_ESCAPES`, as every other does in C: it
+   is what tells a caller to place a local.
+
+   The notes of `stale-borrow` and `call-alias` propose it where members of other
+   structs refer to such objects. It is not a fix that is written: a struct that
+   says so gives up errors that the rules would find, for zeros that the program
+   reads. Tests: `test/Safe/aliased-structs.c`, `test/Guards/aliased-structs.c`,
+   `test/Guards/aliased-heap.c`.
+
 ## Measured gates
 
 - The TinyXML trial's repros of errors for correct code: all twelve are

@@ -3847,6 +3847,23 @@ void put_again(struct longs *v) {
 
 Give it a copy: `long x = v->items[0]; longs_put(v, &x);`. If the function is in the same file, the compiler sees what it releases, and the rest is accepted. If it is in another and releases nothing of `*v`, declare the parameter `WEAVEC_PRESERVES`.
 
+Objects that the whole program refers to, such as the objects of an interpreter's heap, are `WEAVEC_ALIASED`. A call may be given one together with the heap that owns it, and does not end the pointer:
+
+```c accepted
+struct WEAVEC_ALIASED obj { int kind; struct obj *WEAVEC_OWNED next; };
+struct env { struct obj obj; struct env *outer; int value; };
+struct heap { struct obj *WEAVEC_OWNED objects; };
+void define(struct heap *h, struct env *scope, int value); // may collect
+struct env *make_env(struct heap *h);
+void two(struct heap *h) {
+  struct env *scope = make_env(h);
+  define(h, scope, 1);
+  define(h, scope, 2);
+}
+```
+
+An object that was freed anyway reads as zeros, and the checked build stops there.
+
 A function in the same file that only compares the other pointer, or stores it in a member, does not read through it, and is given both:
 
 ```c accepted

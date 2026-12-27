@@ -1,6 +1,7 @@
 // RFC 0050 amendment 15: `std::format` compares its format with the types of
 // its arguments when the program is compiled; what is left is that a string it
 // is given ends, which is checked where safe code gives it.
+// REQUIRES: cxx-format
 // RUN: %weavec_cxx -std=c++20 -O1 -g -w -fweavec-safe %s -o %t
 // RUN: %t fine | FileCheck %s --check-prefix=FINE
 // RUN: not --crash %t open 2>&1 | FileCheck %s --check-prefix=OPEN

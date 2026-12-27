@@ -1239,11 +1239,25 @@ static bool rawStorage(clang::QualType type, const clang::ASTContext &ast,
 /// RFC 0068 §1: an object of `type` is of an aliased class, or has one in its
 /// bytes: as a base, a member, an element, or in the raw storage of a class of
 /// the library, whose arguments then name it (a list's node, the block of a
-/// `std::make_shared`).
-static bool holdsAliased(clang::QualType type, const clang::ASTContext &ast,
-                         unsigned depth = 0) {
+/// `std::make_shared`). In C (amendment 1): of such a struct, or has one in it.
+bool holdsAliased(clang::QualType type, const clang::ASTContext &ast,
+                  unsigned depth) {
   while (const clang::ArrayType *array = ast.getAsArrayType(type))
     type = array->getElementType();
+  if (!ast.getLangOpts().CPlusPlus) {
+    const clang::RecordDecl *plain = type->getAsRecordDecl();
+    return plain != nullptr && depth <= 16 &&
+           (llvm::any_of(plain->redecls(),
+                         [](const clang::TagDecl *each) {
+                           return hasAnnotateAttr(*each, AliasedAnnotation);
+                         }) ||
+            (plain->getDefinition() != nullptr &&
+             llvm::any_of(plain->getDefinition()->fields(),
+                          [&](const clang::FieldDecl *field) {
+                            return holdsAliased(field->getType(), ast,
+                                                depth + 1);
+                          })));
+  }
   const clang::CXXRecordDecl *record =
       type->isReferenceType() ? nullptr : type->getAsCXXRecordDecl();
   if (record != nullptr)
@@ -1277,6 +1291,11 @@ static bool holdsAliased(clang::QualType type, const clang::ASTContext &ast,
   });
 }
 
+bool refersToAliased(clang::QualType type, const clang::ASTContext &ast) {
+  return !type.isNull() && type->isPointerType() &&
+         holdsAliased(type->getPointeeType(), ast);
+}
+
 std::string TypeLayouts::layoutOf(clang::QualType type) {
   type = type.getCanonicalType().getUnqualifiedType();
   // An array's layout is its element's: a block holds an array of its type.
@@ -1293,7 +1312,7 @@ std::string TypeLayouts::layoutOf(clang::QualType type) {
   layout.size =
       static_cast<std::uint64_t>(ast.getTypeSizeInChars(type).getQuantity());
   layout.display = type.getAsString(ast.getPrintingPolicy());
-  if (ast.getLangOpts().CPlusPlus && holdsAliased(type, ast))
+  if (holdsAliased(type, ast))
     layout.holds = TypeSet::All;
   else if (ast.getLangOpts().CPlusPlus)
     layout.holds = TypeSet::All ^ TypeSet::HoldsAliased;

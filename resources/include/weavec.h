@@ -255,7 +255,7 @@
  */
 #define WEAVEC_SENDS WEAVEC_TYPE_ANNOTATE_("weavec.sends")
 /**
- * C++ only (RFC 0047 §5). After `class` or `struct` in a class definition
+ * RFC 0047 §5. After `class` or `struct` in a definition
  * (`class WEAVEC_ALIASED Env { ... };`): objects of the class, and of the
  * classes derived from it, are changed through pointers other objects keep
  * and through std::shared_ptr. A pointer or a reference to one is kept and
@@ -264,6 +264,10 @@
  * of another that may be the same; one that a call reaches through a pointer
  * of its own is not followed: the checked build finds it. Such a class owns no
  * std::variant, std::any or std::function, and is held in none.
+ *
+ * In C (RFC 0068, amendment 1) it says so of a struct, and of those that have
+ * one as a member: `struct WEAVEC_ALIASED obj { ... };` for what the objects of
+ * a collected heap begin with, which one list owns and all else refers to.
  */
 #define WEAVEC_ALIASED WEAVEC_ANNOTATE_("weavec.aliased")
 

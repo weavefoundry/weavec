@@ -1,6 +1,7 @@
 // RFC 0050 amendments 14 and 15: a string's own text needs no search for its
 // end, and what `std::format` is made of runs as trusted copies, its virtual
 // functions too.
+// REQUIRES: cxx-format
 // RUN: %weavec_cxx -std=c++20 -O2 -w -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s
 // RUN: %weavec_cxx -std=c++20 -O2 -w -fweavec-safe -fweavec-checks=verify -S -emit-llvm %s -o - | FileCheck %s --check-prefix=VERIFY
 #include <cstring>

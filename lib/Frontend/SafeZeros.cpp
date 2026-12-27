@@ -223,12 +223,20 @@ private:
         binary.getLHS()->getType()->isUnsignedIntegerOrEnumerationType();
     if (left && right && left->getBitWidth() == right->getBitWidth() &&
         left->isUnsigned() == right->isUnsigned())
-      return clang::BinaryOperator::isEqualityOp(binary.getOpcode())
-                 ? (*left == *right) == (binary.getOpcode() == clang::BO_EQ)
-                 : (binary.getOpcode() == clang::BO_LT   ? *left < *right
-                    : binary.getOpcode() == clang::BO_LE ? *left <= *right
-                    : binary.getOpcode() == clang::BO_GT ? *left > *right
-                                                         : *left >= *right);
+      switch (binary.getOpcode()) {
+      case clang::BO_EQ:
+        return *left == *right;
+      case clang::BO_NE:
+        return *left != *right;
+      case clang::BO_LT:
+        return *left < *right;
+      case clang::BO_LE:
+        return *left <= *right;
+      case clang::BO_GT:
+        return *left > *right;
+      default:
+        return *left >= *right;
+      }
     // (Nothing is less than 0 of an unsigned type.)
     if (!natural)
       return std::nullopt;

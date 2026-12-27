@@ -1,6 +1,7 @@
 // RFC 0053 amendment 120: what a `std::formatter` of the program is given is a
 // context that the library makes for the call: what it returns of it is the
 // library's, and the context keeps nothing of what is formatted.
+// REQUIRES: cxx-format
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 // RUN: %weavec_cxx -std=c++20 -O1 -w -fweavec-safe -DRUN %s -o %t
 // RUN: %t | FileCheck %s

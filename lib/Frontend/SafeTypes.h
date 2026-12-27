@@ -97,6 +97,16 @@ taggedBy(const clang::FieldDecl &field);
                                        const clang::ASTContext &ast,
                                        llvm::StringRef tag);
 
+/// RFC 0068 §1: whether an object of `type` is of an aliased class or struct,
+/// or holds one by value.
+[[nodiscard]] bool holdsAliased(clang::QualType type,
+                                const clang::ASTContext &ast,
+                                unsigned depth = 0);
+/// RFC 0068 amendment 1: whether `type` is a pointer of C to such an object: a
+/// reference, wherever it is held.
+[[nodiscard]] bool refersToAliased(clang::QualType type,
+                                   const clang::ASTContext &ast);
+
 /// §2.1: a conversion a safe function makes as a check.
 struct Conversion {
   enum class Form : std::uint8_t {

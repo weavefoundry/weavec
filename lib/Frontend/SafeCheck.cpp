@@ -1752,13 +1752,6 @@ public:
   /// expands to one (their counts are not used at run time, amendment 1,
   /// but a bound that names nothing is a mistake).
   void checkRecord(const clang::RecordDecl &record) {
-    if (!ast.getLangOpts().CPlusPlus &&
-        hasAnnotateAttr(record, AliasedAnnotation))
-      report(record.getLocation(), rule::BadAnnotation,
-             "WEAVEC_ALIASED is Safe C++'s, for a class changed through "
-             "pointers other objects keep; C has none",
-             "remove it; Safe C changes what a struct owns only from its "
-             "owner");
     if (!ast.getLangOpts().CPlusPlus)
       checkCount(record);
     for (const clang::FieldDecl *field : record.fields())

@@ -123,3 +123,17 @@ libcxx = libcxx_version()
 config.available_features.add("libstdcxx" if libcxx is None else "libcxx")
 if libcxx is not None and libcxx < 200000:
     config.available_features.add("libcxx-before-20")
+
+
+# GCC 12's libstdc++ (Ubuntu 22.04's) has no <format>.
+def has_header(name):
+    probe = f"#if !__has_include(<{name}>)\n#error none\n#endif\n"
+    return subprocess.run(
+        [os.path.join(config.weavec_tools_dir, "weavec-c++"), "-std=c++20", "-fsyntax-only",
+         "-x", "c++", "-"],
+        input=probe, capture_output=True, text=True, check=False,
+    ).returncode == 0
+
+
+if has_header("format"):
+    config.available_features.add("cxx-format")

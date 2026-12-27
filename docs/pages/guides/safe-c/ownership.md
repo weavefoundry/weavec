@@ -817,6 +817,46 @@ int key_after(struct tree *t, struct node *x) {
 - Between `x->right = y->left;` and `y->left = x;`, two owners name one block. No other function may be called there, and every path must reach the second assignment.
 - `x` is still good after `rotate_left(t, x)`. The compiler reads the bodies in the file and sees that this one moves blocks and frees none. For a function in another file it assumes the opposite, unless the declaration says [`WEAVEC_PRESERVES`](#what-a-call-may-free).
 
+### A collected heap
+
+In an interpreter, one list owns every object, and the collector frees those that nothing reaches. All other pointers only refer. Say so on the struct that every object begins with:
+
+```c accepted
+struct WEAVEC_ALIASED obj { int kind; bool marked; struct obj *WEAVEC_OWNED next; };
+struct env { struct obj obj; struct env *outer; int value; };
+struct heap { struct obj *WEAVEC_OWNED objects; struct obj *roots[64]; size_t top; };
+
+void collect(struct heap *h); // frees what is not reached from the roots
+
+struct env *make_env(struct heap *h, struct env *WEAVEC_ESCAPES outer) {
+  collect(h);
+  struct env *e = calloc(1, sizeof *e);
+  if (!e)
+    abort();
+  e->outer = outer;
+  e->obj.next = h->objects;
+  h->objects = &e->obj;
+  return e;
+}
+
+int nested(struct heap *h, struct env *WEAVEC_ESCAPES scope) {
+  struct env *inner = make_env(h, scope); // may collect
+  inner->value = scope->value + 1;        // 'scope' is still good for the rules
+  return inner->value;
+}
+```
+
+- `struct env` contains a `struct obj`, so it needs no annotation of its own.
+- Without it, `scope` and `inner` are borrows of what `h` owns: a call that may collect ends them, and `make_env(h, inner)` is a [`call-alias`](/reference/rules/call-alias/) error, whose note proposes the annotation.
+- A function that stores one says `WEAVEC_ESCAPES`, as for any pointer. `weavec fix` writes it.
+- You now have to root what you still need, as in any interpreter with a collector. An object that was freed too early reads as zeros. Its memory is not reused while a pointer to it exists. The checked build stops at such a read with `heap-use-after-free`.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% has `WEAVEC_ALIASED` in C++ only.
+
+<!-- /since -->
+
 ## Objects that live together
 
 <!-- since 0.26.0 -->
