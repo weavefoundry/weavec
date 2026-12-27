@@ -1289,12 +1289,88 @@ struct FixPlanner::Impl {
     return found;
   }
 
+  /// Whether `function` changes the parameter or local named `name`, or steps
+  /// it.
+  static bool changes(const clang::FunctionDecl *function, llvm::StringRef name,
+                      bool steps = false) {
+    bool found = false;
+    const auto visit = [&](const clang::Stmt *statement, const auto &self) {
+      if (statement == nullptr || found)
+        return;
+      const clang::Expr *changed = nullptr;
+      if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(statement);
+          op != nullptr && op->isIncrementDecrementOp())
+        changed = op->getSubExpr();
+      else if (const auto *assign =
+                   llvm::dyn_cast<clang::BinaryOperator>(statement);
+               assign != nullptr && (steps ? assign->isCompoundAssignmentOp()
+                                           : assign->isAssignmentOp()))
+        changed = assign->getLHS();
+      const auto *named = changed == nullptr
+                              ? nullptr
+                              : llvm::dyn_cast<clang::DeclRefExpr>(
+                                    changed->IgnoreParenImpCasts());
+      found = named != nullptr && named->getDecl()->getDeclName().isIdentifier()
+                  ? named->getDecl()->getName() == name
+                  : false;
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    visit(function->getBody(), visit);
+    return found;
+  }
+
+  /// What a cursor into `target` says (a local that steps, or starts beyond
+  /// its first element, or a parameter that steps): what a call reads there is
+  /// a part, unless its count goes down as the cursor goes on. And a count of
+  /// bytes, seen through a pointer to them, is the size of a `void *`.
+  void useOf(const clang::Expr *expression, const clang::Decl *target,
+             const clang::FunctionDecl *function, bool pure, bool cursor,
+             Evidence &found) {
+    const std::size_t before = found.clues.size();
+    use(expression, target, function, pure, found);
+    const auto counted = [](const Clue &clue) {
+      return clue.fact.kind == "counted_by" || clue.fact.kind == "sized_by";
+    };
+    if (cursor) {
+      found.other = true;
+      const auto isPart = [&](const Clue &clue) {
+        return counted(clue) && !changes(function, clue.fact.name);
+      };
+      found.clues.erase(std::remove_if(found.clues.begin() +
+                                           static_cast<std::ptrdiff_t>(before),
+                                       found.clues.end(), isPart),
+                        found.clues.end());
+    }
+    const auto *value = llvm::dyn_cast<clang::ValueDecl>(target);
+    if (value == nullptr || !value->getType()->isVoidPointerType() ||
+        !expression->getType()->isPointerType() ||
+        expression->getType()->isVoidPointerType())
+      return;
+    const clang::QualType element = expression->getType()->getPointeeType();
+    const bool bytes =
+        !element->isIncompleteType() && ast.getTypeSizeInChars(element).isOne();
+    for (std::size_t i = before; i < found.clues.size();) {
+      Clue &clue = found.clues[i];
+      if (bytes && clue.fact.kind == "counted_by")
+        clue.fact.kind = "sized_by";
+      if (clue.fact.kind == "counted_by")
+        found.clues.erase(found.clues.begin() + static_cast<std::ptrdiff_t>(i));
+      else
+        ++i;
+    }
+  }
+
   Evidence gather(const clang::Decl *target) {
     index();
     Evidence found;
     const auto each = [&](const clang::FunctionDecl *function,
                           const clang::Expr *expression) {
-      use(expression, target, function, true, found);
+      const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(target);
+      useOf(expression, target, function, true,
+            parameter != nullptr &&
+                changes(function, parameter->getName(), true),
+            found);
     };
     if (llvm::isa<clang::FunctionDecl>(target)) {
       // A result: what each definition returns (E6).
@@ -1314,7 +1390,8 @@ struct FixPlanner::Impl {
       for (const auto &[local, pure] : aliases(each2.function, target))
         for (const Use &aliased : uses.lookup(pattern(local)))
           if (aliased.function == each2.function)
-            use(aliased.expression, target, each2.function, pure, found);
+            useOf(aliased.expression, target, each2.function, pure, !pure,
+                  found);
     }
     return found;
   }
@@ -3645,6 +3722,23 @@ struct FixPlanner::Impl {
     return literals->given.contains(declaration.getCanonicalDecl());
   }
 
+  /// Amendment 39: `released` is a pointer to `const` in a struct that the
+  /// function was given by value: such a struct is as well a view.
+  static bool viewReleased(const clang::Expr *released,
+                           const clang::Decl &declaration,
+                           clang::QualType type) {
+    const auto *member =
+        released == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::MemberExpr>(released->IgnoreParenCasts());
+    return member != nullptr && !member->isArrow() &&
+           type->getPointeeType().isConstQualified() &&
+           member->getMemberDecl()->getCanonicalDecl() ==
+               declaration.getCanonicalDecl() &&
+           llvm::isa_and_nonnull<clang::ParmVarDecl>(
+               variableOf(member->getBase()));
+  }
+
   /// §2: WEAVEC_OWNED on what a block that is released, returned or stored
   /// in an owner comes from.
   std::vector<Planned> owned(const Want &want,
@@ -3751,6 +3845,15 @@ struct FixPlanner::Impl {
       else if (want.expression != nullptr && !want.expression->isPRValue())
         why = "a block with no other owner is stored in it";
       subjects.push_back(key(owner.declaration));
+      if (viewReleased(want.expression, *owner.declaration, type)) {
+        planned.push_back(choice(
+            owner.declaration, "owned", "owned",
+            "declare '" + nameOf(owner.declaration) +
+                "' 'WEAVEC_OWNED' if each such struct owns its block, or "
+                "release the block through its owner, if the struct is a "
+                "view of it"));
+        continue;
+      }
       if (auto each =
               plan(owner.declaration,
                    {.kind = "owned",

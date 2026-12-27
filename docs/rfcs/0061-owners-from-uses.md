@@ -558,6 +558,24 @@ written by hand.
     `a[i] == x` found it in an array, the fix is `a[i] = NULL;` before the
     release, which is certain. Tests `test/Convert/array-list.c`,
     `test/Safe/fix-ownership.c` and `test/Driver/safe-fix-elements.c`.
+39. **Three fixes that changed what the program does (§2, §4).** From the
+    conversion of a key-value store:
+    - A count that a call has at a *cursor* counts what is left there. A
+      cursor is a parameter that steps, or a local that steps or starts beyond
+      the first element. After `p = page + 16;`, `memcpy(to, p, 8);` made `page`
+      `WEAVEC_COUNTED_BY(8)`, and the program stopped at the first call. Such a
+      count is evidence only if the function changes it as the cursor goes on
+      (`at += n; left -= n;`). And a count of bytes seen through `char *p =
+      data;` is a `WEAVEC_SIZED_BY` of the `void *data`.
+    - `static void free_slice(struct slice s) { free((void *)s.data); }` made
+      `data` an owner in every `struct slice`, most of which are views. A
+      pointer to `const` in a struct that is given by value is a choice now.
+    - `compare(key_at(mid), key);` in a loop, where `compare` takes the owners
+      of its arguments, was followed by `key.data = NULL;`: the next turn
+      compared null. Null is written after a call only if the loop does not come
+      back to it with the same place.
+
+    Test `test/Driver/safe-fix-not-meant.c`.
 
 ## Measured gates
 
