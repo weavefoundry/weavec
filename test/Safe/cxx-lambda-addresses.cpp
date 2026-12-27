@@ -166,7 +166,7 @@ int ended7(std::vector<User> v) {
   auto set = [&] { q->name = "x"; };
   get();
   set();
-  return (int)n.size(); // expected-error {{'n' was taken from 'v' before the call of 'get', which changes 'v' [weavec-safe:stale-borrow]}}
+  return (int)n.size(); // expected-error {{'n' was taken from 'v' before the call of 'set', which changes 'v' [weavec-safe:stale-borrow]}}
 }
 
 int ended8(std::vector<User> v) {
@@ -335,7 +335,7 @@ int pointer1(std::vector<User> v) {
   };
   get();
   q->name = "x";
-  return (int)n.size(); // expected-error {{'n' was taken from 'v' before the call of 'get', which changes 'v' [weavec-safe:stale-borrow]}}
+  return (int)n.size(); // expected-error {{'n' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
 }
 
 int pointer2(std::vector<User> v) {
@@ -344,7 +344,7 @@ int pointer2(std::vector<User> v) {
   auto get = [&] { q = &v[0]; };
   get();
   q->name = "x";
-  return (int)n.size(); // expected-error {{'n' was taken from 'v' before the call of 'get', which changes 'v' [weavec-safe:stale-borrow]}}
+  return (int)n.size(); // expected-error {{'n' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
 }
 
 int pointer3(std::vector<User> v) {
@@ -362,7 +362,7 @@ int pointer4(std::vector<User> v) {
   auto set = [&] { q->name = "x"; };
   get();
   set();
-  return (int)n.size(); // expected-error {{'n' was taken from 'v' before the call of 'get', which changes 'v' [weavec-safe:stale-borrow]}}
+  return (int)n.size(); // expected-error {{'n' was taken from 'v' before the call of 'set', which changes 'v' [weavec-safe:stale-borrow]}}
 }
 
 int pointer5(std::vector<User> v) {

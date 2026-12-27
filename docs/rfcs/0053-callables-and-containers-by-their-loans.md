@@ -2104,6 +2104,30 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      `operator<<` returns to be changed is not what it was given as `const`. And
      `std::as_const` changes nothing. Test
      `test/Safe/cxx-callbacks-beside-members.cpp`.
+132. **What a rope in Safe C++ was refused.** (2026-12-27) A text rope, a B-tree
+     whose nodes say `WEAVEC_ALIASED`, was written in Safe C++ from its
+     description. Of 34 errors 19 were false, from four causes, each of which
+     other programs have too. An element that is moved from another (`kids[i] =
+     std::move(kids[i + 1])`) is another place, seen through the `std::move`. A
+     call whose body the unit has, and whose facts say that its result holds
+     nothing it was given, gives nothing: a result behind a base class
+     (`std::unique_ptr<Base>`) was of every argument. It is of one still that
+     may carry a borrow where no type shows it: a polymorphic object, an erased
+     one, a callable with such a capture. A container of objects that a
+     constructor of the program made is changed by adding one, and what the
+     elements refer to is not (`views.push_back(View(root))`), unless a copy, a
+     move or the end of an element runs code of the program, or the constructor
+     is given something it may change (`rows.emplace_back(table)`). And a loop
+     over pointers, in braces, in a named `std::initializer_list`, a
+     `std::array` or a local array, iterates the pointers: a change of what one
+     of them points to does not end it. The pointers in a local array are
+     followed for that, so that what is read through one (`v[0]->data()`) is a
+     borrow of the object it was made from; that was a use after free which no
+     error told. An array that the function names otherwise than to index or
+     iterate it may have been given other pointers, and its elements are
+     references as before. Tests `test/Safe/cxx-moved-children.cpp`,
+     `cxx-callback-results.cpp`, `cxx-views-pushed.cpp`,
+     `cxx-loops-over-pointers.cpp`, `cxx-pointer-arrays.cpp`.
 
 ## Measured gates
 

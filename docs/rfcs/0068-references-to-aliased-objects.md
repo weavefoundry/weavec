@@ -297,6 +297,20 @@ None.
    the iterator, which refers to the node and does not own it. A node that also
    has a `std::string_view` borrows what that is into. Tests
    `test/Safe/cxx-aliased-owners.cpp`, `cxx-aliased-events.cpp`.
+4. **What a shared pointer leads to, and calls on the way (§3).** (2026-12-27)
+   The rule D3 ended a borrow into what an aliased object owns at a change
+   through another reference. An object that a `std::shared_ptr` led to was not
+   taken for one, so that `const std::string &s = a->names[0];
+   b->names.clear();` with two shared pointers to one node was accepted, and
+   read what was freed. It is now, however the shared pointer was reached: a
+   local, a member, an element, `weak_ptr::lock()`. The object it leads to stays
+   while the pointer does, so changing the list that a shared pointer was found
+   in ends nothing. What a member function of an aliased object returns, and an
+   element or a part of one, are known to be of it. In the other direction, a
+   walk that calls back (`walk(root, [&](Node &n) { n.rename(…); })`) is
+   accepted if the function that walks holds nothing across the call that the
+   callback may change. Tests `test/Safe/cxx-aliased-shared.cpp`,
+   `cxx-accessor-changes.cpp`, `cxx-aliased-callbacks.cpp`.
 
 ## Measured gates
 
