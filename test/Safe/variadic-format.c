@@ -114,7 +114,8 @@ PRINTF(1, 2) static void twice(FORMAT format, ...) {
 }
 PRINTF(2, 3) static void maybe(int n, FORMAT format, ...) {
   va_list args;
-  if (n > 0)
+  // (Clang says so too where a 'va_list' is no array: on arm64.)
+  if (n > 0) // expected-error 0-1 {{variable 'args' is used uninitialized whenever 'if' condition is false}}
     va_start(args, format);
   vprintf(format, args); // expected-error {{'args' may not be started where it is read [weavec-safe:variadic]}}
   va_end(args);
