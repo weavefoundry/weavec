@@ -1342,7 +1342,7 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "nullable" || clause == "deferred" ||
                clause == "consumes" || clause == "cut" || clause == "values" ||
                clause == "texts" || clause == "formats" ||
-               clause == "context") {
+               clause == "context" || clause == "alternatives") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);

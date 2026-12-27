@@ -691,6 +691,7 @@ Most of what Rust says in types, Safe C++ says with the standard library:
 | `mem::take(&mut x)`                       | `std::exchange(x, {})`                                                                                              |
 | `&T`, `&mut T`                            | `const T &`, `T &`                                                                                                  |
 | `&str`, `&[T]`                            | `std::string_view`, `std::span<const T>`                                                                            |
+| `Cow<'a, str>`                            | `std::variant<std::string_view, std::string>`, or a struct of the two                                               |
 | A struct with a lifetime                  | A class with a view or a reference member                                                                           |
 | Use of a moved value                      | [`owner-moved`](/reference/rules/owner-moved/)                                                                      |
 | Cannot borrow as mutable                  | [`stale-borrow`](/reference/rules/stale-borrow/), at the later use, or [`call-alias`](/reference/rules/call-alias/) |

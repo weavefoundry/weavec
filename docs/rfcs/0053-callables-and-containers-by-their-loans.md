@@ -2204,6 +2204,91 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      `entries_.erase(first)` is given is one the container has: nothing is
      stored there. Tests `test/Safe/cxx-lent-callbacks.cpp`,
      `cxx-erase-callables.cpp`.
+140. **A value that is a view or an owner.** Found by porting a Markdown parser
+     from Rust, whose text is a `Cow<str>`: a member function that returned
+     `struct Cow { std::string_view text; std::string own; }`, made from a text
+     that the object only refers to, returned a borrow of the object, for a
+     `Cow` can own what the object owns. What the value of a class that a member
+     function returns borrows is now read from its body, as what a view borrows
+     is (amendment 51): of what the views in the object point to, or of the
+     parts of the object that the body names. Not where the body is not in the
+     unit, nor of a value that holds a callable, a polymorphic or an aliased
+     object, nor of an object that may keep views of itself (amendment 84). A
+     function with `&&` that returns by value (`std::move(parser).finish()`)
+     gives nothing of its object, which its caller gives up: its body is checked
+     for it (`escape`: "what is returned points into 'source_', which the caller
+     of a function with '&&' gives up"). Test:
+     `test/Safe/cxx-view-or-owner.cpp`.
+141. **A helper of the same object.** A call of a member function on `this`
+     whose class has a member that changes what it refers to
+     (`std::vector<std::string> &out_`) ended each borrow of what the object
+     refers to, by the types of all members, even where the body shows that the
+     function changes only `out_`. The facts of a body now say through which
+     members it changes what they refer to, and only what those lead to ends.
+     Test: `test/Safe/cxx-members-joined.cpp`.
+142. **Which alternative of a variant.** Clang marks `std::variant` as an owner,
+     and the rules took one made from a string to own the characters, or to view
+     them, by the marks alone. The table now says that a class holds one of its
+     arguments (`alternatives`), and which one a value becomes is asked as the
+     standard asks it: the one that `std::in_place_type`, `std::in_place_index`
+     or `emplace` names, or the one that the converting constructor or
+     assignment chooses. `Text(std::move(s))` with `using Text =
+     std::variant<std::string_view, std::string>` owns its characters;
+     `Text(std::in_place_type<std::string_view>, s)` is a view of `s`, which was
+     accepted where `s` ended. Test: `test/Safe/cxx-variant-alternatives.cpp`.
+143. **What the views in an object point to is not in the object.** A view
+     copied out of a parameter's object (`auto word = item.word; item.grow();`)
+     ended with each change of the object, for a caller could give an object
+     whose view points into itself: a local may hold one, a member may not (§7).
+     A function now takes the two to be apart, and the caller answers for it: a
+     local that holds a borrow of a part of itself, or that leads to a local
+     that does, is not given to a function of the program that may change it,
+     nor changed by a lambda while it does (`call-alias`: "'item' holds a borrow
+     of 'item.name', a part of itself, and 'use' may change it"). Such a borrow
+     is now also kept where it is stored in an element of a container or an
+     array and is of another one, so that a change ends it. In the same way the
+     members of a struct that a function is given are apart, views as well as
+     references (amendment 107): `context.out += "x"` leaves what was read from
+     `context.text`, and the caller is not to give a struct of which one member
+     may change what another points into (`Context{out, out}`), however the
+     struct was filled. An assignment to the only member of a local that can
+     hold a borrow replaces what the local held. Not taken apart: an object of a
+     class that may keep views of itself (amendment 84) or has a part that may,
+     aliased objects, positions in lists and trees, callables, and what a
+     function that is not seen returns. Tests:
+     `test/Safe/cxx-points-into-itself.cpp`, `cxx-context-members.cpp`.
+144. **Members that the class joins.** `current_ = Token{reader_.line()};`
+     stores in one member a view of what another refers to. A function of the
+     class that held `current_.text` and changed the reader through `reader_`
+     was accepted, unless it called a member function to do it. Which members
+     the views in a member point into is now read from the functions of the unit
+     that store something in an object of the class, its own and those that are
+     given one by reference: a change through `reader_` ends borrows of what
+     `current_` views if one of them joins the two, and leaves them if none
+     does. A function whose body another file has is taken to join none (X-A2).
+     Tests: `test/Safe/cxx-members-joined.cpp`, `cxx-context-members.cpp`.
+145. **A parameter that is only lent (amendments 108 and 129).**
+     `std::unique_ptr<Document> parse(std::string source, const Extensions
+     &extensions = {});`, whose document has views of its own text, was taken to
+     return a borrow of the extensions, by the types, and nothing could be
+     written that says otherwise: Rust's types say it by the lifetimes.
+     `WEAVEC_BORROWED` may now stand on a reference too (`const Extensions
+     &WEAVEC_BORROWED extensions`), and says the same of it as of a view passed
+     by value: nothing of it outlives the call, in the result either. The body
+     is checked, that of each override too (`escape`: "a borrow of
+     'extensions.name' is returned, and its function says that it is only
+     lent"). On a parameter whose class is aliased it says what it said
+     (amendment 116). An annotation that is Safe C's (`WEAVEC_PRESERVES`,
+     `WEAVEC_OWNED`) is `bad-annotation` on a reference, and on a function that
+     this unit only declares and calls, as it is where one is defined: it was
+     accepted there and said nothing. Test: `test/Safe/cxx-lent-references.cpp`.
+146. **What a local lambda is given.** A member function that hands its
+     `std::string_view` parameter to a lambda of its own (`const auto add =
+     [this](std::string_view part) { out_ += part; };`) was taken to keep it in
+     the object, if the object refers to anything that could hold a view. The
+     lambda's body says what it stores, and where; a member that is an object of
+     the library and holds no view keeps none. Test:
+     `test/Safe/cxx-lambda-given-views.cpp`.
 
 ## Measured gates
 

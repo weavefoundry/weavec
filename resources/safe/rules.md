@@ -1542,7 +1542,17 @@ public:
 void add(Names &names, int id) { names.intern(std::to_string(id)); }
 ```
 
-The body of `intern` is checked for it.
+The body of `intern` is checked for it. The annotation also says that the result points nowhere into `name`, so it stands on a reference too. Without it, a caller has to take the document below for one that views the options:
+
+```cpp accepted
+struct Options { std::string name; };
+struct Document { std::string source; std::vector<std::string_view> lines; };
+std::unique_ptr<Document> parse(std::string source, const Options &WEAVEC_BORROWED options);
+std::size_t count() {
+  const auto document = parse("two\nlines", Options{"plain"});
+  return document->lines.size();  // the options are gone, and it needs none
+}
+```
 
 #### Functions that keep nothing of their object
 
@@ -4093,6 +4103,32 @@ void repeat_first(std::vector<std::string> &v) {
 ```
 
 A class whose constructor binds two reference members is the same.
+
+#### An object that holds a view of itself
+
+A function that is given an object takes the views in it to point elsewhere: it may change `item.name` and go on with what it read from `item.word`. So an object whose view points into itself is not given to one that may change it:
+
+```cpp rejected
+struct Item { std::string name; std::string_view word; };
+void rename(Item &item);
+void first_word() {
+  Item item{"two words", ""};
+  item.word = std::string_view(item.name).substr(0, 3);
+  rename(item);
+}
+```
+
+```cpp accepted
+struct Item { std::string name; std::size_t word = 0; };  // the word's length
+void rename(Item &item);
+void first_word() {
+  Item item{"two words"};
+  item.word = 3;
+  rename(item);
+}
+```
+
+The same goes for a struct with a text and an output, `Context{out, out}`, when the text is in the output. Copy the text first.
 
 #### An object beside what it refers to
 

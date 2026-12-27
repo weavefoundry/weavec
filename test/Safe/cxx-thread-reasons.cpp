@@ -2,12 +2,16 @@
 // member that is the cause, and why, however deep it lies; and a value beside a
 // lock is not advised to be a `weavec::cell`, which is for one thread.
 // RUN: not %weavec_cxx -std=c++20 %cxx_threads -fsyntax-only -fweavec-safe -w -ferror-limit=0 %s 2>&1 | FileCheck %s
+#include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 #include <weavec.h>
 class Command {
 public:
@@ -66,3 +70,35 @@ void count() {
 // CHECK: error: '*seen' is reached through a 'std::shared_ptr'
 // CHECK-NOT: weavec::cell
 // CHECK: note: put 'std::map<std::string, int>' and the 'std::mutex' in one class, whose member functions take the lock
+
+// Amendment 52: a member that holds callables, and what a lambda captured that
+// a pool's template puts in a task.
+class Hooks {
+public:
+  explicit Hooks(std::vector<std::function<int(int)>> all) : all_(std::move(all)) {}
+  int run(int x) const { return all_.empty() ? x : all_[0](x); }
+private:
+  const std::vector<std::function<int(int)>> all_;
+};
+void share(std::shared_ptr<const Hooks> hooks) {
+  std::jthread a([hooks] { hooks->run(1); });
+}
+// CHECK: error: 'hooks' is copied into a thread, and 'Hooks' can be changed by two threads at once
+// CHECK: note: two threads may call a callable in 'all_' of 'Hooks' at once, which may change what it captured, 'const' or not; call it under a 'std::mutex' that is a member of 'Hooks', or give each thread callables of its own
+
+class Pool {
+public:
+  template <typename F> void submit(F function) {
+    std::packaged_task<int()> task(std::move(function));
+    const std::lock_guard lock(mutex_);
+    tasks_.emplace_back([task = std::move(task)]() mutable { task(); });
+  }
+private:
+  std::mutex mutex_;
+  std::deque<std::packaged_task<void()>> tasks_;
+};
+void length(Pool &pool, std::string_view text) {
+  pool.submit([text] { return static_cast<int>(text.size()); });
+}
+// CHECK: error: 'task' is a 'std::packaged_task<int ()>', which does not say what it captured, and is handed to a thread
+// CHECK: note: the lambda that is given for it captures 'text', a 'std::string_view': capture a copy that owns its data

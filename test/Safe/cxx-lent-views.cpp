@@ -47,9 +47,9 @@ protected:
   std::vector<std::string_view> all_;
 };
 struct Bad2 : Bad { void v(std::string_view text) override { v_ = text; } }; // expected-error {{the view 'text' is kept here, and 'table::Bad2::v', which is virtual, does not say so [weavec-safe:escape]}}
-void p(const char *WEAVEC_BORROWED p) { (void)p; } // expected-error {{WEAVEC_BORROWED is on a parameter that is not a view passed by value [weavec-safe:bad-annotation]}}
-void q(const std::string &WEAVEC_BORROWED p) { (void)p; } // expected-error {{WEAVEC_BORROWED is on a parameter that is not a view passed by value [weavec-safe:bad-annotation]}}
-void r(std::string WEAVEC_BORROWED p) { (void)p; } // expected-error {{WEAVEC_BORROWED is on a parameter that is not a view passed by value [weavec-safe:bad-annotation]}}
+void p(const char *WEAVEC_BORROWED p) { (void)p; } // expected-error {{WEAVEC_BORROWED is on a parameter that is neither a view passed by value nor a reference [weavec-safe:bad-annotation]}}
+void q(const std::string &WEAVEC_BORROWED p) { (void)p; }
+void r(std::string WEAVEC_BORROWED p) { (void)p; } // expected-error {{WEAVEC_BORROWED is on a parameter that is neither a view passed by value nor a reference [weavec-safe:bad-annotation]}}
 struct Obs { virtual ~Obs() = default; virtual void note(std::string_view t) = 0; virtual void hold(std::string_view WEAVEC_ESCAPES t) = 0; };
 struct O1 : Obs { void note(std::string_view t) override { last = t; } void hold(std::string_view WEAVEC_ESCAPES t) override { last = t; } std::string_view last; }; // expected-error {{the view 't' is kept here, and 'table::O1::note', which is virtual, does not say so [weavec-safe:escape]}}
 struct O2 final : Obs { void note(std::string_view t) override { all.emplace_back(t); } void hold(std::string_view WEAVEC_ESCAPES t) override { all.emplace_back(t); } std::vector<std::string> all; };

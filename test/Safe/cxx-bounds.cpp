@@ -146,7 +146,7 @@ struct Zeros : Reader {
     return n;
   }
 };
-void owned(int *WEAVEC_OWNED p) { // expected-error {{'weavec.owned' is Safe C's, and a safe C++ function does not use it [weavec-safe:bad-annotation]}}
+void owned(int *WEAVEC_OWNED p) { // expected-error {{WEAVEC_OWNED is Safe C's, and a safe C++ function does not use it [weavec-safe:bad-annotation]}}
   (void)p;
 }
 

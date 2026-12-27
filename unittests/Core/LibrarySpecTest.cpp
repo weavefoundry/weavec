@@ -754,6 +754,8 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_FALSE(table.classIs("std::adopt_lock_t", "deferred"));
   EXPECT_TRUE(table.classIs("std::optional", "nullable"));
   EXPECT_FALSE(table.classIs("std::vector", "nullable"));
+  EXPECT_TRUE(table.classIs("std::variant", "alternatives"));
+  EXPECT_FALSE(table.classIs("std::tuple", "alternatives"));
   EXPECT_TRUE(table.classIs("std::tuple", "values"));
   EXPECT_TRUE(table.classIs("std::vector", "values"));
   EXPECT_FALSE(table.classIs("std::reverse_iterator", "values"));

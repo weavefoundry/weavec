@@ -262,6 +262,6 @@ int statementExpression(int n) {
 int counted(const int *WEAVEC_COUNTED_BY(n) p, std::size_t n) { // RFC 0047: a bound is both languages'
   return n > 1 ? p[1] : 0;
 }
-void owned(int *WEAVEC_OWNED p) { // expected-error {{'weavec.owned' is Safe C's, and a safe C++ function does not use it [weavec-safe:bad-annotation]}}
+void owned(int *WEAVEC_OWNED p) { // expected-error {{WEAVEC_OWNED is Safe C's, and a safe C++ function does not use it [weavec-safe:bad-annotation]}}
   (void)p;
 }

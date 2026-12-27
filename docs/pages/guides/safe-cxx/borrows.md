@@ -126,7 +126,7 @@ std::unique_ptr<Node> negate(std::unique_ptr<Node> n) {
 }
 ```
 
-When there is more than one argument the result could point into, the compiler assumes any of them. `WEAVEC_LIFETIMEBOUND` narrows that to one:
+When there is more than one argument the result could point into, the compiler assumes any of them. `WEAVEC_BORROWED` on a parameter (`const Options &WEAVEC_BORROWED options`) says that the result points nowhere into that one, and `WEAVEC_LIFETIMEBOUND` narrows it to one:
 
 ```cpp accepted
 const std::string &
@@ -191,6 +191,8 @@ void repeat_first(Log &log) {
 An object and one of its own members overlap too, if the member owns something: `f(log.lines, log)`. The exception is a function in the same file whose body leaves that member of the object alone, such as a `sort(items_)` that works only on what it is given. The same goes for an element: in a loop over `units_`, `unit.step(*this)` is accepted if `step`, and what it calls with the object, never name `units_`.
 
 Two reference members of one struct are like two arguments. `Merge{rows, rows[0]}` is an error where the struct is made, if one of them can change `rows`. A function that is given a `Merge` relies on it: a change through one member leaves what the others refer to alone.
+
+Views in an object are apart from the object too. A function that is given an `Item &item` may change `item.name` and go on with what it read from `item.word`, so an item whose `word` views its own `name` is an error where you give it to such a function. See [`call-alias`](/reference/rules/call-alias/#an-object-that-holds-a-view-of-itself).
 
 Two elements overlap if they may be the same one. `append(v[i], v[j])` is an error if the elements own something, and so is `append_all(v[i], v)`. `append(v[0], v[1])`, `append(v[i], v[i + 1])` and `std::swap(v[i], v[j])` are fine. An object overlaps with what it holds a reference to: do not pass a `Trimmer` together with the rows it trims. See [`call-alias`](/reference/rules/call-alias/#two-elements-of-one-container).
 

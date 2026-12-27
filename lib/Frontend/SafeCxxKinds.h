@@ -180,14 +180,17 @@ public:
   }
 
   /// The library table's row for the class of `type` has `trait`.
+  [[nodiscard]] static bool classIs(const clang::CXXRecordDecl &record,
+                                    llvm::StringRef trait) {
+    return isLibrary(record) && core::LibrarySpec::shipped().classIs(
+                                    qualifiedName(record), trait.str());
+  }
   [[nodiscard]] static bool tableIs(clang::QualType type,
                                     llvm::StringRef trait) {
     const clang::CXXRecordDecl *record =
         type.isNull() ? nullptr
                       : type.getNonReferenceType()->getAsCXXRecordDecl();
-    return record != nullptr && isLibrary(*record) &&
-           core::LibrarySpec::shipped().classIs(qualifiedName(*record),
-                                                trait.str());
+    return record != nullptr && classIs(*record, trait);
   }
   [[nodiscard]] static bool threadClass(clang::QualType type) {
     return tableIs(type, "thread");
@@ -530,6 +533,38 @@ public:
            llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
              return field->isMutable() ||
                     holdsMutable(field->getType(), depth + 1);
+           });
+  }
+
+  /// A `const` path to an object of `type` may store a borrow in it: in a
+  /// `mutable` member that can hold one. (The library's classes have some for
+  /// themselves, as the counts of a `std::unordered_map` are.)
+  [[nodiscard]] bool keepsThroughConst(clang::QualType type,
+                                       unsigned depth = 0) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || depth > 8)
+      return false;
+    record = record->getDefinition();
+    if (record == nullptr)
+      return true;
+    if (isLibrary(*record)) {
+      const auto *made =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return made != nullptr &&
+             llvm::any_of(typeArguments(*made), [&](clang::QualType argument) {
+               return keepsThroughConst(argument, depth + 1);
+             });
+    }
+    return llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return keepsThroughConst(base.getType(), depth + 1);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return (field->isMutable() && (tracked(field->getType()) ||
+                                            holdsErased(field->getType()))) ||
+                    keepsThroughConst(field->getType(), depth + 1);
            });
   }
 
@@ -1931,6 +1966,69 @@ public:
     return !found;
   }
 
+  /// RFC 0053, amendment 142: the type of the object that `tag` says is made
+  /// in one of the library class `made`, which holds one of several types
+  /// (`emplace<std::string>`, `emplace<1>`); null if it says none.
+  [[nodiscard]] static clang::QualType
+  alternative(const clang::CXXRecordDecl &made,
+              const clang::TemplateArgument &tag) {
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&made);
+    if (specialization == nullptr || !classIs(made, "alternatives"))
+      return {};
+    const llvm::SmallVector<clang::QualType, 4> parts =
+        typeArguments(*specialization);
+    if (tag.getKind() == clang::TemplateArgument::Integral) {
+      const std::optional<std::uint64_t> at =
+          tag.getAsIntegral().tryZExtValue();
+      return at.has_value() && *at < parts.size() ? parts[*at]
+                                                  : clang::QualType();
+    }
+    if (tag.getKind() != clang::TemplateArgument::Type)
+      return {};
+    const auto *const found = llvm::find_if(parts, [&](clang::QualType part) {
+      return clang::ASTContext::hasSameUnqualifiedType(part, tag.getAsType());
+    });
+    return found == parts.end() ? clang::QualType() : *found;
+  }
+  /// The same, of a constructor's first argument, of type `first`
+  /// (`std::in_place_type<std::string>`).
+  [[nodiscard]] static clang::QualType
+  alternativeBy(const clang::CXXRecordDecl &made, clang::QualType first) {
+    const auto *tag =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            first.getNonReferenceType()->getAsCXXRecordDecl());
+    return tag == nullptr || !isStandard(*tag) || !tag->isEmpty() ||
+                   tag->getTemplateArgs().size() != 1
+               ? clang::QualType()
+               : alternative(made, tag->getTemplateArgs()[0]);
+  }
+  /// `into`, a class of which an object holds one of several types, holds an
+  /// object of type `given` as that.
+  [[nodiscard]] static bool holdsAsOne(clang::QualType into,
+                                       clang::QualType given) {
+    const auto *specialization =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            into.getNonReferenceType()->getAsCXXRecordDecl());
+    return specialization != nullptr &&
+           classIs(*specialization, "alternatives") &&
+           llvm::any_of(typeArguments(*specialization),
+                        [&](clang::QualType part) {
+                          return clang::ASTContext::hasSameUnqualifiedType(
+                              part, given.getNonReferenceType());
+                        });
+  }
+
+  /// `keepsArgument`, where the type of the first argument, `first`, is known.
+  [[nodiscard]] bool keepsGiven(const clang::CXXRecordDecl &made,
+                                clang::QualType given, unsigned index,
+                                unsigned count, clang::QualType first) {
+    if (const clang::QualType chosen = alternativeBy(made, first);
+        !chosen.isNull())
+      return index != 0 && partKeeps(chosen, given, index - 1, count - 1);
+    return keepsArgument(made, given, index, count);
+  }
+
   /// The same for an object of a library class made by its constructor.
   /// The standard library's holders make their parts from their arguments
   /// one for one (`std::pair`, `std::tuple`), a variant its alternative of
@@ -1956,7 +2054,7 @@ public:
     const auto keeps = [&](clang::QualType part, clang::QualType from) {
       return partKeeps(part, from, 0, 1, depth + 1);
     };
-    if (parts.empty())
+    if (parts.empty() || (count > 1 && classIs(made, "alternatives")))
       return true;
     if (count == parts.size() && holdsParts(*specialization))
       return keeps(parts[index], given);
@@ -3538,6 +3636,41 @@ public:
       nodeIterators(base.getType(), found, depth + 1, containers);
     for (const clang::FieldDecl *field : record->fields())
       nodeIterators(field->getType(), found, depth + 1, containers);
+  }
+
+  /// RFC 0053 amendment 143: an object of `type` is, or has in itself or in a
+  /// container, an object that nothing copies or moves, whose class may let it
+  /// keep views of itself (amendment 84).
+  [[nodiscard]] static bool holdsPinned(clang::QualType type,
+                                        unsigned depth = 0) {
+    type = clang::ASTContext::getCanonicalType(type.getNonReferenceType());
+    if (type->isPointerType())
+      return false;
+    if (type->isArrayType())
+      type = clang::QualType(type->getBaseElementTypeUnsafe(), 0);
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr)
+      return false;
+    if (!record->hasDefinition() || depth > 8)
+      return true;
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return specialization != nullptr &&
+             llvm::any_of(typeArguments(*specialization),
+                          [&](clang::QualType argument) {
+                            return holdsPinned(argument, depth + 1);
+                          });
+    }
+    record = record->getDefinition();
+    return pinned(record) ||
+           llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return holdsPinned(base.getType(), depth + 1);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return holdsPinned(field->getType(), depth + 1);
+           });
   }
 
   /// The iterators of a list or a tree of the library, which `type` is.

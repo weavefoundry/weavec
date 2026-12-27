@@ -177,9 +177,10 @@
  * On a parameter that is a struct with owners, passed by value (RFC 0064 §4,
  * `void show(struct value WEAVEC_BORROWED v)`): the caller keeps them.
  *
- * In C++, on a view passed by value (RFC 0053, amendment 108,
- * `std::string_view intern(std::string_view WEAVEC_BORROWED text)`): the
- * function keeps nothing of what it views; on a reference or a pointer to an
+ * In C++, on a view passed by value or on a reference (RFC 0053, amendments
+ * 108 and 145, `std::string_view intern(std::string_view WEAVEC_BORROWED
+ * text)`): the function keeps nothing of what it views or names, in what it
+ * returns either; on a reference or a pointer to an
  * object of a WEAVEC_ALIASED class, it does not keep its address; and after a
  * member function's parameter list (amendment 116, `std::unique_ptr<Node>
  * clone() const WEAVEC_BORROWED`), it keeps nothing of its object, neither the

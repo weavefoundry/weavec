@@ -3305,7 +3305,7 @@ public:
            borrowed(**origins.begin()) + where, keptWhole());
   }
   /// The note for a struct whose contents are kept, and nothing says so.
-  static std::string keptWhole() {
+  static const char *keptWhole() {
     return "take the struct by value, and say where what its WEAVEC_BORROWED "
            "members point to is kept: 'struct s WEAVEC_KEPT_BY(p) v', for a "
            "struct that the parameter 'p' points to";
@@ -6304,12 +6304,13 @@ private:
                         .expression = nullptr,
                         .keeper = nullptr,
                         .subjects = {}});
-            report(at, rule::Escape,
-                   "what " + name + " owns refers to '" +
-                       origin->getName().str() +
-                       "', which is borrowed for "
-                       "this call, and cannot be " +
-                       where,
+            std::string what = "what ";
+            what += name;
+            what += " owns refers to '";
+            what += origin->getName();
+            what += "', which is borrowed for this call, and cannot be ";
+            what += where;
+            report(at, rule::Escape, what,
                    returned ? "mark the parameter WEAVEC_LIFETIMEBOUND (after "
                               "its name), so that callers keep what they give "
                               "for as long as the result"

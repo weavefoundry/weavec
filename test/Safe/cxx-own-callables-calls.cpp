@@ -384,7 +384,7 @@ struct Ref {
   int no120() {
     int &r = a.items[0];
     go();
-    return r; // expected-error {{'r' points into 'this object', which the call to 'go' may reach through its object [weavec-safe:stale-borrow]}}
+    return r; // expected-error {{'r' points into 'a', which the call to 'go' may reach through its object [weavec-safe:stale-borrow]}}
   }
 };
 int no121(A &a) {

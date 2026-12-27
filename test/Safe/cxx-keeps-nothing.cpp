@@ -136,7 +136,7 @@ void steps() {
 }
 
 // It is for views, and for objects that others keep pointers to.
-void misplaced(int &WEAVEC_BORROWED count) {} // expected-error {{WEAVEC_BORROWED is on a parameter that is not a view passed by value}}
+void misplaced(int *WEAVEC_BORROWED count) {} // expected-error {{WEAVEC_BORROWED is on a parameter that is neither a view passed by value nor a reference}}
 
 // Copies and moves that the compiler writes keep nothing of what they copy.
 class WEAVEC_ALIASED Item {

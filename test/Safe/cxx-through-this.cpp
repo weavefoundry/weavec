@@ -43,7 +43,7 @@ public:
     use(first); // expected-error {{'first' points into 'this object', which the call to 'show' may reach through its object [weavec-safe:stale-borrow]}}
   }
   void loop() const {
-    for (const std::string &root : options_.roots) // expected-error {{the loop over 'this->options_.roots' continues after the call to 'empty', which may reach 'this object' [weavec-safe:stale-borrow]}}
+    for (const std::string &root : options_.roots) // expected-error {{the loop over 'this->options_.roots' continues after the call to 'empty', which may reach 'options_' [weavec-safe:stale-borrow]}}
       if (root.empty())
         empty();
   }

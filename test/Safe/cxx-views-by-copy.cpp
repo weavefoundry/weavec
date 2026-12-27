@@ -83,7 +83,7 @@ public:
   std::size_t stale() {
     const Token token = current_;
     advance();
-    return token.text.size(); // expected-error {{'token' points into 'this object', which the call to 'advance' may reach through its object [weavec-safe:stale-borrow]}}
+    return token.text.size(); // expected-error {{'token' points into 'reader_', which the call to 'advance' may reach through its object [weavec-safe:stale-borrow]}}
   }
 
 private:

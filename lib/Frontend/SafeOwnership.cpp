@@ -7956,10 +7956,10 @@ private:
   /// function of another file is taken to keep them apart.
   const std::set<const clang::FieldDecl *> &
   mixedBy(const clang::CallExpr &call) {
-    static const std::set<const clang::FieldDecl *> none;
+    static const std::set<const clang::FieldDecl *> None;
     const clang::FunctionDecl *definition = definitionOf(call);
     if (definition == nullptr)
-      return none;
+      return None;
     const auto [known, first] = summaries.mixes.try_emplace(definition);
     std::set<const clang::FieldDecl *> &mixed = known->second;
     if (!first)
@@ -8041,10 +8041,10 @@ private:
     if (held.anchors.empty() && held.roots.empty())
       return;
     for (const Place &field : fields) {
-      const auto step =
-          std::find_if(field.path.rbegin(), field.path.rend(),
-                       [](std::uintptr_t each) { return each != StepIndex; });
-      if (step == field.path.rend() || *step == StepDeref ||
+      auto path = llvm::reverse(field.path);
+      const auto step = llvm::find_if(
+          path, [](std::uintptr_t each) { return each != StepIndex; });
+      if (step == path.end() || *step == StepDeref ||
           mixed.contains(fieldOf(*step)->getCanonicalDecl()))
         addBorrow(flow.views[field], held);
     }
@@ -16762,8 +16762,10 @@ private:
     type = ast.getBaseElementType(type);
     if (depth > 16)
       return false;
-    // (RFC 0066 amendment 5: what `...` was given is lent.)
-    if (clang::ASTContext::hasSameUnqualifiedType(
+    // (RFC 0066 amendment 5: what `...` was given is lent. Where a `va_list` is
+    // a `char *`, as on macOS, it is a pointer that owns nothing.)
+    if (!type->isPointerType() &&
+        clang::ASTContext::hasSameUnqualifiedType(
             type, ast.getBaseElementType(ast.getBuiltinVaListType())))
       return true;
     if (type->isPointerType()) {

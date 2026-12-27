@@ -209,6 +209,12 @@ functions: a C++ program has containers.
    by calls that are given only such structures) is not. A `va_list` owns
    nothing, and `va_start` releases nothing. Test
    `test/Safe/ownership-preserves-structs.c`.
+6. **Where a `va_list` is a `char *`.** What a `va_list` leads to is lent
+   (amendment 5). On macOS and 32-bit x86 a `va_list` is a `char *`, and the
+   test for its type took every owned `char *` for one, so that a function of
+   another file was taken to release no text. Only a `va_list` that is a struct
+   is told by its type; one that is a pointer owns nothing as it is declared.
+   Test: `test/Safe/ownership-char-va-list.c`.
 
 ## Measured gates
 

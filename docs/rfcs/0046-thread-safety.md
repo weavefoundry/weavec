@@ -1587,6 +1587,13 @@ building it and from what the gates found. They override the body.
     a `std::function` made from a lambda that captures nothing leaves nothing
     that threads could change, whatever its parameters are.
     Tests `test/Safe/cxx-thread-reasons.cpp`, `cxx-constant-lambdas.cpp`.
+52. **What a task captured.** A `std::packaged_task` or a `std::function` that a
+    pool's template makes from a lambda it was given was refused with advice
+    about the task. The note now names the lambda's capture that may not be
+    sent, and a member that is a container of callables is named as one, `const`
+    or not. A capture that is a `std::shared_ptr` to a class that is safe to
+    share is sent as the pointer is (amendment 50), whatever the lambda is given
+    to. Test: `test/Safe/cxx-thread-reasons.cpp`.
 
 ## Measured gates
 

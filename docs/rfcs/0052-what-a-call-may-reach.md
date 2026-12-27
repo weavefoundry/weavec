@@ -973,6 +973,12 @@ building it and from what S0 and the gates found. They override the body.
     returns, whose types can name nothing that an object of the class owns but
     such an object itself, refers to the object: only the object's end, and a
     move of what holds it, ends the borrow. Test `test/Safe/cxx-sessions.cpp`.
+27. **What `const` lets a function keep (amendment 20).** An object that a
+    function is given as `const` was taken to keep the function's other
+    arguments if any object in it has a `mutable` member: a `std::unordered_map`
+    has some, for its own counts. Only a `mutable` member of the program's own
+    classes that can hold a borrow has a place for one. Test:
+    `test/Safe/cxx-kept-through-const.cpp`.
 
 ## Measured gates
 

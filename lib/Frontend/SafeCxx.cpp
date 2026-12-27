@@ -364,7 +364,8 @@ private:
            construct->getArg(index) != written)
       ++index;
     return index == construct->getNumArgs() ||
-           kinds.keepsArgument(*record, from, index, construct->getNumArgs());
+           kinds.keepsGiven(*record, from, index, construct->getNumArgs(),
+                            construct->getArg(0)->getType());
   }
 };
 
@@ -940,6 +941,13 @@ public:
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr || callee->getIdentifier() == nullptr)
       return true;
+    // (What a header says of a function that another file defines. One that a
+    // C file defines may say what is Safe C's.)
+    if (callee->getDefinition() == nullptr && !isLibrary(*callee) &&
+        !callee->isExternC() &&
+        declared.insert(callee->getCanonicalDecl()).second)
+      for (const clang::ParmVarDecl *parameter : callee->parameters())
+        checkAnnotations(parameter->getType(), parameter->getLocation());
     aliasedInPlace(*call, *callee);
     copiesGiven(*call, *callee);
     if (callee->hasAttr<clang::ReturnsTwiceAttr>()) {
@@ -1823,6 +1831,9 @@ private:
                         });
   }
 
+  /// The functions with no body here whose annotations were checked.
+  llvm::SmallPtrSet<const clang::FunctionDecl *, 8> declared;
+
   void checkAnnotations(clang::QualType type, clang::SourceLocation at) {
     // RFC 0046 §8: WEAVEC_SENDS is for a callable whose type hides what it
     // captured.
@@ -1840,19 +1851,21 @@ private:
     if (hasAnnotation(annotationsOf(type, ast), BorrowedAnnotation) &&
         !(CxxKinds::pointerLike(type) &&
           CxxKinds::aliased(type->getPointeeType()->getAsCXXRecordDecl())) &&
-        (type->isPointerType() || type->isReferenceType() ||
-         !kinds.pureView(type) || CxxKinds::anyCallable(type) ||
-         kinds.erased(type))) {
-      error(at, rule::BadAnnotation,
-            "WEAVEC_BORROWED is on a parameter that is not a view passed by "
-            "value",
-            "it says that a function keeps no copy of a view "
-            "('std::string_view', 'std::span'), or no address of an object of "
-            "a WEAVEC_ALIASED class; any other pointer or reference with no "
-            "annotation is lent for the call already");
+        (type->isPointerType() ||
+         !(type->isReferenceType() || kinds.pureView(type)) ||
+         CxxKinds::anyCallable(type.getNonReferenceType()) ||
+         kinds.erased(type.getNonReferenceType()))) {
+      error(
+          at, rule::BadAnnotation,
+          "WEAVEC_BORROWED is on a parameter that is neither a view passed by "
+          "value nor a reference",
+          "it says that nothing of a view ('std::string_view', 'std::span'), "
+          "or of what a reference names, outlives the call, in the result or "
+          "elsewhere; a pointer or a callable with no annotation is lent for "
+          "the call already");
       return;
     }
-    if (!type->isPointerType())
+    if (!CxxKinds::pointerLike(type))
       return;
     // RFC 0047 §4 (D3): ownership is C's; a bound is both languages'.
     for (const TypeAnnotation &annotation : annotationsOf(type, ast))
@@ -1863,10 +1876,15 @@ private:
           annotation.name == LockedAnnotation ||
           annotation.name == UnsharedAnnotation) {
         error(at, rule::BadAnnotation,
-              "'" + annotation.name.str() +
-                  "' is Safe C's, and a safe C++ function does not use it",
-              "an owner is a 'std::unique_ptr' or a container; a destructor "
-              "releases what a class owns");
+              // (`weavec.kept_by` is WEAVEC_KEPT_BY.)
+              "WEAVEC_" + annotation.name.rsplit('.').second.upper() +
+                  " is Safe C's, and a safe C++ function does not use it",
+              annotation.name == PreservesAnnotation
+                  ? "a function that releases nothing of what it is given "
+                    "takes a reference to 'const'; one that adds to an arena "
+                    "gives out indexes, or pointers that its class keeps"
+                  : "an owner is a 'std::unique_ptr' or a container; a "
+                    "destructor releases what a class owns");
         return;
       }
   }
@@ -4741,8 +4759,8 @@ private:
     switch (origin.kind) {
     case Kind::Parameter:
       // (What `main` is given lives as long as the program.)
-      if (keeps(parameter->getType()) || generic(*parameter) ||
-          function.isMain() || calledOnly(*parameter))
+      if (parameter == nullptr || keeps(parameter->getType()) ||
+          generic(*parameter) || function.isMain() || calledOnly(*parameter))
         return;
       message = "the address of '" + parameter->getNameAsString() +
                 "' is kept by " + where + ", and '" +

@@ -238,7 +238,7 @@
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #              | 'cut' | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
 #              | 'caches' | 'flattens' | 'nullable' | 'deferred' | 'consumes' | 'values'
-#              | 'texts' | 'formats' | 'context'
+#              | 'texts' | 'formats' | 'context' | 'alternatives'
 #              | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
@@ -304,6 +304,9 @@
 #   values (RFC 0053, amendment 94): an object that holds objects of its type
 #   arguments, and nothing of another object that these do not (std::tuple);
 #   an iterator holds a place in its container.
+#   alternatives (RFC 0053, amendment 142): an object that holds one of its
+#   type arguments at a time (std::variant): the one whose type it is given,
+#   or that a tag names (std::in_place_type<T>, emplace<T>).
 #   context (RFC 0053, amendment 120): an object that the library makes for
 #   one call of the program: what it holds is the library's, its members
 #   return a copy of that, and it keeps nothing of what it is given beside.
@@ -2045,7 +2048,7 @@ class std::weak_ptr : resets(reset);
 class std::tuple : values;
 class std::pair : values;
 class std::array : values;
-class std::variant : values;
+class std::variant : values, alternatives;
 class std::expected : values;
 class std::optional : values, nullable, resets(reset), makes(emplace);
 
