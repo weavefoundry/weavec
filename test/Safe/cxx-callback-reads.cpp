@@ -43,19 +43,19 @@ std::size_t ok3(T &t) {
 std::size_t no4(T &t) {
   std::size_t n = 0;
   std::string &f = t.v[0];
-  t.grow([&](std::string &s) { n += f.size(); }); // expected-error {{'[&](std::string &s) { n += f.size(); }' points into 't', which 'grow' may change through 't' [weavec-safe:call-alias]}}
+  t.grow([&](std::string &s) { n += f.size(); }); // expected-error {{'[&](std::string &s) { n += f.size(); }' points into 't', which 'grow' may change [weavec-safe:call-alias]}}
   return n;
 }
 std::size_t no5(T &t) {
   std::size_t n = 0;
   auto it = t.v.begin();
-  t.grow([&, it](std::string &s) { n += it->size(); }); // expected-error {{'[&, it](std::string &s) { n += it->si...' points into 't', which 'grow' may change through 't' [weavec-safe:call-alias]}}
+  t.grow([&, it](std::string &s) { n += it->size(); }); // expected-error {{'[&, it](std::string &s) { n += it->si...' points into 't', which 'grow' may change [weavec-safe:call-alias]}}
   return n;
 }
 std::size_t no6(T &t) {
   std::size_t n = 0;
   auto it = t.v.begin();
-  t.grow([&](std::string &s) { n += it->size(); }); // expected-error {{'[&](std::string &s) { n += it->size(); }' points into 't', which 'grow' may change through 't' [weavec-safe:call-alias]}}
+  t.grow([&](std::string &s) { n += it->size(); }); // expected-error {{'[&](std::string &s) { n += it->size(); }' points into 't', which 'grow' may change [weavec-safe:call-alias]}}
   return n;
 }
 std::size_t no7() {
@@ -64,7 +64,7 @@ std::size_t no7() {
   auto f = [&t, x = std::string_view(t.v[0])](std::string &s) {
     return x.size();
   };
-  t.grow(f); // expected-error {{'f' points into 't', which 'grow' may change through 't' [weavec-safe:call-alias]}}
+  t.grow(f); // expected-error {{'f' points into 't', which 'grow' may change [weavec-safe:call-alias]}}
   return n;
 }
 struct U {
@@ -84,13 +84,13 @@ std::size_t ok8(U &t) {
 std::size_t no9(U &t) {
   std::size_t n = 0;
   std::string &f = t.v[0];
-  t.run([&](const std::string &s) { n += f.size(); }); // expected-error {{'[&](const std::string &s) { n += f.si...' points into 't', which 'run' may change through 't' [weavec-safe:call-alias]}}
+  t.run([&](const std::string &s) { n += f.size(); }); // expected-error {{'[&](const std::string &s) { n += f.si...' points into 't', which 'run' may change [weavec-safe:call-alias]}}
   return n;
 }
 std::size_t no10(U &t) {
   std::size_t n = 0;
   std::string *f = &t.v[0];
-  t.run([&](const std::string &s) { n += f->size(); }); // expected-error {{'[&](const std::string &s) { n += f->s...' points into 't', which 'run' may change through 't' [weavec-safe:call-alias]}}
+  t.run([&](const std::string &s) { n += f->size(); }); // expected-error {{'[&](const std::string &s) { n += f->s...' points into 't', which 'run' may change [weavec-safe:call-alias]}}
   return n;
 }
 int no12(std::vector<int> &v) {
@@ -99,5 +99,5 @@ int no12(std::vector<int> &v) {
     x.clear();
     return *it;
   };
-  return f(v); // expected-error {{'f' points into 'v', which 'operator()' may change through 'v' [weavec-safe:call-alias]}}
+  return f(v); // expected-error {{'f' points into 'v', which 'operator()' may change [weavec-safe:call-alias]}}
 }

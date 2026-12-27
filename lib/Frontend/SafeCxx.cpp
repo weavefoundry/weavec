@@ -754,6 +754,15 @@ public:
         variable->getDefinition() == nullptr &&
         !hasAnnotate(*variable, GuardedAnnotation))
       global(*variable, named->getLocation());
+    // (`&Value::object`, by which it would be read from any of them.)
+    if (const auto *field = llvm::dyn_cast<clang::FieldDecl>(named->getDecl());
+        field != nullptr && field->getParent()->isUnion() &&
+        (holdsPointer(field->getType()) ||
+         kinds.holdsOwners(field->getType()) || kinds.view(field->getType())))
+      error(named->getLocation(), rule::UnionPointer,
+            "a pointer to the union member '" + field->getNameAsString() +
+                "' would read another member's bytes as a pointer",
+            untaggedNote(*field->getParent(), ast, ""));
     return true;
   }
 
@@ -826,14 +835,46 @@ public:
     return true;
   }
 
-  /// `member = …`, which reads nothing of it.
+  /// `member = …`, which reads nothing of it, and whose own value is not taken
+  /// as a reference to it.
   [[nodiscard]] bool isStored(const clang::MemberExpr &member) const {
-    return llvm::any_of(
-        ast.getParents(member), [&](const clang::DynTypedNode &parent) {
-          const auto *op = parent.get<clang::BinaryOperator>();
-          return op != nullptr && op->getOpcode() == clang::BO_Assign &&
-                 op->getLHS()->IgnoreParens() == &member;
-        });
+    const auto parent = [&](const clang::Expr &of) {
+      const auto parents = ast.getParents(of);
+      return parents.empty() ? clang::DynTypedNode() : parents[0];
+    };
+    const clang::Expr *store = &member;
+    while (const auto *paren = parent(*store).get<clang::ParenExpr>())
+      store = paren;
+    const clang::DynTypedNode by = parent(*store);
+    if (const auto *op = by.get<clang::BinaryOperator>();
+        op != nullptr && op->getOpcode() == clang::BO_Assign &&
+        op->getLHS() == store)
+      store = op;
+    else if (const auto *call = by.get<clang::CXXOperatorCallExpr>();
+             call != nullptr && call->getOperator() == clang::OO_Equal &&
+             call->getArg(0) == store &&
+             llvm::isa_and_nonnull<clang::CXXMethodDecl>(
+                 call->getDirectCallee()) &&
+             llvm::cast<clang::CXXMethodDecl>(call->getDirectCallee())
+                 ->isTrivial())
+      store = call;
+    else
+      return false;
+    while (const auto *around = parent(*store).get<clang::Expr>()) {
+      if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(around))
+        return cast->getCastKind() == clang::CK_LValueToRValue ||
+               cast->getCastKind() == clang::CK_ToVoid;
+      if (const auto *comma = llvm::dyn_cast<clang::BinaryOperator>(around);
+          comma != nullptr && comma->getOpcode() == clang::BO_Comma &&
+          comma->getLHS() == store)
+        return true;
+      if (!llvm::isa<clang::ParenExpr, clang::ExprWithCleanups>(around))
+        return false;
+      store = around;
+    }
+    // (Alone in its statement; a reference would be initialized or returned.)
+    const auto *statement = parent(*store).get<clang::Stmt>();
+    return statement != nullptr && !llvm::isa<clang::ReturnStmt>(statement);
   }
 
   bool VisitMemberExpr(clang::MemberExpr *member) {
@@ -1494,7 +1535,7 @@ private:
   void madeView(const clang::CXXConstructorDecl &constructor) {
     const clang::CXXRecordDecl *record = constructor.getParent();
     if (!unit.hardened || !checkedView(record) || constructor.isDeleted() ||
-        constructor.isDependentContext() ||
+        constructor.isDependentContext() || textOf(constructor).has_value() ||
         llvm::none_of(constructor.parameters(),
                       [this](const clang::ParmVarDecl *parameter) {
                         return forbiddenParameter(parameter->getType());
@@ -1662,6 +1703,64 @@ private:
             kinds.erased(object) || CxxKinds::pointerClass(object));
   }
 
+  /// Whether `type` is a class whose functions take strings, or a reference
+  /// to one.
+  [[nodiscard]] static bool takesTexts(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return record != nullptr && isLibrary(*record) &&
+           core::LibrarySpec::shipped().classIs(
+               CxxKinds::qualifiedName(*record), "texts");
+  }
+
+  /// Amendment 13: `function` takes one pointer to characters, a string or as
+  /// many as an argument says, and nothing else that the library's hardening
+  /// leaves unchecked (`text == "x"`, `text.append(p, n)`): which arguments of
+  /// its symbol they are.
+  [[nodiscard]] std::optional<SafeUnit::TextArgument>
+  textOf(const clang::FunctionDecl &function) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    const bool member = method != nullptr && method->isInstance();
+    if (!(method != nullptr
+              ? takesTexts(ast.getCanonicalTagType(method->getParent()))
+              : llvm::any_of(function.parameters(),
+                             [](const clang::ParmVarDecl *parameter) {
+                               return takesTexts(parameter->getType());
+                             })))
+      return std::nullopt;
+    // (An object that is returned in memory: its address comes first. A small
+    // one that is copied as bytes is returned in registers.)
+    const clang::QualType result = function.getReturnType();
+    const clang::CXXRecordDecl *returned = result->getAsCXXRecordDecl();
+    const bool inMemory =
+        returned != nullptr && !returned->isTriviallyCopyable();
+    if (returned != nullptr && !inMemory &&
+        ast.getTypeSizeInChars(result).getQuantity() > 16)
+      return std::nullopt;
+    unsigned at = (member ? 1U : 0U) + (inMemory ? 1U : 0U);
+    std::optional<SafeUnit::TextArgument> text;
+    bool simple = true; // Each argument before is one of the symbol's.
+    for (const clang::ParmVarDecl *parameter : function.parameters()) {
+      const clang::QualType type = parameter->getType();
+      if (type->isPointerType() && type->getPointeeType().isConstQualified() &&
+          type->getPointeeType()->isCharType()) {
+        if (text.has_value() || !simple)
+          return std::nullopt;
+        text.emplace().pointer = at;
+      } else if (forbiddenParameter(type)) {
+        return std::nullopt;
+      } else if (text.has_value() && type->isIntegerType() &&
+                 !parameter->hasDefaultArg()) {
+        if (!simple)
+          return std::nullopt;
+        text->count = at;
+      }
+      simple &= type->isReferenceType() || type->isScalarType();
+      ++at;
+    }
+    return text;
+  }
+
   void consider(const clang::FunctionDecl &function) {
     if (!unit.hardened || !isLibrary(function) || function.isDeleted() ||
         function.isDependentContext() || reserved(function))
@@ -1689,9 +1788,47 @@ private:
     if (llvm::any_of(function.parameters(),
                      [this](const clang::ParmVarDecl *parameter) {
                        return forbiddenParameter(parameter->getType());
-                     }))
-      return;
+                     })) {
+      const std::optional<SafeUnit::TextArgument> text = textOf(function);
+      if (!text.has_value())
+        return;
+      llvm::StringSet<> symbols;
+      symbolsOf(function, names, symbols);
+      for (const auto &symbol : symbols)
+        unit.texts[symbol.getKey()] = *text;
+    }
     symbolsOf(function, names, unit.cxxTrusted);
+    if (method != nullptr && givesObject(*method))
+      symbolsOf(function, names, unit.cxxObjects);
+  }
+
+  /// Whether `method` returns a pointer as its class's `operator->` does,
+  /// which is null or points to one object. (An owner of an array has none:
+  /// what its `get()` returns may be the end of an empty one.)
+  [[nodiscard]] static bool givesObject(const clang::CXXMethodDecl &method) {
+    const clang::QualType result = method.getReturnType();
+    if (!result->isPointerType() || method.getNumParams() != 0)
+      return false;
+    if (method.getOverloadedOperator() == clang::OO_Arrow)
+      return true;
+    const auto arrow = [&](const clang::CXXRecordDecl &record) {
+      return llvm::any_of(
+          record.methods(), [&](const clang::CXXMethodDecl *each) {
+            return each->getOverloadedOperator() == clang::OO_Arrow &&
+                   each->getReturnType()->isPointerType() &&
+                   each->getReturnType().getCanonicalType() ==
+                       result.getCanonicalType();
+          });
+    };
+    const clang::CXXRecordDecl *record = method.getParent();
+    if (arrow(*record))
+      return true;
+    // (`std::shared_ptr` takes both from bases of its own.)
+    return llvm::any_of(
+        record->bases(), [&](const clang::CXXBaseSpecifier &base) {
+          const clang::CXXRecordDecl *of = base.getType()->getAsCXXRecordDecl();
+          return of != nullptr && of->hasDefinition() && arrow(*of);
+        });
   }
 };
 

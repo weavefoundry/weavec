@@ -2926,6 +2926,49 @@ static void testBoundMembers(void) {
   free(block);
 }
 
+static void testBoundParts(void) {
+  /* A question keeps its last answer that was a part of one object: the same
+   * offset of the next object of the type has it, and no other offset, no
+   * block of several such objects, no other type and no released block. */
+  struct __weavec_rt_question question;
+  struct __weavec_rt_bounds bounds;
+  char *blocks[2];
+  char *several;
+  char *other;
+  unsigned i;
+  makeBoundLayouts();
+  memset(&question, 0, sizeof question);
+  several = (char *)opaque(malloc(80));
+  other = (char *)opaque(malloc(48));
+  __weavec_rt_note_type(several, &tallyType);
+  __weavec_rt_note_type(other, &rowType);
+  for (i = 0; i < 2; ++i) {
+    blocks[i] = (char *)opaque(malloc(40));
+    __weavec_rt_note_type(blocks[i], &tallyType);
+    bounds = __weavec_rt_bound(blocks[i] + 16, &longLayout, &question);
+    CHECK(bounds.low == (uintptr_t)blocks[i] &&
+          bounds.high == (uintptr_t)blocks[i] + 32);
+    CHECK(question.part != 0);
+  }
+  bounds = __weavec_rt_bound(blocks[0] + 20, &longLayout, &question);
+  CHECK(bounds.high - bounds.low != 32);
+  bounds = __weavec_rt_bound(blocks[0] + 24, &longLayout, &question);
+  CHECK(bounds.low == (uintptr_t)blocks[0] &&
+        bounds.high == (uintptr_t)blocks[0] + 32);
+  bounds = __weavec_rt_bound(several + 64, &longLayout, &question);
+  CHECK(bounds.low == (uintptr_t)several + 40 &&
+        bounds.high == (uintptr_t)several + 72);
+  bounds = __weavec_rt_bound(other + 24, &longLayout, &question);
+  CHECK(bounds.low >= (uintptr_t)other + 24 &&
+        bounds.high <= (uintptr_t)other + 48);
+  free(blocks[0]);
+  bounds = __weavec_rt_bound(blocks[0] + 24, &longLayout, &question);
+  CHECK(bounds.high == bounds.low);
+  free(blocks[1]);
+  free(several);
+  free(other);
+}
+
 static void testBoundTrailing(void) {
   /* A flexible array member, or a last member that is an array, in a block
    * larger than its type runs from its first element to the block's end;
@@ -3496,6 +3539,7 @@ static const struct {
     {"bound-heap", testBoundHeap},
     {"bound-short-path", testBoundShortPath},
     {"bound-members", testBoundMembers},
+    {"bound-parts", testBoundParts},
     {"bound-trailing", testBoundTrailing},
     {"bound-defined", testBoundDefined},
     {"bound-arguments", testBoundArguments},

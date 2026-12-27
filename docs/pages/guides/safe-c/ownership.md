@@ -481,6 +481,7 @@ int copy(FILE *from, FILE *to) {
 - For a function that fills in a struct, put it before the `*`: `int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p)`. When it fails, it leaves nothing in the struct, so `if (!parser_init(&p)) return 1;` is complete.
 - The caller tests the result before it uses, frees or forgets the block. The function's own body is checked as well, at each `return`.
 - A `static` function needs none of this. The compiler reads it from the body.
+- The same pointer can be filled again after you freed what it had, as in `while (next_item(it, &item) == 0) { use(item); item_free(item); }`. The compiler sets it to null before each call.
 - `realloc` in a table of functions is `void *WEAVEC_OWNED (*grow)(void *WEAVEC_OWNED_IF(return != NULL), size_t)`.
 
 `weavec fix` writes the condition for a parameter, or a struct it points to, when the body shows it.

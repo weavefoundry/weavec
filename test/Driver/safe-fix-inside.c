@@ -1,5 +1,6 @@
 // RFC 0061 amendments 23, 28, 29 and 30: a release before an owner is assigned
-// in a condition or by a call, null after a call that closed what another one opens again, and
+// in a condition or by a call, nothing after a call that closed what another one opens again
+// (which the compiler clears: RFC 0043 amendment 169), and
 // an owner taken out for a call that is given what holds it, too.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: cd %t && %weavec fix . -- -std=gnu11 | FileCheck %s --check-prefix=FIX
@@ -13,7 +14,7 @@
 // MAIN-NEXT: if (!*s || !(r->name = strdup(s)))
 // MAIN: rename_record(r, "one");
 // MAIN-NEXT: record_close(r);
-// MAIN-NEXT: r = NULL;
+// MAIN-NEXT: if (record_open(&r) == 0) {
 // MAIN: free(r->name); r->name = NULL;
 // MAIN-NEXT: if (name_record(r, "second") == 0)
 // MAIN: struct node *root = p.tree->root;

@@ -790,8 +790,10 @@ Origin UnfollowedChanges::Impl::valueOrigin(const Body &body,
       if (const auto conversion = checkedConversion(*cast, ast);
           conversion && conversion->form == Conversion::Form::Void &&
           conversion->target->isRecordType())
-        origin.was =
-            pointersInside(conversion->target) ? 0 : typeBit(ast.CharTy, ast);
+        origin.was = pointersInside(conversion->target) ||
+                             conversion->target->isIncompleteType()
+                         ? 0
+                         : typeBit(ast.CharTy, ast);
       // (A `void *` is what was converted to it.)
       if (cast->getType()->isPointerType() &&
           inner->getType()->isPointerType() &&

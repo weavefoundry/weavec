@@ -151,6 +151,12 @@ static const clang::RecordDecl *completeRecord(clang::QualType type) {
   return record->getDefinition();
 }
 
+/// Whether `type` is a struct or a class that is not defined here.
+static bool opaqueRecord(clang::QualType type) {
+  return type->isRecordType() && type->isIncompleteType() &&
+         !type->isDependentType();
+}
+
 bool allocationCall(const clang::Expr &expression) {
   const auto *call =
       llvm::dyn_cast<clang::CallExpr>(expression.IgnoreParenImpCasts());
@@ -667,7 +673,8 @@ std::optional<Conversion> checkedConversion(const clang::CastExpr &cast,
   if (from->isVoidType()) {
     if (allocationCall(*sub))
       return std::nullopt;
-    if (completeRecord(to) != nullptr) {
+    // (Amendment 39: or one that only its name is known of here.)
+    if (completeRecord(to) != nullptr || opaqueRecord(to)) {
       out.form = Conversion::Form::Void;
       return out;
     }
@@ -927,10 +934,15 @@ std::string TypeLayouts::keyOf(clang::QualType type) const {
   if (!key.empty())
     return key;
   if (const auto metadata =
-          clang::infer_alloc::getAllocTokenMetadata(type, ast))
+          clang::infer_alloc::getAllocTokenMetadata(type, ast)) {
     key = std::string(metadata->TypeName);
-  else
-    key = type.getAsString(ast.getPrintingPolicy());
+  } else {
+    // (One with no size, as Clang spells it where it has one.)
+    clang::PrintingPolicy policy(ast.getLangOpts());
+    policy.FullyQualifiedName = true;
+    policy.SuppressTagKeyword = true;
+    key = type.getAsString(policy);
+  }
   return key;
 }
 
@@ -998,14 +1010,38 @@ std::uint64_t TypeLayouts::identityOf(clang::QualType type) {
       type.getCanonicalType().getUnqualifiedType().getTypePtr();
   if (const auto found = identities.find(canonical); found != identities.end())
     return found->second;
-  std::string text = keyOf(type) + '\0' + shape(type, 0);
+  const std::string name = keyOf(type);
+  std::string text = name + '\0' + shape(type, 0);
   // A type declared in a function is named without it: its place tells two
   // such types of one name apart.
   if (const clang::RecordDecl *record = type->getAsRecordDecl();
       record != nullptr && record->getParentFunctionOrMethod() != nullptr)
     text += '\0' + record->getLocation().printToString(ast.getSourceManager());
-  const std::uint64_t identity = llvm::xxh3_64bits(text);
+  // (The upper half is the name's alone: a unit that does not define the type
+  // knows that one.)
+  const std::uint64_t identity =
+      nameIdentity(name) | (llvm::xxh3_64bits(text) & 0xFFFFFFFFU);
   return identities[canonical] = identity != 0 ? identity : 1;
+}
+
+std::uint64_t TypeLayouts::nameIdentity(llvm::StringRef name) {
+  return llvm::xxh3_64bits(name) << 32U;
+}
+
+std::string TypeLayouts::layoutOfName(clang::QualType type) {
+  type = type.getCanonicalType().getUnqualifiedType();
+  const std::string name = keyOf(type);
+  // (No type is spelled so.)
+  std::string key = name + " (named)";
+  if (!unit.layouts.contains(key)) {
+    SafeUnit::TypeLayout layout;
+    layout.identity = nameIdentity(name);
+    layout.size = 1;
+    layout.display = type.getAsString(ast.getPrintingPolicy());
+    layout.flags = 16U;
+    unit.layouts[key] = std::move(layout);
+  }
+  return key;
 }
 
 void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
@@ -1931,6 +1967,32 @@ void TypeMarks::takes(clang::Expr *value) {
   }
 }
 
+void TypeMarks::fills(clang::CallExpr &call) {
+  for (clang::Stmt *&child : llvm::drop_begin(call.children())) {
+    auto *argument = llvm::cast<clang::Expr>(child);
+    const clang::QualType type = argument->getType()->getPointeeType();
+    if (type.isNull() || !type->isPointerType() || type.isVolatileQualified() ||
+        type.isConstQualified() || type->isFunctionPointerType() ||
+        argument->isNullPointerConstant(
+            ast, clang::Expr::NPC_ValueDependentIsNotNull) ||
+        !taking
+             .try_emplace(argument->IgnoreParenImpCasts(),
+                          unit.takenElements.size())
+             .second)
+      continue;
+    rewrites.push_back({.node = nullptr,
+                        .original = argument,
+                        .replacement = this->call(TakenMarker, argument,
+                                                  unit.takenElements.size(),
+                                                  argument->getExprLoc()),
+                        .slot = &child});
+    rewrites.back().apply();
+    unit.takenElements.push_back(
+        {.size = static_cast<std::uint64_t>(
+             ast.getTypeSizeInChars(type).getQuantity())});
+  }
+}
+
 void TypeMarks::taken(const SafeUnit::Takes &each) {
   const auto at = taking.find(each.element);
   if (at == taking.end())
@@ -2172,7 +2234,9 @@ public:
     if (!conversion)
       return recordsVoid(*cast);
     SafeUnit::CheckedCast record;
-    record.type = marks.layouts.layoutOf(conversion->target);
+    record.type = opaqueRecord(conversion->target)
+                      ? marks.layouts.layoutOfName(conversion->target)
+                      : marks.layouts.layoutOf(conversion->target);
     if (record.type.empty())
       return true;
     record.delta = conversion->delta;
@@ -2304,9 +2368,11 @@ public:
   /// from (without virtual functions: those are checked by their vtable),
   /// bound to a reference or given as a pointer, may be converted down.
   bool VisitCallExpr(clang::CallExpr *call) {
-    if (!ast.getLangOpts().CPlusPlus)
+    if (!ast.getLangOpts().CPlusPlus) {
       for (clang::Expr *argument : call->arguments())
         marks.takes(argument);
+      marks.fills(*call);
+    }
     if (movesElements(*call, ast))
       marks.moved(*call, &*std::next(call->child_begin()));
     marks.drops(*call);

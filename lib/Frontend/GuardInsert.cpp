@@ -238,7 +238,9 @@ void insertGuards(ModuleContext &module, llvm::Function &function) {
       collect(instruction, module.layout, found);
   for (const Found &access : found) {
     if (access.source != nullptr) {
-      if (!module.isUnsafe(access.instruction->getDebugLoc()))
+      // (A trusted function of the library copies between what is apart.)
+      if (!module.isUnsafe(access.instruction->getDebugLoc()) &&
+          (code != FastCode::Trusted || module.verify()))
         module.insertDisjoint(access.instruction, access.pointer, access.source,
                               access.length);
       continue;
@@ -296,6 +298,7 @@ void insertGuards(ModuleContext &module, llvm::Function &function) {
   }
   guardLibraryCalls(module, function, /*late=*/false);
   guardMadeViews(module, function);
+  guardTexts(module, function);
   dropUnsafeBoundsChecks(module, function);
   addScopes(module, function);
 }

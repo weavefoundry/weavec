@@ -259,8 +259,9 @@ WEAVEC_RT_API void *__weavec_rt_realloc(void *p, size_t size);
 
 /* RFC 0054 section 1.1: what an object of a type is made of, for the one
  * question the runtime answers of it: is an object of type T at this
- * address? A type is named by its `identity`, a hash of its name, its
- * size and the offsets where it keeps pointers, so that two definitions
+ * address? A type is named by its `identity`: a hash of its name, in the
+ * upper half, and one of its name, its size and the offsets where it keeps
+ * pointers, so that two definitions
  * of one name that could forge a pointer from each other's bytes are two
  * types. Its parts are every base, member and array element of record type
  * inside it, at any depth, sorted by offset; a part inside a union is
@@ -274,7 +275,10 @@ enum {
   /* RFC 0056 amendment 46: bytes of no type, which a library call reads (or
    * clears), or writes, through a `void *`. */
   WeavecRtLayoutBytesRead = 4,
-  WeavecRtLayoutBytesWritten = 8
+  WeavecRtLayoutBytesWritten = 8,
+  /* RFC 0054 amendment 39: a type that the unit does not define: `identity`
+   * has its name's half alone, and its size is not known. */
+  WeavecRtLayoutNamed = 16
 };
 /* A part inside a union; a pointer (or `bool`) of the type's own bytes,
  * which a view of the bytes as a scalar must not cover: its identity is
@@ -1179,6 +1183,10 @@ struct __weavec_rt_question {
   int64_t declaration;
   uint64_t asked;
   struct __weavec_rt_question *next;
+  /* The last answer that was a part of one object: four numbers of 16 bits,
+   * the block's type (0: none yet), the offset asked for, and the part's
+   * first and end offsets. */
+  uint64_t part;
 };
 WEAVEC_RT_API struct __weavec_rt_bounds
 __weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,

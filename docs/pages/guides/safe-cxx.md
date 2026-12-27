@@ -55,7 +55,7 @@ grow.cpp:9:16: error: 'first' points into 'names', which 'push_back' may have ch
 grow.cpp:8:9: note: changed here; take 'first' again after this, or keep an index instead of a reference
     8 |   names.push_back("Edsger");
       |         ^
-grow.cpp:9:16: note: 'weavec explain stale-borrow' explains this rule
+grow.cpp:9:16: note: 'weavec explain stale-borrow c++' explains this rule
     9 |   std::cout << first << '\n';
       |                ^
 1 error generated.

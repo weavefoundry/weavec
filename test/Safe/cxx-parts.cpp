@@ -29,9 +29,9 @@ void adds(const std::vector<std::string> &v, Whole &w) {
 }
 void calls(Whole &w, Whole &other) {
   readsPart(w.s, other);
-  readsPart(w.s, w); // expected-error {{'w.s' is a part of 'w', which 'readsPart' may change through 'w' [weavec-safe:call-alias]}}
-  readsWhole(w.s, w); // expected-error {{'w' holds 'w.s', which 'readsWhole' may change through 'w.s' [weavec-safe:call-alias]}}
-  adds(w.v, w); // expected-error {{'w.v' is a part of 'w', which 'adds' may change through 'w' [weavec-safe:call-alias]}}
+  readsPart(w.s, w); // expected-error {{'w.s' is a part of 'w', which 'readsPart' may change [weavec-safe:call-alias]}}
+  readsWhole(w.s, w); // expected-error {{'w' holds 'w.s', which 'readsWhole' may change [weavec-safe:call-alias]}}
+  adds(w.v, w); // expected-error {{'w.v' is a part of 'w', which 'adds' may change [weavec-safe:call-alias]}}
 }
 void onlyNumber(int &n, const Whole &w);
 
@@ -114,7 +114,7 @@ struct World {
 };
 void outside(World &w, World &other) {
   other.one(w);
-  w.one(w); // expected-error {{'w.one' is a part of 'w', which 'operator()' may change through 'w' [weavec-safe:call-alias]}}
+  w.one(w); // expected-error {{'w.one' is a part of 'w', which 'operator()' may change [weavec-safe:call-alias]}}
 }
 
 // A callable a function template of the program takes by value is kept, as one

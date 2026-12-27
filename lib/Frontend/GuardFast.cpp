@@ -704,6 +704,45 @@ void guardMadeViews(ModuleContext &module, llvm::Function &function) {
   }
 }
 
+void guardTexts(ModuleContext &module, llvm::Function &function) {
+  if (!fastCxxUnit(module) || module.options.safe->texts.empty() ||
+      fastCodeOf(module, function) != FastCode::Safe)
+    return;
+  const SafeUnit &safe = *module.options.safe;
+  std::vector<std::pair<llvm::CallBase *, SafeUnit::TextArgument>> given;
+  for (llvm::BasicBlock &block : function)
+    for (llvm::Instruction &instruction : block)
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+        if (const llvm::Function *callee = call->getCalledFunction();
+            callee != nullptr && callee->getName().ends_with(TrustedSuffix))
+          if (const auto found = safe.texts.find(
+                  callee->getName().drop_back(TrustedSuffix.size()));
+              found != safe.texts.end() &&
+              found->second.pointer < call->arg_size() &&
+              found->second.count.value_or(0) < call->arg_size())
+            given.emplace_back(call, found->second);
+  for (const auto &[call, text] : given) {
+    llvm::Value *pointer = call->getArgOperand(text.pointer);
+    llvm::StringRef literal;
+    if (!text.count.has_value() &&
+        llvm::getConstantStringInfo(pointer, literal))
+      continue;
+    const unsigned row = module.row(
+        function, call->getDebugLoc(), "text", 0, LedgerRow::Outcome::Guarded,
+        text.count.has_value() ? "range" : "string");
+    llvm::IRBuilder<> builder(call);
+    if (text.count.has_value())
+      module.insertRange(call, pointer,
+                         builder.CreateZExtOrTrunc(
+                             call->getArgOperand(*text.count), module.i64),
+                         0, row);
+    else
+      module.insertString(builder, pointer,
+                          llvm::ConstantInt::getAllOnesValue(module.i64), row,
+                          /*flags=*/0);
+  }
+}
+
 void cloneTrusted(ModuleContext &module, llvm::Module &ir) {
   const SafeUnit &safe = *module.options.safe;
   // The library functions reached from the safe functions' calls of

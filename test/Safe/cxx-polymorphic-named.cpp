@@ -53,7 +53,7 @@ int kept(std::vector<Range> &all) {
   const Context c{e, {}};
   const Range &first = all[0];
   (void)evaluate(c); // expected-note {{called here; take 'first' again after the call, or make the object from what is 'const'}}
-  return use(first); // expected-error {{'first' points into 'all', and the call to 'evaluate' may call an object that 'c' refers to, made from 'all' [weavec-safe:stale-borrow]}} expected-note {{'weavec explain stale-borrow'}}
+  return use(first); // expected-error {{'first' points into 'all', and the call to 'evaluate' may call an object that 'c' refers to, made from 'all' [weavec-safe:stale-borrow]}} expected-note {{'weavec explain stale-borrow c++'}}
 }
 
 int in_a_lambda(std::vector<Range> &all) {

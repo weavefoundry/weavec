@@ -248,6 +248,11 @@ inline constexpr llvm::StringLiteral HolderAnnotation = "weavec.holder";
 /// parameters; a store of it is the library's own address.
 inline constexpr llvm::StringLiteral LibraryObjectAnnotation =
     "weavec.library.object";
+/// RFC 0058 amendment 25: the compiler's mark on the first parameter of a
+/// constructor of a library's owner of one object, which is one pointer wide
+/// (`std::unique_ptr` with a deleter that has no state): a pointer the
+/// constructor stores, itself or in what it calls, is the owner's link.
+inline constexpr llvm::StringLiteral OwnerMadeAnnotation = "weavec.owner.made";
 
 /// What a `weavec.field` annotation says of a pointer field, in its six
 /// integer arguments, in order.
@@ -455,6 +460,9 @@ struct SafeUnit {
   llvm::StringSet<> cxxSafe;
   llvm::StringSet<> cxxOther;
   llvm::StringSet<> cxxTrusted;
+  /// RFC 0050, amendment 13: those whose result is null or points to one
+  /// object (`operator->`, and the `get()` of a class that has one).
+  llvm::StringSet<> cxxObjects;
   /// RFC 0047 §5.1, amendment 24: the destructors of aliased classes, by
   /// symbol, and the bytes of the object that each leaves cleared: a pointer
   /// that is kept to it reads nothing that it owned.
@@ -496,6 +504,14 @@ struct SafeUnit {
   /// with a pointer or an iterator, by symbol: each view they make is
   /// guarded once, as a range, where it is made.
   llvm::StringMap<ViewLayout> viewMakers;
+  /// RFC 0050, amendment 13: a trusted library function that takes a pointer
+  /// to characters: the arguments of its symbol that are the pointer and its
+  /// count (none: it is a string), checked where safe code calls it.
+  struct TextArgument {
+    unsigned pointer = 0;
+    std::optional<unsigned> count;
+  };
+  llvm::StringMap<TextArgument> texts;
   /// RFC 0050 §2.4: the hidden iterator's calls of the range-based `for`s of
   /// safe functions over an array, a library container or a checked view,
   /// as `<file>:<line>:<column>:<symbol>` (the file's name, the loop's
@@ -692,6 +708,9 @@ struct SafeUnit {
     Read,
     /// Cleared once it was stored: a local has the block that was there.
     Stored,
+    /// The mark is on the address of an owner whose block was given up, which
+    /// a call is given to fill it again: cleared before the call.
+    Filled,
   };
   struct TakenElement {
     std::uint64_t size = 0;

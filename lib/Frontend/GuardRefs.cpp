@@ -26,7 +26,8 @@
 //      on the load, both naming the library function): the standard
 //      library's code moves a pointer it loaded from memory;
 //   3. the library's own address (`weavec.link` on the store): the library
-//      stores the address of its object or a part of it;
+//      stores the address of its object or a part of it; and what a
+//      constructor of an owner one pointer wide stores (`weavec.owner`);
 //   4. a copied reference (`weavec.inmemory` on the load): the value was
 //      loaded from a member the checker annotated as a reference, whose
 //      store marked it.
@@ -103,6 +104,14 @@ constexpr llvm::StringLiteral OtherFact = "weavec.other";
 /// the bounds of the pointers it is made from: it is into (or at the end of)
 /// their block. It holds only alone.
 constexpr llvm::StringLiteral InsideFact = "weavec.inside";
+/// Amendment 25: an access of a constructor of the library's owner of one
+/// object, or of what it calls (each access of the function's, once the
+/// inliner is done with it): a pointer it stores is the owner's. It holds for
+/// a store that was written in one function's copy, which has one
+/// `weavec.other`: two merged stores have two.
+constexpr llvm::StringLiteral OwnerFact = "weavec.owner";
+/// On such a constructor.
+constexpr llvm::StringLiteral OwnerKind = "weavec.refs.owner";
 /// Amendment 15: a local a library function declared (on its `alloca`,
 /// which the inliner copies with its metadata).
 constexpr llvm::StringLiteral LibraryLocalKind = "weavec.refs.local";
@@ -174,7 +183,8 @@ static bool ours(const llvm::MDNode *scope) {
 static bool isFact(const llvm::MDNode *scope) {
   const llvm::StringRef name = llvm::AliasScopeNode(scope).getName();
   return name == LinkFact || name == OwnFact || name == CopiedFact ||
-         name == ProgramFact || name == OtherFact || name == InsideFact;
+         name == ProgramFact || name == OtherFact || name == InsideFact ||
+         name == OwnerFact;
 }
 
 /// The domain's scopes on `instruction`.
@@ -197,11 +207,22 @@ static bool hasFact(const llvm::Instruction &instruction,
   });
 }
 
+/// Whether a constructor of an owner wrote `store`, one function's copy
+/// alone.
+static bool makesOwner(const llvm::StoreInst &store) {
+  return hasFact(store, OwnerFact) && !hasFact(store, ProgramFact) &&
+         !hasFact(store, InsideFact) &&
+         llvm::count_if(scopesOf(store), [](const llvm::MDNode *scope) {
+           return llvm::AliasScopeNode(scope).getName() == OtherFact;
+         }) == 1;
+}
+
 /// Whether `store`, or every store merged into it, is a link's or the
 /// library's own.
 static bool storesLink(const llvm::StoreInst &store) {
-  return (hasFact(store, LinkFact) || hasFact(store, OwnFact)) &&
-         !hasFact(store, OtherFact) && !hasFact(store, InsideFact);
+  return ((hasFact(store, LinkFact) || hasFact(store, OwnFact)) &&
+          !hasFact(store, OtherFact) && !hasFact(store, InsideFact)) ||
+         makesOwner(store);
 }
 
 /// Whether `store`, and every store merged into it, is of a pointer into the
@@ -961,6 +982,7 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
   llvm::MDNode *program = fact(ProgramFact);
   // Amendment 19: on the accesses with no fact that exempts.
   llvm::MDNode *other = fact(OtherFact);
+  llvm::MDNode *owner = fact(OwnerFact);
   for (llvm::Function &function : ir) {
     if (skips(function))
       continue;
@@ -1002,7 +1024,12 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
       if (auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
           call != nullptr &&
           call->getIntrinsicID() == llvm::Intrinsic::var_annotation &&
-          annotationText(*call) == LibraryObjectAnnotation) {
+          annotationText(*call) == OwnerMadeAnnotation) {
+        marks.push_back(call);
+        function.setMetadata(OwnerKind, owner);
+      } else if (call != nullptr &&
+                 call->getIntrinsicID() == llvm::Intrinsic::var_annotation &&
+                 annotationText(*call) == LibraryObjectAnnotation) {
         marks.push_back(call);
         if (const llvm::Argument *parameter =
                 spilled(call->getArgOperand(0)->stripPointerCasts()))
@@ -1781,7 +1808,11 @@ void widenScopes(llvm::Function &function) {
   if (own == nullptr || own->getNumOperands() != 1)
     return;
   const llvm::MDOperand &scope = own->getOperand(0);
+  llvm::MDNode *owner = function.getMetadata(OwnerKind);
   for (llvm::Instruction &instruction : llvm::instructions(function)) {
+    if (owner != nullptr && !hasFact(instruction, OwnerFact) &&
+        hasFact(instruction, OtherFact) && !hasFact(instruction, ProgramFact))
+      addScope(instruction, owner);
     const llvm::MDNode *scopes =
         instruction.getMetadata(llvm::LLVMContext::MD_alias_scope);
     if (scopes == nullptr || llvm::is_contained(scopes->operands(), scope))

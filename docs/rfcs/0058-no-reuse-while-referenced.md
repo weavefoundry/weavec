@@ -1128,6 +1128,18 @@ building it and from what S0 and the gates found. They override the body.
     owner's marks nothing, a reference's marks as before. A union in the struct,
     or two structs of one name in the file, and the copy stays as it was. Test
     `test/Guards/ir-refs-literal.c`.
+25. **Making an owner of one pointer is a link** (§4.2). A `std::unique_ptr` that
+    is moved from a temporary stores the pointer that the temporary held; the
+    exemption for a move asked that the value was loaded from the owner that is
+    cleared. Where the optimizer had put the temporary in a register there was
+    no load to see, the store marked the block, and each such block went through
+    the quarantine and a sweep. The checker now says of each constructor of a
+    library owner whose object is a single pointer (`gsl::Owner`, no
+    `value_type`) that what it stores is the owner's: the annotation
+    `weavec.owner.made`, and the scope `weavec.owner` on its stores. Only a
+    store that the constructor makes by itself has it: one merged with a store
+    of the program's, or of another function's, is asked as before. Tests
+    `test/Guards/typed-reuse.cpp`, `refs-library.cpp`, `aliased-blocks.cpp`.
 
 ## Measured gates
 

@@ -891,6 +891,12 @@ void Check::printText() {
                                       });
       rule != causes.end())
     out << "weavec: 'weavec explain " << rule->rule
+        << (!llvm::StringRef(rule->file).ends_with(".c") &&
+                    llvm::any_of(
+                        units,
+                        [](const Checked &each) { return each.unit->cxx; })
+                ? " c++"
+                : "")
         << "' has the rule and examples\n";
 }
 

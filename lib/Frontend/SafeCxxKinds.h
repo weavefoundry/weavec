@@ -4083,7 +4083,8 @@ private:
       return true;
     }
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
-    if (record == nullptr)
+    // (What a `FILE` keeps is not the program's.)
+    if (record == nullptr || opaque(*record))
       return true;
     if (depth <= Deepest &&
         (record->getDefinition() == nullptr

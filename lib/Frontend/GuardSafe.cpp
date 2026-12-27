@@ -1296,6 +1296,27 @@ public:
     placeQuestions();
   }
 
+  /// RFC 0050, amendment 13: a function that is not safe, of a fast unit (an
+  /// inline function of `<ctype.h>`, which safe code calls): an index into a
+  /// table of the library's is compared with the table's extent, and the
+  /// pointer to the table is there.
+  void runTables() {
+    std::vector<llvm::CallInst *> markers;
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+          call != nullptr && ModuleContext::markerOf(*call) == MarkerGuard)
+        markers.push_back(call);
+    for (llvm::CallInst *marker : markers) {
+      const llvm::Value *pointer = marker->getArgOperand(0);
+      if (libraryTable(llvm::getUnderlyingObject(pointer)))
+        bound(*marker);
+      else if (tableNamed(pointer))
+        removeMarker(*marker,
+                     *llvm::cast<llvm::ConstantInt>(marker->getArgOperand(2)),
+                     *llvm::cast<llvm::ConstantInt>(marker->getArgOperand(4)));
+    }
+  }
+
   /// Whether `term` measures argument `index` as a string.
   static bool measures(const core::LibTerm &term, unsigned index) {
     if (term.kind == core::LibTerm::Kind::StringLength)
@@ -1570,10 +1591,14 @@ private:
   /// loaded from what a row's `ptr:table(M, N)` result points to, is into.
   static std::optional<core::LibTable> libraryTable(const llvm::Value *value) {
     const auto *load = llvm::dyn_cast<llvm::LoadInst>(value);
-    const auto *call =
-        load != nullptr && load->getType()->isPointerTy()
-            ? llvm::dyn_cast<llvm::CallInst>(load->getPointerOperand())
-            : nullptr;
+    return load != nullptr && load->getType()->isPointerTy()
+               ? tableNamed(load->getPointerOperand())
+               : std::nullopt;
+  }
+
+  /// The table that what `value`, a call's result, points to points into.
+  static std::optional<core::LibTable> tableNamed(const llvm::Value *value) {
+    const auto *call = llvm::dyn_cast<llvm::CallInst>(value);
     const llvm::Function *callee =
         call != nullptr ? call->getCalledFunction() : nullptr;
     if (callee == nullptr || !callee->isDeclarationForLinker())
@@ -2769,7 +2794,7 @@ private:
   /// the shadow.
   void convert(llvm::Instruction &before, llvm::Value *value,
                llvm::Value *bytes) {
-    if (llvm::isa<llvm::ConstantPointerNull>(value) ||
+    if (value == nullptr || llvm::isa<llvm::ConstantPointerNull>(value) ||
         llvm::isa<llvm::UndefValue>(value))
       return;
     // (RFC 0058 amendment 22: what is stored is in the block it is made from.)
@@ -3532,7 +3557,7 @@ private:
         module.context, {module.i64, module.i32, i16, i16});
     llvm::StructType *type = llvm::StructType::get(
         module.context, {site, module.i32, module.i32, module.i64, module.i64,
-                         module.i64, module.ptr});
+                         module.i64, module.ptr, module.i64});
     auto *record = new llvm::GlobalVariable(
         module.module, type, /*isConstant=*/false,
         llvm::GlobalValue::PrivateLinkage, nullptr, "__weavec.question");
@@ -3560,7 +3585,8 @@ private:
          module.relative(module.text(name), record, {0, 3}),
          module.relative(module.text(arrival.text), record, {0, 4}),
          llvm::ConstantInt::get(module.i64, 0),
-         llvm::ConstantPointerNull::get(module.ptr)}));
+         llvm::ConstantPointerNull::get(module.ptr),
+         llvm::ConstantInt::get(module.i64, 0)}));
     return record;
   }
 
@@ -4366,9 +4392,12 @@ private:
         continue;
       }
       const llvm::StringRef name = callee->getName();
+      llvm::StringRef plainName = name;
+      plainName.consume_back(TrustedSuffix);
       const SafeUnit &safe = *module.options.safe;
       if (fastCodeOf(module, *callee) == FastCode::Safe ||
-          safe.cxxOther.contains(name) || safe.find(name) != nullptr)
+          safe.cxxOther.contains(name) || safe.find(name) != nullptr ||
+          safe.cxxObjects.contains(plainName))
         continue;
       return false;
     }
@@ -4441,6 +4470,11 @@ private:
 
 void boundSafe(ModuleContext &module, llvm::Function &function) {
   SafeBounds(module, function).run();
+}
+
+void boundTables(ModuleContext &module, llvm::Function &function) {
+  if (fastUnit(module) && fastCodeOf(module, function) != FastCode::Trusted)
+    SafeBounds(module, function).runTables();
 }
 
 /// The slot of a `held` array that `pointer`, the array or a constant step

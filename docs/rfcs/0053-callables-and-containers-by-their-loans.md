@@ -1887,6 +1887,55 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     the recursion was exponential in the classes that name each other, and took
     3 s for one file of the conversion.
     Tests `test/Safe/cxx-keeps-nothing.cpp`, `cxx-tree-edits.cpp`.
+117. **A member that can own nothing of the kind (RFC 0052 §2).**
+    `Row &row = find(app, id); write(app.log, row); row.value` was
+    `stale-borrow`: `find` does not say where in `app` the row is, so that a
+    change of any member ended it. A member that cannot own what the borrow
+    names, by the search of types that decides what a call reaches, leaves it
+    alone. A polymorphic object, a callable and what holds characters may own
+    more than their types show, and end it as before.
+118. **What a member function changes through what its object refers to
+    (amendment 109).** `void list() { list(options_.roots); }`, where
+    `options_` is an `Options &` and the other `list` clears it, was accepted:
+    the call names its object by `this`, a pointer, and the search of what a
+    call may change through an object asked for the object's class where it had
+    a pointer's type. The same call as `l.list(l.options_.roots)` was an error.
+    It now is one by `this` and by any pointer. A `const` member function was
+    exempt too (RFC 0044 amendment 3, RFC 0052 amendment 3), although `const`
+    does not reach through a reference member: `void clear() const {
+    options_.roots.clear(); }`. It ends what it reaches as another does, unless
+    the unit has its body and that changes nothing so. A pointer member and a
+    `std::shared_ptr` are as they were: safe code changes no owner through a
+    pointer kept in memory (`owner-path`).
+
+    What this would reject and is correct: an object that was given its options
+    as `const`, and draws on something polymorphic
+    (`explicit Printer(const Options &options)` with a member
+    `std::unique_ptr<Surface>`). A borrow that a call takes for a parameter that
+    is a reference or a pointer to `const` is one that only reads, if what it
+    names has no `mutable` owner, and it stays one in the object that is made:
+    a call of that object changes nothing through it. A class handed another
+    object that may change the options is seen where both are handed over
+    (amendment 107).
+
+    A handle of the C library (`FILE`) leads to nothing of the program's,
+    whatever its members are. Test `test/Safe/cxx-through-this.cpp`.
+119. **A constructor that hides a borrow (RFC 0052 §3).** `explicit
+    Editor(Options &options) : surface_(std::make_unique<Text>(options)) {}`,
+    where `Text` keeps the reference and `surface_` is a
+    `std::unique_ptr<Surface>`: a caller sees a class that borrows nothing, and
+    `return Editor(options);` of a local dangled. A function that returns such
+    an object, and a member function that stores one, had to say so; the
+    constructor was taken to be followed by its caller, which holds only if the
+    class (a member that could be such a reference) or the parameter shows it.
+    One that shows neither is `escape`, and asks for `WEAVEC_LIFETIMEBOUND` on
+    the parameter, after which a caller holds the borrow as long as the object.
+
+    Making an object from an lvalue counted as a change of it wherever a
+    constructor takes a reference that is not to `const`
+    (`std::make_unique<Text>(options)` ended every borrow into `options`). A
+    constructor whose body the unit has, and that changes nothing it is given,
+    does not. Test `test/Safe/cxx-constructor-hides.cpp`.
 
 ## Measured gates
 

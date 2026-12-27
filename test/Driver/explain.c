@@ -7,6 +7,9 @@
 // RUN: %weavec explain weavec-safe:escape | FileCheck %s --check-prefix=LONG
 // RUN: %weavec explain escape 1 | FileCheck %s --check-prefix=PART
 // RUN: %weavec explain escape all owner-moved | FileCheck %s --check-prefix=ALL
+// RUN: %weavec explain escape c++ | FileCheck %s --check-prefix=CXX
+// RUN: %weavec explain owner-moved c++ | FileCheck %s --check-prefix=CXX-SHORT
+// RUN: %weavec explain raw-owner c++ | FileCheck %s --check-prefix=CXX-ALL
 // RUN: not %weavec explain escape 99 2>&1 | FileCheck %s --check-prefix=NONE
 // RUN: not %weavec explain borrow 2>&1 | FileCheck %s --check-prefix=UNKNOWN
 
@@ -35,6 +38,19 @@
 // ALL-NOT: more parts
 // ALL: Design: [RFC {{[0-9]+}}](https://weavec.com/rfcs/
 // ALL: {{^}}## owner-moved
+
+// What a rule says of C++: its beginning, the part, and that part's parts.
+// CXX: {{^}}## escape
+// CXX-NOT: {{^}}### The address
+// CXX: {{^}}### In C++
+// CXX: This page has more parts:
+// CXX-NEXT: {{^}}   4    Returning a view of a local
+// CXX-SHORT: {{^}}## owner-moved
+// CXX-SHORT-NOT: {{^}}### `realloc`
+// CXX-SHORT: {{^}}### In C++
+// CXX-SHORT-NOT: more parts
+// CXX-ALL: {{^}}## raw-owner
+// CXX-ALL: {{^}}### A handle of C
 
 // NONE: weavec: explain: 'escape' has parts 1 to {{[0-9]+}}, and no 99
 // UNKNOWN: weavec: explain: no rule 'borrow'; 'weavec explain' lists them

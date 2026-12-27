@@ -233,6 +233,18 @@ void PathTests::noteSides(const clang::Expr *side,
   noteSides(within->getRHS(), of);
 }
 
+const clang::Expr *PathTests::armTaken(const PathFacts &facts,
+                                       const clang::Expr *value) const {
+  const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(bare(value));
+  if (either == nullptr || facts.choices.contains(either))
+    return nullptr;
+  const bool first = arms.contains(bare(either->getTrueExpr()));
+  const bool second = arms.contains(bare(either->getFalseExpr()));
+  if (first == second)
+    return nullptr;
+  return first ? either->getFalseExpr() : either->getTrueExpr();
+}
+
 void PathTests::noteChoice(const clang::Expr *value) {
   value = value == nullptr ? nullptr : bare(value);
   if (value == nullptr || !value->getType()->isIntegralOrEnumerationType())

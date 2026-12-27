@@ -39,10 +39,10 @@ private:
 };
 void callbacks() {
   EventLoop loop;
-  // CHECK: error: '[&] { loop.stop(); }' points into 'loop', which 'post' may change through 'loop' [weavec-safe:call-alias]
+  // CHECK: error: '[&] { loop.stop(); }' points into 'loop', which 'post' may change [weavec-safe:call-alias]
   // CHECK-NEXT: note: give the callback a parameter 'EventLoop &' in place of the capture: 'post' takes a 'std::function<void(EventLoop &)>', and 'EventLoop' calls it with '*this'
   loop.post([&] { loop.stop(); });
-  // CHECK: error: {{.*}} points into 'loop', which 'on' may change through 'loop' [weavec-safe:call-alias]
+  // CHECK: error: {{.*}} points into 'loop', which 'on' may change [weavec-safe:call-alias]
   // CHECK-NEXT: note: give the callback a parameter 'EventLoop &' in place of the capture: 'on' takes a 'std::function<void(EventLoop &, const std::string &)>', and 'EventLoop' calls it with '*this'
   loop.on("data", [&loop](const std::string &) { loop.stop(); });
   // CHECK: error: the lambda may change 'loop', which is passed with it [weavec-safe:call-alias]

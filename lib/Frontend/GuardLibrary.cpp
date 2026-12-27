@@ -37,6 +37,7 @@
 
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/Support/xxhash.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -1117,13 +1118,52 @@ WrittenBytes writtenBytes(ModuleContext &module, llvm::Function &function,
   return out;
 }
 
+/// `call` with the bundle that says it is a trusted function's. (One the
+/// optimizer does not know would be taken to change memory: what the call may
+/// do is said at the call.)
+static void trustCall(llvm::CallBase &call) {
+  llvm::SmallVector<llvm::OperandBundleDef, 1> bundles;
+  bundles.emplace_back(TrustedBundle.str(), llvm::ArrayRef<llvm::Value *>());
+  llvm::CallBase *trusted =
+      llvm::CallBase::Create(&call, bundles, call.getIterator());
+  trusted->setMemoryEffects(call.getMemoryEffects());
+  trusted->takeName(&call);
+  call.replaceAllUsesWith(trusted);
+  call.eraseFromParent();
+}
+
+/// Takes the bundles off, and returns the calls that had one.
+static llvm::SmallPtrSet<const llvm::CallBase *, 8>
+trustedCalls(llvm::Function &function) {
+  std::vector<llvm::CallBase *> calls;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        call != nullptr && call->getOperandBundle(TrustedBundle).has_value())
+      calls.push_back(call);
+  llvm::SmallPtrSet<const llvm::CallBase *, 8> trusted;
+  for (llvm::CallBase *call : calls) {
+    llvm::CallBase *plain = llvm::CallBase::removeOperandBundle(
+        call, call->getOperandBundle(TrustedBundle)->getTagID(),
+        call->getIterator());
+    plain->takeName(call);
+    call->replaceAllUsesWith(plain);
+    call->eraseFromParent();
+    trusted.insert(plain);
+  }
+  return trusted;
+}
+
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late) {
+  const llvm::SmallPtrSet<const llvm::CallBase *, 8> trusted =
+      late ? trustedCalls(function)
+           : llvm::SmallPtrSet<const llvm::CallBase *, 8>();
   std::vector<llvm::CallBase *> calls;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block)
       if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
-          call != nullptr && !llvm::isa<llvm::CallBrInst>(call))
+          call != nullptr && !llvm::isa<llvm::CallBrInst>(call) &&
+          !trusted.contains(call))
         if (const llvm::Function *callee = call->getCalledFunction();
             callee && ((callsLibrary(*callee) ||
                         (!late && callee->hasFnAttribute(
@@ -1178,6 +1218,18 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
     // the optimizer), which redirects it or guards it inline; the late pass
     // touches nothing else.
     const bool deferred = match->entry->wrapper && onlyReads(*match->entry);
+    // RFC 0050, amendment 13: what a trusted function reads, it may.
+    if (!late && !module.verify() && onlyReads(*match->entry) &&
+        llvm::all_of(match->entry->params,
+                     [](const core::LibraryParam &param) {
+                       return param.effect ==
+                              core::LibraryParam::Effect::Borrow;
+                     }) &&
+        fastCodeOf(module, function) == FastCode::Trusted) {
+      if (deferred)
+        trustCall(*call);
+      continue;
+    }
     if (deferred && !late) {
       // What the optimizer may make of the call before then (`strcmp(s,
       // "")` becomes a load of `s[0]`): a string has at least its

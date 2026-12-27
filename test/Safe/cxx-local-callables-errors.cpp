@@ -134,7 +134,7 @@ int no6(Node &root) {
         n.name += "x";
         n.value += static_cast<int>(s.size());
       };
-  w(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change through 'root' [weavec-safe:call-alias]}}
+  w(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change [weavec-safe:call-alias]}}
   return 0;
 }
 int no9(Node &root) {
@@ -637,14 +637,14 @@ void no11(Node &root) {
     n.name.clear();
     n.value = static_cast<int>(name.size());
   };
-  set(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change through 'root' [weavec-safe:call-alias]}}
+  set(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change [weavec-safe:call-alias]}}
 }
 void no12(Node &root) {
   auto set = [](Node &n, const std::string &name) {
     n = Node();
     n.value = static_cast<int>(name.size());
   };
-  set(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change through 'root' [weavec-safe:call-alias]}}
+  set(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change [weavec-safe:call-alias]}}
 }
 int no13(int n) {
   std::vector<int> v{1};
@@ -1697,10 +1697,10 @@ struct Node {
 };
 void no1(const std::function<void(Node &, const std::string &)> &w,
          Node &root) {
-  w(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change through 'root' [weavec-safe:call-alias]}}
+  w(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change [weavec-safe:call-alias]}}
 }
 void no7(const std::function<void(std::vector<int> &, int &)> &w,
          std::vector<int> &v) {
-  w(v, v[0]); // expected-error {{'v[0]' points into 'v', which 'operator()' may change through 'v' [weavec-safe:call-alias]}}
+  w(v, v[0]); // expected-error {{'v[0]' points into 'v', which 'operator()' may change [weavec-safe:call-alias]}}
 }
 } // namespace unknown

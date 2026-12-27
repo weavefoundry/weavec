@@ -15,8 +15,8 @@ struct Node {
 };
 using NodePtr = std::unique_ptr<Node>;
 struct Ref final : Node {
-  const std::string &x;
-  explicit Ref(const std::string &a) : x(a) {}
+  std::string &x;
+  explicit Ref(std::string &a) : x(a) {}
   int f() const override { return static_cast<int>(x.size()); }
 };
 struct Scene {
@@ -72,14 +72,14 @@ struct Top {
 void sink(NodePtr);
 // The temporary is empty when it is destroyed: the container, the pointer, or
 // the function that hands it on, took the object.
-int a1(const std::string &x) {
+int a1(std::string &x) {
   std::string_view r = x;
   std::vector<NodePtr> v;
   v.push_back(std::make_unique<Ref>(x));
   return r.size() + v.size();
 }
 
-int a2(const std::string &x) {
+int a2(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.add(std::make_unique<Ref>(x));
@@ -88,20 +88,20 @@ int a2(const std::string &x) {
   return r.size() + s.n;
 }
 
-int a3(const std::string &x) {
+int a3(std::string &x) {
   std::string_view r = x;
   NodePtr p;
   p = std::make_unique<Ref>(x);
   return r.size() + p->f();
 }
 
-int a5(const std::string &x) {
+int a5(std::string &x) {
   std::string_view r = x;
   Top t(std::make_unique<Ref>(x));
   return r.size() + t.p->f();
 }
 
-int a6(const std::string &x) {
+int a6(std::string &x) {
   std::string_view r = x;
   std::list<NodePtr> v;
   for (int i = 0; i < 3; ++i)
@@ -109,7 +109,7 @@ int a6(const std::string &x) {
   return r.size() + v.size();
 }
 
-int a7(const std::string &x) {
+int a7(std::string &x) {
   std::string_view r = x;
   std::vector<std::shared_ptr<Node>> v;
   v.push_back(std::make_shared<Ref>(x));
@@ -118,34 +118,34 @@ int a7(const std::string &x) {
 }
 
 // Nobody is known to have taken it, or it was taken and destroyed.
-int b1(const std::string &x) {
+int b1(std::string &x) {
   std::string_view r = x;
   sink(std::make_unique<Ref>(x));
   return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b2(const std::string &x) {
+int b2(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.maybe(std::make_unique<Ref>(x));
   return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b3(const std::string &x) {
+int b3(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.lose(std::make_unique<Ref>(x));
   return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b4(const std::string &x) {
+int b4(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.tries(std::make_unique<Ref>(x));
   return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b5(const std::string &x) {
+int b5(std::string &x) {
   std::string_view r = x;
   std::vector<NodePtr> v;
   try {
@@ -155,34 +155,34 @@ int b5(const std::string &x) {
   return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b6(const std::string &x) {
+int b6(std::string &x) {
   std::string_view r = x;
   NodePtr(std::make_unique<Ref>(x));
   return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b7(const std::string &x) {
+int b7(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.clears(std::make_unique<Ref>(x));
   return r.size(); // expected-error {{'r' points into 'x', which the call to 'clears' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b8(const std::string &x) {
+int b8(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.resets(std::make_unique<Ref>(x));
   return r.size(); // expected-error {{'r' points into 'x', which the call to 'resets' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b9(const std::string &x) {
+int b9(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.swaps(std::make_unique<Ref>(x));
   return r.size(); // expected-error {{'r' points into 'x', which the call to 'swaps' may reach through its object [weavec-safe:stale-borrow]}}
 }
 
-int b10(const std::string &x) {
+int b10(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.ends(std::make_unique<Ref>(x));

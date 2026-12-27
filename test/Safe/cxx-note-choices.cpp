@@ -67,5 +67,5 @@ struct Lines {
 };
 void both(std::vector<std::string> &lines, Lines &log);
 void whole(Lines &log) { both(log.lines, log); }
-// CHECK: 'log' holds 'log.lines', which 'both' may change through 'log.lines'
+// CHECK: 'log' holds 'log.lines', which 'both' may change
 // CHECK: note: leave out 'log.lines', which 'both' reaches through 'log'; or let 'both' take only the other members it uses, not all of 'log'

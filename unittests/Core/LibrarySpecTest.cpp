@@ -572,6 +572,16 @@ TEST(LibrarySpecTest, ClassRowsNameCheckedViews) {
   EXPECT_TRUE(parsed->classIs("a::v", "checked"));
 }
 
+// RFC 0050, amendment 13: the classes that take characters as strings.
+TEST(LibrarySpecTest, ClassRowsNameTexts) {
+  const LibrarySpec &table = LibrarySpec::shipped();
+  for (const char *name :
+       {"std::basic_string", "std::basic_string_view", "std::basic_ostream"})
+    EXPECT_TRUE(table.classIs(name, "texts")) << name;
+  EXPECT_FALSE(table.classIs("std::span", "texts"));
+  EXPECT_FALSE(table.classIs("std::unique_ptr", "texts"));
+}
+
 // RFC 0047 section 1: members that take or return a pointer with a count.
 TEST(LibrarySpecTest, ClassRowsBoundPointers) {
   const LibrarySpec &table = LibrarySpec::shipped();

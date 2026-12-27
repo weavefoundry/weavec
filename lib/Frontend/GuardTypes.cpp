@@ -545,6 +545,13 @@ private:
     const auto index = indexOf(call, unit.takenElements.size());
     const SafeUnit::TakenElement taken =
         index ? unit.takenElements[*index] : SafeUnit::TakenElement{};
+    if (taken.taken == SafeUnit::Taken::Filled) {
+      llvm::IRBuilder<> builder(&call);
+      builder.CreateStore(llvm::Constant::getNullValue(call.getType()),
+                          element);
+      eraseMarker(call, element);
+      return;
+    }
     llvm::SmallVector<llvm::Instruction *, 2> users;
     if (taken.taken != SafeUnit::Taken::No)
       for (llvm::User *user : call.users())

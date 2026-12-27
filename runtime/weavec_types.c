@@ -641,7 +641,8 @@ badCast(const void *address, const struct __weavec_rt_layout *target,
 
 static struct __weavec_rt_bounds
 findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
-           int string, int *record, int *whole, uint32_t *wholeType);
+           int string, int *record, int *whole, uint32_t *wholeType,
+           uint64_t *part);
 
 /* A run, as offsets from the start of what holds it. */
 struct Run {
@@ -843,6 +844,57 @@ void __weavec_rt_written(const void *to, uint64_t bytes, uint32_t how,
   }
 }
 
+/* Whether `identity` is of a type with the name of `target`, which has no
+ * more. */
+static int isNamed(uint64_t identity,
+                   const struct __weavec_rt_layout *target) {
+  return identity >> 32 == target->identity >> 32;
+}
+
+/* Amendment 39: whether an object of a type that the unit that asks does not
+ * define starts at `address`, by the name of the type. `*run`: the bytes of
+ * it and those after it that the record has. */
+static enum Answer namedAt(uintptr_t address,
+                           const struct __weavec_rt_layout *target,
+                           uint64_t *run) {
+  const struct Holder holder = holderOf(address);
+  const struct __weavec_rt_layout *object = holder.layout;
+  uint64_t offset = holder.offset;
+  uint32_t i;
+  if (object == NULL) {
+    int text = 0;
+    if (weavecRtInArguments(address, &text))
+      return No;
+    if (holder.size > holder.offset)
+      *run = holder.size - holder.offset;
+    return Believed;
+  }
+  if (offset >= holder.size)
+    return No;
+  if (object->size != 0 && offset >= object->size &&
+      holder.size % object->size != 0)
+    return No;
+  if (object->size != 0)
+    offset %= object->size;
+  if (offset == 0 && isNamed(object->identity, target)) {
+    *run = holder.size - holder.offset;
+    return Yes;
+  }
+  for (i = 0; i < object->count; ++i) {
+    const struct __weavec_rt_part *part = &object->parts[i];
+    uint64_t at;
+    if ((part->flags & (WeavecRtPartUnion | WeavecRtPartPointer)) != 0 ||
+        !isNamed(part->identity, target) || offset < part->offset)
+      continue;
+    at = offset - part->offset;
+    if (part->stride == 0 ? at == 0
+                          : at % part->stride == 0 &&
+                                at / part->stride < part->elements)
+      return Yes;
+  }
+  return No;
+}
+
 static __attribute__((noinline)) uint64_t
 castSlow(const void *address, const struct __weavec_rt_layout *target,
          const struct __weavec_rt_site *site) {
@@ -852,6 +904,14 @@ castSlow(const void *address, const struct __weavec_rt_layout *target,
     return target != NULL ? target->size : 0;
   run = target->size;
   weavecRtCount(WeavecRtStatCasts);
+  if ((target->flags & WeavecRtLayoutNamed) != 0) {
+    result = namedAt((uintptr_t)address, target, &run);
+    if (result == No)
+      badCast(address, target, site);
+    if (result == Believed)
+      weavecRtCount(WeavecRtStatBelieved);
+    return run;
+  }
   result = answer((uintptr_t)address, target, &run);
   if (result == Believed) {
     weavecRtCount(WeavecRtStatBelieved);
@@ -862,8 +922,9 @@ castSlow(const void *address, const struct __weavec_rt_layout *target,
       int record = 0;
       int whole = 0;
       uint32_t type = 0;
-      const struct __weavec_rt_bounds bounds =
-          findBounds((uintptr_t)address, target, 0, &record, &whole, &type);
+      uint64_t part = 0;
+      const struct __weavec_rt_bounds bounds = findBounds(
+          (uintptr_t)address, target, 0, &record, &whole, &type, &part);
       run = bounds.high - (uintptr_t)address;
       return run > target->size ? run : target->size;
     }
@@ -1288,7 +1349,7 @@ globalAnswer(uintptr_t address, const struct __weavec_rt_layout *element) {
  * record held it (1), none did (0), or its block was released (2). */
 static struct __weavec_rt_bounds
 boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
-        int *record, int *whole, uint32_t *wholeType) {
+        int *record, int *whole, uint32_t *wholeType, uint64_t *part) {
   struct __weavec_rt_bounds bounds = {address, address + element->size};
   struct weavecRtHeapObject block;
   struct Run run;
@@ -1313,6 +1374,12 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
     *whole = run.whole && !mayExtend(weavecRtTypeLayout(block.type));
     if (*whole)
       *wholeType = block.type;
+    /* (The same offset of another object of the type has the same.) */
+    else if (block.type - 1 < 0xFFFF && block.size <= 0xFFFF &&
+             run.low < run.high && weavecRtTypeLayout(block.type) != NULL &&
+             weavecRtTypeLayout(block.type)->size == block.size)
+      *part = ((uint64_t)block.type << 48) | ((address - block.base) << 32) |
+              (run.low << 16) | run.high;
     return bounds;
   }
   {
@@ -1408,9 +1475,10 @@ static uintptr_t stringEnd(uintptr_t address) {
 /* boundOf, with amendment 41: `string` for a pointer declared one. */
 static struct __weavec_rt_bounds
 findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
-           int string, int *record, int *whole, uint32_t *wholeType) {
+           int string, int *record, int *whole, uint32_t *wholeType,
+           uint64_t *part) {
   struct __weavec_rt_bounds bounds =
-      boundOf(address, element, record, whole, wholeType);
+      boundOf(address, element, record, whole, wholeType, part);
   /* (Bytes of no type are no string: accessibleFrom has answered.) */
   if (*record == 0 && element->size == 1 && plainScalar(element) &&
       (element->flags &
@@ -1434,6 +1502,7 @@ weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
   int record = 1;
   int whole = 0;
   uint32_t wholeType = 0;
+  uint64_t part = 0;
   if (address == 0 || element == NULL)
     return bounds;
   countQuestion(question);
@@ -1442,12 +1511,14 @@ weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
   bounds = findBounds(address, element,
                       question != NULL &&
                           (question->flags & WeavecRtQuestionString) != 0,
-                      &record, &whole, &wholeType);
+                      &record, &whole, &wholeType, &part);
   if (record == 0)
     weavecRtCount(WeavecRtStatBoundsNone);
   /* Section 7: the block's type, for the short path's next answer. */
   if (wholeType != 0 && question != NULL)
     __atomic_store_n(&question->type, wholeType, __ATOMIC_RELAXED);
+  if (part != 0 && question != NULL)
+    __atomic_store_n(&question->part, part, __ATOMIC_RELAXED);
   /* (With the statistics on every question comes here; these are the ones
    * the short path answers without them.) */
   if (whole)

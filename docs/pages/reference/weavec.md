@@ -46,7 +46,7 @@ src/cache.cpp:40:14: note: changed here; take 'entry' again after this, or keep 
 note: also at src/cache.cpp:58:9
 
 weavec: 2 errors from 1 cause in 1 file (14 compiles checked, 11 unchanged; 0.8 s)
-weavec: 'weavec explain stale-borrow' has the rule and examples
+weavec: 'weavec explain stale-borrow c++' has the rule and examples
 ```
 
 An error in a header appears once, however many files include it. Errors with the same cause appear as one, with a list of the places. Errors of the language, such as a name that is not declared, come first.
@@ -164,7 +164,7 @@ Write the changes that rule errors propose into your source, check again, and re
 weavec explain owner-moved
 ```
 
-Print the page of a rule, or of every rule with `all`. Alone, it lists them. A long page prints its beginning and numbers its other parts: `weavec explain escape 3` prints the third, and `weavec explain escape all` every one. The same pages are [on this site](/reference/rules/).
+Print the page of a rule, or of every rule with `all`. Alone, it lists them. A long page prints its beginning and numbers its other parts: `weavec explain escape 3` prints the third, and `weavec explain escape all` every one. `weavec explain escape c++` prints what the rule says of C++. The same pages are [on this site](/reference/rules/).
 
 ## weavec audit
 

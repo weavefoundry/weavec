@@ -384,7 +384,7 @@ struct Ref {
   int no120() {
     int &r = a.items[0];
     go();
-    return r;
+    return r; // expected-error {{'r' points into 'this object', which the call to 'go' may reach through its object [weavec-safe:stale-borrow]}}
   }
 };
 int no121(A &a) {
@@ -463,7 +463,7 @@ int ok7(A &a, const std::vector<int> &v) {
 }
 int no8() {
   A a;
-  return ok7(a, a.v); // expected-error {{'a.v' is a part of 'a', which 'ok7' may change through 'a' [weavec-safe:call-alias]}}
+  return ok7(a, a.v); // expected-error {{'a.v' is a part of 'a', which 'ok7' may change [weavec-safe:call-alias]}}
 }
 int no9(const A &a) {
   auto f = [&a] { a.go(); };

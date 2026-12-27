@@ -7540,7 +7540,7 @@ private:
       diagnostics.Report(at, diagnostics.getCustomDiagID(
                                  clang::DiagnosticsEngine::Note,
                                  "'weavec explain %0' explains this rule"))
-          << rule;
+          << rule.str() + (compiler.getLangOpts().CPlusPlus ? " c++" : "");
     }
   }
   bool explained = false;
@@ -7737,6 +7737,23 @@ private:
     return *unitDeclarations;
   }
 
+  /// RFC 0058 amendment 25: whether `function` is a constructor, with an
+  /// argument, of an owner of the library that is one pointer wide and no
+  /// container (which may store its elements too).
+  [[nodiscard]] static bool
+  makesOwnerOfOne(const clang::FunctionDecl &function) {
+    const auto *made = llvm::dyn_cast<clang::CXXConstructorDecl>(&function);
+    if (made == nullptr || made->getNumParams() == 0)
+      return false;
+    const clang::CXXRecordDecl *owner = made->getParent();
+    clang::ASTContext &ast = function.getASTContext();
+    return owner->hasAttr<clang::OwnerAttr>() &&
+           owner->isCompleteDefinition() &&
+           owner->lookup(&ast.Idents.get("value_type")).empty() &&
+           ast.getTypeSize(ast.getCanonicalTagType(owner)) ==
+               ast.getTypeSize(ast.VoidPtrTy);
+  }
+
   /// RFC 0058 amendment 3: in a fast unit, the parameters of a library
   /// function that point to an object of the library: a pointer or a
   /// reference to a class of the library, which the function's template
@@ -7749,6 +7766,10 @@ private:
         !function.doesThisDeclarationHaveABody() ||
         function.isDependentContext() || !isLibrary(function))
       return;
+    if (makesOwnerOfOne(function) &&
+        !hasAnnotate(*function.getParamDecl(0), OwnerMadeAnnotation))
+      function.getParamDecl(0)->addAttr(clang::AnnotateAttr::CreateImplicit(
+          ast, OwnerMadeAnnotation, nullptr, 0));
     const clang::FunctionDecl *pattern =
         function.getTemplateInstantiationPattern();
     if (pattern != nullptr &&

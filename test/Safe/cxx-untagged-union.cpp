@@ -36,10 +36,27 @@ void bytes(Word &word, const char *WEAVEC_COUNTED_BY(8) from) {
   std::memcpy(&word, from, 8); // expected-error {{bytes are written into a 'Word', which holds a pointer ('object') they would forge}}
 }
 
+// The value of the assignment is what was stored, and no reference to it.
+int stored(Word word, const Object &WEAVEC_ESCAPES object) {
+  return (word.object = &object)->value;
+}
+int stored_reference(Word word, const Object &WEAVEC_ESCAPES object) {
+  const Object *&at = (word.object = &object); // expected-error {{reading union member 'object' may reinterpret another member's bytes as a pointer}}
+  word.number = 77;
+  return at->value;
+}
+int through_member(Word word) {
+  const auto member = &Word::object; // expected-error {{a pointer to the union member 'object' would read another member's bytes as a pointer}}
+  return (word.*member)->value;
+}
+
 union Text {
   int number;
   std::string_view view;
 };
+void store(Text &text, std::string_view WEAVEC_ESCAPES view) {
+  text.view = view;
+}
 int number(Text text) { return text.number; }
 std::string_view view(Text text WEAVEC_LIFETIMEBOUND) {
   return text.view; // expected-error {{reading union member 'view' may reinterpret another member's bytes as a pointer}}

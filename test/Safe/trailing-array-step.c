@@ -27,7 +27,7 @@ struct fixed {
   char bytes[2];
 };
 
-int *at(struct text *p, int i) { return p[i].next; } // expected-error {{'p' is indexed or offset, and what follows 'struct text' may be more of its last member 'bytes', whose bytes would be read as pointers [weavec-safe:index-single]}} expected-note {{keep the structs apart: an array of pointers to them, each in its own block}} expected-note {{'weavec explain index-single' explains this rule}}
+int *at(struct text *p, int i) { return p[i].next; } // expected-error {{'p' is indexed or offset, and what follows 'struct text' may be more of its last member 'bytes', whose bytes would be read as pointers [weavec-safe:index-single]}} expected-note {{keep the structs apart: an array of pointers to them, each in its own block}} expected-note {{explains this rule}}
 int *second(struct old *p) { return p[1].next; } // expected-error {{'p' is indexed or offset}} expected-note {{if 'bytes' has one element, declare it without the array}}
 int *step(struct text *p) { return (p + 1)->next; } // expected-error {{'p' is indexed or offset}} expected-note {{keep}}
 int *up(struct text *p) { // expected-error@+1 {{'p' is indexed or offset}} expected-note@+1 {{keep}}

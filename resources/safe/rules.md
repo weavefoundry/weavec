@@ -279,6 +279,8 @@ int peek(void *context) {
 }
 ```
 
+The file need not define the struct: `struct db *db = context;` with only `struct db;` in sight is checked by the struct's name.
+
 From a struct to one that begins with it:
 
 ```c accepted

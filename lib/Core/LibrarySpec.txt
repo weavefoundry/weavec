@@ -2052,6 +2052,12 @@ class std::array : counts(data, size);
 # library's functions that take one of them.
 class std::basic_string_view : checked;
 class std::span : checked;
+# Amendment 13: a pointer to characters that their members take, or a function
+# of the library that is also given one of them (`text == "x"`, `out << "x"`),
+# is a string, or as long as the count after it says.
+class std::basic_string : texts;
+class std::basic_string_view : texts;
+class std::basic_ostream : texts;
 class std::basic_ostream : counted(write, 0, 1);
 class std::basic_istream : counted(read, 0, 1), counted(get, 0, 1), counted(getline, 0, 1);
 

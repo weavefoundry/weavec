@@ -42,7 +42,7 @@
 // CHECK: src/list.cpp:5:3: error: 'first' points into 'names', which 'push_back' may have changed [weavec-safe:stale-borrow]
 // CHECK: src/list.cpp:4:9: note:
 // CHECK: weavec: 4 errors from 3 causes in 3 files (4 compiles checked; {{[0-9.]+}} s)
-// CHECK-NEXT: weavec: 'weavec explain raw-owner' has the rule and examples
+// CHECK-NEXT: weavec: 'weavec explain raw-owner c++' has the rule and examples
 // CHECK-NEXT: weavec: not checked, because no compile command has them (configure the build again?): src/unlisted.cpp
 
 // JSON: {"also":[{"column":20,"file":"src/main.cpp","line":5}],"column":10,"file":"src/main.cpp","fixes":[],"kind":"error","line":5,"message":"use of undeclared identifier 'missing'","notes":[],"rule":null}

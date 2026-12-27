@@ -4,8 +4,8 @@
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t
 // RUN: %t | FileCheck %s
 #include <weavec.h>
+#include <cstdint>
 #include <cstdio>
-#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -30,14 +30,15 @@ struct Plain {
   std::string text;
 };
 
-// (A number, which keeps no block.)
-template <typename T> std::size_t placeOf(const T &object) {
-  return std::hash<const T *>{}(&object);
+// (A number, which keeps no block. libc++'s `std::hash` stores the pointer.)
+template <typename T>
+WEAVEC_UNSAFE std::uintptr_t placeOf(const T &object) {
+  return reinterpret_cast<std::uintptr_t>(&object);
 }
 
 template <typename Make, typename Place>
 void reuse(const char *what, Make make, Place place) {
-  std::size_t was = 0;
+  std::uintptr_t was = 0;
   {
     const auto first = make();
     was = place(first);

@@ -222,6 +222,10 @@ public:
   /// RFC 0056 amendment 46: bytes of no type, which a library call reads or
   /// writes through a `void *`.
   std::string layoutOfBytes(bool written);
+  /// Amendment 39: the key of a layout that has only the name of `type`, a
+  /// struct that the unit does not define.
+  std::string layoutOfName(clang::QualType type);
+  [[nodiscard]] static std::uint64_t nameIdentity(llvm::StringRef name);
   /// The layouts of the unit's allocated types and its globals.
   void collect(clang::TranslationUnitDecl &unitDecl);
   /// One site of `collect`'s walk, for a walk that is made anyway.
@@ -331,6 +335,9 @@ public:
   /// `value` reads to give it on; `taken`, that it is cleared.
   void takes(clang::Expr *value);
   void taken(const SafeUnit::Takes &each);
+  /// RFC 0043 amendment 169: marks each address of a pointer (`&p`) that
+  /// `call` is given.
+  void fills(clang::CallExpr &call);
   /// RFC 0058 amendment 23: `assign`'s value is marked; `given`, once the
   /// rules find that its place is an owner.
   void gives(clang::BinaryOperator &assign);

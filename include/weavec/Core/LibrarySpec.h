@@ -446,7 +446,9 @@ public:
   /// iterator whose elements are moved from where it is read: RFC 0052,
   /// amendment 21), `values` (an object that holds objects of
   /// its type arguments and is no place in another object: RFC 0053,
-  /// amendment 94).
+  /// amendment 94), `texts` (a pointer to characters that its members, or a
+  /// function that is given one of it, take is a string, or as long as the
+  /// count after it says: RFC 0050, amendment 13).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`

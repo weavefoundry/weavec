@@ -1336,6 +1336,20 @@ building it and from what S0 and the gates found. They override the body.
     lies or, where there is one in each, the shortest. A pointer in a union is
     still one object. Tests `test/Guards/found-bounds-nested.c`,
     `found-bounds-short-strings.cpp`.
+59. **An array inside a library object, or in a temporary** (§4). `int length(const
+    char *p)`, which steps through `p`, called as `length(name.c_str())` for a
+    local `std::string` with a short text, stopped at the second character: the
+    text is inside the local, whose frame in a fast unit is a plain one (RFC 0048
+    §5.2), and only a local of the program's own types was recorded. So did
+    `std::to_string(n).c_str()`, a `std::string` passed by value, and the `data()`
+    of a `std::array`. A record is kept for a named local with an array of the
+    program's; for any other local that has an array or a union in it, the
+    compiler now follows its address, and what is loaded from it or returned by a
+    call that is given it, and if any of them reaches a safe function that is
+    called, the local is laid out in a guarded frame, where the question finds
+    its extent. One that reaches none is in a plain frame as before; TinyXML,
+    which passes strings everywhere, takes the same time. In `boundAsked`
+    (`GuardExpand.cpp`). Test `test/Guards/found-bounds-library-arrays.cpp`.
 
 ## Measured gates
 

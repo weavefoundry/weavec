@@ -99,35 +99,35 @@ std::size_t no7() {
   i.add("x");
   const auto v = i.one();
   i.clear();
-  return use(v); // expected-error {{'v' points into 'i.m', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+  return use(v); // expected-error {{'v' points into 'i.d', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t no8() {
   Names i;
   i.add("x");
   const auto v = i.all();
   i.clear();
-  return use(v[0]); // expected-error {{'v' points into 'i.m', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+  return use(v[0]); // expected-error {{'v' points into 'i.d', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t no9() {
   Names i;
   i.add("x");
   const auto v = i.some();
   i.clear();
-  return use(v[0]); // expected-error {{'v' points into 'i.m', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+  return use(v[0]); // expected-error {{'v' points into 'i.d', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t no10() {
   Names i;
   i.add("x");
   const auto v = i.tok();
   i.clear();
-  return use(v.t); // expected-error {{'v' points into 'i.m', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+  return use(v.t); // expected-error {{'v' points into 'i.d', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t no11() {
   Names i;
   i.add("x");
   const auto v = i.maybe();
   i.clear();
-  return use(*v); // expected-error {{'v' points into 'i.m', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+  return use(*v); // expected-error {{'v' points into 'i.d', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t no12() {
   std::string_view v;
@@ -152,7 +152,7 @@ std::size_t no14() {
   i.add("x");
   const auto [v, n] = i.pr();
   i.clear();
-  return use(v); // expected-error {{'[v, n]' points into 'i.m', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+  return use(v); // expected-error {{'[v, n]' points into 'i.d', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 const std::string *no15() {
   Names i;
@@ -188,7 +188,7 @@ std::size_t no18() {
   auto &r = i;
   const auto v = r.one();
   i.clear();
-  return use(v); // expected-error {{'v' points into 'i.m', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+  return use(v); // expected-error {{'v' points into 'i.d', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 
 class Lexer {

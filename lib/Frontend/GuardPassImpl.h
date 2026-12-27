@@ -105,6 +105,11 @@ inline constexpr unsigned MarkerBelieved = 1U << 18U;
 /// RFC 0048 §6.4: a read-only library call of a safe function whose
 /// arguments are strings it holds: called as it is, not redirected.
 inline constexpr llvm::StringLiteral InHandMetadata = "weavec.inhand";
+/// RFC 0050, amendment 13: the operand bundle of a call of the C library that
+/// only reads, in a trusted function: what the optimizer makes of the call
+/// (`bcmp` of `memcmp`) has it too. The late pass takes it off, and neither
+/// guards nor redirects the call.
+inline constexpr llvm::StringLiteral TrustedBundle = "weavec.trusted";
 /// RFC 0056 §5: on a call GuardLibrary redirected to the runtime's checked
 /// version in a safe function whose unit finds bounds: the row's name and
 /// the number of its arguments, the call argument its first became, and the
@@ -421,6 +426,9 @@ void placeLocals(ModuleContext &module, llvm::Function &function);
 [[nodiscard]] std::uint64_t typeKey(const ModuleContext &module,
                                     llvm::StringRef name, bool array);
 void boundSafe(ModuleContext &module, llvm::Function &function);
+/// The same for the indices into the library's tables (`<ctype.h>`'s) in a
+/// function of a fast unit that is not safe.
+void boundTables(ModuleContext &module, llvm::Function &function);
 /// RFC 0056 §6: once every safe function has its comparisons, a body that
 /// reads nothing of a slot of its `held` array is passed none for it by the
 /// callers that see the body, and a caller that only passed its own
@@ -728,6 +736,10 @@ bool rangeElement(const ModuleContext &module, const llvm::Function &function,
 /// from a pointer or an iterator is guarded once, as a range, where it is
 /// made.
 void guardMadeViews(ModuleContext &module, llvm::Function &function);
+/// Amendment 13: there too, the characters that a trusted function of the
+/// library is given by a pointer (`text == name`) are checked once, as a
+/// string or a range, before the call; a literal is a string.
+void guardTexts(ModuleContext &module, llvm::Function &function);
 void cloneTrusted(ModuleContext &module, llvm::Module &ir);
 /// §2, in GuardExpand: the typed allocation sites' calls.
 void typeAllocations(ModuleContext &module, llvm::Function &function);

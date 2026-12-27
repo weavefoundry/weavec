@@ -113,8 +113,8 @@ int b6(std::string &x) {
 
 // A function that is not a member, the same.
 struct Look final : Node {
-  const std::string &x;
-  explicit Look(const std::string &a) : x(a) {}
+  std::string &x;
+  explicit Look(std::string &a) : x(a) {}
 };
 void keep(NodePtr p, std::vector<NodePtr> &v) {
   v.push_back(std::move(p));
@@ -123,14 +123,14 @@ void run_then_keep(NodePtr p, std::vector<NodePtr> &v) {
   p->f();
   v.push_back(std::move(p));
 }
-int c1(const std::string &x) {
+int c1(std::string &x) {
   std::string_view r = x;
   std::vector<NodePtr> v;
   keep(std::make_unique<Look>(x), v);
   return r.size();
 }
 
-int c2(const std::string &x) {
+int c2(std::string &x) {
   std::string_view r = x;
   std::vector<NodePtr> v;
   run_then_keep(std::make_unique<Look>(x), v);

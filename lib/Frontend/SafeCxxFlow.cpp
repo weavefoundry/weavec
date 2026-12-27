@@ -322,6 +322,9 @@ struct MemberFacts {
   bool runs = false;
   /// It may change what a parameter of its own names or points to.
   bool changesGiven = false;
+  /// It may change what a view in `*this` points to, or something else that is
+  /// neither a parameter's nor a part of `*this`.
+  bool changesHeld = false;
   /// The parameters, by their index, whose borrows it may store outside its
   /// own locals (amendment 64).
   llvm::SmallVector<unsigned, 2> stored;
@@ -2191,6 +2194,14 @@ private:
     if (owning && !viewsCallables(expression->getType()))
       value.add(givenLocals(flow, call));
     bool views = false;
+    // Amendment 118: an object made from a reference to `const` does not write
+    // what that names.
+    const auto lent = [&](const Call::Argument &argument, Value from) {
+      if (!names && !type->isPointerType() && givenConst(argument))
+        for (Loan &loan : from.loans)
+          loan.reads = true;
+      return from;
+    };
     for (const Call::Argument &argument : call.arguments) {
       if (part.has_value())
         break;
@@ -2207,7 +2218,8 @@ private:
                                argument.parameter->getType()->isReferenceType();
       if (marked) {
         if (argument.parameter != nullptr &&
-            argument.parameter->hasAttr<clang::LifetimeBoundAttr>()) {
+            (argument.parameter->hasAttr<clang::LifetimeBoundAttr>() ||
+             (constructs && keeps(argument.parameter)))) {
           value.add(
               contribution(flow, call, argument, type, names, constructs));
           // RFC 0053 §6: a value a parameter marked `lifetimebound` gives
@@ -2313,8 +2325,8 @@ private:
               accessorTwin(*argument.parameter))
             value.add(through(flow, argument.expression, namesView));
           else
-            value.add(
-                contribution(flow, call, argument, type, names, constructs));
+            value.add(lent(argument, contribution(flow, call, argument, type,
+                                                  names, constructs)));
         }
     // RFC 0053 §1: what a callable's call returns points where the
     // callable's loans reach.
@@ -3028,6 +3040,14 @@ private:
     return kinds.holdsErased(type);
   }
 
+  /// " through 'x'", for a message that says what changes `root`; nothing if
+  /// that is `root` by its name.
+  [[nodiscard]] std::string through(const clang::Expr &changer,
+                                    const Root &root) {
+    const std::string by = spell(&changer, ast);
+    return by == nameOf(root) ? "" : " through " + by;
+  }
+
   /// Amendment 98: whether a change of `object`, of `type` (if it is known),
   /// ends `loan`, held in a local of type `borrow`, which came out of a call
   /// that does not say how deep it is in its root: if the object can own what
@@ -3050,6 +3070,25 @@ private:
            kinds.mayOwn(type, borrow,
                         /*near=*/ends == Ends::Elements ||
                             ends == Ends::Itself);
+  }
+
+  /// RFC 0053, amendment 117: `object`, which changes, is a member, and `loan`,
+  /// held in a local of type `borrow`, is of the whole object, for no one says
+  /// what in it the borrow is into (`row = app.find(id); write(app.log);`): the
+  /// member can own nothing that the borrow names.
+  [[nodiscard]] bool besideMember(const Loan &loan, const Loan &object,
+                                  clang::QualType borrow) {
+    if (object.root.field == nullptr || loan.root.field != nullptr ||
+        object.root.kind == RootKind::Guard || object.root.except != nullptr ||
+        loan.root.except != nullptr)
+      return false;
+    clang::QualType member = object.root.field->getType().getNonReferenceType();
+    if (member->isPointerType())
+      member = member->getPointeeType();
+    const clang::QualType whole = rootType(loan.root);
+    return !whole.isNull() && !member->isVoidType() &&
+           !(kinds.holdsOwners(member) && asBytes(whole, borrow)) &&
+           !kinds.mayOwn(member, borrow, /*near=*/false);
   }
 
   /// RFC 0068 §3: the type of the object that `root` stands for, if other paths
@@ -3136,14 +3175,19 @@ private:
 
   /// `type`: of the objects, where it is known.
   void
-  invalidate(Flow &flow, const Value &objects, Ends ends, End::Why why,
+  invalidate(Flow &flow, const Value &reached, Ends ends, End::Why why,
              clang::SourceLocation at, const clang::NamedDecl *by,
              const clang::Expr *with = nullptr,
              llvm::function_ref<bool(const clang::VarDecl &)> only = nullptr,
              clang::QualType type = {}) {
+    Value objects = reached;
+    // (Amendment 118: what an object was given as `const` it does not change.)
+    if (why == End::Why::Reached || why == End::Why::Object)
+      llvm::erase_if(objects.loans,
+                     [](const Loan &loan) { return loan.reads; });
     const bool byOwn = ofObject && ofClass(by);
     if (observed != nullptr && objects.reference && ends != Ends::Nothing)
-      observed->changesGiven = true;
+      observed->changesGiven = observed->changesHeld = true;
     if (observed != nullptr)
       for (const Loan &loan : objects.loans) {
         const auto *given =
@@ -3156,6 +3200,8 @@ private:
                       (loan.depth != 0 || given->getType()->isReferenceType() ||
                        given->getType()->isPointerType()))
           observed->changesGiven = true;
+        if (loan.root.kind == RootKind::This && loan.root.beyond)
+          observed->changesHeld = true;
         if (loan.root.kind == RootKind::This && !loan.root.beyond)
           if (const MemberFacts::Change change{.object = loan,
                                                .ends = ends,
@@ -3218,6 +3264,7 @@ private:
         if (change && !objects.loans.empty() &&
             llvm::all_of(objects.loans, [&](const Loan &object) {
               return anotherMember(*variable, loan, object) ||
+                     besideMember(loan, object, typeOf(*variable)) ||
                      (!loan.root.overlaps(object.root) &&
                       !shareOwner(*variable, loan, object));
             }))
@@ -3471,6 +3518,7 @@ private:
       const bool grew =
           !now.known || now.changes.size() != found.changes.size() ||
           now.runs != found.runs || now.changesGiven != found.changesGiven ||
+          now.changesHeld != found.changesHeld ||
           now.stored.size() != found.stored.size() ||
           now.storedOwn.size() != found.storedOwn.size() ||
           now.storedViews != found.storedViews ||
@@ -4283,9 +4331,9 @@ private:
   /// Making an object of `made` from an lvalue of type `given` could change
   /// it: a class of the program, in it or in a part of it, has a
   /// constructor (not its copy) that takes one by a reference that is not
-  /// `const`.
-  [[nodiscard]] static bool
-  madeByChanging(clang::QualType made, clang::QualType given, unsigned depth) {
+  /// `const`, and does not, by its body, only bind it (amendment 119).
+  [[nodiscard]] bool madeByChanging(clang::QualType made, clang::QualType given,
+                                    unsigned depth) {
     made = made.getNonReferenceType();
     if (made->isPointerType())
       return false;
@@ -4320,7 +4368,10 @@ private:
     for (const clang::Decl *declared : record->decls()) {
       if (const auto *constructor =
               llvm::dyn_cast<clang::CXXConstructorDecl>(declared)) {
-        if (takesIt(*constructor, false))
+        if (!takesIt(*constructor, false))
+          continue;
+        const std::optional<MemberFacts> facts = factsOf(*constructor);
+        if (!facts.has_value() || facts->runs || facts->changesGiven)
           return true;
       } else if (const auto *generic =
                      llvm::dyn_cast<clang::FunctionTemplateDecl>(declared)) {
@@ -4833,11 +4884,26 @@ private:
         });
   }
 
+  /// Amendment 118: whether the parameter that `argument` is for is a
+  /// reference or a pointer to `const`, to an object that refers to no other:
+  /// what the callee keeps of it, or makes, does not write it either.
+  [[nodiscard]] bool givenConst(const Call::Argument &argument) {
+    if (argument.parameter == nullptr)
+      return false;
+    const clang::QualType type = argument.parameter->getType();
+    if (!type->isReferenceType() && !type->isPointerType())
+      return false;
+    const clang::QualType given = type->getPointeeType();
+    return given.isConstQualified() && !given->isPointerType() &&
+           !given->isVoidType() && !kinds.tracked(given) &&
+           !kinds.mutableOwners(given);
+  }
+
   /// What a view takes from an argument it may store (§7, widened).
   [[nodiscard]] Value stored(const Flow &flow, const Call::Argument &argument,
                              const Call *into = nullptr) {
     Value value = storedBy(flow, argument, into);
-    if (onlyReads(argument.expression->getType()))
+    if (onlyReads(argument.expression->getType()) || givenConst(argument))
       for (Loan &loan : value.loans)
         loan.reads = true;
     // Amendment 98: `readers.emplace_back(table)`.
@@ -5298,7 +5364,8 @@ private:
                         : "store a copy that owns its data; or, if '" +
                               call.callee->getNameAsString() +
                               "' keeps nothing of its object, say so after its "
-                              "parameter list: WEAVEC_BORROWED");
+                              "parameter list: WEAVEC_BORROWED",
+                    /*pointer=*/false, call.callee);
   }
 
   /// Amendment 20: an algorithm of the standard library that assigns the
@@ -5415,7 +5482,8 @@ private:
     keepWithin(flow, target, lent);
     if (outside(target))
       storedOutside(target, lent, call.at, spell(argument.expression, ast),
-                    /*viewTarget=*/false, element);
+                    /*viewTarget=*/false, element, /*fix=*/{},
+                    /*pointer=*/false, call.callee);
   }
 
   /// RFC 0049, amendment 25: the shared pointer that `expression` goes
@@ -6396,6 +6464,23 @@ private:
                                       !kinds.keepsSomewhere(object, given));
   }
 
+  /// Amendment 119: this function is a constructor, and its caller cannot tell
+  /// from the class (`madeKeeps`) or the parameter that the object it makes
+  /// borrows what `parameter`, a reference, names.
+  [[nodiscard]] bool hidesGiven(const clang::ParmVarDecl &parameter) {
+    const auto *made = llvm::dyn_cast<clang::CXXConstructorDecl>(&function);
+    if (made == nullptr || !made->isUserProvided() || keeps(&parameter) ||
+        parameter.hasAttr<clang::LifetimeBoundAttr>())
+      return false;
+    // (One that is marked says what the object borrows.)
+    return llvm::any_of(made->parameters(),
+                        [](const clang::ParmVarDecl *each) {
+                          return each->hasAttr<clang::LifetimeBoundAttr>();
+                        }) ||
+           !kinds.mayBorrow(made->getParent(),
+                            parameter.getType()->getPointeeType());
+  }
+
   /// The class of an object, `*this` or a parameter's, that is changed through
   /// `target` and hides that it holds borrows; null for none.
   [[nodiscard]] const clang::CXXRecordDecl *hidesIn(const Value &target) {
@@ -6422,11 +6507,20 @@ private:
   /// object it points into. `into`: the type of what it is stored in.
   /// `pointer`: it is stored as a plain pointer, which the rule of kept
   /// addresses reads (RFC 0048 §4).
+  /// `by`: a call of it may store the view, by the types of what it is given.
   void storedOutside(const Value &target, const Value &source,
                      clang::SourceLocation at, const std::string &where,
                      bool viewTarget, clang::QualType into,
-                     const std::string &fix = {}, bool pointer = false) {
+                     const std::string &fix = {}, bool pointer = false,
+                     const clang::FunctionDecl *by = nullptr) {
     noteStored(source, at, &target);
+    // (Nothing in the line says that anything is stored.)
+    const std::string why =
+        by == nullptr || by->hasBody() || isLibrary(*by) || !by->getDeclName()
+            ? ""
+            : "'" + by->getNameAsString() +
+                  "' may store it, by the types of what it is given, and its "
+                  "body is not in this file: ";
     // RFC 0045, amendment 22: a pointer in a struct (`t = Text{&*name}`) is
     // kept as a plain one is.
     if (!viewTarget && !pointer &&
@@ -6481,14 +6575,14 @@ private:
         error(at, rule::Escape,
               "a borrow of a locked member is stored in " + where +
                   ", which outlives the lock " + nameOf(loan.root),
-              at, "store a copy: values leave a lock by copy or by move");
+              at, why + "store a copy: values leave a lock by copy or by move");
         return;
       }
       if (ofThread(loan)) {
         error(at, rule::Escape,
               "a borrow of " + threadsName(loan) + " is stored in " + where +
                   ", which may outlive the thread or see it change",
-              at, "store a copy that owns its data");
+              at, why + "store a copy that owns its data");
         return;
       }
       if (localRoot(loan.root)) {
@@ -6496,11 +6590,12 @@ private:
               "a borrow of " + nameOf(loan.root) + " is stored in " + where +
                   ", which outlives it",
               at,
-              !fix.empty() ? fix
-                           : "store a copy that owns its data, or take " +
-                                 nameOf(loan.root) +
-                                 " as a parameter so that the caller keeps "
-                                 "it");
+              why + (!fix.empty()
+                         ? fix
+                         : "store a copy that owns its data, or take " +
+                               nameOf(loan.root) +
+                               " as a parameter so that the caller "
+                               "keeps it"));
         return;
       }
       const auto *parameter =
@@ -6582,6 +6677,19 @@ private:
       // what another object keeps, one that could be a temporary.
       const bool lent =
           parameter != nullptr && parameter->getType()->isReferenceType();
+      if (lent && toThis && !loan.root.beyond &&
+          (viewTarget || (!into.isNull() && onlyPolymorphic(into))) &&
+          ownLocal(*parameter) && hidesGiven(*parameter)) {
+        error(at, rule::Escape,
+              where + " would keep a borrow of the parameter " +
+                  nameOf(loan.root) +
+                  ", which the type of the object does not show",
+              at,
+              "declare the parameter WEAVEC_LIFETIMEBOUND (after its name), so "
+              "that callers see that the object borrows what they pass; or "
+              "keep the reference in a member of its own");
+        return;
+      }
       if (viewTarget && lent && !loan.root.beyond && ownLocal(*parameter) &&
           intoParameter(parameter) &&
           !hasAnnotation(annotationsOf(parameter->getType(), ast),
@@ -8333,10 +8441,11 @@ private:
   }
 
   /// Amendment 62: a member function, whose body the unit has, that changes
-  /// nothing its object's views, or its parameters, point to.
+  /// nothing its object's views point to (what its parameters do, the
+  /// arguments lead to).
   [[nodiscard]] bool leavesPointees(const Call &call) {
     const std::optional<MemberFacts> facts = factsOf(call);
-    return facts.has_value() && !facts->runs && !facts->changesGiven;
+    return facts.has_value() && !facts->runs && !facts->changesHeld;
   }
 
   /// The same, of a function that is given polymorphic objects.
@@ -9361,12 +9470,22 @@ private:
     return {nullptr, nullptr};
   }
 
+  /// The type of `given`, an argument of `call` or its object: the object's
+  /// for one that is called through a pointer (`this`).
+  [[nodiscard]] static clang::QualType placeType(const Call &call,
+                                                 const clang::Expr &given) {
+    const clang::QualType type = given.getType();
+    return &given == call.object && type->isPointerType()
+               ? type->getPointeeType()
+               : type;
+  }
+
   /// Amendment 109: what `call` may change through what `given`, an argument or
   /// its object, refers to. Nothing if the unit has the callee's body, and that
   /// changes nothing it is given; a constructor may keep it beside the rest.
   [[nodiscard]] Value changedThrough(const Flow &flow, const Call &call,
                                      const clang::Expr &given, bool member) {
-    const clang::QualType type = given.getType();
+    const clang::QualType type = placeType(call, given);
     if (CxxKinds::anyCallable(type) || !writable(type))
       return {};
     if (call.callee != nullptr &&
@@ -9374,7 +9493,9 @@ private:
       const std::optional<MemberFacts> facts = member && call.method != nullptr
                                                    ? factsOf(call)
                                                    : factsOf(*call.callee);
-      if (facts.has_value() && !facts->runs && !facts->changesGiven)
+      // (What it changes of its parameters, they lead to.)
+      if (facts.has_value() && !facts->runs &&
+          !(&given == call.object ? facts->changesHeld : facts->changesGiven))
         return {};
     }
     const auto written = [&](Value value) {
@@ -9392,7 +9513,7 @@ private:
                          ? known(flow, &given)
                          : viewOf(flow, objectOf(flow, call)));
     Value own;
-    if (!call.method->isConst() && !onlyPolymorphic(type))
+    if (!onlyPolymorphic(type))
       own.add({.root = {.kind = RootKind::This, .beyond = true}, .depth = 0});
     return own;
   }
@@ -9547,22 +9668,31 @@ private:
             continue;
           for (const Loan &mine : changes.loans)
             for (const Loan &theirs : other.value.loans)
+              // (What a member of a parameter's names is counted from the
+              // member; what the parameter leads to, from the parameter.)
               if (mine.root.kind != RootKind::Guard &&
                   (theirs.depth != mine.depth ||
+                   (theirs.root.field != nullptr && theirs.root.beyond &&
+                    theirs.depth != 0) ||
                    (holderOf(other.expression->getType()).isNull() &&
                     leadsToOwners(borrowed(other.expression)))) &&
                   mine.root.overlaps(theirs.root) &&
-                  (kinds.endsThrough(writer.expression->getType(),
+                  (kinds.endsThrough(placeType(call, *writer.expression),
                                      borrowed(other.expression),
                                      mine.root.beyond) ||
                    (!other.place.isNull() &&
-                    kinds.changesPart(writer.expression->getType(),
+                    kinds.changesPart(placeType(call, *writer.expression),
                                       other.place)))) {
+                const std::string with = spell(other.expression, ast);
                 error(call.at, rule::CallAlias,
-                      called(call.callee) + " may change " + nameOf(mine.root) +
-                          " through " + spell(writer.expression, ast) +
-                          ", which is passed with " +
-                          spell(other.expression, ast),
+                      mine.root.kind == RootKind::This && mine.root.beyond
+                          ? called(call.callee) +
+                                " may change what this object refers to, and " +
+                                with + " is passed with it"
+                          : called(call.callee) + " may change " +
+                                nameOf(mine.root) +
+                                through(*writer.expression, mine.root) +
+                                ", which is passed with " + with,
                       call.at,
                       "a function takes what it is given to be apart: pass a "
                       "copy of what is read, or only the object that refers to "
@@ -9651,8 +9781,8 @@ private:
             error(call.at, rule::CallAlias,
                   spell(other.expression, ast) + " points into " +
                       nameOf((*ended)->root) + ", which " +
-                      called(call.callee) + " may change through " +
-                      spell(changer.expression, ast),
+                      called(call.callee) + " may change" +
+                      through(*changer.expression, (*ended)->root),
                   call.at,
                   apartNote(call, *changer.expression, *other.expression,
                             /*holds=*/false));
@@ -9686,10 +9816,14 @@ private:
                   theirs.root.field != nullptr ? " is a part of " : " holds ";
               if (below)
                 how = " points into ";
+              const std::string given = spell(other.expression, ast);
               error(call.at, rule::CallAlias,
-                    spell(other.expression, ast) + how + nameOf(mine.root) +
-                        ", which " + called(call.callee) +
-                        " may change through " + spell(changer.expression, ast),
+                    given == nameOf(mine.root)
+                        ? given + " is passed twice to " + called(call.callee) +
+                              ", which may change it"
+                        : given + how + nameOf(mine.root) + ", which " +
+                              called(call.callee) + " may change" +
+                              through(*changer.expression, mine.root),
                     call.at,
                     library && CxxKinds::anyCallable(other.place)
                         ? "call a copy of the callable, or keep it in a "
@@ -15998,10 +16132,8 @@ private:
         !leavesPointees(call)) {
       Value reached;
       if (llvm::isa<clang::CXXThisExpr>(call.object->IgnoreParenImpCasts())) {
-        // RFC 0044 amendment 3 stands for a `const` member function of the
-        // class's own: what its reference members name is a root of the
-        // function's own. One that is not `const` may change it.
-        if (!call.method->isConst() && !onlyPolymorphic(objectType(call)))
+        // (Amendment 118: `const` or not, what its reference members name.)
+        if (!onlyPolymorphic(objectType(call)))
           reached.add(
               {.root = {.kind = RootKind::This, .beyond = true}, .depth = 0});
       } else {
@@ -16024,7 +16156,7 @@ private:
                       const Call &call, const clang::Expr *with) {
     // (Through a pointer kept in memory: what it names is not known here.)
     if (observed != nullptr && reached.reference)
-      observed->changesGiven = true;
+      observed->changesGiven = observed->changesHeld = true;
     for (const bool beyond : {false, true}) {
       Value part = reached;
       llvm::erase_if(part.loans, [&](const Loan &loan) {

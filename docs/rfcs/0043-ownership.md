@@ -2910,3 +2910,41 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      take a `const struct db *`, and a function that releases nothing says
      `WEAVEC_PRESERVES`. The system's own incomplete types (`DIR`) have their
      contracts.
+169. **An owner filled again through its address (§3, §4).** The usual loop
+     over what a function hands out, `while (next(it, &item) == 0) { use(item);
+     free(item); }`, had two errors: `&item` was a use of the freed block, and
+     after the loop `item` might own one, because the function leaves with a
+     failure what it finds. So had a handle that is closed and opened again in
+     one variable. In both, the function is to fill the pointer. If an owner
+     that gave its block up is given by its address to a function of another
+     file whose parameter is declared an owner there (`T *WEAVEC_OWNED *`, or
+     with a condition of RFC 0063), the compiler now sets it to null right
+     before the call: the function finds what it finds in a local that was not
+     set yet, which a safe function zeroes. It does so only if the block is gone
+     on every path that leads there. A function of the same file whose body
+     reads the pointer first is an error, as before. (The marks of amendment
+     136, `SafeUnit::Taken::Filled`; `TypeMarks::fills`.) Two more of the kind:
+     `rc = n < 9 ? next(it, &item) : -1;` keeps what `rc` says of the call, by
+     the paths of amendment 123 (`PathTests::armTaken`); and a local whose
+     address was only lent to calls is followed after a function of the file
+     stored its block (amendment 50). For a pointer that only borrows, which a
+     call may set and may leave as it was, the note says to use another pointer.
+     Tests `test/Safe/ownership-filled-again.c`, `test/Guards/filled-again.c`.
+170. **A function that stores null, given null (§5).** `static void
+     set_leaf(struct cursor *c, char *WEAVEC_OWNED leaf) { free(c->leaf);
+     c->leaf = leaf; }` leaves in `c->leaf` what it is given, so that after
+     `set_leaf(c, NULL);` the cursor owns nothing, and `free(c);` is complete.
+     The summary of a function of the file now says which owner below a
+     parameter holds what another parameter was given, if it does at each return
+     and the parameter is not assigned; a caller that gives a literal null finds
+     the owner null.
+171. **What a call can end, by what it is given (§5).** Two more cases of
+     amendments 119 and 167. In `for (n = db->nodes; n; n = n->next)
+     update(n->index);` with an opaque `struct index`, which may own anything
+     (amendment 168), the call ended `n`; but what `n` owns does not own `n`, so
+     that a call given nothing but a place below the node (`n->index`,
+     `&n->index`) ends no borrow of it. And a node found by `struct node **link
+     = &db->nodes; while (…) link = &(*link)->next;` is known, after the loop
+     too, to be below `db->nodes`: a call whose body changes only what
+     `db->pager` owns leaves it. Test `test/Safe/ownership-below-the-argument.c`
+     for both amendments.

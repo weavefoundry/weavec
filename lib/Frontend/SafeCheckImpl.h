@@ -608,6 +608,11 @@ struct OwnerSummary {
     /// And those it leaves null, or with a block that it allocated and stored
     /// nothing in: an array whose elements own nothing yet.
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> blank;
+    /// Amendment 170: those that hold what another parameter, an owner, was
+    /// given, by its number.
+    std::map<unsigned,
+             std::set<std::pair<std::vector<std::uintptr_t>, unsigned>>>
+        given;
     /// For a parameter that is an owner: the parameters and globals its block
     /// is below then (none: it was null); `lost`, that it may not be
     /// (amendment 50).

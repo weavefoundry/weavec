@@ -1329,6 +1329,8 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
       guard::insertGuards(context, function);
       if (guard::isSafe(context, function))
         guard::boundSafe(context, function);
+      else
+        guard::boundTables(context, function);
       guard::verified(function);
     }
   guard::pruneHeld(context);

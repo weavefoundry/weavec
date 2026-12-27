@@ -1138,6 +1138,21 @@ building it and from what S0 and the gates found. They override the body.
     the widest integer member (`u64`).
 
     `ioctl` has a contract for the requests about an interface (`struct ifreq`).
+39. **A struct that is only named here (§2.1).** The context of a callback is
+    often a handle: `struct db *db = ctx;` in a file that uses `db.h`, which
+    does not define `struct db`. This was a `pointer-cast` error, with advice
+    that a callback cannot follow. It is a checked conversion now, by the name of
+    the type. The upper half of an identity is a hash of the name alone, and the
+    lower half one of the name and the shape as before; the layout of a type that
+    is not defined has the first and a flag (`WeavecRtLayoutNamed`), and the
+    runtime looks for an object, or a part of one, of that name at the address
+    (`namedAt`). Two units that define one name differently are told apart
+    wherever both see a definition, as before, and by `definition-mismatch` at
+    the link. Memory without a record, as a foreign library's `DIR`, is believed.
+    The name of such a type is also spelled now as one that is defined is (`db`,
+    not `struct db`): `struct db *const *` in a comparator was taken for another
+    type than the array's in the file with the definition. Tests
+    `test/Guards/cast-named.c`, `cast-named.cpp`.
 
 ## Measured gates
 

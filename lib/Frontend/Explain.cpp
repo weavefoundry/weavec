@@ -112,6 +112,19 @@ static void print(llvm::StringRef text) {
   llvm::outs() << "\n\n";
 }
 
+/// Lists some of a page's parts, by their numbers.
+static void list(const Page &page, llvm::ArrayRef<Page::Part> parts) {
+  llvm::outs() << "This page has more parts:\n";
+  for (const Page::Part &part : parts)
+    llvm::outs() << llvm::format("%4zu", static_cast<std::size_t>(
+                                             &part - page.parts.data() + 1))
+                 << (part.text.starts_with("#### ") ? "    " : "  ")
+                 << part.title << '\n';
+  llvm::outs() << "'weavec explain " << page.id
+               << " <number>' prints one, and 'weavec explain " << page.id
+               << " all' every one.\n\n";
+}
+
 /// `weavec explain <rule>`, with the parts asked for, if any.
 static bool explain(const Page &page, llvm::ArrayRef<unsigned> wanted,
                     bool all) {
@@ -130,15 +143,37 @@ static bool explain(const Page &page, llvm::ArrayRef<unsigned> wanted,
   if (!wanted.empty())
     return true;
   print(page.head);
-  llvm::outs() << "This page has more parts:\n";
-  for (const auto &[index, part] : llvm::enumerate(page.parts))
-    llvm::outs() << llvm::format("%4zu", index + 1)
-                 << (part.text.starts_with("#### ") ? "    " : "  ")
-                 << part.title << '\n';
-  llvm::outs() << "'weavec explain " << page.id
-               << " <number>' prints one, and 'weavec explain " << page.id
-               << " all' every one.\n\n";
+  list(page, page.parts);
   return true;
+}
+
+/// `weavec explain <rule> c++`: what the rule is, and its part about C++. (A
+/// page with no such part is about both.)
+static void explainCxx(const Page &page) {
+  const auto part = llvm::find_if(page.parts, [](const Page::Part &each) {
+    return each.title == "In C++";
+  });
+  if (part == page.parts.end()) {
+    explain(page, {}, /*all=*/false);
+    return;
+  }
+  const llvm::ArrayRef<Page::Part> within =
+      llvm::ArrayRef(page.parts)
+          .drop_front(static_cast<std::size_t>(part - page.parts.begin()) + 1)
+          .take_while([](const Page::Part &each) {
+            return each.text.starts_with("#### ");
+          });
+  print(page.head);
+  print(part->text);
+  std::size_t lines = 0;
+  for (const Page::Part &each : within)
+    lines += each.text.count('\n');
+  if (lines <= LongPage) {
+    for (const Page::Part &each : within)
+      print(each.text);
+    return;
+  }
+  list(page, within);
 }
 
 int runExplain(llvm::ArrayRef<const char *> operands) {
@@ -161,7 +196,8 @@ int runExplain(llvm::ArrayRef<const char *> operands) {
     llvm::outs()
         << "The rules of Safe C and Safe C++ ('safe-cxx' introduces the C++ "
            "ones, 'fix' the fixes errors carry); 'weavec explain <rule>' "
-           "explains one, 'weavec explain all' every one, and "
+           "explains one, 'weavec explain <rule> c++' what it says of C++, "
+           "'weavec explain all' every one, and "
            "'weavec explain undefined' the list of undefined behavior and "
            "what keeps a safe function from each:\n";
     for (const Page &page : pages)
@@ -172,13 +208,16 @@ int runExplain(llvm::ArrayRef<const char *> operands) {
   for (std::size_t at = 0; at < operands.size();) {
     llvm::StringRef id(operands[at++]);
     id.consume_front("weavec-safe:");
-    // What follows a rule: numbers of its parts, or `all`.
+    // What follows a rule: numbers of its parts, `c++`, or `all`.
     llvm::SmallVector<unsigned, 4> wanted;
     bool all = false;
+    bool cxx = false;
     for (unsigned part = 0; at < operands.size(); ++at) {
       const llvm::StringRef operand(operands[at]);
       if (operand == "all")
         all = true;
+      else if (operand == "c++")
+        cxx = true;
       else if (llvm::to_integer(operand, part, 10))
         wanted.push_back(part);
       else
@@ -191,6 +230,11 @@ int runExplain(llvm::ArrayRef<const char *> operands) {
                    << "'; 'weavec explain' lists them\n";
       ok = false;
       continue;
+    }
+    if (cxx && !all) {
+      explainCxx(*found);
+      if (wanted.empty())
+        continue;
     }
     ok &= explain(*found, wanted, all);
   }

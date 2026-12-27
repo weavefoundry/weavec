@@ -47,7 +47,7 @@ src/cache.cpp:40:14: note: changed here; take 'entry' again after this, or keep 
       |              ^
 
 weavec: 1 error from 1 cause in 1 file (14 compiles checked, 13 unchanged; 0.6 s)
-weavec: 'weavec explain stale-borrow' has the rule and examples
+weavec: 'weavec explain stale-borrow c++' has the rule and examples
 ```
 
 This is what `cargo check` is to Rust: the whole project, each error once, in the time it takes to parse what changed. `--format=json` prints the same as data, with the edits that fix each error. When an error asks for one annotation that the code already implies, `weavec fix` writes it.

@@ -275,10 +275,10 @@ int afterMove(std::vector<std::string> all) {
 void add(std::vector<std::string> &v, const std::string &s);
 void both(std::vector<std::string> &a, std::vector<std::string> &b);
 void containerAndElement(std::vector<std::string> &v) {
-  add(v, v[0]); // expected-error {{'v[0]' points into 'v', which 'add' may change through 'v' [weavec-safe:call-alias]}}
+  add(v, v[0]); // expected-error {{'v[0]' points into 'v', which 'add' may change [weavec-safe:call-alias]}}
 }
 void sameTwice(std::vector<std::string> &v) {
-  both(v, v); // expected-error {{'v' points into 'v', which 'both' may change through 'v' [weavec-safe:call-alias]}}
+  both(v, v); // expected-error {{'v' is passed twice to 'both', which may change it [weavec-safe:call-alias]}}
 }
 void copyFirst(std::vector<std::string> &v, std::vector<std::string> &w) {
   const std::string first = v[0];

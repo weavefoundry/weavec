@@ -378,8 +378,22 @@ static bool plainCall(const ModuleContext &module, const llvm::CallBase &call) {
   if (callee == nullptr || !shadowless(module) || !module.options.safe->cxx)
     return false;
   const FastCode code = fastCodeOf(module, *callee);
-  return code == FastCode::Safe || code == FastCode::Trusted ||
-         callee->getName().ends_with(".weavec.safe");
+  if (code == FastCode::Safe || code == FastCode::Trusted ||
+      callee->getName().ends_with(".weavec.safe"))
+    return true;
+  // RFC 0050, amendment 13: what the standard library's shared object
+  // defines has no guards, and a release ends a block that is no local.
+  if (!callee->isDeclarationForLinker())
+    return false;
+  if (namesStandardLibrary(callee->getName()) ||
+      callee->getName() == "__weavec_rt_give")
+    return true;
+  const std::optional<core::LibraryMatch> match =
+      libraryRow(module, libraryName(callee->getName()), call.arg_size());
+  return match && match->entry != nullptr && match->alias == nullptr &&
+         llvm::any_of(match->entry->params, [](const core::LibraryParam &each) {
+           return each.effect == core::LibraryParam::Effect::Release;
+         });
 }
 
 /// RFC 0057 §5.1: whether `use` is an argument of `call` for a pointer
@@ -405,10 +419,75 @@ static bool lentByContract(const ModuleContext &module,
          param->effect == core::LibraryParam::Effect::Borrow;
 }
 
+/// Whether an object of `type` has an array in it, or a union, of which the
+/// type shows one member only (a `std::string` keeps a short text in one).
+static bool holdsArray(llvm::Type *type) {
+  if (type->isArrayTy())
+    return type->getArrayNumElements() > 1 ||
+           holdsArray(type->getArrayElementType());
+  const auto *structure = llvm::dyn_cast<llvm::StructType>(type);
+  return structure != nullptr &&
+         ((structure->hasName() &&
+           structure->getName().starts_with("union.")) ||
+          llvm::any_of(structure->elements(), holdsArray));
+}
+
+/// RFC 0056 §4, amendment 59: whether a safe function may ask for the bound of
+/// an array in `alloca`, an object of a fast unit's safe function: one is
+/// given the object's address, or a pointer that may be into it (`s.c_str()`,
+/// a view of it). The object's record answers; for one of a library class and
+/// for a temporary, which have none, the local's frame has to.
+static bool boundAsked(const ModuleContext &module,
+                       const llvm::AllocaInst &alloca) {
+  if (module.options.safe == nullptr || !module.options.safe->foundBounds ||
+      !holdsArray(alloca.getAllocatedType()))
+    return false;
+  bool asked = false;
+  llvm::SmallVector<const llvm::Value *, 8> work{&alloca};
+  llvm::SmallPtrSet<const llvm::Value *, 16> seen{&alloca};
+  const auto follow = [&](const llvm::Value *value) {
+    const llvm::Type *type = value->getType();
+    if ((type->isPointerTy() || type->isStructTy()) &&
+        seen.insert(value).second)
+      work.push_back(value);
+  };
+  while (!work.empty()) {
+    const llvm::Value *value = work.pop_back_val();
+    for (const llvm::Use &use : value->uses()) {
+      const auto *user = llvm::cast<llvm::Instruction>(use.getUser());
+      if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user)) {
+        if (store->getValueOperand() == value)
+          follow(llvm::getUnderlyingObject(store->getPointerOperand(), 0));
+      } else if (const auto *copy =
+                     llvm::dyn_cast<llvm::MemTransferInst>(user)) {
+        follow(llvm::getUnderlyingObject(copy->getRawDest(), 0));
+      } else if (const auto *call = llvm::dyn_cast<llvm::CallBase>(user)) {
+        if (ModuleContext::markerOf(*call) || call->isCallee(&use))
+          continue;
+        if (const llvm::Function *callee = call->getCalledFunction()) {
+          if (callee->getName() == "__weavec_rt_frame_push")
+            return false;
+          asked |= fastCodeOf(module, *callee) == FastCode::Safe ||
+                   callee->getName().ends_with(".weavec.safe");
+        }
+        follow(call);
+      } else {
+        follow(user);
+      }
+    }
+  }
+  return asked;
+}
+
 static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
                     bool typed, bool plain) {
   llvm::SmallVector<const llvm::Value *, 8> work{&alloca};
   llvm::SmallPtrSet<const llvm::Value *, 16> seen{&alloca};
+  // RFC 0050, amendment 13: an object that points into itself (a
+  // `std::string` with its text inside it) keeps its address where only
+  // what loads it from the object can find it.
+  bool pointsIntoItself = false;
+  llvm::SmallVector<const llvm::Value *, 8> loaded;
   while (!work.empty()) {
     const llvm::Value *value = work.pop_back_val();
     for (const llvm::Use &use : value->uses()) {
@@ -420,11 +499,22 @@ static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
           work.push_back(user);
         continue;
       }
-      if (llvm::isa<llvm::LoadInst, llvm::ICmpInst>(user))
+      if (llvm::isa<llvm::ICmpInst>(user))
         continue;
+      if (llvm::isa<llvm::LoadInst>(user)) {
+        if (plain && user->getType()->isPointerTy() && seen.insert(user).second)
+          (pointsIntoItself ? work : loaded).push_back(user);
+        continue;
+      }
       if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user)) {
-        if (store->getValueOperand() == value)
+        if (store->getValueOperand() != value)
+          continue;
+        if (!plain ||
+            llvm::getUnderlyingObject(store->getPointerOperand(), 0) != &alloca)
           return true;
+        pointsIntoItself = true;
+        work.append(loaded.begin(), loaded.end());
+        loaded.clear();
         continue;
       }
       if (const auto *rmw = llvm::dyn_cast<llvm::AtomicRMWInst>(user)) {
@@ -467,7 +557,7 @@ static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
       return true;
     }
   }
-  return false;
+  return plain && boundAsked(module, alloca);
 }
 
 //===----------------------------------------------------------------------===//

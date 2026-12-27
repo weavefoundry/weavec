@@ -1026,6 +1026,38 @@ building it and from what S0 and the gates found. They override the body.
     lines (26,118 of code) to 31,844 (26,392), and the runtime from 10,619
     (8,382) to 10,831 (8,553). The hygiene
     JSON is version 4 (`lines.*.code`, no `limit`).
+13. **Texts, and the library's own calls, checked once.** Parsing 20 MB of XML
+    with TinyXML (safe C++ over `std::string`) took 1.9 times what the same
+    program takes unguarded. Most of it was one fact asked again and again: a
+    `const char *` given to `std::string` was measured with the shadow by each
+    `strlen`, `memcmp` and `memcpy` that the library made of it. Now:
+
+    - A class row's trait `texts` (`std::basic_string`, `std::basic_string_view`)
+      says that a character pointer given to a member function is a
+      null-terminated text, or one of the length that the next argument gives.
+      Safe code checks it once, at its call, and the library function runs as a
+      trusted clone (§1). A text with no terminator, or shorter than its length,
+      stops at the program's line instead of inside the library.
+    - In a trusted clone, a call of a C library function that only reads
+      (`memcmp`, `strlen`) is neither guarded nor sent to a wrapper: what it
+      reads is the object's own, or was checked at the call. A function that
+      releases, or writes, is as before. Not under `verify`.
+    - A local whose only escape is that it points into itself (a `std::string`,
+      by its short buffer) keeps a plain frame, unless a safe function that is
+      given it may ask for the bound of the text (RFC 0056 amendment 59).
+    - What a function returns by a trusted reference, or a `std::unique_ptr`
+      gives, is an object of its class, so that reading its table of virtual
+      functions has no guard; and `isspace` and the like index the C library's
+      table, whose extent is known.
+    - The question for a bound remembers the array inside an element that it was
+      last asked about (RFC 0056 amendment 58), so that a cursor through
+      `node->name` asks once.
+
+    The same program now takes 1.3 times (1.10 s against 0.82 s; 1.58 s before).
+    The code: `texts` and `takesTexts` (`SafeCxx.cpp`), `guardTexts`
+    (`GuardFast.cpp`), the operand bundle `weavec.trusted` (`GuardLibrary.cpp`),
+    `escapes` (`GuardExpand.cpp`), `givesObject` and `boundTables`
+    (`GuardSafe.cpp`). Tests `test/Guards/texts.cpp` and `ir-texts.cpp`.
 
 ## Measured gates
 

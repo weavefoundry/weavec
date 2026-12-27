@@ -86,6 +86,11 @@ public:
   [[nodiscard]] std::optional<std::int64_t>
   valueOf(const PathFacts &facts, const clang::Expr *value) const;
 
+  /// The arm of the `?:` that `value` is, where the path did not take the
+  /// other one, a constant; null if that is not known.
+  [[nodiscard]] const clang::Expr *armTaken(const PathFacts &facts,
+                                            const clang::Expr *value) const;
+
 private:
   /// `left <op> right`, or `left` alone (no `right`) against 0.
   struct Shape {

@@ -3542,6 +3542,20 @@ __weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
         return bounds;
       }
     }
+    if ((word & WeavecRtWordState) == WeavecRtLive && type != 0) {
+      /* (The part of an object that the question's last answer was, at the
+       * same offset of a block of the same type that is one object.) */
+      const uint64_t part = __atomic_load_n(&question->part, __ATOMIC_RELAXED);
+      const uint64_t offset = address - ref.base;
+      const struct __weavec_rt_layout *layout;
+      if (offset <= 0xFFFF && part >> 32 == (((uint64_t)type << 16) | offset) &&
+          (layout = weavecRtTypeLayout(type)) != NULL &&
+          layout->size == weavecRtLiveSize(word)) {
+        const struct __weavec_rt_bounds bounds = {
+            ref.base + ((part >> 16) & 0xFFFF), ref.base + (part & 0xFFFF)};
+        return bounds;
+      }
+    }
   }
   return weavecRtBoundSlow(address, element, question);
 }

@@ -10,18 +10,18 @@
 #include <string_view>
 #include <vector>
 using V = std::vector<std::string>;
-void a1(void (*f)(V &, const std::string &), V &v) { f(v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change through 'v' [weavec-safe:call-alias]}}
+void a1(void (*f)(V &, const std::string &), V &v) { f(v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change [weavec-safe:call-alias]}}
 char a2(void (*f)(V &), V &v) { std::string &s = v[0]; f(v); return s[0]; } // expected-error {{'s' was taken from 'v' before a call, which may change what 'v' owns [weavec-safe:stale-borrow]}}
-void a3(void (*f)(V &, std::string_view), V &v) { f(v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change through 'v' [weavec-safe:call-alias]}}
+void a3(void (*f)(V &, std::string_view), V &v) { f(v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change [weavec-safe:call-alias]}}
 void a4(void (*f)(const V &, const std::string &), V &v) { f(v, v.front()); }
-void a5(const std::function<void(V &, const std::string &)> &f, V &v) { f(v, v.front()); } // expected-error {{'v.front()' points into 'v', which 'operator()' may change through 'v' [weavec-safe:call-alias]}}
-void a6(void (&f)(V &, const std::string &), V &v) { f(v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change through 'v' [weavec-safe:call-alias]}}
-void a7(void (*f)(V &, const V &), V &v) { f(v, v); } // expected-error {{'v' points into 'v', which a call may change through 'v' [weavec-safe:call-alias]}}
+void a5(const std::function<void(V &, const std::string &)> &f, V &v) { f(v, v.front()); } // expected-error {{'v.front()' points into 'v', which 'operator()' may change [weavec-safe:call-alias]}}
+void a6(void (&f)(V &, const std::string &), V &v) { f(v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change [weavec-safe:call-alias]}}
+void a7(void (*f)(V &, const V &), V &v) { f(v, v); } // expected-error {{'v' is passed twice to a call, which may change it [weavec-safe:call-alias]}}
 void a8(void (*f)(V &, std::string), V &v) { f(v, v.front()); }
 char a9(void (*f)(V &), V &v) { std::string_view s = v[0]; f(v); return s[0]; } // expected-error {{'s' was taken from 'v' before a call, which may change what 'v' owns [weavec-safe:stale-borrow]}}
 void a10(void (*f)(V *, const std::string &), V &v) { f(&v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change through '&v' [weavec-safe:call-alias]}}
 struct T { void (*op)(V &, const std::string &); };
-void a11(const T &t, V &v) { t.op(v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change through 'v' [weavec-safe:call-alias]}}
+void a11(const T &t, V &v) { t.op(v, v.front()); } // expected-error {{'v.front()' points into 'v', which a call may change [weavec-safe:call-alias]}}
 struct I { std::vector<std::string> items; int n = 0;
   void clear(const std::string &t) { items.clear(); n = t.size(); }
   void view(std::string_view t) { items.clear(); n = t.size(); }
@@ -44,13 +44,13 @@ struct I { std::vector<std::string> items; int n = 0;
   void b12() { std::bind(&I::clear, this, std::placeholders::_1)(items.front()); } // expected-error {{'std::bind(&I::clear, this, std::place...' may change 'this object', which is passed with it [weavec-safe:call-alias]}}
   void b13() { std::invoke(&I::view, this, std::string_view(items.front())); } // expected-error {{'std::string_view(this->items.front())' points into 'this object', which a call may change through 'this' [weavec-safe:call-alias]}}
 };
-void c1(I &i) { (i.*&I::clear)(i.items.front()); } // expected-error {{'i.items.front()' points into 'i', which 'clear' may change through 'i' [weavec-safe:call-alias]}}
-void c2(I &i) { std::invoke(&I::clear, i, i.items.front()); } // expected-error {{'i.items.front()' points into 'i', which a call may change through 'i' [weavec-safe:call-alias]}}
+void c1(I &i) { (i.*&I::clear)(i.items.front()); } // expected-error {{'i.items.front()' points into 'i', which 'clear' may change [weavec-safe:call-alias]}}
+void c2(I &i) { std::invoke(&I::clear, i, i.items.front()); } // expected-error {{'i.items.front()' points into 'i', which a call may change [weavec-safe:call-alias]}}
 void c3(I &i, I &j) { std::invoke(&I::clear, i, j.items.front()); auto h = &I::clear; (i.*h)(j.items.front()); }
 void c4(std::vector<I> &v) { auto h = &I::clear; (v[0].*h)(v[0].items.front()); } // expected-error {{'v[0].items.front()' points into 'v', which a call may change through 'v[0]' [weavec-safe:call-alias]}}
 struct D : I { void e() { std::invoke(&I::clear, this, items.front()); } }; // expected-error {{'this->items.front()' points into 'this object', which a call may change through 'this' [weavec-safe:call-alias]}}
-void c5(std::function<void(I &, const std::string &)> f, I &i) { f(i, i.items.front()); } // expected-error {{'i.items.front()' points into 'i', which 'operator()' may change through 'i' [weavec-safe:call-alias]}}
-void c6(I &i) { std::invoke([](I &a, const std::string &b) { a.clear(b); }, i, i.items.front()); } // expected-error {{'i.items.front()' points into 'i', which a call may change through 'i' [weavec-safe:call-alias]}}
+void c5(std::function<void(I &, const std::string &)> f, I &i) { f(i, i.items.front()); } // expected-error {{'i.items.front()' points into 'i', which 'operator()' may change [weavec-safe:call-alias]}}
+void c6(I &i) { std::invoke([](I &a, const std::string &b) { a.clear(b); }, i, i.items.front()); } // expected-error {{'i.items.front()' points into 'i', which a call may change [weavec-safe:call-alias]}}
 char e1(I &i) { std::string &x = i.items[0]; std::invoke(&I::copy, i, std::string("a")); return x[0]; } // expected-error {{'x' was taken from 'i' before the call to 'invoke', which may change what 'i' owns [weavec-safe:stale-borrow]}}
 char e2(I &i) { std::string &x = i.items[0]; std::invoke(&I::copy, &i, std::string("a")); return x[0]; } // expected-error {{'x' was taken from 'i' before the call to 'invoke', which may change what 'i' owns [weavec-safe:stale-borrow]}}
 char e3(I &i) { std::string &x = i.items[0]; std::mem_fn(&I::copy)(&i, std::string("a")); return x[0]; } // expected-error {{'x' was taken from 'i' before the call to 'operator()', which may change what 'i' owns [weavec-safe:stale-borrow]}}
@@ -63,6 +63,6 @@ std::string_view f3(std::string_view (*f)(std::string_view), V &v) { std::string
 std::size_t f4(void (*f)(V), V v) { f(std::move(v)); return v.size(); } // expected-error {{'v' is used after it was moved [weavec-safe:owner-moved]}}
 std::size_t f5(void (*f)(V), V v) { f(v); return v.size(); }
 void f6(void (*f)(V &, V &), V &v, V &w) { f(v, w); }
-void f7(void (*f)(V &, V &), V &v) { f(v, v); } // expected-error {{'v' points into 'v', which a call may change through 'v' [weavec-safe:call-alias]}}
+void f7(void (*f)(V &, V &), V &v) { f(v, v); } // expected-error {{'v' is passed twice to a call, which may change it [weavec-safe:call-alias]}}
 void f8(int (*f)(const std::string &, const std::string &), V &v) { f(v[0], v[1]); f(v[0], v[0]); }
 void f9(void (*f)(int &, const V &), V &v, int n) { f(n, v); }
