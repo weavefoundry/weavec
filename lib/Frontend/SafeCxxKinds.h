@@ -4418,9 +4418,13 @@ private:
       });
     // A number is in one where an argument says so too, or a member function
     // gives a reference or a pointer to it (`std::ostream::iword`): not the
-    // counts and flags it keeps for itself.
-    if (target->isArithmeticType() && !target->isAnyCharacterType() &&
-        says(*record) == Says::Arguments)
+    // counts and flags it keeps for itself (a `std::variant`'s index may be an
+    // `unsigned char`).
+    if (target->isArithmeticType() &&
+        (target->isAnyCharacterType()
+             ? libraryOwner(record) &&
+                   llvm::isa<clang::ClassTemplateSpecializationDecl>(record)
+             : says(*record) == Says::Arguments))
       return anyArgument(*record,
                          [&](clang::QualType argument) {
                            return !argument->isPointerType() &&

@@ -2039,6 +2039,53 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      `test/Safe/cxx-polymorphic-copies.cpp`, `cxx-polymorphic-hidden.cpp`,
      `cxx-polymorphic-whole.cpp`, `cxx-lambda-results.cpp`,
      `cxx-lambda-visits.cpp`.
+127. **Views made of the elements of a range are of what the elements own.**
+     (2026-12-27) A container of views that a range of owners fills
+     (`std::vector<std::string_view> names(lines.begin(), lines.end())`,
+     `assign`, `insert`, `std::copy` and `std::ranges::transform` with an
+     inserter or an iterator, `std::ranges::to`) held a borrow of the elements
+     themselves, as the iterators did, which only a change of the range ended.
+     `lines[0] = other;` changes no element's place and frees what `names[0]`
+     points to: a read after it was accepted. Such views now hold a borrow of
+     anything in the range that their type could name, as the result of a
+     function of the program does (amendment 98), and so does a view that the
+     body of a lambda stores of what it is given (`[&](const Node &node) {
+     names.push_back(node.tags[0]); }`). A container of the elements' addresses
+     (`std::vector<const Node *>`) is not one of these. Test
+     `test/Safe/cxx-views-of-elements.cpp`.
+128. **A handler is reached with the `try` block's locals ended.** (2026-12-27)
+     RFC 0044 §10 gives each call that may throw an edge to the handlers, with
+     what was moved and ended by then. Clang's CFG puts no destructor and no end
+     of a lifetime on such an edge, so a handler (and what follows it) read a
+     view of a local of the block as if it were alive (`try { std::string s =
+     text(); v = s; may_throw(); v = "ok"; } catch (...) {} return v[0];`), and
+     took a lock that a guard in the block had given back to be held. On the way
+     to the handlers every local that the block declares ends now, the last
+     declared first. Also: a pointer local assigned through a reference or a
+     pointer to it (`const char *&at = p; at = other.c_str();`) holds what it is
+     assigned, as a view did. Test `test/Safe/cxx-exception-edges.cpp`.
+129. **A view returned from a reference parameter is seen by its callers.**
+     (2026-12-27) RFC 0044's amendment 4 says where a caller takes a view that a
+     function of the program returns to point: into the object of a member
+     function and where the views passed by value do, and into the reference
+     arguments only where there is neither, so that `map.find(std::string("k"))`
+     is not tied to its key. Nothing held a function to it: `std::string_view
+     lookup(const Table &table, std::string_view key)` returned what `table`
+     owns, `std::string_view name(const std::string &s) const` its argument, and
+     a caller read the view after either was gone. Now, where every caller has
+     the body (a function that is `static`, `inline`, in its class, a template
+     or a lambda, and is not virtual), a caller reads it: the result is also of
+     each reference argument that some `return` gives a borrow of, or whose type
+     holds views or callables, which the body cannot name; and of any whose type
+     could lend it if the body is not understood, or for a `std::function` or a
+     pointer to a function. Any other function says `WEAVEC_LIFETIMEBOUND` on a
+     reference parameter that a view it returns points into, if it is a member
+     or has a view among its other parameters; `escape` otherwise, which `weavec
+     fix` writes. An argument given by reference whose type holds views and owns
+     nothing the result could name (a token) counts as one given by value: the
+     result is of what its views point to. A function that marks a parameter
+     returns a borrow of its object only if it marks that too. Test
+     `test/Safe/cxx-results-of-references.cpp`.
 
 ## Measured gates
 

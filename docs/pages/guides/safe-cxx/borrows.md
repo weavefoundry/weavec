@@ -139,6 +139,19 @@ pick(const std::vector<std::string> &names WEAVEC_LIFETIMEBOUND,
 }
 ```
 
+A view, or a struct of views, is of the views that the function was given, and of the object of a member function. If it is of something that a reference parameter names instead, a function that other files call says so:
+
+```cpp accepted
+std::string_view
+lookup(const std::map<std::string, std::string> &table WEAVEC_LIFETIMEBOUND,
+       std::string_view key) {
+  auto found = table.find(std::string(key));
+  return found == table.end() ? std::string_view() : found->second;
+}
+```
+
+Without it, a caller in another file could keep the result after the table changed. A `static` function, a lambda and one that is defined in a header need nothing: every caller has the body.
+
 ## Keep a pointer
 
 If a function stores the address of what it was given, it says so with `WEAVEC_ESCAPES`. Otherwise the caller could not know that the pointer outlives the call:

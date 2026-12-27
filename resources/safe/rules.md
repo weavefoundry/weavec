@@ -1113,6 +1113,34 @@ struct Counter {
 
 An object that is made to keep what it refers to for longer than one function is a [kept reference](#escape): mark the parameter `WEAVEC_ESCAPES`. Nothing has to be said of a reference to an object of a `WEAVEC_ALIASED` class that a container or a `std::unique_ptr` holds.
 
+#### Returning a view of a reference parameter
+
+A result that is a view is of the views that the function was given, and of the object of a member function. A caller in another file takes it to be of nothing else, so that `config.get("name")` does not end with the string made from the literal. A function that returns a view of what a reference parameter names, and that has a view among its parameters too or is a member, says so:
+
+```cpp rejected
+std::string_view lookup(const std::map<int, std::string> &table, int key,
+                        std::string_view otherwise) {
+  auto found = table.find(key);
+  if (found == table.end())
+    return otherwise;
+  return found->second;   // a caller takes the result to be of 'otherwise'
+}
+```
+
+```cpp accepted
+std::string_view lookup(const std::map<int, std::string> &table
+                            WEAVEC_LIFETIMEBOUND,
+                        int key,
+                        std::string_view otherwise WEAVEC_LIFETIMEBOUND) {
+  auto found = table.find(key);
+  if (found == table.end())
+    return otherwise;
+  return found->second;
+}
+```
+
+A `static` function, a lambda, a template and a function that is defined in its class or `inline` need nothing: every caller has the body, and reads there what the result is of.
+
 #### Returning a reference into a global
 
 A later call may change the global, so return a copy, unless the global is `const`.

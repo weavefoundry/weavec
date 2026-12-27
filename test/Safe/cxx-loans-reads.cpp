@@ -107,5 +107,5 @@ std::size_t found() {
 
 // One that does not say it: the callee is told.
 std::unique_ptr<Task> untold(V &v) {
-  return std::make_unique<Reset>(v); // expected-error {{what is returned holds a borrow of 'v', which its type 'std::unique_ptr<Task>' does not show [weavec-safe:escape]}} expected-note {{mark the parameter WEAVEC_LIFETIMEBOUND, so that callers see what the result borrows; or return a type whose members show it}}
+  return std::make_unique<Reset>(v); // expected-error {{what is returned holds a borrow of 'v', which its type 'std::unique_ptr<Task>' does not show [weavec-safe:escape]}} expected-note@-1 {{fix (likely): declare it 'V &v WEAVEC_LIFETIMEBOUND'; a return of 'untold' is below 'v'}}
 }

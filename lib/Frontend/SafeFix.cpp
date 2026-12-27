@@ -4548,7 +4548,9 @@ struct FixPlanner::Impl {
     if (auto each =
             plan(own, {.kind = "lifetimebound", .name = "", .parameter = -1},
                  "likely", "lifetimebound",
-                 "every return of '" + function->getNameAsString() +
+                 (known && ast.getLangOpts().CPlusPlus ? "a return of '"
+                                                       : "every return of '") +
+                     function->getNameAsString() +
                      (known ? "' is below '" : "' gives '") +
                      own->getName().str() + "'"))
       planned.push_back(std::move(*each));
