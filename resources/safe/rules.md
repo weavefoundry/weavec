@@ -5140,6 +5140,7 @@ In a file compiled with `-fweavec-safe`, these warnings of Clang's are errors:
 | `-Wreturn-type` | A path returns no value |
 | `-Winvalid-noreturn` | A `noreturn` function returns |
 | `-Wformat`, `-Wformat-security`, `-Wformat-nonliteral` | A format does not match its arguments, or is not a literal, so nothing can compare them. A function that takes a format says `__attribute__((format(printf, 1, 2)))`; without it the error is [`variadic`](#variadic) |
+| `-Wuninitialized`, `-Wsometimes-uninitialized` | A local is read that nothing assigned, or that one side of a branch leaves unassigned. It would read as zero, which is seldom what was meant. Give it its value where you declare it |
 | `-Wunsequenced` | One expression changes an object twice, in no fixed order |
 | `-Wdeprecated-non-prototype` | In C, a call of a function declared without parameters |
 

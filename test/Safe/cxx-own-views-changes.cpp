@@ -1239,7 +1239,7 @@ private:
 
 class no109 {
 public:
-  explicit no109() : v(d), d("long enough to be on the heap, I hope") {} // expected-error {{'v' would point into 'd', a part of the same object [weavec-safe:escape]}}
+  explicit no109() : v(d), d("long enough to be on the heap, I hope") {} // expected-error {{field 'd' is uninitialized when used here}} // expected-error {{'v' would point into 'd', a part of the same object [weavec-safe:escape]}}
   no109(const no109 &) = delete;
   no109 &operator=(const no109 &) = delete;
 

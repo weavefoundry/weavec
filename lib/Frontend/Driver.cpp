@@ -22,6 +22,7 @@
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/DiagnosticIDs.h"
 #include "clang/Basic/DiagnosticOptions.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/Sanitizers.h"
 #include "clang/CodeGen/CodeGenAction.h"
 #include "clang/Driver/Action.h"
@@ -613,6 +614,11 @@ static bool applyAsanCompat(clang::CompilerInstance &compiler,
 /// between (amendment); in C, a call through a declaration without a
 /// prototype.
 static void promoteSafeWarnings(clang::DiagnosticsEngine &diagnostics, bool c) {
+  // (In the group `uninitialized`, and about no read: a class with a `const`
+  // member and no constructor.)
+  const auto noConstructor = diagnostics.getIgnoreAllWarnings()
+                                 ? clang::diag::Severity::Ignored
+                                 : clang::diag::Severity::Warning;
   // `-w` silences what a group is mapped to as well: silence each warning by
   // itself instead (amendment 25).
   if (diagnostics.getIgnoreAllWarnings()) {
@@ -625,14 +631,18 @@ static void promoteSafeWarnings(clang::DiagnosticsEngine &diagnostics, bool c) {
           !diagnostics.getDiagnosticIDs()->isDefaultMappingAsError(each))
         diagnostics.setSeverity(each, clang::diag::Severity::Ignored, {});
   }
-  llvm::SmallVector<llvm::StringRef, 7> groups{
+  // (`uninitialized`: amendment 29.)
+  llvm::SmallVector<llvm::StringRef, 8> groups{
       "return-type",     "invalid-noreturn",  "format",
-      "format-security", "format-nonliteral", "unsequenced"};
+      "format-security", "format-nonliteral", "unsequenced",
+      "uninitialized"};
   if (c)
     groups.push_back("deprecated-non-prototype");
   for (const llvm::StringRef group : groups)
     (void)diagnostics.setSeverityForGroup(clang::diag::Flavor::WarningOrError,
                                           group, clang::diag::Severity::Error);
+  diagnostics.setSeverity(clang::diag::warn_no_constructor_for_refconst,
+                          noConstructor, {});
 }
 
 static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {

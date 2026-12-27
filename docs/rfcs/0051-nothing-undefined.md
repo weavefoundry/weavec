@@ -1534,6 +1534,16 @@ building it and from what the gates found. They override the body.
     `char16_t` and `char32_t`, which are types of their own in C++, are written
     as the integers that they are in C. Test
     `test/Driver/definitions-languages.c`.
+29. **A read of what nothing assigned.** (2026-12-27) §2.3 makes an
+    uninitialized local zero, so that the read is defined; it is still a
+    mistake, and Rust says so when it compiles. A safe unit said nothing without
+    `-Wall`. Clang's group `-Wuninitialized` (with `-Wsometimes-uninitialized`,
+    and members that a constructor reads too early) is an error in a safe unit
+    now, as the groups of §4.4 are. It reports only a read that every path, or
+    one side of a branch, reaches with nothing assigned: in about 800 files of C
+    and C++ (the trials' programs, the idioms, `test/Convert/`) it said nothing
+    of code that is right. `-Wconditional-uninitialized`, which guesses, stays
+    off. Tests `test/Safe/uninitialized.c`, `uninitialized.cpp`.
 
 ## Measured gates
 

@@ -1,11 +1,15 @@
-// RUN: %weavec_cxx -std=c++20 -fweavec-safe -fsyntax-only -w -Xclang -verify %s
-// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -w %s -o %t
+// RUN: not %weavec_cxx -std=c++20 -fweavec-safe -fsyntax-only -w -fno-caret-diagnostics %s 2>&1 | FileCheck --check-prefix=UNIT %s
+// RUN: %weavec_cxx -std=c++20 -DSAFE_FILE -fsyntax-only -w -Xclang -verify %s
+// RUN: %weavec_cxx -std=c++20 -DSAFE_FILE -O2 -w %s -o %t
 // RUN: %t | FileCheck %s
 //
 // A variable may be initialized with itself: a misspelled name that Clang takes
 // for the variable, or a recursive lambda that captures its own callable by
 // value. The rules follow a local to what it was made from, and end there; the
-// local is zeroes until it is made (RFC 0051 §2.3).
+// local is zeroes until it is made (RFC 0051 §2.3). In a unit compiled as safe
+// each is an error of Clang's (amendment 29).
+// UNIT: error: variable 'f' is uninitialized when used within its own initialization [-Werror,-Wuninitialized]
+// UNIT: error: variable 'state' is uninitialized when used within its own initialization [-Werror,-Wuninitialized]
 // expected-no-diagnostics
 
 #include <cstdio>
@@ -14,6 +18,10 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#ifdef SAFE_FILE
+#include <weavec.h>
+WEAVEC_SAFE_FILE
+#endif
 
 template <class T> void itself() {
   T a = a;

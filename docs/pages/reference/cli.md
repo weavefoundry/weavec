@@ -69,7 +69,7 @@ Most builds need none of these.
 
 Without it, `WEAVEC_SAFE` marks one function. With it, `WEAVEC_GUARDED` leaves one out.
 
-The file also gets [defined results](/reference/undefined/) for arithmetic that C leaves undefined. Options that let the optimizer assume otherwise are refused, among them `-ffast-math`, `-Ofast`, `-fstrict-overflow` and `-fno-weavec-zero-init`. These Clang warnings become errors: `-Wreturn-type`, `-Winvalid-noreturn`, `-Wformat`, `-Wformat-security`, `-Wunsequenced`, and in C `-Wdeprecated-non-prototype`.
+The file also gets [defined results](/reference/undefined/) for arithmetic that C leaves undefined. Options that let the optimizer assume otherwise are refused, among them `-ffast-math`, `-Ofast`, `-fstrict-overflow` and `-fno-weavec-zero-init`. These Clang warnings become errors: `-Wreturn-type`, `-Winvalid-noreturn`, `-Wformat`, `-Wformat-security`, `-Wformat-nonliteral`, `-Wuninitialized`, `-Wsometimes-uninitialized`, `-Wunsequenced`, and in C `-Wdeprecated-non-prototype`.
 
 ### `-fweavec-safe-checks`
 
