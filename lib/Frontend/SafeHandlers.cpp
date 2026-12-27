@@ -38,20 +38,23 @@
 
 namespace weavec::frontend {
 
+bool volatileFlag(clang::QualType type) {
+  if (!type.isVolatileQualified())
+    return false;
+  while (const auto *name = type->getAs<clang::TypedefType>()) {
+    if (name->getDecl()->getName() == "sig_atomic_t" ||
+        name->getDecl()->getName() == "__sig_atomic_t")
+      return true;
+    type = name->desugar();
+  }
+  return false;
+}
+
 /// `volatile sig_atomic_t`, or an atomic of an integer or a `bool` no wider
 /// than a pointer: what a signal handler may set (RFC 0051 amendment 24).
 static bool signalFlag(clang::QualType type, const clang::ASTContext &ast) {
-  if (type.isVolatileQualified())
-    for (clang::QualType at = type;;) {
-      if (const auto *name = at->getAs<clang::TypedefType>()) {
-        if (name->getDecl()->getName() == "sig_atomic_t" ||
-            name->getDecl()->getName() == "__sig_atomic_t")
-          return true;
-        at = name->desugar();
-        continue;
-      }
-      break;
-    }
+  if (volatileFlag(type))
+    return true;
   // `std::atomic`, by the member that says it takes no lock (which libc++
   // declares in a base of it).
   const auto lockFree = [](const clang::CXXRecordDecl *from,

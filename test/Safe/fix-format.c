@@ -20,8 +20,7 @@
 // CHECK: the callers of 'message' give [weavec-safe:variadic]
 // CHECK: fix (certain): declare 'message' with '__attribute__((format(printf, 1, 0)))'
 // CHECK-NOT: 'append' is variadic
-// FIX: round 1: 3 edits in 1 file (2 certain, 1 likely); 1 error after
-// FIX: round 2: 1 edit in 1 file (1 certain, 0 likely); no errors after
+// FIX: round 1: 4 edits in 2 files (2 certain, 2 likely); no errors after
 // SOURCE: {{^}}void append(struct text *t, const char *format, ...) {
 // SOURCE: {{^}}void message(const char *format, va_list arguments) {
 // SOURCE: {{^}}__attribute__((format(printf, 1, 2))) static void say(const char *format, ...) {

@@ -594,6 +594,17 @@ following: two holes, then code that is correct and was rejected.
     one that it has for itself; another is `thread-share`. The fix for the errors
     of a body without the annotation writes it. Test
     `test/Safe/threads-locked-helpers.c`, `test/Convert/thread-lru.c`.
+26. **The flag that a handler sets (§4).** A global `volatile sig_atomic_t` is
+    what C lets a signal handler set, and what `signal-handler` says to use. It
+    was a global with no lock, changed while a thread runs: `use-while-shared`
+    when the signal came. It is shareable, in Safe C++ too: it is read and
+    written as one. Tests `test/Guards/signal-flag-threads.c`,
+    `test/Safe/cxx-signal-flag.cpp`.
+27. **A block from the program's own allocator (§3).** An object that a function
+    gives its caller may have threads already, so its members were used under
+    its lock only. A `void *WEAVEC_OWNED` result has no type yet: what `xcalloc`
+    returns is a block that no thread has, as `calloc`'s is. Test
+    `test/Safe/threads-own-allocator.c`.
 
 ## Measured gates
 

@@ -1247,6 +1247,22 @@ They override the body.
     is included (`.c`, `.cc`, `.cpp`, `.cxx`) is now a part of the one that is
     compiled (`inSourceFile`), and a `static` function is read wherever it is
     written. Tests `test/Safe/lifetimes-included.c`, `threads-included.c`.
+34. **A format that a call shows (amendment 29, `variadic`, `foreign-call`).**
+    The error for a pointer that goes through `...` said to add a `format`
+    attribute, and not which. A call whose literal takes exactly the arguments
+    that follow it says which: the note writes `__attribute__((format(printf, 2,
+    3)))`, and `weavec fix` writes it on the declaration as a likely fix, one
+    for every such call. In a system header, which the fixer does not change,
+    the note alone says it. Test `test/Safe/fix-format-call.c`.
+35. **What a build system asks (§10).** Autoconf's first program returns from
+    `main` with a `FILE *` that may be open, which is an `owner-leak`:
+    `./configure CFLAGS=-fweavec-safe` ended there with "cannot run C compiled
+    programs". A source named `conftest`, or in the directory in which CMake
+    (`CMakeFiles/CMakeScratch`, `CMakeFiles/CMakeTmp`) or Meson
+    (`meson-private`) compiles its questions, is no part of the program. It is
+    compiled without `-fweavec-safe` and `-fweavec-summary`, and with its
+    guards. *Alternative:* no error for what `main` leaves open. It would hide
+    leaks that a program has. Test `test/Driver/safe-probes.c`.
 
 ## Measured gates
 

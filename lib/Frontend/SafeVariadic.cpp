@@ -642,6 +642,76 @@ void collectMissingFormats(clang::DiagnosticsEngine &diagnostics,
                         /*ShouldOwnClient=*/true);
 }
 
+/// The fix that writes `attribute`, `format(printf, 2, 3)`, on `function`.
+static Want formatWant(const clang::FunctionDecl &function,
+                       const std::string &attribute, llvm::StringRef level,
+                       const clang::SourceManager &sources) {
+  // The first declaration of the program, which every caller sees.
+  const clang::FunctionDecl *first = function.getTemplateInstantiationPattern();
+  if (first == nullptr)
+    first = &function;
+  for (const clang::FunctionDecl *other = first->getPreviousDecl();
+       other != nullptr; other = other->getPreviousDecl())
+    if (!sources.isInSystemHeader(other->getLocation()))
+      first = other;
+  const std::string written = "__attribute__((" + attribute + "))";
+  Want wanted;
+  wanted.kind = Want::Kind::Write;
+  wanted.declaration = first;
+  wanted.level = level.str();
+  wanted.aspect = "format";
+  wanted.fact = attribute;
+  wanted.description =
+      "declare '" + function.getNameAsString() + "' with '" + written + "'";
+  wanted.insertions.emplace_back(first->getBeginLoc(), written + " ");
+  return wanted;
+}
+
+/// How many arguments the printf format `text` takes; none if it is not one.
+static std::optional<unsigned> formatArguments(llvm::StringRef text) {
+  unsigned count = 0;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] != '%')
+      continue;
+    if (++i < text.size() && text[i] == '%')
+      continue;
+    for (; i < text.size() &&
+           llvm::StringRef("-+ #0123456789.*hlLqjzt").contains(text[i]);
+         ++i)
+      count += text[i] == '*' ? 1U : 0U;
+    if (i >= text.size() ||
+        !llvm::StringRef("diouxXeEfFgGaAcspm").contains(text[i]))
+      return std::nullopt;
+    count += text[i] == 'm' ? 0U : 1U;
+  }
+  return count;
+}
+
+std::string formatOfCall(const clang::FunctionDecl &callee,
+                         const clang::CallExpr &call) {
+  const unsigned last = callee.getNumParams();
+  if (!callee.isVariadic() || last == 0 || call.getNumArgs() <= last ||
+      llvm::isa<clang::CXXOperatorCallExpr>(call))
+    return "";
+  const clang::QualType type = callee.getParamDecl(last - 1)->getType();
+  const auto *literal = llvm::dyn_cast<clang::StringLiteral>(
+      call.getArg(last - 1)->IgnoreParenImpCasts());
+  if (!type->isPointerType() || !type->getPointeeType()->isCharType() ||
+      literal == nullptr || !literal->isOrdinary() ||
+      formatArguments(literal->getString()) != call.getNumArgs() - last)
+    return "";
+  const unsigned index = last + hiddenParameters(callee);
+  return "format(printf, " + std::to_string(index) + ", " +
+         std::to_string(index + 1) + ")";
+}
+
+void wantFormat(const clang::FunctionDecl &callee, const std::string &attribute,
+                clang::SourceLocation at, const clang::SourceManager &sources,
+                FixPlanner &fixes) {
+  if (!sources.isInSystemHeader(callee.getLocation()))
+    fixes.want(at, formatWant(callee, attribute, "likely", sources));
+}
+
 void reportMissingFormat(clang::ASTContext &ast,
                          const SafeUnit::MissingFormat &missing,
                          const Report &report, FixPlanner &fixes) {
@@ -651,14 +721,6 @@ void reportMissingFormat(clang::ASTContext &ast,
       clang::SourceLocation::getFromRawEncoding(missing.at));
   const std::string name = function.getNameAsString();
   const std::string written = "__attribute__((" + missing.attribute + "))";
-  // The first declaration of the program, which every caller sees.
-  const clang::FunctionDecl *first = function.getTemplateInstantiationPattern();
-  if (first == nullptr)
-    first = &function;
-  for (const clang::FunctionDecl *other = first->getPreviousDecl();
-       other != nullptr; other = other->getPreviousDecl())
-    if (!sources.isInSystemHeader(other->getLocation()))
-      first = other;
   // GCC takes the attribute on a function without `...` only for a `va_list`
   // (its third number is 0), and a lambda has it elsewhere: the program
   // chooses there.
@@ -666,15 +728,7 @@ void reportMissingFormat(clang::ASTContext &ast,
   const bool lambda = method != nullptr && method->getParent()->isLambda();
   const bool everywhere = missing.first == 0 || function.isVariadic();
   if (everywhere && !lambda) {
-    Want wanted;
-    wanted.kind = Want::Kind::Write;
-    wanted.declaration = first;
-    wanted.level = "certain";
-    wanted.aspect = "format";
-    wanted.fact = missing.attribute;
-    wanted.description = "declare '" + name + "' with '" + written + "'";
-    wanted.insertions.emplace_back(first->getBeginLoc(), written + " ");
-    fixes.want(at, std::move(wanted));
+    fixes.want(at, formatWant(function, missing.attribute, "certain", sources));
   }
   const unsigned index = missing.format - 1 - hiddenParameters(function);
   const std::string format =

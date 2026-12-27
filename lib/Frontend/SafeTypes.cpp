@@ -1320,8 +1320,10 @@ std::string TypeLayouts::layoutOf(clang::QualType type) {
     layout.holds = held.bits & ~TypeSet::HoldsAliased;
   if (!notPlain(type))
     layout.flags |= 1U;
-  if (completeRecord(type) == nullptr)
+  if (const clang::RecordDecl *record = completeRecord(type); record == nullptr)
     layout.flags |= 2U;
+  else if (ast.getSourceManager().isInSystemHeader(record->getLocation()))
+    layout.flags |= 32U;
   flatten(type, 0, 0, 1, 0, 0, layout);
   llvm::stable_sort(layout.parts, [](const auto &a, const auto &b) {
     return a.offset < b.offset;

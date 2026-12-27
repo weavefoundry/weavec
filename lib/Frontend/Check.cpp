@@ -392,7 +392,8 @@ bool Check::compile(std::string &error) {
         for (const llvm::StringRef line :
              llvm::split((*log)->getBuffer(), '\n'))
           if (const std::size_t at = line.find("error: ");
-              at != llvm::StringRef::npos) {
+              at != llvm::StringRef::npos &&
+              !line.take_front(at).contains(" | ")) {
             refused.message = line.drop_front(at + 7).str();
             break;
           }

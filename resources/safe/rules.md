@@ -1814,6 +1814,8 @@ You can call a variadic function that is defined elsewhere, such as `printf` or 
 - it has a `format` attribute, so that its arguments can be checked;
 - none of the variadic arguments is a pointer, or holds one.
 
+If you get this error for a function of your own, the note writes the attribute out where the call shows it, and `weavec fix` adds it to the declaration.
+
 ```c rejected
 int report(int level, const char *WEAVEC_NULL_TERMINATED text, ...);
 int call(const char *WEAVEC_NULL_TERMINATED name) {

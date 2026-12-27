@@ -3061,3 +3061,26 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      calls it holds one, as it does a `FILE *`: `newlocale(mask, "", nullptr)`
      was said to release a block by hand, for the base it was not given. Tests
      `test/Safe/ownership-handles.c`, `test/Safe/cxx-handles.cpp`.
+180. **A list walked by the pointer that a call set (amendments 3 and 37).**
+     `ressave = res; do { … } while ((res = res->ai_next) != NULL);
+     freeaddrinfo(ressave);` is how the manual page of `getaddrinfo` uses it.
+     The local that was filled was the owner, and lost the list at its first
+     step. The other local, which had the head and which is released, owns it
+     instead (`findKeptHead`). A local that a call filled, and that was then
+     stored in an owner, points into it, as one that a call returned does. Test
+     `test/Safe/ownership-walk-saved-head.c`.
+181. **A pointer that a call may set again (amendment 145).** After
+     `map_remove(m, k)`, the borrow `v` of an entry is gone, and `map_next(m,
+     it, &v)` was an error for the old value, which the call only writes over.
+     Such a pointer is null before the call, which the compiler stores, so that
+     one the call does not set is not what it was. A library function whose
+     parameter is also read (`strsep`) is an error, as it was. Tests
+     `test/Safe/ownership-set-by-calls.c`, `test/Guards/set-again.c`.
+182. **What a library function sets.** `strtol(s, &end, 10)` leaves `end` in
+     `s`, which its row says (`into`). Safe C did not read it: `free(s); if
+     (*end)` was accepted, and read the block, cleared. `end` borrows what `s`
+     does, as Safe C++ has it; so does the place that `strtok_r` keeps. Test
+     `test/Safe/ownership-set-by-calls.c`.
+183. **`(free(x), *(&(x)) = NULL)`.** An address that is followed at once is the
+     place itself, and the second part of a comma is the statement that follows
+     the first. Test `test/Safe/ownership-walk-saved-head.c`.

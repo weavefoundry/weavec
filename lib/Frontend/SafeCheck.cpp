@@ -37,6 +37,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/Builtins.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Lex/Lexer.h"
@@ -1798,9 +1799,17 @@ public:
           report(field->getLocation(), rule::BadAnnotation,
                  "'" + annotation.argument + "' in the bound of field '" +
                      field->getName().str() + "' names no field of the struct",
-                 "name an integer field of the same struct (a pointer "
-                 "field for WEAVEC_ENDED_BY), an integer literal, or a "
-                 "macro that expands to one");
+                 llvm::StringRef(annotation.argument)
+                             .find_first_not_of("_abcdefghijklmnopqrstuvwxyz"
+                                                "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                                "0123456789") ==
+                         llvm::StringRef::npos
+                     ? "name an integer field of the same struct (a pointer "
+                       "field for WEAVEC_ENDED_BY), an integer literal, or a "
+                       "macro that expands to one"
+                     : "a bound is a field, and is not computed: keep the "
+                       "number of elements in a field of its own, or leave "
+                       "the bound out, and the program finds it when it runs");
       }
   }
 
@@ -2707,6 +2716,42 @@ public:
     return true;
   }
 
+  /// RFC 0051 amendment 27: arguments that no declaration gives types to, which
+  /// nothing compares with what the function reads. (Clang's warning is an
+  /// error in a unit that is safe, but for a function that nothing declares.)
+  void checkDeclared(const clang::CallExpr &call,
+                     const clang::FunctionDecl *callee) {
+    const clang::QualType called = call.getCallee()->getType();
+    // (`__builtin_constant_p` has no parameters to say, and no declaration.)
+    if (!called->isPointerType() ||
+        called->getPointeeType()->getAs<clang::FunctionNoProtoType>() ==
+            nullptr ||
+        (callee != nullptr && callee->getBuiltinID() != 0))
+      return;
+    const bool declared = callee == nullptr || !callee->isImplicit();
+    // (In a newer C it is Clang's error already.)
+    if (!declared &&
+        ast.getDiagnostics().getDiagnosticLevel(
+            clang::diag::ext_implicit_function_decl_c99, call.getExprLoc()) >=
+            clang::DiagnosticsEngine::Error &&
+        ast.getLangOpts().C99)
+      return;
+    if (declared && (call.getNumArgs() == 0 ||
+                     ast.getDiagnostics().getDiagnosticLevel(
+                         clang::diag::warn_strict_uses_without_prototype,
+                         call.getExprLoc()) >= clang::DiagnosticsEngine::Error))
+      return;
+    const std::string name =
+        callee == nullptr ? "a function" : "'" + callee->getName().str() + "'";
+    report(call.getExprLoc(), rule::Variadic,
+           declared ? name + " is declared without its parameters, and nothing "
+                             "compares what this call passes with them"
+                    : name + " is called, and nothing declares it",
+           declared ? "declare the parameters: 'int f(char *p, int n);'"
+                    : "include the header that declares it, or define it above "
+                      "this function");
+  }
+
   bool VisitCallExpr(clang::CallExpr *call) {
     for (const auto &[index, argument] : llvm::enumerate(call->arguments()))
       if (const clang::MemberExpr *member =
@@ -2721,6 +2766,8 @@ public:
         leavesWithFieldAddress(*argument);
       }
     const clang::FunctionDecl *callee = call->getDirectCallee();
+    if (!cxx)
+      checkDeclared(*call, callee);
     if (callee == nullptr)
       return true;
     if (cxx) {
@@ -2750,13 +2797,23 @@ public:
     // decides.
     if (prototype != nullptr && prototype->isVariadic() &&
         callee->isDefined() && !readsByFormat(*callee, unit) &&
-        !libraryRowOf(*callee, call->getNumArgs()).has_value())
+        !libraryRowOf(*callee, call->getNumArgs()).has_value()) {
+      // RFC 0041 amendment 34.
+      const std::string name = callee->getName().str();
+      const std::string format = formatOfCall(*callee, *call);
+      if (!format.empty() && fixes != nullptr)
+        wantFormat(*callee, format, call->getExprLoc(), ast.getSourceManager(),
+                   *fixes);
       report(call->getExprLoc(), rule::Variadic,
-             "'" + callee->getName().str() +
-                 "' is variadic and the library table does not describe it",
-             "give it a format attribute if it reads a printf format, call a "
-             "variant that takes its arguments by type, or call it from a "
-             "WEAVEC_GUARDED helper function");
+             "'" + name + "' is variadic, and nothing says what it reads",
+             format.empty()
+                 ? "give it a format attribute if it reads a printf format, "
+                   "call a variant that takes its arguments by type, or call "
+                   "it from a WEAVEC_GUARDED helper function"
+                 : "declare '" + name + "' with '__attribute__((" + format +
+                       "))', and the compiler compares each call with its "
+                       "format");
+    }
     const FunctionBounds *table = unit.find(callee->getName());
     for (unsigned i = 0; i < call->getNumArgs() && i < callee->getNumParams();
          ++i) {

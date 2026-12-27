@@ -296,7 +296,9 @@ public:
   }
   /// §2: two threads may use one object of `type` at once.
   [[nodiscard]] bool shareable(clang::QualType type) {
-    return fact(Fact::Shareable, type);
+    // (RFC 0067 amendment 26: what a signal handler sets is read and written
+    // as one, by every thread.)
+    return volatileFlag(type) || fact(Fact::Shareable, type);
   }
   /// §2: an object of `type` reached only through `const` access is never
   /// written.

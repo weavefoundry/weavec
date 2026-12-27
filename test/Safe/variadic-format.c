@@ -75,7 +75,7 @@ static void plain(FORMAT format, ...) {
   va_end(args);
 }
 void calls_plain(int n) {
-  plain("%d", n); // expected-error {{'plain' is variadic and the library table does not describe it [weavec-safe:variadic]}}
+  plain("%d", n); // expected-error {{'plain' is variadic, and nothing says what it reads [weavec-safe:variadic]}}
 }
 PRINTF(1, 2) static void reads(FORMAT format, ...) {
   va_list args;

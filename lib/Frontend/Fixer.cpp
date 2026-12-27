@@ -171,14 +171,21 @@ struct Fixer {
     for (const CompilerRun &each : runs)
       if (auto printed = llvm::MemoryBuffer::getFile(each.log))
         for (llvm::StringRef line : llvm::split((*printed)->getBuffer(), '\n'))
-          if (line.contains(" error: ") && !line.contains("[weavec-safe:") &&
-              broken.empty())
+          if (broken.empty() && isError(line) &&
+              !line.contains("[weavec-safe:"))
             broken = line.str();
     std::vector<std::string> paths;
     ledgersOf(dir, paths);
     for (const std::string &path : paths)
       ok = read(path) && ok;
     return ok;
+  }
+
+  /// Whether `line` of what a compile printed says an error, and is not a line
+  /// of the source that it quotes (`    7 |   log("read error: %s");`).
+  static bool isError(llvm::StringRef line) {
+    const std::size_t at = line.find(" error: ");
+    return at != llvm::StringRef::npos && !line.take_front(at).contains(" | ");
   }
 
   /// RFC 0061 amendment 8: moves the annotations that `surveys` has at the

@@ -344,6 +344,9 @@ void checkUndefined(
                              llvm::StringRef, llvm::StringRef)> &report,
     FixPlanner *fixes);
 
+/// SafeHandlers.cpp: `volatile sig_atomic_t`, which a handler may set.
+[[nodiscard]] bool volatileFlag(clang::QualType type);
+
 /// RFC 0051 amendment 26 (SafeHandlers.cpp): why a safe function may not make
 /// `call`, which registers a signal handler; null if it may.
 [[nodiscard]] std::optional<std::string>
@@ -352,6 +355,16 @@ refusedHandler(const clang::CallExpr &call, clang::ASTContext &ast);
 /// `expression` as the program wrote it, without parentheses, implicit
 /// conversions and the compiler's marks (SafeSpelling.cpp).
 [[nodiscard]] const clang::Expr *unmarked(const clang::Expr *expression);
+
+/// RFC 0041 amendment 34 (SafeVariadic.cpp): the attribute of the format that
+/// `call` gives `callee`, `format(printf, 2, 3)`: a literal, the last argument
+/// before the variadic ones, that takes as many as there are; empty if none.
+[[nodiscard]] std::string formatOfCall(const clang::FunctionDecl &callee,
+                                       const clang::CallExpr &call);
+/// Proposes `attribute` on `callee`, for the error at `at`.
+void wantFormat(const clang::FunctionDecl &callee, const std::string &attribute,
+                clang::SourceLocation at, const clang::SourceManager &sources,
+                FixPlanner &fixes);
 
 /// RFC 0041 amendment 26 (SafeVariadic.cpp): `variadic` in the body of a
 /// safe function, C or C++: variadic arguments are only passed on, with the

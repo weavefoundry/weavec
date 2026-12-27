@@ -1520,6 +1520,13 @@ building it and from what the gates found. They override the body.
     faulted again, and the program goes no further. A constant such as
     `SIGSEGV` stays an error, as it is surely a mistake.
     `lib/Frontend/SafeHandlers.cpp`; test `test/Safe/signal-body.c`.
+27. **A function that nothing declares (item C23 J.2 on calls).** C17 and older
+    have calls of functions with no prototype, whose arguments nothing compares
+    with what the function reads. Where Clang has a warning only (`-std=gnu89`,
+    `-Wno-implicit-function-declaration`), a safe function's call of one is an
+    error of `variadic`. A function declared with `()` already was one of
+    `-Wdeprecated-non-prototype`. A builtin needs no declaration. Test
+    `test/Safe/undeclared-calls.c`.
 
 ## Measured gates
 

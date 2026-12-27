@@ -228,6 +228,9 @@ bool ThreadKinds::synchronized(const clang::FieldDecl &field, unsigned depth) {
 bool ThreadKinds::shareable(clang::QualType type, unsigned depth) {
   while (const clang::ArrayType *array = ast.getAsArrayType(type))
     type = array->getElementType();
+  // (Amendment 26: a flag that a signal handler sets.)
+  if (volatileFlag(type))
+    return true;
   if (const auto *atomic = type->getAs<clang::AtomicType>()) {
     const clang::QualType value = atomic->getValueType();
     return !value->isPointerType() || value->isFunctionPointerType() ||
@@ -2561,7 +2564,9 @@ void Threads::assigned(State &state, const clang::VarDecl &variable,
       if (result != nullptr) {
         const core::LibraryMatch row = rowOf(*result);
         const bool made = saysOwner(result->getCallReturnType(ast), ast);
-        own = made && kinds.hasThreads(variable.getType()->getPointeeType());
+        // (`xcalloc`, of a `void *`, makes a block that nothing is in.)
+        own = made && kinds.hasThreads(variable.getType()->getPointeeType()) &&
+              !result->getCallReturnType(ast)->isVoidPointerType();
         alone = (row.entry != nullptr && row.entry->owned) || (made && !own);
         // (`pool_new`: its threads run already.)
       } else if (const std::optional<Name> object = pointeeName(from)) {

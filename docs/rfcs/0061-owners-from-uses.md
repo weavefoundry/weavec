@@ -586,6 +586,19 @@ written by hand.
     b}}`, says which belong together, for a value of the tag that no other
     member has; one that stores zero says so only if nothing else does. Test
     `test/Safe/fix-tagged-macros.c`.
+41. **A pointer whose address was given away is no leak to fix (amendment 3).**
+    `list_add(l, &s)` with a `const void *` parameter may copy the pointer into
+    the list. That `s` is not released was an error whose choice the fixer
+    wrote: `free(s);`, a use after free in a correct program. The pointer counts
+    as kept, and the release stays a choice that the fixer never writes. Test
+    `test/Driver/safe-fix-copied-address.c`.
+42. **A header includes what it is given.** The fixer writes no `#include
+    <weavec.h>` in a header where the macros are defined already, and it asked
+    that of the first file that includes it: another file that included it
+    before `<weavec.h>` did not compile any more. The header counts only what it
+    includes itself. The fixer also took a line of source that a message quotes
+    for an error of the compiler if it had `error: ` in it. Test
+    `test/Driver/safe-fix-include-header.c`.
 
 ## Measured gates
 

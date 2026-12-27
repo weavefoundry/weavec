@@ -1936,10 +1936,13 @@ struct FixPlanner::Impl {
     while (directive->getPrevious() != nullptr)
       directive = directive->getPrevious();
     const clang::FileID file = sources.getFileID(sources.getExpansionLoc(at));
-    const clang::FileID includer = sources.getFileID(
-        sources.getIncludeLoc(sources.getFileID(directive->getLocation())));
-    if (includer == sources.getMainFileID() && file != includer)
-      return false;
+    if (file != sources.getMainFileID()) {
+      clang::FileID by = sources.getFileID(directive->getLocation());
+      while (by.isValid() && by != file)
+        by = sources.getFileID(sources.getIncludeLoc(by));
+      if (by != file)
+        return false;
+    }
     return sources.isBeforeInTranslationUnit(directive->getLocation(), at);
   }
 

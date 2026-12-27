@@ -851,6 +851,22 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
 // The driver
 //===----------------------------------------------------------------------===//
 
+/// RFC 0041 amendment 35: whether `path` is a file that a build system writes
+/// to find out what the compiler can do, and not one of the program: Autoconf's
+/// `conftest.c`, and what CMake and Meson compile in directories of their own.
+static bool isProbe(llvm::StringRef path) {
+  if (llvm::sys::path::stem(path) == "conftest")
+    return true;
+  const std::string normal = llvm::sys::path::convert_to_slash(path);
+  return llvm::any_of(
+      std::array<llvm::StringRef, 3>{"/CMakeFiles/CMakeScratch/",
+                                     "/CMakeFiles/CMakeTmp/",
+                                     "/meson-private/"},
+      [&](llvm::StringRef each) {
+        return llvm::StringRef(normal).contains(each);
+      });
+}
+
 static bool looksLikeSource(llvm::StringRef arg) {
   if (arg.starts_with("-"))
     return false;
@@ -1687,6 +1703,7 @@ int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress) {
   bool printJobsOnly = false;
   bool hasSysroot = false;
   bool hasSource = false;
+  bool onlyProbes = false;
   // RFC 0038 §6: an assembly source, or a compile that keeps its assembly,
   // goes through the system assembler (`-cc1as` is not in Clang's
   // libraries).
@@ -1728,9 +1745,20 @@ int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress) {
       assembles = true;
     // A source file, or `-` (standard input) other than `-o`'s operand.
     if (looksLikeSource(text) ||
-        (text == "-" && llvm::StringRef(clangArgs.back()) != "-o"))
+        (text == "-" && llvm::StringRef(clangArgs.back()) != "-o")) {
+      onlyProbes = isProbe(text) && (onlyProbes || !hasSource);
       hasSource = true;
+    }
     clangArgs.push_back(arg);
+  }
+  // (A rule's error, or a line of the summary, would be the probe's answer.)
+  if (onlyProbes && weavec.safe) {
+    weavec.safe = false;
+    weavec.spellings.emplace_back("-fno-weavec-safe");
+  }
+  if (onlyProbes && weavec.summary.value_or(false)) {
+    weavec.summary = false;
+    weavec.spellings.emplace_back("-fno-weavec-summary");
   }
   if (weavec.enabled && weavec.safe && hasSource) {
     if (const std::string flag = assumingFlag(clangArgs, weavec);

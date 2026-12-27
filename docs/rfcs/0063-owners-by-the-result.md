@@ -239,3 +239,8 @@ the table says of the library's functions only.
    queue that was not made. The condition on `queue_init`'s parameter is proposed
    first there too, as it is where a local ends. Test
    `test/Safe/ownership-result-struct.c`.
+4. **`WEAVEC_OWNED_IF(return > 0)` with `return n;` (§3).** The body was read by
+   the constants that it returns, and any other value was taken to be of every
+   kind. What the tests on the way to the `return` say of a local or a parameter
+   is read now: `if (n > 0) { *out = p; return n; }`. An error names what the
+   value may be. Test `test/Safe/ownership-result-tested.c`.

@@ -1066,6 +1066,14 @@ private:
           cxx || contract != contracts.end() ||
           ast.getSourceManager().isInSystemHeader(callee.getLocation());
       rules.owner(within.function, within.surveyed);
+      // RFC 0041 amendment 34: what the call itself shows that it is.
+      const std::string format =
+          asked || call == nullptr ? "" : formatOfCall(callee, *call);
+      const std::string described =
+          "declare '" + name + "' with '__attribute__((" + format +
+          "))', and the compiler compares each call with its format";
+      if (!format.empty() && rules.fixes != nullptr)
+        wantFormat(callee, format, at, ast.getSourceManager(), *rules.fixes);
       if (foreign)
         rules.report(
             at, rule::ForeignCall,
@@ -1078,16 +1086,20 @@ private:
                   "winsize', 'struct flock', 'struct ifreq'); make "
                   "any other in a function that is not safe (WEAVEC_GUARDED), "
                   "which the audit lists"
-                : "make the call in a function that is not safe "
-                  "(WEAVEC_GUARDED), which the audit lists");
+            : !format.empty() ? described
+                              : "make the call in a function that is not safe "
+                                "(WEAVEC_GUARDED), which the audit lists");
       else
-        rules.report(at, rule::Variadic,
-                     "a pointer is passed to '" + name +
-                         "' through '...', and nothing says how it is read",
-                     "give the declaration a format attribute if it reads a "
-                     "printf or scanf format, call a variant that takes its "
-                     "arguments by type, or make the call in a function "
-                     "that is not safe (WEAVEC_GUARDED)");
+        rules.report(
+            at, rule::Variadic,
+            "a pointer is passed to '" + name +
+                "' through '...', and nothing says how it is read",
+            !format.empty()
+                ? described
+                : "give the declaration a format attribute if it reads a "
+                  "printf or scanf format, call a variant that takes its "
+                  "arguments by type, or make the call in a function "
+                  "that is not safe (WEAVEC_GUARDED)");
       rules.owner(nullptr, false);
       return;
     }

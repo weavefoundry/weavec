@@ -270,6 +270,12 @@ different program.
     test, the count was taken to be for `p` itself.) A local whose every give is
     of a share that the function counted, before it or in the same number, only
     borrows (`givesCounted`). Test `test/Safe/shares-found.c`.
+13. **A share outlives the lock under which it was counted (§3; RFC 0067 §3).**
+    `lock; c = current; c->refs++; unlock; return c;` was an error at the last
+    line: `c` had been read under the lock, which was given back. A share that
+    is counted there keeps the block. It does so until the share is given up or
+    away, and only on the paths that counted it. Test
+    `test/Safe/shares-under-lock.c`.
 
 ## Measured gates
 

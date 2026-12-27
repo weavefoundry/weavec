@@ -1183,6 +1183,14 @@ building it and from what S0 and the gates found. They override the body.
     that the program wrote, or whose class copies a part by a function, is a
     call as before. Tests `test/Safe/cxx-tagged-union-uses.cpp`,
     `test/Guards/union-member-assigned.cpp`.
+42. **Structs of the system that begin alike (§7, amendment 39).** `struct
+    sockaddr *sa = (void *)&storage;` stopped with `bad-cast`, and the same with
+    a cast to `struct sockaddr *` did not. POSIX has a socket address read as
+    either. A layout says now that its struct is from a system header
+    (`WeavecRtLayoutSystem`), and where one of the two is, a conversion through
+    `void *` between structs that hold no pointer is accepted: only numbers can
+    be read as something else, within the object. Two structs of the program are
+    told apart as before. Test `test/Guards/cast-system.c`.
 
 ## Measured gates
 
