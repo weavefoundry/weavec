@@ -394,7 +394,7 @@ With the mark, the compiler knows that a change of the map ends the entry, and r
 
 ## Pointers a function keeps
 
-A function may use a parameter while it runs. If it stores it somewhere that lasts longer, say so with `WEAVEC_ESCAPES`. If it returns it, use `WEAVEC_LIFETIMEBOUND`, unless the function is only declared in this file, where the compiler sees that by itself:
+A function may use a parameter while it runs. If it stores it somewhere that lasts longer, say so with `WEAVEC_ESCAPES`. If it returns it, or a pointer to something it owns, use `WEAVEC_LIFETIMEBOUND`, unless the function is only declared in this file, where the compiler sees that by itself:
 
 ```c accepted
 struct node { struct node *next; int value; };

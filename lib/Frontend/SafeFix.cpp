@@ -4548,8 +4548,7 @@ struct FixPlanner::Impl {
     if (auto each =
             plan(own, {.kind = "lifetimebound", .name = "", .parameter = -1},
                  "likely", "lifetimebound",
-                 (known && ast.getLangOpts().CPlusPlus ? "a return of '"
-                                                       : "every return of '") +
+                 (known ? "a return of '" : "every return of '") +
                      function->getNameAsString() +
                      (known ? "' is below '" : "' gives '") +
                      own->getName().str() + "'"))

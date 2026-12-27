@@ -3164,3 +3164,23 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      same place, with a call in its index (`e->next = t[hash(k)]; t[hash(k)] =
      e;`), the note of `owner-slot` says that the second call may give another
      index. Tests `test/Safe/ownership-lookups.c`, `ownership-lookup-results.c`.
+192. **A result that points into what a parameter owns says so in a header.**
+     (2026-12-27) Returning a parameter, or a position in it, was `escape`
+     unless the parameter is `WEAVEC_LIFETIMEBOUND`; returning what its struct
+     owns (`return &t->entries[i];`) was not. A caller in the same file reads
+     the body (amendment 191), but one in another file took the result for a
+     reference: `e = table_find(t, 1); table_add(t, 2); e->value` compiled, and
+     read a dead block, zeroed. Safe C++ has rejected the definition since RFC
+     0053 amendment 129. Safe C does now too, for a function that a file other
+     than the source file declares, if on every path what it returns is null, a
+     literal or below a parameter's owner, as its summary says. The error is at
+     the `return`, and `weavec fix` writes `WEAVEC_LIFETIMEBOUND` in the header
+     and at the definition. In the C programs of the trials it finds none to
+     four such functions each. Test `test/Driver/safe-fix-lent-results.c`.
+193. **A struct started on both ways.** (2026-12-27) A function that starts its
+     caller's struct is one that sets every owner of it on each path to its end
+     (amendment 25). Statements within a condition did not count. They do if
+     both arms of an `if` or a `?:` set the owner, or the arm that does not
+     leaves the function; and what the condition of a `?:` does is always done,
+     as in `return pthread_mutex_init(&h->lock, NULL) == 0 ? 0 : -1;`. Test
+     `test/Safe/ownership-starts.c`.

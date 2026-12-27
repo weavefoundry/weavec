@@ -231,6 +231,28 @@ struct pool *WEAVEC_OWNED pool_new(void) {
 }
 ```
 
+What you give the pool to keep, such as a struct of options, is lent to it until you free it. Say so with `WEAVEC_ESCAPES`, and change the struct before `pool_new` or after `pool_free`:
+
+```c rejected thread-lent
+struct options {
+  int limit;
+};
+struct pool {
+  pthread_mutex_t lock;
+  const struct options *options;
+};
+struct pool *WEAVEC_OWNED pool_new(const struct options *WEAVEC_ESCAPES options);
+void pool_free(struct pool *WEAVEC_OWNED pool);
+
+void run(void) {
+  struct options options = {10};
+  struct pool *pool = pool_new(&options);
+  options.limit = 20; // the pool's threads may be reading it
+  if (pool != NULL)
+    pool_free(pool);
+}
+```
+
 The compiler does not count the threads. If one still runs when the pool is freed, the program stops with [`release-while-shared`](/reference/reports/#release-while-shared) before the memory is used again.
 
 ## Globals

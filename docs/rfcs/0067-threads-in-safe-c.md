@@ -605,6 +605,35 @@ following: two holes, then code that is correct and was rejected.
     its lock only. A `void *WEAVEC_OWNED` result has no type yet: what `xcalloc`
     returns is a block that no thread has, as `calloc`'s is. Test
     `test/Safe/threads-own-allocator.c`.
+28. **What a pool keeps is lent to it, and a lock that is given back for a while
+    (§2, §3).** (2026-12-27) A job server written in Safe C showed these. *What
+    a call keeps:* `pool_new(&names)` starts threads that read `names` through a
+    pointer to `const`, and nothing said so to its caller, which could change
+    `names.count` or free `names.text` while they ran. What a call keeps by a
+    `WEAVEC_ESCAPES` parameter, in the object that it returns or in a shared one
+    that it is given, is now lent until that object is released: a change of it
+    is `thread-lent`. This takes a function that takes the object as
+    `WEAVEC_OWNED` to end its threads, as K6 does. When it is released, a local
+    with a lock is the function's alone again, and is read without the lock.
+    *What the local owns* is lent with it: `free(names.text)` between a start
+    and its join was accepted. *Structs without a lock of their own:* a struct
+    whose lock is in a member struct, or that has an atomic member beside plain
+    ones, was not checked in a function that takes no lock. *A struct that a
+    file only names* (`struct queue;`) could not be shared at all. It is taken
+    to be safe to share, which the unit records (`A`), and a file that defines
+    it and finds that it is not safe records that (`B`); `weavec check` and the
+    link compare them, and report `thread-share`. *A function that a caller runs
+    with the lock held* (`WEAVEC_LOCKED`, or a `static` one whose callers hold
+    it) may give the lock back and take it again, or wait: it has to hold it
+    where it returns. Another thread may release what the lock guards meanwhile,
+    so the caller's borrows of that end at the call (`stale-borrow`); for a
+    `static` helper they did not. Such a function is not `WEAVEC_PRESERVES`. *A
+    global that only an external function uses,* which no thread of the file
+    runs, is not compared when the program runs: whether another file's thread
+    calls the function is the link's question, which it already asked. Tests
+    `test/Safe/threads-kept-config.c`, `threads-nested-lock.c`,
+    `threads-relocks.c`, `test/Driver/threads-opaque.c`,
+    `test/Guards/main-only-global.c`.
 
 ## Measured gates
 

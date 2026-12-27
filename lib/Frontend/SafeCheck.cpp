@@ -7297,6 +7297,7 @@ public:
       loose = threads.looseCount();
     }
     summaries.joins = facts.giving;
+    summaries.givesUp = facts.givesUp;
     settleGlobals(ast, threads, facts, *out);
     recordThreadReach(ast, facts, *out);
     out->divided = std::make_shared<DividedMemory>(ast);

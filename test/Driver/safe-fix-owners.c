@@ -16,7 +16,7 @@
 // HEADER: char *WEAVEC_OWNED *WEAVEC_OWNED items;
 // HEADER: struct vec *WEAVEC_OWNED vec_new(void);
 // HEADER-NEXT: int vec_add(struct vec *v, const char *text);
-// HEADER-NEXT: const char *vec_at(const struct vec *v, size_t i);
+// HEADER-NEXT: const char *vec_at(const struct vec *v WEAVEC_LIFETIMEBOUND, size_t i);
 // HEADER-NEXT: void vec_clear(struct vec *WEAVEC_DROPS v);
 // HEADER-NEXT: void vec_free(struct vec *WEAVEC_OWNED v);
 // SOURCE: struct vec *WEAVEC_OWNED vec_new(void) {

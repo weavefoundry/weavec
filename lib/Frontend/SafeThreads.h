@@ -70,7 +70,15 @@ public:
   [[nodiscard]] bool unchanging(const clang::FieldDecl &field) {
     return synchronized(field, 0);
   }
-  [[nodiscard]] std::size_t looseCount() const { return loose.size(); }
+  [[nodiscard]] std::size_t looseCount() const {
+    return loose.size() + assumed.size();
+  }
+  /// The struct that `type` is, which the file only names (`struct queue;`);
+  /// null for another type.
+  [[nodiscard]] const clang::RecordDecl *hidden(clang::QualType type) const;
+  /// Amendment 28: such a one is safe to share from here on, which the link
+  /// compares with the file that defines it. Whether it was not before.
+  bool assume(clang::QualType type);
   [[nodiscard]] bool shareable(clang::QualType type, unsigned depth = 0);
   [[nodiscard]] bool frozen(clang::QualType type, unsigned depth = 0);
   /// `field` is used only under the lock of its struct.
@@ -90,6 +98,9 @@ public:
   /// a pointer into it that the same lock guards).
   using Types = llvm::SmallPtrSet<const clang::Type *, 16>;
   [[nodiscard]] std::optional<Stays> stays(clang::QualType type, Types types);
+  /// Something of the type `type` may keep a pointer to a `kept`, as the types
+  /// of its members show; to a `const` one, if that is `const`.
+  [[nodiscard]] bool mayKeep(clang::QualType type, clang::QualType kept) const;
   /// Adds the types that `type` owns.
   void owns(clang::QualType type,
             llvm::SmallPtrSetImpl<const clang::Type *> &types) const;
@@ -98,6 +109,7 @@ private:
   const clang::ASTContext &ast;
   llvm::DenseMap<const clang::RecordDecl *, const clang::FieldDecl *> locks;
   llvm::DenseSet<const clang::TagDecl *> loose;
+  llvm::DenseSet<const clang::TagDecl *> assumed;
   llvm::DenseMap<const clang::RecordDecl *, bool> mayBeLoose;
 
   [[nodiscard]] bool synchronized(const clang::FieldDecl &field,
@@ -248,6 +260,8 @@ struct ThreadFacts {
   /// locked members it changes, in what they point to.
   std::set<const clang::ParmVarDecl *> makes;
   std::set<const clang::ParmVarDecl *> writes;
+  /// Amendment 28: the functions that give back a lock their caller holds.
+  std::set<const clang::FunctionDecl *> givesUp;
   /// Those that the function releases: an owner's block is its alone.
   std::set<const clang::ParmVarDecl *> releases;
   /// Those that are `WEAVEC_ESCAPES`: whether the function keeps the address
@@ -263,6 +277,8 @@ struct ThreadFacts {
   /// the lock, and the structs whose objects are shared though they have none.
   std::map<const clang::FieldDecl *, clang::SourceLocation> unlocked;
   std::map<const clang::RecordDecl *, clang::SourceLocation> loosened;
+  /// Amendment 28: those that the file only names, and shares.
+  std::map<const clang::RecordDecl *, clang::SourceLocation> assumed;
   /// §7: what a function calls, and the globals (or functions of the library
   /// with a state of their own) that it uses and that are not safe to share.
   /// `through`: the types of the pointers it calls through.
@@ -302,6 +318,9 @@ struct ThreadFacts {
     std::map<std::string, Hold> takes;
     /// (With their names, for an error where the caller has not.)
     std::map<std::string, Hold> gives;
+    /// Amendment 28: the locks that its caller holds and that it gives back and
+    /// takes again before it returns (a wait does): by their keys.
+    std::map<std::string, Hold> relocks;
     bool operator==(const Leaves &) const = default;
   };
   /// The functions that make or destroy a lock of the file, or the one in a

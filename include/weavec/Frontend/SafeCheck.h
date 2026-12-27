@@ -863,6 +863,11 @@ struct SafeUnit {
   std::vector<ThreadMember> memberChanges;
   std::vector<ThreadMember> memberReads;
   std::vector<ThreadMember> sharedStructs;
+  /// Amendment 28: the structs that the unit only names and that its threads
+  /// share; and those that functions of the unit take, for others to call, and
+  /// that are not safe to share.
+  std::vector<ThreadMember> assumedStructs;
+  std::vector<ThreadMember> unsharedStructs;
   /// §7: what safe code asks when it runs: that no other thread does, where it
   /// changes a global that threads read (`changed`), or uses one that a lock
   /// guards without it. By the index of an `__weavec.alone` mark; `alone`, the

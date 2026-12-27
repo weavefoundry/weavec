@@ -662,6 +662,8 @@ struct OwnerSummary {
   /// amendment 6).
   std::set<unsigned> lends;
   bool unlent = false;
+  /// Where it first returns what is below each.
+  std::map<unsigned, clang::SourceLocation> lentAt;
   /// The parameter that what it returns, other than null, is what that points
   /// to or a block that this leads to through owners, on every path;
   /// `astray`, on some path it is not known to be (RFC 0043 amendment 102).
@@ -753,6 +755,8 @@ struct OwnerSummaries {
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   /// RFC 0067: the calls that join a thread and get the block that it returns.
   llvm::DenseSet<const clang::CallExpr *> joins;
+  /// The functions that give back a lock their caller holds.
+  std::set<const clang::FunctionDecl *> givesUp;
   std::map<RunFunction, OwnerChanges> changes;
   /// What each may release (amendments 135 and 139).
   std::map<RunFunction, Releases> releases;

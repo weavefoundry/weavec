@@ -26,7 +26,7 @@ void app_login(struct app *a);
 void app_login_ref(struct app *a);
 struct app *WEAVEC_OWNED app_new(struct table *WEAVEC_ESCAPES t);
 void app_free(struct app *WEAVEC_OWNED a);
-const struct user *app_user(const struct app *a);
+const struct user *app_user(const struct app *a WEAVEC_LIFETIMEBOUND);
 struct table *app_table(struct app *WEAVEC_ESCAPES a);
 void login(struct table *t);
 void each(struct app *a, void (*visit)(void *ctx, int n), void *ctx);

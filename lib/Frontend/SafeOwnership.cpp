@@ -1572,6 +1572,12 @@ public:
       reportGiven(body);
       reportUntouched();
     }
+    // (Last: `p = b->data; clear(b); return p;` takes the block, which another
+    // error says first.)
+    const llvm::scope_exit lends([this] {
+      if (summary == nullptr && !probing && reported.empty())
+        checkLentResult();
+    });
     // A function that names no owner, makes or takes none and holds no
     // struct with owners has nothing for the rules to follow.
     if (!relevant)
@@ -7935,6 +7941,13 @@ private:
       else if (isDrops(through))
         note = cat("'", calleeName(*call), "' releases what '", owner,
                    "' owns: use '", name, "' before the call");
+      else if (call->getDirectCallee() != nullptr &&
+               summaries.givesUp.contains(
+                   call->getDirectCallee()->getCanonicalDecl()))
+        note = cat("'", calleeName(*call),
+                   "' gives the lock back for a while, and another thread may "
+                   "change what it guards: take '",
+                   name, "' again after the call");
       else if (!through.isNull() &&
                hasAnnotation(annotationsOf(through, ast), PreservesAnnotation))
         note = cat("it may point into a table of pointers, which '",
@@ -14479,8 +14492,13 @@ private:
       forEachAlways(branch->getCond(), visit);
       return;
     }
-    if (llvm::isa<clang::SwitchStmt, clang::WhileStmt,
-                  clang::AbstractConditionalOperator>(body))
+    // (`return pthread_mutex_init(&q->lock, NULL) == 0 ? 0 : -1;`)
+    if (const auto *choice =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(body)) {
+      forEachAlways(choice->getCond(), visit);
+      return;
+    }
+    if (llvm::isa<clang::SwitchStmt, clang::WhileStmt>(body))
       return;
     for (const clang::Stmt *child : body->children())
       forEachAlways(child, visit);
@@ -14580,7 +14598,33 @@ private:
           set[parameter].insert(field);
       }
     };
+    // What both ways set (amendment 193); of one that leaves the function, the
+    // other's.
+    const auto either = [&](const clang::Stmt &one, const clang::Stmt &other) {
+      const bool leaves = ends(&one, /*leaves=*/true);
+      if (!leaves && !ends(&other, /*leaves=*/true)) {
+        llvm::DenseMap<const clang::ParmVarDecl *, FieldSet> sets[2];
+        findSet(&one, sets[0], depth);
+        findSet(&other, sets[1], depth);
+        for (const auto &[parameter, fields] : sets[0])
+          for (const clang::FieldDecl *field : fields)
+            if (sets[1].lookup(parameter).contains(field))
+              set[parameter].insert(field);
+        return;
+      }
+      findSet(leaves ? &other : &one, set, depth);
+    };
     forEachAlways(body, [&](const clang::Stmt *statement) {
+      if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(statement);
+          branch != nullptr && branch->getElse() != nullptr) {
+        either(*branch->getThen(), *branch->getElse());
+        return;
+      }
+      if (const auto *choice =
+              llvm::dyn_cast<clang::ConditionalOperator>(statement)) {
+        either(*choice->getTrueExpr(), *choice->getFalseExpr());
+        return;
+      }
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
         called(*call);
         return;
@@ -17013,6 +17057,8 @@ private:
     });
     summary->unlent = summary->unlent || other;
     summary->lends.insert(found.begin(), found.end());
+    for (const unsigned each : found)
+      summary->lentAt.try_emplace(each, value->getExprLoc());
   }
 
   /// The owners in what the function returns: those null on this path.
@@ -22299,6 +22345,24 @@ private:
         const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
         if (call == nullptr || found.any)
           return;
+        // (RFC 0067 amendment 28: once the caller's lock is given back, another
+        // thread may release what it guards.)
+        if (summaries.givesUp.contains(body->getCanonicalDecl())) {
+          std::set<const clang::Type *> guarded;
+          if (const clang::MemberExpr *lock = givenBack(*call))
+            unknown(!ownedUnder(
+                ast.getCanonicalTagType(
+                    llvm::cast<clang::FieldDecl>(lock->getMemberDecl())
+                        ->getParent()),
+                guarded));
+          llvm::SmallVector<const clang::DeclRefExpr *, 4> globals;
+          std::ignore = givenBack(*call, globals);
+          for (const clang::DeclRefExpr *global : globals)
+            unknown(!ownedUnder(global->getType(), guarded));
+          for (const clang::Type *type : guarded)
+            found.where.try_emplace(type, by);
+          found.types.insert(guarded.begin(), guarded.end());
+        }
         if (rowOf(*call).entry == nullptr) {
           const clang::FunctionDecl *callee = call->getDirectCallee();
           if (definitionOf(callee) == nullptr && preservedBy(*call)) {
@@ -23868,6 +23932,15 @@ private:
       for (const clang::Type *type : types)
         if (!inTable(clang::QualType(type, 0)) && (certain || owned(type))) {
           const auto at = releases.where.find(type);
+          if (const auto *call =
+                  at == releases.where.end()
+                      ? nullptr
+                      : llvm::dyn_cast<clang::CallExpr>(at->second);
+              call != nullptr && lockGivenBack(*call) != nullptr)
+            return Broken{call,
+                          cat("gives a lock back, and another thread may then "
+                              "release what '",
+                              name, "' owns")};
           return Broken{
               at == releases.where.end() ? nullptr : at->second,
               cat("releases a '", shownType(clang::QualType(type, 0), ast),
@@ -23953,6 +24026,42 @@ private:
             Want{.kind = Want::Kind::Subject,
                  .declaration = parameter,
                  .subjects = {}});
+    }
+  }
+
+  /// Amendment 192: a function that other files call, and that returns what one
+  /// of its parameters owns, says so: they see only its declaration, and would
+  /// use the pointer after the block is gone.
+  void checkLentResult() {
+    const clang::QualType type = function.getReturnType();
+    if (!type->isPointerType() || isOwnerType(type) ||
+        !function.isExternallyVisible() ||
+        llvm::all_of(function.redecls(), [&](const auto *each) {
+          return inSourceFile(sources, each->getLocation());
+        }))
+      return;
+    const OwnerSummary &own = summaryOf(&function);
+    for (const unsigned index : own.lent()) {
+      const clang::ParmVarDecl *parameter = function.getParamDecl(index);
+      // (A pointer that is kept is a reference for the caller anyhow.)
+      if (parameter->hasAttr<clang::LifetimeBoundAttr>() ||
+          hasAnnotation(annotationsOf(parameter->getType(), ast),
+                        EscapesAnnotation))
+        continue;
+      const llvm::SaveAndRestore<bool> reporting(emit, true);
+      const std::string name = parameter->getName().str();
+      error(own.lentAt.at(index), rule::Escape,
+            cat("what is returned points into what '", name,
+                "' owns, which the declaration of '", function.getName().str(),
+                "' does not show"),
+            parameter->getLocation(),
+            cat("mark '", name,
+                "' WEAVEC_LIFETIMEBOUND (after its name), so that callers "
+                "treat the result as borrowed from it"),
+            Want{.kind = Want::Kind::Lifetime,
+                 .declaration = parameter,
+                 .subjects = {},
+                 .into = true});
     }
   }
 

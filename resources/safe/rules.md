@@ -822,7 +822,14 @@ static const char *extension(const char *WEAVEC_NULL_TERMINATED path) {
 }
 ```
 
-A function in a header says it in its declaration, since other files see only that.
+A function in a header says it in its declaration, since other files see only that. That includes a pointer to what the parameter's struct owns:
+
+```c
+/* table.h */
+struct entry *table_find(struct table *t WEAVEC_LIFETIMEBOUND, int key);
+```
+
+Without it, the error is at the `return` in the file that defines `table_find`, and `weavec fix` writes both places. A pointer that the struct only refers to needs nothing.
 
 ### The address of a local
 
@@ -4809,7 +4816,7 @@ void both(int *WEAVEC_COUNTED_BY(8) data) {
 
 The program compares the parts when a thread starts, and when a function is called with one while a thread runs ([`overlap-while-shared`](/reference/reports/#overlap-while-shared)). While the thread runs, use the array only through such a function.
 
-A struct that holds the handles of its threads, such as a pool, may leave the function while they run. It is released after a call that joins them. If a thread still runs when an object that it was given is released, the program stops ([`release-while-shared`](/reference/reports/#release-while-shared)).
+A struct that holds the handles of its threads, such as a pool, may leave the function while they run. What a call keeps in it (`pool_new(&options)`, with `WEAVEC_ESCAPES` on the parameter) is lent until the pool is released. The pool is released after a call that joins its threads. If a thread still runs when an object that it was given is released, the program stops ([`release-while-shared`](/reference/reports/#release-while-shared)).
 
 Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
@@ -5066,6 +5073,8 @@ struct job *WEAVEC_OWNED queue_pop(struct queue *q) {
 ```
 
 A `static` function that takes the lock and leaves it to its caller, or gives it back, needs nothing: `static void enter(struct queue *q) { pthread_mutex_lock(&q->lock); }`. The address of the lock may go to such a function, and to those of the library. It may not be stored, or go to a function of another file.
+
+A `WEAVEC_LOCKED` helper may wait, or give the lock back while it does something slow, if it holds the lock again when it returns. Other threads may change what the lock guards meanwhile, so read `q->head` again after the call.
 
 If the helper also gets one of the nodes that the lock guards, and links it, mark that parameter `WEAVEC_ESCAPES`. Callers then give it a node that they found while they hold the lock, or one of their own:
 

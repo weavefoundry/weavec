@@ -375,7 +375,9 @@ public:
     }
     for (const auto &[kind, members] : {std::pair('W', &unit.memberChanges),
                                         std::pair('M', &unit.memberReads),
-                                        std::pair('L', &unit.sharedStructs)})
+                                        std::pair('L', &unit.sharedStructs),
+                                        std::pair('A', &unit.assumedStructs),
+                                        std::pair('B', &unit.unsharedStructs)})
       for (const SafeUnit::ThreadMember &each : *members)
         add({.kind = kind,
              .name = each.key,
@@ -1449,12 +1451,19 @@ static void checkThreadMembers(const std::vector<Records> &each,
   llvm::StringMap<const Recorded *> shared;
   std::vector<const Recorded *> changes;
   llvm::StringSet<> changed;
+  // Amendment 28: a struct that a file shares and only names.
+  std::map<std::string, const Recorded *> assumed;
+  llvm::StringMap<const Recorded *> unshared;
   for (const Records &one : each)
     for (const Recorded &entry : one.entries)
       if (entry.kind == 'M')
         reads.try_emplace(entry.text(entry.name), &entry);
       else if (entry.kind == 'L')
         shared.try_emplace(entry.text(entry.name), &entry);
+      else if (entry.kind == 'A')
+        assumed.try_emplace(entry.text(entry.name).str(), &entry);
+      else if (entry.kind == 'B')
+        unshared.try_emplace(entry.text(entry.name), &entry);
       else if (entry.kind == 'W' &&
                changed.insert(entry.text(entry.name)).second)
         changes.push_back(&entry);
@@ -1484,6 +1493,30 @@ static void checkThreadMembers(const std::vector<Records> &each,
     error.notes.push_back({.place = change->text(change->place).str(),
                            .message = change->text(change->description).str(),
                            .input = names[change->from].str()});
+    errors.push_back(std::move(error));
+  }
+  for (const auto &[name, share] : assumed) {
+    const auto defined = unshared.find(name);
+    if (defined == unshared.end())
+      continue;
+    const Recorded &other = *defined->second;
+    ++found.mismatches;
+    LinkError error;
+    error.rule = "thread-share";
+    error.input = names[share->from].str();
+    error.message = (share->text(share->users) +
+                     " is shared by threads, and is not safe to share")
+                        .str();
+    error.notes.push_back({.place = share->text(share->place).str(),
+                           .message = share->text(share->description).str(),
+                           .input = names[share->from].str()});
+    error.notes.push_back(
+        {.place = other.text(other.place).str(),
+         .message = (other.text(other.description) +
+                     ": give it the lock that guards them, or give each "
+                     "thread its own")
+                        .str(),
+         .input = names[other.from].str()});
     errors.push_back(std::move(error));
   }
 }

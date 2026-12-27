@@ -176,6 +176,20 @@ bool ThreadKinds::loosen(clang::QualType type) {
   return true;
 }
 
+const clang::RecordDecl *ThreadKinds::hidden(clang::QualType type) const {
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  return record == nullptr || record->getDefinition() != nullptr ||
+                 ast.getLangOpts().CPlusPlus || libraryType(type, ast) ||
+                 ast.getSourceManager().isInSystemHeader(record->getLocation())
+             ? nullptr
+             : llvm::cast<clang::RecordDecl>(record->getCanonicalDecl());
+}
+
+bool ThreadKinds::assume(clang::QualType type) {
+  const clang::RecordDecl *record = hidden(type);
+  return record != nullptr && assumed.insert(record).second;
+}
+
 bool ThreadKinds::mayLoosen(clang::QualType type) {
   const clang::RecordDecl *record = definitionOf(type);
   if (record == nullptr)
@@ -242,6 +256,8 @@ bool ThreadKinds::shareable(clang::QualType type, unsigned depth) {
     return *kind != "thread";
   if (type->isFunctionType())
     return true;
+  if (const clang::RecordDecl *named = hidden(type))
+    return assumed.contains(named);
   const clang::RecordDecl *record = definitionOf(type);
   if (record == nullptr || depth > 8 || record->field_empty())
     return false;
@@ -259,6 +275,32 @@ bool ThreadKinds::locked(const clang::FieldDecl &field) {
       record->isUnion() ? nullptr : lockOf(*record->getDefinition());
   return (lock != nullptr || isLoose(*record->getDefinition())) &&
          lock != &field && !synchronized(field, 0);
+}
+
+bool ThreadKinds::mayKeep(clang::QualType type, clang::QualType kept) const {
+  llvm::SmallPtrSet<const clang::RecordDecl *, 16> seen;
+  llvm::SmallVector<clang::QualType, 16> left = {type};
+  while (!left.empty()) {
+    clang::QualType each = left.pop_back_val();
+    while (const clang::ArrayType *array = ast.getAsArrayType(each))
+      each = array->getElementType();
+    if (each->isPointerType()) {
+      const clang::QualType pointee = each->getPointeeType();
+      if ((pointee.isConstQualified() || !kept.isConstQualified()) &&
+          (pointee->isVoidType() ||
+           clang::ASTContext::hasSameUnqualifiedType(pointee, kept)))
+        return true;
+      left.push_back(pointee);
+      continue;
+    }
+    const clang::RecordDecl *record = definitionOf(each);
+    if (record == nullptr || !seen.insert(record).second ||
+        ast.getSourceManager().isInSystemHeader(record->getLocation()))
+      continue;
+    for (const clang::FieldDecl *field : record->fields())
+      left.push_back(field->getType());
+  }
+  return false;
 }
 
 void ThreadKinds::owns(
@@ -531,6 +573,8 @@ struct Lend {
   bool bounded = false;
   /// The struct owns the block.
   bool owner = false;
+  /// It is a struct that the file only names.
+  const clang::RecordDecl *hidden = nullptr;
   /// The lent struct.
   const clang::VarDecl *holder = nullptr;
   /// The pointers that lead elsewhere since.
@@ -555,8 +599,27 @@ struct Lend {
   bool operator==(const Lend &) const = default;
 };
 
+/// Amendment 28: an object whose address a call kept, in the block that it
+/// returned or in an object that it was given: others have it as long as they
+/// have that one.
+struct Loan {
+  const clang::CallExpr *by = nullptr;
+  /// It is the function's alone again after that.
+  bool returns = false;
+  /// Threads may read it meanwhile.
+  bool reads = false;
+  /// Until the holder, which threads have, is the function's alone again.
+  bool shared = false;
+  bool operator==(const Loan &) const = default;
+};
+
+/// By the object and the holder.
+using Loans =
+    std::map<std::pair<const clang::VarDecl *, const clang::VarDecl *>, Loan>;
+
 struct State {
   std::map<std::string, Hold> held;
+  Loans loans;
   /// The objects that no other thread has, by the variable that is one or
   /// points to one.
   std::set<const clang::VarDecl *> alone;
@@ -1012,6 +1075,14 @@ private:
   //===--------------------------------------------------------------------===//
 
   void transfer(State &state, const clang::Stmt *statement);
+  void step(State &state, const clang::Stmt *statement);
+  [[nodiscard]] const clang::VarDecl *
+  takerOf(const clang::CallExpr &call) const;
+  void lendTo(State &state, const clang::CallExpr &call,
+              const clang::Expr *given, clang::QualType type,
+              const Loans *before);
+  static void giveBackLoans(State &state, const clang::VarDecl *holder);
+  void gone(State &state, const clang::Expr *pointer) const;
   void use(State &state, const clang::MemberExpr &member);
   [[nodiscard]] std::optional<unsigned>
   tableOf(llvm::ArrayRef<clang::QualType> types, unsigned index) const;
@@ -1042,6 +1113,14 @@ private:
     if (!kinds.loosen(type))
       return false;
     facts.loosened.try_emplace(definitionOf(type), object.getLocation());
+    return true;
+  }
+  /// The same of a struct that the file only names, where threads share it at
+  /// `at`.
+  bool assumes(clang::QualType type, clang::SourceLocation at) {
+    if (!kinds.assume(type))
+      return false;
+    facts.assumed.try_emplace(kinds.hidden(type), at);
     return true;
   }
   /// Other files name the members of `record` too: what they do with one
@@ -1351,6 +1430,22 @@ bool Threads::meet(State &into, const State &from, bool first) {
       at->second = behind;
   }
   into.within.insert(from.within.begin(), from.within.end());
+  // (On the other way it is not lent, and must be the function's alone.)
+  const auto returns = [](const State &state, const clang::VarDecl *object) {
+    return state.alone.contains(object) ||
+           llvm::any_of(state.loans, [&](const auto &each) {
+             return each.first.first == object && each.second.returns;
+           });
+  };
+  for (auto &[names, loan] : into.loans)
+    loan.returns = loan.returns && returns(from, names.first);
+  for (const auto &[names, loan] : from.loans) {
+    const auto [at, added] = into.loans.try_emplace(names, loan);
+    at->second.returns =
+        at->second.returns && loan.returns && returns(before, names.first);
+    at->second.reads |= loan.reads;
+    at->second.shared &= loan.shared;
+  }
   for (const Lend &lend : from.lends) {
     if (llvm::is_contained(into.lends, lend))
       continue;
@@ -1401,7 +1496,10 @@ bool Threads::concerned() const {
         type->isPointerType() ? type->getPointeeType() : type;
     return hasAnnotation(says, LockedAnnotation) ||
            hasAnnotation(says, UnsharedAnnotation) ||
-           kinds.lockOf(pointee) != nullptr || kinds.hasThreads(pointee);
+           kinds.lockOf(pointee) != nullptr || kinds.hasThreads(pointee) ||
+           // (Amendment 28: shared, with a lock in none of its own members.)
+           (definitionOf(pointee) != nullptr &&
+            kinds.isLoose(*definitionOf(pointee)));
   };
   if (llvm::any_of(function.parameters(), [&](const clang::ParmVarDecl *each) {
         return concerns(each->getType());
@@ -1420,6 +1518,7 @@ bool Threads::concerned() const {
               llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
           field != nullptr && !field->getParent()->isUnion() &&
           (kinds.lockOf(*field->getParent()->getDefinition()) != nullptr ||
+           kinds.isLoose(*field->getParent()->getDefinition()) ||
            sharedElsewhere(*field)))
         return true;
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
@@ -2040,6 +2139,10 @@ void Threads::checkStruct(const clang::FieldDecl &lock,
       kinds.stays(ast.getCanonicalTagType(record));
   if (!stays || stays->field == nullptr)
     return;
+  if (assumes(stays->type->getPointeeType(), at)) {
+    facts.checked.erase(record);
+    return;
+  }
   const bool erased = stays->type->getPointeeType()->isVoidType();
   error(at, rule::ThreadSend,
         "each thread that takes '" + lock.getName().str() + "' can reach '" +
@@ -2121,13 +2224,14 @@ void Threads::lentUse(const State &state, const clang::DeclRefExpr &reference,
       continue;
     // (Read by both: only a change is one.)
     if (reads) {
-      bool changes = writes(&reference);
+      // (`free(names.text);` changes what it owns.)
+      bool changes = writes(&reference, /*behind=*/true);
       if (variable.getType()->isPointerType()) {
         const auto *parent =
             llvm::dyn_cast_or_null<clang::Expr>(parents->getParent(whole));
         changes = parent != nullptr && !onlyTested(&reference) &&
                   !variable.getType()->getPointeeType().isConstQualified() &&
-                  writes(whole);
+                  writes(whole, /*behind=*/true);
       }
       if (!changes)
         continue;
@@ -2143,6 +2247,25 @@ void Threads::lentUse(const State &state, const clang::DeclRefExpr &reference,
                   "join the thread before this, or give it a copy"
                 : "it was lent to the thread that was started here: join the "
                   "thread before this");
+    return;
+  }
+  for (const auto &[names, loan] : state.loans) {
+    if (names.first != &variable || !loan.reads)
+      continue;
+    const clang::Expr *whole = around(&reference);
+    if (variable.getType()->isPointerType()
+            ? onlyTested(&reference) || !writes(whole, /*behind=*/true)
+            : !writes(&reference, /*behind=*/true))
+      continue;
+    const std::string name = variable.getName().str();
+    const std::string holder = names.second->getName().str();
+    error(reference.getExprLoc(), rule::ThreadLent,
+          "'" + name + "' is changed while a thread may still read it",
+          loan.by->getExprLoc(),
+          "'" + holder +
+              "', which threads share, was given a pointer to it "
+              "here: change it before this, or after '" +
+              holder + "' is released, or give it a copy");
     return;
   }
   touched(state, reference, variable);
@@ -2474,6 +2597,101 @@ void Threads::changed(State &state, const clang::ValueDecl &declaration,
   state.lends = std::move(once);
 }
 
+/// The local pointer that takes the block that `call` returns.
+const clang::VarDecl *Threads::takerOf(const clang::CallExpr &call) const {
+  const clang::Expr *from = around(&call);
+  const clang::Stmt *parent = parents->getParent(from);
+  const clang::VarDecl *into = nullptr;
+  if (const auto *declared = llvm::dyn_cast_or_null<clang::DeclStmt>(parent)) {
+    for (const clang::Decl *each : declared->decls())
+      if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
+          variable != nullptr && variable->getInit() == from)
+        into = variable;
+  } else if (const auto *assign =
+                 llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
+             assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+    into = variableOf(assign->getLHS());
+  }
+  return into != nullptr && isLocal(into) && into->getType()->isPointerType() &&
+                 saysOwner(call.getCallReturnType(ast), ast)
+             ? into
+             : nullptr;
+}
+
+/// Amendment 28: `call` keeps the object that `given` points to in the block
+/// that it returns, or in the one other object that it was given that may hold
+/// it. `before`: the loans until then, and the object is the function's alone
+/// when they and this one are over; null: it is not.
+void Threads::lendTo(State &state, const clang::CallExpr &call,
+                     const clang::Expr *given, clang::QualType type,
+                     const Loans *before) {
+  const std::optional<Name> object = pointeeName(given);
+  if (!object || object->root == nullptr || !isLocal(object->root))
+    return;
+  const clang::QualType pointee = type->getPointeeType();
+  const auto isThreads = [&](clang::QualType each) {
+    return kinds.guards(each) || kinds.hasThreads(each);
+  };
+  const clang::VarDecl *holder = takerOf(call);
+  clang::QualType holding;
+  bool shared = false;
+  if (holder != nullptr) {
+    holding = call.getCallReturnType(ast)->getPointeeType();
+  } else {
+    for (const clang::Expr *other : call.arguments()) {
+      const clang::QualType held = strip(other)->getType();
+      if (strip(other) == strip(given) || !held->isPointerType() ||
+          held->getPointeeType().isConstQualified())
+        continue;
+      const clang::QualType inside = held->getPointeeType();
+      const std::optional<Name> into = pointeeName(other);
+      if (!into || into->root == nullptr || !isLocal(into->root) ||
+          into->root == object->root ||
+          !(definitionOf(inside) == nullptr || kinds.mayKeep(inside, pointee)))
+        continue;
+      if (holder != nullptr)
+        return;
+      holder = into->root;
+      holding = inside;
+      // (Its threads have it: until they are joined.)
+      shared = !isAlone(state, *into);
+      // (Nobody else has either yet.)
+      if (!shared && !holder->getType()->isPointerType())
+        return;
+    }
+  }
+  if (holder == nullptr || holder == object->root)
+    return;
+  if (before != nullptr)
+    state.loans = *before;
+  Loan &loan = state.loans[{object->root, holder}];
+  loan.returns = before != nullptr;
+  loan.by = &call;
+  loan.shared = shared;
+  loan.reads =
+      loan.reads || (pointee.isConstQualified() && !kinds.shareable(pointee) &&
+                     isThreads(holding) && kinds.mayKeep(holding, pointee));
+}
+
+/// Nobody has what `holder` pointed to any more.
+void Threads::giveBackLoans(State &state, const clang::VarDecl *holder) {
+  llvm::SmallVector<const clang::VarDecl *, 2> back;
+  for (auto it = state.loans.begin(); it != state.loans.end();) {
+    if (it->first.second != holder) {
+      ++it;
+      continue;
+    }
+    if (it->second.returns)
+      back.push_back(it->first.first);
+    it = state.loans.erase(it);
+  }
+  for (const clang::VarDecl *object : back)
+    if (llvm::none_of(state.loans, [&](const auto &each) {
+          return each.first.first == object;
+        }))
+      state.alone.insert(object);
+}
+
 /// The address that `pointer` is was kept: others may have the object.
 void Threads::keep(State &state, const clang::Expr *pointer) {
   pointer = strip(pointer);
@@ -2511,6 +2729,9 @@ void Threads::keep(State &state, const clang::Expr *pointer) {
 void Threads::forgo(State &state, const clang::VarDecl &variable) {
   state.alone.erase(&variable);
   state.own.erase(&variable);
+  for (auto &[names, loan] : state.loans)
+    if (names.first == &variable)
+      loan.returns = false;
   state.heldBy.erase(&variable);
   for (auto it = state.heldBy.begin(); it != state.heldBy.end();) {
     if (it->second != &variable) {
@@ -2575,6 +2796,12 @@ void Threads::assigned(State &state, const clang::VarDecl &variable,
     }
   }
   changed(state, variable, /*stepped=*/false);
+  // (It is another object, or holds another.)
+  std::erase_if(state.loans, [&](const auto &each) {
+    return variable.getType()->isPointerType() &&
+           (each.first.first == &variable ||
+            (each.first.second == &variable && each.second.by != result));
+  });
   state.within.erase(&variable);
   leadsElsewhere(state, variable, value);
   if (variable.getType()->isPointerType()) {
@@ -2666,6 +2893,8 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
     if (!own && !type->isArrayType() && !pointee->isFunctionType() &&
         !llvm::isa<clang::StringLiteral>(given) && !kinds.shareable(pointee) &&
         !(pointee.isConstQualified() && kinds.frozen(pointee))) {
+      if (assumes(pointee, value->getExprLoc()))
+        return;
       error(value->getExprLoc(), rule::ThreadShare,
             "each thread that takes the lock could use what '" + text(value) +
                 "' points to, which this function's thread may use too",
@@ -2676,6 +2905,11 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
       return;
     }
   }
+  // (The holder of a loan went on: nothing says until when.)
+  if (const clang::VarDecl *moved = variableOf(strip(value));
+      moved != nullptr && owner)
+    std::erase_if(state.loans,
+                  [&](const auto &each) { return each.first.second == moved; });
   // `p->head = j;`: from here on `j` points into what the lock guards.
   if (const clang::VarDecl *variable = variableOf(strip(value));
       into && !alone && owner && !from && variable != nullptr &&
@@ -2897,6 +3131,12 @@ void Threads::lockCall(State &state, const clang::CallExpr &call,
   }
   // (A lock that nothing is used under is the program's own affair.)
   const bool quiet = file != nullptr && !facts.guarding.contains(file);
+  const auto relock = [&] {
+    facts.givesUp.insert(function.getCanonicalDecl());
+    if (report == nullptr)
+      facts.leaves[function.getCanonicalDecl()].relocks.emplace(
+          key, holdNamed(name, file));
+  };
   switch (thread.does) {
   case Does::Locks:
   case Does::TryLocks: {
@@ -2922,15 +3162,22 @@ void Threads::lockCall(State &state, const clang::CallExpr &call,
     hold.shared = thread.shared;
     hold.asked = thread.does == Does::TryLocks;
     hold.file = file;
+    // (Amendment 28: what a `WEAVEC_LOCKED` parameter says is so again.)
+    const State &first = entry();
+    if (const auto before = first.held.find(key); before != first.held.end())
+      hold.given = before->second.given && !hold.asked;
     state.held[key] = std::move(hold);
     return;
   }
   case Does::Unlocks:
+    if (held != state.held.end() && held->second.given)
+      relock();
     if (held == state.held.end() || held->second.inferred) {
       const bool leaves = leavesToCaller(key, file);
       if (leaves && report == nullptr)
         facts.leaves[function.getCanonicalDecl()].gives.emplace(
             key, holdNamed(name, file));
+      facts.givesUp.insert(function.getCanonicalDecl());
       if (!leaves && !quiet)
         error(call.getExprLoc(), rule::LockHeld,
               "'" + name + "' is given back and is not held here", {},
@@ -2944,7 +3191,12 @@ void Threads::lockCall(State &state, const clang::CallExpr &call,
     if (held == state.held.end() && !quiet)
       error(call.getExprLoc(), rule::LockHeld,
             "'" + name + "' is not held here, and the wait gives it back", {},
-            "take it before the test of what is waited for");
+            parameterOf(object) != nullptr
+                ? "take it before the test of what is waited for; or, if each "
+                  "caller holds it, declare the parameter 'WEAVEC_LOCKED'"
+                : "take it before the test of what is waited for");
+    if (held == state.held.end() || held->second.given || held->second.inferred)
+      relock();
     giveBack(state, key, call);
     return;
   case Does::MakesLock: {
@@ -3066,6 +3318,9 @@ void Threads::start(State &state, const clang::CallExpr &call,
                                       : argument->getType();
   const bool gives = givesThread(call, spawn.argument);
   const auto cannotGo = [&](const ThreadKinds::Stays &stays) {
+    if (stays.type->isPointerType() &&
+        assumes(stays.type->getPointeeType(), given->getExprLoc()))
+      return;
     const std::string what =
         stays.field == nullptr
             ? "'" + text(given) + "'"
@@ -3194,8 +3449,9 @@ void Threads::start(State &state, const clang::CallExpr &call,
     *have = lend;
   else
     state.lends.push_back(lend);
-  if (!shares)
-    lendParts(state, lend, argument, spawn.argument);
+  // (Of a struct with a lock, what its pointers to 'const' lead to: amendment
+  // 28.)
+  lendParts(state, lend, argument, spawn.argument);
 }
 
 //===----------------------------------------------------------------------===//
@@ -3544,6 +3800,7 @@ void Threads::lendParts(State &state, const Lend &whole,
     lend.read = !target.writes;
     lend.bounded = part.has_value();
     lend.owner = target.owner;
+    lend.hidden = kinds.hidden(type);
     for (const Lend &other : state.lends) {
       if (other.key.empty() || (other.read && lend.read) ||
           (other.bounded && lend.bounded) ||
@@ -3552,6 +3809,8 @@ void Threads::lendParts(State &state, const Lend &whole,
             return related(alias.second, lend.key);
           }))
         continue;
+      if (assumes(type, whole.by->getExprLoc()))
+        return;
       const std::string name = target.root->getName().str();
       std::optional<Want> want;
       if (target.member != nullptr && !lend.bounded)
@@ -3749,6 +4008,9 @@ void Threads::touched(const State &state, const clang::DeclRefExpr &reference,
         continue;
       if (how == Touch::Passed && passesPart(reference, lend))
         continue;
+      if (lend.hidden != nullptr &&
+          assumes(ast.getCanonicalTagType(lend.hidden), reference.getExprLoc()))
+        return;
       const std::string name = lend.object->getName().str();
       std::string what = "'" + name;
       what += lend.read ? "' is changed" : "' is used";
@@ -3890,6 +4152,8 @@ void Threads::call(State &state, const clang::CallExpr &call) {
           at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
       if (param == nullptr || !given->getType()->isPointerType())
         continue;
+      if (param->effect == core::LibraryParam::Effect::Release)
+        gone(state, given);
       if (param->effect == core::LibraryParam::Effect::Release ||
           param->effect == core::LibraryParam::Effect::Realloc)
         released(state, given, call);
@@ -4074,12 +4338,29 @@ void Threads::call(State &state, const clang::CallExpr &call) {
         if (const auto known = facts.keeps.find(definition->getParamDecl(i));
             known != facts.keeps.end() && !known->second)
           continue;
+      // (By whom it was kept before: only `lendTo` knows until when.)
+      const auto loans = state.loans;
+      const bool returns =
+          object && (isAlone(state, *object) ||
+                     llvm::any_of(loans, [&](const auto &loan) {
+                       return loan.first.first == object->root &&
+                              loan.second.returns;
+                     }));
       keep(state, given);
+      if (!hasAnnotation(says, OwnedAnnotation))
+        lendTo(state, call, given, type, returns ? &loans : nullptr);
     }
   }
   for (const clang::VarDecl *each : over)
     if (state.own.erase(each) != 0)
       state.alone.insert(each);
+  // (`pool_free(p)`: its threads were joined.)
+  if (!state.loans.empty())
+    for (unsigned i = 0; i < call.getNumArgs() && i < types.size(); ++i)
+      if (const std::vector<TypeAnnotation> says = annotationsOf(types[i], ast);
+          hasAnnotation(says, OwnedAnnotation) &&
+          !hasAnnotation(says, EscapesAnnotation))
+        gone(state, call.getArg(i));
   if (callee != nullptr)
     called(state, call, *callee);
 }
@@ -4149,6 +4430,17 @@ void Threads::called(State &state, const clang::CallExpr &call,
   const auto matters = [&](const Renamed &lock) {
     return lock.file == nullptr || facts.guarding.contains(lock.file);
   };
+  for (const auto &[key, given] : leaves->second.relocks)
+    if (const auto lock = renamed(key, given.text)) {
+      const auto held = state.held.find(lock->key);
+      if (report == nullptr && held != state.held.end() &&
+          (held->second.given || held->second.inferred))
+        facts.leaves[function.getCanonicalDecl()].relocks.emplace(
+            lock->key,
+            holdNamed(lock->text,
+                      lock->file != nullptr ? lock->file : given.file));
+      giveBack(state, lock->key, call);
+    }
   for (const auto &[key, given] : leaves->second.gives)
     if (auto lock = renamed(key, given.text)) {
       if (given.file != nullptr)
@@ -4197,6 +4489,16 @@ void Threads::called(State &state, const clang::CallExpr &call,
 //===----------------------------------------------------------------------===//
 
 void Threads::transfer(State &state, const clang::Stmt *statement) {
+  step(state, statement);
+  llvm::SmallVector<const clang::VarDecl *, 2> joinedHolders;
+  for (const auto &[names, loan] : state.loans)
+    if (loan.shared && state.alone.contains(names.second))
+      joinedHolders.push_back(names.second);
+  for (const clang::VarDecl *holder : joinedHolders)
+    giveBackLoans(state, holder);
+}
+
+void Threads::step(State &state, const clang::Stmt *statement) {
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(statement)) {
     use(state, *member);
   } else if (const auto *reference =
@@ -4285,6 +4587,14 @@ void Threads::ended(State &state, const clang::VarDecl &variable,
     return lend.object == &variable && !pointer;
   });
   changed(state, variable, /*stepped=*/false);
+}
+
+/// The block that `pointer` points to is gone, and its threads with it.
+void Threads::gone(State &state, const clang::Expr *pointer) const {
+  if (const std::optional<Name> object = pointeeName(pointer);
+      object && object->root != nullptr &&
+      object->key == keyOf(object->root) + "*")
+    giveBackLoans(state, object->root);
 }
 
 /// The block that `pointer` points to is released.
@@ -4424,6 +4734,11 @@ void Threads::refine(State &state, const clang::Stmt *condition,
   }
   if (!zero || tested == nullptr)
     return;
+  // (`if (!p)`: `pool_new` made nothing, and kept nothing.)
+  if (*zero)
+    if (const clang::VarDecl *variable = variableOf(tested);
+        variable != nullptr && variable->getType()->isPointerType())
+      giveBackLoans(state, variable);
   if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(tested);
       assign != nullptr && assign->getOpcode() == clang::BO_Assign)
     tested = strip(assign->getRHS());

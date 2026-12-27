@@ -954,6 +954,17 @@ public:
     });
     if (!visible && global.kept.isInvalid() && sends && locked(/*all=*/false))
       return;
+    // (Amendment 28: `checks++` in `check`, which no thread of this file calls:
+    // for one of another file, the link says so.)
+    if (!visible && keeps == global.uses.end() && global.kept.isInvalid() &&
+        llvm::all_of(global.uses, [&](const Use &use) {
+          return !facts.run.contains(use.in) &&
+                 (!shared.contains(use.in) ||
+                  llvm::any_of(global.uses, [&](const Use &other) {
+                    return other.in == use.in && other.how != PlaceUse::Reads;
+                  }));
+        }))
+      return;
     if (onlyRead && kinds.frozen(type) && keeps == global.uses.end() &&
         global.kept.isInvalid()) {
       global.how = How::Settled;
@@ -1186,6 +1197,37 @@ void recordThreadMembers(const clang::ASTContext &ast, ThreadKinds &kinds,
                                   .key = nameOf(*record),
                                   .place = placeIn(ast, at),
                                   .message = "threads share this one"});
+  for (const auto &[record, at] : facts.assumed)
+    unit.assumedStructs.push_back(
+        {.subject = "'" + shownType(ast.getCanonicalTagType(record), ast) + "'",
+         .key = nameOf(*record),
+         .place = placeIn(ast, at),
+         .message = "several threads have one here"});
+  if (ast.getLangOpts().CPlusPlus)
+    return;
+  std::set<const clang::RecordDecl *> seen;
+  for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
+    const auto *function = llvm::dyn_cast<clang::FunctionDecl>(each);
+    if (function == nullptr || !function->doesThisDeclarationHaveABody() ||
+        !function->isExternallyVisible())
+      continue;
+    for (const clang::ParmVarDecl *parameter : function->parameters()) {
+      const clang::QualType type = parameter->getType();
+      const clang::RecordDecl *record =
+          type->isPointerType() ? type->getPointeeType()->getAsRecordDecl()
+                                : nullptr;
+      if (record == nullptr || record->getDefinition() == nullptr ||
+          sources.isInSystemHeader(record->getLocation()) ||
+          nameOf(*record).empty() || !seen.insert(record).second ||
+          kinds.shareable(ast.getCanonicalTagType(record)))
+        continue;
+      unit.unsharedStructs.push_back(
+          {.subject = {},
+           .key = nameOf(*record),
+           .place = placeIn(ast, record->getDefinition()->getLocation()),
+           .message = "it has no lock, and members that are not '_Atomic'"});
+    }
+  }
 }
 
 void recordThreadReach(const clang::ASTContext &ast, ThreadFacts &facts,
