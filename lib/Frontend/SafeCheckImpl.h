@@ -673,6 +673,25 @@ struct OwnerRoot {
   bool exact = true;
   auto operator<=>(const OwnerRoot &) const = default;
 };
+/// RFC 0043 amendment 178: the parameters of a function (by their bits, of the
+/// first 32) that a call gives the constant 0 (SafeZeros.cpp). `given`: those
+/// of `caller`, which makes the call.
+using ZeroArguments = std::uint32_t;
+ZeroArguments zeroArguments(const clang::CallExpr &call,
+                            const clang::FunctionDecl &callee,
+                            const clang::ASTContext &ast,
+                            const clang::FunctionDecl *caller = nullptr,
+                            ZeroArguments given = 0);
+/// Those of `zeros` that `function` never changes.
+ZeroArguments keptZeros(const clang::FunctionDecl &function,
+                        ZeroArguments zeros, const clang::ASTContext &ast);
+/// The statements of `function` that do not run where `zeros` are 0.
+std::set<const clang::Stmt *> notRun(const clang::FunctionDecl &function,
+                                     ZeroArguments zeros,
+                                     const clang::ASTContext &ast);
+/// A function, as the calls that give it those run it.
+using RunFunction = std::pair<const clang::FunctionDecl *, ZeroArguments>;
+
 /// RFC 0043 amendment 39: the parameters below which a function of the unit
 /// may move, release or replace an owner, itself or through what it calls.
 struct OwnerChanges {
@@ -682,13 +701,13 @@ struct OwnerChanges {
   /// What it gives to other functions of the unit: the parameters that lead
   /// to the argument.
   struct Given {
-    const clang::FunctionDecl *callee = nullptr;
+    RunFunction callee;
     unsigned parameter = 0;
     std::set<OwnerRoot> roots;
     bool all = false;
   };
   std::vector<Given> given;
-  std::set<const clang::FunctionDecl *> callees;
+  std::set<RunFunction> callees;
   /// Amendment 111: it calls what the unit does not define and the library
   /// table does not have, or may give a pointer variable of the program
   /// another value.
@@ -721,9 +740,9 @@ struct OwnerSummaries {
   std::map<const clang::FunctionDecl *, OwnerSummary> of;
   /// RFC 0067: the calls that join a thread and get the block that it returns.
   llvm::DenseSet<const clang::CallExpr *> joins;
-  std::map<const clang::FunctionDecl *, OwnerChanges> changes;
+  std::map<RunFunction, OwnerChanges> changes;
   /// What each may release (amendments 135 and 139).
-  std::map<const clang::FunctionDecl *, Releases> releases;
+  std::map<RunFunction, Releases> releases;
   /// Those that return only blocks that they made.
   std::map<const clang::FunctionDecl *, bool> makes;
   /// Whether each stores owners that it did not make below a parameter.

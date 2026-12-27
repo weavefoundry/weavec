@@ -2965,3 +2965,93 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      was an error: `page->next` might own a block, and `unpin` frees the page.
      It does with the last share alone, and tests the link then. The same test
      file.
+174. **Loops that take every match out of a list (§3, amendments 34 and 35).**
+     A garbage collector's sweep walks its list with a pointer to the node
+     before, and so does a function that removes what matches:
+
+     ```c
+     struct object *previous = NULL, *object = vm.objects;
+     while (object != NULL) {
+       if (object->marked) {
+         previous = object;
+         object = object->next;
+       } else {
+         struct object *unreached = object;
+         object = object->next;
+         if (previous != NULL)
+           previous->next = object;
+         else
+           vm.objects = object;
+         free(unreached);
+       }
+     }
+     ```
+
+     Every spelling of it was rejected: amendment 34 took a node out of a list
+     through `object->next` itself, and only once. Now the locals after the
+     node take part. One that is given the node's link (`next = object->next;`,
+     or the walk itself) *goes on*: it keeps the link that it was read from,
+     and, once a place was given that link, it points into the block that the
+     place owns. A local that is given the walk's node and released, or put
+     into another list, is its *victim*: it takes the block when the place
+     where `previous` says that the node is, `previous->next` or the head, is
+     given what is after the node. `previous->next = object;` after the walk
+     went on is then `previous->next = unreached->next;`. The link may be read
+     once more after the node was taken out (`object = object->next;` just
+     before `free(unreached);`): it goes to the same block, unless the link was
+     given another since.
+
+     What amendment 34 asks holds as before: `previous` is null at the first
+     node, and at each other the node whose link the walk read. A loop that
+     moves `previous` only sometimes, or to the node it releases, is an error
+     at the assignment of the link. Tests:
+     `test/Safe/ownership-remove-matches.c`, `test/Convert/remove-matches.c`.
+175. **A node is released by a function that does not reach its link (§2,
+     amendment 112).** The sweep above releases a node with
+     `object_free(unreached);`, and `unreached->next` was given to the list
+     and not cleared, so the call was an error where `free(unreached);` is
+     none. It is accepted if every call of the function is in its file and
+     neither it nor a function that it gives the node to names the member; a
+     function that does, or whose address is taken, still wants
+     `unreached->next = NULL;` before the call. Amendment 112's question, what
+     the calls leave in the member, is asked of the callers' own callers where
+     they pass on a node that they were given. And such a call ends no fact
+     about global owners if the local had its block. Test:
+     `test/Safe/ownership-untouched-link.c`.
+176. **A result that is null for a size of 0 (§2).** An interpreter allocates,
+     resizes and releases through one function, `reallocate(pointer, old,
+     new)`, which with a new size of 0 calls `free` and returns `NULL`, and
+     every `FREE(type, pointer)` calls it and drops the result: an
+     `owner-leak`. The result of a call that nothing keeps is no error if each
+     `return` of the function that can run for the call (amendment 178)
+     returns null. Test: `test/Safe/ownership-null-for-zero.c`.
+177. **What a part of an object owned is released with it (§2).** `string =
+     (struct string *)object; free(string->chars); free(object);` is how a
+     function releases an object of one of several kinds. `string` and
+     `object` name one block under two types, so nothing followed
+     `string->chars`, and it had to be cleared in the next statement. It need
+     not be if the block is released in one of the statements that follow, in
+     the same list, and those before it do not use the member, return or jump:
+     the two locals are never assigned, nothing else in sight points to the
+     block, and a function of the file that takes the block does not reach the
+     member (amendment 175). (A function of the program that runs in between
+     finds it null, as at any other owner that has no name: RFC 0062 §5.)
+     `free(string);` asks what `object->next` holds where it asked what
+     `string->object.next` does. Test:
+     `test/Safe/ownership-released-parts.c`.
+178. **What does not run for a call (amendments 39, 111 and 135).** What a
+     function may change and what it may release is read from its body and the
+     bodies of what it calls. `reallocate(pointer, size, 0)` was so taken to
+     run the collector, which it does only `if (newSize > oldSize)`. These
+     summaries, and whether a function reaches a member or returns null, are
+     now made for the integer arguments of the call that are the constant 0
+     (of the first 32, if the function never changes the parameter), and are
+     handed on to what it calls: the arm of an `if`, `?:`, `&&` or `||` whose
+     condition they decide, and what follows a `return`, does not count
+     (`lib/Frontend/SafeZeros.cpp`). Nothing in it is compiled in another way.
+
+     The fixer asks the same of the functions called after an owner is read
+     into a local: where none of them can name it, `vm.objects = NULL;` is
+     written, and was a choice. With amendments 174 to 178, `weavec fix` alone
+     makes a virtual machine with a mark-and-sweep collector safe: test
+     `test/Convert/collected-vm.c`.

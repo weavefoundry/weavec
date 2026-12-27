@@ -3506,6 +3506,8 @@ private:
   }
 };
 
+} // namespace
+
 /// RFC 0054 amendment 40: whether a struct that the unit has defined by now
 /// begins with a `type`, which holds no array that runs on.
 static bool beginsOthers(clang::QualType type, const clang::ASTContext &ast) {
@@ -3525,6 +3527,8 @@ static bool beginsOthers(clang::QualType type, const clang::ASTContext &ast) {
                beginsWith(ast.getCanonicalTagType(record), type);
       });
 }
+
+namespace {
 
 /// RFC 0054 amendment 40: the conversions, in a function of C, of a new block
 /// (`malloc(size)`, `reallocate(NULL, 0, size)`) to a struct that others begin

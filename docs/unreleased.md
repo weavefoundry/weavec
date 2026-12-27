@@ -102,3 +102,5 @@ These come with the next version. The pages they changed say so. To use them now
 - **A getter that counts a reference compiles as plain C**: `if (!p) return NULL; p->refs++; return p;`.
 - **Interpreters allocate as they do in C.** `(String *)allocate_object(sizeof(String), STRING)`, where the function returns the first part of every object, is a checked conversion: the block is a `String` from there on.
 - **`weavec fix` finds tags behind macros**, such as `IS_OBJ(value)` and `AS_OBJ(value)`, and writes `WEAVEC_TAGGED_BY` and `WEAVEC_WHEN` for them.
+- **Loops that take every match out of a list are accepted** as they are written in C, with the node before in a local: a collector's sweep, a filter. A node may go to a `static` function that releases it without `node->next = NULL;` first, if the function does not use `next`.
+- **`weavec fix` converts a virtual machine with a garbage collector** by itself: objects of several kinds behind a header, one function that allocates, resizes and releases, a mark-and-sweep collector.
