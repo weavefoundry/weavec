@@ -4050,7 +4050,7 @@ struct FixPlanner::Impl {
       subject(want.declaration);
       if (const auto *parameter =
               llvm::dyn_cast_or_null<clang::ParmVarDecl>(want.declaration))
-        return lifetime(parameter, /*known=*/want.into);
+        return lifetime(parameter, /*known=*/want.into, want.description);
       return {};
     case Want::Kind::Owned:
       return owned(want, function, subjects);
@@ -4510,7 +4510,8 @@ struct FixPlanner::Impl {
   /// null) on every return; `parameter` is that one, if it is, or if it is
   /// `known` to be.
   std::vector<Planned> lifetime(const clang::ParmVarDecl *parameter,
-                                bool known = false) {
+                                bool known = false,
+                                const std::string &hint = {}) {
     const auto *function =
         llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
     const clang::FunctionDecl *definition = nullptr;
@@ -4551,7 +4552,7 @@ struct FixPlanner::Impl {
                  (known ? "a return of '" : "every return of '") +
                      function->getNameAsString() +
                      (known ? "' is below '" : "' gives '") +
-                     own->getName().str() + "'"))
+                     own->getName().str() + "'" + hint))
       planned.push_back(std::move(*each));
     return planned;
   }

@@ -3175,8 +3175,12 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      than the source file declares, if on every path what it returns is null, a
      literal or below a parameter's owner, as its summary says. The error is at
      the `return`, and `weavec fix` writes `WEAVEC_LIFETIMEBOUND` in the header
-     and at the definition. In the C programs of the trials it finds none to
-     four such functions each. Test `test/Driver/safe-fix-lent-results.c`.
+     and at the definition. A pointer to an object of a `WEAVEC_ALIASED` struct
+     is a reference wherever it is held, so nothing is asked of a function that
+     returns one, and the note offers that annotation where members of other
+     structs point to such objects (an entry of a dictionary that is in a list
+     too). In the C programs of the trials it finds none to four such functions
+     each. Tests `test/Driver/safe-fix-lent-results.c`, `lent-aliased.c`.
 193. **A struct started on both ways.** (2026-12-27) A function that starts its
      caller's struct is one that sets every owner of it on each path to its end
      (amendment 25). Statements within a condition did not count. They do if

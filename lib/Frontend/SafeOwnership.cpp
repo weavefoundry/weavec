@@ -24115,8 +24115,9 @@ private:
   /// use the pointer after the block is gone.
   void checkLentResult() {
     const clang::QualType type = function.getReturnType();
+    // (A pointer to an object of an aliased struct is a reference anywhere.)
     if (!type->isPointerType() || isOwnerType(type) ||
-        !function.isExternallyVisible() ||
+        refersToAliased(type, ast) || !function.isExternallyVisible() ||
         llvm::all_of(function.redecls(), [&](const auto *each) {
           return inSourceFile(sources, each->getLocation());
         }))
@@ -24131,6 +24132,7 @@ private:
         continue;
       const llvm::SaveAndRestore<bool> reporting(emit, true);
       const std::string name = parameter->getName().str();
+      const std::string hint = aliasedHint(type->getPointeeType());
       error(own.lentAt.at(index), rule::Escape,
             cat("what is returned points into what '", name,
                 "' owns, which the declaration of '", function.getName().str(),
@@ -24138,11 +24140,13 @@ private:
             parameter->getLocation(),
             cat("mark '", name,
                 "' WEAVEC_LIFETIMEBOUND (after its name), so that callers "
-                "treat the result as borrowed from it"),
+                "treat the result as borrowed from it",
+                hint),
             Want{.kind = Want::Kind::Lifetime,
                  .declaration = parameter,
                  .subjects = {},
-                 .into = true});
+                 .into = true,
+                 .description = hint});
     }
   }
 
