@@ -2128,6 +2128,52 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      references as before. Tests `test/Safe/cxx-moved-children.cpp`,
      `cxx-callback-results.cpp`, `cxx-views-pushed.cpp`,
      `cxx-loops-over-pointers.cpp`, `cxx-pointer-arrays.cpp`.
+133. **Members of what a pointer owns are apart.** (2026-12-27) `for (auto &s :
+     node->names) node->lines.push_back(s);` was a `stale-borrow` with a
+     `std::unique_ptr<Node> node`, and none with a `Node &node`: a loan says
+     which member of its root it went through, and said nothing of the members
+     of an object that the root owns. It says now which member of the first
+     object below the root whose member the function names, and at which level
+     that object is. Two loans of one root whose members are of one class, at
+     one level, and different, do not overlap: the two objects are one, or
+     neither is in the other, since a class does not hold itself but through an
+     owner, which would be a level more. A member of a union is not told from
+     another. Nor is anything said below a call that may have gone deeper than
+     its type shows (amendment 98). What a member function whose body the unit
+     has changes of its object is that member too (`node->add(s)`). A
+     `std::shared_ptr` is followed the same way, for what else may share its
+     object is another root. Test `test/Safe/cxx-members-of-owned.cpp`.
+134. **What is moved out of an element or a pointee.** (2026-12-27) `std::string
+     &s = node->next->text; auto taken = std::move(node->next); taken.reset();`
+     was accepted, and `s` read what was freed: amendment 17 of RFC 0052 lets a
+     borrow go with a pointer that is moved, and did so only where the pointer
+     had a name of its own. A borrow through a pointer in an element, a pointee
+     or a member goes where the pointer is moved to now, and stays borrowed
+     where it was too, for `v[i]` may have been another. Where nothing says what
+     the pointer was moved to (`consume(std::move(v[0]))`), the borrow ends, as
+     it does when a local is moved so. `std::get<0>(pair)` is `pair.first`: a
+     borrow taken by one name did not end at a change by the other. Tests
+     `test/Safe/cxx-moved-parts.cpp`, `cxx-owned-elements.cpp`.
+135. **What a callback changes beside the object it is passed with.**
+     (2026-12-27) A lambda that captured a pointer, or an owning one, changed
+     all of what the pointer leads to: `for (auto &name : node->names)
+     add(name);` was rejected for an `add` that appends to `node->lines`, where
+     the same loop over a `Node &` was not. The members that the body changes
+     count now, as in amendment 94. A callback beside the object,
+     `node.each([&](auto &name) { node.lines.push_back(name); })`, is accepted
+     if the callee's body, which the unit has, uses none of the members that the
+     callback changes (amendment 131 said so for reference members of `*this`
+     only). The other way, two holes. A callee may borrow all that the object it
+     is given owns, and only a change at the level of the object itself, or
+     above, counted: `Node &same = *node; each(node, [&](auto &) {
+     same.names.clear(); });`, where `each` takes the owning pointer, was
+     accepted, and read what was freed. A change below counts now, through a
+     reference, a pointer, an iterator or an owner. (Through a pointer that an
+     object keeps in memory nothing changes an owner: `owner-path`.) And a body
+     that does `const auto &all = node.names;` was taken to leave `names` alone,
+     as it changes nothing in it; for a callback beside it (RFC 0068, amendment
+     4), it looks at it. Tests `test/Safe/cxx-callback-beside.cpp`,
+     `cxx-callback-below.cpp`.
 
 ## Measured gates
 

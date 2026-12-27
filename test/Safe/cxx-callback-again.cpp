@@ -182,7 +182,7 @@ void no24(V &v) {
   v.r.vecs([&v](Nm &) { std::exchange(v.r.w, {}); }); // expected-error {{the lambda may change 'v.r', which is passed with it [weavec-safe:call-alias]}}
 }
 void no25(V &v) {
-  v.r.vecs([p = &v](Nm &) { p->r.w.clear(); }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
+  v.r.vecs([p = &v](Nm &) { p->r.w.clear(); }); // expected-error {{the lambda may change 'v.r', which is passed with it [weavec-safe:call-alias]}}
 }
 void no26(V &v) {
   v.r.vecs([&](Nm &) { v = V{}; }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}

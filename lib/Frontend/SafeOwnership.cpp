@@ -14663,12 +14663,13 @@ private:
     const auto either = [&](const clang::Stmt &one, const clang::Stmt &other) {
       const bool leaves = ends(&one, /*leaves=*/true);
       if (!leaves && !ends(&other, /*leaves=*/true)) {
-        llvm::DenseMap<const clang::ParmVarDecl *, FieldSet> sets[2];
-        findSet(&one, sets[0], depth);
-        findSet(&other, sets[1], depth);
-        for (const auto &[parameter, fields] : sets[0])
+        llvm::DenseMap<const clang::ParmVarDecl *, FieldSet> first;
+        llvm::DenseMap<const clang::ParmVarDecl *, FieldSet> second;
+        findSet(&one, first, depth);
+        findSet(&other, second, depth);
+        for (const auto &[parameter, fields] : first)
           for (const clang::FieldDecl *field : fields)
-            if (sets[1].lookup(parameter).contains(field))
+            if (second.lookup(parameter).contains(field))
               set[parameter].insert(field);
         return;
       }

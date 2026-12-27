@@ -2268,13 +2268,13 @@ void Threads::lentUse(const State &state, const clang::DeclRefExpr &reference,
       continue;
     const std::string name = variable.getName().str();
     const std::string holder = names.second->getName().str();
+    std::string note = "'" + holder;
+    note += "', which threads share, was given a pointer to it here: change it "
+            "before this, or after '";
+    note += holder + "' is released, or give it a copy";
     error(reference.getExprLoc(), rule::ThreadLent,
           "'" + name + "' is changed while a thread may still read it",
-          loan.by->getExprLoc(),
-          "'" + holder +
-              "', which threads share, was given a pointer to it "
-              "here: change it before this, or after '" +
-              holder + "' is released, or give it a copy");
+          loan.by->getExprLoc(), note);
     return;
   }
   touched(state, reference, variable);
@@ -2656,7 +2656,7 @@ void Threads::lendTo(State &state, const clang::CallExpr &call,
       const std::optional<Name> into = pointeeName(other);
       if (!into || into->root == nullptr || !isLocal(into->root) ||
           into->root == object->root ||
-          !(definitionOf(inside) == nullptr || kinds.mayKeep(inside, pointee)))
+          (definitionOf(inside) != nullptr && !kinds.mayKeep(inside, pointee)))
         continue;
       if (holder != nullptr)
         return;

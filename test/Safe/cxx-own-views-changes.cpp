@@ -984,7 +984,15 @@ public:
     d.emplace_back(s);
     m.push_back(d.back()); // expected-error {{'this->m' would point into 'd', a part of the same object [weavec-safe:escape]}}
   }
-  template <class F> void each(F f) { f(1); }
+  template <class F> void each(F f) {
+    for (auto &s : d)
+      f(static_cast<int>(s.size()));
+  }
+  template <class F> void once(F f) { f(1); }
+  // (`once` does not look at `d`.)
+  void ok() {
+    once([this](int) { d.push_back("x"); });
+  }
   void c() {
     each([this](int) { d.clear(); }); // expected-error {{the lambda may change 'd', which is passed with it [weavec-safe:call-alias]}}
   }
