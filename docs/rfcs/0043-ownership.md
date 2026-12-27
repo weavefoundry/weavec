@@ -3137,3 +3137,15 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      assignment that names neither the old table nor an element, reads through
      no pointer, makes no call and changes nothing that the table is named by,
      may stand there (amendment 79).
+190. **What is below a global is a place too.** `v = variables[i]; variables[i]
+     = NULL; if (v) { variables[i] = v->next; free(v); }`, where `variables` is
+     a global that points to a table, was accepted and then stopped when it ran,
+     with "'v' is taken out of 'variables[i]', which owns no block": a local
+     that is read from what a global points to borrowed no slot (amendment 34),
+     so the null did not make it an owner, and the assignment after it got
+     amendment 70's test. An element or a member of what a global points to is a
+     slot now where the function shows that it stays one place until it is
+     assigned: nothing between changes what is read to find it, assigns a
+     pointer of the global's type or calls a function of the program (`steady`,
+     amendment 34's condition for elements). The test is no longer made for
+     these.

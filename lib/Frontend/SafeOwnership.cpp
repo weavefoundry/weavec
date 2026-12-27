@@ -17447,21 +17447,25 @@ private:
       return borrow->second.slot;
     }
     if (value.kind != Value::Kind::Load || !value.place.owner ||
-        (value.place.barrier != Barrier::None &&
-         value.place.barrier != Barrier::Reference))
+        value.place.barrier == Barrier::Const)
       return std::nullopt;
     const clang::Expr *written = stripLoad(source);
     const Place place = writtenPlace(written);
     const bool own = value.place.barrier == Barrier::None;
     if (place.root == nullptr || place.root == &into)
       return std::nullopt;
-    // A global, or a member or an element of one (what is below it is read
-    // in place: `Barrier::Global`).
+    // A global, or a member or an element of one. What is below a global,
+    // `table[i]` of a table that it points to, is the same place for as long
+    // as nothing there may change what leads to it (`steady`).
     // (Of a local whose address a call has, too: until the next call.)
     const bool global = place.root->hasGlobalStorage();
     const bool elements = llvm::is_contained(place.path, StepIndex);
-    if (global && !own)
-      return std::nullopt;
+    if (global && !own) {
+      if (!steady(written, source, into))
+        return std::nullopt;
+      return Slot{
+          .place = place, .written = written, .apart = false, .read = written};
+    }
     if (global ? !elements : throughOwners(place, false, /*known=*/false))
       return Slot{.place = place, .apart = own, .read = written};
     if (!elements || (!global && !throughOwners(place, true)) ||
@@ -17540,10 +17544,10 @@ private:
     return lowered == 1 && changes == 1;
   }
 
-  /// Whether `lvalue`, an element of an array, names the same one in the
-  /// block that `by` is in for as long as the local `into`, which `by` reads
-  /// it into, borrows it: nothing there changes a variable or a member that
-  /// it reads.
+  /// Whether `lvalue`, an element of an array or a member of what a global
+  /// points to, names the same one in the block that `by` is in for as long as
+  /// the local `into`, which `by` reads it into, borrows it: nothing there
+  /// changes a variable or a member that it reads.
   [[nodiscard]] bool steady(const clang::Expr *lvalue, const clang::Stmt *by,
                             const clang::VarDecl &into) const {
     const auto [compound, statement] = statementOf(by);
@@ -17573,7 +17577,9 @@ private:
         names.insert(named->getDecl());
         return;
       }
-      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each))
+      // (The place itself is assigned at the end.)
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each);
+          member != nullptr && member != lvalue->IgnoreParens())
         names.insert(member->getMemberDecl());
       const auto *load = llvm::dyn_cast<clang::CastExpr>(each);
       number = number || (load != nullptr &&
@@ -18219,7 +18225,8 @@ private:
                 const clang::Stmt *by) {
     if (!destination.known)
       return;
-    const bool referred = destination.barrier == Barrier::Reference;
+    const bool referred = destination.barrier == Barrier::Reference ||
+                          destination.barrier == Barrier::Global;
     const clang::VarDecl *taker =
         destination.barrier == Barrier::None || referred
             ? borrowerOf(flow, target)
