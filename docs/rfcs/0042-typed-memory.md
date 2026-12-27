@@ -1172,6 +1172,12 @@ bytes at <address>` (the destination is not named); its object line is
     common subsequence 1.55 to 1.08, base64 1.78 to 1.23. A random program
     generator compared 3400 runs of such loops, with extreme starts, steps and
     ends, with the unoptimized build: the same results, and the same stops.
+38. **A mark between the two stores of a pair** (§3). The stores of a counted
+    pointer and its count are one step in either order. With the count first,
+    the mark that RFC 0058 puts at the store of the pointer stood between them,
+    so the old pointer was compared with the new count, and a correct program
+    stopped with `bounds-conversion`. Marks are passed over now. Test
+    `test/Guards/typed-pair-count-first.c`.
 
 ## Measured gates
 

@@ -257,7 +257,10 @@ static bool keepsPair(const llvm::Instruction &instruction,
     if (const llvm::Function *callee = call->getCalledFunction();
         callee != nullptr &&
         (callee->getName() == AloneMarker ||
-         callee->getName() == ArrivalMarker || callee->getName() == CastMarker))
+         callee->getName() == ArrivalMarker ||
+         callee->getName() == CastMarker ||
+         // (RFC 0058: what the second store keeps is marked before it.)
+         callee->getName().starts_with("__weavec.mark")))
       return true;
     const auto *intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call);
     return intrinsic != nullptr && (intrinsic->isDebugOrPseudoInst() ||
