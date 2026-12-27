@@ -1531,6 +1531,13 @@ building it and from what the gates found. They override the body.
     guards. It names the member that is the reason, and the class that it is in
     (`'catalog_' of 'Database' points to 'Storage', ...`). Test
     `test/Safe/cxx-thread-inner-member.cpp`.
+47. **A locked object behind an owner (§5).** `store->put(1)`, where `store` is
+    a local `std::unique_ptr<Store>` that threads were given by reference and
+    `Store` is a locked class, was `thread-lent`: the call is not to a `const`
+    function, and the local was taken to change. It is only read; what it owns
+    is shareable. So is what a container's element or a member of a local owns,
+    also in the thread's own lambda. Resetting, assigning or lending the owner
+    itself still changes it. Test `test/Safe/cxx-thread-owned.cpp`.
 
 ## Measured gates
 

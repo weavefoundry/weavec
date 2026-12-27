@@ -598,6 +598,24 @@ public:
            !record->isPolymorphic();
   }
 
+  /// A member function of `record`, a library class, returns a view
+  /// (`std::ostringstream::view`).
+  [[nodiscard]] bool givesViews(const clang::CXXRecordDecl &record) {
+    const clang::CXXRecordDecl *defined = record.getDefinition();
+    return defined == nullptr ||
+           llvm::any_of(defined->methods(),
+                        [&](const clang::CXXMethodDecl *method) {
+                          return viewClass(method->getReturnType()
+                                               .getNonReferenceType()
+                                               ->getAsCXXRecordDecl());
+                        }) ||
+           llvm::any_of(defined->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          const auto *of = base.getType()->getAsCXXRecordDecl();
+                          return of != nullptr && givesViews(*of);
+                        });
+  }
+
   /// The member that makes an object of `type` hold a borrow: in it, in a
   /// base, or in what a library template of it holds.
   [[nodiscard]] const clang::FieldDecl *borrowingMember(clang::QualType type,
@@ -885,12 +903,35 @@ public:
     const auto key = std::make_pair(record, given.getTypePtr());
     if (const auto found = borrowsOf.find(key); found != borrowsOf.end())
       return found->second;
-    if (declaresBorrows(*record))
+    if (declaresBorrows(*record) || madeBorrowing(*record, given))
       return borrowsOf[key] = true;
     Seen seen;
     const bool answer = keepsBorrow(record, given, seen, 0, false);
     borrowsOf[key] = answer;
     return answer;
+  }
+
+  /// RFC 0053, amendment 126: a constructor of `record`, a class of the
+  /// program, says that the object borrows what an object of type `given` is
+  /// passed for (WEAVEC_LIFETIMEBOUND), which its members do not show.
+  [[nodiscard]] bool madeBorrowing(const clang::CXXRecordDecl &record,
+                                   clang::QualType given) {
+    given = given.getNonReferenceType();
+    if (isLibrary(record))
+      return false;
+    const auto borrows = [&](const clang::ParmVarDecl *parameter) {
+      if (!parameter->hasAttr<clang::LifetimeBoundAttr>())
+        return false;
+      const clang::QualType type = parameter->getType();
+      if (type->isReferenceType() || type->isPointerType())
+        return related(type->getPointeeType(), given);
+      const clang::CXXRecordDecl *view = type->getAsCXXRecordDecl();
+      return view != nullptr && view != &record && mayBorrow(view, given);
+    };
+    return llvm::any_of(record.ctors(), [&](const auto *made) {
+      return !made->isCopyOrMoveConstructor() &&
+             llvm::any_of(made->parameters(), borrows);
+    });
   }
 
   /// RFC 0052 §6: whether an object of class `record` can keep a borrow
@@ -1902,6 +1943,21 @@ public:
         return ownsItsOwn(given);
       return near ? movesInside(given, target) : reaches(given, target);
     });
+  }
+
+  /// RFC 0053, amendment 126: an object of just the class `made` refers only
+  /// to objects that one of type `given` cannot own.
+  [[nodiscard]] bool namesWhole(clang::QualType made, clang::QualType given) {
+    given = given.getNonReferenceType();
+    llvm::SmallVector<clang::QualType, 4> named;
+    Seen seen;
+    return made->isRecordType() &&
+           pointees(made, named, seen, 0, {.exact = true, .all = true}) &&
+           !named.empty() && llvm::none_of(named, [&](clang::QualType target) {
+             return related(given, target)
+                        ? lendsParts(given) && ownsItsOwn(given)
+                        : reaches(given, target);
+           });
   }
 
   /// RFC 0047 §5.2 (W): `given` reaches an object of type `target`, and only

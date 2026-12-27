@@ -2001,6 +2001,44 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      member. What the parameter's object owns may still not go there. The note
      proposes `WEAVEC_ESCAPES` where the class is `WEAVEC_ALIASED`. Test
      `test/Guards/refs-returned.cpp`.
+126. **Polymorphic objects copied and hidden (§6; amendments 36, 100, 119).** A
+     `std::shared_ptr<const Function>` may hold a borrow that its type does not
+     show, so a copy of one is as good as what it was copied from; but what was
+     copied out of a view counted as a borrow *of the view*: `Value
+     first(std::span<const Value> args) { return args[0]; }`, where a `Value` is
+     a variant with such a pointer, was `escape`, in an interpreter on nearly
+     every built-in function. What a function of the program, a function
+     pointer, a `std::function` or a library constructor
+     (`std::vector<Value>(first, last)`) returns or stores from a parameter that
+     leads only to polymorphic objects (a reference, a pointer, a span, an
+     iterator, an array) now holds what those objects were made from, not the
+     place they stood in. A member function that takes one by `const &` may copy
+     it too, which had been missed. A view given to an element of a library
+     container whose class has no place for it (`parts.emplace_back(text)`)
+     gives nothing. The converse was missed where the borrow is a *view*: a
+     function that puts a `std::string_view` or a span that it was given into a
+     polymorphic object in a member, in its constructor or behind a parameter
+     (`out = std::make_shared<Name>(text)`) hides it from its callers, as
+     amendment 100 says of an erased one. It is `escape` now, and asks for
+     `WEAVEC_ESCAPES` (`WEAVEC_LIFETIMEBOUND` on a constructor); callers hold a
+     class by what its constructors mark so, though its members do not show it.
+     And an object that refers to the *whole* of what it was made from keeps
+     that borrow when what this owns changes: `Printer printer(out); out <<
+     "done";` ended `printer`. That is so for an object of a class that the call
+     names (`Printer printer(out)`, `std::make_unique<Printer>(out)`), if all
+     that its members name is something that the argument cannot own; and for
+     what a function returns of a reference to a library class that lends
+     nothing it owns (a `std::ostream &`; not a `std::ostringstream &`, which
+     has `view()`). A lambda that returns a polymorphic object returns what its
+     body makes it from, read as a member function's body is: `P made =
+     std::make_shared<Ref>(x); return made;`, with `x` captured, had been
+     missed, and `std::visit([&](const auto &node) { return eval(node, at); },
+     expr.node)` was `escape`. And what a member function is given by a lambda
+     that captured `this` is asked of the class, not of the pointer; a number
+     keeps nothing of what it was read from. Tests
+     `test/Safe/cxx-polymorphic-copies.cpp`, `cxx-polymorphic-hidden.cpp`,
+     `cxx-polymorphic-whole.cpp`, `cxx-lambda-results.cpp`,
+     `cxx-lambda-visits.cpp`.
 
 ## Measured gates
 
