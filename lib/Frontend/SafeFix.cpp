@@ -548,8 +548,9 @@ struct FixPlanner::Impl {
     if (!pointer && !e->isValueDependent() &&
         llvm::isa<clang::IntegerLiteral>(e)) {
       clang::Expr::EvalResult result;
-      if (e->EvaluateAsInt(result, ast) && !result.Val.getInt().isNegative() &&
-          !global(target))
+      // (`if (i < 0) p[-i]`: a test of a sign.)
+      if (e->EvaluateAsInt(result, ast) &&
+          result.Val.getInt().isStrictlyPositive() && !global(target))
         return Fact{.kind = kind.str(),
                     .name = std::to_string(wordOf(result.Val.getInt())),
                     .parameter = -1};
@@ -1142,6 +1143,8 @@ struct FixPlanner::Impl {
         if (arguments[i] == top)
           argument(*callee, arguments, i, expression, target, function, at,
                    found.clues);
+      // (E5: what the callee reads is not known here.)
+      found.other = true;
       return;
     }
     if (const auto *construct = llvm::dyn_cast<clang::CXXConstructExpr>(up)) {
@@ -1151,6 +1154,7 @@ struct FixPlanner::Impl {
         if (arguments[i] == top && construct->getConstructor() != nullptr)
           argument(*construct->getConstructor(), arguments, i, expression,
                    target, function, at, found.clues);
+      found.other = true;
       return;
     }
     if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(up);
@@ -4265,7 +4269,7 @@ struct FixPlanner::Impl {
                          .offset = sources.getFileOffset(at),
                          .text = text,
                          .needsInclude = want.macros && !defined(at),
-                         .header = want.header};
+                         .header = headerFor(text, want.header)};
       // (What goes where text is taken out replaces it: one edit.)
       if (!removed.empty() && planned.fix.edits.front().text.empty() &&
           planned.fix.edits.front().file == edit.file &&
@@ -4283,6 +4287,23 @@ struct FixPlanner::Impl {
           return a.file != b.file ? a.file < b.file : a.offset < b.offset;
         });
     return planned;
+  }
+
+  /// The header that `text`, which a fix writes, needs: `wanted`, or that of
+  /// `free` where nothing has declared it (`strdup` is of <string.h>).
+  [[nodiscard]] std::string headerFor(llvm::StringRef text,
+                                      const std::string &wanted) const {
+    const std::size_t at = text.find("free(");
+    if (!wanted.empty() || at == llvm::StringRef::npos ||
+        (at != 0 && (llvm::isAlnum(text[at - 1]) || text[at - 1] == '_')))
+      return wanted;
+    const auto declared = ast.getTranslationUnitDecl()->lookup(
+        clang::DeclarationName(&ast.Idents.get("free")));
+    return llvm::any_of(
+               declared,
+               [](const clang::NamedDecl *each) { return !each->isImplicit(); })
+               ? ""
+               : "stdlib.h";
   }
 
   /// C3: a value that is, by its form, the end of its own bound: `p + n`

@@ -1208,6 +1208,20 @@ building it and from what S0 and the gates found. They override the body.
     whose address is kept nowhere and an object that the function did not make
     needs no test that the two overlap either. Reading eight bytes of a buffer
     through `memcpy` costs 0.047 s where it cost 0.5 s (`clang++`: 0.017 s).
+45. **A member with two `WEAVEC_WHEN`s (§3.1).** The values of both count; only
+    the first did, and nothing said so. The fixer, which sees a member used
+    under `TEXT` in one file and under `TABLE` in another, writes one
+    `WEAVEC_WHEN(TEXT, TABLE)` where it wrote two. Test
+    `test/Driver/safe-fix-when.c`.
+46. **A block of a computed size, and a `void *` that is converted back (§2).**
+    `struct obj *o = malloc(size); memset(o, 0, size);` clears the whole block
+    whatever `size` is, if the function assigns neither again, and is no
+    `pointer-bytes` any more; the note of another fill says which sizes are
+    accepted. `FILE *out = user ? user : stdout;` makes a `void *` of `stdout`
+    only because the other arm is one, and converts the choice back: the
+    conversion back is checked as each from a `void *` is, by the runtime's
+    record of the object, so the first one is a handle. One that is converted to
+    bytes stays an error. Test `test/Safe/pointer-bytes-whole-block.c`.
 
 ## Measured gates
 

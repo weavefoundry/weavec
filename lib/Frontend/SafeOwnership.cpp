@@ -4250,12 +4250,12 @@ private:
             llvm::dyn_cast<clang::ConditionalOperator>(e)) {
       const Value a = classify(conditional->getTrueExpr());
       const Value b = classify(conditional->getFalseExpr());
-      const auto owned = [](const Value &arm, const clang::Expr *from) {
+      // (Not `stdin`, which each arm says for itself: `if (opened) fclose(f)`.)
+      const auto owned = [](const Value &arm) {
         return arm.kind == Value::Kind::OwnedCall ||
-               arm.kind == Value::Kind::Null || alwaysThere(from);
+               arm.kind == Value::Kind::Null;
       };
-      if (owned(a, conditional->getTrueExpr()) &&
-          owned(b, conditional->getFalseExpr()) &&
+      if (owned(a) && owned(b) &&
           (a.kind == Value::Kind::OwnedCall ||
            b.kind == Value::Kind::OwnedCall))
         return a.kind == Value::Kind::OwnedCall ? a : b;
@@ -16492,18 +16492,49 @@ private:
     });
   }
 
+  /// Amendment 196: what the result of `call`, in the body of `in`, which is
+  /// of a function whose body the unit does not have, is a block of, with what
+  /// that owns; false if that is not known. A `void *` is of the type that it
+  /// is converted to; one made from numbers alone is a new block.
+  [[nodiscard]] bool resultUnder(const clang::CallExpr &call,
+                                 const clang::FunctionDecl &in,
+                                 std::set<const clang::Type *> &types) const {
+    const clang::QualType type = call.getType();
+    if (type->isVoidType() || (type->isVoidPointerType() && givesNumbers(call)))
+      return true;
+    if (!type->isVoidPointerType())
+      return ownedUnder(type, types);
+    const auto [known, first] = summaries.converted.try_emplace(&in);
+    if (first)
+      forEachStatement(in.getBody(), [&](const clang::Stmt *each) {
+        const auto *cast = llvm::dyn_cast<clang::CastExpr>(each);
+        if (cast == nullptr || !cast->getType()->isObjectPointerType() ||
+            cast->getType()->isVoidPointerType())
+          return;
+        if (const auto *from = llvm::dyn_cast<clang::CallExpr>(
+                cast->getSubExpr()->IgnoreParens()))
+          known->second.try_emplace(from, cast->getType()->getPointeeType());
+      });
+    const auto found = known->second.find(&call);
+    if (found == known->second.end())
+      return false;
+    types.insert(
+        found->second.getCanonicalType().getUnqualifiedType().getTypePtr());
+    return ownedUnder(found->second, types);
+  }
+
   /// Amendment 194: what `call`, of a function whose body the unit does not
   /// have, may release, by the types of its arguments; false if they do not
   /// tell.
   [[nodiscard]] bool
-  releasesByTypes(const clang::CallExpr &call,
+  releasesByTypes(const clang::CallExpr &call, const clang::FunctionDecl &in,
                   std::set<const clang::Type *> &types) const {
     return definitionOf(call) == nullptr && rowOf(call).entry == nullptr &&
            call.getBuiltinCallee() == 0 && !leavesDropped(call) &&
            llvm::all_of(
                llvm::seq(call.getNumArgs()),
                [&](unsigned i) { return reachesUnder(call, i, types); }) &&
-           (call.getType()->isVoidType() || ownedUnder(call.getType(), types));
+           resultUnder(call, in, types);
   }
 
   /// Each argument of `call` is a number, a truth value or a string that is
@@ -16551,8 +16582,7 @@ private:
           !reachesUnder(call, i, types))
         return false;
     // (An owner that it returns came from somewhere.)
-    return (call.getType()->isVoidType() ||
-            ownedUnder(call.getType(), types)) &&
+    return resultUnder(call, function, types) &&
            !mayBeWithin(held->getPointeeType(), types);
   }
 
@@ -16681,7 +16711,8 @@ private:
       known[each] = std::move(made);
     }
     const auto sizeOf = [](const OwnerChanges &each) {
-      std::size_t size = (each.all ? 1U : 0U) + (each.leaves ? 1U : 0U);
+      std::size_t size = (each.all ? 1U : 0U) + (each.leaves ? 1U : 0U) +
+                         (each.assigns ? 1U : 0U);
       for (const auto &[parameter, members] : each.parameters)
         size += members.size();
       return size;
@@ -16694,6 +16725,7 @@ private:
         for (const RunFunction &callee : mine.callees) {
           mine.all = mine.all || known[callee].all;
           mine.leaves = mine.leaves || known[callee].leaves;
+          mine.assigns = mine.assigns || known[callee].assigns;
         }
         for (const OwnerChanges::Given &given : mine.given)
           if (const auto changed =
@@ -17066,7 +17098,8 @@ private:
       } else if (llvm::isa<clang::AsmStmt>(each)) {
         out.all = true;
       }
-      out.leaves = out.leaves || changesGlobalPointer(*each);
+      out.assigns = out.assigns || changesGlobalPointer(*each);
+      out.leaves = out.leaves || out.assigns;
       const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
       if (call == nullptr)
         return;
@@ -22535,7 +22568,7 @@ private:
           if (std::set<const clang::Type *> types;
               (callee != nullptr ? definitionOf(callee) == nullptr
                                  : givesNumbers(*call)) &&
-              releasesByTypes(*call, types)) {
+              releasesByTypes(*call, *body, types)) {
             if (givesNumbers(*call))
               return;
             if (!found.unseen)
@@ -22725,7 +22758,7 @@ private:
           mayRelease(releasesOf(call), variable, borrow.after, call))
         return false;
       if (const OwnerChanges &changes = changesOf(call);
-          changes.all || changes.leaves)
+          changes.all || changes.assigns)
         return false;
     }
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
@@ -24071,7 +24104,8 @@ private:
     using Broken = std::pair<const clang::Stmt *, std::string>;
     const std::string name = parameter.getName().str();
     const Releases &releases = releasesOf(function);
-    if (releases.any || releases.unseen) {
+    // (`count(&s->bytes, n)`, which is given nothing that owns.)
+    if (releases.any || (releases.unseen && !releases.types.empty())) {
       const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(releases.why);
       return Broken{releases.why,
                     call == nullptr

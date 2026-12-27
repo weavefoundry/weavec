@@ -1424,6 +1424,21 @@ building it and from what S0 and the gates found. They override the body.
     the initializer of a member that needs one was no use of it that asks. An
     initializer in a list is one now, as an assignment to the member is. Test
     `test/Guards/string-in-struct.c`.
+66. **The flexible array at the end of a struct, in a call.** `memcpy(s->chars,
+    text, n)` compared `n` with what the conversion `(struct string
+    *)new_object(...)` had proved: one `struct string`, whose flexible array has
+    no bytes. An optimized build stopped a correct program with
+    `intra-object-overflow`. The bytes of a flexible array are those to the end
+    of the block, which the guard of the call asks the shadow for; the member
+    has no limit of its own. Accesses had this rule already. Test
+    `test/Guards/flexible-member-calls.c`.
+67. **What is no evidence of a bound (§8).** The fixer's `--bounds=likely` wrote
+    `const char *WEAVEC_COUNTED_BY(2) p` from `p[1]` for a pointer that the
+    function also gives to another one, which reads further, and
+    `WEAVEC_COUNTED_BY(0)` from a comparison with 0. Programs that worked
+    stopped. A constant index is evidence only for a pointer that goes nowhere
+    else, and only a positive number is a count. Test
+    `test/Driver/safe-fix-bounds-evidence.c`.
 
 ## Measured gates
 

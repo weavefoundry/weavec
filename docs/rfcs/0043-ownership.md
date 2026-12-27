@@ -3213,3 +3213,21 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      releases it: `munmap(m.map, ...);` for a member whose blocks this file
      gives to `munmap`, where it said `free`. Tests
      `test/Safe/ownership-append-after-wait.c`, `notes-fields.c`.
+196. **What a `void *` result releases and makes.** `int *ops = grow(fs->ops,
+     n);` with `void *WEAVEC_OWNED grow(void *WEAVEC_OWNED block, size_t size);`
+     in another file is a wrapper of `realloc`, as Lua and most interpreters
+     have. Amendment 194 reads what a function of another file may release from
+     the types of its arguments, and a `void *` result could be a block of any
+     type that the function took out: a caller's `fs` ended, though only the
+     array of `ops` is given up. The result is now of the type that the program
+     converts it to at once, and a function that is given only numbers
+     (`xmalloc(n)`) makes a new block and takes none out. One that returns a
+     `void *` and is given a pointer to what has owners, whose result is not
+     converted, still may release what it is given. Test
+     `test/Safe/ownership-untyped-results.c`.
+197. **A file, or `stdin`.** `FILE *f = is_stdin ? stdin : fopen(path, "rb");
+     ... if (!is_stdin) fclose(f);` was an `owner-leak` when `is_stdin` is true,
+     and the likely fix, `else fclose(f);`, closed `stdin`. An object that is
+     always there was taken for an owned result where the other arm was one, so
+     that the arms were not followed apart (amendment 114). Each arm now says
+     what it gives. Test `test/Safe/ownership-own-or-stdin.c`.

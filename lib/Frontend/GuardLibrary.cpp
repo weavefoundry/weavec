@@ -107,8 +107,12 @@ struct LibraryCall {
   /// to `char *` is more than one `char`.)
   [[nodiscard]] llvm::Value *restOfMember(llvm::Value *pointer) const {
     llvm::Value *base = pointer;
-    while (auto *gep = llvm::dyn_cast<llvm::GEPOperator>(base))
+    while (auto *gep = llvm::dyn_cast<llvm::GEPOperator>(base)) {
+      // (A flexible array runs past the one object that was found.)
+      if (trailing(*gep, true) || trailing(*gep, false))
+        return nullptr;
       base = gep->getPointerOperand();
+    }
     llvm::Value *bytes = checkedExtent(*base);
     if (bytes == nullptr)
       return nullptr;

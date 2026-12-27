@@ -472,6 +472,13 @@ void typedFieldsOf(const ModuleContext &module, const llvm::Value *address,
 /// compile's directory at the deepest directory the two share).
 std::string fileName(const llvm::DIFile *file, const llvm::DICompileUnit *unit);
 
+/// An array of at most one element (-fstrict-flex-arrays=1's flexible).
+[[nodiscard]] bool flexible(const llvm::Type *type);
+
+/// Whether a step of `gep` selects a struct's last field that is a flexible
+/// array, followed by another step (`last`: as its last step).
+[[nodiscard]] bool trailing(const llvm::GEPOperator &gep, bool last);
+
 /// RFC 0037 §10: the size of the array field of a struct `pointer` names
 /// by its getelementptr, unless the field is the struct's last (a flexible
 /// array by another spelling).

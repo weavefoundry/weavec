@@ -194,6 +194,14 @@ functions: a C++ program has containers.
    nothing below which it could, and what it reaches by its own means is what it
    always was. The error of a function that calls one that does release names
    it: "it calls 'prune'". Test `test/Safe/preserves-numbers.c`.
+4. **Calls that are given numbers only (§3).** `count(&s->memory, n)`, of a
+   function in another file whose parameter points to a struct of plain numbers,
+   was said to possibly release what `s` owns, and the advice, to declare that
+   parameter `WEAVEC_PRESERVES`, was an error itself, because it owns nothing. A
+   function that says `WEAVEC_PRESERVES` may now call any that is given nothing
+   that leads to an owner, as its callers already believed. A caller of a
+   function of the file that makes such a call keeps its borrows too. Test
+   `test/Safe/ownership-preserves-numbers.c`.
 
 ## Measured gates
 

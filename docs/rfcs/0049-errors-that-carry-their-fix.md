@@ -1299,6 +1299,13 @@ building it and from what the gates found. They override the body.
     the program was edited. The log now has the `state` it was written in, a
     hash of the files that the units read and the level, and what was withdrawn
     is read back only in that state. Test `test/Driver/safe-fix-again.c`.
+29. **Errors with names of Clang's (§6).** RFC 0051 makes errors of a few of
+    Clang's warnings in a safe unit, such as `-Wformat-nonliteral`. The fixer
+    took one of them in one file for a source that does not compile, and wrote
+    nothing in the whole project. Those that the first survey finds, each with a
+    warning's name in brackets, no longer stop it; an edit that adds one is
+    withdrawn as before, and the last message counts them. Test
+    `test/Driver/safe-fix-own-errors.c`.
 
 ## Measured gates
 

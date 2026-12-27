@@ -622,6 +622,11 @@ written by hand.
     does not include it above the first edit that needs its macros. One further
     down, or in a header that is included further down, had counted, and the
     edits did not compile.
+48. **`free` where nothing declares it.** `strdup` is in `<string.h>`, so a file
+    may own a block and not include `<stdlib.h>`. The `free(copy);` that the
+    fixer wrote there did not compile, and was withdrawn with no word of the
+    header. The fix now brings the include. Test
+    `test/Driver/safe-fix-declares-free.c`.
 
 ## Measured gates
 

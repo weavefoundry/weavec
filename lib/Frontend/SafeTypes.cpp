@@ -241,16 +241,20 @@ std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
       continue;
     }
     std::vector<std::uint64_t> &values = out.when[member];
-    for (const clang::Expr *argument : when->args()) {
-      clang::Expr::EvalResult result;
-      if (!bare(argument)->EvaluateAsInt(result, ast)) {
-        out.problem = "the values of 'WEAVEC_WHEN' on '" +
-                      member->getNameAsString() + "' are not constants";
-        continue;
+    // (A second one adds to the first.)
+    for (const auto *each : member->specific_attrs<clang::AnnotateAttr>())
+      for (const clang::Expr *argument : each->args()) {
+        if (each->getAnnotation() != when->getAnnotation())
+          break;
+        clang::Expr::EvalResult result;
+        if (!bare(argument)->EvaluateAsInt(result, ast)) {
+          out.problem = "the values of 'WEAVEC_WHEN' on '" +
+                        member->getNameAsString() + "' are not constants";
+          continue;
+        }
+        values.push_back(
+            static_cast<std::uint64_t>(wordOf(result.Val.getInt())) & out.mask);
       }
-      values.push_back(static_cast<std::uint64_t>(wordOf(result.Val.getInt())) &
-                       out.mask);
-    }
   }
   // Two members for one value: only if neither can forge the other's
   // pointers or bools, or they are of one type.

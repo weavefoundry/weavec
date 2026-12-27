@@ -87,6 +87,8 @@ struct Fixer {
   unsigned run = 0;
   /// The first error of the last run that is not a rule's.
   std::string broken;
+  /// The messages of the first run's warnings that are errors.
+  std::set<std::string> warned;
 
   //===--------------------------------------------------------------------===//
   // Ledgers
@@ -168,12 +170,21 @@ struct Fixer {
                    << '\n';
     // A compile that fails other than by a rule: an edit broke it.
     broken.clear();
+    // (A warning that is an error, of Clang's or of the program's flags: the
+    // rules ran, and it stops the fixer only if it is new.)
+    const bool first = wants.empty();
     for (const CompilerRun &each : runs)
       if (auto printed = llvm::MemoryBuffer::getFile(each.log))
         for (llvm::StringRef line : llvm::split((*printed)->getBuffer(), '\n'))
           if (broken.empty() && isError(line) &&
-              !line.contains("[weavec-safe:"))
-            broken = line.str();
+              !line.contains("[weavec-safe:")) {
+            const std::string message =
+                line.substr(line.find(" error: ")).str();
+            if (first && line.contains(" [-Werror,-W"))
+              warned.insert(message);
+            else if (!warned.contains(message))
+              broken = line.str();
+          }
     std::vector<std::string> paths;
     ledgersOf(dir, paths);
     for (const std::string &path : paths)
@@ -354,6 +365,27 @@ struct Fixer {
     return "as " + llvm::join(sources, ", ") + " shows";
   }
 
+  /// Whether `edit` writes a `WEAVEC_WHEN` where `into` does, which then has
+  /// the values of both: each file reads the member under its own.
+  static bool joinsWhen(FixEdit &into, const FixEdit &edit) {
+    const llvm::StringRef macro = " WEAVEC_WHEN(";
+    llvm::StringRef added = edit.text;
+    if (!llvm::StringRef(into.text).starts_with(macro) ||
+        !added.consume_front(macro) || !added.consume_back(")"))
+      return false;
+    llvm::SmallVector<llvm::StringRef, 4> values;
+    added.split(values, ", ");
+    const std::string now = into.text;
+    llvm::SmallVector<llvm::StringRef, 4> have;
+    llvm::StringRef(now).drop_front(macro.size()).drop_back().split(have, ", ");
+    into.text.pop_back();
+    for (const llvm::StringRef value : values)
+      if (!llvm::is_contained(have, value))
+        into.text += ", " + value.str();
+    into.text += ")";
+    return true;
+  }
+
   /// §3.2: what the units say of each declaration, merged: one fix to
   /// write, or a choice.
   std::map<std::string, RuleFix>
@@ -436,6 +468,14 @@ struct Fixer {
       std::map<std::string, const RuleFix *> facts;
       for (const RuleFix *fix : fixes)
         facts.emplace(fix->fact, fix);
+      // The values that each file reads one member of a union under.
+      if (facts.size() > 1 && llvm::all_of(facts, [](const auto &each) {
+            return llvm::StringRef(each.first).starts_with("when(");
+          })) {
+        const std::string first = facts.begin()->first;
+        std::erase_if(facts,
+                      [&](const auto &each) { return each.first != first; });
+      }
       // A string that may be null is one that is.
       if (facts.contains("null_terminated") &&
           facts.contains("null_terminated_or_null"))
@@ -457,11 +497,13 @@ struct Fixer {
       }
       for (const RuleFix *each : fixes)
         for (const FixEdit &edit : each->edits) {
-          if (each->fact != fix.fact)
+          if (each->fact != fix.fact &&
+              !llvm::StringRef(each->fact).starts_with("when("))
             break;
-          auto have = llvm::find_if(fix.edits, [&](const FixEdit &other) {
+          auto have = llvm::find_if(fix.edits, [&](FixEdit &other) {
             return other.file == edit.file && other.offset == edit.offset &&
-                   other.text == edit.text && other.removed == edit.removed;
+                   other.removed == edit.removed &&
+                   (other.text == edit.text || joinsWhen(other, edit));
           });
           if (have == fix.edits.end())
             fix.edits.push_back(edit);
@@ -1570,7 +1612,12 @@ int runFix(llvm::ArrayRef<const char *> operands,
   llvm::outs() << "weavec: fix: ";
   const std::string audit =
       "'weavec audit " + shownPath(fixer.work) + "/ledger'";
-  if (after.empty() && !fixer.bounds)
+  if (!fixer.warned.empty() && !fixer.bounds)
+    llvm::outs() << counted(fixer.warned.size(), "error")
+                 << " with a name of Clang's, such as '-Wformat-nonliteral', "
+                 << (fixer.warned.size() == 1 ? "is" : "are")
+                 << " left too: 'weavec check' prints them; ";
+  else if (after.empty() && !fixer.bounds)
     llvm::outs() << "nothing is left; ";
   else if (paths.empty() && !fixer.bounds)
     llvm::outs() << "'weavec check' prints what is left, and " << audit

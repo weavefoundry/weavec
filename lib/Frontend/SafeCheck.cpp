@@ -6630,8 +6630,8 @@ private:
                  "' as bytes could forge the pointers it holds",
              "copy it as its own type ('*d = *s'), memcpy between two '" +
                  from.getAsString() +
-                 "' objects, memset it to 0, or pass it to a function that "
-                 "is not safe");
+                 "' objects, or memset it to 0 by whole objects ('sizeof "
+                 "*p'); a block of another size is cleared by 'calloc'");
     // RFC 0051 §4.2: bytes written into a `bool` may make one that is
     // neither 0 nor 1.
     else if (isByteType(to) && !to.isConstQualified() && holdsBool(from) &&
@@ -6751,11 +6751,69 @@ private:
       const bool passes =
           llvm::isa<clang::ParenExpr, clang::ImplicitCastExpr>(next) ||
           (choice != nullptr && choice->getCond() != current);
+      // (`FILE *out = user ? user : stdout;`: converted back, which is
+      // checked as each conversion from a `void *` is.)
+      if (const auto *back = llvm::dyn_cast<clang::CastExpr>(next);
+          back != nullptr && back->getCastKind() == clang::CK_BitCast &&
+          !back->getType()->isVoidPointerType() &&
+          !isByteType(back->getType()->getPointeeType()))
+        return true;
       if (!passes || !next->getType()->isVoidPointerType())
         return false;
       current = next;
     }
     return false;
+  }
+
+  /// Whether `size` is that of the block that `given` points to: `struct obj *o
+  /// = malloc(size); ... memset(o, 0, size);`, where the function assigns
+  /// neither of them again.
+  bool wholeBlock(const clang::Expr &given, const clang::Expr &size) const {
+    const auto variableIn = [&](const clang::Expr &named) {
+      const auto *reference =
+          llvm::dyn_cast<clang::DeclRefExpr>(named.IgnoreParenCasts());
+      const auto *variable =
+          reference == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+      return variable != nullptr && variable->hasLocalStorage() &&
+                     onlyRead(*function.getBody(), *variable)
+                 ? variable
+                 : nullptr;
+    };
+    const clang::VarDecl *block = variableIn(given);
+    const clang::VarDecl *bytes = variableIn(size);
+    if (block == nullptr || bytes == nullptr || !block->hasInit() ||
+        !ast.hasSameType(size.getType(), ast.getSizeType()) ||
+        !ast.hasSameUnqualifiedType(bytes->getType(), ast.getSizeType()))
+      return false;
+    const auto *made =
+        llvm::dyn_cast<clang::CallExpr>(block->getInit()->IgnoreParenCasts());
+    return made != nullptr && isAllocation(*made) && made->getNumArgs() == 1 &&
+           variableIn(*made->getArg(0)) == bytes;
+  }
+
+  /// Nothing in `statement` assigns `variable` or takes its address.
+  static bool onlyRead(const clang::Stmt &statement,
+                       const clang::VarDecl &variable) {
+    const auto names = [&](const clang::Expr *place) {
+      const auto *reference =
+          llvm::dyn_cast<clang::DeclRefExpr>(place->IgnoreParens());
+      return reference != nullptr && reference->getDecl() == &variable;
+    };
+    if (const auto *assigns = llvm::dyn_cast<clang::BinaryOperator>(&statement);
+        assigns != nullptr && assigns->isAssignmentOp() &&
+        names(assigns->getLHS()))
+      return false;
+    if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(&statement);
+        step != nullptr &&
+        (step->isIncrementDecrementOp() ||
+         step->getOpcode() == clang::UO_AddrOf) &&
+        names(step->getSubExpr()))
+      return false;
+    return llvm::all_of(statement.children(), [&](const clang::Stmt *child) {
+      return child == nullptr || onlyRead(*child, variable);
+    });
   }
 
   /// A byte view of `from`, which holds pointers, may be made only as a handle
@@ -6799,7 +6857,8 @@ private:
       return call->getNumArgs() > 1 &&
              call->getArg(1)->EvaluateAsInt(value, ast) &&
              value.Val.getInt().isZero() &&
-             wholeObjects(*call->getArg(2), from, ast);
+             (wholeObjects(*call->getArg(2), from, ast) ||
+              wholeBlock(*call->getArg(0), *call->getArg(2)));
     }
     if (builtin == clang::Builtin::BIbzero ||
         builtin == clang::Builtin::BI__builtin_bzero)

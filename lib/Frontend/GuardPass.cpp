@@ -20,6 +20,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/DebugInfoMetadata.h"
+#include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Operator.h"
@@ -161,6 +162,26 @@ bool Scopes::mayBeOutOfScope(const llvm::AllocaInst &alloca,
       state = marker < 0;
   }
   return state;
+}
+
+bool flexible(const llvm::Type *type) {
+  const auto *array = llvm::dyn_cast<llvm::ArrayType>(type);
+  return array != nullptr && array->getNumElements() <= 1;
+}
+
+bool trailing(const llvm::GEPOperator &gep, bool last) {
+  for (auto step = llvm::gep_type_begin(gep); step != llvm::gep_type_end(gep);
+       ++step) {
+    const llvm::StructType *outer = step.getStructTypeOrNull();
+    const auto *index = llvm::dyn_cast<llvm::ConstantInt>(step.getOperand());
+    if (outer != nullptr && index != nullptr &&
+        index->getZExtValue() + 1 == outer->getNumElements() &&
+        flexible(outer->getElementType(
+            static_cast<unsigned>(index->getZExtValue()))) &&
+        (std::next(step) == llvm::gep_type_end(gep)) == last)
+      return true;
+  }
+  return false;
 }
 
 std::optional<std::uint64_t> fieldLimit(const llvm::Value *pointer,
