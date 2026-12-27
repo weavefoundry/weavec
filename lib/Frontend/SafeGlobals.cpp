@@ -972,7 +972,18 @@ public:
     }
     if (!visible && global.kept.isInvalid() && kinds.frozen(type) && once())
       return;
+    // (`static struct job *current;`, under a lock, of a job that something
+    // else owns.)
+    const bool behind = !visible && global.kept.isInvalid() && !sends &&
+                        type->isPointerType() && locked(/*all=*/true);
     global.how = How::Open;
+    global.lock = nullptr;
+    global.obstacle = {};
+    if (behind) {
+      global.obstacle = {.at = variable.getLocation(),
+                         .what = Obstacle::Behind};
+      return;
+    }
     if (!onlyRead)
       return;
     if (!kinds.frozen(type))
@@ -1379,6 +1390,10 @@ void checkThreadGlobals(const clang::FunctionDecl &function,
     } else if (obstacle == Obstacle::Type) {
       note += ", which only reads it: that needs no lock if what it points to "
               "is 'const' or is its own ('WEAVEC_OWNED')";
+    } else if (obstacle == Obstacle::Behind) {
+      note += ": the lock guards the pointer, but not what it points to, which "
+              "is not its own: let the global own that ('WEAVEC_OWNED'), or "
+              "keep a copy of what is read from it";
     } else if (used->isExternallyVisible()) {
       note += ": put it in a struct with the lock that guards it, make it "
               "'_Atomic' or 'const', or '_Thread_local' if each thread is to "

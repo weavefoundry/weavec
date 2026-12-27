@@ -2927,6 +2927,8 @@ void finish(struct entry *WEAVEC_OWNED e) {
 }
 ```
 
+The type also says what a function asks of its callers, or does for them: `WEAVEC_SHARES`, `WEAVEC_DROPS`, `WEAVEC_LOCKED`, `WEAVEC_UNSHARED`, and `WEAVEC_BORROWED` on a struct given by value. The error has the rule that a caller would break: a function that says `WEAVEC_LOCKED` is [`lock-held`](#lock-held) for a pointer that does not.
+
 ## owner-count
 
 A member marked `WEAVEC_REFCOUNT` counts the owners of a struct. Each `WEAVEC_OWNED` pointer to that struct is one of them, a _share_. Count a share for each new owner, and give one up for each that goes away:

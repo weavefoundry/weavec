@@ -1692,11 +1692,12 @@ struct FixPlanner::Impl {
                       .name = within ? std::to_string(want.depth) : "",
                       .parameter = within ? static_cast<int>(want.depth) : -1,
                       .signature = want.signature};
-      if (auto each = plan(target, said, "likely", said.str(),
-                           want.annotation == "lifetimebound"
-                               ? "a function it is given returns a pointer "
-                                 "into it"
-                               : "a function it is given keeps it"))
+      const char *why = "a function it is given says so";
+      if (want.annotation == "lifetimebound")
+        why = "a function it is given returns a pointer into it";
+      else if (within || want.annotation == "escapes")
+        why = "a function it is given keeps it";
+      if (auto each = plan(target, said, "likely", said.str(), why))
         planned.push_back(std::move(*each));
       return planned;
     }
@@ -1774,6 +1775,10 @@ struct FixPlanner::Impl {
           if (own == nullptr || own->getTypeSourceInfo() == nullptr)
             return false;
           type = own->getTypeSourceInfo()->getTypeLoc();
+          // (`int (*)(struct value)`: there is no '*' to write it after.)
+          if (fact.kind == "borrowed" && own->getType()->isRecordType())
+            return after(type.getEndLoc(), "WEAVEC_BORROWED", out,
+                         /*leading=*/true);
           if (fact.kind == "lifetimebound")
             return own->getName().empty()
                        ? after(type.getEndLoc(), "p WEAVEC_LIFETIMEBOUND", out)

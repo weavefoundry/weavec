@@ -139,6 +139,22 @@ and that it returns a pointer into one (`WEAVEC_LIFETIMEBOUND`; in Safe C++ the
 types already decide that one). Otherwise it is `escape`. Comparing a function
 with a pointer gives it to nothing.
 
+What a function asks of its callers, or does for them, is compared too, as
+owners were (RFC 0043, amendment 23), each under the rule that a caller would
+break:
+
+| The function says | The type of the pointer does not | Rule |
+| --- | --- | --- |
+| `WEAVEC_SHARES` | Nobody releases the share | `owner-count` |
+| `WEAVEC_BORROWED`, of a struct by value | Nobody releases what it owns | `owner-source` |
+| `WEAVEC_LOCKED` | It is called without the lock | `lock-held` |
+| `WEAVEC_UNSHARED` | It is called with what other threads have | `thread-share` |
+
+The reverse is an error for `WEAVEC_SHARES` and `WEAVEC_BORROWED` (a share that
+nobody counted, a struct that is released twice) and for `WEAVEC_DROPS` (a
+struct that nobody releases). A function that says `WEAVEC_DROPS` may be given
+to a pointer that does not: its callers find the struct empty.
+
 A call through a pointer is checked by what its type says, as a call by name is
 by the declaration: what is given must be able to stay, a local that is given is
 placed on the heap, the result borrows.
@@ -176,7 +192,7 @@ calls it and says so itself; the body of the template is then checked with that.
 ## Test plan
 
 `test/Safe/kept-by.c`, `kept-by-annotation.c`, `function-pointers-keep.c`,
-`cxx-function-pointers-keep.cpp`; `test/Guards/kept-by.c`,
+`function-pointers-callers.c`, `cxx-function-pointers-keep.cpp`; `test/Guards/kept-by.c`,
 `function-pointer-keeps.c`; `test/Driver/safe-fix-kept-by.c`,
 `definitions-kept-by.c`.
 

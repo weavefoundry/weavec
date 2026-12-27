@@ -212,7 +212,7 @@ struct GlobalFacts {
   /// Open: what stands against `Settled`. Locked: a use under the lock. Once:
   /// where it is set.
   struct Obstacle {
-    enum class What : std::uint8_t { None, Address, Type };
+    enum class What : std::uint8_t { None, Address, Type, Behind };
     clang::SourceLocation at;
     What what = What::None;
   };

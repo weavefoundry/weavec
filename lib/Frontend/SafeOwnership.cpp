@@ -106,6 +106,8 @@ namespace {
 namespace rule {
 constexpr llvm::StringLiteral OwnerMoved = "owner-moved";
 constexpr llvm::StringLiteral OwnerLeak = "owner-leak";
+constexpr llvm::StringLiteral LockHeld = "lock-held";
+constexpr llvm::StringLiteral ThreadShare = "thread-share";
 constexpr llvm::StringLiteral OwnerSource = "owner-source";
 constexpr llvm::StringLiteral OwnerPath = "owner-path";
 constexpr llvm::StringLiteral OwnerSlot = "owner-slot";
@@ -747,16 +749,96 @@ struct FunctionsDiffer {
   /// The same of the type of what is given, a pointer to a function itself
   /// (`hooks.free = given->free;`).
   std::optional<int> given;
-  /// RFC 0063: what `lacks` one takes the block only where it does not fail.
-  bool resized = false;
+  /// RFC 0063: with which results what `lacks` one takes the block, if not with
+  /// all.
+  std::string results;
   /// What to write in the pointer's type, if there is more to say than that.
   std::string write;
   /// What to do, if that is something else.
   std::string note;
-  /// RFC 0069 §4: the function keeps a parameter, and the type does not say so.
-  bool keeps = false;
+  /// RFC 0069 §4: `write` is what the function says of a parameter, and the
+  /// type does not.
+  bool says = false;
+  llvm::StringRef rule = rule::OwnerSource;
 };
 } // namespace
+
+/// RFC 0069 §4: how `own`, the type of a parameter of a function, and `says`,
+/// its type in a pointer that the function is given to, differ in what one of
+/// them says of the callers.
+static std::optional<FunctionsDiffer>
+callersDiffer(clang::QualType says, clang::QualType own, unsigned index,
+              const clang::ASTContext &ast) {
+  struct Kind {
+    llvm::StringRef annotation;
+    /// In the fixer's facts.
+    const char *fact;
+    llvm::StringRef rule;
+    /// What the function does if it says so and the type does not, and if the
+    /// type does and the function does not; empty where that is none's loss.
+    const char *more;
+    const char *less;
+    const char *write;
+  };
+  static constexpr std::array<Kind, 5> Kinds = {
+      {{.annotation = SharesAnnotation,
+        .fact = "shares",
+        .rule = rule::OwnerCount,
+        .more = "counts a share of parameter ",
+        .less = "counts no share of parameter ",
+        .write = "WEAVEC_SHARES"},
+       {.annotation = BorrowedAnnotation,
+        .fact = "borrowed",
+        .rule = rule::OwnerSource,
+        .more = "leaves to its callers what they own in parameter ",
+        .less = "takes over what its callers own in parameter ",
+        .write = "WEAVEC_BORROWED"},
+       {.annotation = DropsAnnotation,
+        .fact = "drops",
+        .rule = rule::OwnerLeak,
+        .more = "",
+        .less = "does not say that it releases what is owned in parameter ",
+        .write = "WEAVEC_DROPS"},
+       {.annotation = LockedAnnotation,
+        .fact = "locked",
+        .rule = rule::LockHeld,
+        .more = "is for callers that hold the lock of parameter ",
+        .less = "",
+        .write = "WEAVEC_LOCKED"},
+       {.annotation = UnsharedAnnotation,
+        .fact = "unshared",
+        .rule = rule::ThreadShare,
+        .more = "is for callers that share with no thread what is given as "
+                "parameter ",
+        .less = "",
+        .write = "WEAVEC_UNSHARED"}}};
+  for (const Kind &kind : Kinds) {
+    // (WEAVEC_BORROWED: a struct given by value.)
+    if (says->isRecordType() != (kind.annotation == BorrowedAnnotation))
+      continue;
+    const bool there = hasAnnotation(annotationsOf(own, ast), kind.annotation);
+    if (there == hasAnnotation(annotationsOf(says, ast), kind.annotation))
+      continue;
+    const char *how = there ? kind.more : kind.less;
+    if (llvm::StringRef(how).empty())
+      continue;
+    FunctionsDiffer differs;
+    differs.how = cat(how, std::to_string(index + 1));
+    differs.rule = kind.rule;
+    differs.note =
+        there ? cat("write ", kind.write,
+                    " on that parameter in the type of the function pointer")
+              : cat("write ", kind.write,
+                    " on that parameter of the function, if it is true of it");
+    if (there) {
+      differs.says = true;
+      differs.lacks = static_cast<int>(index);
+      differs.write = kind.fact;
+    }
+    return differs;
+  }
+  return std::nullopt;
+}
 
 /// Whether `declared` is a parameter or a member that a system header declares.
 static bool isLibraryDeclared(const clang::Decl *declared,
@@ -821,8 +903,12 @@ static FunctionsDiffer functionsDiffer(clang::QualType taken,
                                       " as parameter ", which);
       if (takes) {
         differs.lacks = static_cast<int>(i);
-        differs.resized = *depth == 0 && param != nullptr &&
-                          param->effect == core::LibraryParam::Effect::Realloc;
+        if (*depth == 0 && param != nullptr &&
+            param->effect == core::LibraryParam::Effect::Realloc)
+          differs.results = "return";
+        for (const TypeAnnotation &each : annotationsOf(there, ast))
+          if (each.name == OwnedAnnotation && !each.argument.empty())
+            differs.results = each.argument;
       } else if (function == nullptr) {
         differs.given = static_cast<int>(i);
       }
@@ -857,7 +943,8 @@ static FunctionsDiffer functionsDiffer(clang::QualType taken,
         if (*kept >= 0)
           differs.note += cat(", or WEAVEC_KEPT_BY with the name of parameter ",
                               std::to_string(*kept + 1));
-        differs.keeps = true;
+        differs.says = true;
+        differs.rule = rule::Escape;
         differs.lacks = static_cast<int>(i);
         differs.write = *kept >= 0 ? "kept_by" : "escapes";
         differs.depth = static_cast<unsigned>(std::max(*kept, 0));
@@ -871,11 +958,16 @@ static FunctionsDiffer functionsDiffer(clang::QualType taken,
           cat("returns a pointer into its parameter ", std::to_string(i + 1));
       differs.note = "write WEAVEC_LIFETIMEBOUND after the name of that "
                      "parameter in the type of the function pointer";
-      differs.keeps = true;
+      differs.says = true;
+      differs.rule = rule::Escape;
       differs.lacks = static_cast<int>(i);
       differs.write = "lifetimebound";
       return differs;
     }
+    if (row.entry == nullptr && !isLibraryDeclared(declared, ast))
+      if (std::optional<FunctionsDiffer> differs =
+              callersDiffer(to->getParamType(i), own, i, ast))
+        return *std::move(differs);
     // RFC 0066 §1: the callers of the pointer go on using what is there.
     if (const clang::QualType says = to->getParamType(i);
         row.entry == nullptr && says->isPointerType() && own->isPointerType() &&
@@ -938,7 +1030,7 @@ static void checkFunctionPointer(
                    "for a function that takes a block over"
                  : cat("write '", differs.write,
                        "' in the type of the function pointer");
-    then(given->getExprLoc(), differs.keeps ? rule::Escape : rule::OwnerSource,
+    then(given->getExprLoc(), differs.rule,
          cat("'", name, "' ", differs.how,
              ", and the type of the function pointer it is given to says "
              "otherwise"),
@@ -948,8 +1040,8 @@ static void checkFunctionPointer(
               .subjects = {},
               .depth = differs.depth,
               .signature = lacks,
-              .fact = differs.resized && !toGiven ? "return" : "",
-              .annotation = differs.keeps ? differs.write : ""});
+              .fact = toGiven ? "" : differs.results,
+              .annotation = differs.says ? differs.write : ""});
   }
 }
 

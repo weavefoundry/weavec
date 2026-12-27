@@ -17,6 +17,18 @@ static struct {
 } locked = {PTHREAD_MUTEX_INITIALIZER, 0};
 // (Threads read it; 'notReached' asks, when it runs, that none does.)
 static int mainOnly;
+// (The lock guards the pointer; what it points to is a local of 'main'.)
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static struct job {
+  int n;
+} *current; // expected-note {{a thread runs 'keep': the lock guards the pointer, but not what it points to, which is not its own: let the global own that ('WEAVEC_OWNED'), or keep a copy of what is read from it}}
+static void *keep(void *WEAVEC_ESCAPES arg) {
+  struct job *job = arg;
+  pthread_mutex_lock(&lock);
+  current = job; // expected-error {{'current' may be used by two threads at once, in 'keep'}}
+  pthread_mutex_unlock(&lock);
+  return NULL;
+}
 
 struct op {
   int (*run)(int);
@@ -58,5 +70,8 @@ int main(void) {
   if (pthread_create(&t, NULL, work, NULL) != 0)
     return 1;
   pthread_join(t, NULL);
+  struct job job = {1};
+  if (pthread_create(&t, NULL, keep, &job) == 0)
+    pthread_join(t, NULL);
   return f(2) + mainOnly;
 }
