@@ -1138,8 +1138,7 @@ void settleGlobals(const clang::ASTContext &ast, ThreadKinds &kinds,
 // For the link, and `weavec check`
 //===----------------------------------------------------------------------===//
 
-static std::string placeIn(const clang::ASTContext &ast,
-                           clang::SourceLocation at) {
+std::string placeIn(const clang::ASTContext &ast, clang::SourceLocation at) {
   const clang::PresumedLoc presumed = ast.getSourceManager().getPresumedLoc(at);
   return presumed.isInvalid()
              ? std::string()

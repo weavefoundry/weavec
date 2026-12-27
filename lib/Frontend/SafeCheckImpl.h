@@ -118,6 +118,10 @@ constexpr unsigned ResultAny = 7;
 [[nodiscard]] bool onlyCompared(const clang::CastExpr &cast,
                                 clang::ASTContext &ast);
 
+/// `file:line:column` of `at`, for the records that the link compares.
+[[nodiscard]] std::string placeIn(const clang::ASTContext &ast,
+                                  clang::SourceLocation at);
+
 /// A type as an error names it: as the source writes it, without its
 /// qualifiers; or, where that is a name of the library's own
 /// (`_NonArray<T>`), what it stands for.
@@ -727,6 +731,8 @@ struct OwnerChanges {
   /// table does not have, or may give a pointer variable of the program
   /// another value.
   bool leaves = false;
+  /// Amendment 196: it does the second.
+  bool assigns = false;
 };
 /// The blocks that a function may release, but those that it made itself.
 struct Releases {
@@ -768,6 +774,11 @@ struct OwnerSummaries {
   /// The members whose blocks go back to a function of the library other than
   /// `free`, by what the unit stores in them and how it releases that.
   std::optional<std::map<const clang::FieldDecl *, llvm::StringRef>> families;
+  /// The calls in a function's body that return a `void *`, and what each is
+  /// converted to there (amendment 196).
+  std::map<const clang::FunctionDecl *,
+           llvm::DenseMap<const clang::CallExpr *, clang::QualType>>
+      converted;
   /// Those that return only blocks that they made.
   std::map<const clang::FunctionDecl *, bool> makes;
   /// Whether each stores owners that it did not make below a parameter.

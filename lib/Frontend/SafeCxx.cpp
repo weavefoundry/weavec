@@ -186,6 +186,23 @@ private:
           }))
         return false;
     }
+    // (A `std::function` of a lambda that captures nothing holds nothing, and
+    // making it runs none of its body.)
+    if (const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+        expression != nullptr && kinds.erased(expression->getType()))
+      if (const clang::LambdaExpr *lambda = CxxKinds::lambdaIn(expression);
+          lambda != nullptr && lambda->capture_size() == 0)
+        return true;
+    // (Nor does making the pair of a map that has one.)
+    if (const auto *made = llvm::dyn_cast<clang::CXXConstructExpr>(statement);
+        made != nullptr && isLibrary(*made->getConstructor()) &&
+        kinds.holdsErased(made->getType()) && body(*made->getConstructor()))
+      return llvm::all_of(made->arguments(), [&](const clang::Expr *given) {
+        const clang::LambdaExpr *lambda = CxxKinds::lambdaIn(given);
+        return (lambda != nullptr && lambda->capture_size() == 0 &&
+                kinds.copiesLambda(made->getType(), lambda->getType())) ||
+               (!viewsTemporary(*made, given) && leaves(given, inner));
+      });
     if (const auto *construct =
             llvm::dyn_cast<clang::CXXConstructExpr>(statement);
         construct != nullptr &&
@@ -1019,8 +1036,10 @@ private:
     const clang::QualType target = pointee(to);
     const clang::QualType source = pointee(from->getType());
     if (target.isNull() || source.isNull() || !target.isConstQualified() ||
-        source.isConstQualified() || kinds.shareableBehind(source) ||
-        fresh(from))
+        source.isConstQualified() || fresh(from))
+      return;
+    const CxxKinds::Relying noted(kinds, at);
+    if (kinds.shareableBehind(source))
       return;
     error(at, rule::ThreadShare,
           "a 'std::shared_ptr<const " + shownType(source, ast) +
@@ -1099,6 +1118,7 @@ public:
         core::LibrarySpec::shipped().global(variable.getName()))
       return;
     const clang::QualType type = variable.getType();
+    const CxxKinds::Relying noted(kinds, at);
     if (kinds.shareable(type) ||
         (type.isConstQualified() && kinds.frozen(type)))
       return;
@@ -1937,6 +1957,66 @@ public:
       return isSafe(function) || (surveying && surveyed(function));
     };
     kinds.fixes = bounds.fixes;
+  }
+
+  /// RFC 0046, amendment 49: the classes with virtual functions whose derived
+  /// classes the unit took to be safe to send or share, and those that it
+  /// derives and that are not.
+  void recordDerived() {
+    using Fact = CxxKinds::Fact;
+    const auto nameOf = [&](const clang::CXXRecordDecl &record) {
+      const clang::QualType type = ast.getCanonicalTagType(&record);
+      return type.getAsString(ast.getPrintingPolicy());
+    };
+    const auto keyOf = [&](const CxxKinds::Leaned &on) {
+      return nameOf(*on.record) + "\t" +
+             std::to_string(static_cast<unsigned>(on.which));
+    };
+    for (const CxxKinds::Relied &each : kinds.relied) {
+      if (!each.on.record->isExternallyVisible())
+        continue;
+      const bool sends = each.on.which == Fact::Sendable ||
+                         each.on.which == Fact::SendableMember;
+      const std::string name = "'" + nameOf(*each.on.record) + "'";
+      unit.reliedClasses.push_back(
+          {.subject = sends ? "thread-send" : "thread-share",
+           .key = keyOf(each.on),
+           .place = placeIn(ast, each.at),
+           .message = (sends ? "threads are given the owner of a "
+                             : "threads share a ") +
+                      name + " here, which may be of a class derived from it"});
+    }
+    kinds.forEachUnfit([&](const CxxKinds::Leaned &on,
+                           const clang::CXXRecordDecl &unfit) {
+      const clang::QualType type = ast.getCanonicalTagType(&unfit);
+      const bool sends =
+          on.which == Fact::Sendable || on.which == Fact::SendableMember;
+      const bool frozen = !sends && on.which != Fact::Shareable;
+      const clang::FieldDecl *member =
+          frozen ? kinds.thaws(type) : kinds.blocker(type, !sends);
+      const std::string name = "'" + nameOf(unfit) + "'";
+      const std::string field = member != nullptr
+                                    ? "'" + member->getNameAsString() + "'"
+                                    : "a member";
+      unit.unfitClasses.push_back(
+          {.subject = name + " is derived from '" + nameOf(*on.record) +
+                      "', and is not safe to " + (sends ? "send" : "share"),
+           .key = keyOf(on),
+           .place = placeIn(ast, member != nullptr ? member->getLocation()
+                                                   : unfit.getLocation()),
+           .message =
+               field +
+               (sends ? " leads to what another thread could change at the "
+                        "same time; own it, or share an object of a class "
+                        "that locks its members"
+                : frozen
+                    ? " is changed by its 'const' functions, with no lock; "
+                      "give the class a 'std::mutex' member, or make the "
+                      "member a 'std::atomic'"
+                    : " could be changed by two threads with no lock; give "
+                      "the class a 'std::mutex' member, or make the member a "
+                      "'std::atomic'")});
+    });
   }
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
@@ -4404,8 +4484,10 @@ void keptAddresses(clang::ASTContext &ast, const clang::FunctionDecl &function,
 
 void checkCxx(clang::ASTContext &ast, bool unitSafe, SafeUnit &unit,
               const RuleReport &report, const BoundsRules &bounds) {
-  CxxUnit(ast, unitSafe, unit, report, bounds)
-      .TraverseDecl(ast.getTranslationUnitDecl());
+  CxxUnit rules(ast, unitSafe, unit, report, bounds);
+  rules.TraverseDecl(ast.getTranslationUnitDecl());
+  if (threadRules)
+    rules.recordDerived();
 }
 
 } // namespace weavec::frontend

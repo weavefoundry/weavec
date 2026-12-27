@@ -4568,6 +4568,15 @@ public:
 };
 ```
 
+### Derived classes
+
+An object behind a pointer to a base class may be of any class derived from it, so each of these has to be shareable too. The compiler checks those of the same file. `weavec check` and the link check those of the other files, and name the class and the member:
+
+```text
+handler.cpp:9:20: error: 'Counting' is derived from 'Handler', and is not safe to share [weavec-safe:thread-share]
+counting.cpp:8:15: note: 'text_' could be changed by two threads with no lock; give the class a 'std::mutex' member, or make the member a 'std::atomic'
+```
+
 ### Parameters
 
 A thread does not borrow a parameter, since the caller may be using it. Take a `std::shared_ptr<const T>`, or start the thread where the data is a local.

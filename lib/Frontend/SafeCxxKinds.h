@@ -281,7 +281,12 @@ public:
   /// from being sent.
   [[nodiscard]] bool hides(clang::QualType type) {
     type = type.getNonReferenceType();
-    return !sendable(type) && sendableMember(type) && !anyLambda(type);
+    // (That it hides nothing lets nothing cross.)
+    const bool outer = std::exchange(relying, false);
+    const bool hidden =
+        !sendable(type) && sendableMember(type) && !anyLambda(type);
+    relying = outer;
+    return hidden;
   }
   [[nodiscard]] static bool anyLambda(clang::QualType type) {
     const clang::CXXRecordDecl *record =
@@ -294,6 +299,65 @@ public:
                               llvm::SmallVectorImpl<clang::QualType> &named) {
     Seen seen;
     return pointees(type, named, seen, 0);
+  }
+  enum class Fact : std::uint8_t {
+    Sendable,
+    SendableMember,
+    Shareable,
+    Frozen,
+    FrozenViews,
+    FrozenCalls
+  };
+  /// RFC 0046, amendment 49: a class with virtual functions, of which the
+  /// rules took every derived class to have `which`: the unit's do, and the
+  /// link asks it of the others.
+  struct Leaned {
+    Fact which = Fact::Shareable;
+    const clang::CXXRecordDecl *record = nullptr;
+    bool operator==(const Leaned &) const = default;
+  };
+  struct Relied {
+    Leaned on;
+    clang::SourceLocation at;
+  };
+  std::vector<Relied> relied;
+  /// What a local that hides what it holds was found to be sendable by.
+  llvm::DenseMap<const clang::VarDecl *, llvm::SmallVector<Leaned, 2>> sentBy;
+  /// While one is there, an answer that lets something cross to a thread, or
+  /// be stored where one takes it from (`into`: in a local), notes what it
+  /// leaned on.
+  class Relying {
+  public:
+    Relying(CxxKinds &kinds, clang::SourceLocation at, bool on = true,
+            const clang::VarDecl *into = nullptr)
+        : kinds(kinds), was(kinds.relying), wasAt(kinds.relyingAt),
+          wasInto(kinds.relyingInto) {
+      if (!on)
+        return;
+      kinds.relying = true;
+      kinds.relyingAt = at;
+      kinds.relyingInto = into;
+    }
+    ~Relying() {
+      kinds.relying = was;
+      kinds.relyingAt = wasAt;
+      kinds.relyingInto = wasInto;
+    }
+    Relying(const Relying &) = delete;
+    Relying &operator=(const Relying &) = delete;
+
+  private:
+    CxxKinds &kinds;
+    bool was;
+    clang::SourceLocation wasAt;
+    const clang::VarDecl *wasInto;
+  };
+  /// The local's contents cross, or are kept in another.
+  void reliesOnSent(const clang::VarDecl &local) {
+    if (!relying)
+      return;
+    if (const auto found = sentBy.find(&local); found != sentBy.end())
+      noteRelied(llvm::SmallVector<Leaned, 2>(found->second));
   }
   /// §2: two threads may use one object of `type` at once.
   [[nodiscard]] bool shareable(clang::QualType type) {
@@ -311,6 +375,9 @@ public:
   /// names, whose class may be derived from the one it says.
   [[nodiscard]] bool shareableBehind(clang::QualType type) {
     return behind(Fact::Shareable, type);
+  }
+  [[nodiscard]] bool frozenBehind(clang::QualType type) {
+    return behind(Fact::Frozen, type);
   }
   /// The class derived from that of `type` in this unit that keeps what a
   /// pointer to one names from being frozen, or shareable; null when the
@@ -532,10 +599,10 @@ public:
             failing(toShare ? Fact::Shareable : Fact::Sendable, type))
       return blocker(ast.getCanonicalTagType(kind), toShare);
     for (const clang::FieldDecl *field : record->fields()) {
-      if (toShare ? !(info.threads.contains(field) || sharedMember(*field) ||
-                      (info.locked.contains(field) &&
-                       sendableMember(field->getType())))
-                  : !sendable(field->getType()))
+      if (toShare
+              ? !(info.threads.contains(field) || sharedMember(*field) ||
+                  (info.locked.contains(field) && lockedSends(info, *field)))
+              : !sendable(field->getType()))
         return field;
     }
     return nullptr;
@@ -567,6 +634,64 @@ public:
       field = inner;
     }
     return field;
+  }
+
+  /// What in an object of a type is not safe to send or to share, for a note:
+  /// the member, of `in`, an object of which a `base` that the object leads to
+  /// may be (null: `in` is the class it names).
+  struct Reason {
+    const clang::CXXRecordDecl *base = nullptr;
+    const clang::CXXRecordDecl *in = nullptr;
+    const clang::FieldDecl *member = nullptr;
+    explicit operator bool() const { return member != nullptr; }
+  };
+  [[nodiscard]] Reason reasonIn(clang::QualType type, Fact which,
+                                unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || depth > 8 || fact(which, type))
+      return {};
+    if (isLibrary(*record)) {
+      const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      if (specialization == nullptr)
+        return {};
+      for (const clang::QualType argument : typeArguments(*specialization)) {
+        const Fact asked = !shared(record)               ? which
+                           : argument.isConstQualified() ? Fact::Frozen
+                                                         : Fact::Shareable;
+        if (shared(record) || apart(type))
+          if (const clang::CXXRecordDecl *unfit =
+                  fact(asked, argument) ? failing(asked, argument) : nullptr) {
+            Reason found =
+                reasonIn(ast.getCanonicalTagType(unfit), asked, depth + 1);
+            if (found.base == nullptr)
+              found.base = argument->getAsCXXRecordDecl();
+            return found;
+          }
+        if (const Reason found = reasonIn(argument, asked, depth + 1))
+          return found;
+      }
+      return {};
+    }
+    for (const clang::FieldDecl *field : record->fields()) {
+      const bool frozenField = which != Fact::Frozen || !field->isMutable();
+      if (frozenField ? fact(which, field->getType())
+                      : shareable(field->getType()))
+        continue;
+      if (const Reason found = reasonIn(field->getType(), which, depth + 1);
+          found && found.base != nullptr)
+        return found;
+      return {.base = nullptr, .in = record, .member = field};
+    }
+    for (const clang::CXXBaseSpecifier &base : record->bases())
+      if (const Reason found = reasonIn(base.getType(), which, depth + 1))
+        return found;
+    return {};
   }
 
   /// An object of `type` has a destructor to run: changing it can end a
@@ -3313,6 +3438,29 @@ public:
     return nullptr;
   }
 
+  /// RFC 0053, amendment 138: `method`, a library base's, gives an owner of the
+  /// object it is called on, whose class the base is of
+  /// (`std::enable_shared_from_this<T>`): it points at no place in it.
+  [[nodiscard]] static bool givesOwner(const clang::CXXMethodDecl &method) {
+    const auto *base = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+        method.getParent());
+    const auto *owner =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            method.getReturnType()->getAsCXXRecordDecl());
+    if (base == nullptr || owner == nullptr || !isLibrary(*base) ||
+        !isLibrary(*owner))
+      return false;
+    const llvm::SmallVector<clang::QualType, 4> of = typeArguments(*base);
+    const llvm::SmallVector<clang::QualType, 4> named = typeArguments(*owner);
+    if (of.size() != 1 || named.size() != 1 ||
+        of.front().getCanonicalType().getUnqualifiedType() !=
+            named.front().getCanonicalType().getUnqualifiedType())
+      return false;
+    const clang::CXXRecordDecl *self = of.front()->getAsCXXRecordDecl();
+    return self != nullptr && self->hasDefinition() &&
+           self->isDerivedFrom(base);
+  }
+
   /// The class derives from a library base that keeps a library pointer
   /// to it (`std::enable_shared_from_this`, whose member is a
   /// `std::weak_ptr` of the class): it can give a `weak_from_this()`.
@@ -3390,6 +3538,13 @@ public:
       nodeIterators(base.getType(), found, depth + 1, containers);
     for (const clang::FieldDecl *field : record->fields())
       nodeIterators(field->getType(), found, depth + 1, containers);
+  }
+
+  /// The iterators of a list or a tree of the library, which `type` is.
+  void listPositions(clang::QualType type, Iterators &found) const {
+    if (const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+        record != nullptr && isLibrary(*record))
+      nodeIterators(type, found);
   }
 
   /// Every borrow an object of `type` keeps is one of `iterators`.
@@ -3871,14 +4026,22 @@ public:
 
 private:
   const clang::ASTContext &ast;
-  enum class Fact : std::uint8_t {
-    Sendable,
-    SendableMember,
-    Shareable,
-    Frozen,
-    FrozenViews,
-    FrozenCalls
-  };
+  bool relying = false;
+  clang::SourceLocation relyingAt;
+  const clang::VarDecl *relyingInto = nullptr;
+  void noteRelied(llvm::ArrayRef<Leaned> on) {
+    for (const Leaned &each : on)
+      if (relyingInto != nullptr) {
+        auto &by = sentBy[relyingInto];
+        if (!llvm::is_contained(by, each))
+          by.push_back(each);
+      } else if (llvm::none_of(relied, [&](const Relied &one) {
+                   return one.on == each;
+                 })) {
+        relied.push_back({.on = each, .at = relyingAt});
+      }
+  }
+
   [[nodiscard]] static bool viewing(Fact which) {
     return which == Fact::FrozenViews || which == Fact::FrozenCalls;
   }
@@ -3888,7 +4051,8 @@ private:
   llvm::DenseMap<std::pair<const clang::Type *, unsigned>, bool> facts;
   llvm::DenseSet<std::pair<const clang::Type *, unsigned>> visiting;
   bool assumed = false;
-  llvm::DenseMap<const clang::CXXRecordDecl *, LockedClass> locks;
+  /// (Nodes: what is asked while one is read may add others.)
+  std::map<const clang::CXXRecordDecl *, LockedClass> locks;
 
   /// A question that holds of a class when it holds of something the class
   /// has (RFC 0053's D6 and D7): its settled answers, the classes being
@@ -3934,6 +4098,9 @@ private:
   }
 
   [[nodiscard]] bool fact(Fact which, clang::QualType type) {
+    if (relying && !collecting)
+      return collect([&] { return fact(which, type); });
+    const std::size_t before = pending.size();
     type = type.getCanonicalType().getUnqualifiedType();
     const std::pair<const clang::Type *, unsigned> key{
         type.getTypePtr(), static_cast<unsigned>(which)};
@@ -3948,6 +4115,8 @@ private:
     assumed = false;
     const bool result = compute(which, type);
     visiting.erase(key);
+    if (!result)
+      forgo(before);
     if (!result || !assumed || visiting.empty())
       facts[key] = result;
     assumed |= outer;
@@ -3956,10 +4125,55 @@ private:
 
   /// Amendment 27: `which` of what a pointer to `type` names: of the class,
   /// and of each class the unit derives from it, an object of which may be
-  /// there when it has virtual functions.
+  /// there when it has virtual functions. (Amendment 49: what is shareable is
+  /// changed through a `const` owner too, so that is asked of them where the
+  /// pointer is not one to `const`.)
   [[nodiscard]] bool behind(Fact which, clang::QualType type) {
-    return fact(which, type) && failing(which, type) == nullptr;
+    if (relying && !collecting)
+      return collect([&] { return behind(which, type); });
+    const std::size_t before = pending.size();
+    if (!fact(which, type))
+      return false;
+    const Fact asked = which == Fact::Frozen && !type.isConstQualified() &&
+                               fact(Fact::Shareable, type)
+                           ? Fact::Shareable
+                           : which;
+    if (failing(asked, type) != nullptr) {
+      forgo(before);
+      return false;
+    }
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (collecting && record != nullptr && record->hasDefinition() &&
+        derivable(*record->getDefinition()))
+      pending.push_back({asked, record->getCanonicalDecl()});
+    return true;
   }
+
+  /// Amendment 49: answers `question`, and notes what it leaned on if it holds.
+  [[nodiscard]] bool collect(llvm::function_ref<bool()> question) {
+    collecting = true;
+    pending.clear();
+    // (Answers that are kept do not say what they leaned on.)
+    auto kept = std::move(facts);
+    facts.clear();
+    const bool holds = question();
+    facts = std::move(kept);
+    collecting = false;
+    if (holds)
+      noteRelied(pending);
+    pending.clear();
+    return holds;
+  }
+  /// What a question that does not hold leaned on so far.
+  void forgo(std::size_t before) {
+    if (!collecting || pending.size() == before)
+      return;
+    pending.resize(before);
+    facts.clear();
+  }
+  bool collecting = false;
+  llvm::SmallVector<Leaned, 4> pending;
+
   [[nodiscard]] const clang::CXXRecordDecl *failing(Fact which,
                                                     clang::QualType type) {
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
@@ -3985,6 +4199,36 @@ private:
     return nullptr;
   }
 
+public:
+  /// Amendment 49: gives `each` the classes that the unit derives from one that
+  /// has `Leaned::which`, and that have not: what other units may lean on.
+  void forEachUnfit(
+      llvm::function_ref<void(Leaned, const clang::CXXRecordDecl &)> each) {
+    if (!derived.has_value()) {
+      derived.emplace();
+      Derived(*derived).TraverseDecl(ast.getTranslationUnitDecl());
+    }
+    llvm::SmallVector<const clang::CXXRecordDecl *, 16> bases;
+    for (const auto &[base, classes] : *derived)
+      if (base->hasDefinition() && derivable(*base->getDefinition()) &&
+          base->isExternallyVisible())
+        bases.push_back(base);
+    llvm::sort(bases, [&](const auto *a, const auto *b) {
+      return ast.getSourceManager().isBeforeInTranslationUnit(a->getLocation(),
+                                                              b->getLocation());
+    });
+    for (const clang::CXXRecordDecl *base : bases)
+      for (const Fact which :
+           {Fact::Sendable, Fact::SendableMember, Fact::Shareable, Fact::Frozen,
+            Fact::FrozenViews, Fact::FrozenCalls}) {
+        const clang::QualType type = ast.getCanonicalTagType(base);
+        if (fact(which, type))
+          if (const clang::CXXRecordDecl *unfit = failing(which, type))
+            each({which, base}, *unfit);
+      }
+  }
+
+private:
   using DerivedClasses =
       llvm::DenseMap<const clang::CXXRecordDecl *,
                      llvm::SmallVector<const clang::CXXRecordDecl *, 2>>;
@@ -4018,6 +4262,9 @@ private:
   [[nodiscard]] bool compute(Fact which, clang::QualType type) {
     const bool sends = which == Fact::Sendable || which == Fact::SendableMember;
     const bool freezes = which == Fact::Frozen || viewing(which);
+    if (which == Fact::SendableMember && besideList != nullptr &&
+        besideList->contains(type.getTypePtr()))
+      return true;
     if (const clang::ArrayType *array = ast.getAsArrayType(type))
       return fact(which, array->getElementType());
     if (type->isFunctionType())
@@ -4072,10 +4319,32 @@ private:
                         }) &&
            llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
              return info.threads.contains(field) || sharedMember(*field) ||
-                    (info.locked.contains(field) &&
-                     sendableMember(field->getType()));
+                    (info.locked.contains(field) && lockedSends(info, *field));
            });
   }
+
+  /// What the lock guards in `field` may go from the thread that has the lock
+  /// to the next. RFC 0046, amendment 50: the iterators of a list or a tree
+  /// that the same lock guards may too (the map beside the list of a cache).
+  [[nodiscard]] bool lockedSends(const LockedClass &info,
+                                 const clang::FieldDecl &field) {
+    if (sendableMember(field.getType()))
+      return true;
+    Iterators iterators;
+    for (const clang::FieldDecl *beside : info.locked)
+      if (beside != &field)
+        listPositions(beside->getType(), iterators);
+    if (iterators.empty())
+      return false;
+    auto kept = std::move(facts);
+    facts.clear();
+    const Iterators *outer = std::exchange(besideList, &iterators);
+    const bool sends = fact(Fact::SendableMember, field.getType());
+    besideList = outer;
+    facts = std::move(kept);
+    return sends;
+  }
+  const Iterators *besideList = nullptr;
 
   /// RFC 0046 amendment 38: a library class that nothing in the unit has made
   /// yet (the pairs of a map that is only a member of a class) and whose
@@ -4161,15 +4430,16 @@ private:
       if (arguments.empty())
         return false;
       const clang::QualType pointee = arguments.front();
-      return behind(Fact::Shareable, pointee) ||
-             (pointee.isConstQualified() &&
-              behind(freezes ? which : Fact::Frozen, pointee));
+      return (pointee.isConstQualified() &&
+              behind(freezes ? which : Fact::Frozen, pointee)) ||
+             behind(Fact::Shareable, pointee);
     }
     if (apart(type) && !arguments.empty())
       return behind(which, arguments.front()) && all(which);
     if (threadClass(type))
       return true;
-    if (viewClass(&record) && !viewing(which))
+    if (viewClass(&record) && !viewing(which) &&
+        (besideList == nullptr || !keepsOnly(type, *besideList)))
       return false;
     if (erased(type)) {
       // A `const` path to a future waits for its result or reads it, and

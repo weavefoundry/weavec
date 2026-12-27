@@ -377,7 +377,9 @@ public:
                                         std::pair('M', &unit.memberReads),
                                         std::pair('L', &unit.sharedStructs),
                                         std::pair('A', &unit.assumedStructs),
-                                        std::pair('B', &unit.unsharedStructs)})
+                                        std::pair('B', &unit.unsharedStructs),
+                                        std::pair('P', &unit.reliedClasses),
+                                        std::pair('Q', &unit.unfitClasses)})
       for (const SafeUnit::ThreadMember &each : *members)
         add({.kind = kind,
              .name = each.key,
@@ -1101,6 +1103,10 @@ static void checkThreadMembers(const std::vector<Records> &each,
                                llvm::ArrayRef<llvm::StringRef> names,
                                DefinitionsCompared &found,
                                std::vector<LinkError> &errors);
+static void checkDerivedClasses(const std::vector<Records> &each,
+                                llvm::ArrayRef<llvm::StringRef> names,
+                                DefinitionsCompared &found,
+                                std::vector<LinkError> &errors);
 static void compareEntry(
     const Recorded &entry, llvm::ArrayRef<const Recorded *> seen,
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
@@ -1438,6 +1444,7 @@ static DefinitionsCompared compareRecords(std::vector<Records> &each,
     }
   checkThreadUses(each, names, found, errors);
   checkThreadMembers(each, names, found, errors);
+  checkDerivedClasses(each, names, found, errors);
   return found;
 }
 
@@ -1519,6 +1526,42 @@ static void checkThreadMembers(const std::vector<Records> &each,
          .input = names[other.from].str()});
     errors.push_back(std::move(error));
   }
+}
+
+/// RFC 0046, amendment 49: a class of one unit derived from one whose objects
+/// another gives to threads.
+static void checkDerivedClasses(const std::vector<Records> &each,
+                                llvm::ArrayRef<llvm::StringRef> names,
+                                DefinitionsCompared &found,
+                                std::vector<LinkError> &errors) {
+  std::map<std::string, const Recorded *> relied;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (entry.kind == 'P')
+        relied.try_emplace(entry.text(entry.name).str(), &entry);
+  if (relied.empty())
+    return;
+  llvm::StringSet<> said;
+  for (const Records &one : each)
+    for (const Recorded &unfit : one.entries) {
+      if (unfit.kind != 'Q')
+        continue;
+      const auto use = relied.find(unfit.text(unfit.name).str());
+      if (use == relied.end() || !said.insert(unfit.text(unfit.users)).second)
+        continue;
+      const Recorded &shares = *use->second;
+      ++found.mismatches;
+      errors.push_back(
+          {.rule = shares.text(shares.users).str(),
+           .input = names[shares.from].str(),
+           .message = unfit.text(unfit.users).str(),
+           .notes = {{.place = shares.text(shares.place).str(),
+                      .message = shares.text(shares.description).str(),
+                      .input = names[shares.from].str()},
+                     {.place = unfit.text(unfit.place).str(),
+                      .message = unfit.text(unfit.description).str(),
+                      .input = names[unfit.from].str()}}});
+    }
 }
 
 /// RFC 0067 §7: the globals that a thread of one unit reaches through the

@@ -2181,6 +2181,29 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      took `v[0]` to be in `a` as well. The same with `*optional`. It is in the
      array, as an element of a vector is in the vector, and `v[0]->append`
      changes what the array was given. Test `test/Safe/cxx-pointer-arrays.cpp`.
+137. **Two members of a member (§5).** (2026-12-27) `for (auto &job :
+     state_.jobs) state_.graph.add(job)` was `stale-borrow`: a place in an
+     object knew one member below its root, so both were in `state_`. A place
+     now has a second, for a member that lies in the object's own bytes, and two
+     places with different ones are apart. A change of `state_` as a whole, by
+     an assignment, a move or a function whose body does not say what it
+     changes, still ends both. Test
+     `test/Safe/cxx-members-of-members.cpp`.
+138. **An owner made from `this` (§5).** (2026-12-27) `weak_from_this()` and
+     `shared_from_this()` of `std::enable_shared_from_this` give an owner of the
+     object, which is no place in it. Their result was a borrow of the object,
+     and `state_.owner = weak_from_this()` was an `escape`. It holds
+     what the object holds. Test `test/Safe/cxx-weak-from-this.cpp`.
+139. **What an object does not keep (§7).** (2026-12-27) `client.wait(id,
+     [&](int) { … })`, where `wait` takes a `const std::function<void(int)> &`
+     and `Client` keeps no callable and nothing that could hide one, left
+     `client` with a borrow of the lambda, and the next use of it was
+     `stale-borrow`. A function that can only call what it is given gets what
+     the call returns and what it stores through its parameters: if those are
+     numbers, or nothing, the object keeps nothing. And the position that
+     `entries_.erase(first)` is given is one the container has: nothing is
+     stored there. Tests `test/Safe/cxx-lent-callbacks.cpp`,
+     `cxx-erase-callables.cpp`.
 
 ## Measured gates
 

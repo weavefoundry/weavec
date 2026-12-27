@@ -1546,6 +1546,47 @@ building it and from what the gates found. They override the body.
     calls a function of another file: what its body does is no matter to the
     table if no caller gets a view from it. Test
     `test/Safe/cxx-constant-tables.cpp`.
+49. **Classes that other files derive (§2, §3).** (2026-12-27) An object behind
+    a `std::shared_ptr<Handler>`, a `std::unique_ptr<Task>` or a reference to a
+    class that can be derived from may be of a derived class, and a file sees
+    only its own. A derived class with an unguarded member, defined in another
+    file, crossed with no error. Each unit now records the classes whose fitness
+    its answers rested on (`P`: which class, whether sent, shared or read as
+    `const`, and where), and of its own classes those that are not fit (`Q`: the
+    class, each class of the program it is derived from, and the member that is
+    the cause). The link compares them, and `weavec check` does: `thread-share`
+    or `thread-send`, at the place that rests on it, with a note at the member.
+    A file is noted only where an object crosses: a question that a rule asks
+    for another reason notes nothing. A class of a unit that is not safe is
+    recorded by nothing, and is Z-A1's trust, as is one in a library that is
+    loaded later.
+    Test `test/Driver/threads-derived.cpp`.
+50. **A list and its iterators under one lock (§6).** (2026-12-27) A cache by
+    order of use has a `std::list` and a map of iterators into it beside one
+    `std::mutex`. The map was not sendable, since an iterator leads to what it
+    does not own, so the class was not shareable. The iterators of a list or a
+    tree of the library that is itself a member the lock guards now count as
+    part of what the lock guards, in a member that keeps no other borrow. Three
+    rules keep that true. An iterator stored in such a member comes from the
+    list beside it, under the lock (`thread-share`, or `escape` for a
+    parameter's). One that is read from such a member under a guard ends with
+    the guard, as a reference into the member does. And the list keeps its
+    elements while such a member exists: moving, exchanging or splicing them
+    into another list, and giving the list to a function that may, is
+    `lock-held`, for the other list has another lock or none. Iterators of a
+    `std::vector` are not taken: they end when it grows.
+    Test `test/Safe/cxx-locked-positions.cpp`.
+51. **What is the cause (notes).** (2026-12-27) The note of a type that is not
+    safe to share named the member of the class that was shared, and told a
+    class with a lock to have one. It now follows the type to the member that is
+    the cause, through pointers and to a derived class, and says what is wrong
+    with it: "'handlers_' leads to 'Handler', from which 'Lambda' is derived,
+    and two threads may call 'f_' of 'Lambda' at once". A function that takes a
+    lock is not told to share a `weavec::cell`, which is for one thread, but to
+    put the value and its mutex in one class. In a constant table (amendment 48)
+    a `std::function` made from a lambda that captures nothing leaves nothing
+    that threads could change, whatever its parameters are.
+    Tests `test/Safe/cxx-thread-reasons.cpp`, `cxx-constant-lambdas.cpp`.
 
 ## Measured gates
 

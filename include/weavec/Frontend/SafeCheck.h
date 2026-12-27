@@ -872,6 +872,11 @@ struct SafeUnit {
   /// that are not safe to share.
   std::vector<ThreadMember> assumedStructs;
   std::vector<ThreadMember> unsharedStructs;
+  /// RFC 0046, amendment 49: the C++ classes whose derived classes the unit
+  /// took to be safe to send to a thread or to share (`subject`: the rule), and
+  /// those that it derives from one and that are not.
+  std::vector<ThreadMember> reliedClasses;
+  std::vector<ThreadMember> unfitClasses;
   /// §7: what safe code asks when it runs: that no other thread does, where it
   /// changes a global that threads read (`changed`), or uses one that a lock
   /// guards without it. By the index of an `__weavec.alone` mark; `alone`, the
