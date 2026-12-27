@@ -505,10 +505,12 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
   /* Section 2.1 (d): a plain scalar views bytes where no pointer is; over a
    * plain object, whole elements to the end. Amendment 24: so does any plain
    * type over an array of bytes, which a program divides among objects (an
-   * arena). */
+   * arena). Amendment 42: and a plain struct of a system header, which the
+   * system's calls read as another (`struct sockaddr`). */
   if ((target->flags & WeavecRtLayoutPlain) != 0 &&
       (object->flags & WeavecRtLayoutPlain) != 0 &&
-      ((target->flags & WeavecRtLayoutScalar) != 0 ||
+      (((target->flags | object->flags) & WeavecRtLayoutSystem) != 0 ||
+       (target->flags & WeavecRtLayoutScalar) != 0 ||
        ((object->flags & WeavecRtLayoutScalar) != 0 && object->size == 1))) {
     if (target->size != 0)
       *run = (limit - start) / target->size * target->size;

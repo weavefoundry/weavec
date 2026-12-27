@@ -634,6 +634,24 @@ override the body.
     `/dev/hugepages`); a sweep that cannot read every root (on Linux,
     `/proc/self/maps`; on Darwin, the walk of the address space ends early)
     recycles nothing, as one that cannot stop every thread does (A7).
+11. **A stop interrupts no wait (§3.4).** `SA_RESTART` restarts `read` and
+    `sem_wait`, but the kernel ends `poll`, `select`, `epoll_wait`,
+    `nanosleep`, `sem_timedwait`, `pause`, and a `recv` with a timeout with
+    `EINTR` whenever a handler runs, and a server whose code never expected a
+    signal dropped connections under load (tinyproxy: 96 to 216 of 480 requests
+    failed). Before it stops a thread, the sweeper reads
+    `/proc/self/task/<tid>/syscall`, which says what the thread waits in and
+    with which arguments; the handler, when the interrupted code is at that
+    place with `-EINTR`, goes on with the wait itself once the sweep is over,
+    and gives its result in place of `EINTR`. It waits for what is left of the
+    time, where the kernel or the arguments say it, and at most once more for
+    the whole of it where nothing does (`poll`, `usleep`). The program's
+    signals are unblocked for the wait (by `ppoll` and the like, in one step):
+    one that arrived meanwhile ends it with `EINTR`, as it would have, and so
+    does `pthread_cancel`. Where `/proc` cannot be read, or the thread began to
+    wait after the sweeper looked, the number of the call is read from the
+    instruction before on x86-64, and `EINTR` stays on arm64. Test
+    `test/Guards/sweep-waits.c`.
 
 ## Measured gates
 

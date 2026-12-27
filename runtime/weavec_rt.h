@@ -278,7 +278,9 @@ enum {
   WeavecRtLayoutBytesWritten = 8,
   /* RFC 0054 amendment 39: a type that the unit does not define: `identity`
    * has its name's half alone, and its size is not known. */
-  WeavecRtLayoutNamed = 16
+  WeavecRtLayoutNamed = 16,
+  /* RFC 0054 amendment 42: a struct of a system header. */
+  WeavecRtLayoutSystem = 32
 };
 /* A part inside a union; a pointer (or `bool`) of the type's own bytes,
  * which a view of the bytes as a scalar must not cover: its identity is
