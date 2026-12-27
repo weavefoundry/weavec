@@ -1264,6 +1264,9 @@ struct RootCount {
 /// A null pointer's accesses below this fault (RFC 0037 §6).
 constexpr std::uint64_t NullPage = 4096;
 
+/// The steps that are looked through from a pointer to its root.
+constexpr std::size_t MaxSteps = 32;
+
 class SafeBounds {
 public:
   SafeBounds(ModuleContext &module, llvm::Function &function)
@@ -1458,6 +1461,8 @@ private:
   /// The question's record, by the low bound of its answer: a failed
   /// comparison names it.
   llvm::DenseMap<const llvm::Value *, llvm::Constant *> questionOf;
+  /// Amendment 64: the size of the elements it was asked for, by the same.
+  llvm::DenseMap<const llvm::Value *, std::uint64_t> foundElements;
   /// The pointers given the bounds of the one object they are believed to
   /// point to (singleBounds): not bounds a callee is passed (§6).
   llvm::DenseSet<const llvm::Value *> singles;
@@ -1871,7 +1876,8 @@ private:
       }
       if (auto *phi = llvm::dyn_cast<llvm::PHINode>(value)) {
         // RFC 0056: a pointer stepped in a loop has its one root's bound,
-        // which a failed comparison names.
+        // which a failed comparison names, and which its elements are
+        // compared with (amendment 64).
         if (llvm::Value *only = onlyRoot(phi))
           return known[value] = boundsOf(only);
         llvm::IRBuilder<> builder(phi);
@@ -2957,6 +2963,69 @@ private:
     return array;
   }
 
+  /// An element of an array: `offset` bytes from `from`.
+  struct WholeElement {
+    llvm::Value *from = nullptr;
+    std::int64_t offset = 0;
+    std::uint64_t size = 0;
+  };
+
+  /// RFC 0056 amendment 64: the element that `width` bytes at `pointer` lie
+  /// in, where the pointer steps by whole elements from the root that `low`
+  /// is the low bound of: what is asked of one member of `b[i]` is then what
+  /// is asked of the next. None for the object at the root itself, whose
+  /// block may be shorter than its type.
+  std::optional<WholeElement> elementAt(llvm::Value *pointer,
+                                        std::uint64_t width,
+                                        const llvm::Value *low) const {
+    const bool counted = counts.contains(low);
+    const std::uint64_t size =
+        counted ? counts.lookup(low).elementSize : foundElements.lookup(low);
+    if (width == 0 || size <= width ||
+        size > std::numeric_limits<std::int32_t>::max())
+      return std::nullopt;
+    const auto each = static_cast<std::int64_t>(size);
+    llvm::APInt constant(64, 0);
+    llvm::Value *from = pointer->stripAndAccumulateConstantOffsets(
+        module.layout, constant, /*AllowNonInbounds=*/true);
+    const std::int64_t offset = constant.getSExtValue();
+    const std::int64_t inside = ((offset % each) + each) % each;
+    if (static_cast<std::uint64_t>(inside) + width > size)
+      return std::nullopt;
+    const auto isRoot = [&](const llvm::Value *value) {
+      return counted
+                 ? value == low
+                 : foundRoots.contains(value) && known.lookup(value).lo == low;
+    };
+    if (isRoot(from) && offset == inside)
+      return std::nullopt;
+    llvm::SmallVector<const llvm::Value *, 8> work{from};
+    llvm::SmallPtrSet<const llvm::Value *, 8> seen{from};
+    while (!work.empty()) {
+      const llvm::Value *next = work.pop_back_val();
+      if (isRoot(next))
+        continue;
+      if (const auto *step = llvm::dyn_cast<llvm::GEPOperator>(next)) {
+        llvm::SmallMapVector<llvm::Value *, llvm::APInt, 4> variable;
+        llvm::APInt fixed(64, 0);
+        if (!step->collectOffset(module.layout, 64, variable, fixed) ||
+            fixed.srem(each) != 0 ||
+            llvm::any_of(variable, [&](const auto &one) {
+              return one.second.srem(each) != 0;
+            }))
+          return std::nullopt;
+      } else if (!llvm::isa<llvm::PHINode, llvm::SelectInst>(next)) {
+        return std::nullopt;
+      }
+      for (const llvm::Value *base : derivedFrom(next))
+        if (seen.insert(base).second)
+          work.push_back(base);
+      if (seen.size() > MaxSteps)
+        return std::nullopt;
+    }
+    return WholeElement{.from = from, .offset = offset - inside, .size = size};
+  }
+
   /// The condition that `bytes` bytes at `pointer` do not lie inside
   /// `bounds`, before `before`; null when they statically do. RFC 0042 §4,
   /// §7: in a typed function an access at a constant offset from a root of
@@ -3027,6 +3096,15 @@ private:
       llvm::Value *lo = builder.CreatePtrToInt(bounds.lo, module.i64);
       llvm::Value *size =
           builder.CreateSub(builder.CreatePtrToInt(bounds.hi, module.i64), lo);
+      if (const auto element = elementAt(pointer, w, bounds.lo))
+        return builder.CreateICmpUGE(
+            builder.CreateAdd(
+                builder.CreateSub(
+                    builder.CreatePtrToInt(element->from, module.i64), lo),
+                llvm::ConstantInt::getSigned(module.i64, element->offset)),
+            builder.CreateBinaryIntrinsic(
+                llvm::Intrinsic::usub_sat, size,
+                llvm::ConstantInt::get(module.i64, element->size - 1)));
       llvm::Value *at =
           builder.CreateSub(builder.CreatePtrToInt(pointer, module.i64), lo);
       // No bytes (a null `_OR_NULL` argument, an empty range) lie inside
@@ -3593,8 +3671,8 @@ private:
            !restates(gep) && !steps(gep, first->second.bytes);
   }
 
-  /// The one root whose bound was found that `value`, a phi, derives from
-  /// by steps alone (through phis, selects and arithmetic); null when it
+  /// The one root whose bound was found or counted that `value`, a phi, derives
+  /// from by steps alone (through phis, selects and arithmetic); null when it
   /// has another root, or a member of the root's first object, or where a
   /// path that leaves `value` undefined does not pass the root.
   llvm::Value *onlyRoot(llvm::PHINode *value) {
@@ -3609,7 +3687,10 @@ private:
         continue;
       }
       if (next != value && isRoot(next)) {
-        if (!foundRoots.contains(next) || (root != nullptr && root != next))
+        if (root != nullptr && root != next)
+          return nullptr;
+        if (!foundRoots.contains(next) &&
+            (boundsOf(next).lo != next || !counts.contains(next)))
           return nullptr;
         root = next;
         continue;
@@ -3944,6 +4025,9 @@ private:
     Bounds bounds{.lo = question.answer[1], .hi = question.answer[3]};
     questions.push_back(std::move(question));
     questionOf[bounds.lo] = record;
+    if (const auto asked = safe.layouts.find(arrival.layout);
+        asked != safe.layouts.end())
+      foundElements[bounds.lo] = asked->second.size;
     llvm::OptimizationRemark remark("weavec-safe", "FoundBound", where,
                                     at->getParent());
     remark << "the bound of '" << arrival.text << "' is found when '"

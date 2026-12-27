@@ -1403,6 +1403,20 @@ building it and from what S0 and the gates found. They override the body.
     correct hash table stopped with `pointer-out-of-bounds`. A pointer stored in
     a local first was not affected. The read is now asked about as any other.
     Test `test/Guards/found-bounds-owned-element.c`.
+64. **An element of an array of structs is asked about once.** `b[i].x + b[i].y`
+    compared each member with the bound: the end was that of the bytes read, so
+    no comparison said anything of the next, and a loop over an array of structs
+    had as many as it read members. Where the pointer is a whole number of
+    elements from its root (`b[i]`, `b[1]`, a pointer that a loop steps), what
+    is compared is now the element, `sizeof *b` bytes from its start, whichever
+    member is read. The answers of the records are whole elements, and so is
+    what a declared count gives, so that this stops where the comparison of the
+    bytes did. It is stricter only where an array ends within an element: a
+    struct read from the last bytes of a buffer that has no room for it. The
+    object at the root itself is compared as before, for a block may be shorter
+    than its struct (`malloc(offsetof(struct text, bytes) + n)`). A simulation
+    of five bodies took 1.45 times as long as Clang's, and takes 1.03. Tests
+    `test/Guards/ir-whole-elements.c`, `whole-elements.c`.
 
 ## Measured gates
 
