@@ -2316,14 +2316,22 @@ private:
             .into = given};
   }
 
+  /// The place that the block of `state` was stored in too, which no
+  /// declaration says owns: it does (`n->next = head; head = n;`).
+  [[nodiscard]] static std::optional<Want> storedWant(const OwnerState &state) {
+    const auto *stored =
+        llvm::dyn_cast_or_null<clang::BinaryOperator>(state.copied);
+    if (stored == nullptr || stored->getOpcode() != clang::BO_Assign)
+      return std::nullopt;
+    return ownedWant(stored->getLHS());
+  }
+
   /// RFC 0061 §2, §3: what the block of `place`, which is never released,
   /// needs: the place it was stored in is an owner (`copied`), or the last
   /// call that could change it (`since`) releases it.
   [[nodiscard]] Want leakWant(const OwnerState &state, const Place &place) {
-    if (const auto *stored =
-            llvm::dyn_cast_or_null<clang::BinaryOperator>(state.copied);
-        stored != nullptr && stored->getOpcode() == clang::BO_Assign)
-      return ownedWant(stored->getLHS());
+    if (std::optional<Want> stored = storedWant(state))
+      return *std::move(stored);
     // (No fix: the declaration this contradicts, if one says it owns.)
     Want wanted{.kind = Want::Kind::Drops, .subjects = {place.root}};
     const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
@@ -8114,6 +8122,8 @@ private:
         wanted = keptWant(located, state, at);
       if (!wanted)
         wanted = againFilled(located, state, at);
+      if (!wanted && maybe)
+        wanted = storedWant(state);
       // (No fix: a release that was written for it may be what is wrong.)
       if (!wanted)
         wanted = Want{.kind = Want::Kind::Subject,
@@ -14978,6 +14988,8 @@ private:
     } else if (assign != nullptr && state.bits != StatePending) {
       wanted = emptyWant(at, by);
     }
+    if (!wanted)
+      wanted = storedWant(state);
     if (!wanted)
       wanted = emptyStop(state, place, at);
     // RFC 0061 amendment 19: `value_array_free(&c->constants);`, and then

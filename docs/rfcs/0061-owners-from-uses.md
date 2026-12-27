@@ -599,6 +599,13 @@ written by hand.
     includes itself. The fixer also took a line of source that a message quotes
     for an error of the compiler if it had `error: ` in it. Test
     `test/Driver/safe-fix-include-header.c`.
+43. **Lists built where they are used.** In a function that makes the nodes of a
+    list and frees them, no node is given to a function, and nothing said that
+    `next` owns: the error was that `head` may be used after it was moved, or is
+    assigned over, and carried no fix. When the block that the error is about
+    was also stored in a place that no declaration says owns (`made->next =
+    head; head = made;`, `tail->next = made;`), the fix is `WEAVEC_OWNED` on
+    that place's declaration. Test `test/Convert/lists-in-one-function.c`.
 
 ## Measured gates
 

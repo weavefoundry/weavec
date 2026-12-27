@@ -649,8 +649,10 @@ override the body.
     signals are unblocked for the wait (by `ppoll` and the like, in one step):
     one that arrived meanwhile ends it with `EINTR`, as it would have, and so
     does `pthread_cancel`. Where `/proc` cannot be read, or the thread began to
-    wait after the sweeper looked, the number of the call is read from the
-    instruction before on x86-64, and `EINTR` stays on arm64. Test
+    wait after the sweeper looked, the registers have all but one word of the
+    call: its number on x86-64, which the instruction before says, and its first
+    argument on arm64, which one of the few instructions before moved there from
+    a register that has it still. In code that does neither `EINTR` stays. Test
     `test/Guards/sweep-waits.c`.
 
 ## Measured gates

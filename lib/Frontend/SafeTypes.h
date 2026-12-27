@@ -291,6 +291,10 @@ public:
   bool walked = false;
 
   [[nodiscard]] bool seen(const clang::Expr *node) const;
+  /// Whether `node` reads an element marked by `takes`.
+  [[nodiscard]] bool readsTaken(const clang::Expr *node) const {
+    return takenReads.contains(node);
+  }
   /// The classes some class the unit has parsed derives from (canonical).
   const llvm::DenseSet<const clang::CXXRecordDecl *> &bases();
   void add(clang::Expr *node, clang::Expr *original, clang::Expr *replacement);
@@ -410,6 +414,8 @@ private:
   llvm::DenseMap<const clang::BinaryOperator *, std::size_t> giving;
   /// The same of `SafeUnit::takenElements`.
   llvm::DenseMap<const clang::Expr *, std::size_t> taking;
+  /// The reads of those elements.
+  llvm::DenseSet<const clang::Expr *> takenReads;
   /// The same of `SafeUnit::aloneUses`.
   llvm::DenseMap<const clang::DeclRefExpr *, std::size_t> globalNames;
   /// The same of `SafeUnit::lentParts`: a call, and which argument.

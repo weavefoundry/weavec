@@ -122,3 +122,6 @@ These come with the next version. The pages they changed say so. To use them now
 - **A header that C and C++ files share** may take a pointer to a function with no parameters. The link said that its two declarations differ.
 - **An annotation where it says nothing** is an error: after a function's parameters (`int f(struct n **out) WEAVEC_OWNED_IF(return == 0);`), or on a number.
 - **A `die` that does not say `_Noreturn`** is known not to return, in the file that defines it. For other files, `weavec fix` declares it.
+- **Hash tables that own their keys** no longer stop at `memcmp(slots[i].key, key, n)`. The bound of an owner read from an array element was taken for one byte.
+- **Arrays of rows** may be allocated: `double (*rows)[W] = malloc(H * sizeof *rows)`.
+- **`weavec fix` finds the owner of a list** that one function builds, walks and frees.

@@ -1396,6 +1396,13 @@ building it and from what S0 and the gates found. They override the body.
     (`WeavecRtQuestionString`) is gone. Other types keep one object: declare the
     bound of a pointer to `int` that such callers give. Test
     `test/Guards/plain-callers.c`.
+63. **An element that owns is an arrival too.** `memcmp(slots[i].key, …)`, where
+    `key` is an owner, reads an element that the call may take (RFC 0043
+    amendment 136), which has a mark of its own. The read was therefore not
+    marked as an arrival, and the pointer was believed to point to one `char`: a
+    correct hash table stopped with `pointer-out-of-bounds`. A pointer stored in
+    a local first was not affected. The read is now asked about as any other.
+    Test `test/Guards/found-bounds-owned-element.c`.
 
 ## Measured gates
 

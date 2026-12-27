@@ -1076,6 +1076,13 @@ building it and from what the gates found. They override the body.
     `malloc(length + 1)` takes from. `asprintf`, `getline` and `wcsdup` stay
     untyped. Tests `test/Guards/ir-pools-strings.c`, `rt_test`
     `typed-strings`.
+24. **An array of rows is allocated as any array is (§2).** `double (*rows)[W] =
+    malloc(H * sizeof *rows)` and `malloc(sizeof(double[H][W]))` were
+    `pointer-cast`: the size named `double`, by the first sentence of §2, and
+    the pointer an array of them. Both sides are now read by the element of the
+    arrays they name. The block's bound is what was asked for, an index in a row
+    is compared with the row, and one of the row with the block. Tests
+    `test/Safe/rows-allocated.c`, `test/Guards/rows-allocated.c`.
 
 ## Measured gates
 

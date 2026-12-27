@@ -2037,6 +2037,7 @@ void TypeMarks::takes(clang::Expr *value) {
              .second)
       return;
     add(cast, place, wrap(TakenMarker, place, unit.takenElements.size()));
+    takenReads.insert(cast);
     unit.takenElements.push_back(
         {.size = static_cast<std::uint64_t>(
              ast.getTypeSizeInChars(type).getQuantity())});
@@ -2933,7 +2934,10 @@ public:
           }
     for (clang::Stmt *&child : statement->children()) {
       const auto *expression = llvm::dyn_cast_or_null<clang::Expr>(child);
-      if (expression == nullptr || marks.seen(expression))
+      // (The read of an element that may be taken is marked inside: the
+      // pointer it gives arrives as any other.)
+      if (expression == nullptr ||
+          (marks.seen(expression) && !marks.readsTaken(expression)))
         continue;
       if (!tailCalls.contains(expression) && arrives(*expression)) {
         marks.arrive(&child, expression->getType()->getPointeeType(),

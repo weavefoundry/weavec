@@ -1186,6 +1186,43 @@ typedef greg_t WaitRegister;
 typedef unsigned long long WaitRegister;
 #endif
 
+#if defined(__aarch64__)
+/* The first argument of the call at `code`, whose register has the result now:
+ * glibc keeps it in a register that calls preserve while it asks how the thread
+ * may be canceled, and moves it just before the call. Zero if it is not there:
+ * no wait has a first argument that is zero, but by its own choice. */
+static int firstArgument(const ucontext_t *uc, const uint32_t *code,
+                         uintptr_t *value) {
+  uint32_t written = 0; /* (Those that the instructions passed assign.) */
+  int i;
+  for (i = 1; i <= 8; ++i) {
+    const uint32_t each = code[-i];
+    const unsigned into = each & 31U;
+    if (into != 0) {
+      /* Only a move or an address into the registers of other arguments. */
+      if (into > 8 || ((each & 0x1c000000U) != 0x10000000U &&
+                       (each & 0x0e000000U) != 0x0a000000U))
+        return 0;
+      written |= 1U << into;
+      continue;
+    }
+    if ((each & 0xffe0ffffU) == 0xaa0003e0U) { /* mov x0, xN */
+      const unsigned from = each >> 16 & 31U;
+      if (from > 28 || (from < 19 && (from == 0 || (written >> from & 1U) != 0)))
+        return 0;
+      *value = (uintptr_t)uc->uc_mcontext.regs[from];
+      return 1;
+    }
+    if ((each & 0xffe0001fU) == 0xd2800000U) { /* mov x0, #n */
+      *value = each >> 5 & 0xffffU;
+      return 1;
+    }
+    return 0;
+  }
+  return 0;
+}
+#endif
+
 /* Goes on with the wait that the handler interrupted, if it did one; `call` is
  * what the sweeper saw the thread wait in. */
 static void goOn(ucontext_t *uc, WaitCall *call) {
@@ -1201,12 +1238,16 @@ static void goOn(ucontext_t *uc, WaitCall *call) {
   if (call->pc != pc || call->sp != (uintptr_t)WEAVEC_RT_WAIT_SP(uc)) {
 #if defined(__x86_64__)
     /* It began to wait after the sweeper looked: only the number is gone from
-     * the registers, and it is in the instruction before: mov $7, %eax. */
+     * the registers, and it is in the instruction before: mov $7, %eax, or
+     * xor %eax, %eax, for read. */
     const unsigned char *const code = (const unsigned char *)pc;
-    int number;
-    if (code[-1] != 0x05 || code[-2] != 0x0f || code[-7] != 0xb8)
+    int number = SYS_read;
+    if (code[-1] != 0x05 || code[-2] != 0x0f)
       return;
-    memcpy(&number, code - 6, sizeof number);
+    if (code[-7] == 0xb8)
+      memcpy(&number, code - 6, sizeof number);
+    else if (code[-3] != 0xc0 || (code[-4] != 0x31 && code[-4] != 0x33))
+      return;
     call->number = number;
     call->arguments[0] = (uintptr_t)uc->uc_mcontext.gregs[REG_RDI];
     call->arguments[1] = (uintptr_t)uc->uc_mcontext.gregs[REG_RSI];
@@ -1215,7 +1256,15 @@ static void goOn(ucontext_t *uc, WaitCall *call) {
     call->arguments[4] = (uintptr_t)uc->uc_mcontext.gregs[REG_R8];
     call->arguments[5] = (uintptr_t)uc->uc_mcontext.gregs[REG_R9];
 #else
-    return;
+    /* The same, and only the first argument is gone from the registers. */
+    const uint32_t *const code = (const uint32_t *)pc;
+    int i;
+    if (code[-1] != 0xd4000001U || /* svc #0 */
+        !firstArgument(uc, code - 1, &call->arguments[0]))
+      return;
+    call->number = (long)uc->uc_mcontext.regs[8];
+    for (i = 1; i < 6; ++i)
+      call->arguments[i] = (uintptr_t)uc->uc_mcontext.regs[i];
 #endif
   }
   memcpy(&mask, &uc->uc_sigmask, sizeof mask);

@@ -5347,12 +5347,10 @@ private:
       }
     clang::QualType sized =
         clang::infer_alloc::inferPossibleType(call, ast, &cast);
-    // (`sizeof(T[n])` sizes `T`s.)
-    while (!sized.isNull())
-      if (const clang::ArrayType *array = ast.getAsArrayType(sized))
-        sized = array->getElementType();
-      else
-        break;
+    // (`sizeof(T[n])` sizes `T`s, and `T (*rows)[n]` points to `T`s.)
+    sized = sized.isNull() ? sized : ast.getBaseElementType(sized);
+    const clang::QualType pointer = ast.getPointerType(to);
+    to = ast.getBaseElementType(to);
     if (sized.isNull() || sized->isVoidType() ||
         clang::ASTContext::hasSameUnqualifiedType(sized, to) ||
         // (`const char **p = calloc(n, sizeof(char *))`.)
@@ -5361,8 +5359,8 @@ private:
       return;
     report(cast.getExprLoc(), rule::PointerCast,
            "converting an allocation sized by '" + sized.getAsString() +
-               "' to '" + to.getAsString() +
-               " *': its block is reused for a '" + sized.getAsString() + "'",
+               "' to '" + pointer.getAsString() +
+               "': its block is reused for a '" + sized.getAsString() + "'",
            "size it by what it holds: 'malloc(sizeof *p)' or "
            "'calloc(n, sizeof *p)'");
   }
