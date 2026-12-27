@@ -1677,8 +1677,11 @@ static pthread_introspection_hook_t previousHook;
 static void onThreadEvent(unsigned int event, pthread_t thread, void *address,
                           size_t size) {
   /* (The thread that starts it is told first.) */
-  if (event == PTHREAD_INTROSPECTION_THREAD_CREATE)
+  if (event == PTHREAD_INTROSPECTION_THREAD_CREATE) {
     (void)weavecRtGive((uintptr_t)thread);
+    if (thread != pthread_self())
+      weavecRtBegins((uintptr_t)thread);
+  }
   if (thread == pthread_self()) {
     if (event == PTHREAD_INTROSPECTION_THREAD_START) {
       weavecRtAltStack();
@@ -1686,6 +1689,7 @@ static void onThreadEvent(unsigned int event, pthread_t thread, void *address,
     } else if (event == PTHREAD_INTROSPECTION_THREAD_TERMINATE) {
       weavecRtInherit(NULL);
       weavecRtGiveBack(weavecRtGivenTo((uintptr_t)thread));
+      weavecRtEnds((uintptr_t)thread);
       weavecRtAltStackDrop();
     }
   }
@@ -1706,6 +1710,7 @@ struct weavecRtStart {
 static void endThread(void *given) {
   weavecRtInherit(NULL);
   weavecRtGiveBack((unsigned)(uintptr_t)given);
+  weavecRtEnds(0);
   weavecRtAltStackDrop();
 }
 
@@ -1747,9 +1752,12 @@ static int createThread(pthread_t *thread, const pthread_attr_t *attributes,
   start->routine = routine;
   start->argument = argument;
   start->given = given;
+  weavecRtBegins(0);
   status = next(thread, attributes, startThread, start);
-  if (status != 0)
+  if (status != 0) {
+    weavecRtEnds(0);
     (void)munmap(start, sizeof *start);
+  }
   return status;
 }
 

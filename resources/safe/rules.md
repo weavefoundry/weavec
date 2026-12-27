@@ -4524,7 +4524,9 @@ Make a `std::shared_ptr<const T>` with `std::make_shared<const T>`. You can also
 
 ### C functions with hidden state
 
-`strtok`, `localtime`, `rand`, `strerror`, `setenv` and `putenv` share state between calls, so safe code does not call them. Use the `_r` forms, `<random>` or `<chrono>`.
+`strtok`, `localtime`, `rand` and `strerror` share state between calls, so safe code does not call them. Use the `_r` forms, `<random>`, `<chrono>` or `std::generic_category().message(errno)`.
+
+`setlocale`, `setenv`, `unsetenv` and `putenv` have no replacement. Call them before the first thread starts: the program checks when it runs, and stops with `use-while-shared` if another thread is running.
 
 ### In C
 
@@ -4589,6 +4591,8 @@ int counter_init(struct counter *WEAVEC_UNSHARED c) {
 #### C functions with hidden state
 
 `strtok`, `localtime`, `rand` and `strerror` keep a state of their own between calls. In a function that a thread may run, use `strtok_r`, `localtime_r`, `rand_r` and `strerror_r`.
+
+Call `setlocale`, `setenv`, `unsetenv` and `putenv` before the first thread starts: the program checks when it runs, and stops with `use-while-shared` if another thread is running.
 
 Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 

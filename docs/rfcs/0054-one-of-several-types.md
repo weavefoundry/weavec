@@ -1176,6 +1176,14 @@ building it and from what S0 and the gates found. They override the body.
     through the quarantine. C only; a C++ object is made by its constructor.
     Test `test/Guards/cast-begun.c`.
 
+41. **A member that is a struct, assigned in C++ (§3.2).** `t.val = SVal{p, 1}`
+    was the address of `val` given to `operator=`, an error, where in C it is a
+    store under a comparison of the tag. A trivial copy or move assignment is
+    that store: neither its object nor its argument lets an address out. One
+    that the program wrote, or whose class copies a part by a function, is a
+    call as before. Tests `test/Safe/cxx-tagged-union-uses.cpp`,
+    `test/Guards/union-member-assigned.cpp`.
+
 ## Measured gates
 
 darwin-arm64, Homebrew LLVM 23.1.0, main at `8a305f8d` (RFC 0053, PR 80),

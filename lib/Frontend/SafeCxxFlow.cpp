@@ -2141,7 +2141,8 @@ private:
           !llvm::is_contained(own->stored,
                               argument.parameter->getFunctionScopeIndex()))
         return true;
-      return refers && !isLibrary(*call.callee) && givenUp(*argument.parameter);
+      return refers && call.callee != nullptr && !isLibrary(*call.callee) &&
+             givenUp(*argument.parameter);
     };
     const bool sharesState =
         call.object != nullptr && !constructs && !expression->isGLValue() &&
@@ -3422,6 +3423,33 @@ private:
           break;
         }
     }
+  }
+
+  /// Amendment 122: what a member function of a container of the library
+  /// changes when its object, `target`, is a member of an object that the
+  /// function names (`defs.used.push_back(p)`): the member, and nothing that
+  /// the pointers beside it lead to.
+  [[nodiscard]] Value memberItself(const Call &call, Value target) {
+    const auto *member =
+        call.object == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::MemberExpr>(strip(call.object));
+    const clang::CXXRecordDecl *record =
+        member == nullptr ? nullptr : member->getType()->getAsCXXRecordDecl();
+    if (record == nullptr || !isLibrary(*record) ||
+        viewOrErased(member->getType()))
+      return target;
+    const clang::Expr *base = member;
+    while (const auto *part = llvm::dyn_cast<clang::MemberExpr>(base)) {
+      if (part->isArrow() || part->getType()->isReferenceType() ||
+          part->getMemberDecl()->getType()->isReferenceType())
+        return target;
+      base = strip(part->getBase());
+    }
+    if (llvm::isa<clang::DeclRefExpr>(base))
+      llvm::erase_if(target.loans,
+                     [](const Loan &loan) { return loan.root.beyond; });
+    return target;
   }
 
   /// What the member function `call` calls changes of its object.
@@ -10014,6 +10042,12 @@ private:
                         !call->getType()->isPointerType() &&
                         !call->isGLValue()) ||
                        discarded(*call) || viewRead(*call, depth, numbers);
+            if (const auto *member =
+                    llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+                pointer && member != nullptr &&
+                takesAsConst(callee, member->getImplicitObjectArgument(),
+                             at->getType()))
+              return true;
             return passedConst(parameter, pointer);
           }
         if (at == call)
@@ -10029,7 +10063,9 @@ private:
           return viewRead(*construct, depth, numbers);
         for (unsigned i = 0; i < construct->getNumArgs(); ++i)
           if (construct->getArg(i)->IgnoreParens() == at)
-            return passedConst(i < constructor->getNumParams()
+            return (pointer &&
+                    takesAsConst(constructor, construct, at->getType())) ||
+                   passedConst(i < constructor->getNumParams()
                                    ? constructor->getParamDecl(i)
                                    : nullptr,
                                pointer);
@@ -10472,6 +10508,45 @@ private:
     return !type->isReferenceType() ||
            type->getPointeeType().isConstQualified() ||
            readThrough(loop, each, depth, numbers);
+  }
+
+  /// RFC 0046 amendment 44: `callee`, a function of a class of the library,
+  /// that of `object`, takes the pointer `given` as it comes
+  /// (`emplace_back(p.get(), 1)`), and every pointer to such an object that the
+  /// class's own arguments name is to `const`.
+  [[nodiscard]] static bool takesAsConst(const clang::FunctionDecl *callee,
+                                         const clang::Expr *object,
+                                         clang::QualType given) {
+    if (callee == nullptr || !isLibrary(*callee) || !given->isPointerType())
+      return false;
+    clang::QualType type = object->getType();
+    if (type->isPointerType())
+      type = type->getPointeeType();
+    bool found = false;
+    return onlyConst(type, given->getPointeeType(), found) && found;
+  }
+
+  static bool onlyConst(clang::QualType type, clang::QualType pointee,
+                        bool &found) {
+    if (type->isPointerType()) {
+      const clang::QualType to = type->getPointeeType();
+      if (!to->isRecordType())
+        return !to->isVoidType() && !to->isFunctionType();
+      if (!CxxKinds::related(pointee, to))
+        return true;
+      found = true;
+      return to.isConstQualified();
+    }
+    if (type->isScalarType())
+      return true;
+    const auto *record =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+    return record != nullptr && isLibrary(*record) &&
+           llvm::all_of(CxxKinds::typeArguments(*record),
+                        [&](clang::QualType argument) {
+                          return onlyConst(argument, pointee, found);
+                        });
   }
 
   [[nodiscard]] bool isLibraryView(clang::QualType type) {
@@ -15890,6 +15965,7 @@ private:
     // §6, rule 2: the object of a member function that is not const and
     // not an accessor.
     if (targetChanges) {
+      const Value own = memberItself(call, target);
       // RFC 0043 §9: a global is assigned as a whole, moved out and back.
       if (!(assigns && global(call.object)))
         owners(target, call.at, spell(call.object, ast), call.method,
@@ -15898,15 +15974,15 @@ private:
           CxxKinds::memberIs(*call.method, pointerType(call), "rehashes");
       if (facts.has_value()) {
         for (const MemberFacts::Change &change : facts->changes)
-          changeObject(flow, placed(target, change.object), change.ends, call,
+          changeObject(flow, placed(own, change.object), change.ends, call,
                        change.type);
       } else if (rehashes ||
                  CxxKinds::memberIs(*call.method, pointerType(call), "adds")) {
-        invalidate(flow, target, rehashes ? Ends::Iterators : Ends::Nothing,
+        invalidate(flow, own, rehashes ? Ends::Iterators : Ends::Nothing,
                    End::Why::Changed, call.at, call.method, nullptr, nullptr,
                    objectType(call));
       } else if (!knownEmpty(call, *expression)) {
-        changeObject(flow, target,
+        changeObject(flow, own,
                      onlyMoves(*call.method, pointerType(call)) ? Ends::Elements
                                                                 : Ends::Into,
                      call, objectType(call));
@@ -16108,6 +16184,11 @@ private:
       fillsViews(flow, call);
       elements(flow, call);
     }
+    // Amendment 121: an assignment that the compiler wrote reaches nothing
+    // through what it copies.
+    if (!made && !constructs && call.callee != nullptr &&
+        onlyCopies(*call.callee))
+      return;
     if (call.callee != nullptr && isLibrary(*call.callee) && !made &&
         (!givenCallable || onlyMakesView(call) ||
          (algorithm(call) && passesConst(call))))

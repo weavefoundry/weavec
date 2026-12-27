@@ -212,7 +212,9 @@ The program freed a block that it had given to `pthread_create` or `thrd_create`
 weavec: use-while-shared at main.c:18:5: 'verbose' is changed while another thread runs
 ```
 
-Safe code changed a global that threads read, or used one that a lock guards without that lock, and a thread that safe code started has not ended. Do it before the thread is started or after it is joined, or take the lock. See [globals and threads](/guides/safe-c/threads/#globals).
+Safe code changed a global that threads read, or used one that a lock guards without that lock, and a thread that safe code started has not ended. Do it before the thread is started or after it is joined, or take the lock.
+
+`'setenv' is called while another thread runs` is about a function of the C library that changes what others read: `setlocale`, `setenv`, `unsetenv` and `putenv`. Call these before the first thread starts, whatever starts it. See [globals and threads](/guides/safe-c/threads/#globals).
 
 ### `overlap-while-shared`
 

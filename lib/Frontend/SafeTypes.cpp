@@ -4779,7 +4779,8 @@ private:
       const auto *parent = parents[0].get<clang::Stmt>();
       if (parent == nullptr)
         return false;
-      if (llvm::isa<clang::ParenExpr>(parent)) {
+      // (The end of what a statement makes: `t.u.pair = Pair{p, 1};`.)
+      if (llvm::isa<clang::ParenExpr, clang::ExprWithCleanups>(parent)) {
         child = parent;
         continue;
       }
@@ -4842,6 +4843,18 @@ private:
             member != nullptr && member->getImplicitObjectArgument() == child)
           return true;
         const clang::FunctionDecl *callee = call->getDirectCallee();
+        // An assignment of a struct whose copy is its bytes, as in C.
+        if (const auto *copies =
+                llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
+            copies != nullptr && copies->isTrivial() &&
+            (copies->isCopyAssignmentOperator() ||
+             copies->isMoveAssignmentOperator()) &&
+            llvm::isa<clang::CXXOperatorCallExpr>(call)) {
+          if (call->getArg(0) != child)
+            return false;
+          child = parent;
+          continue;
+        }
         for (unsigned i = 0; i < call->getNumArgs(); ++i)
           if (call->getArg(i) == child) {
             const unsigned skip =

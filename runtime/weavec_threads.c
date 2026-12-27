@@ -36,6 +36,53 @@ void __weavec_rt_not_alone(const char *what,
   weavecRtFailTyped("use-while-shared", message, 0, site);
 }
 
+/* The threads that others started and that did not end. */
+static uint32_t others;
+
+void __weavec_rt_alone(const char *what, const struct __weavec_rt_site *site) {
+  if (__atomic_load_n(&others, __ATOMIC_ACQUIRE) != 0)
+    __weavec_rt_not_alone(what, site);
+}
+
+#if defined(__APPLE__)
+/* Darwin tells of its own worker threads too, which no code of the program
+ * runs on until it asks for it and which end when the system likes: a thread
+ * counts if another one made it. */
+enum { MaxOthers = 1024 };
+static uintptr_t handles[MaxOthers];
+
+static int replaceHandle(uintptr_t from, uintptr_t to) {
+  unsigned i;
+  for (i = 0; i < MaxOthers; ++i) {
+    uintptr_t expected = from;
+    if (__atomic_compare_exchange_n(&handles[i], &expected, to, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+      return 1;
+  }
+  return 0;
+}
+
+void weavecRtBegins(uintptr_t handle) {
+  if (replaceHandle(0, handle))
+    (void)__atomic_add_fetch(&others, 1, __ATOMIC_RELEASE);
+}
+
+void weavecRtEnds(uintptr_t handle) {
+  if (replaceHandle(handle, 0))
+    (void)__atomic_sub_fetch(&others, 1, __ATOMIC_RELEASE);
+}
+#else
+void weavecRtBegins(uintptr_t handle) {
+  (void)handle;
+  (void)__atomic_add_fetch(&others, 1, __ATOMIC_RELEASE);
+}
+
+void weavecRtEnds(uintptr_t handle) {
+  (void)handle;
+  (void)__atomic_sub_fetch(&others, 1, __ATOMIC_RELEASE);
+}
+#endif
+
 /* Those that run now. A program with more of them than this is not watched
  * for the rest. */
 enum { MaxGiven = 4096 };
@@ -263,6 +310,10 @@ void weavecRtThreadsLock(void) {
 void weavecRtThreadsUnlock(int child) {
   if (child) {
     used = 0;
+    __atomic_store_n(&others, 0, __ATOMIC_RELEASE);
+#if defined(__APPLE__)
+    memset(handles, 0, sizeof handles);
+#endif
     __atomic_store_n(&waiting, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&__weavec_rt_running, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&weavecRtThreadsGiven, 0, __ATOMIC_RELEASE);

@@ -1775,12 +1775,14 @@ int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress) {
       add("-Xclang");
       add(flag);
     }
+    // (A file with annotations compiles as plain Clang too.)
+    if (const std::string include =
+            findResourceIncludeDir(argv[0], mainAddress);
+        !include.empty()) {
+      add("-isystem");
+      add(include);
+    }
     if (weavec.enabled) {
-      const std::string include = findResourceIncludeDir(argv[0], mainAddress);
-      if (!include.empty()) {
-        add("-isystem");
-        add(include);
-      }
       add("-D__WEAVEC__=1");
       if (weavec.enforces()) {
         for (const std::string &macro : wantsLibraryChecks(

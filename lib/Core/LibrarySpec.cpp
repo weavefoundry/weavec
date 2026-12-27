@@ -985,9 +985,12 @@ bool LibrarySpecParser::parseClause(LibraryEntry &entry,
     entry.wide = true;
     return true;
   }
-  if (clause == "spawns" || clause == "unshared" || clause == "handler") {
+  if (clause == "spawns" || clause == "unshared" || clause == "handler" ||
+      clause == "alone") {
     bool *chosen = &entry.handler;
-    if (clause == "spawns")
+    if (clause == "alone")
+      chosen = &entry.alone;
+    else if (clause == "spawns")
       chosen = &entry.spawns;
     else if (clause == "unshared")
       chosen = &entry.unshared;
@@ -1296,7 +1299,7 @@ bool LibrarySpecParser::validateEntry(const LibraryEntry &entry) {
 /// RFC 0044 §2, §5, RFC 0046 §1: `class NAME : erased;`, `class NAME :
 /// resets(f, g);` and the other class clauses, NAME qualified with `::`;
 /// `function NAME : spawns;`, `: fresh`, `: makes`, `: reads`, `: moves`,
-/// `: writes`, `: fills`, `: locks`, `: reaches` and `: swaps`.
+/// `: writes`, `: fills`, `: locks`, `: reaches`, `: swaps` and `: keeps`.
 bool LibrarySpecParser::parseClass(bool function) {
   std::string qualified;
   do {
@@ -1314,10 +1317,10 @@ bool LibrarySpecParser::parseClass(bool function) {
       if (clause != "spawns" && clause != "fresh" && clause != "makes" &&
           clause != "reads" && clause != "moves" && clause != "writes" &&
           clause != "fills" && clause != "locks" && clause != "reaches" &&
-          clause != "swaps" && clause != "signal-safe")
+          clause != "swaps" && clause != "keeps" && clause != "signal-safe")
         return fail("expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
-                    "'writes', 'fills', 'locks', 'reaches', 'swaps' or "
-                    "'signal-safe'");
+                    "'writes', 'fills', 'locks', 'reaches', 'swaps', 'keeps' "
+                    "or 'signal-safe'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "reenters" ||

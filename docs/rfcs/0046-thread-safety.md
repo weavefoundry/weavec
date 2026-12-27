@@ -1494,6 +1494,33 @@ building it and from what the gates found. They override the body.
     before. And a function that is not for a program with threads may name its
     own replacement, `unshared(std::locale::global)` of `setlocale`, where the
     note named the reentrant form of another function.
+43. **What only a program with one thread may call (§10).** `setlocale`,
+    `setenv`, `unsetenv` and `putenv` change what other functions of the C
+    library read, and nothing takes their place: the note for `setlocale` named
+    `std::locale::global`, which calls it, and for the others a WEAVEC_GUARDED
+    function. Nearly every program that calls one does so before it starts a
+    thread. Their rows say `alone`, and safe code may call them, in C++ and in C:
+    the program asks first whether another thread runs, whoever started it, and
+    stops with `use-while-shared` if one does ("'setenv' is called while another
+    thread runs"). The runtime counts the threads that `pthread_create` makes,
+    on Darwin by its introspection hook; the workers that Darwin makes for
+    itself do not count. In C++ a function with state of its own that names no
+    replacement (`getpwent`, `crypt`) is asked about too, where it was an error.
+    Rust reached the same place from the other side: `std::env::set_var` became
+    `unsafe`, for this reason. `dlerror` and `strsignal` keep their state for
+    each thread, and `nl_langinfo` reads what only `setlocale` changes: they are
+    not `unshared` any more. The note for `strerror` names
+    `std::generic_category`, whose `message` returns a `std::string`. Test
+    `test/Guards/called-alone.cpp`.
+44. **A pointer that the library stores as one to `const` (D4).** In
+    `for (const auto &kid : node.kids) stack.emplace_back(kid.get(), depth + 1)`
+    the pointer is only read, when `stack` is a
+    `std::vector<std::pair<const Node *, int>>`: `emplace_back` takes the
+    `Node *` as it comes, which looked like a use that may write. A member
+    function or a constructor of a library class now reads such a pointer if
+    every pointer to that class among the class's template arguments is to
+    `const`, and all of them are scalars, pointers or classes of the library.
+    Test `test/Safe/cxx-const-path.cpp`.
 
 ## Measured gates
 

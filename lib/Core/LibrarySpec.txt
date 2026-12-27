@@ -227,7 +227,7 @@
 #   entry    ::= 'class' NAME { '::' NAME } ':' cclause { ',' cclause } ';'
 #              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
 #   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks' | 'reaches'
-#              | 'swaps'
+#              | 'swaps' | 'keeps'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
@@ -287,6 +287,9 @@
 #   std::next).
 #   swaps (RFC 0053, amendment 61): the function exchanges its two objects
 #   by the moves and the destructor of their class, and runs nothing else.
+#   keeps (RFC 0048, amendment 25): the function keeps the pointer, or the
+#   address of what the reference names, that it is given to change, in an
+#   object whose type does not show it (std::basic_ios::rdbuf).
 #   RFC 0052, amendment 17. apart: a pointer that owns an object which
 #   stays where it is when the pointer is moved (std::unique_ptr).
 #   nullable (RFC 0053, amendment 51): an object that converts to false, or
@@ -318,7 +321,9 @@
 #   is given a range by iterators and does neither changes nothing of it.
 #   Row clauses spawns (the C function starts a thread) and unshared (it
 #   keeps state of its own between calls; unshared(NAME) says what to use in
-#   its place) are RFC 0046's too. RFC 0051: the
+#   its place) are RFC 0046's too, and alone (amendment 43): it changes what
+#   others of the library read, and is called while no other thread runs.
+#   RFC 0051: the
 #   row clause handler, the function registers code the system runs between
 #   any two instructions of the program (a signal handler); a safe function
 #   registers SIG_IGN, SIG_DFL, or a handler of its own file that does only
@@ -514,7 +519,7 @@ strtok_r (rw:str:null-ok, r:str, rw:bytes(8):into(a0)) -> ptr:of(a0) chk(__strto
 strsep (rw, r:str) -> ptr:of(a0);
 # GNU: the message is in buf or in static storage. XSI: an int result.
 # RFC 0046 section 1: strerror's result is a buffer every caller shares.
-strerror (int) -> ptr:str unshared(strerror_r);
+strerror (int) -> ptr:str unshared(std::generic_category);
 strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> ptr:of(a1);
 strerror_r (int, w:bytes(a2):null-if-zero(a2), int) -> int;
 explicit_bzero (w:bytes(a1):null-if-zero(a1), int) -> void fills(0) \
@@ -669,11 +674,11 @@ getenv (r:str:null-ok) -> ptr:str;
 # RFC 0046 section 1: one generator every caller shares.
 rand () -> int unshared(std::mt19937);
 secure_getenv (r:str) -> ptr:str;
-setenv (r:str:null-ok, r:str, int) -> int unshared;
-unsetenv (r:str:null-ok) -> int unshared;
+setenv (r:str:null-ok, r:str, int) -> int unshared alone;
+unsetenv (r:str:null-ok) -> int unshared alone;
 # The string itself becomes part of the environment.
 # The string becomes part of the environment.
-putenv (r:str:null-ok:kept) -> int unshared;
+putenv (r:str:null-ok:kept) -> int unshared alone;
 system (r:str:null-ok) -> int;
 qsort (rw:bytes(a1*a2):null-if-zero(a1*a2), int, int, fn) -> void permutes(a2);
 # glibc (and C2y): compar(a, b, arg). BSD and macOS: compar(thunk, a, b).
@@ -938,9 +943,9 @@ setgroups (int, r:bytes(a0*4):null-if-zero(a0)) -> int;
 initgroups (r:str, int) -> int;
 
 # The previous result's storage is freed by glibc when the locale changes.
-setlocale (int, r:str:null-ok) -> ptr:str unshared(std::locale::global);
+setlocale (int, r:str:null-ok) -> ptr:str unshared alone;
 # The base locale is reused for the result, or freed, on success only.
-newlocale (int, r:str:null-ok, none:null-ok:realloc) -> ptr;
+newlocale (int, r:str:null-ok, none:null-ok:realloc) -> ptr:owned(freelocale);
 
 # iconv_open fails with (iconv_t)-1, not null.
 iconv_open (r:str, r:str) -> ptr;
@@ -1319,13 +1324,15 @@ aio_return (rw) -> int;
 aio_suspend (r:bytes(a1*8), int, r:null-ok) -> int;
 aio_cancel (int, rw:null-ok) -> int;
 
-setmntent (r:str, r:str) -> ptr;
+setmntent (r:str, r:str) -> ptr:owned(endmntent);
 getmntent (rw) -> ptr;
+endmntent (handle:release) -> int;
 
-fts_open (r, int, fn) -> ptr;
+fts_open (r, int, fn) -> ptr:owned(fts_close);
 fts_read (rw) -> ptr;
 fts_children (rw, int) -> ptr;
 fts_set (rw, rw, int) -> int;
+fts_close (handle:release) -> int;
 
 #============================================================================
 # Wide and multibyte characters (<wchar.h>, <wctype.h>, <uchar.h>)
@@ -1499,7 +1506,7 @@ encrypt (rw:bytes(64), int) -> void unshared;
 crypt (r:str, r:str) -> ptr:str unshared;
 getlogin () -> ptr:str unshared(getlogin_r);
 ttyname (int) -> ptr:str unshared(ttyname_r);
-strsignal (int) -> ptr:str unshared;
+strsignal (int) -> ptr:str;
 strerror_l (int, handle) -> ptr:str;
 strfromd (w:bytes(a1):null-if-zero(a1), int, r:str, other) -> int;
 strfromf (w:bytes(a1):null-if-zero(a1), int, r:str, other) -> int;
@@ -1542,10 +1549,10 @@ canonicalizel (w, r) -> int;
 
 # <locale.h>, <langinfo.h>, <nl_types.h>: a locale_t is a handle.
 localeconv () -> ptr unshared(std::numpunct);
-duplocale (handle) -> ptr;
-freelocale (handle) -> int;
+duplocale (handle) -> ptr:owned(freelocale);
+freelocale (handle:release) -> int;
 uselocale (handle) -> ptr;
-nl_langinfo (int) -> ptr:str unshared(nl_langinfo_l);
+nl_langinfo (int) -> ptr:str;
 nl_langinfo_l (int, handle) -> ptr:str;
 catopen (r:str, int) -> ptr;
 catgets (handle, int, int, r:str) -> ptr:str;
@@ -1603,7 +1610,7 @@ wcstoumax (r:str, w:null-ok:bytes(8):into(a0), int) -> int \
 closedir (handle:release) -> int;
 fdopendir (int) -> ptr:owned(closedir);
 dlclose (handle) -> int;
-dlerror () -> ptr:str unshared;
+dlerror () -> ptr:str;
 mlock (handle, int) -> int;
 munlock (handle, int) -> int;
 mprotect (handle, int, int) -> int;
@@ -2089,6 +2096,17 @@ function std::make_tuple : makes;
 function std::make_optional : makes;
 function std::make_unique : makes;
 function std::make_shared : makes;
+function std::basic_ios::rdbuf : keeps;
+function std::basic_ios::tie : keeps;
+function std::basic_ios::init : keeps;
+function std::basic_ostream::basic_ostream : keeps;
+function std::basic_istream::basic_istream : keeps;
+function std::basic_iostream::basic_iostream : keeps;
+function std::basic_osyncstream::basic_osyncstream : keeps;
+function std::basic_syncbuf::basic_syncbuf : keeps;
+function std::basic_streambuf::pubsetbuf : keeps;
+function std::locale::locale : keeps;
+function std::pmr::set_default_resource : keeps;
 function std::sort : moves;
 function std::stable_sort : moves;
 function std::partial_sort : moves;

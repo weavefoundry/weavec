@@ -46,6 +46,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/MDBuilder.h"
@@ -56,7 +57,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
+#include <string>
 #include <vector>
 
 // RFC 0058 §12 (S0): each mark's function, place and value on stderr, to
@@ -1296,6 +1299,43 @@ private:
     foreignCall(*call);
   }
 
+  /// RFC 0048 amendment 25: a function of the C++ library that the table says
+  /// keeps what it is given (`std::basic_ios::rdbuf`).
+  bool standardKeeps(llvm::StringRef name) {
+    if (!name.starts_with("_ZNSt"))
+      return false;
+    const auto [found, inserted] = standard.try_emplace(name, false);
+    if (inserted)
+      found->second = tableKeeps(name.str());
+    return found->second;
+  }
+  llvm::StringMap<bool> standard;
+
+  static bool tableKeeps(const std::string &name) {
+    llvm::ItaniumPartialDemangler demangled;
+    // (True is an error. What it made refers to the text of `name`.)
+    if (demangled.partialDemangle(name.c_str()) || !demangled.isFunction())
+      return false;
+    const auto text = [](char *made) {
+      std::string found = made == nullptr ? "" : made;
+      std::free(made); // NOLINT(cppcoreguidelines-no-malloc)
+      return found;
+    };
+    std::string plainName;
+    unsigned nested = 0;
+    for (const char each :
+         text(demangled.getFunctionDeclContextName(nullptr, nullptr)) +
+             "::" + text(demangled.getFunctionBaseName(nullptr, nullptr))) {
+      if (each == '<')
+        ++nested;
+      else if (each == '>')
+        --nested;
+      else if (nested == 0)
+        plainName += each;
+    }
+    return core::LibrarySpec::shipped().functionIs(plainName, "keeps");
+  }
+
   /// §3.3: a pointer handed to code WeaveC did not compile for a parameter
   /// its row or contract says is kept. Amendment 13: and every pointer
   /// argument of a call that may keep one where no store of the program's
@@ -1310,6 +1350,12 @@ private:
       return;
     llvm::StringRef name = libraryName(callee->getName());
     unsigned arguments = call.arg_size();
+    if (standardKeeps(name)) {
+      for (llvm::Value *argument : call.args())
+        if (argument->getType()->isPointerTy() && !plain(argument))
+          mark(call, argument);
+      return;
+    }
     bool wrapped = false;
     if (ModuleContext::isRuntimeName(name)) {
       // (A wrapper of a row that is not variadic takes the site last.)

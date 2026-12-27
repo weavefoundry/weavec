@@ -97,6 +97,9 @@ These come with the next version. The pages they changed say so. To use them now
 - **Strings cost less in Safe C++.** A text given to `std::string` is checked once, where you give it, and not again by every function of the library. An XML parser that took 1.9 times what it takes without WeaveC takes 1.3 times.
 - **Code in several files is faster.** A safe function that calls one of another file passes the bounds it knows, so nothing is looked up again, and a small struct passed by value no longer makes a block wait for a sweep. `c_str()`, `std::format` and `std::sort` with a lambda cost less too.
 - **A `std::formatter` of your own is accepted** as the standard library's documentation writes it.
+- **`setlocale` and `setenv` are accepted in Safe C++**, as are `unsetenv` and `putenv`. The program checks that no other thread runs when it calls one, in C too, and stops with [`use-while-shared`](/reference/reports/#use-while-shared) if one does.
+- **More library handles have an owner.** `newlocale` and `duplocale`, `setmntent`, and `fts_open` return what `freelocale`, `endmntent` and `fts_close` release. A `std::unique_ptr` with a deleter holds one in C++.
+- **`-fno-weavec` finds `<weavec.h>`**, so a file with annotations compiles as plain Clang.
 - **Reports name your functions as you wrote them**, each call once.
 - **A `static` function may set an owner in the struct it is given** without a test, when each call of it gives one that is empty.
 - **A getter that counts a reference compiles as plain C**: `if (!p) return NULL; p->refs++; return p;`.
@@ -104,3 +107,5 @@ These come with the next version. The pages they changed say so. To use them now
 - **`weavec fix` finds tags behind macros**, such as `IS_OBJ(value)` and `AS_OBJ(value)`, and writes `WEAVEC_TAGGED_BY` and `WEAVEC_WHEN` for them.
 - **Loops that take every match out of a list are accepted** as they are written in C, with the node before in a local: a collector's sweep, a filter. A node may go to a `static` function that releases it without `node->next = NULL;` first, if the function does not use `next`.
 - **`weavec fix` converts a virtual machine with a garbage collector** by itself: objects of several kinds behind a header, one function that allocates, resizes and releases, a mark-and-sweep collector. If the functions pass the heap and its objects around, write [`struct WEAVEC_ALIASED obj`](/guides/safe-c/ownership/#a-collected-heap), which C has now too.
+- **Safe C++ sees more of what a container holds.** A pointer stored by `table[key] = p`, or through a container that is a local, is one that the function keeps. A worklist that starts with the address of a parameter is accepted, and so is one that gives a pointer to a container beside the one you are iterating.
+- **What a stream keeps is safe.** `std::cout.rdbuf(&buffer)`, `in.tie(&out)` and `std::locale(other, &facet)` keep an address where no type shows it. The local that they are given lives in memory that is never another object's.

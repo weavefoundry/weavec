@@ -410,6 +410,7 @@ struct LibraryCall {
   }
 
   void guardRequest(const core::LibraryEntry &entry) const;
+  void askAlone(const core::LibraryEntry &entry) const;
   /// The arguments of a constant `printf` or `scanf` format (section 2.5).
   void guardFormat(const core::LibFormat &format) const;
 
@@ -670,6 +671,25 @@ void LibraryCall::guardArguments() const {
   for (const unsigned index : scans)
     guardScan(index);
   guardRequest(entry);
+  askAlone(entry);
+}
+
+/// RFC 0046 amendment 43: a function that changes what others of the library
+/// read, or in C++ one with state of its own that nothing takes the place of,
+/// is called while no other thread runs.
+void LibraryCall::askAlone(const core::LibraryEntry &entry) const {
+  const SafeUnit *unit = module().options.safe.get();
+  if (unit == nullptr || !isSafe(module(), *call.getFunction()) ||
+      !(entry.alone ||
+        (unit->cxx && entry.unshared && entry.unsharedForm.empty())))
+    return;
+  llvm::IRBuilder<> builder(&call);
+  builder.CreateCall(
+      module().runtime("alone", llvm::FunctionType::get(
+                                    llvm::Type::getVoidTy(module().context),
+                                    {module().ptr, module().ptr}, false)),
+      {module().text("'" + entry.name + "' is called"),
+       module().site(call.getDebugLoc(), 0)});
 }
 
 /// RFC 0057 amendment 26: what a request names is passed through `...`. The

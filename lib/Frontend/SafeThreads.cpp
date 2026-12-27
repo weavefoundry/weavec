@@ -2542,7 +2542,9 @@ const clang::VarDecl *Threads::holderOf(const clang::Expr *value) const {
     if (place(assign->getLHS(), to) && !to.behind)
       into = to.root;
   }
-  return isLocal(into) && !into->getType()->isPointerType() ? into : nullptr;
+  if (into == nullptr || !isLocal(into) || into->getType()->isPointerType())
+    return nullptr;
+  return into;
 }
 
 void Threads::assigned(State &state, const clang::VarDecl &variable,

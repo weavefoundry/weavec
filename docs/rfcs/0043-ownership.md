@@ -3055,3 +3055,9 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      written, and was a choice. With amendments 174 to 178, `weavec fix` alone
      makes a virtual machine with a mark-and-sweep collector safe: test
      `test/Convert/collected-vm.c`.
+179. **More handles (§2, amendment 165).** What `newlocale` and `duplocale`
+     return is released by `freelocale`; `setmntent`, by `endmntent`;
+     `fts_open`, by `fts_close`. In C++ `std::unique_ptr` with a deleter that
+     calls it holds one, as it does a `FILE *`: `newlocale(mask, "", nullptr)`
+     was said to release a block by hand, for the base it was not given. Tests
+     `test/Safe/ownership-handles.c`, `test/Safe/cxx-handles.cpp`.

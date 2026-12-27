@@ -260,7 +260,7 @@ int a16(std::vector<User> &v) {
   std::vector<User *> out;
   {
     std::vector<User> w(2);
-    std::ranges::for_each(w, [&](User &e) { out.push_back(&e); }); // expected-error {{the address of 'e' is kept by 'push_back', and 'a16' only borrows it [weavec-safe:escape]}}
+    std::ranges::for_each(w, [&](User &e) { out.push_back(&e); });
   }
   return out[0]->age; // expected-error {{'out' points into 'w', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }

@@ -79,7 +79,7 @@ void snapshotFromATuple() {
   std::shared_ptr<const Plain> view = std::get<0>(kept); // expected-error {{a 'std::shared_ptr<const Plain>' is made from one that can still change the object [weavec-safe:thread-share]}}
 }
 void stateOfItsOwn() {
-  (void)unsetenv("HOME"); // expected-error {{'unsetenv' keeps state of its own that every thread shares [weavec-safe:thread-share]}}
+  (void)unsetenv("HOME"); // (The program asks: test/Guards/called-alone.cpp.)
   std::time_t now = 0;
   (void)std::localtime(&now); // expected-error {{'localtime' keeps state of its own that every thread shares [weavec-safe:thread-share]}}
   std::tm parts{};

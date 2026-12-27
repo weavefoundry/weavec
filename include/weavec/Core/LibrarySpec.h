@@ -345,6 +345,10 @@ struct LibraryEntry {
   /// `unshared(NAME)`: what does the same and keeps no state (`localtime_r`).
   // NOLINTNEXTLINE(readability-redundant-member-init): designated-init default
   std::string unsharedForm = {};
+  /// `alone` (RFC 0046 amendment 43): the function changes what others of the
+  /// library read (`setenv`, `setlocale`), and nothing takes its place: safe
+  /// code calls it while no other thread runs, which the program asks.
+  bool alone = false;
   /// `requests(aN, NUMBER: TYPE, ...)` (RFC 0057 amendment 26): argument N says
   /// what the pointer that a call passes through `...` is to: with `NUMBER`, to
   /// an object of `TYPE`, which `w NUMBER` stores into.

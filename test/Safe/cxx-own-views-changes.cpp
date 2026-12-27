@@ -1393,7 +1393,7 @@ public:
   no121 &operator=(const no121 &) = delete;
   std::vector<std::string *> g() {
     std::vector<std::string *> o;
-    o.push_back(&d); // expected-error {{'this' is kept by 'push_back', and 'g' only borrows it [weavec-safe:escape]}}
+    o.push_back(&d); // (The caller sees what the result holds.)
     return o;
   }
 

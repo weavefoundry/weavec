@@ -1949,6 +1949,21 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     into a buffer of the function's own is still not returned. Test
     `test/Safe/cxx-formatters.cpp`.
 
+121. **An assignment that the compiler wrote reaches nothing (§3).** `t.cb = c`,
+    where `Callback` holds a `std::variant` and a `void *`, was a call that might
+    change whatever the `void *` led to, `t` itself included. A copy or a move
+    that the compiler wrote, of a class none of whose parts is copied, moved or
+    destroyed by a function of the program (amendment 55), runs nothing that
+    could. Test `test/Safe/cxx-sibling-members.cpp`.
+122. **A container is not what a member beside it leads to (§3).** In
+    `d.used.push_back(it->second)`, where `it` is into `d.vars` and both hold
+    `double *`, the object of the call stood for `d.used` and for all that `d`'s
+    pointers lead to, and so did the iterator: the call ended it. A member
+    function of a container of the library changes the container. Where the
+    call's object is written as a member of an object that the function names,
+    with no pointer or reference on the way, only that member changes. Test
+    `test/Safe/cxx-sibling-members.cpp`.
+
 ## Measured gates
 
 darwin-arm64, Homebrew LLVM 23.1.0, main at `0af7123f` (RFC 0052, PR 79),

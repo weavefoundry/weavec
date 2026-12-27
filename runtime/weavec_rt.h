@@ -557,6 +557,14 @@ WEAVEC_RT_API void __weavec_rt_joined(int status, uintptr_t handle);
 WEAVEC_RT_API extern uint32_t __weavec_rt_running;
 WEAVEC_RT_API void __weavec_rt_not_alone(const char *what,
                                          const struct __weavec_rt_site *site);
+/* RFC 0046 amendment 43: stops the program if another thread runs, whoever
+ * started it: `what`, "'setenv' is called". */
+WEAVEC_RT_API void __weavec_rt_alone(const char *what,
+                                     const struct __weavec_rt_site *site);
+/* A thread is started by another, and ends (`handle`: on Darwin, which tells
+ * of each, its pthread_t; on Linux 0). */
+void weavecRtBegins(uintptr_t handle);
+void weavecRtEnds(uintptr_t handle);
 /* Section 5: a pointer in the struct that a thread is given, `offset` bytes
  * into it, and how much it says that it reaches: `count` elements of `size`
  * bytes, or as many as the integer of `width` bytes says that is `count` bytes

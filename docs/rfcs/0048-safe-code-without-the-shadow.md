@@ -1280,6 +1280,44 @@ building it and from what the gates found. They override the body.
     `pointer-out-of-bounds`. Reference members are no longer annotated. What
     they refer to is believed by the type tag, as amendment 1 says of any
     loaded pointer. Test `test/Guards/virtual-through-reference.cpp`.
+24. **What a local container of pointers holds (§4).** `vars[name] = p` kept
+    the address of what `p` refers to, and no error said so: the rule read an
+    assignment to a member, an element of an array, `*q` and a variable, and not
+    to what a call returns. A caller's local then stayed in a plain frame, and
+    the map pointed to it when the frame was gone. Every assignment of a pointer
+    is one of these now, whatever its left side is (`vars[name]`, `v.back()`,
+    `*it`, `c ? a : b`).
+    A container that is a local of the function is the other half. To put
+    `&root` into one was an error, though nothing outlives the call, and an
+    agent met it in every walk with a stack of its own; to make one from
+    `{&root}` was none, and what was read out of it could then be stored in a
+    member unseen. What a local container of the library is given (by an
+    initializer, an assignment, a member function that is not `const`, or a call
+    that may change it) is now collected over the whole function, lambdas
+    included, and a pointer read out of the container, by a subscript, an
+    iterator, a loop or a structured binding, comes from all of those whose type
+    it could have. So `stack.push_back(&root)` is accepted, and
+    `last_ = stack.back()` is the error it would be for `&root`. A container
+    that leaves the function whole is the flow's, as before (amendment 21). In a
+    container of callables, of shared owners or of polymorphic objects nothing
+    is accepted that was not, nor of what a lambda in the function is given, nor
+    where the constructor of an element says that it keeps the pointer. Tests `test/Safe/cxx-kept-containers.cpp`,
+    `test/Guards/kept-subscript.cpp`.
+25. **What the standard library keeps out of sight (§4).** `os.rdbuf(&buffer)`,
+    `is.tie(&os)`, `std::ostream out(&buffer)`, `std::osyncstream out(os)`,
+    `std::locale(other, &facet)`, `buffer.pubsetbuf(bytes, n)` and
+    `std::pmr::set_default_resource(&pool)` keep an address where no type says
+    so: a stream made for a local buffer could be returned, and the program
+    could print through `std::cout` to a buffer whose frame was gone. The table
+    says it (`function std::basic_ios::rdbuf : keeps;`), and such a function is
+    one that says WEAVEC_ESCAPES: a local that it is given lives in typed
+    memory, where what is left of it is zero, and a parameter needs the
+    annotation. So the usual `auto *old = std::cout.rdbuf(text.rdbuf()); ...;
+    std::cout.rdbuf(old);` needs nothing. A constructor is lenient with a
+    parameter of the function around it, as `std::osyncstream(out) << line`
+    needs. The pointers are marked (RFC 0058) where the function is one that
+    WeaveC did not compile. Tests `test/Safe/cxx-kept-by-library.cpp`,
+    `test/Guards/kept-by-library.cpp`.
 
 ## Measured gates
 
