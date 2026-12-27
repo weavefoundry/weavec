@@ -2174,6 +2174,13 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      as it changes nothing in it; for a callback beside it (RFC 0068, amendment
      4), it looks at it. Tests `test/Safe/cxx-callback-beside.cpp`,
      `cxx-callback-below.cpp`.
+136. **An element of a `std::array` of pointers (§5).** (2026-12-27)
+     `std::array<Sink *, 2> v = {&a, &b}; v[0]->append("x");` was an
+     `owner-path`: the rules asked whether the place that `v[0]` names holds a
+     view by the type of what the pointer points to, not the pointer's, and so
+     took `v[0]` to be in `a` as well. The same with `*optional`. It is in the
+     array, as an element of a vector is in the vector, and `v[0]->append`
+     changes what the array was given. Test `test/Safe/cxx-pointer-arrays.cpp`.
 
 ## Measured gates
 

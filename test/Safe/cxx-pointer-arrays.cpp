@@ -5,6 +5,7 @@
 #include <weavec.h>
 
 #include <array>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,7 +27,7 @@ char arrayElement() {
   std::string a = "text";
   std::array<std::string *, 1> v{&a};
   const char *c = v[0]->data();
-  v[0]->append("long"); // expected-error {{'v[0]' is reached through a pointer kept in memory, and 'append' may change what it owns [weavec-safe:owner-path]}}
+  v[0]->append("long");
   return c[0]; // expected-error {{'c' points into 'a', which 'append' may have changed [weavec-safe:stale-borrow]}}
 }
 char vectorElement() {
@@ -79,4 +80,33 @@ int numbers(const int *x, const int *y) {
   for (const int *p : v)
     s += *p;
   return s;
+}
+// Amendment 136: an element of a `std::array`, and what a `std::optional`
+// holds, name a pointer there, as an element of a vector does.
+std::size_t otherArrayElement(std::string &a, const std::string &b) {
+  const char *c = b.data();
+  const std::array<std::string *, 1> v{&a};
+  v[0]->append("long");
+  v.front()->append("long");
+  return static_cast<std::size_t>(c[0]);
+}
+char swappedArrays(std::string &a, std::string &b) {
+  std::array<std::string *, 1> v{&b};
+  std::array<std::string *, 1> w{&a};
+  std::swap(v[0], w[0]);
+  const char *c = a.data();
+  v[0]->append("long");
+  return c[0]; // expected-error {{'c' points into 'a', which 'append' may have changed [weavec-safe:stale-borrow]}}
+}
+char heldInOptional(std::string &a, std::string &b) {
+  std::optional<std::string *> v{&b};
+  (*v)->append("long");
+  v.emplace(&a);
+  const char *c = a.data();
+  (*v)->append("long");
+  return c[0]; // expected-error {{'c' points into 'a', which 'append' may have changed [weavec-safe:stale-borrow]}}
+}
+std::string *&nameOfElement() {
+  std::array<std::string *, 1> v{nullptr};
+  return v[0]; // expected-error {{what is returned points into 'v', which does not outlive the function [weavec-safe:escape]}}
 }

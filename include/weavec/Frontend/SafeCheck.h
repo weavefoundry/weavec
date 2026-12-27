@@ -470,6 +470,10 @@ struct SafeUnit {
   /// symbol, and the bytes of the object that each leaves cleared: a pointer
   /// that is kept to it reads nothing that it owned.
   llvm::StringMap<std::uint64_t> clearedAtEnd;
+  /// RFC 0068, amendment 5: the types whose blocks wait for a sweep, if they
+  /// are released while the function, by its symbol, is running: it borrows
+  /// what an aliased object owns across a call that may change the object.
+  llvm::StringMap<std::uint64_t> cxxWaiting;
   /// RFC 0045 §2 (fast mode): the names of the types the unit declares in
   /// a function, which an allocation's `!alloc_token` prints without the
   /// function (two units' `struct Node` of two functions print alike), and

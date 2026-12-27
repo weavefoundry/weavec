@@ -27,6 +27,7 @@
 #include "SafeChanges.h"
 
 #include "SafeCheckImpl.h"
+#include "SafeCxxKinds.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
 
@@ -519,7 +520,76 @@ TypeSet blockTypes(clang::QualType type, const clang::ASTContext &ast) {
   }
   for (const clang::FieldDecl *field : definition->fields())
     types.add(blockTypes(field->getType(), ast));
+  const auto *object = llvm::dyn_cast<clang::CXXRecordDecl>(definition);
+  if (object == nullptr)
+    return types;
+  for (const clang::CXXBaseSpecifier &base : object->bases())
+    types.add(blockTypes(base.getType(), ast));
+  // (The library's room for a `T`, in a list's node: bytes.)
+  if (const auto *room =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(object);
+      room != nullptr && isSystems(*room, ast) && !room->field_empty() &&
+      llvm::all_of(room->fields(), [&](const clang::FieldDecl *field) {
+        return isCharacter(
+            elementOf(field->getType(), ast).getCanonicalType().getTypePtr());
+      }))
+    for (const clang::TemplateArgument &argument :
+         room->getTemplateArgs().asArray())
+      if (argument.getKind() == clang::TemplateArgument::Type)
+        types.add(blockTypes(argument.getAsType(), ast));
   return types;
+}
+
+/// Adds the bits of `type`, and of what an object of it owns.
+static void addOwned(clang::QualType type, const clang::ASTContext &ast,
+                     llvm::SmallPtrSetImpl<const clang::RecordDecl *> &seen,
+                     std::uint64_t &bits) {
+  type = elementOf(type, ast).getCanonicalType();
+  bits |= typeBit(type, ast);
+  const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+  if (record == nullptr)
+    return;
+  // (An object of an aliased class always waits: RFC 0068 §1.)
+  if (CxxKinds::aliased(record))
+    return;
+  const clang::CXXRecordDecl *definition = record->getDefinition();
+  // (What a class derived from it owns is not known.)
+  if (definition == nullptr ||
+      (definition->isPolymorphic() && !definition->isEffectivelyFinal())) {
+    bits = TypeSet::All;
+    return;
+  }
+  if (bits == TypeSet::All || !seen.insert(definition).second)
+    return;
+  bits |= blockTypes(type, ast).bits;
+  const bool library = isSystems(*definition, ast);
+  for (const clang::CXXBaseSpecifier &base : definition->bases())
+    addOwned(base.getType(), ast, seen, bits);
+  for (const clang::FieldDecl *field : definition->fields()) {
+    const clang::QualType held = elementOf(field->getType(), ast);
+    // (A pointer of the library's owns what it leads to; one of the program's
+    // is a reference: RFC 0058.)
+    if (held->isAnyPointerType()) {
+      if (library && !held->isFunctionPointerType())
+        addOwned(held->getPointeeType(), ast, seen, bits);
+    } else if (!held->isReferenceType()) {
+      addOwned(held, ast, seen, bits);
+    }
+  }
+  if (const auto *specialization =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(definition);
+      specialization != nullptr && library)
+    for (const clang::QualType argument :
+         CxxKinds::typeArguments(*specialization))
+      if (argument->isObjectType() && !argument->isPointerType())
+        addOwned(argument, ast, seen, bits);
+}
+
+std::uint64_t ownedTypes(clang::QualType type, const clang::ASTContext &ast) {
+  llvm::SmallPtrSet<const clang::RecordDecl *, 16> seen;
+  std::uint64_t bits = 0;
+  addOwned(type.getNonReferenceType(), ast, seen, bits);
+  return bits & ~TypeSet::HoldsAliased;
 }
 
 /// Those of `blockTypes` that have a pointer in them.

@@ -1375,8 +1375,6 @@ std::string TypeLayouts::layoutOf(clang::QualType type) {
   layout.display = type.getAsString(ast.getPrintingPolicy());
   if (holdsAliased(type, ast))
     layout.holds = TypeSet::All;
-  else if (ast.getLangOpts().CPlusPlus)
-    layout.holds = TypeSet::All ^ TypeSet::HoldsAliased;
   else if (const TypeSet held = blockTypes(type, ast); held.below == 0)
     layout.holds = held.bits & ~TypeSet::HoldsAliased;
   if (!notPlain(type))

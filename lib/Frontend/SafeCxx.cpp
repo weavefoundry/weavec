@@ -2560,10 +2560,26 @@ private:
     return flows(function);
   }
 
+  /// The dataflow of one function; what waits while it runs (RFC 0068,
+  /// amendment 5).
+  bool flow(const clang::FunctionDecl &function, const clang::Stmt &body,
+            const clang::LambdaExpr *lambda) {
+    kinds.waiting = 0;
+    const bool settled =
+        checkCxxFlow(ast, kinds, function, body, lambda, report);
+    if (kinds.waiting != 0 && unit.fast) {
+      llvm::StringSet<> symbols;
+      symbolsOf(function, names, symbols);
+      for (const auto &symbol : symbols)
+        unit.cxxWaiting[symbol.getKey()] |= kinds.waiting;
+    }
+    return settled;
+  }
+
   /// The dataflow of a function and of the lambdas written in it.
   bool flows(const clang::FunctionDecl &function) {
     const clang::Stmt *body = function.getBody();
-    bool settled = checkCxxFlow(ast, kinds, function, *body, nullptr, report);
+    bool settled = flow(function, *body, nullptr);
     std::vector<const clang::LambdaExpr *> lambdas;
     collectLambdas(body, lambdas);
     for (const clang::LambdaExpr *lambda : lambdas) {
@@ -2571,12 +2587,10 @@ private:
               lambda->getDependentCallOperator()) {
         for (const clang::FunctionDecl *instance : generic->specializations())
           if (instance->hasBody())
-            settled &= checkCxxFlow(ast, kinds, *instance, *instance->getBody(),
-                                    lambda, report);
+            settled &= flow(*instance, *instance->getBody(), lambda);
       } else if (const clang::CXXMethodDecl *call = lambda->getCallOperator();
                  call != nullptr && call->hasBody()) {
-        settled &=
-            checkCxxFlow(ast, kinds, *call, *call->getBody(), lambda, report);
+        settled &= flow(*call, *call->getBody(), lambda);
       }
     }
     return settled;

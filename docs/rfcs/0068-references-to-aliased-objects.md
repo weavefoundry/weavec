@@ -311,6 +311,34 @@ None.
    accepted if the function that walks holds nothing across the call that the
    callback may change. Tests `test/Safe/cxx-aliased-shared.cpp`,
    `cxx-accessor-changes.cpp`, `cxx-aliased-callbacks.cpp`.
+5. **What an aliased object owns, after a change that no rule follows (§3;
+   X6).** (2026-12-27) The rules see a change of an aliased object through what
+   a call is given, by types. They do not see it through a pointer that an
+   object keeps: `const std::string &s = n.names[0]; h.run(); use(s);`, where
+   `h` has a member `Node *n` and `run` clears `n->names`. An error there would
+   be one for every tree with an observer, so the call stayed accepted, and `s`
+   could read the bytes of another string (Y2). In the fast mode the blocks now
+   wait, as RFC 0062 has them wait for a C function. The dataflow notes a borrow
+   into what an aliased object owns that is live across a call of the program's
+   code (one whose body does more than look), and its later use, and a call that
+   is given such a borrow, or that is made on such an object, and runs that code
+   itself or in another argument. The function then keeps, while it runs, the
+   types that the borrow can be into in its thread's word (`__weavec_rt_held`):
+   the pointee's, and those of all that an object of it owns; every type, if the
+   pointee is polymorphic or not known, or if the borrow is a pointer to bytes
+   or a span of them, which may be into any object. A typed release of a block
+   that holds one of them zeroes it and sends it through the quarantine and a
+   sweep. So the borrow reads its own block, live or zeroed, or stops at a
+   guard. The word is put back at each return, where the function is unwound
+   through a cleanup, and where an exception is caught, by a safe function that
+   keeps nothing too. To compare by types, the record of a C++ type says which
+   it holds, bases and the library's room for a node's element included; before,
+   it said every type, so that a C++ block waited whenever a C caller held
+   anything. Only a function that borrows so pays: a load and two stores, and
+   the wait of what its callees release of those types. What this leaves of X6
+   for aliased objects: an object that ends in place, inside a block that stays,
+   may be followed there by another of its type. Test
+   `test/Guards/aliased-contents.cpp`.
 
 ## Measured gates
 

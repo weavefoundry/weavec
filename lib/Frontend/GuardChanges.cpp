@@ -212,11 +212,64 @@ static void eraseMarker(const llvm::Module &ir, llvm::StringRef name) {
     marker->eraseFromParent();
 }
 
+/// RFC 0068, amendment 5: `types` are in the thread's word while `function`
+/// runs.
+static void holdWhile(ModuleContext &module, llvm::Function &function,
+                      std::uint64_t types) {
+  if (printHeld)
+    llvm::errs() << "waiting: " << function.getName() << ": "
+                 << llvm::format("%llx", types) << '\n';
+  llvm::SmallVector<llvm::Instruction *, 4> exits;
+  for (llvm::BasicBlock &block : function)
+    if (llvm::Instruction *end = block.getTerminator();
+        llvm::isa<llvm::ReturnInst, llvm::ResumeInst>(end))
+      exits.push_back(end);
+  llvm::IRBuilder<> builder(
+      &*function.getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+  llvm::Value *word = heldWord(module, builder, 0);
+  llvm::Value *old = builder.CreateLoad(module.i64, word, "held");
+  builder.CreateStore(builder.CreateOr(old, types), word);
+  for (llvm::Instruction *end : exits) {
+    builder.SetInsertPoint(end);
+    builder.CreateStore(old, heldWord(module, builder, 0));
+  }
+}
+
+/// Where an exception is caught, the word is what it was as the function
+/// began: what it came through did not put it back.
+static void restoreCaught(ModuleContext &module, llvm::Function &function) {
+  llvm::SmallVector<llvm::LandingPadInst *, 4> caught;
+  for (llvm::BasicBlock &block : function)
+    if (llvm::LandingPadInst *pad = block.getLandingPadInst();
+        pad != nullptr && pad->getNumClauses() != 0)
+      caught.push_back(pad);
+  if (caught.empty())
+    return;
+  llvm::IRBuilder<> builder(
+      &*function.getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+  llvm::Value *old =
+      builder.CreateLoad(module.i64, heldWord(module, builder, 0), "held");
+  for (llvm::LandingPadInst *pad : caught) {
+    builder.SetInsertPoint(&*pad->getParent()->getFirstInsertionPt());
+    builder.CreateStore(old, heldWord(module, builder, 0));
+  }
+}
+
 void expandChanges(ModuleContext &module, llvm::Module &ir) {
   const SafeUnit *unit = module.options.safe.get();
   if (unit == nullptr)
     return;
   const bool on = unit->fast && !unit->full;
+  if (on)
+    for (llvm::Function &function : ir) {
+      if (function.isDeclaration() || function.isPresplitCoroutine())
+        continue;
+      if (const auto waiting = unit->cxxWaiting.find(function.getName());
+          waiting != unit->cxxWaiting.end())
+        holdWhile(module, function, waiting->second);
+      else if (unit->cxxSafe.contains(function.getName()))
+        restoreCaught(module, function);
+    }
   const auto changeOf =
       [&](const llvm::CallInst &mark) -> const SafeUnit::Unfollowed * {
     const auto *index =

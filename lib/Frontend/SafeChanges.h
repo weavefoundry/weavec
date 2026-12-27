@@ -47,6 +47,9 @@ bool givesPointer(const clang::Stmt &statement, const clang::ASTContext &ast);
 /// RFC 0062 §2: the bit of a type; what a block of it holds, by value.
 std::uint64_t typeBit(clang::QualType type, const clang::ASTContext &ast);
 TypeSet blockTypes(clang::QualType type, const clang::ASTContext &ast);
+/// RFC 0068, amendment 5: the bits of a C++ type and of all that an object of
+/// it owns.
+std::uint64_t ownedTypes(clang::QualType type, const clang::ASTContext &ast);
 
 /// RFC 0062 §8: what a C++ unit says of its globals, and of the structs that a
 /// C unit knows by their names alone: any type.

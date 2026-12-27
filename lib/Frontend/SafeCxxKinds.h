@@ -1259,6 +1259,46 @@ public:
         return held;
     return nullptr;
   }
+  /// RFC 0068, amendment 5: an object of `type` may own one of an aliased
+  /// class, or is one.
+  [[nodiscard]] bool ownsAliased(clang::QualType type) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr)
+      return false;
+    if (const auto found = owningAliased.find(record);
+        found != owningAliased.end())
+      return found->second;
+    // (Of a class that owns itself: what else it owns.)
+    owningAliased[record] = false;
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+    const bool owns = aliased(record) || erased(type) ||
+                      llvm::any_of(record->bases(),
+                                   [&](const clang::CXXBaseSpecifier &base) {
+                                     return ownsAliased(base.getType());
+                                   }) ||
+                      llvm::any_of(record->fields(),
+                                   [&](const clang::FieldDecl *field) {
+                                     return ownsAliased(field->getType());
+                                   }) ||
+                      (specialization != nullptr && isLibrary(*record) &&
+                       llvm::any_of(typeArguments(*specialization),
+                                    [&](clang::QualType argument) {
+                                      return !argument->isPointerType() &&
+                                             ownsAliased(argument);
+                                    }));
+    return owningAliased[record] = owns;
+  }
+  llvm::DenseMap<const clang::CXXRecordDecl *, bool> owningAliased;
+  /// Amendment 5: the types of the blocks that wait while the function whose
+  /// dataflow ran is running (`ownedTypes`).
+  std::uint64_t waiting = 0;
+
   /// The aliased class of an object of `type`, or of a part of it.
   [[nodiscard]] const clang::CXXRecordDecl *aliasedPart(clang::QualType type,
                                                         unsigned depth = 0) {
