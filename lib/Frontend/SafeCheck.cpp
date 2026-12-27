@@ -288,6 +288,14 @@ static void useAlias(std::string &text, llvm::StringRef name,
 std::string shownType(clang::QualType type, const clang::ASTContext &ast) {
   type = type.getUnqualifiedType();
   std::string text = type.getAsString(ast.getPrintingPolicy());
+  // (An annotation of ours says nothing without its argument, which Clang does
+  // not print.)
+  const llvm::StringRef noted = "[[clang::annotate_type(...)]]";
+  for (std::size_t at = text.find(noted); at != std::string::npos;
+       at = text.find(noted, at)) {
+    const bool spaced = at != 0 && text[at - 1] == ' ';
+    text.erase(spaced ? at - 1 : at, noted.size() + (spaced ? 1 : 0));
+  }
   // `__remove_reference_t<...>`, `_NonArray<...>`: a name reserved for the
   // library says nothing to the reader.
   const auto reserved = [](llvm::StringRef each) {
@@ -2907,7 +2915,11 @@ public:
                   refcountOf(object) != nullptr) ||
                  (counted && !holdsCounted(object));
         });
-        if (!origins.empty())
+        // (A member that says WEAVEC_BORROWED: one that says both is that
+        // still.)
+        const bool field =
+            !origins.empty() && llvm::isa<clang::FieldDecl>(**origins.begin());
+        if (!origins.empty() && !field)
           want(argument->getExprLoc(), {.kind = Want::Kind::Escapes,
                                         .declaration = *origins.begin(),
                                         .expression = localGiven(*call, i),
@@ -2918,9 +2930,14 @@ public:
                  borrowed(**origins.begin()) +
                      " and cannot be passed to the escaping parameter '" +
                      parameter->getName().str() + "'",
-                 "mark '" + (*origins.begin())->getName().str() +
-                     "' WEAVEC_ESCAPES too, or pass a copy of what it "
-                     "points to");
+                 field ? "remove WEAVEC_BORROWED from the member '" +
+                             (*origins.begin())->getName().str() +
+                             "' (a parameter that is stored in it is then "
+                             "WEAVEC_ESCAPES), or pass a copy of what it "
+                             "points to"
+                       : "mark '" + (*origins.begin())->getName().str() +
+                             "' WEAVEC_ESCAPES too, or pass a copy of what it "
+                             "points to");
       }
     }
     return true;

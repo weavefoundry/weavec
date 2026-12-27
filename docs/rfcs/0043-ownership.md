@@ -3201,3 +3201,15 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      is RFC 0062's, as before. A function that says `WEAVEC_PRESERVES` still may
      not call one that does not. Test
      `test/Safe/ownership-released-elsewhere.c`.
+195. **An append after a call that waits.** (2026-12-27) Amendment 153 let `if
+     (q->tail) q->tail->next = n; else q->head = n;` be written where nothing
+     ran between the test and the store, or between the function's start and it.
+     A queue behind a condition variable is filled after `cnd_wait`,
+     `pthread_cond_wait` or a signal, and what these ran may have changed the
+     queue, so the flow knew nothing of its links. The comparison that the
+     compiler adds asks the question when the program runs: what ran before does
+     not matter to it. It is added after any call that gives no pointer. The
+     note of an owner that is given its block again names the function that
+     releases it: `munmap(m.map, ...);` for a member whose blocks this file
+     gives to `munmap`, where it said `free`. Tests
+     `test/Safe/ownership-append-after-wait.c`, `notes-fields.c`.

@@ -2491,6 +2491,64 @@ private:
         "'Lists linked both ways')");
   }
 
+  /// Which function of the library releases the block of `place`: by the call
+  /// that made it, or, for a member that another function set, by what the
+  /// unit does with that member (`m->map = mapped;`, `munmap(m->map, n);`).
+  [[nodiscard]] std::optional<llvm::StringRef>
+  familyAt(const Place &place, const OwnerState &state) const {
+    if (const std::optional<llvm::StringRef> own = familyOf(state.since))
+      return own;
+    if (place.path.empty() || place.path.back() == StepDeref ||
+        place.path.back() == StepIndex)
+      return std::nullopt;
+    if (!summaries.families) {
+      summaries.families.emplace();
+      auto &families = *summaries.families;
+      const auto note = [&](const clang::Expr *slot,
+                            std::optional<llvm::StringRef> family) {
+        const auto *member =
+            llvm::dyn_cast<clang::MemberExpr>(slot->IgnoreParenCasts());
+        const auto *field =
+            member == nullptr
+                ? nullptr
+                : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+        if (field != nullptr && family && !family->empty())
+          families.try_emplace(field->getCanonicalDecl(), *family);
+      };
+      const auto made = [](const clang::Expr *value) {
+        value = value->IgnoreParenCasts();
+        if (const auto *local = variableOf(value);
+            local != nullptr && local->hasInit())
+          value = local->getInit()->IgnoreParenCasts();
+        return familyOf(value);
+      };
+      for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
+        const auto *of = llvm::dyn_cast<clang::FunctionDecl>(each);
+        if (of == nullptr || !of->doesThisDeclarationHaveABody())
+          continue;
+        forEachStatement(of->getBody(), [&](const clang::Stmt *statement) {
+          if (const auto *assign =
+                  llvm::dyn_cast<clang::BinaryOperator>(statement);
+              assign != nullptr && assign->getOpcode() == clang::BO_Assign)
+            note(assign->getLHS(), made(assign->getRHS()));
+          const auto *call = llvm::dyn_cast<clang::CallExpr>(statement);
+          if (call != nullptr && call->getNumArgs() != 0 &&
+              rowOf(*call).entry != nullptr &&
+              effectOf(*call, 0) == Effect::Release &&
+              llvm::any_of(core::LibrarySpec::shipped().entries(),
+                           [&](const core::LibraryEntry &row) {
+                             return row.releaser() == rowOf(*call).entry->name;
+                           }))
+            note(call->getArg(0), llvm::StringRef(rowOf(*call).entry->name));
+        });
+      }
+    }
+    const auto found = summaries.families->find(
+        fieldOf(place.path.back())->getCanonicalDecl());
+    return found == summaries.families->end() ? std::nullopt
+                                              : std::optional(found->second);
+  }
+
   /// The statement that releases what `place`, a local or a member of one,
   /// owns; empty if there is no telling.
   [[nodiscard]] std::string releaseOf(const OwnerState &state,
@@ -2537,12 +2595,14 @@ private:
                  releases->getName(), "(", name, ");");
     // What `free` leaves behind, or did not make, is not for it.
     const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
-    if (const std::optional<llvm::StringRef> own = familyOf(call);
-        own && !own->empty() && !state.mixed)
-      if (const std::string release = releasedWith(*own, name);
-          release.ends_with(cat(name, ")")))
-        return cat((state.bits & StateNull) != 0 ? cat("if (", name, ") ") : "",
-                   release, ";");
+    if (const std::optional<llvm::StringRef> own = familyAt(place, state);
+        own && !own->empty() && !state.mixed) {
+      const std::string release = releasedWith(*own, name);
+      if (!release.ends_with(cat(name, ")")))
+        return "";
+      return cat((state.bits & StateNull) != 0 ? cat("if (", name, ") ") : "",
+                 release, ";");
+    }
     if (pointee->isIncompleteType() || pointee->isFunctionType() ||
         (call != nullptr && call->getDirectCallee() != nullptr &&
          rowOf(*call).entry != nullptr && !freed(*call)) ||
@@ -2561,7 +2621,7 @@ private:
   /// or `free`.
   [[nodiscard]] std::string freeing(const Place &place, const std::string &name,
                                     const OwnerState &state) {
-    if (const std::optional<llvm::StringRef> own = familyOf(state.since);
+    if (const std::optional<llvm::StringRef> own = familyAt(place, state);
         own && !own->empty() && !state.mixed)
       return cat(releasedWith(*own, name), ";");
     const clang::QualType type = declaredType(place);
@@ -15402,11 +15462,14 @@ private:
         (emit && summary == nullptr && emptyInCalls(flow, place)))
       return;
     // Amendment 153: `if (l->tail) l->tail->next = n; else l->head = n;`: the
-    // compiler tests that there was none.
+    // compiler tests that there was none. (Nor is more known after a call that
+    // may have changed the list: `pthread_cond_wait(&l->room, &l->lock);`.)
+    const auto *last = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
     if (const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
         assign != nullptr && state.bits == (StateHolds | StateNull) &&
-        state.since == nullptr && state.took == nullptr &&
-        replacing.startsList(*assign)) {
+        (state.since == nullptr ||
+         (last != nullptr && !last->getType()->isPointerType())) &&
+        state.took == nullptr && replacing.startsList(*assign)) {
       if (emit && summary == nullptr)
         unit.starts.push_back(assign);
       return;
@@ -16440,6 +16503,18 @@ private:
                llvm::seq(call.getNumArgs()),
                [&](unsigned i) { return reachesUnder(call, i, types); }) &&
            (call.getType()->isVoidType() || ownedUnder(call.getType(), types));
+  }
+
+  /// Each argument of `call` is a number, a truth value or a string that is
+  /// only read.
+  [[nodiscard]] static bool givesNumbers(const clang::CallExpr &call) {
+    return llvm::all_of(call.arguments(), [](const clang::Expr *argument) {
+      const clang::QualType type = argument->getType();
+      return type->isArithmeticType() || type->isEnumeralType() ||
+             (type->isPointerType() &&
+              type->getPointeeType()->isAnyCharacterType() &&
+              type->getPointeeType().isConstQualified());
+    });
   }
 
   /// Amendment 167: whether no block that `call`, of a function whose body the
@@ -22358,9 +22433,15 @@ private:
     std::map<Run, const clang::Stmt *> calls;
     // The statement of `of` that does what is found.
     const clang::Stmt *by = nullptr;
+    const clang::Stmt *at = nullptr;
+    const auto blame = [&] {
+      found.why = by;
+      found.inner =
+          at == by ? nullptr : llvm::dyn_cast_or_null<clang::CallExpr>(at);
+    };
     const auto unknown = [&](bool is) {
       if (is && !found.any)
-        found.why = by;
+        blame();
       found.any = found.any || is;
     };
     // `zeroed`: the parameters that it is given the constant 0 for.
@@ -22410,6 +22491,7 @@ private:
         if (unrun.contains(each))
           return;
         by = in != nullptr ? in : each;
+        at = each;
         unknown(llvm::isa<clang::AsmStmt>(each));
         const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
         if (call == nullptr || found.any)
@@ -22447,11 +22529,16 @@ private:
               given[i] = {.index = FromHere, .inside = false, .given = false};
             else if (const std::optional<Origin> from = fromOf(call->getArg(i)))
               given[i] = *from;
+          // (Not one that is given nothing that leads anywhere, by its name or
+          // through a pointer: `hash(1)`, `test(c)`.)
           if (std::set<const clang::Type *> types;
-              callee != nullptr && definitionOf(callee) == nullptr &&
+              (callee != nullptr ? definitionOf(callee) == nullptr
+                                 : givesNumbers(*call)) &&
               releasesByTypes(*call, types)) {
+            if (givesNumbers(*call))
+              return;
             if (!found.unseen)
-              found.why = by;
+              blame();
             found.unseen = true;
             for (const clang::Type *type : types)
               found.where.try_emplace(type, by);
@@ -23989,7 +24076,11 @@ private:
                     call == nullptr
                         ? cat("may release what '", name, "' owns")
                         : cat("calls '", calleeName(*call),
-                              "', which may release what '", name, "' owns")};
+                              "', which may release what '", name, "' owns",
+                              releases.inner == nullptr
+                                  ? std::string()
+                                  : cat(": it calls '",
+                                        calleeName(*releases.inner), "'"))};
     }
     const clang::QualType pointee = parameter.getType()->getPointeeType();
     std::set<const clang::Type *> below;

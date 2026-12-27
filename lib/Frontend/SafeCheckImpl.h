@@ -748,6 +748,8 @@ struct Releases {
   /// What makes `any` or `unseen` so, and, for each type, one that releases it.
   const clang::Stmt *why = nullptr;
   std::map<const clang::Type *, const clang::Stmt *> where;
+  /// The call that `why` stands for, in a function that it runs.
+  const clang::CallExpr *inner = nullptr;
 };
 
 class WholeObjects;
@@ -763,6 +765,9 @@ struct OwnerSummaries {
   std::map<RunFunction, OwnerChanges> changes;
   /// What each may release (amendments 135 and 139).
   std::map<RunFunction, Releases> releases;
+  /// The members whose blocks go back to a function of the library other than
+  /// `free`, by what the unit stores in them and how it releases that.
+  std::optional<std::map<const clang::FieldDecl *, llvm::StringRef>> families;
   /// Those that return only blocks that they made.
   std::map<const clang::FunctionDecl *, bool> makes;
   /// Whether each stores owners that it did not make below a parameter.

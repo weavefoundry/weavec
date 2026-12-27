@@ -1417,6 +1417,13 @@ building it and from what S0 and the gates found. They override the body.
     than its struct (`malloc(offsetof(struct text, bytes) + n)`). A simulation
     of five bodies took 1.45 times as long as Clang's, and takes 1.03. Tests
     `test/Guards/ir-whole-elements.c`, `whole-elements.c`.
+65. **A string in a struct literal.** (2026-12-27) `l->items[n] = (struct
+    entry){name, directory};`, with a member `name` that says
+    `WEAVEC_NULL_TERMINATED`, stopped a correct program with
+    `unterminated-string`: the parameter `name` says nothing of its bound, and
+    the initializer of a member that needs one was no use of it that asks. An
+    initializer in a list is one now, as an assignment to the member is. Test
+    `test/Guards/string-in-struct.c`.
 
 ## Measured gates
 

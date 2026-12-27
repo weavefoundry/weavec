@@ -3033,6 +3033,14 @@ public:
   TraverseUnaryExprOrTypeTraitExpr(clang::UnaryExprOrTypeTraitExpr *) {
     return true;
   }
+  /// The code is made from a list as it was completed, in which a variable
+  /// that it names is read (`(struct entry){name, size}`).
+  bool TraverseInitListExpr(clang::InitListExpr *list,
+                            DataRecursionQueue *queue = nullptr) {
+    clang::InitListExpr *made =
+        list->isSemanticForm() ? list : list->getSemanticForm();
+    return TraverseSynOrSemInitListExpr(made != nullptr ? made : list, queue);
+  }
   /// A builtin that asks about its argument's expression is given it as
   /// the program wrote it.
   bool TraverseCallExpr(clang::CallExpr *call) {

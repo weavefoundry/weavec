@@ -187,6 +187,13 @@ functions: a C++ program has containers.
    for each owner in the arena, by names that only the header knows. A local
    struct that one function releases is reported once, with the call to write
    (RFC 0043, amendment 147).
+3. **Calls given no pointer (§3).** (2026-12-27) A function that says
+   `WEAVEC_PRESERVES` could not call a function of another file, or one through
+   a pointer, that is given only numbers and text to read (`log_line("grown",
+   n)`, `t->hash(key)`): what is not known might release something. It is given
+   nothing below which it could, and what it reaches by its own means is what it
+   always was. The error of a function that calls one that does release names
+   it: "it calls 'prune'". Test `test/Safe/preserves-numbers.c`.
 
 ## Measured gates
 
