@@ -725,7 +725,8 @@ struct Fixer {
   std::set<std::string> apply(const std::map<std::string, RuleFix> &fixes,
                               unsigned round) {
     std::map<std::string, std::vector<std::pair<unsigned, Inserted>>> byFile;
-    std::set<std::string> include;
+    // The files with an edit that needs weavec.h, and where the first is.
+    std::map<std::string, unsigned> include;
     std::map<std::string, std::set<std::string>> headers;
     for (const auto &[key, fix] : fixes)
       for (const FixEdit &edit : fix.edits) {
@@ -734,8 +735,10 @@ struct Fixer {
                                       .text = edit.text,
                                       .key = key,
                                       .removed = edit.removed}});
-        if (edit.needsInclude)
-          include.insert(edit.file);
+        if (edit.needsInclude) {
+          const auto [at, added] = include.try_emplace(edit.file, edit.offset);
+          at->second = std::min(at->second, edit.offset);
+        }
         if (!edit.header.empty())
           headers[edit.file].insert(edit.header);
       }
@@ -758,7 +761,13 @@ struct Fixer {
                            {.offset = 0,
                             .text = "#include <" + header + ">\n",
                             .key = header + "@" + std::to_string(round)}});
-      if (include.contains(file) && !includes(file, texts[file], "weavec.h"))
+      // (One below the edit, or in a header that is included below it, does not
+      // define the macros there.)
+      if (const auto needs = include.find(file);
+          needs != include.end() &&
+          !includes(file,
+                    llvm::StringRef(texts[file]).take_front(needs->second),
+                    "weavec.h"))
         edits.push_back({includeAt(texts[file], first),
                          {.offset = 0,
                           .text = "#include <weavec.h>\n",

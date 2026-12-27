@@ -208,7 +208,8 @@
  * After the `*` of a parameter: the function releases every owner below
  * what the parameter points to and leaves them null (a destructor of a struct
  * the caller keeps, `void vec_free(struct vec *WEAVEC_DROPS v)`). After any
- * other call given such a pointer, its owners may hold blocks.
+ * other call given such a pointer, its owners may hold blocks. On a pointer to
+ * an owner, `struct num *WEAVEC_OWNED *WEAVEC_DROPS n`, what `*n` owns.
  */
 #define WEAVEC_DROPS WEAVEC_TYPE_ANNOTATE_("weavec.drops")
 /**

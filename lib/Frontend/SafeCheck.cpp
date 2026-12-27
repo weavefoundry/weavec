@@ -1923,6 +1923,16 @@ public:
                "a function that takes a lock gives it back before it returns");
     for (const clang::ParmVarDecl *parameter : function.parameters()) {
       const clang::QualType type = parameter->getType();
+      if (function.isMain() && type->isPointerType() &&
+          (hasAnnotation(annotationsOf(type, ast), OwnedAnnotation) ||
+           (type->getPointeeType()->isPointerType() &&
+            hasAnnotation(annotationsOf(type->getPointeeType(), ast),
+                          OwnedAnnotation))))
+        report(parameter->getLocation(), rule::BadAnnotation,
+               "WEAVEC_OWNED is on what the system gives 'main', which is no "
+               "block of the heap",
+               "remove it; what the program changes goes into a copy that it "
+               "allocates");
       checkPreserves(*parameter);
       checkLocked(*parameter);
       if (type->isPointerType())
@@ -4974,18 +4984,33 @@ private:
               });
         }))
       return false;
-    const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
-        call.getArg(index)->IgnoreParenImpCasts());
-    if (address == nullptr || address->getOpcode() != clang::UO_AddrOf)
-      return false;
-    const auto *member = llvm::dyn_cast<clang::MemberExpr>(
-        address->getSubExpr()->IgnoreParens());
+    const clang::Expr *place = call.getArg(index)->IgnoreParenImpCasts();
+    const auto *address = llvm::dyn_cast<clang::UnaryOperator>(place);
+    const bool taken =
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf;
+    if (taken)
+      place = address->getSubExpr()->IgnoreParens();
+    // (Amendment 36: `&s->slots[i]`, and `s->slots`, whose elements say it.)
+    bool element = !taken;
+    if (const auto *subscript =
+            llvm::dyn_cast<clang::ArraySubscriptExpr>(place);
+        subscript != nullptr && taken) {
+      place = subscript->getBase()->IgnoreParenImpCasts();
+      element = true;
+    }
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(place);
     const clang::QualType parameter = callee->getParamDecl(index)->getType();
     if (member == nullptr || !parameter->isPointerType() ||
-        taggedMember(*member))
+        (taggedMember(*member) && !lendsPart(call, index, ast)))
       return false;
-    return saysTheSame(member->getMemberDecl()->getType(),
-                       parameter->getPointeeType());
+    clang::QualType stored = member->getMemberDecl()->getType();
+    if (element) {
+      const clang::ArrayType *array = ast.getAsArrayType(stored);
+      if (array == nullptr)
+        return false;
+      stored = array->getElementType();
+    }
+    return saysTheSame(stored, parameter->getPointeeType());
   }
 
   /// Whether `place`, what a pointer to a field may point to, says of the
@@ -7071,11 +7096,43 @@ public:
     declarationsFor(tag->getASTContext()).annotateFields(*record, out->fast);
   }
 
+  /// `S() : p_(no_such(q)) {}`: Clang said what is wrong, and leaves an
+  /// expression that has no type, which nothing can walk: the constructors go
+  /// on without it.
+  static void dropUntyped(clang::ASTContext &ast) {
+    struct Constructors final : clang::RecursiveASTVisitor<Constructors> {
+      clang::ASTContext *ast = nullptr;
+      // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
+      bool VisitCXXConstructorDecl(clang::CXXConstructorDecl *constructor) {
+        llvm::SmallVector<clang::CXXCtorInitializer *, 8> typed;
+        for (clang::CXXCtorInitializer *each : constructor->inits())
+          if (each->getInit() != nullptr &&
+              !each->getInit()->getType().isNull())
+            typed.push_back(each);
+        if (typed.size() == constructor->getNumCtorInitializers())
+          return true;
+        auto **kept = new (*ast)
+            clang::CXXCtorInitializer *[std::max<std::size_t>(typed.size(), 1)];
+        llvm::copy(typed, kept);
+        constructor->setNumCtorInitializers(
+            static_cast<unsigned>(typed.size()));
+        constructor->setCtorInitializers(kept);
+        return true;
+      }
+      // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
+    } constructors;
+    constructors.ast = &ast;
+    constructors.TraverseDecl(ast.getTranslationUnitDecl());
+  }
+
   void HandleTranslationUnit(clang::ASTContext &ast) override {
     // A unit that stopped at a fatal error (a missing header) has an AST the
     // rules cannot walk.
     if (compiler.getDiagnostics().hasFatalErrorOccurred())
       return;
+    if (ast.getLangOpts().CPlusPlus &&
+        compiler.getDiagnostics().hasUncompilableErrorOccurred())
+      dropUntyped(ast);
     // RFC 0054 §2.3: the rules read the code as it was written.
     if (typeMarks)
       typeMarks->undo();

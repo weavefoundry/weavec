@@ -215,6 +215,33 @@ void inventory_free(struct inventory *WEAVEC_DROPS v) {
 }
 ```
 
+A destructor that takes the address of the pointer says it there. After the call the pointer is null:
+
+```c accepted
+struct number { char *WEAVEC_OWNED digits; };
+struct account { struct number *WEAVEC_OWNED balance; };
+
+void number_free(struct number *WEAVEC_OWNED *WEAVEC_DROPS n) {
+  if (*n != NULL)
+    free((*n)->digits);
+  free(*n);
+  *n = NULL;
+}
+
+void account_free(struct account *WEAVEC_OWNED a) {
+  if (a == NULL)
+    return;
+  number_free(&a->balance);
+  free(a);
+}
+```
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have `WEAVEC_DROPS` on a pointer to an owner.
+
+<!-- /since -->
+
 A linked list owns each next node, and you edit it through a pointer to the link:
 
 ```c accepted

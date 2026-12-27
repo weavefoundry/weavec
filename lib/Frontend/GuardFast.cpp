@@ -134,7 +134,10 @@ static bool mentions(llvm::StringRef name, const llvm::StringSet<> &names) {
 }
 
 bool typeIdentified(const ModuleContext &module, llvm::StringRef name) {
-  return !name.empty() &&
+  // (`(void *)malloc(n)`: the cast names no type, `const void *` neither.)
+  constexpr llvm::StringLiteral NoType = "void";
+  return !name.empty() && name.rsplit(' ').first != NoType &&
+         name.rsplit(' ').second != NoType &&
          !mentions(name, module.options.safe->ambiguousTypeNames);
 }
 
@@ -537,6 +540,14 @@ bool believedAccess(const ModuleContext &module, const llvm::Function &function,
     return false;
   const std::uint64_t end = offset.getZExtValue() + width;
   return end <= BelievedLimit && end <= believedBytes(module, base);
+}
+
+std::uint64_t believedObject(const ModuleContext &module,
+                             const llvm::Function &function,
+                             const llvm::Value *object) {
+  if (!fastCxxUnit(module) || fastCodeOf(module, function) == FastCode::None)
+    return 0;
+  return std::min(believedBytes(module, object), BelievedLimit);
 }
 
 bool sharesFrames(const ModuleContext &module) {

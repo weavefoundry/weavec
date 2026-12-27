@@ -152,6 +152,12 @@ private:
 /// that the member is in (`container_of`).
 [[nodiscard]] bool leavesMember(const clang::CastExpr &cast);
 
+/// Whether argument `index` of `call` is the address of a part of a tagged
+/// union that the call is only lent, which the program watches while it runs
+/// (RFC 0054, amendments 35 and 37).
+[[nodiscard]] bool lendsPart(const clang::CallExpr &call, unsigned index,
+                             const clang::ASTContext &ast);
+
 /// Whether the program defines `function`: a C library function with a body
 /// (glibc's fortified inlines) is the library's all the same.
 [[nodiscard]] bool programDefines(const clang::FunctionDecl &function,

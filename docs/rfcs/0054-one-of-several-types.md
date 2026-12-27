@@ -1200,6 +1200,14 @@ building it and from what S0 and the gates found. They override the body.
     array; and a member of a union that has no other but an empty class or a
     byte is a part as any. A `std::variant` keeps its members as a union's. Test
     `test/Guards/cast-library-storage.cpp`.
+44. **Locals that the library reads or fills.** `memcpy(&value, from, sizeof
+    value)` recorded the type of `value` for the whole of the function, since
+    its address was given to a call. A function of the library table that
+    neither keeps nor returns the pointer, and that calls nothing of the
+    program, asks for no record: such a local has none. A copy between a local
+    whose address is kept nowhere and an object that the function did not make
+    needs no test that the two overlap either. Reading eight bytes of a buffer
+    through `memcpy` costs 0.047 s where it cost 0.5 s (`clang++`: 0.017 s).
 
 ## Measured gates
 

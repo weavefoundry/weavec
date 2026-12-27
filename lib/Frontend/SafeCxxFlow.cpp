@@ -4945,8 +4945,8 @@ private:
           !CxxKinds::pointerLike(result) ||
           (result->isReferenceType() &&
            result->getPointeeType()->isPointerType()) ||
-          !(call.method->isConst() || kinds.accessor(*call.method) ||
-            call.method->getOverloadedOperator() == clang::OO_Subscript))
+          (!call.method->isConst() && !kinds.accessor(*call.method) &&
+           call.method->getOverloadedOperator() != clang::OO_Subscript))
         return nullptr;
       expression = call.object;
     }
@@ -6146,9 +6146,9 @@ private:
                              : llvm::dyn_cast<clang::CXXConstructExpr>(
                                    value->IgnoreImplicit());
       const clang::Expr *from =
-          made != nullptr && made->getNumArgs() != 0
-              ? made->getArg(0)->IgnoreParenImpCasts()
-              : (value == nullptr ? nullptr : value->IgnoreParenImpCasts());
+          made != nullptr && made->getNumArgs() != 0 ? made->getArg(0) : value;
+      if (from != nullptr)
+        from = from->IgnoreParenImpCasts();
       return from != nullptr && from->isLValue() &&
              CxxKinds::shared(from->getType()->getAsCXXRecordDecl());
     };

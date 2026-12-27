@@ -3098,3 +3098,42 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      an error about an owner in one of them, and `weavec check` names it, as it
      did (RFC 0059 amendment 14), if such an error is in another file than its
      own. Tests `test/Safe/ownership-ends.c`, `test/Driver/safe-fix-noreturn.c`.
+185. **A local that makes nodes and pops them.** In `node = malloc(…);
+     node->next = top; top = node;` and, later in the function, `node = top; top
+     = top->next; free(node);` one local first holds what it made and then what
+     it takes out of the list. It owns what it holds in both parts, `top` owns
+     the list, and the step of `top` after the second is a pop. The place that a
+     push goes through may be a global, a member or an element, and what stands
+     between `node->next = place;` and `place = node;` may assign members of the
+     node. Where the place names globals (`table[count]`), nothing between may
+     assign one of their types, or call a function of the program. The rule of
+     amendment 180 (`head = p;` in front of a walk) no longer takes the step of
+     a loop that assigns `head` too, which had made errors of the plain `while
+     (p) { node = p; p = p->next; free(node); }`.
+186. **`WEAVEC_DROPS` on a pointer to an owner.** `void num_free(struct num
+     *WEAVEC_OWNED *WEAVEC_DROPS n);` releases what `*n` owns, and leaves null
+     there. The body is checked for both at each `return`. For a caller the
+     place is null after the call, and what it borrowed from the block has
+     ended: so `num_free(&r->n); free(r);` leaks nothing.
+187. **A node that a function puts at a link it walks to.** The caller of
+     `insert(&tree, node)` may go on to use `node`, which borrows what `tree`
+     owns (amendment 100), also where `insert` walks: by its parameter (`while
+     (*at) at = &(*at)->left; *at = node;`), by a local that began at a
+     parameter or a global, by `?:`, and by calling itself. The function may do
+     nothing with its owners but store them below its parameters or a global.
+     The borrow ends when what the place owns is released or given away, as
+     every borrow of it does; one kept below a global that the function names
+     ends with that global's.
+188. **A local that makes some nodes and only looks at others.** `n = t->root;
+     while (…) n = n->down;` borrows, and `n = make(); t->root = n;` in the same
+     function gives up what it made. Where a function gives a local up only at
+     statements that follow its own `make()`, with no read of a place in
+     between, what the local reads from places it borrows, and the place keeps
+     its block. This holds for a local that says `WEAVEC_OWNED` too, where that
+     reading of it leaves fewer errors (amendment 111). A step of a walk (`p =
+     p->next`, or `t = p; p = t->next`) is no such read.
+189. **What stands between the loop that copies a table and its release.** `for
+     (…) fresh[i] = old[i]; names = fresh; count = n + 32; free(old);`: an
+     assignment that names neither the old table nor an element, reads through
+     no pointer, makes no call and changes nothing that the table is named by,
+     may stand there (amendment 79).

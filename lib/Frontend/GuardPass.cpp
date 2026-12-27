@@ -1362,7 +1362,9 @@ GuardLoopPass::run(llvm::Function &function,
       function.getParent()->getDataLayout().getPointerSizeInBits() != 64)
     return llvm::PreservedAnalyses::all();
   guard::ModuleContext context(*function.getParent(), options);
-  const bool changed = guard::versionLoops(context, function, analyses);
+  const bool dropped = guard::dropBounded(context, function, analyses);
+  const bool changed =
+      guard::versionLoops(context, function, analyses) || dropped;
   guard::verified(function);
   return changed ? llvm::PreservedAnalyses::none()
                  : llvm::PreservedAnalyses::all();

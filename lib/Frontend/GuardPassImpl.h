@@ -638,6 +638,10 @@ void instrumentGlobals(ModuleContext &module);
 /// GuardInsert and GuardPrune on one function.
 void insertGuards(ModuleContext &module, llvm::Function &function);
 void pruneGuards(ModuleContext &module, llvm::Function &function);
+/// Rule 6.1 in loops, before the vectorizer: removes the guards of accesses
+/// whose offsets the optimizer bounds; whether it removed one.
+bool dropBounded(ModuleContext &module, llvm::Function &function,
+                 llvm::FunctionAnalysisManager &analyses);
 /// Rule 6.4: versions the loops whose guards one range per access covers;
 /// whether it changed the function.
 bool versionLoops(ModuleContext &module, llvm::Function &function,
@@ -758,6 +762,11 @@ void typeAllocations(ModuleContext &module, llvm::Function &function);
                                   const llvm::Function &function,
                                   const llvm::Value *pointer,
                                   std::uint64_t width);
+/// The bytes from `object` on that such a pointer covers, for accesses at an
+/// offset that the optimizer bounds; 0 if it is not believed.
+[[nodiscard]] std::uint64_t believedObject(const ModuleContext &module,
+                                           const llvm::Function &function,
+                                           const llvm::Value *object);
 /// §8: whether a frame's locals may share bytes; in a fast C++ unit they
 /// never do, and its untracked locals lose their lifetime markers.
 [[nodiscard]] bool sharesFrames(const ModuleContext &module);

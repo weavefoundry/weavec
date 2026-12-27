@@ -70,7 +70,7 @@ double peek(const struct value *v) {
 void touch(const char **p);
 void reslot(char *p);
 void slot(struct value *v) {
-  touch(&v->as.text); // expected-error {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
+  touch(&v->as.text); // (RFC 0042 amendment 36: watched during the call.)
 }
 void bytes(struct value *v) {
   reslot(v->as.small);

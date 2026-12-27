@@ -1083,6 +1083,19 @@ building it and from what the gates found. They override the body.
     arrays they name. The block's bound is what was asked for, an index in a row
     is compared with the row, and one of the row with the block. Tests
     `test/Safe/rows-allocated.c`, `test/Guards/rows-allocated.c`.
+25. **Before the vectorizer, and through references.** Guards whose accesses lie
+    inside their object at every execution were removed at the end of the
+    pipeline only, where they had already kept loops scalar. In a loop they go
+    before the vectorizer now, by the same rule (RFC 0035 §6.1) and with verify
+    mode's monitor as it was. The object may be the one that a reference
+    parameter of a fast C++ unit refers to, whose size is its type's (up to
+    4,096 bytes), and a pointer that a loop steps is measured from where the
+    loop began. `std::mismatch` over two pages of 4,096 bytes went from 0.38 s
+    to 0.020 s (`clang++`: 0.011 s).
+26. **A cast to `void *` names no type.** `(void *)malloc(n)` in a function that
+    returns `void *` had been recorded as a block of `char`, and the caller's
+    conversion to its own type stopped as a `bad-cast`. The block has no type
+    until the caller says one, as for `return malloc(n);`.
 
 ## Measured gates
 

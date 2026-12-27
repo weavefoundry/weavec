@@ -3770,6 +3770,17 @@ struct FixPlanner::Impl {
                variableOf(member->getBase()));
   }
 
+  /// Amendment 45: whether `declaration` is `argv` of `main`: what is there is
+  /// the system's, whatever the program stores in it.
+  static bool systemOwns(const clang::Decl &declaration) {
+    const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(&declaration);
+    const auto *function =
+        parameter == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
+    return function != nullptr && function->isMain();
+  }
+
   /// §2: WEAVEC_OWNED on what a block that is released, returned or stored
   /// in an owner comes from.
   std::vector<Planned> owned(const Want &want,
@@ -3808,7 +3819,7 @@ struct FixPlanner::Impl {
       if (isLibrary(*pattern(owner.declaration)) || type.isNull() ||
           !type->isPointerType() || type->isFunctionPointerType() ||
           hasAnnotation(annotationsOf(type, ast), OwnedAnnotation) ||
-          givenLiteral(*owner.declaration))
+          givenLiteral(*owner.declaration) || systemOwns(*owner.declaration))
         continue;
       if (const auto *finder =
               llvm::dyn_cast<clang::FunctionDecl>(owner.declaration);

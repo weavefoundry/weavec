@@ -1521,6 +1521,10 @@ building it and from what the gates found. They override the body.
     every pointer to that class among the class's template arguments is to
     `const`, and all of them are scalars, pointers or classes of the library.
     Test `test/Safe/cxx-const-path.cpp`.
+45. **A comparison of pointers of two types reads.** `tag.get() == handle`,
+    where `handle` is a `void *`, converts the first operand, and the conversion
+    had counted as a use that could change the object, so that an immutable
+    object behind a `shared_ptr` was said to be changed.
 
 ## Measured gates
 

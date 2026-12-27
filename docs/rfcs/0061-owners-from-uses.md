@@ -606,6 +606,22 @@ written by hand.
     was also stored in a place that no declaration says owns (`made->next =
     head; head = made;`, `tail->next = made;`), the fix is `WEAVEC_OWNED` on
     that place's declaration. Test `test/Convert/lists-in-one-function.c`.
+44. **No `free` for a block that something points into.** The fix for a local
+    that goes out of scope with its block is `free(p);` before the scope ends.
+    It is not offered where the function stored a pointer into the block in
+    something that lives longer: the program would free what it still uses.
+45. **`argv` is the system's.** The fixer writes no `WEAVEC_OWNED` for the
+    parameters of `main`, whatever the program stores there, and the checker
+    rejects one there as `bad-annotation`: what the system gave is no block of
+    the heap, and a function that released it would stop the program.
+46. **The link that a local steps along.** "`p` owns its block on some paths and
+    only borrows one on others", where the borrow is `p = p->next` and `next`
+    does not say that it owns, carries the fix that a store of an owner in
+    `next` would: `WEAVEC_OWNED` on the member.
+47. **An include above the fix.** The fixer includes `weavec.h` where the file
+    does not include it above the first edit that needs its macros. One further
+    down, or in a header that is included further down, had counted, and the
+    edits did not compile.
 
 ## Measured gates
 

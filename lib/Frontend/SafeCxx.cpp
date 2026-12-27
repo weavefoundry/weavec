@@ -3170,8 +3170,8 @@ private:
   /// RFC 0052, amendment 22: whether `into` names a variable `closure`
   /// captured by reference, or a part of it, so that the flow follows what
   /// each call stores there.
-  bool capturedByReference(const clang::Expr *into,
-                           const clang::CXXRecordDecl &closure) const {
+  static bool capturedByReference(const clang::Expr *into,
+                                  const clang::CXXRecordDecl &closure) {
     if (into == nullptr)
       return false;
     into = into->IgnoreParenImpCasts();
@@ -4081,7 +4081,7 @@ private:
   /// RFC 0053): what is stored there is kept nowhere. An element that a
   /// function of the library gives (`names[key]`, `v.back()`,
   /// `std::get<0>(p)`) is a part of what it is given, unless that is a view.
-  bool followed(const clang::Expr *stored) const {
+  static bool followed(const clang::Expr *stored) {
     while (stored != nullptr) {
       stored = stored->IgnoreParenImpCasts();
       if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(stored)) {

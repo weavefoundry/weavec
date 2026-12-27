@@ -495,6 +495,11 @@ static const clang::MemberExpr *lentMember(const clang::CallExpr &call,
   return member;
 }
 
+bool lendsPart(const clang::CallExpr &call, unsigned index,
+               const clang::ASTContext &ast) {
+  return lentMember(call, index, /*unused=*/false, ast) != nullptr;
+}
+
 bool programDefines(const clang::FunctionDecl &function,
                     const clang::ASTContext &ast) {
   const clang::FunctionDecl *definition = nullptr;
@@ -2658,9 +2663,40 @@ private:
            !hasAnnotation(annotationsOf(type, ast), EscapesAnnotation);
   }
 
+  /// Amendment 44: `memcpy(&value, p, sizeof value);`: a function of the
+  /// table asks for no record, and leaves no pointer to the local behind. One
+  /// that calls the program (`qsort`) may hand it on.
+  void lendsLibrary(const clang::CallExpr &call) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (callee == nullptr || callee->getIdentifier() == nullptr ||
+        programDefines(*callee, ast) ||
+        llvm::any_of(call.arguments(), [](const clang::Expr *argument) {
+          const clang::QualType type = argument->getType();
+          return type->isFunctionPointerType() || type->isFunctionType();
+        }))
+      return;
+    const auto match = libraryRowOf(*callee, call.getNumArgs());
+    if (!match || match->entry == nullptr)
+      return;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      if (match->rowArgument(i) < 0 ||
+          leavesPointer(call, i, unused.contains(call), *match))
+        continue;
+      const clang::Expr *argument = call.getArg(i)->IgnoreParens();
+      while (const auto *cast = llvm::dyn_cast<clang::CastExpr>(argument)) {
+        if (cast->getCastKind() == clang::CK_ArrayToPointerDecay ||
+            !cast->getType()->isPointerType())
+          break;
+        argument = cast->getSubExpr()->IgnoreParens();
+      }
+      lent.insert(argument);
+    }
+  }
+
   /// (Visited before its arguments: an address lent for the call is none
   /// that §1.2 records.)
   void lends(const clang::CallExpr &call) {
+    lendsLibrary(call);
     const clang::FunctionDecl *callee = call.getDirectCallee();
     const clang::FunctionDecl *contract =
         callee != nullptr ? contractDeclaration(*callee) : nullptr;
@@ -2776,12 +2812,14 @@ private:
     const clang::Expr *at = expression.IgnoreParens();
     if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(at);
         address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
-      record(*address->getSubExpr());
+      if (!lent.contains(address))
+        record(*address->getSubExpr());
       return;
     }
     if (const auto *decay = llvm::dyn_cast<clang::ImplicitCastExpr>(at);
         decay != nullptr &&
-        decay->getCastKind() == clang::CK_ArrayToPointerDecay)
+        decay->getCastKind() == clang::CK_ArrayToPointerDecay &&
+        !lent.contains(decay))
       record(*decay->getSubExpr());
   }
 

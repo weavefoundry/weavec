@@ -32,7 +32,7 @@ void run(struct command *c) {
 }
 
 #ifndef RUN
-void change(char **words);
+void change(char *WEAVEC_NULL_TERMINATED *words);
 void take(char *const *words);
 void refused(struct command *c) {
   change(c->words); // expected-error {{[weavec-safe:field-address]}}

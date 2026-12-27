@@ -1144,6 +1144,11 @@ bytes at <address>` (the destination is not named); its object line is
     it, or chose between it and null. Any other use, and the end is searched for
     as before. The checked build always searches. Test
     `test/Guards/made-string.c`.
+36. **The address of an element of an array of pointers.** `&s->slots[i]`, of an
+    array in a struct whose elements say what the parameter's pointer says, may
+    be given to a call, as `&s->first` may, and so may `s->slots` itself. In a
+    tagged union it may where the program can watch the union during the call
+    (RFC 0054 amendment 35).
 
 ## Measured gates
 

@@ -125,3 +125,8 @@ These come with the next version. The pages they changed say so. To use them now
 - **Hash tables that own their keys** no longer stop at `memcmp(slots[i].key, key, n)`. The bound of an owner read from an array element was taken for one byte.
 - **Arrays of rows** may be allocated: `double (*rows)[W] = malloc(H * sizeof *rows)`.
 - **`weavec fix` finds the owner of a list** that one function builds, walks and frees.
+- **More list and tree code compiles as plain C.** One local may make the nodes of a stack and later pop them, a stack may be a global or an element of a global table, and `insert(&tree, node); node->count++;` is accepted where `insert` walks to the link itself, in a loop or by recursion.
+- **A destructor may take the address of the pointer**: `void num_free(struct num *WEAVEC_OWNED *WEAVEC_DROPS n)` releases what `*n` owns and leaves null, and its caller knows. The address may be that of an element of an array.
+- **`weavec fix` makes fewer mistakes.** It no longer frees a block that something still points into, marks nothing in `argv` as owned, keeps a tree whose walk also makes nodes, and includes `weavec.h` above the first place that needs it.
+- **Reading numbers out of buffers is fast.** `memcpy(&value, bytes, sizeof value)` stays in a register in safe code, and loops over an array behind a reference are vectorized: `std::mismatch` over two 4 KiB pages takes twice as long as with `clang++ -O2`, not 35 times.
+- **A C++ class whose initializers do not compile** no longer stops the compiler.

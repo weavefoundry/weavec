@@ -71,11 +71,12 @@ void sized(struct entry *WEAVEC_COUNTED_BY(n) v, size_t n, size_t each) {
 void swapped(char **WEAVEC_COUNTED_BY(n) v, size_t n) {
   qsort(v, sizeof *v, n, by_string); // expected-error {{[weavec-safe:pointer-bytes]}}
 }
-// Other bytes than its own; its address given to code that may keep it.
+// Other bytes than its own; its address given to code that says other things
+// of the pointers there.
 void filled(char **WEAVEC_COUNTED_BY(n) v, size_t n) {
   (void)read(0, v, n * sizeof *v); // expected-error {{[weavec-safe:pointer-bytes]}}
 }
-void keep(const char **v);
+void keep(const char *WEAVEC_NULL_TERMINATED *v);
 void address(struct table *t) {
   keep(t->names); // expected-error {{[weavec-safe:field-address]}}
 }
