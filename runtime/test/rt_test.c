@@ -3189,7 +3189,10 @@ static void testBoundGuardedFrames(void) {
   CHECK(boundIs(opaque(memory + 32), &byteLayout, memory + 32, 13));
   CHECK(boundIs(opaque(memory + 44), &byteLayout, memory + 32, 13));
   __weavec_rt_alloca_unpoison(base, base + sizeof memory);
-  CHECK(boundIs(opaque(memory + 44), &byteLayout, memory + 44, 1));
+  /* Bytes of no record are a string: another compiler's local. */
+  memory[44] = 'a';
+  memory[45] = 0;
+  CHECK(boundIs(opaque(memory + 44), &byteLayout, memory + 44, 2));
 }
 
 static char *volatile foundBlock;

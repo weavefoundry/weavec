@@ -485,7 +485,9 @@ public:
   /// every range it is given), `fills` (those of the last alone), `reaches`
   /// (it returns a place in what it is given, or a number, and runs no code
   /// of the elements' class: RFC 0053, amendment 55), `swaps` (it moves
-  /// two objects, by their class's own moves).
+  /// two objects, by their class's own moves), `compares` (it compares what a
+  /// reference to `const` names with the elements, and keeps none of it),
+  /// `adopts` (it owns the object that `new` made for it).
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
 

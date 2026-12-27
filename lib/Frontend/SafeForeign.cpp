@@ -1074,21 +1074,23 @@ private:
           "))', and the compiler compares each call with its format";
       if (!format.empty() && rules.fixes != nullptr)
         wantFormat(callee, format, at, ast.getSourceManager(), *rules.fixes);
+      std::string foreignHint =
+          "make the call in a function that is not safe (WEAVEC_GUARDED), "
+          "which the audit lists";
+      if (asked)
+        foreignHint =
+            "the requests with a contract take the address of an object of "
+            "their type ('int', 'struct winsize', 'struct flock', 'struct "
+            "ifreq'); make any other in a function that is not safe "
+            "(WEAVEC_GUARDED), which the audit lists";
+      else if (!format.empty())
+        foreignHint = described;
       if (foreign)
-        rules.report(
-            at, rule::ForeignCall,
-            "a pointer is passed to '" + name +
-                "' through '...', where no contract says what is "
-                "done with it",
-            asked
-                ? "the requests with a contract take the address "
-                  "of an object of their type ('int', 'struct "
-                  "winsize', 'struct flock', 'struct ifreq'); make "
-                  "any other in a function that is not safe (WEAVEC_GUARDED), "
-                  "which the audit lists"
-            : !format.empty() ? described
-                              : "make the call in a function that is not safe "
-                                "(WEAVEC_GUARDED), which the audit lists");
+        rules.report(at, rule::ForeignCall,
+                     "a pointer is passed to '" + name +
+                         "' through '...', where no contract says what is "
+                         "done with it",
+                     foreignHint);
       else
         rules.report(
             at, rule::Variadic,

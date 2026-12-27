@@ -8,7 +8,7 @@
 // RUN: env WEAVEC_CACHE_DIR=%t/cache %weavec check . -- -std=c17 | FileCheck %s --check-prefix=FIXED --implicit-check-not=_Noreturn
 
 // CHECK: use.c:8:5: error: returning while 'block' may still own its block [weavec-safe:owner-leak]
-// CHECK: weavec: 'die' (die.c:4) ends the program and is not declared '_Noreturn', so the rules go on to the code after a call
+// CHECK: weavec: 'die' (die.c:4) ends the program and is not declared '_Noreturn', so the rules go on to the code after a call in another file ('weavec fix' declares it)
 // JSON: "neverReturn":["die"]
 // FIXED: weavec: no errors
 

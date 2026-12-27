@@ -587,8 +587,9 @@ public:
       releases = parameter != nullptr &&
                  parameter->effect != core::LibraryParam::Effect::Borrow &&
                  !parameter->handle &&
-                 !call->getArg(i)->isNullPointerConstant(
-                     ast, clang::Expr::NPC_ValueDependentIsNotNull);
+                 call->getArg(i)->isNullPointerConstant(
+                     ast, clang::Expr::NPC_ValueDependentIsNotNull) ==
+                     clang::Expr::NPCK_NotNull;
     }
     if ((row.owned && row.releasedBy.empty()) || releases) {
       error(call->getExprLoc(), rule::RawOwner,
@@ -1256,7 +1257,17 @@ private:
       const auto parents = ast.getParents(*current);
       if (parents.empty())
         return false;
-      if (const auto *construct = parents[0].get<clang::CXXConstructExpr>())
+      const auto *construct = parents[0].get<clang::CXXConstructExpr>();
+      // Amendment 24: `std::locale(base, new Facet)`, unless the locale would
+      // hide what the facet borrows.
+      if (construct != nullptr && made != nullptr && !made->isArray() &&
+          isStandard(*construct->getConstructor()) &&
+          core::LibrarySpec::shipped().functionIs(
+              CxxKinds::qualifiedName(*construct->getConstructor()), "adopts"))
+        return !kinds.view(made->getAllocatedType()) &&
+               !kinds.holdsErased(made->getAllocatedType()) &&
+               !kinds.borrowing(made->getAllocatedType()->getAsCXXRecordDecl());
+      if (construct != nullptr)
         return construct->getNumArgs() >= 1 &&
                construct->getArg(0) == current &&
                smart(*construct->getConstructor()) &&
@@ -3671,11 +3682,23 @@ private:
                          EscapesAnnotation);
   }
 
+  /// RFC 0048 amendment 26: a member function of a container that looks for
+  /// the pointer it is given: one that has a `const` twin (`find`,
+  /// `lower_bound`), or that returns a count (`erase`, `count`).
+  bool onlySearches(const clang::CXXMethodDecl &method) const {
+    if (!CxxKinds::libraryOwner(method.getParent()) || !method.getIdentifier())
+      return false;
+    const clang::QualType result = method.getReturnType();
+    CxxKinds kinds(ast);
+    return method.isConst() || kinds.accessor(method) ||
+           (result->isIntegerType() && !result->isBooleanType());
+  }
+
   /// What a library container of pointers keeps of a pointer argument: not a
   /// pointer to the elements (an iterator), nor what a view points to (a
   /// `std::span`), whose borrow the flow follows.
-  static bool storesPointers(const clang::FunctionDecl &callee,
-                             clang::QualType given) {
+  bool storesPointers(const clang::FunctionDecl &callee,
+                      clang::QualType given) const {
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
     const auto *specialization =
         method == nullptr
@@ -3684,7 +3707,8 @@ private:
                   method->getParent());
     if (specialization == nullptr || !isLibrary(*specialization) ||
         CxxKinds::pointerClass(
-            callee.getASTContext().getCanonicalTagType(specialization)))
+            callee.getASTContext().getCanonicalTagType(specialization)) ||
+        onlySearches(*method))
       return false;
     const auto elements = [&](clang::QualType kept) {
       return !kept->isVoidPointerType() &&
@@ -4036,7 +4060,7 @@ private:
   /// The object that an element which a function of the library gives is a
   /// part of (`names[key]`, `v.back()`, `std::get<0>(p)`); null if that is a
   /// view, or a function of the program gives it.
-  const clang::Expr *partOf(const clang::CallExpr &call) const {
+  static const clang::Expr *partOf(const clang::CallExpr &call) {
     const clang::FunctionDecl *callee = call.getDirectCallee();
     if (callee == nullptr || !isLibrary(*callee))
       return nullptr;

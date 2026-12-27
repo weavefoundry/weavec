@@ -952,6 +952,20 @@ building it and from what S0 and the gates found. They override the body.
     range (`std::ranges::fill(names, s)`) stores in its elements what it is
     given; only one given iterators did. Test
     `test/Safe/cxx-arrays-of-views.cpp`.
+25. **A function that keeps an address says so (§4.2).** A call's result aside,
+    an object that the callee may change could hold a borrow of anything else
+    that it is given, by the types: `command(line.c_str(), parser)` was an
+    `escape`, as `Parser` has a `std::vector<void *>`. But a safe function that
+    stores the address of what a parameter refers to is an error unless the
+    parameter says `WEAVEC_ESCAPES` (RFC 0048 §4), and code that is not safe is
+    trusted with that. So where the borrows of the object are plain pointers, or
+    containers of them, it holds nothing of an argument that is passed by
+    pointer or by reference and says nothing. What such a function may store
+    without a word is a pointer that it loaded from there or one into a block
+    that the argument owns: each is a reference (RFC 0058), whose store marks
+    the block. An object with a view in it is as before: a `std::string_view`
+    made from a `const char *` is stored with no annotation. Test
+    `test/Safe/cxx-says-kept.cpp`.
 
 ## Measured gates
 

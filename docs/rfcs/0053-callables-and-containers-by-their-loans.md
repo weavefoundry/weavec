@@ -1963,6 +1963,19 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     call's object is written as a member of an object that the function names,
     with no pointer or reference on the way, only that member changes. Test
     `test/Safe/cxx-sibling-members.cpp`.
+123. **What a local owns (§3).** `auto p = std::make_unique<Parser>();
+     p->add(&x);` was an `escape`, and `Parser p; p.add(&x);` was not. The
+     callee's object is the local's here too: through members, elements of the
+     library's containers and what a `std::unique_ptr` points to, and no pointer
+     or shared pointer. This holds for classes whose borrows are plain pointers.
+     A container of objects that hold borrows, changed itself
+     (`words.pop_back()`), leaves what those point to, as amendment 122 has it
+     for a member. Amendment 122 went too far: `for (Text &t : texts)
+     t.words.clear();`, with a `std::span<Text>`, ended no borrow into the
+     words, since what a reference refers to was taken for what the variable's
+     own pointers lead to. Only a borrow through the variable that is named is
+     left out. Tests `test/Safe/cxx-says-kept.cpp`, `cxx-loaded-structs.cpp`,
+     `cxx-constructor-changes.cpp`.
 
 ## Measured gates
 

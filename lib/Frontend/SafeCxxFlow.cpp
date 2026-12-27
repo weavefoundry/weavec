@@ -1603,8 +1603,13 @@ private:
       if (const std::optional<Value> element =
               elementOfBraces(flow, expression))
         return *element;
+      // RFC 0058 amendment 27: the pointers of a struct that is copied out of
+      // memory are references, as one loaded from there is.
+      const bool plain = kinds.tracked(type) && loadsPointers(type);
       Value value = viewOf(flow, object(flow, expression),
-                           /*byDefault=*/!onlyPolymorphic(type));
+                           /*byDefault=*/!plain && !onlyPolymorphic(type));
+      if (plain && value.loans.empty())
+        value.reference = true;
       // A callable kept in a member or a global owns what it uses (RFC 0052
       // §5.3, checked where it is stored), and so does a copy of it.
       if (kinds.erased(type) && !kinds.view(type)) {
@@ -3425,11 +3430,33 @@ private:
     }
   }
 
+  /// Not what the pointers in the variable that `named` names lead to. (What a
+  /// reference refers to may be there itself: `for (std::string &s : span)`.)
+  [[nodiscard]] static Value withoutBeyond(Value target,
+                                           const clang::DeclRefExpr &named) {
+    const clang::VarDecl *variable = variableOf(named);
+    llvm::erase_if(target.loans, [&](const Loan &loan) {
+      return loan.root.beyond && variable != nullptr &&
+             loan.root.variable() == variable->getCanonicalDecl();
+    });
+    return target;
+  }
+
   /// Amendment 122: what a member function of a container of the library
   /// changes when its object, `target`, is a member of an object that the
   /// function names (`defs.used.push_back(p)`): the member, and nothing that
   /// the pointers beside it lead to.
+  /// Amendment 123: or is such a container itself, of objects that hold borrows
+  /// (`tokens.pop()`): what these point to stays.
   [[nodiscard]] Value memberItself(const Call &call, Value target) {
+    if (const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
+            call.object == nullptr ? nullptr : strip(call.object));
+        named != nullptr && call.method != nullptr &&
+        CxxKinds::libraryOwner(call.method->getParent()) &&
+        !kinds.erased(objectType(call)) &&
+        !kinds.runsProgram(objectType(call))) {
+      return withoutBeyond(std::move(target), *named);
+    }
     const auto *member =
         call.object == nullptr
             ? nullptr
@@ -3437,7 +3464,8 @@ private:
     const clang::CXXRecordDecl *record =
         member == nullptr ? nullptr : member->getType()->getAsCXXRecordDecl();
     if (record == nullptr || !isLibrary(*record) ||
-        viewOrErased(member->getType()))
+        kinds.erased(member->getType()) ||
+        (viewOrErased(member->getType()) && !CxxKinds::libraryOwner(record)))
       return target;
     const clang::Expr *base = member;
     while (const auto *part = llvm::dyn_cast<clang::MemberExpr>(base)) {
@@ -3446,10 +3474,8 @@ private:
         return target;
       base = strip(part->getBase());
     }
-    if (llvm::isa<clang::DeclRefExpr>(base))
-      llvm::erase_if(target.loans,
-                     [](const Loan &loan) { return loan.root.beyond; });
-    return target;
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(base);
+    return named == nullptr ? target : withoutBeyond(std::move(target), *named);
   }
 
   /// What the member function `call` calls changes of its object.
@@ -4891,6 +4917,42 @@ private:
                : nullptr;
   }
 
+  /// Amendment 123: the local that owns what `expression` names, or points
+  /// to: by a member, an element of a container, or what a
+  /// `std::unique_ptr` points to (`parser->add(&x)`), and no pointer.
+  [[nodiscard]] const clang::VarDecl *ownedBy(const clang::Expr *expression) {
+    for (unsigned depth = 0; expression != nullptr && depth < 8; ++depth) {
+      expression = expression->IgnoreParenImpCasts();
+      if (const clang::VarDecl *own = ownObject(expression))
+        return own;
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(expression)) {
+        if (CxxKinds::pointerLike(member->getMemberDecl()->getType()))
+          return nullptr;
+        expression = member->getBase();
+        continue;
+      }
+      if (!llvm::isa<clang::CXXMemberCallExpr, clang::CXXOperatorCallExpr>(
+              expression))
+        return nullptr;
+      const Call call = describe(*expression);
+      const clang::QualType result = call.method == nullptr
+                                         ? clang::QualType()
+                                         : call.method->getReturnType();
+      // (An element that is a pointer, `parsers[0]->add(&x)`, owns nothing.)
+      if (call.object == nullptr || call.method == nullptr ||
+          !CxxKinds::libraryOwner(call.method->getParent()) ||
+          CxxKinds::shared(call.method->getParent()) ||
+          !CxxKinds::pointerLike(result) ||
+          (result->isReferenceType() &&
+           result->getPointeeType()->isPointerType()) ||
+          !(call.method->isConst() || kinds.accessor(*call.method) ||
+            call.method->getOverloadedOperator() == clang::OO_Subscript))
+        return nullptr;
+      expression = call.object;
+    }
+    return nullptr;
+  }
+
   /// A library container's own position (an iterator: what a member of it
   /// that takes nothing, `begin()`, returns by value). A member given one
   /// is told where in the container to work; it keeps no copy of it.
@@ -5275,6 +5337,34 @@ private:
            });
   }
 
+  /// RFC 0048 amendment 26: an algorithm of the library compares what
+  /// `argument`, a reference to `const`, names with the elements (the value of
+  /// `std::remove`), and stores it nowhere.
+  [[nodiscard]] static bool comparedValue(const Call &call,
+                                          const Call::Argument &argument) {
+    return argument.parameter != nullptr &&
+           argument.parameter->getType()->isLValueReferenceType() &&
+           argument.parameter->getType()->getPointeeType().isConstQualified() &&
+           standardFunction(call, "compares");
+  }
+
+  /// RFC 0052 amendment 25: a function of the program that is given `argument`
+  /// to read keeps no address in it where the only borrows are plain pointers:
+  /// it would say so (WEAVEC_ESCAPES, RFC 0048 §4), and is checked for it.
+  [[nodiscard]] bool saysKept(const Call &call,
+                              const Call::Argument &argument) {
+    if (call.callee == nullptr || isLibrary(*call.callee) ||
+        argument.parameter == nullptr || keeps(argument.parameter) ||
+        argument.parameter->hasAttr<clang::LifetimeBoundAttr>())
+      return false;
+    const clang::QualType type = argument.parameter->getType();
+    if (!type->isPointerType() && !type->isLValueReferenceType())
+      return false;
+    const clang::QualType named = type->getPointeeType();
+    return !named->isFunctionType() && !named->isIncompleteType() &&
+           !kinds.tracked(named) && !kinds.holdsErased(named);
+  }
+
   /// Amendment 20: what `argument` names, when it holds a borrow the callee
   /// may assign, may hold any borrow the call is given: a local then holds
   /// them, and what outlives the function's locals keeps none of theirs.
@@ -5342,8 +5432,10 @@ private:
       does = factsOf(*call.callee);
     if (does.has_value() && does->runs)
       does.reset();
+    const bool plain = into->isRecordType() && loadsPointers(into);
     for (const Call::Argument &other : call.arguments)
-      if (&other != &argument && !place(other) &&
+      if (&other != &argument && !place(other) && !comparedValue(call, other) &&
+          !(plain && saysKept(call, other)) &&
           !(kept && CxxKinds::anyCallable(other.expression->getType())) &&
           (runs ? lambdaOf(other.expression) == nullptr
                 : keepsCallables(into) || !storesItself(other.expression)) &&
@@ -5491,7 +5583,7 @@ private:
       }
       // (A comparator or a predicate gives no element, but where the elements
       // are callables.)
-      if (&other == &argument ||
+      if (&other == &argument || comparedValue(call, other) ||
           (givesNumber(other.expression) && !keepsCallables(element)))
         continue;
       llvm::SmallVector<clang::QualType, 4> from;
@@ -6038,6 +6130,55 @@ private:
     return fresh[&variable] = only;
   }
   llvm::DenseMap<const clang::VarDecl *, bool> fresh;
+
+  /// RFC 0044 amendment 23: whether no other owner is seen of what the local
+  /// shared pointer `variable` points to: it was not made from one that is
+  /// kept elsewhere, nor given to anything that may keep a copy. What it
+  /// points to ends with it then, as with a `std::unique_ptr`.
+  [[nodiscard]] bool soleOwner(const clang::VarDecl &variable) const {
+    if (!ownLocal(variable) || llvm::isa<clang::ParmVarDecl>(variable) ||
+        !CxxKinds::shared(variable.getType()->getAsCXXRecordDecl()))
+      return false;
+    // (A copy: of a member, a parameter, another local.)
+    const auto copies = [](const clang::Expr *value) {
+      const auto *made = value == nullptr
+                             ? nullptr
+                             : llvm::dyn_cast<clang::CXXConstructExpr>(
+                                   value->IgnoreImplicit());
+      const clang::Expr *from =
+          made != nullptr && made->getNumArgs() != 0
+              ? made->getArg(0)->IgnoreParenImpCasts()
+              : (value == nullptr ? nullptr : value->IgnoreParenImpCasts());
+      return from != nullptr && from->isLValue() &&
+             CxxKinds::shared(from->getType()->getAsCXXRecordDecl());
+    };
+    if (copies(variable.getInit()))
+      return false;
+    const auto onlyUsed = [&](const clang::Stmt *statement,
+                              const clang::Stmt *up, const auto &self) -> bool {
+      if (statement == nullptr)
+        return true;
+      if (const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(statement);
+          use != nullptr && use->getDecl() == &variable) {
+        if (const auto *operation =
+                llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(up))
+          return operation->getOperator() != clang::OO_Equal
+                     ? isLibrary(*operation->getDirectCallee())
+                     : operation->getArg(0)->IgnoreParenImpCasts() == use &&
+                           !copies(operation->getArg(1));
+        return llvm::isa_and_nonnull<clang::MemberExpr>(up);
+      }
+      return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
+        return self(
+            child,
+            llvm::isa<clang::ImplicitCastExpr, clang::ParenExpr>(statement)
+                ? up
+                : statement,
+            self);
+      });
+    };
+    return onlyUsed(&body, nullptr, onlyUsed);
+  }
 
   /// RFC 0047 §5.2 (W): the object such a change reaches: what the changed
   /// pointer points to, what is below the last dereference in it, or what
@@ -8437,6 +8578,38 @@ private:
                });
   }
 
+  /// A struct of the program each borrow of which is a plain pointer, of its
+  /// own or in a container, that no annotation says is into another object: a
+  /// copy of one from memory is a load of each.
+  [[nodiscard]] bool loadsPointers(clang::QualType type, unsigned depth = 0) {
+    if (type->isPointerType())
+      return !type->isFunctionPointerType() &&
+             !hasAnnotation(annotationsOf(type, ast), BorrowedAnnotation);
+    if (!type->isReferenceType() && !kinds.tracked(type))
+      return true;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition() || record->isUnion() ||
+        record->isLambda() || depth > 6 || !ofPointers(type))
+      return false;
+    if (isLibrary(*record)) {
+      const auto *made =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return depth > 0 && made != nullptr &&
+             llvm::all_of(CxxKinds::typeArguments(*made),
+                          [&](clang::QualType of) {
+                            return loadsPointers(of, depth + 1);
+                          });
+    }
+    record = record->getDefinition();
+    return llvm::all_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return loadsPointers(base.getType(), depth + 1);
+                        }) &&
+           llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return loadsPointers(field->getType(), depth + 1);
+           });
+  }
+
   /// RFC 0052 §4.1: a view of this type, given to a call, may change what
   /// it points to: a view (or a class of the program that holds one) that
   /// writes through. A callable is not read here: what a lambda changes
@@ -9960,6 +10133,14 @@ private:
         case clang::CK_PointerToIntegral:
         case clang::CK_ToVoid:
           return true;
+        case clang::CK_BitCast:
+          // (`tag.get() == handle`, a `void *`.)
+          if (const auto *compared =
+                  llvm::dyn_cast_or_null<clang::BinaryOperator>(
+                      parents.getParentIgnoreParens(cast));
+              compared != nullptr && compared->isComparisonOp())
+            return true;
+          return !pointer;
         default:
           return !pointer;
         }
@@ -17370,6 +17551,9 @@ private:
       }
       return own;
     }
+    if (call.object != nullptr && loadsPointers(objectType(call)))
+      if (const clang::VarDecl *owner = ownedBy(call.object))
+        return owner;
     if (call.object == nullptr || !call.object->isGLValue() ||
         !llvm::isa<clang::CXXMemberCallExpr, clang::CXXOperatorCallExpr>(
             call.object->IgnoreParenImpCasts()))
@@ -17873,7 +18057,9 @@ private:
         return;
       }
     for (const Loan &loan : value.loans) {
-      if (!localRoot(loan.root))
+      const clang::VarDecl *owner = loan.root.variable();
+      if (!localRoot(loan.root) &&
+          (owner == nullptr || loan.root.beyond || !soleOwner(*owner)))
         continue;
       // RFC 0052 §6: a value built from a borrow (a struct with a pointer
       // member, a list, an aliasing shared pointer, a range adaptor).

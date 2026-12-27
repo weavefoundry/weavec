@@ -522,12 +522,6 @@ llvm::FunctionCallee ModuleContext::foundFailFunction() {
   return callee;
 }
 
-llvm::FunctionCallee ModuleContext::escapeCheckFunction() {
-  return runtime("escape_check",
-                 llvm::FunctionType::get(llvm::Type::getVoidTy(context),
-                                         {i64, ptr}, false));
-}
-
 llvm::GlobalVariable *ModuleContext::shadowDescriptor() {
   if (descriptor != nullptr)
     return descriptor;

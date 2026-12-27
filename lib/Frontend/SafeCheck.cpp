@@ -1945,8 +1945,60 @@ public:
     }
   }
 
+  /// RFC 0063 amendment 5: an annotation of a type that says nothing where it
+  /// stands: after the parameter list, where C++ alone says of a member
+  /// function what it does with its object; and on a number.
+  void checkPlaces(const clang::FunctionDecl &function) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    const auto written = [](const TypeAnnotation &annotation) {
+      const bool conditional =
+          annotation.name == OwnedAnnotation && !annotation.argument.empty();
+      return "WEAVEC_" + annotation.name.drop_front(7).upper() +
+             (conditional ? "_IF" : "");
+    };
+    for (const TypeAnnotation &annotation :
+         annotationsOf(function.getType(), ast)) {
+      if (method != nullptr && !method->isStatic() &&
+          (annotation.name == EscapesAnnotation ||
+           annotation.name == BorrowedAnnotation))
+        continue;
+      report(function.getLocation(), rule::BadAnnotation,
+             written(annotation) + " is after the parameters of '" +
+                 function.getNameAsString() + "', where it says nothing",
+             "write it after the '*' of the parameter, of the result or of "
+             "what a parameter points to: 'struct node *" +
+                 written(annotation) + " p'");
+      return;
+    }
+    if (ast.getLangOpts().CPlusPlus)
+      return;
+    const auto number = [&](clang::QualType type, clang::SourceLocation at) {
+      if (!type->isArithmeticType() && !type->isEnumeralType())
+        return;
+      std::vector<TypeAnnotation> annotations = annotationsOf(type, ast);
+      // (These have rules of their own.)
+      std::erase_if(annotations, [](const TypeAnnotation &each) {
+        return each.name == SharesAnnotation ||
+               each.name == BorrowedAnnotation ||
+               each.name == PreservesAnnotation ||
+               each.name == LockedAnnotation || each.name == UnsharedAnnotation;
+      });
+      if (!annotations.empty())
+        report(at, rule::BadAnnotation,
+               written(annotations.front()) +
+                   " is on a number, and is for a pointer",
+               "remove it, or write it after the '*' of the pointer that it is "
+               "about");
+    };
+    number(function.getReturnType(), function.getLocation());
+    for (const clang::ParmVarDecl *parameter : function.parameters())
+      number(parameter->getType(), parameter->getLocation());
+  }
+
   FunctionBounds tableOf(const clang::FunctionDecl &function) {
     FunctionBounds table;
+    if (!ast.getSourceManager().isInSystemHeader(function.getLocation()))
+      checkPlaces(function);
     if (!ast.getLangOpts().CPlusPlus &&
         !ast.getSourceManager().isInSystemHeader(function.getLocation())) {
       checkShares(function);
@@ -6968,6 +7020,9 @@ public:
       adoptContract(*function);
       dropParentheses(*function);
       inheritAnnotations(*function);
+      // (Before the code of a function that calls it is made: what the marks
+      // say and what the rules say is of one reading.)
+      inferNoReturn(*function);
       markPlaced(*function);
       markTypes(*function);
     } else if (llvm::isa<clang::NamespaceDecl, clang::LinkageSpecDecl,
@@ -7120,6 +7175,7 @@ public:
     }
     out->pointeeSizes = declarations.laterSizes();
     inferLifetimes(ast);
+    findEndless(ast);
     std::vector<const clang::FunctionDecl *> safe;
     std::vector<const clang::RecordDecl *> records;
     collect(ast.getTranslationUnitDecl(), ast, declarations, safe, records);
@@ -7269,6 +7325,24 @@ private:
   /// so, before the rules, which then read them as if they did. A format is
   /// compared with its arguments in the whole of a unit compiled as safe, its
   /// guarded functions too (RFC 0051 §4.4).
+  /// RFC 0043, amendment 184: the functions that never return because of one
+  /// that is defined after them, and those that other files may call.
+  void findEndless(clang::ASTContext &ast) {
+    std::vector<clang::FunctionDecl *> bodies;
+    for (clang::Decl *each : ast.getTranslationUnitDecl()->decls())
+      if (auto *function = llvm::dyn_cast<clang::FunctionDecl>(each);
+          function != nullptr && function->doesThisDeclarationHaveABody() &&
+          !ast.getSourceManager().isInSystemHeader(function->getLocation()))
+        bodies.push_back(function);
+    while (llvm::any_of(
+        bodies, [](clang::FunctionDecl *each) { return inferNoReturn(*each); }))
+      ;
+    for (const clang::FunctionDecl *each : bodies)
+      if (neverReturns(*each) && !saysNoReturn(*each) &&
+          each->isExternallyVisible())
+        fixes().neverReturns(*each);
+  }
+
   void missingFormats(clang::ASTContext &ast) {
     llvm::erase_if(out->missingFormats, [&](const auto &each) {
       return !unitSafe && !safeToMark(*each.function) &&

@@ -1099,11 +1099,6 @@ __weavec_rt_convert_string(uintptr_t address, uintptr_t hi,
 /* RFC 0042 section 9: called by each typed unit's constructor; the
  * program records no heap stacks unless WEAVEC_RT_HEAP_STACKS says so. */
 WEAVEC_RT_API void __weavec_rt_typed_program(void);
-/* RFC 0041 section 5: a safe function's escaping parameter must not point
- * into the calling thread's stack (`stack-escape`). */
-WEAVEC_RT_API void
-__weavec_rt_escape_check(uintptr_t address,
-                         const struct __weavec_rt_site *site);
 
 /* RFC 0039 section 6: a failed check of the C++ library (libc++'s trap,
  * libstdc++'s assertion function, libc++'s verbose abort), reported as
@@ -1189,9 +1184,6 @@ enum {
   /* The element is a plain scalar, which views the bytes of a plain
    * object. */
   WeavecRtQuestionPlain = 2,
-  /* The pointer is declared a string (or a library's row says that it is
-   * one): with no record, it reaches to its zero byte wherever it is. */
-  WeavecRtQuestionString = 4,
   /* Bits 8 to 15: 1 + log2 of the element's size when it is a power of
    * two. */
   WeavecRtQuestionShift = 8

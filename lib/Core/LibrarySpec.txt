@@ -227,7 +227,7 @@
 #   entry    ::= 'class' NAME { '::' NAME } ':' cclause { ',' cclause } ';'
 #              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
 #   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks' | 'reaches'
-#              | 'swaps' | 'keeps'
+#              | 'swaps' | 'keeps' | 'compares' | 'adopts' | 'signal-safe'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
@@ -290,6 +290,10 @@
 #   keeps (RFC 0048, amendment 25): the function keeps the pointer, or the
 #   address of what the reference names, that it is given to change, in an
 #   object whose type does not show it (std::basic_ios::rdbuf).
+#   compares (RFC 0048, amendment 26): what a parameter that refers to const
+#   names is compared with the elements, and is not stored (std::remove).
+#   adopts (RFC 0044, amendment 24): the object made here owns the one that
+#   `new` makes in its argument, as the standard says (std::locale's facet).
 #   RFC 0052, amendment 17. apart: a pointer that owns an object which
 #   stays where it is when the pointer is moved (std::unique_ptr).
 #   nullable (RFC 0053, amendment 51): an object that converts to false, or
@@ -2097,6 +2101,8 @@ function std::make_optional : makes;
 function std::make_unique : makes;
 function std::make_shared : makes;
 function std::basic_ios::rdbuf : keeps;
+function std::erase : compares;
+function std::locale::locale : adopts;
 function std::basic_ios::tie : keeps;
 function std::basic_ios::init : keeps;
 function std::basic_ostream::basic_ostream : keeps;
@@ -2136,9 +2142,9 @@ function std::ranges::sort_heap : moves;
 function std::copy : fills;
 function std::move_backward : writes;
 function std::move : writes;
-function std::remove : writes;
+function std::remove : writes, compares;
 function std::remove_if : writes;
-function std::remove_copy : fills;
+function std::remove_copy : fills, compares;
 function std::remove_copy_if : fills;
 function std::unique : writes;
 function std::unique_copy : fills;
@@ -2179,9 +2185,9 @@ function std::partition_copy : writes;
 function std::ranges::copy : fills;
 function std::ranges::move_backward : writes;
 function std::ranges::move : writes;
-function std::ranges::remove : writes;
+function std::ranges::remove : writes, compares;
 function std::ranges::remove_if : writes;
-function std::ranges::remove_copy : fills;
+function std::ranges::remove_copy : fills, compares;
 function std::ranges::remove_copy_if : fills;
 function std::ranges::unique : writes;
 function std::ranges::unique_copy : fills;

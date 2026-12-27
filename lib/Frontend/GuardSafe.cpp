@@ -1073,30 +1073,6 @@ void placeLocals(ModuleContext &module, llvm::Function &function) {
     placeOnHeap(module, function, *alloca, type);
 }
 
-/// RFC 0041 §5, RFC 0048 §7: an escaping parameter does not point into the
-/// thread's stack: the runtime decides for an address near the stack
-/// pointer, at most 64 MiB above it.
-static void escapeCheck(ModuleContext &module, llvm::IRBuilder<> &builder,
-                        llvm::Value *pointer, const llvm::DebugLoc &location) {
-  llvm::Value *address = builder.CreatePtrToInt(pointer, module.i64);
-  llvm::Function *stackSave = llvm::Intrinsic::getOrInsertDeclaration(
-      &module.module, llvm::Intrinsic::stacksave, {module.ptr});
-  llvm::Value *low = builder.CreateSub(
-      builder.CreatePtrToInt(builder.CreateCall(stackSave), module.i64),
-      llvm::ConstantInt::get(module.i64, 65536));
-  llvm::Value *near = builder.CreateICmpULT(
-      builder.CreateSub(address, low),
-      llvm::ConstantInt::get(module.i64, std::uint64_t{64} << 20U));
-  llvm::Instruction *slow = llvm::SplitBlockAndInsertIfThen(
-      near, builder.GetInsertPoint(), /*Unreachable=*/false,
-      llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
-  llvm::IRBuilder<> call(slow);
-  call.CreateCall(module.escapeCheckFunction(),
-                  {address, module.site(location, 0)});
-  builder.SetInsertPoint(slow->getParent()->getSingleSuccessor(),
-                         slow->getParent()->getSingleSuccessor()->begin());
-}
-
 /// Amendment 18: the public symbol of a safe function with validated
 /// parameters becomes an entry that checks them against the shadow and
 /// calls the body, which keeps the definition (internal). Every use of the
@@ -1188,8 +1164,6 @@ static void splitEntry(ModuleContext &module, llvm::Function &function) {
   arguments = sourceArguments(*entry, table->parameters);
   for (std::size_t i = 0; i < arguments.size(); ++i) {
     const PointerBounds &parameter = table->parameters[i];
-    if (parameter.escapes && arguments[i]->getType()->isPointerTy())
-      escapeCheck(module, builder, arguments[i], location);
     if (!typedValidated(parameter) || !arguments[i]->getType()->isPointerTy())
       continue;
     // RFC 0042 §6: a string is scanned against the shadow once, at the
@@ -1554,10 +1528,6 @@ private:
       llvm::Value *pointer = arguments[i];
       if (!pointer->getType()->isPointerTy())
         continue;
-      // (A body's safe callers pass no stack address to it: its entry
-      // checks the others.)
-      if (bounds.escapes && !body)
-        escapeCheck(module, builder, pointer, location);
       // RFC 0056 §2: a parameter whose bound is needed is asked about.
       if (foundRoots.contains(pointer))
         continue;
@@ -3882,7 +3852,7 @@ private:
   /// reports name: the site, the element's type as the runtime resolved it,
   /// the function and the declaration.
   llvm::Constant *questionRecord(const SafeUnit::Arrival &arrival,
-                                 const llvm::DebugLoc &at, bool string) {
+                                 const llvm::DebugLoc &at) {
     llvm::Type *i16 = llvm::Type::getInt16Ty(module.context);
     llvm::StructType *site = llvm::StructType::get(
         module.context, {module.i64, module.i32, i16, i16});
@@ -3912,7 +3882,7 @@ private:
                     llvm::ConstantInt::get(i16, std::min(column, 0xFFFFU)),
                     llvm::ConstantInt::get(i16, 0)}),
          llvm::ConstantInt::get(module.i32, 0),
-         llvm::ConstantInt::get(module.i32, string ? QuestionString : 0),
+         llvm::ConstantInt::get(module.i32, 0),
          module.relative(module.text(name), record, {0, 3}),
          module.relative(module.text(arrival.text), record, {0, 4}),
          llvm::ConstantInt::get(module.i64, 0),
@@ -3938,11 +3908,9 @@ private:
     llvm::Constant *layout = layoutGlobal(module, arrival.layout);
     // One record for a declaration in a function: two questions about one
     // pointer are then the same call, which the optimizer merges.
-    const bool string = declaredString(value);
-    llvm::Constant *&record =
-        records[(arrivalOf.lookup(value) * 2) + (string ? 1 : 0)];
+    llvm::Constant *&record = records[arrivalOf.lookup(value)];
     if (record == nullptr)
-      record = questionRecord(arrival, where, string);
+      record = questionRecord(arrival, where);
     // §6: the bound a safe caller held, when it held one.
     llvm::Value *heldLow = llvm::ConstantInt::get(module.i64, 0);
     llvm::Value *heldHigh = heldLow;

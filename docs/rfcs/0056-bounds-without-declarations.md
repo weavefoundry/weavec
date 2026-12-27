@@ -1385,6 +1385,17 @@ building it and from what S0 and the gates found. They override the body.
     a header that holds no pointer, in a block with one of them, is the end of
     the block: the bytes after it are its data. Tests
     `test/Guards/found-bounds-header.c`, `cast-begun.c`.
+62. **A string on the stack of other code (§3, amendment 41).** Bytes with no
+    record are one string wherever they are, the thread's own stack included,
+    where they were one byte. A safe library that takes a `const char *` with no
+    annotation stopped with `unterminated-string` when a caller that another
+    compiler compiled gave it a local array. A `char` of a safe C++ function
+    whose address is taken, and a struct with one that is passed on, has a
+    record now, as it has in C, so its bound is still one byte through a pointer
+    to a function. The flag of a question that said that its pointer is a string
+    (`WeavecRtQuestionString`) is gone. Other types keep one object: declare the
+    bound of a pointer to `int` that such callers give. Test
+    `test/Guards/plain-callers.c`.
 
 ## Measured gates
 

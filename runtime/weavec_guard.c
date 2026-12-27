@@ -1263,20 +1263,6 @@ void __weavec_rt_convert_string(uintptr_t address, uintptr_t hi,
                  hi > address ? hi - address : 0, site);
 }
 
-/* (RFC 0048 section 7: the thread's stack read once, not at each call.) The
- * arguments and the environment lie on the main thread's stack and outlive
- * every frame: glibc gives a top rounded up to a page, so that they are
- * below it or not by where the kernel put them. */
-void __weavec_rt_escape_check(uintptr_t address,
-                              const struct __weavec_rt_site *site) {
-  const uintptr_t bottom = weavecRtStackBottom();
-  uintptr_t top = weavecRtStackTop();
-  if (argumentsLow > bottom && argumentsLow < top)
-    top = argumentsLow;
-  if (address >= bottom && address < top)
-    weavecRtFail("stack-escape", address, 0, site);
-}
-
 /* RFC 0048 section 3: a string a fast unit's safe function is handed by
  * code that is not safe. One inside a live heap block ends in a zero byte
  * at the latest on the byte after the block (RFC 0042 section 8), so it is

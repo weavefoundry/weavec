@@ -1,5 +1,5 @@
 // Guarded code that hands a stack address to a safe function that keeps it
-// (stack-escape-entry.cpp).
+// (kept-from-guarded.cpp).
 #include <vector>
 struct Counter {
   long hits = 0;

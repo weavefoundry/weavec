@@ -1041,10 +1041,17 @@ int Check::run() {
   }
   printText();
   llvm::raw_ostream &out = llvm::outs();
-  // The rules follow a call that does not return into the code after it.
-  if (!neverReturn.empty() && llvm::any_of(causes, [](const Finding &each) {
-        return llvm::StringRef(each.rule).starts_with("owner-");
-      })) {
+  // The rules follow a call that does not return into the code after it, in
+  // any file but the one that defines the function.
+  std::erase_if(neverReturn, [&](const auto &function) {
+    const llvm::StringRef file =
+        llvm::StringRef(function.second).rsplit(':').first;
+    return llvm::none_of(causes, [&](const Finding &each) {
+      return llvm::StringRef(each.rule).starts_with("owner-") &&
+             shownPath(each.file) != file;
+    });
+  });
+  if (!neverReturn.empty()) {
     const bool one = neverReturn.size() == 1;
     std::vector<std::string> names;
     names.reserve(neverReturn.size());
@@ -1053,7 +1060,7 @@ int Check::run() {
     out << "weavec: " << firstOf(names) << (one ? " ends" : " end")
         << " the program and " << (one ? "is" : "are")
         << " not declared '_Noreturn', so the rules go on to the code after a "
-           "call\n";
+           "call in another file ('weavec fix' declares it)\n";
   }
   if (!options.denyExempt && unmarked != 0)
     out << "weavec: the build does not make " << counted(unmarked, "function")

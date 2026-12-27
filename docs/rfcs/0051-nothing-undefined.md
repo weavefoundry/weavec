@@ -1527,6 +1527,13 @@ building it and from what the gates found. They override the body.
     error of `variadic`. A function declared with `()` already was one of
     `-Wdeprecated-non-prototype`. A builtin needs no declaration. Test
     `test/Safe/undeclared-calls.c`.
+28. **One header, two languages (§5.1).** A function that a C file and a C++
+    file share and that takes a `double (*)(void)` was a `definition-mismatch`
+    whose two notes said the same: C prints the type with `void`, and C++
+    without. A record is written in one way for both. `wchar_t`, `char8_t`,
+    `char16_t` and `char32_t`, which are types of their own in C++, are written
+    as the integers that they are in C. Test
+    `test/Driver/definitions-languages.c`.
 
 ## Measured gates
 

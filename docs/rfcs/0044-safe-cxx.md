@@ -1394,6 +1394,20 @@ They override the body.
     after which `p` closes the file again, is `raw-owner`. A copy of the pointer
     is not followed, and a file that is never closed is no error. Test
     `test/Safe/cxx-files.cpp`.
+23. **A shared pointer with no other owner (§8).** A borrow of what a local
+    `std::shared_ptr` points to could be returned, as the object may have other
+    owners: `auto p = std::make_shared<Node>(); return p.get();` was accepted,
+    and returned a pointer to a released block. It ends with the local now, as
+    with a `std::unique_ptr`, unless the function shows another owner: the local
+    was copied from one, or is given to something that may keep a copy. Test
+    `test/Safe/cxx-shared-local.cpp`.
+24. **A facet that a locale owns (§8).** `std::locale(base, new Comma)` is how
+    the standard gives a locale a facet of the program's: the locale counts it
+    and deletes it, and takes no owner in place of the pointer. `raw-owner`
+    rejected it with nothing to write in its place. The table says it of the
+    constructor (`function std::locale::locale : adopts;`). A facet that holds a
+    view, a pointer or a callable stays an error, as a locale's type does not
+    show what it borrows. Test `test/Guards/locale-facet.cpp`.
 
 ## Measured gates
 

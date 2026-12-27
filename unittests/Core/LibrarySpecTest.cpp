@@ -711,6 +711,11 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_FALSE(table.functionIs("std::find", "reaches"));
   EXPECT_TRUE(table.functionIs("std::swap", "swaps"));
   EXPECT_FALSE(table.functionIs("std::swap", "reads"));
+  for (const char *name :
+       {"std::remove", "std::ranges::remove", "std::remove_copy", "std::erase"})
+    EXPECT_TRUE(table.functionIs(name, "compares")) << name;
+  EXPECT_FALSE(table.functionIs("std::replace", "compares"));
+  EXPECT_TRUE(table.functionIs("std::locale::locale", "adopts"));
   EXPECT_TRUE(table.classIs("std::back_insert_iterator", "inserts"));
   EXPECT_FALSE(table.classIs("std::vector", "inserts"));
   EXPECT_TRUE(

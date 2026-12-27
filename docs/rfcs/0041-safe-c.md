@@ -1263,6 +1263,22 @@ They override the body.
     compiled without `-fweavec-safe` and `-fweavec-summary`, and with its
     guards. *Alternative:* no error for what `main` leaves open. It would hide
     leaks that a program has. Test `test/Driver/safe-probes.c`.
+36. **What code that is not safe gives away may be on its stack (§5, S4;
+    supersedes amendment 17's false trap and S-A5; RFC 0048 §7).** The entry of
+    a safe function stopped with `stack-escape` where a `WEAVEC_ESCAPES`
+    parameter pointed into the stack. A correct program does that:
+    `reader_set(&r, text)` in `main`, with both on its stack. The test suites of
+    cJSON, tinyxml2, libyaml and muparser each stopped so once their library was
+    safe. A library that is converted before its callers, or whose callers
+    another compiler compiles, could not have been used. Nothing safe depends on
+    it: a safe caller's local is placed in typed memory, and other code is
+    trusted to keep its bounds and its owners. It is trusted to keep such a
+    local as long as the pointer is used. The test, its entry point in the
+    runtime (`__weavec_rt_escape_check`) and its call at each entry are gone.
+    What a safe function returns is still compared with its frame (amendment
+    20). *Alternative:* the test in the checked build only. That is what `-O0`
+    compiles, and what a project runs its tests with. Tests
+    `test/Guards/plain-callers.c`, `kept-from-guarded.cpp`, `safe-escape.c`.
 
 ## Measured gates
 

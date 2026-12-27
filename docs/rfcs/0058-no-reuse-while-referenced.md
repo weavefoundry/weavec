@@ -1154,6 +1154,15 @@ building it and from what S0 and the gates found. They override the body.
     as an array of two integers.) What the function then stores elsewhere is
     asked as before. A result of the C library, whose code marks nothing, is
     marked. Test `test/Guards/refs-passed.c`.
+27. **A struct of pointers that is copied out of memory (§1).** `Token b =
+    tokens.top(); tokens.pop();` made `b` stale when `Token` has a `double *`:
+    the copy was a borrow into the container that it came from. A pointer loaded
+    from there, `double *v = tokens.top().variable`, was a reference. A copy of
+    a struct whose borrows are all plain pointers, its own or in a container, is
+    a load of each now, and is a reference. It rests on what the load did: the
+    store that put the pointer there marked its block. A struct with a
+    `WEAVEC_BORROWED` pointer or a callable is a borrow as before. Test
+    `test/Safe/cxx-loaded-structs.cpp`.
 
 ## Measured gates
 

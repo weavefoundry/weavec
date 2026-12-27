@@ -36,7 +36,6 @@ __weavec_rt_dirname_r
 __weavec_rt_divides
 __weavec_rt_division
 __weavec_rt_dprintf
-__weavec_rt_escape_check
 __weavec_rt_extents_register
 __weavec_rt_extents_unregister
 __weavec_rt_fast_program

@@ -911,6 +911,14 @@ void keptAddresses(clang::ASTContext &ast, const clang::FunctionDecl &function,
                    bool safe, const RuleReport *report,
                    FixPlanner *fixes = nullptr);
 
+/// Whether `function` is declared never to return.
+[[nodiscard]] bool saysNoReturn(const clang::FunctionDecl &function);
+/// RFC 0043, amendment 184: whether it is, or was found never to.
+[[nodiscard]] bool neverReturns(const clang::FunctionDecl &function);
+/// Finds whether the body of `function` never reaches its end; true if that is
+/// new.
+bool inferNoReturn(clang::FunctionDecl &function);
+
 /// RFC 0053, amendment 113: makes the classes, from templates, that the
 /// program's declarations name and nothing used yet.
 void completeTypes(clang::ASTContext &ast, clang::Sema &sema);
@@ -1002,6 +1010,9 @@ public:
   [[nodiscard]] std::string factOf(llvm::StringRef kind,
                                    const clang::Decl &declaration) const;
   void report(std::string fact);
+  /// RFC 0043, amendment 184: `function`, which other files may call, never
+  /// returns and does not say so.
+  void neverReturns(const clang::FunctionDecl &function);
   /// §5: what this unit's evidence says of the wanted declarations.
   void evidence(const std::vector<std::string> &wants,
                 std::vector<RuleFix> &out);

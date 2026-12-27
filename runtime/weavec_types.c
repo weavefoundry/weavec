@@ -700,8 +700,7 @@ badCast(const void *address, const struct __weavec_rt_layout *target,
 
 static struct __weavec_rt_bounds
 findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
-           int string, int *record, int *whole, uint32_t *wholeType,
-           uint64_t *part);
+           int *record, int *whole, uint32_t *wholeType, uint64_t *part);
 
 /* A run, as offsets from the start of what holds it. */
 struct Run {
@@ -1001,7 +1000,7 @@ castSlow(const void *address, const struct __weavec_rt_layout *target,
       uint32_t type = 0;
       uint64_t part = 0;
       const struct __weavec_rt_bounds bounds = findBounds(
-          (uintptr_t)address, target, 0, &record, &whole, &type, &part);
+          (uintptr_t)address, target, &record, &whole, &type, &part);
       run = bounds.high - (uintptr_t)address;
       return run > target->size ? run : target->size;
     }
@@ -1385,8 +1384,7 @@ static void countQuestion(struct __weavec_rt_question *question) {
  * of it, once for each question. */
 static void resolveQuestion(struct __weavec_rt_question *question,
                             const struct __weavec_rt_layout *element) {
-  uint32_t flags =
-      WeavecRtQuestionResolved | (question->flags & WeavecRtQuestionString);
+  uint32_t flags = WeavecRtQuestionResolved;
   if (plainScalar(element))
     flags |= WeavecRtQuestionPlain;
   if (element->size != 0 && (element->size & (element->size - 1)) == 0 &&
@@ -1556,26 +1554,20 @@ static uintptr_t stringEnd(uintptr_t address) {
   }
 }
 
-/* boundOf, with amendment 41: `string` for a pointer declared one. */
+/* boundOf, with amendment 41: bytes with no record are one string. */
 static struct __weavec_rt_bounds
 findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
-           int string, int *record, int *whole, uint32_t *wholeType,
-           uint64_t *part) {
+           int *record, int *whole, uint32_t *wholeType, uint64_t *part) {
   struct __weavec_rt_bounds bounds =
       boundOf(address, element, record, whole, wholeType, part);
   /* (Bytes of no type are no string: accessibleFrom has answered.) */
   if (*record == 0 && element->size == 1 && plainScalar(element) &&
       (element->flags &
-       (WeavecRtLayoutBytesRead | WeavecRtLayoutBytesWritten)) == 0) {
-    /* (Every global of a unit that WeaveC compiled has a record; a local
-     * that is one `char` has none, and is in no other thread's hands: one
-     * whose address is kept is on the heap.) */
-    uintptr_t low = 0;
-    uintptr_t high = 0;
-    weavecRtOwnStack(&low, &high);
-    if (string || address < low || address >= high)
-      bounds.high = stringEnd(address);
-  }
+       (WeavecRtLayoutBytesRead | WeavecRtLayoutBytesWritten)) == 0)
+    /* (Every global of a unit that WeaveC compiled has a record, and so has a
+     * local of its safe code, one that is one `char` too (amendment 62): on
+     * the stack this is a local of code that another compiler compiled.) */
+    bounds.high = stringEnd(address);
   return bounds;
 }
 
@@ -1592,10 +1584,7 @@ weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
   countQuestion(question);
   if (question != NULL && (question->flags & WeavecRtQuestionResolved) == 0)
     resolveQuestion(question, element);
-  bounds = findBounds(address, element,
-                      question != NULL &&
-                          (question->flags & WeavecRtQuestionString) != 0,
-                      &record, &whole, &wholeType, &part);
+  bounds = findBounds(address, element, &record, &whole, &wholeType, &part);
   if (record == 0)
     weavecRtCount(WeavecRtStatBoundsNone);
   /* Section 7: the block's type, for the short path's next answer. */

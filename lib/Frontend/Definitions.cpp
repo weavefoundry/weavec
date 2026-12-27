@@ -80,6 +80,7 @@
 #include "clang/AST/Mangle.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/CharInfo.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 
@@ -103,6 +104,7 @@
 #include "llvm/Support/xxhash.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <set>
@@ -191,6 +193,10 @@ public:
     // (C spells it `_Bool`, or `bool` where <stdbool.h> is included and
     // Clang had a diagnostic to print.)
     policy.Bool = true;
+    // (Amendment 28: a header that C and C++ files include says one thing:
+    // `double (*)(void)`, `restrict`.)
+    policy.UseVoidForZeroParams = false;
+    policy.Restrict = true;
     // (A unit may name a header by another path.)
     policy.AnonymousTagNameStyle =
         llvm::to_underlying(clang::PrintingPolicy::AnonymousTagMode::Plain);
@@ -294,7 +300,7 @@ public:
     if (symbol.empty() || !seen.insert("G" + symbol).second)
       return true;
     const clang::QualType type = chosen->getType();
-    std::string text = type.getCanonicalType().getAsString(policy);
+    std::string text = canonical(type);
     if (chosen->getTLSKind() != clang::VarDecl::TLS_None)
       text += " thread_local";
     // (J.2 item 70: an alignment specifier is part of what units agree on.)
@@ -499,23 +505,46 @@ private:
     }
   }
 
+  /// The type itself, as every unit writes it: `wchar_t` and its like, types
+  /// of their own in C++, are integers in C.
+  std::string canonical(clang::QualType type) const {
+    std::string text = type.getCanonicalType().getAsString(policy);
+    if (!ast.getLangOpts().CPlusPlus)
+      return text;
+    const clang::TargetInfo &target = ast.getTargetInfo();
+    const std::array<std::pair<llvm::StringRef, clang::TargetInfo::IntType>, 4>
+        characters{{{"wchar_t", target.getWCharType()},
+                    {"char8_t", clang::TargetInfo::UnsignedChar},
+                    {"char16_t", target.getChar16Type()},
+                    {"char32_t", target.getChar32Type()}}};
+    const auto inName = [&](std::size_t at) {
+      return at < text.size() && clang::isAsciiIdentifierContinue(
+                                     static_cast<unsigned char>(text[at]));
+    };
+    for (const auto &[name, integer] : characters)
+      for (std::size_t at = text.find(name); at != std::string::npos;
+           at = text.find(name, at + 1))
+        if ((at == 0 || !inName(at - 1)) && !inName(at + name.size()))
+          text.replace(at, name.size(),
+                       clang::TargetInfo::getTypeName(integer));
+    return text;
+  }
+
   /// What the units that call a function agree on.
   std::string signature(const clang::FunctionDecl &function) const {
     // The result and the parameters, not the whole type: a defaulted or
     // implicit member's exception specification is computed when a unit
     // needs it, so units differ in it for one declaration.
-    std::string text =
-        function.getReturnType().getCanonicalType().getAsString(policy) + "(";
+    std::string text = canonical(function.getReturnType()) + "(";
     // Each parameter's type as the function's type has it: a top-level
     // `const` on a definition's parameter is the definition's own.
     for (const clang::ParmVarDecl *parameter : function.parameters())
-      text += parameter->getType()
-                  .getCanonicalType()
-                  .getUnqualifiedType()
-                  .getAsString(policy) +
-              ',';
+      text +=
+          canonical(
+              parameter->getType().getCanonicalType().getUnqualifiedType()) +
+          ',';
     text += function.isVariadic() ? "...)" : ")";
-    if (function.isNoReturn())
+    if (saysNoReturn(function))
       text += " noreturn";
     // (`size` in the header and `count` in the definition are one bound.)
     llvm::StringMap<std::string> places;
@@ -547,8 +576,7 @@ private:
         ";" + number(layout.getSize()) + "/" + number(layout.getAlignment());
     if (cxx != nullptr) {
       for (const clang::CXXBaseSpecifier &base : cxx->bases()) {
-        text +=
-            ";base " + base.getType().getCanonicalType().getAsString(policy);
+        text += ";base " + canonical(base.getType());
         if (base.isVirtual())
           text += " virtual";
         else if (const clang::CXXRecordDecl *of =
@@ -580,8 +608,7 @@ private:
       const bool unnamed = tag != nullptr && tag->getIdentifier() == nullptr &&
                            tag->getTypedefNameForAnonDecl() == nullptr &&
                            !type->isPointerType();
-      text += unnamed ? "{" + shape(*tag) + "}"
-                      : type.getCanonicalType().getAsString(policy);
+      text += unnamed ? "{" + shape(*tag) + "}" : canonical(type);
     }
     return text;
   }
@@ -669,7 +696,7 @@ private:
     if (function.isVariadic())
       text += first ? "..." : ", ...";
     text += ')';
-    if (function.isNoReturn())
+    if (saysNoReturn(function))
       text = "[[noreturn]] " + text;
     return text;
   }

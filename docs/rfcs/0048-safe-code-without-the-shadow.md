@@ -1318,6 +1318,16 @@ building it and from what the gates found. They override the body.
     needs. The pointers are marked (RFC 0058) where the function is one that
     WeaveC did not compile. Tests `test/Safe/cxx-kept-by-library.cpp`,
     `test/Guards/kept-by-library.cpp`.
+26. **What is looked for is not kept (§4).** `handles.erase(p)`, with a
+    `std::map<const void *, T>`, was "kept by 'erase'", and so were
+    `handles.find(p)` and `std::remove(v.begin(), v.end(), p)`; the fix that was
+    written, `WEAVEC_ESCAPES`, moved the same wrong claim to each caller. A
+    member function of a container keeps no pointer that it is given if it has a
+    `const` twin (`find`, `lower_bound`) or returns a count (`erase`, `count`).
+    Of an algorithm the table says so (`compares`): `std::remove`, `std::erase`
+    and their like keep nothing of what a reference to `const` names.
+    `std::replace` compares one value and stores the other, and is as it was.
+    Test `test/Safe/cxx-searched.cpp`.
 
 ## Measured gates
 

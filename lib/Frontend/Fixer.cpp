@@ -395,6 +395,23 @@ struct Fixer {
             !views.contains({error.file, error.line, error.column}))
           propose(error.fixes);
     }
+    // RFC 0043 amendment 184: what a unit shows never to return, if the rules
+    // have something to say of owners in another.
+    const auto asked = [](const LedgerUnit &unit) {
+      return llvm::any_of(unit.errors, [](const RuleError &error) {
+        return llvm::StringRef(error.rule).starts_with("owner-");
+      });
+    };
+    for (const auto &[key, unit] : units) {
+      const std::string &source = unit.source;
+      if (!bounds && llvm::any_of(units, [&](const auto &other) {
+            return other.second.source != source && asked(other.second);
+          }))
+        for (const RuleFix &fix : unit.evidence)
+          if (fix.aspect == "noreturn" && !withdrawn.contains(keyOf(fix)) &&
+              !applied.contains(keyOf(fix)))
+            proposed[keyOf(fix)].push_back(&fix);
+    }
     // Every unit's evidence, once every proposal is known (§5).
     for (const auto &[key, unit] : units)
       for (const RuleFix &fix : unit.evidence)

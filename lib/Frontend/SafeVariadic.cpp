@@ -673,7 +673,8 @@ static std::optional<unsigned> formatArguments(llvm::StringRef text) {
   for (std::size_t i = 0; i < text.size(); ++i) {
     if (text[i] != '%')
       continue;
-    if (++i < text.size() && text[i] == '%')
+    ++i;
+    if (i < text.size() && text[i] == '%')
       continue;
     for (; i < text.size() &&
            llvm::StringRef("-+ #0123456789.*hlLqjzt").contains(text[i]);

@@ -178,6 +178,16 @@ struct Walk {
   Cursor c;
   explicit Walk(Cursor c) : c(c) {}
 };
+// (A member of what a reference local names, not of a parameter's own.)
+struct Words {
+  std::vector<std::string> all;
+};
+std::size_t c1(std::span<Words> s) {
+  std::string_view r = s[0].all[0];
+  for (Words &t : s)
+    t.all.clear();
+  return r.size(); // expected-error {{'r' points into 's', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+}
 int d1(std::vector<std::string> &v) {
   std::string_view r = v[0];
   Fill f{std::span<std::string>(v)};

@@ -56,6 +56,7 @@ weavec_add_library(
           # RFC 0054: one of several types.
           SafeCounts.cpp
           SafeDivided.cpp
+          SafeEnds.cpp
           SafeInherit.cpp
           SafePaths.cpp
           SafeRefills.cpp

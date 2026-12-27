@@ -2,10 +2,10 @@
 // it read, and that nothing takes the place of, are called while no other
 // thread runs. The program asks, in C++ and in C.
 // RUN: split-file %s %t
-// RUN: %weavec_cxx -std=c++20 -g -O2 -w -fweavec-safe %t/main.cpp -o %t/main -pthread
+// RUN: %weavec_cxx -std=c++20 %cxx_threads -g -O2 -w -fweavec-safe %t/main.cpp -o %t/main -pthread
 // RUN: %t/main | FileCheck --check-prefix=ALONE %s
 // RUN: not --crash %t/main shared 2>&1 | FileCheck --check-prefix=SHARED %s
-// RUN: %weavec_cxx -std=c++20 -g -O0 -w -fweavec-safe %t/main.cpp -o %t/main0 -pthread
+// RUN: %weavec_cxx -std=c++20 %cxx_threads -g -O0 -w -fweavec-safe %t/main.cpp -o %t/main0 -pthread
 // RUN: %t/main0 | FileCheck --check-prefix=ALONE %s
 // RUN: not --crash %t/main0 shared 2>&1 | FileCheck --check-prefix=SHARED %s
 // RUN: %weavec_cc -std=gnu23 -g -O2 -w -fweavec-safe %t/main.c -o %t/mainc -pthread

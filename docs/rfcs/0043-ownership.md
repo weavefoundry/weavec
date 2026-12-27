@@ -3084,3 +3084,17 @@ R is the Safe C sources with `clang -O2`; both print the same line.
 183. **`(free(x), *(&(x)) = NULL)`.** An address that is followed at once is the
      place itself, and the second part of a comma is the statement that follows
      the first. Test `test/Safe/ownership-walk-saved-head.c`.
+184. **Functions that never return (§3).** A program's `die`, which prints a
+     message and calls `exit`, seldom says `_Noreturn`. The rules followed the
+     code after a call of it: `char *d = realloc(b->data, n); if (d == NULL)
+     die("out of memory"); b->data = d;` left a path on which `realloc` failed,
+     `b->data` still owns its block and is assigned over. A function whose body
+     has no `return` and never reaches its end is taken to be declared so, in
+     the file that has the body: through others, by each branch, or by a loop
+     with no way out. Not one that another definition may replace (a weak one, a
+     virtual function of C++). The compiler reads the same: a call of it ends
+     the block. Where other files call it, `weavec fix` writes
+     `__attribute__((noreturn))` on its first declaration, once the rules have
+     an error about an owner in one of them, and `weavec check` names it, as it
+     did (RFC 0059 amendment 14), if such an error is in another file than its
+     own. Tests `test/Safe/ownership-ends.c`, `test/Driver/safe-fix-noreturn.c`.

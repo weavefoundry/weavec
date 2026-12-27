@@ -1191,6 +1191,15 @@ building it and from what S0 and the gates found. They override the body.
     `void *` between structs that hold no pointer is accepted: only numbers can
     be read as something else, within the object. Two structs of the program are
     told apart as before. Test `test/Guards/cast-system.c`.
+43. **What the C++ library keeps in raw storage (§2).** `&map[key]` given to a
+    callback as a `void *`, and cast back there, stopped with `bad-cast`:
+    libstdc++ keeps the value of a map's node, and the object of
+    `std::make_shared`, in an array of `unsigned char`, and libc++ in a union.
+    The layout of a class of the library has a part there: of the first type
+    that its template names, or the one it is a member of, with the size of the
+    array; and a member of a union that has no other but an empty class or a
+    byte is a part as any. A `std::variant` keeps its members as a union's. Test
+    `test/Guards/cast-library-storage.cpp`.
 
 ## Measured gates
 

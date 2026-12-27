@@ -382,7 +382,7 @@ struct node *second(struct node *n WEAVEC_LIFETIMEBOUND) {
 }
 ```
 
-An argument that is kept must not point into the stack. A guarded caller that passes the address of a local is stopped with `stack-escape`. In a safe caller, the compiler puts the local on the heap instead.
+A safe caller may pass the address of a local: the compiler puts the local on the heap. A caller that is not safe is trusted to keep the object for as long as the pointer is used.
 
 A function that takes a block and stores it below another argument can say both. The caller can then go on using the block, until something changes what it was added to:
 

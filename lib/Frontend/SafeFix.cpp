@@ -135,6 +135,8 @@ struct FixPlanner::Impl {
   const clang::Preprocessor *preprocessor;
   /// What the unit reports for the fixes of others.
   std::set<std::string> reported;
+  /// The functions found never to return, which other files may call.
+  std::vector<const clang::FunctionDecl *> endless;
   struct Pending {
     clang::SourceLocation at;
     Want want;
@@ -277,6 +279,32 @@ struct FixPlanner::Impl {
   /// RFC 0061 §2: where an annotation goes in each of the unit's declarations
   /// of what other units may declare too (`@`, in the text to insert):
   /// `place`, behind as many pointers as there are `*`.
+  /// RFC 0043, amendment 184: what says of `function` that it never returns, on
+  /// each of its declarations. An error of another file asks for it.
+  void sayEndless(const clang::FunctionDecl &function,
+                  std::vector<RuleFix> &out) const {
+    const std::string written = "__attribute__((noreturn))";
+    RuleFix fix;
+    fix.level = "certain";
+    fix.declaration = key(&function);
+    fix.name = function.getNameAsString();
+    fix.aspect = "noreturn";
+    fix.fact = "noreturn";
+    fix.text = "declare '" + fix.name + "' with '" + written + "'";
+    // (A definition after a declaration has it from there.)
+    for (const clang::FunctionDecl *each : function.redecls()) {
+      const clang::SourceLocation at = each->getBeginLoc();
+      if (sources.isInSystemHeader(at) || at.isMacroID())
+        return;
+      if (each->getPreviousDecl() == nullptr ||
+          sources.getFileID(at) != sources.getFileID(function.getLocation()))
+        fix.edits.push_back({.file = path(at),
+                             .offset = sources.getFileOffset(at),
+                             .text = written + " "});
+    }
+    out.push_back(std::move(fix));
+  }
+
   void places(std::vector<RuleFix> &out) {
     const auto put = [&](const clang::Decl *declared, clang::TypeLoc type) {
       for (unsigned depth = 0; depth < 3; ++depth) {
@@ -4879,7 +4907,13 @@ void FixPlanner::report(std::string fact) {
   impl->reported.insert(std::move(fact));
 }
 
+void FixPlanner::neverReturns(const clang::FunctionDecl &function) {
+  impl->endless.push_back(&function);
+}
+
 void FixPlanner::places(std::vector<RuleFix> &out) {
+  for (const clang::FunctionDecl *function : impl->endless)
+    impl->sayEndless(*function, out);
   for (const std::string &fact : impl->reported) {
     RuleFix each;
     each.level = "fact";

@@ -209,7 +209,7 @@ Besides owners, it writes `WEAVEC_ESCAPES` on parameters a function keeps, `WEAV
 
 The number of errors can go up. Once the compiler knows the owners, it follows them through code that it could say nothing about before.
 
-**Run the tests again after this.** `WEAVEC_ESCAPES` is a promise that callers have to keep, and guarded callers are only checked when they run. One that passes the address of a local now stops with [`stack-escape`](/reference/reports/#stack-escape), even if the local lives long enough.
+**Run the tests again after this.** `WEAVEC_ESCAPES` is a promise that callers have to keep: what they pass stays where it is for as long as it is used. A safe caller is checked for it, and a local that it passes is put on the heap. Any other caller is trusted.
 
 Start with the files that the rest of the program is built on and that call little else: strings, buffers, lists. Their declarations are what the rest of the program is checked against.
 

@@ -59,9 +59,6 @@ inline constexpr unsigned SiteConvert = 64;
 /// RFC 0057 §5.1: a call of a function with a declared contract; a second
 /// record follows the site's, the place the contract is declared at.
 inline constexpr unsigned SiteContract = 128;
-/// RFC 0056 amendment 41: the flag of a question about a declared string,
-/// which with no record reaches to its zero byte.
-inline constexpr unsigned QuestionString = 4;
 
 /// The markers GuardInsert puts before accesses and GuardExpand turns into
 /// checks:
@@ -259,8 +256,6 @@ public:
   llvm::FunctionCallee limitFailFunction();
   /// RFC 0041 §4: an access of a safe function outside its pointer's bounds.
   llvm::FunctionCallee boundsFailFunction();
-  /// RFC 0041 §5: an escaping parameter must not point into the stack.
-  llvm::FunctionCallee escapeCheckFunction();
   /// RFC 0042 §6: a pointer stored, passed or returned whose bounds do not
   /// cover its destination's (`bounds-conversion`); a string with no zero
   /// byte in its bounds (`unterminated-string`).

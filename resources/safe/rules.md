@@ -2056,6 +2056,16 @@ int list_add(struct item *WEAVEC_OWNED_IF(return == 7) it);
 int list_add(struct item *WEAVEC_OWNED_IF(return == 0) it);
 ```
 
+It is written after the `*` of what it is about. After the parameter list it would say nothing:
+
+```c rejected
+int item_new(struct item **out) WEAVEC_OWNED_IF(return == 0);
+```
+
+```c accepted
+int item_new(struct item *WEAVEC_OWNED_IF(return == 0) *out);
+```
+
 ### Tagged unions
 
 `WEAVEC_TAGGED_BY` names an integer or enumeration field of the same struct. Every member that holds a pointer has a `WEAVEC_WHEN`. Two members may share a value only if they have the same type, or hold no pointer ([`union-pointer`](#union-pointer)).

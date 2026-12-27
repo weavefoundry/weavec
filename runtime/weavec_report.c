@@ -263,7 +263,7 @@ static void putFunction(struct Line *line, const char *name) {
     return;
   }
   length = ownName(name);
-  if (name[length] != 0 && length < sizeof own) {
+  if (length < sizeof own && name[length] != 0) {
     memcpy(own, name, length);
     own[length] = 0;
     name = own;

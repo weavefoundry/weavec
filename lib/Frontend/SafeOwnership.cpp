@@ -11369,7 +11369,7 @@ private:
         const auto *call = llvm::dyn_cast<clang::CallExpr>(next);
         if (llvm::isa<clang::ReturnStmt>(next) ||
             (call != nullptr && call->getDirectCallee() != nullptr &&
-             call->getDirectCallee()->isNoReturn()))
+             neverReturns(*call->getDirectCallee())))
           return later;
         only = only && !calls && later.reads.empty();
       }
@@ -12384,7 +12384,7 @@ private:
   /// take one over.
   [[nodiscard]] bool changesNone(const clang::CallExpr &call) {
     if (const clang::FunctionDecl *callee = call.getDirectCallee();
-        callee != nullptr && callee->isNoReturn())
+        callee != nullptr && neverReturns(*callee))
       return true;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       clang::QualType type = parameterType(call, i);
@@ -12673,7 +12673,7 @@ private:
         closed = closed && changesNone(*call) &&
                  (own || rowOf(*call).entry != nullptr ||
                   (call->getDirectCallee() != nullptr &&
-                   call->getDirectCallee()->isNoReturn()));
+                   neverReturns(*call->getDirectCallee())));
     });
     if (!closed)
       return std::nullopt;
@@ -14471,7 +14471,7 @@ private:
         call == nullptr ? nullptr : call->getDirectCallee();
     if (callee == nullptr)
       return false;
-    if (callee->isNoReturn())
+    if (neverReturns(*callee))
       return true;
     const clang::FunctionDecl *definition = nullptr;
     return callee->isDefined(definition) && !callee->isWeak() &&
@@ -23673,7 +23673,7 @@ private:
       return !block->body_empty() && goesElsewhere(*block->body_back());
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&statement))
       return call->getDirectCallee() != nullptr &&
-             call->getDirectCallee()->isNoReturn();
+             neverReturns(*call->getDirectCallee());
     return llvm::isa<clang::ReturnStmt, clang::BreakStmt, clang::ContinueStmt,
                      clang::GotoStmt, clang::IndirectGotoStmt>(statement);
   }
@@ -23981,12 +23981,14 @@ private:
           value->getType()->isIntegerType() &&
           !value->getType()->isBooleanType() &&
           value->IgnoreParenImpCasts()->isLValue() &&
-          !value->EvaluateAsInt(constant, ast))
-        returned = cat("'", text(value), "', which may be ",
-                       result == ResultZero       ? "0,"
-                       : result == ResultNegative ? "negative,"
-                                                  : "positive,");
-      else if (value->getType()->isPointerType())
+          !value->EvaluateAsInt(constant, ast)) {
+        const char *sign = "positive,";
+        if (result == ResultZero)
+          sign = "0,";
+        else if (result == ResultNegative)
+          sign = "negative,";
+        returned = cat("'", text(value), "', which may be ", sign);
+      } else if (value->getType()->isPointerType())
         returned = result == ResultZero ? "null" : "a pointer";
       else if (result == ResultZero)
         returned = value->getType()->isBooleanType() ? "false" : "0";

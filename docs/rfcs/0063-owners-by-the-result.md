@@ -244,3 +244,10 @@ the table says of the library's functions only.
    kind. What the tests on the way to the `return` say of a local or a parameter
    is read now: `if (n > 0) { *out = p; return n; }`. An error names what the
    value may be. Test `test/Safe/ownership-result-tested.c`.
+5. **An annotation after the parameter list (§1).** `int item_new(struct item
+   **out) WEAVEC_OWNED_IF(return == 0);`, as an attribute of a function is
+   written, was accepted and meant nothing: the errors that followed asked for
+   the annotation that seemed to be there. It is `bad-annotation` now, whichever
+   annotation of a type it is, and so is one on a number. In C++ a member
+   function says there that it keeps its object (`WEAVEC_ESCAPES`) or does not
+   (`WEAVEC_BORROWED`), which stays. Test `test/Safe/annotation-places.c`.

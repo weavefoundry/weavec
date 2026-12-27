@@ -1044,6 +1044,69 @@ std::string TypeLayouts::layoutOfName(clang::QualType type) {
   return key;
 }
 
+/// `type` is of bytes that a class of the library keeps an object in:
+/// `unsigned char[sizeof(T)]`, `std::aligned_storage_t<sizeof(T)>`.
+static bool rawStorage(clang::QualType type, const clang::ASTContext &ast,
+                       unsigned depth = 0) {
+  if (const clang::ArrayType *array = ast.getAsArrayType(type))
+    return byteType(array->getElementType());
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  if (record != nullptr)
+    record = record->getDefinition();
+  return record != nullptr && depth < 4 &&
+         ast.getSourceManager().isInSystemHeader(record->getLocation()) &&
+         llvm::any_of(
+             record->fields(),
+             [&](const clang::FieldDecl *field) {
+               return rawStorage(field->getType(), ast, depth + 1);
+             });
+}
+
+/// RFC 0054 amendment 43: what a class of the library keeps in raw storage of
+/// type `storage`: the first type its template (or the one it is in) names that
+/// has that size. The value of a map's node, the object of `std::make_shared`.
+static clang::QualType storedIn(const clang::RecordDecl &record,
+                                clang::QualType storage,
+                                const clang::ASTContext &ast) {
+  if (!ast.getLangOpts().CPlusPlus ||
+      !ast.getSourceManager().isInSystemHeader(record.getLocation()) ||
+      !rawStorage(storage, ast))
+    return {};
+  for (const clang::DeclContext *of = &record; of != nullptr && of->isRecord();
+       of = of->getParent()) {
+    const auto *specialization =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(of);
+    if (specialization == nullptr)
+      continue;
+    for (const clang::TemplateArgument &argument :
+         specialization->getTemplateArgs().asArray())
+      if (argument.getKind() == clang::TemplateArgument::Type)
+        if (const clang::QualType type = argument.getAsType();
+            type->isObjectType() && !type->isIncompleteType() &&
+            ast.getTypeSizeInChars(type) == ast.getTypeSizeInChars(storage))
+          return type.getCanonicalType().getUnqualifiedType();
+  }
+  return {};
+}
+
+/// Amendment 43: whether `field` is a member of a union that may hold another
+/// of its members. In a class of the library a union of one object and nothing
+/// else (`std::optional`'s, libc++'s nodes') is where that object is.
+static bool sharesBytes(const clang::FieldDecl &field,
+                        const clang::ASTContext &ast) {
+  const clang::RecordDecl *record = field.getParent();
+  return record->isUnion() &&
+         (!ast.getLangOpts().CPlusPlus ||
+          !ast.getSourceManager().isInSystemHeader(record->getLocation()) ||
+          llvm::any_of(record->fields(), [&](const clang::FieldDecl *other) {
+            const clang::QualType type = other->getType();
+            const clang::CXXRecordDecl *klass = type->getAsCXXRecordDecl();
+            return other != &field && !byteType(type) &&
+                   (klass == nullptr || !klass->hasDefinition() ||
+                    !klass->isEmpty());
+          }));
+}
+
 void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
                           std::uint32_t stride, std::uint32_t elements,
                           std::uint32_t flags, unsigned depth,
@@ -1052,7 +1115,6 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
   if (record == nullptr || depth > 16 || out.parts.size() > 4096)
     return;
   const clang::ASTRecordLayout &layout = ast.getASTRecordLayout(record);
-  const std::uint32_t inside = record->isUnion() ? 1 : 0;
   const auto add = [&](clang::QualType part, std::uint64_t at,
                        std::uint32_t partStride, std::uint32_t count,
                        std::uint32_t partFlags) {
@@ -1070,7 +1132,7 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
         add(base.getType(),
             offset + static_cast<std::uint64_t>(
                          layout.getBaseClassOffset(decl).getQuantity()),
-            stride, elements, flags | inside);
+            stride, elements, flags);
   // Amendment 58: what follows one another in each element of an array member
   // is one part, with how many there are.
   const auto many = [](std::uint32_t count) {
@@ -1087,6 +1149,7 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
   for (const clang::FieldDecl *field : record->fields()) {
     if (field->isBitField())
       continue;
+    const std::uint32_t inside = sharesBytes(*field, ast) ? 1 : 0;
     const std::uint64_t at = offset + (ast.getFieldOffset(field) / 8);
     const clang::QualType fieldType = field->getType();
     const std::size_t firstPart = out.parts.size();
@@ -1097,6 +1160,17 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
     };
     // A pointer or `bool` of the type's own bytes: no scalar view covers it.
     clang::QualType element = fieldType;
+    if (const clang::QualType stored = storedIn(*record, fieldType, ast);
+        !stored.isNull()) {
+      if (stored->isAnyPointerType())
+        out.parts.push_back({.identity = pointerIdentity(stored),
+                             .offset = static_cast<std::uint32_t>(at),
+                             .stride = stride,
+                             .elements = elements,
+                             .flags = flags | 2U});
+      else
+        add(stored, at, stride, elements, flags);
+    }
     std::uint32_t count = 1;
     // RFC 0056 §3: a flexible array member is a part of no elements with
     // its element's stride: a block larger than its type holds the member's
@@ -1216,24 +1290,6 @@ std::string TypeLayouts::layoutOfBytes(bool written) {
     unit.layouts[key] = std::move(layout);
   }
   return key;
-}
-
-/// `type` is of bytes that a class of the library keeps an object in:
-/// `unsigned char[sizeof(T)]`, `std::aligned_storage_t<sizeof(T)>`.
-static bool rawStorage(clang::QualType type, const clang::ASTContext &ast,
-                       unsigned depth = 0) {
-  if (const clang::ArrayType *array = ast.getAsArrayType(type))
-    return byteType(array->getElementType());
-  const clang::RecordDecl *record = type->getAsRecordDecl();
-  if (record != nullptr)
-    record = record->getDefinition();
-  return record != nullptr && depth < 4 &&
-         ast.getSourceManager().isInSystemHeader(record->getLocation()) &&
-         llvm::any_of(
-             record->fields(),
-             [&](const clang::FieldDecl *field) {
-               return rawStorage(field->getType(), ast, depth + 1);
-             });
 }
 
 /// RFC 0068 §1: an object of `type` is of an aliased class, or has one in its
@@ -2362,7 +2418,10 @@ public:
     // conversion through a pointer variable.
     // (In C++ only an address that becomes a `void *`, or a local seen as
     // its base: a typed pointer converts down only by a class's rules.)
-    if (op->getOpcode() == clang::UO_AddrOf && !ast.getLangOpts().CPlusPlus &&
+    // (A `char` too, RFC 0056 amendment 62: what has no record is a string.)
+    if (op->getOpcode() == clang::UO_AddrOf &&
+        (!ast.getLangOpts().CPlusPlus ||
+         byteType(op->getSubExpr()->getType())) &&
         !lent.contains(op) && !marks.seen(op))
       record(*op->getSubExpr());
     return true;
@@ -2564,7 +2623,9 @@ private:
   /// cost the interpreter of RFC 0054's G3 a third of its time (G8).
   bool holdsArray(clang::QualType type, unsigned depth = 0) const {
     type = type.getCanonicalType();
-    if (type->isArrayType())
+    // (RFC 0056 amendment 62: and a `char`, as bytes with no record are one
+    // string.)
+    if (type->isArrayType() || byteType(type))
       return true;
     const clang::RecordDecl *record = type->getAsRecordDecl();
     if (record == nullptr || depth > 6)
@@ -2629,8 +2690,12 @@ private:
     // (The library's functions are given their ranges as the library says.)
     if (callee != nullptr &&
         (callee->getBuiltinID() != 0 ||
-         ast.getSourceManager().isInSystemHeader(callee->getLocation())))
+         ast.getSourceManager().isInSystemHeader(callee->getLocation()))) {
+      if (ast.getLangOpts().CPlusPlus)
+        for (const clang::Expr *argument : call.arguments())
+          lent.insert(argument->IgnoreParenImpCasts());
       return;
+    }
     const auto passed = [&](const clang::Expr &argument) {
       const clang::Expr *at = argument.IgnoreParenCasts();
       const clang::Expr *object = nullptr;
@@ -5130,7 +5195,7 @@ private:
             : nullptr;
     const clang::FunctionDecl *callee =
         call != nullptr ? call->getDirectCallee() : nullptr;
-    return callee != nullptr && callee->isNoReturn();
+    return callee != nullptr && neverReturns(*callee);
   }
 
   /// Whether `variable` is given another value somewhere in `statement`, so

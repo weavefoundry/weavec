@@ -115,3 +115,10 @@ These come with the next version. The pages they changed say so. To use them now
 - **A signal handler may set a `volatile sig_atomic_t` while threads run**, in Safe C and in Safe C++.
 - **`weavec fix` is more careful.** It frees no pointer whose address a function was given, adds `#include <weavec.h>` to each header that needs it, and writes the `format` attribute for a function called with a literal format.
 - **A call of a function that nothing declares** is an error in safe code, in `-std=gnu89` too.
+- **A safe library works for callers that are not.** A program that another compiler compiled may pass a string from its stack, and the address of a local that the library keeps. Both stopped a correct program.
+- **What the C++ library stores can be a callback's context.** `&map[key]`, or what `std::make_shared` made, may go through a `void *` and back.
+- **`return p.get();` with a local `std::shared_ptr` that nothing else shares** is an error, as it is with a `std::unique_ptr`.
+- **Fewer false errors in Safe C++.** A struct with a pointer in it can be copied out of a container that changes afterwards. `map.erase(p)` and `std::remove(…, p)` do not keep `p`, and `t.get() == handle` writes nothing. A local object behind a `std::unique_ptr` may keep the address of another local. A function that keeps nothing by its declaration is believed when it is also given an object with a `void *`. A `std::locale` may own a facet made with `new`.
+- **A header that C and C++ files share** may take a pointer to a function with no parameters. The link said that its two declarations differ.
+- **An annotation where it says nothing** is an error: after a function's parameters (`int f(struct n **out) WEAVEC_OWNED_IF(return == 0);`), or on a number.
+- **A `die` that does not say `_Noreturn`** is known not to return, in the file that defines it. For other files, `weavec fix` declares it.
