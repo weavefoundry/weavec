@@ -1350,6 +1350,41 @@ building it and from what S0 and the gates found. They override the body.
     its extent. One that reaches none is in a plain frame as before; TinyXML,
     which passes strings everywhere, takes the same time. In `boundAsked`
     (`GuardExpand.cpp`). Test `test/Guards/found-bounds-library-arrays.cpp`.
+60. **A safe caller reaches the body of a safe function of another file** (§6).
+    Every function of the program that other files call has two forms: its
+    entry, which looks at the shadow for what each argument points to, and its
+    body, which believes it. A caller in the same file calls the body with the
+    bounds it holds; one in another file called the entry, unless the header
+    said `WEAVEC_SAFE` (RFC 0042 §6), and each call asked what the caller knew.
+    A caller cannot know that the function is safe, but the linker can:
+
+    - The file that defines a safe function also gives its body a hidden name,
+      `f.weavec.link.<hash>`, whose hash is of the declaration's bounds and of
+      the function's type (`linkName` in `GuardSafe.cpp`).
+    - A safe caller calls that name, and defines it weakly as a function that
+      calls `f`. Where `f`'s file is a safe one, compiled in the fast mode, and
+      declares the same bounds, the linker takes its body; else, and where `f`
+      is in a shared library, the weak one stays and `f` is called as before.
+      Two declarations that differ have two names, and never meet.
+    - The caller compares each argument with what the declaration says of it, as
+      for a function of its own file. Where one does not cover it, the call is
+      of `f`, whose entry looks at the shadow and reports as it did.
+    - The bounds go along (`held`), so that the body asks for none that a safe
+      caller had; for the address of one member (`&path->exact`) that is the
+      member. The array they are in is the compiler's, and does not make the
+      caller's frame a guarded one.
+
+    A call that may throw is the same. Neither `verify` nor the checked build
+    does this. The hidden switch is `-mllvm -weavec-linked-bodies=0`. A store of
+    keys and values in five files (a B-tree over pages) reads a key in 0.13 s
+    instead of 0.20 s, this amendment and RFC 0058's amendment 26 together.
+    Tests `test/Guards/linked-bodies.c`, `linked-bodies-cxx.cpp`.
+61. **The text after a header (B2).** `char *text = (char *)(h + 1);`, where `h`
+    came from a function and its block is `sizeof *h + n` bytes, was bounded by
+    the one `*h` unless `n` was a multiple of its size. The bound of a pointer to
+    a header that holds no pointer, in a block with one of them, is the end of
+    the block: the bytes after it are its data. Tests
+    `test/Guards/found-bounds-header.c`, `cast-begun.c`.
 
 ## Measured gates
 

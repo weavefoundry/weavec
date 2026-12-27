@@ -1239,6 +1239,14 @@ They override the body.
     (`log_open(NULL)`) from another file is an error until the declaration says
     it, as the caller sees nothing else. Test
     `test/Guards/null-tested-string.c`.
+33. **A program built as one file (amendment 24).** What a function returns of
+    its parameter is read from its body where all its callers see it. That was
+    asked of the main file only, so that a program whose one file includes the
+    others had errors that its files did not; and what RFC 0067 asks of a struct
+    or a global that no header has was asked in the same way. A source file that
+    is included (`.c`, `.cc`, `.cpp`, `.cxx`) is now a part of the one that is
+    compiled (`inSourceFile`), and a `static` function is read wherever it is
+    written. Tests `test/Safe/lifetimes-included.c`, `threads-included.c`.
 
 ## Measured gates
 

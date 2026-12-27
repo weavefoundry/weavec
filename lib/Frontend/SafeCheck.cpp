@@ -6898,8 +6898,17 @@ public:
   /// RFC 0048 §5.1: a C++ function's placed locals are marked before its
   /// code is made: as it is parsed, or, deferred, at the unit's end.
   bool HandleTopLevelDecl(clang::DeclGroupRef group) override {
-    for (clang::Decl *declaration : group)
+    for (clang::Decl *declaration : group) {
+      if (declaration->getASTContext().getLangOpts().CPlusPlus) {
+        numberLambdas(*declaration, lastLambda);
+        if (const auto *function =
+                llvm::dyn_cast<clang::FunctionDecl>(declaration);
+            function != nullptr && isLibrary(*function) &&
+            !function->isDependentContext() && !function->isExternallyVisible())
+          internals.push_back(function);
+      }
       markIn(*declaration);
+    }
     return true;
   }
   /// A function, or those of a namespace, made as the namespace closes.
@@ -7043,6 +7052,7 @@ public:
         owner = each == nullptr ? std::nullopt : std::optional(*each);
       };
       bounds.fixes = &fixes();
+      nameInternalLibrary(ast, internals, *out);
       out->hardened = compiler.hasPreprocessor() &&
                       libraryHardened(compiler.getPreprocessor());
       checkCxx(
@@ -7369,6 +7379,10 @@ private:
   clang::CompilerInstance &compiler;
   std::shared_ptr<SafeUnit> out;
   bool unitSafe;
+  /// RFC 0047, amendment 25: the number of the lambda met last.
+  unsigned lastLambda = 0;
+  /// The library's functions that only this unit has.
+  std::vector<const clang::FunctionDecl *> internals;
   std::set<std::pair<clang::SourceLocation::UIntTy, std::string>> reported;
   std::unique_ptr<Declarations> unitDeclarations;
 
@@ -7846,7 +7860,8 @@ private:
   /// RFC 0041, amendment 24: a safe function declared nowhere but in this
   /// file, whose callers all see its body, needs no annotation to return
   /// what it borrows: its parameter is `lifetimebound`, as if it said so.
-  /// (A unit that declares it by hand without it does not link: RFC 0051.)
+  /// (A unit that declares it by hand without it does not link: RFC 0051.) So
+  /// is a `static` one of a file that this one includes.
   void inferLifetimes(clang::ASTContext &ast) {
     const clang::SourceManager &sources = ast.getSourceManager();
     std::vector<const clang::FunctionDecl *> open;
@@ -7863,10 +7878,10 @@ private:
            function->getReturnType()->isRecordType()) &&
           !hasAnnotation(annotationsOf(function->getReturnType(), ast),
                          OwnedAnnotation) &&
-          llvm::all_of(function->redecls(), [&](const auto *each) {
-            return sources.isInMainFile(
-                sources.getExpansionLoc(each->getLocation()));
-          }))
+          (function->getStorageClass() == clang::SC_Static ||
+           llvm::all_of(function->redecls(), [&](const auto *each) {
+             return inSourceFile(sources, each->getLocation());
+           })))
         open.push_back(function);
     // (A function may return what another one it calls does.)
     for (bool changed = true; changed;) {

@@ -263,6 +263,13 @@ different program.
     count that is `_Atomic` says nothing of the next moment. What the test found
     may be kept in a local (`last`, `left`). `weavec fix` finds a count that is
     tested through a local too.
+12. **A local that finds an object and counts a share of it (§3).** `struct
+    page *p = c->first; if (!p) return NULL; p->refs++; return p;`, the getter
+    that every such program has, was two errors: `return p` made `p` a local
+    that takes the block out of `c->first` (RFC 0043 amendment 34). (Without the
+    test, the count was taken to be for `p` itself.) A local whose every give is
+    of a share that the function counted, before it or in the same number, only
+    borrows (`givesCounted`). Test `test/Safe/shares-found.c`.
 
 ## Measured gates
 

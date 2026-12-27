@@ -81,6 +81,8 @@ uint32_t weavecRtTypeIndex(const struct __weavec_rt_layout *layout) {
 
 /* The layout of a block's objects; none for a block that is divided. */
 const struct __weavec_rt_layout *weavecRtTypeLayout(uint32_t type) {
+  if (type != WEAVEC_RT_DIVIDED)
+    type &= ~WEAVEC_RT_BEGUN;
   return type != 0 && type <= __atomic_load_n(&typeCount, __ATOMIC_ACQUIRE)
              ? types[type - 1]
              : NULL;
@@ -555,6 +557,46 @@ static enum Answer objectHolds(const struct __weavec_rt_layout *object,
 /* The answer for `address`. `*run` is left as one object of `target`, or
  * set to the bytes from `address` that the record of what holds it shows
  * to be objects of `target`, one after another (amendment 22). */
+/* RFC 0054 amendment 40: whether the object of `block` was only begun. */
+static int isBegun(const struct weavecRtHeapObject *block) {
+  return block->type != WEAVEC_RT_DIVIDED &&
+         (block->type & WEAVEC_RT_BEGUN) != 0;
+}
+
+/* The bytes of `block` before `end` are used: past the object that was begun,
+ * they are what comes after it, and it is what it is. */
+static void usedUntil(const struct weavecRtHeapObject *block, uint64_t end) {
+  if (isBegun(block) && end > weavecRtTypeLayout(block->type)->size)
+    weavecRtSetBlockType(block->base, block->type & ~WEAVEC_RT_BEGUN);
+}
+
+/* Whether what was begun in `block` is a `target`, which it is from now on:
+ * one begins with it, fits, and nothing wrote the bytes that are to be the
+ * rest. */
+static int becomes(const struct weavecRtHeapObject *block,
+                   const struct __weavec_rt_layout *target) {
+  const struct __weavec_rt_layout *begun = weavecRtTypeLayout(block->type);
+  uint64_t run = 0;
+  uint64_t at;
+  uint32_t index;
+  if (target->size <= begun->size || target->size > block->size ||
+      objectHolds(target, 0, target->size, begun, &run) != Yes)
+    return 0;
+  if ((target->flags & WeavecRtLayoutPlain) == 0)
+    for (at = begun->size; at < target->size; ++at)
+      if (((const unsigned char *)block->base)[at] != 0)
+        return 0;
+  index = weavecRtTypeIndex(target);
+  if (index == 0)
+    return 0;
+  /* (And that may be what another begins with.) */
+  weavecRtSetBlockType(block->base, target->size < block->size &&
+                                            trailingOf(target) == NULL
+                                        ? index | WEAVEC_RT_BEGUN
+                                        : index);
+  return 1;
+}
+
 static enum Answer answer(uintptr_t address,
                           const struct __weavec_rt_layout *target,
                           uint64_t *run) {
@@ -593,6 +635,21 @@ static enum Answer answer(uintptr_t address,
       if (target->size != 0)
         *run = (block.size - offset) / target->size * target->size;
       return Believed;
+    }
+    if (isBegun(&block)) {
+      enum Answer held;
+      if (offset == 0 && object->identity == target->identity) {
+        *run = object->size;
+        return Yes;
+      }
+      if (offset == 0 && becomes(&block, target)) {
+        *run = target->size;
+        return Yes;
+      }
+      held = objectHolds(object, offset, block.size, target, run);
+      if (held != No)
+        usedUntil(&block, offset + (*run > target->size ? *run : target->size));
+      return held;
     }
     return objectHolds(object, offset, block.size, target, run);
   }
@@ -750,8 +807,7 @@ static void setType(uintptr_t block, const struct __weavec_rt_layout *layout) {
     weavecRtSetBlockType(block, index);
 }
 
-void __weavec_rt_opens(const void *address,
-                       const struct __weavec_rt_layout *type) {
+void weavecRtOpens(const void *address, const struct __weavec_rt_layout *type) {
   const struct weavecRtHeapObject block =
       weavecRtHeapObjectAt((uintptr_t)address);
   if (!block.found || !block.live || block.type != 0 || type == NULL)
@@ -759,6 +815,21 @@ void __weavec_rt_opens(const void *address,
   if (((type->flags & WeavecRtLayoutScalar) != 0 && plain(type)) ||
       ((uintptr_t)address == block.base && type->size == block.size))
     setType(block.base, type);
+}
+
+void __weavec_rt_begins(const void *address,
+                        const struct __weavec_rt_layout *type) {
+  const struct weavecRtHeapObject block =
+      weavecRtHeapObjectAt((uintptr_t)address);
+  uint32_t index;
+  if (!block.found || !block.live || block.type != 0 || type == NULL ||
+      block.base != (uintptr_t)address || block.size < type->size)
+    return;
+  index = weavecRtTypeIndex(type);
+  if (index != 0)
+    weavecRtSetBlockType(block.base, block.size > type->size
+                                         ? index | WEAVEC_RT_BEGUN
+                                         : index);
 }
 
 void __weavec_rt_divides(const void *address) {
@@ -792,6 +863,10 @@ void __weavec_rt_written(const void *to, uint64_t bytes, uint32_t how,
       given.layout = source;
       given.offset = 0;
     }
+  }
+  if (how != 3 && holder.block != 0) {
+    const struct weavecRtHeapObject block = weavecRtHeapObjectAt(holder.block);
+    usedUntil(&block, holder.offset + bytes);
   }
   if (object == NULL) {
     /* Only a block takes a type; what else has none is believed. */
@@ -1108,6 +1183,8 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
   int array = 0;
   /* In an array of the type: past its first element. */
   int later = 0;
+  /* One object, with bytes after it. */
+  int header = 0;
   uint32_t i;
   if (size == 0 || offset > extent)
     return run;
@@ -1164,13 +1241,16 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
                            size);
     } else {
       limit = object->size;
+      header = !flexible && trailing == NULL && plain(object);
     }
   }
   if (within == 0 && (object->identity == element->identity ||
                       (pointerLike(object) && pointerLike(element) &&
                        object->size == element->size))) {
     run.low = array ? 0 : start;
-    run.high = array ? extent : limit;
+    /* (Amendment 61: a plain header, and the data that `(char *)(h + 1)`
+     * reaches, whose length need be no multiple of the header's.) */
+    run.high = array || header ? extent : limit;
     run.whole = array;
     return run;
   }
@@ -1367,6 +1447,8 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
     }
     run = runIn(weavecRtTypeLayout(block.type), block.size,
                 address - block.base, element);
+    if ((element->flags & WeavecRtLayoutBytesRead) == 0)
+      usedUntil(&block, run.high);
     bounds.low = block.base + run.low;
     bounds.high = block.base + run.high;
     /* (What the short path answers: the whole of a block with no type, or

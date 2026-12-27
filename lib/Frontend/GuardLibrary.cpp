@@ -205,6 +205,22 @@ struct LibraryCall {
            params[index].null != core::LibraryParam::Null::Forbidden;
   }
 
+  /// RFC 0050, amendment 14: whether safe C++ code got `pointer` from the
+  /// library's own string as its text, which has its end.
+  [[nodiscard]] bool givenText(const llvm::Value &pointer) const {
+    if (match.entry->wide || module().verify() || !fastCxxUnit(module()) ||
+        fastCodeOf(module(), *call.getFunction()) != FastCode::Safe)
+      return false;
+    const auto *made = llvm::dyn_cast<llvm::CallBase>(&pointer);
+    const llvm::Function *callee =
+        made != nullptr ? made->getCalledFunction() : nullptr;
+    if (callee == nullptr)
+      return false;
+    llvm::StringRef symbol = callee->getName();
+    symbol.consume_back(TrustedSuffix);
+    return module().options.safe->givenTexts.contains(symbol);
+  }
+
   /// The checked length of the string at `pointer`, at most `bound`; a
   /// literal's is a constant. `flags` are the marker's (`MarkerNullOk`).
   llvm::Value *stringLength(llvm::IRBuilder<> &builder, llvm::Value *pointer,
@@ -221,6 +237,13 @@ struct LibraryCall {
     if (bound == nullptr)
       bound = llvm::ConstantInt::get(module().i64,
                                      std::numeric_limits<std::uint64_t>::max());
+    if (givenText(*pointer))
+      return builder.CreateBinaryIntrinsic(
+          llvm::Intrinsic::umin,
+          builder.CreateCall(module().module.getOrInsertFunction(
+                                 "strlen", module().i64, module().ptr),
+                             {pointer}),
+          bound);
     // RFC 0037 §5: a wide string is scanned by the runtime, in elements.
     if (match.entry->wide) {
       (void)record("string");

@@ -109,7 +109,8 @@ FastCode fastCodeOf(const ModuleContext &module,
   // The unit's other functions, and those the compiler makes of its code
   // (its globals' initializers and destructors, a static local's
   // destructor, a coroutine's parts), which no other unit names.
-  if (safe.cxxOther.contains(name) || function.hasLocalLinkage())
+  if (safe.cxxOther.contains(name) ||
+      (function.hasLocalLinkage() && !safe.cxxInternal.contains(name)))
     return FastCode::None;
   return FastCode::Library;
 }
@@ -261,6 +262,23 @@ llvm::Value *allocationRecord(const llvm::CallBase &call) {
   return bundle && !bundle->Inputs.empty() ? bundle->Inputs[0].get() : nullptr;
 }
 
+bool saidUntyped(const ModuleContext &module, const llvm::CallBase &call) {
+  using Kind = SafeUnit::Memory::Kind;
+  const std::vector<SafeUnit::Memory> &memory = module.options.safe->memory;
+  return llvm::any_of(call.users(), [&](const llvm::User *user) {
+    const auto *mark = llvm::dyn_cast<llvm::CallInst>(user);
+    if (mark == nullptr || mark->getCalledFunction() == nullptr ||
+        mark->getCalledFunction()->getName() != MemoryMarker)
+      return false;
+    const auto *index =
+        llvm::dyn_cast<llvm::ConstantInt>(mark->getArgOperand(1));
+    if (index == nullptr || index->getZExtValue() >= memory.size())
+      return false;
+    const Kind kind = memory[index->getZExtValue()].kind;
+    return kind == Kind::Untyped || kind == Kind::Begins;
+  });
+}
+
 /// Before the optimizer: each allocation call whose type Clang inferred gets
 /// a record of its type (the key, and the pool the runtime resolves), named
 /// by a bundle; the metadata goes.
@@ -288,7 +306,8 @@ static void markAllocations(ModuleContext &module, llvm::Module &ir) {
         type = name->getString();
     // A type the name does not tell from another of the unit's stays
     // untyped: its block never goes back to a pool.
-    if (row == nullptr || !typeIdentified(module, type))
+    if (row == nullptr || !typeIdentified(module, type) ||
+        saidUntyped(module, *call))
       continue;
     // An array `new`, which may put a cookie before its elements, apart.
     const bool array = arrayNew(*call);
@@ -717,10 +736,14 @@ void guardTexts(ModuleContext &module, llvm::Function &function) {
             callee != nullptr && callee->getName().ends_with(TrustedSuffix))
           if (const auto found = safe.texts.find(
                   callee->getName().drop_back(TrustedSuffix.size()));
-              found != safe.texts.end() &&
-              found->second.pointer < call->arg_size() &&
-              found->second.count.value_or(0) < call->arg_size())
-            given.emplace_back(call, found->second);
+              found != safe.texts.end())
+            for (SafeUnit::TextArgument text : found->second) {
+              if (text.fromLast)
+                text.pointer = call->arg_size() - text.pointer;
+              if (text.pointer < call->arg_size() &&
+                  text.count.value_or(0) < call->arg_size())
+                given.emplace_back(call, text);
+            }
   for (const auto &[call, text] : given) {
     llvm::Value *pointer = call->getArgOperand(text.pointer);
     llvm::StringRef literal;
@@ -731,6 +754,8 @@ void guardTexts(ModuleContext &module, llvm::Function &function) {
         function, call->getDebugLoc(), "text", 0, LedgerRow::Outcome::Guarded,
         text.count.has_value() ? "range" : "string");
     llvm::IRBuilder<> builder(call);
+    if (text.indirect)
+      pointer = builder.CreateLoad(module.ptr, pointer);
     if (text.count.has_value())
       module.insertRange(call, pointer,
                          builder.CreateZExtOrTrunc(
@@ -824,14 +849,32 @@ void cloneTrusted(ModuleContext &module, llvm::Module &ir) {
     tables[table] = copy;
     return copy;
   };
+  // The copy of the table that `value` is, or points into (a constructor stores
+  // the place in a class's table of virtual functions where they start).
+  const auto tableAt = [&](llvm::Value *value) -> llvm::Constant * {
+    auto *place = llvm::dyn_cast<llvm::GEPOperator>(value);
+    auto *table = llvm::dyn_cast<llvm::GlobalVariable>(
+        place != nullptr ? place->getPointerOperand() : value);
+    if (table == nullptr ||
+        (place != nullptr && !llvm::isa<llvm::Constant>(value)))
+      return nullptr;
+    llvm::GlobalVariable *copy = tableOf(table);
+    if (copy == table)
+      return nullptr;
+    if (place == nullptr)
+      return copy;
+    llvm::SmallVector<llvm::Constant *, 4> operands{copy};
+    for (llvm::Value *index : place->indices())
+      operands.push_back(llvm::cast<llvm::Constant>(index));
+    return llvm::cast<llvm::ConstantExpr>(value)->getWithOperands(operands);
+  };
   auto redirect = [&](llvm::Function &caller, bool trusted) {
     for (llvm::BasicBlock &block : caller)
       for (llvm::Instruction &instruction : block) {
         if (trusted)
           for (llvm::Use &use : instruction.operands())
-            if (auto *table = llvm::dyn_cast<llvm::GlobalVariable>(use.get()))
-              if (llvm::GlobalVariable *copy = tableOf(table); copy != table)
-                use.set(copy);
+            if (llvm::Constant *copy = tableAt(use.get()); copy != nullptr)
+              use.set(copy);
         auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
         llvm::Function *callee =
             call != nullptr ? call->getCalledFunction() : nullptr;

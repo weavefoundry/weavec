@@ -582,6 +582,15 @@ TEST(LibrarySpecTest, ClassRowsNameTexts) {
   EXPECT_FALSE(table.classIs("std::unique_ptr", "texts"));
 }
 
+// RFC 0050, amendment 15: a format compared with its arguments.
+TEST(LibrarySpecTest, ClassRowsNameFormats) {
+  const LibrarySpec &table = LibrarySpec::shipped();
+  EXPECT_TRUE(table.classIs("std::basic_format_string", "formats"));
+  EXPECT_FALSE(table.classIs("std::basic_string_view", "formats"));
+  EXPECT_TRUE(table.classIs("std::basic_format_context", "context"));
+  EXPECT_TRUE(table.classIs("std::basic_format_parse_context", "context"));
+}
+
 // RFC 0047 section 1: members that take or return a pointer with a count.
 TEST(LibrarySpecTest, ClassRowsBoundPointers) {
   const LibrarySpec &table = LibrarySpec::shipped();

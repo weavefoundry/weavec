@@ -135,6 +135,16 @@ static int answer() {
   return 0;
 }
 
+/// The program's own name in `name`, as the runtime writes it (`ownName` in
+/// runtime/weavec_report.c): without the suffix of a safe function's body.
+static std::string ownName(llvm::StringRef name) {
+  for (const llvm::StringRef suffix :
+       {" (.weavec.", " [clone .weavec]", ".weavec."})
+    if (const std::size_t at = name.find(suffix); at != llvm::StringRef::npos)
+      return name.take_front(at).str();
+  return name.str();
+}
+
 namespace {
 /// Names the frames of a saved report.
 class Rewriter {
@@ -157,6 +167,8 @@ public:
     Named found = frames(symbolizer, module, base->second + offset);
     if (found.front() == std::pair<std::string, std::string>("??", Nowhere))
       found.clear();
+    for (auto &[function, where] : found)
+      function = ownName(function);
     return found;
   }
 

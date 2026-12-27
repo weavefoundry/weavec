@@ -1140,6 +1140,20 @@ building it and from what S0 and the gates found. They override the body.
     store that the constructor makes by itself has it: one merged with a store
     of the program's, or of another function's, is asked as before. Tests
     `test/Guards/typed-reuse.cpp`, `refs-library.cpp`, `aliased-blocks.cpp`.
+26. **A structure that comes in registers was marked where it was made** (§3,
+    §4.4). A function that takes a `struct slice { const char *data; size_t
+    size; }` by value, or that calls one that returns it, has the pointer in a
+    register, and Clang stores it into a local. Amendment 20 took that store
+    for one into an object of the program, so that each function a slice went
+    through marked its block again, and a release of the block then waited for
+    a sweep. Nothing new is kept there: the function that put the pointer in
+    the structure marked it, or it is a borrow, which the rules follow. So the
+    store has the fact `weavec.passed` (`isPassed` in `GuardRefs.cpp`), in a
+    function of the program: into a structure of its own, of a parameter or of
+    the result of a function that WeaveC compiled. (Arm passes such a structure
+    as an array of two integers.) What the function then stores elsewhere is
+    asked as before. A result of the C library, whose code marks nothing, is
+    marked. Test `test/Guards/refs-passed.c`.
 
 ## Measured gates
 

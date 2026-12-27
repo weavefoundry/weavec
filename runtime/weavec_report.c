@@ -229,17 +229,44 @@ static void putJsonHex(struct Line *line, const char *name,
   put(line, "\"");
 }
 
+/* The length of the program's own name in `name`. The compiler gives a safe
+ * function's body, and the copies it makes of a function, names of their own:
+ * `f.weavec.safe`, or `f(int) (.weavec.safe)` and `f(int) [clone .weavec]
+ * [clone .safe]` as demanglers write them. */
+static size_t ownName(const char *name) {
+  const char *const at = strstr(name, ".weavec");
+  size_t length;
+  if (at == NULL || (at[7] != '.' && at[7] != ']'))
+    return strlen(name);
+  length = (size_t)(at - name);
+  if (length > 7 && strncmp(at - 7, "[clone ", 7) == 0)
+    length -= 7;
+  else if (length > 1 && at[-1] == '(')
+    length -= 1;
+  while (length > 0 && name[length - 1] == ' ')
+    --length;
+  return length;
+}
+
 /* A C++ name demangled by the C++ library's own __cxa_demangle, when the
  * process has one (RFC 0039 section 8). */
 static void putFunction(struct Line *line, const char *name) {
   typedef char *Demangle(const char *, char *, size_t *, int *);
   static Demangle *demangle;
   static int looked;
+  char own[1024];
   char *plain = NULL;
   int status = -1;
+  size_t length;
   if (name == NULL) {
     put(line, "?");
     return;
+  }
+  length = ownName(name);
+  if (name[length] != 0 && length < sizeof own) {
+    memcpy(own, name, length);
+    own[length] = 0;
+    name = own;
   }
   if (!looked) {
     demangle = (Demangle *)dlsym(RTLD_DEFAULT, "__cxa_demangle");
@@ -345,16 +372,41 @@ static const struct weavecRtSymbol *innermost(const struct Stack *stack) {
   return stack->count != 0 ? &symbols[stack->first].lines[0] : NULL;
 }
 
+/* Whether the frame `i` of `stack` is the entry that called the body of its
+ * own function, the frame before it: one call of the program. */
+static int entryOf(const struct Stack *stack, unsigned i) {
+  const struct weavecRtFrameInfo *const frame = &symbols[stack->first + i];
+  const struct weavecRtFrameInfo *body;
+  const char *inner;
+  const char *outer;
+  size_t length;
+  if (i == 0 || frame->count != 1)
+    return 0;
+  body = frame - 1;
+  if (body->count == 0)
+    return 0;
+  inner = body->lines[body->count - 1].function;
+  outer = frame->lines[0].function;
+  if (inner == NULL || outer == NULL)
+    return 0;
+  length = ownName(inner);
+  return inner[length] != 0 && strlen(outer) == length &&
+         strncmp(inner, outer, length) == 0;
+}
+
 /* A stack's frames: `    #<i> <pc> in <function> <file>:<line>:<column>`,
  * an inlined call's lines under one number. */
 static void putStack(struct Line *line, const struct Stack *stack) {
   unsigned i;
   unsigned k;
+  unsigned number = 0;
   for (i = 0; i < stack->count; ++i) {
     const struct weavecRtFrameInfo *frame = &symbols[stack->first + i];
+    if (entryOf(stack, i))
+      continue;
     for (k = 0; k < frame->count; ++k) {
       const struct weavecRtSymbol *symbol = &frame->lines[k];
-      putNumber(line, "    #", i);
+      putNumber(line, "    #", number);
       put(line, " ");
       putHex(line, stack->pc[i]);
       put(line, " in ");
@@ -375,6 +427,7 @@ static void putStack(struct Line *line, const struct Stack *stack) {
       }
       put(line, "\n");
     }
+    ++number;
   }
 }
 
@@ -386,6 +439,8 @@ static void putJsonStack(struct Line *line, const struct Stack *stack) {
   /* (Frames that do not fit leave room to end the line as JSON.) */
   for (i = 0; i < stack->count && line->end - line->at > 8192; ++i) {
     const struct weavecRtFrameInfo *frame = &symbols[stack->first + i];
+    if (entryOf(stack, i))
+      continue;
     for (k = 0; k < frame->count; ++k) {
       const struct weavecRtSymbol *symbol = &frame->lines[k];
       char name[512];

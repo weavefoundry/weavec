@@ -58,28 +58,6 @@ static llvm::cl::opt<bool> threadRules("weavec-thread-rules",
 static llvm::cl::opt<bool> trustViews("weavec-trust-views",
                                       llvm::cl::init(true), llvm::cl::Hidden);
 
-/// RFC 0045 §4: the symbols of `function` as the IR names them: the
-/// mangled names without the target's label prefix (Darwin's `_`), each
-/// between `before` and `after`.
-static void symbolsOf(const clang::FunctionDecl &function,
-                      clang::ASTNameGenerator &names, llvm::StringSet<> &into,
-                      const llvm::Twine &before = "",
-                      const llvm::Twine &after = "") {
-  const llvm::StringRef prefix =
-      function.getASTContext().getTargetInfo().getUserLabelPrefix();
-  auto add = [&](llvm::StringRef name) {
-    name.consume_front(prefix);
-    into.insert((before + name + after).str());
-  };
-  if (llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(
-          function)) {
-    for (const std::string &name : names.getAllManglings(&function))
-      add(name);
-  } else {
-    add(names.getName(&function));
-  }
-}
-
 namespace {
 
 namespace rule {
@@ -1690,13 +1668,23 @@ private:
            viewLayout(record).has_value();
   }
 
+  /// RFC 0050, amendment 15: a format string whose arguments the compiler
+  /// compared with it.
+  [[nodiscard]] static bool isFormat(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return record != nullptr && isLibrary(*record) &&
+           core::LibrarySpec::shipped().classIs(
+               CxxKinds::qualifiedName(*record), "formats");
+  }
+
   [[nodiscard]] bool forbiddenParameter(clang::QualType type) {
     const clang::QualType object = type.getNonReferenceType();
     if (object->isPointerType() || object->isFunctionType() ||
         object->isMemberPointerType())
       return true;
     const clang::CXXRecordDecl *record = object->getAsCXXRecordDecl();
-    if (checkedView(record))
+    if (checkedView(record) || isFormat(type))
       return false;
     return record != nullptr &&
            (record->isLambda() || kinds.viewClass(record) ||
@@ -1761,6 +1749,45 @@ private:
     return text;
   }
 
+  /// Amendment 15: `function` takes a format, and after it references to what
+  /// it formats (`std::format("{} {}", name, "x")`): those that are strings.
+  /// None if it takes something else that nothing checks.
+  [[nodiscard]] std::optional<std::vector<SafeUnit::TextArgument>>
+  formattedTexts(const clang::FunctionDecl &function) {
+    std::vector<SafeUnit::TextArgument> texts;
+    bool after = false;
+    for (unsigned at = 0; at < function.getNumParams(); ++at) {
+      const clang::QualType type = function.getParamDecl(at)->getType();
+      if (!after) {
+        after = isFormat(type);
+        if (!after && forbiddenParameter(type))
+          return std::nullopt;
+        continue;
+      }
+      if (!type->isReferenceType())
+        return std::nullopt;
+      const clang::QualType object = type.getNonReferenceType();
+      const bool pointer = object->isPointerType();
+      if (pointer && object->getPointeeType()->isVoidType())
+        continue; // (Its address is written.)
+      if (!pointer && !object->isArrayType()) {
+        if (forbiddenParameter(type))
+          return std::nullopt;
+        continue;
+      }
+      if (!(pointer
+                ? object->getPointeeType()
+                : clang::QualType(object->getPointeeOrArrayElementType(), 0))
+               ->isCharType())
+        return std::nullopt;
+      texts.push_back({.pointer = function.getNumParams() - at,
+                       .count = std::nullopt,
+                       .fromLast = true,
+                       .indirect = pointer});
+    }
+    return texts;
+  }
+
   void consider(const clang::FunctionDecl &function) {
     if (!unit.hardened || !isLibrary(function) || function.isDeleted() ||
         function.isDependentContext() || reserved(function))
@@ -1785,21 +1812,39 @@ private:
             enclosing != nullptr && reserved(*enclosing))
           return;
     }
+    std::vector<SafeUnit::TextArgument> texts;
     if (llvm::any_of(function.parameters(),
-                     [this](const clang::ParmVarDecl *parameter) {
-                       return forbiddenParameter(parameter->getType());
+                     [](const clang::ParmVarDecl *parameter) {
+                       return isFormat(parameter->getType());
                      })) {
+      std::optional<std::vector<SafeUnit::TextArgument>> formatted =
+          formattedTexts(function);
+      if (!formatted.has_value())
+        return;
+      texts = std::move(*formatted);
+    } else if (llvm::any_of(function.parameters(),
+                            [this](const clang::ParmVarDecl *parameter) {
+                              return forbiddenParameter(parameter->getType());
+                            })) {
       const std::optional<SafeUnit::TextArgument> text = textOf(function);
       if (!text.has_value())
         return;
+      texts.push_back(*text);
+    }
+    if (!texts.empty()) {
       llvm::StringSet<> symbols;
       symbolsOf(function, names, symbols);
       for (const auto &symbol : symbols)
-        unit.texts[symbol.getKey()] = *text;
+        unit.texts[symbol.getKey()] = texts;
     }
     symbolsOf(function, names, unit.cxxTrusted);
     if (method != nullptr && givesObject(*method))
       symbolsOf(function, names, unit.cxxObjects);
+    if (method != nullptr && method->getIdentifier() != nullptr &&
+        core::LibrarySpec::shipped().classMember(
+            CxxKinds::qualifiedName(*method->getParent()), "strings",
+            method->getName()))
+      symbolsOf(function, names, unit.givenTexts);
   }
 
   /// Whether `method` returns a pointer as its class's `operator->` does,

@@ -42,6 +42,7 @@ weavec_add_library(
           SafeFix.cpp
           Fixer.cpp
           # RFC 0043: ownership's rules.
+          SafeNames.cpp
           SafeOwnership.cpp
           SafeElements.cpp
           SafeComplete.cpp

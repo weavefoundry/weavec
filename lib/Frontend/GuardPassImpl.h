@@ -77,6 +77,9 @@ inline constexpr llvm::StringLiteral MarkerGuard = "__weavec.guard";
 /// (`WeavecRtShadowHeapFreed` in runtime/weavec_rt.h).
 inline constexpr std::uint8_t ShadowHeapReleased = 0xFD;
 inline constexpr llvm::StringLiteral MarkerRange = "__weavec.range";
+/// RFC 0054 amendment 40: metadata of what makes a block whose object the
+/// function only begins.
+inline constexpr llvm::StringLiteral BegunBlock = "weavec.begun";
 inline constexpr llvm::StringLiteral MarkerString = "__weavec.strlen";
 /// `void __weavec.disjoint(ptr destination, ptr source, i64 length)`: a
 /// copy whose operands must not overlap (section 2.5).
@@ -704,6 +707,10 @@ void expandMarks(llvm::Module &ir);
 void expandGuards(ModuleContext &module, llvm::Function &function,
                   llvm::FunctionAnalysisManager &analyses);
 
+/// RFC 0056 §6: whether `use` of `call` is the array of the bounds its caller
+/// holds, which the passes made and the callee only reads.
+[[nodiscard]] bool passesHeld(const llvm::CallBase &call, const llvm::Use &use);
+
 /// Whether the passes leave `function` alone: a declaration, a naked
 /// function, or the runtime's.
 [[nodiscard]] bool skips(const llvm::Function &function);
@@ -741,6 +748,10 @@ void guardMadeViews(ModuleContext &module, llvm::Function &function);
 /// string or a range, before the call; a literal is a string.
 void guardTexts(ModuleContext &module, llvm::Function &function);
 void cloneTrusted(ModuleContext &module, llvm::Module &ir);
+/// RFC 0054, amendments 32 and 40: whether the checker says that `call`'s
+/// block has no type yet, whatever Clang read in its arguments.
+[[nodiscard]] bool saidUntyped(const ModuleContext &module,
+                               const llvm::CallBase &call);
 /// §2, in GuardExpand: the typed allocation sites' calls.
 void typeAllocations(ModuleContext &module, llvm::Function &function);
 /// RFC 0055 §3: the type record a fast unit's allocation call carries to

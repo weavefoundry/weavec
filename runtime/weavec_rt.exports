@@ -18,6 +18,7 @@ __weavec_rt_atoi
 __weavec_rt_atol
 __weavec_rt_atoll
 __weavec_rt_basename_r
+__weavec_rt_begins
 __weavec_rt_bound
 __weavec_rt_bounds_fail
 __weavec_rt_calloc_typed

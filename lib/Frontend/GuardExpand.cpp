@@ -447,7 +447,8 @@ static bool boundAsked(const ModuleContext &module,
   llvm::SmallPtrSet<const llvm::Value *, 16> seen{&alloca};
   const auto follow = [&](const llvm::Value *value) {
     const llvm::Type *type = value->getType();
-    if ((type->isPointerTy() || type->isStructTy()) &&
+    // (Arm passes a view as an array of two integers.)
+    if ((type->isPointerTy() || type->isAggregateType()) &&
         seen.insert(value).second)
       work.push_back(value);
   };
@@ -529,7 +530,7 @@ static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
         continue;
       }
       if (const auto *call = llvm::dyn_cast<llvm::CallBase>(user)) {
-        if (ModuleContext::markerOf(*call))
+        if (ModuleContext::markerOf(*call) || passesHeld(*call, use))
           continue;
         // RFC 0042 §8: a typed function's local passed to a typed body is
         // borrowed by code that compares its accesses with its bounds.

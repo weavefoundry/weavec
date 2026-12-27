@@ -235,6 +235,7 @@
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #              | 'cut' | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
 #              | 'caches' | 'flattens' | 'nullable' | 'deferred' | 'consumes' | 'values'
+#              | 'texts' | 'formats' | 'context'
 #              | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
@@ -293,6 +294,9 @@
 #   values (RFC 0053, amendment 94): an object that holds objects of its type
 #   arguments, and nothing of another object that these do not (std::tuple);
 #   an iterator holds a place in its container.
+#   context (RFC 0053, amendment 120): an object that the library makes for
+#   one call of the program: what it holds is the library's, its members
+#   return a copy of that, and it keeps nothing of what it is given beside.
 #   consumes (RFC 0052, amendment 21): an iterator that gives its elements
 #   to be moved from (std::move_iterator).
 #   deferred (RFC 0046, amendment 33): a tag with which a guard is made
@@ -2059,6 +2063,14 @@ class std::basic_string : texts;
 class std::basic_string_view : texts;
 class std::basic_ostream : texts;
 class std::basic_ostream : counted(write, 0, 1);
+# Amendment 15: a format that the compiler compared with the types of the
+# arguments that go with it. A library function that is given one is trusted,
+# unless an argument is a pointer to characters or an array of them, whose end
+# the function looks for.
+class std::basic_format_string : formats;
+# RFC 0053, amendment 120: what a `std::formatter` of the program is given.
+class std::basic_format_context : context;
+class std::basic_format_parse_context : context;
 class std::basic_istream : counted(read, 0, 1), counted(get, 0, 1), counted(getline, 0, 1);
 
 #============================================================================

@@ -428,6 +428,8 @@ public:
   /// memory holds: to a local that is only compared, cleared, released and
   /// returned as a `void *`.
   llvm::DenseSet<const clang::CastExpr *> passing;
+  /// Amendment 40: those of a new block whose object they only begin.
+  llvm::DenseSet<const clang::CastExpr *> beginning;
 
 private:
   llvm::DenseSet<const clang::Expr *> rewritten;

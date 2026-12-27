@@ -1153,6 +1153,28 @@ building it and from what S0 and the gates found. They override the body.
     not `struct db`): `struct db *const *` in a comparator was taken for another
     type than the array's in the file with the definition. Tests
     `test/Guards/cast-named.c`, `cast-named.cpp`.
+40. **An object that is allocated as its first part (§5).** An interpreter makes
+    its objects in one function: `Obj *make(size_t size, int kind) { Obj *o =
+    allocate(size); o->kind = kind; … }`, called as `(String *)make(sizeof(String),
+    STRING)`. The record said `Obj`, and the conversion in the caller stopped the
+    program. Now the record says that the block is an `Obj` *so far*:
+
+    - The checker marks the conversion of a fresh `void *` to a pointer to a
+      struct that another struct of the unit begins with, where the call that
+      made the block is given a size that is not constant and does not name a
+      type with `sizeof`, and the pointer is not indexed (`Begun` in
+      `SafeTypes.cpp`, `__weavec_rt_begins`). A block of exactly that size, or
+      an array, is an `Obj` as before.
+    - The first conversion to a larger struct that begins with an `Obj` and fits
+      in the block says what it is, if the bytes after the `Obj` are zero or the
+      larger struct holds no pointer (`becomes` in `weavec_types.c`). From then
+      on the block has that type, and a conversion to another stops.
+    - A use of the bytes after the `Obj` as anything else, such as `(char *)(o +
+      1)`, says that the block is an `Obj` and its data.
+
+    Such a block is in no pool, whose blocks have one type: it is released
+    through the quarantine. C only; a C++ object is made by its constructor.
+    Test `test/Guards/cast-begun.c`.
 
 ## Measured gates
 

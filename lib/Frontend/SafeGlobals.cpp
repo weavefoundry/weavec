@@ -1081,8 +1081,7 @@ static bool isDeclaredForOthers(const clang::VarDecl &variable,
   return variable.isExternallyVisible() &&
          llvm::any_of(variable.redecls(), [&](const clang::VarDecl *each) {
            return each->getStorageClass() == clang::SC_Extern ||
-                  !sources.isInMainFile(
-                      sources.getExpansionLoc(each->getLocation()));
+                  !inSourceFile(sources, each->getLocation());
          });
 }
 
@@ -1155,8 +1154,8 @@ void recordThreadMembers(const clang::ASTContext &ast, ThreadKinds &kinds,
   };
   const clang::SourceManager &sources = ast.getSourceManager();
   for (const auto &[field, at] : facts.changed) {
-    if (sources.isInMainFile(sources.getExpansionLoc(
-            field->getParent()->getDefinition()->getLocation())))
+    if (inSourceFile(sources,
+                     field->getParent()->getDefinition()->getLocation()))
       continue;
     const clang::FieldDecl *lock =
         kinds.lockOf(*field->getParent()->getDefinition());

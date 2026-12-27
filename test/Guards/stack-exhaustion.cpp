@@ -25,7 +25,8 @@ __attribute__((noinline)) long big(long seed) {
   return touch(&table[3], seed) + touch(&table[100000], seed);
 }
 
-// DEEP: weavec: stack-exhaustion at {{.*}}stack-exhaustion.cpp:{{[0-9]+}}{{(:[0-9]+)?}}: thread T0's stack of {{[0-9]+}} KiB is full
+// (The first access of the frame may be the library's: `text.size()`.)
+// DEEP: weavec: stack-exhaustion at {{.*}}:{{[0-9]+}}{{(:[0-9]+)?}}: thread T0's stack of {{[0-9]+}} KiB is full
 __attribute__((noinline)) long depth(const std::string &text, std::size_t at) {
   if (at >= text.size())
     return 0;

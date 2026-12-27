@@ -2254,7 +2254,14 @@ public:
     const std::uint64_t index = marks.unit.casts.size();
     marks.unit.casts.push_back(std::move(record));
     clang::Expr *original = cast->getSubExpr();
-    marks.add(cast, original, marks.wrap(CastMarker, original, index));
+    clang::Expr *from = original;
+    if (marks.beginning.contains(cast)) {
+      from = marks.wrap(MemoryMarker, original, marks.unit.memory.size());
+      marks.unit.memory.push_back(
+          {.kind = SafeUnit::Memory::Kind::Begins,
+           .layout = marks.layouts.layoutOf(conversion->target)});
+    }
+    marks.add(cast, original, marks.wrap(CastMarker, from, index));
     return true;
   }
 
@@ -3499,6 +3506,159 @@ private:
   }
 };
 
+/// RFC 0054 amendment 40: whether a struct that the unit has defined by now
+/// begins with a `type`, which holds no array that runs on.
+static bool beginsOthers(clang::QualType type, const clang::ASTContext &ast) {
+  const clang::RecordDecl *part = completeRecord(type);
+  if (part == nullptr || part->isUnion())
+    return false;
+  const clang::FieldDecl *last = nullptr;
+  for (const clang::FieldDecl *field : part->fields())
+    last = field;
+  if (last == nullptr || last->getType()->isArrayType())
+    return false;
+  return llvm::any_of(
+      ast.getTranslationUnitDecl()->decls(), [&](const clang::Decl *each) {
+        const auto *record = llvm::dyn_cast<clang::RecordDecl>(each);
+        return record != nullptr && record != part &&
+               record->isCompleteDefinition() &&
+               beginsWith(ast.getCanonicalTagType(record), type);
+      });
+}
+
+/// RFC 0054 amendment 40: the conversions, in a function of C, of a new block
+/// (`malloc(size)`, `reallocate(NULL, 0, size)`) to a struct that others begin
+/// with, where the size says nothing of that struct and the function takes the
+/// block for one object.
+class Begun final : public clang::RecursiveASTVisitor<Begun> {
+public:
+  explicit Begun(const clang::ASTContext &ast) : ast(ast) {}
+
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  bool VisitVarDecl(clang::VarDecl *variable) {
+    given(*variable, variable->getInit());
+    return true;
+  }
+  bool VisitBinaryOperator(clang::BinaryOperator *op) {
+    const clang::Expr *left = op->getLHS()->IgnoreParenImpCasts();
+    if (op->getOpcode() == clang::BO_Assign) {
+      const clang::VarDecl *variable = variableOf(*left);
+      if (variable != nullptr)
+        given(*variable, op->getRHS());
+      else
+        candidate(op->getRHS(), nullptr);
+    } else if (op->isAdditiveOp() || op->isCompoundAssignmentOp()) {
+      stepped.insert(variableOf(*left));
+      stepped.insert(variableOf(*op->getRHS()->IgnoreParenImpCasts()));
+    }
+    return true;
+  }
+  bool VisitUnaryOperator(clang::UnaryOperator *op) {
+    if (op->isIncrementDecrementOp())
+      stepped.insert(variableOf(*op->getSubExpr()->IgnoreParens()));
+    return true;
+  }
+  bool VisitArraySubscriptExpr(clang::ArraySubscriptExpr *element) {
+    stepped.insert(variableOf(*element->getBase()->IgnoreParenImpCasts()));
+    return true;
+  }
+  bool VisitReturnStmt(clang::ReturnStmt *statement) {
+    candidate(statement->getRetValue(), nullptr);
+    return true;
+  }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+  /// Those conversions, each once.
+  [[nodiscard]] std::vector<clang::CastExpr *> results() const {
+    std::vector<clang::CastExpr *> out;
+    for (const auto &[cast, variable] : candidates)
+      if ((variable == nullptr || !stepped.contains(variable)) &&
+          fresh(*cast->getSubExpr(), cast->getType()->getPointeeType()))
+        out.push_back(cast);
+    return out;
+  }
+
+private:
+  const clang::ASTContext &ast;
+  std::vector<std::pair<clang::CastExpr *, const clang::VarDecl *>> candidates;
+  llvm::SmallPtrSet<const clang::VarDecl *, 8> stepped;
+  /// What each local is given; null once it is given more than one value.
+  llvm::DenseMap<const clang::VarDecl *, const clang::Expr *> values;
+
+  [[nodiscard]] static const clang::VarDecl *
+  variableOf(const clang::Expr &expression) {
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(&expression);
+    return reference != nullptr
+               ? llvm::dyn_cast<clang::VarDecl>(reference->getDecl())
+               : nullptr;
+  }
+  void given(const clang::VarDecl &variable, clang::Expr *value) {
+    if (value == nullptr)
+      return;
+    if (const auto [known, first] = values.try_emplace(&variable, value);
+        !first)
+      known->second = nullptr;
+    candidate(value, &variable);
+  }
+  void candidate(clang::Expr *value, const clang::VarDecl *variable) {
+    auto *cast = value != nullptr
+                     ? llvm::dyn_cast<clang::CastExpr>(value->IgnoreParens())
+                     : nullptr;
+    if (cast != nullptr && cast->getCastKind() == clang::CK_BitCast &&
+        cast->getType()->isPointerType() &&
+        cast->getSubExpr()->getType()->isVoidPointerType() &&
+        beginsOthers(cast->getType()->getPointeeType(), ast))
+      candidates.emplace_back(cast, variable);
+  }
+
+  /// Whether `value` may be a new block of a size that says nothing of `type`:
+  /// the result of a call that is given one (and is no `realloc`).
+  [[nodiscard]] bool fresh(const clang::Expr &value,
+                           clang::QualType type) const {
+    const clang::Expr *at = value.IgnoreParenImpCasts();
+    if (const clang::VarDecl *variable = variableOf(*at)) {
+      const auto known = values.find(variable);
+      at = known != values.end() && known->second != nullptr &&
+                   variable->hasLocalStorage()
+               ? known->second->IgnoreParenCasts()
+               : nullptr;
+    }
+    const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(at);
+    if (call == nullptr || call->getDirectCallee() == nullptr)
+      return false;
+    const bool library = allocationCall(*call);
+    bool sized = false;
+    for (const clang::Expr *argument : call->arguments()) {
+      if (argument->getType()->isIntegerType()) {
+        sized = sized || !argument->isEvaluatable(ast);
+        if (names(*argument, type, true))
+          return false;
+      } else if (library && argument->getType()->isPointerType()) {
+        return false;
+      }
+    }
+    return sized;
+  }
+  /// Whether `size` is written with a `sizeof`; one that a local holds, of
+  /// `type`.
+  [[nodiscard]] bool names(const clang::Expr &size, clang::QualType type,
+                           bool any) const {
+    if (const auto *trait =
+            llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(&size))
+      return any || clang::ASTContext::hasSameUnqualifiedType(
+                        trait->getTypeOfArgument(), type);
+    if (const clang::VarDecl *variable = variableOf(size); any && variable) {
+      const auto known = values.find(variable);
+      return known != values.end() && known->second != nullptr &&
+             names(*known->second, type, false);
+    }
+    return llvm::any_of(size.children(), [&](const clang::Stmt *each) {
+      const auto *part = llvm::dyn_cast_or_null<clang::Expr>(each);
+      return part != nullptr && names(*part, type, any);
+    });
+  }
+};
+
 /// RFC 0054 amendment 32: marks what a safe function says of memory that has
 /// no type yet: a pointer to a type that becomes a `void *`, and the bytes a
 /// library call writes through one.
@@ -3744,6 +3904,13 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
     blocks.results(passed, gives);
   }
   passing.insert(gives.begin(), gives.end());
+  std::vector<clang::CastExpr *> begun;
+  if (!ast.getLangOpts().CPlusPlus) {
+    Begun blocks(ast);
+    blocks.TraverseStmt(function.getBody());
+    begun = blocks.results();
+    beginning.insert(begun.begin(), begun.end());
+  }
   Marker visitor(*this, ast, function.getBody());
   visitor.TraverseStmt(function.getBody());
   // A constructor's member initializers are its code too.
@@ -3760,6 +3927,10 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
   for (clang::CastExpr *cast : gives)
     if (allocationCall(*cast->getSubExpr()))
       memory(*cast, SafeUnit::Memory::Kind::Untyped, {});
+  for (clang::CastExpr *cast : begun)
+    if (allocationCall(*cast->getSubExpr()))
+      memory(*cast, SafeUnit::Memory::Kind::Begins,
+             cast->getType()->getPointeeType());
   UntypedMemory(*this, ast, passed).TraverseStmt(function.getBody());
   if (!ast.getLangOpts().CPlusPlus) {
     if (startsThread(*function.getBody()))
@@ -3970,6 +4141,17 @@ void TypeMarks::collect() {
 //===-- E9: a tag from the tests the code makes (§4)
 //-----------------------===//
 
+/// `expression` without the macros and the parentheses it is written with
+/// (`AS_OBJ(v)` and `IS_OBJ(v)` read one `v`).
+static std::string printed(const clang::Expr &expression,
+                           const clang::ASTContext &ast) {
+  std::string text;
+  llvm::raw_string_ostream out(text);
+  expression.IgnoreParenImpCasts()->printPretty(
+      out, nullptr, clang::PrintingPolicy(ast.getLangOpts()));
+  return text;
+}
+
 static std::string sourceText(const clang::Expr &expression,
                               const clang::ASTContext &ast) {
   const clang::SourceManager &sources = ast.getSourceManager();
@@ -3982,6 +4164,20 @@ static std::string sourceText(const clang::Expr &expression,
                                       : sources.getExpansionRange(range),
                     sources, ast.getLangOpts())
       .str();
+}
+
+/// The value `constant` names, as a declaration at the top of the file can
+/// write it: an enumerator by its name, wherever a macro spells the test.
+static std::string constantText(const clang::Expr &constant,
+                                const clang::ASTContext &ast) {
+  const clang::Expr *inner = constant.IgnoreParenImpCasts();
+  if (const auto *named = llvm::dyn_cast<clang::ConstantExpr>(inner))
+    inner = named->getSubExpr()->IgnoreParenImpCasts();
+  if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(inner))
+    return reference->getDecl()->getNameAsString();
+  if (!inner->getExprLoc().isMacroID())
+    return sourceText(*inner, ast);
+  return printed(*inner, ast);
 }
 
 namespace {
@@ -4022,9 +4218,8 @@ public:
       clang::Expr::EvalResult result;
       if (!constant->EvaluateAsInt(result, ast))
         continue;
-      guard.values.emplace_back(
-          sourceText(*constant->IgnoreParenImpCasts(), ast),
-          result.Val.getInt().getZExtValue());
+      guard.values.emplace_back(constantText(*constant, ast),
+                                result.Val.getInt().getZExtValue());
       return guard;
     }
     return std::nullopt;
@@ -4044,7 +4239,7 @@ public:
         field->isBitField() ||
         !(field->getType()->isIntegerType() ||
           field->getType()->isEnumeralType()) ||
-        sourceText(*member->getBase(), ast) != text)
+        printed(*member->getBase(), ast) != text)
       return false;
     guard.field = field;
     return true;
@@ -4071,6 +4266,11 @@ public:
               llvm::dyn_cast<clang::ConditionalOperator>(parent);
           choice != nullptr && choice->getTrueExpr() == child)
         if (auto guard = compared(choice->getCond(), record, text))
+          return guard;
+      if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(parent);
+          both != nullptr && both->getOpcode() == clang::BO_LAnd &&
+          both->getRHS() == child)
+        if (auto guard = compared(both->getLHS(), record, text))
           return guard;
       if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(parent))
         if (const auto *switched = switchOf(*block))
@@ -4140,7 +4340,7 @@ private:
       if (label->getRHS() != nullptr ||
           !label->getLHS()->EvaluateAsInt(result, ast))
         return std::nullopt;
-      guard.values.emplace_back(sourceText(*label->getLHS(), ast),
+      guard.values.emplace_back(constantText(*label->getLHS(), ast),
                                 result.Val.getInt().getZExtValue());
       at = label->getSubStmt();
     }
@@ -4189,9 +4389,60 @@ static Evidence gather(const clang::FieldDecl &unionField,
     Guards *guards = nullptr;
     Evidence evidence;
     llvm::DenseSet<const clang::Expr *> written;
+    std::vector<const clang::InitListExpr *> made;
     // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
     [[nodiscard]] static bool shouldVisitTemplateInstantiations() {
       return true;
+    }
+    bool VisitInitListExpr(clang::InitListExpr *list) {
+      if (!list->isSemanticForm() && list->getSemanticForm() != nullptr)
+        list = list->getSemanticForm();
+      if (list->getType()->getAsRecordDecl() == unionField->getParent() &&
+          !llvm::is_contained(made, list))
+        made.push_back(list);
+      return true;
+    }
+    /// RFC 0061 amendment 40: a literal says the tag and the member at once
+    /// (`(Value){VAL_BOOL, {.boolean = b}}`). One that stores zero, for a
+    /// value that no member holds, is asked only where nothing else says.
+    void addMade() {
+      if (evidence.tag == nullptr)
+        return;
+      for (const bool zeros : {false, true})
+        for (const clang::InitListExpr *list : made)
+          addMade(*list, zeros);
+    }
+    void addMade(const clang::InitListExpr &list, bool zeros) {
+      const unsigned tagged = evidence.tag->getFieldIndex();
+      const unsigned held = unionField->getFieldIndex();
+      if (list.getNumInits() <= std::max(tagged, held))
+        return;
+      const clang::Expr *constant = list.getInit(tagged);
+      const auto *member =
+          llvm::dyn_cast<clang::InitListExpr>(list.getInit(held));
+      clang::Expr::EvalResult result;
+      if (constant == nullptr || member == nullptr ||
+          llvm::isa<clang::ImplicitValueInitExpr>(constant) ||
+          constant->isValueDependent() ||
+          !constant->EvaluateAsInt(result, *ast))
+        return;
+      const clang::FieldDecl *chosen = member->getInitializedFieldInUnion();
+      if (chosen == nullptr || member->getNumInits() != 1)
+        return;
+      const clang::Expr *stored = member->getInit(0)->IgnoreParenImpCasts();
+      const auto *integer = llvm::dyn_cast<clang::IntegerLiteral>(stored);
+      const auto *real = llvm::dyn_cast<clang::FloatingLiteral>(stored);
+      const bool zero = llvm::isa<clang::ImplicitValueInitExpr>(stored) ||
+                        (integer != nullptr && integer->getValue().isZero()) ||
+                        (real != nullptr && real->getValue().isZero());
+      if (zero != zeros || (zero && !evidence.values[chosen].empty()))
+        return;
+      const std::uint64_t value = result.Val.getInt().getZExtValue();
+      for (const auto &each : evidence.values)
+        if (llvm::is_contained(llvm::make_second_range(each.second), value))
+          return;
+      evidence.values[chosen].emplace_back(constantText(*constant, *ast),
+                                           value);
     }
     bool VisitBinaryOperator(clang::BinaryOperator *op) {
       if (op->isAssignmentOp())
@@ -4209,7 +4460,7 @@ static Evidence gather(const clang::FieldDecl &unionField,
       if (ast->getSourceManager().isInSystemHeader(member->getExprLoc()))
         return true;
       const auto guard = guards->of(*member, *unionField->getParent(),
-                                    sourceText(*base->getBase(), *ast));
+                                    printed(*base->getBase(), *ast));
       // A read under no test is checked when it runs, under the tag the
       // others say; a read under another field's test leaves the choice to
       // the program.
@@ -4236,6 +4487,7 @@ static Evidence gather(const clang::FieldDecl &unionField,
   reads.ast = &ast;
   reads.guards = &guards;
   reads.TraverseDecl(ast.getTranslationUnitDecl());
+  reads.addMade();
   return reads.evidence;
 }
 

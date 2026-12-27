@@ -2948,3 +2948,20 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      too, to be below `db->nodes`: a call whose body changes only what
      `db->pager` owns leaves it. Test `test/Safe/ownership-below-the-argument.c`
      for both amendments.
+172. **A `static` function that fills what its callers just made (§3,
+     `owner-leak`).** `static int open_files(struct pager *p) { p->file =
+     file_open(…); … }` was an error, since `p->file` might own a block, though
+     the one caller makes `p` with `calloc` in the line before. Where every call
+     of a function is in the file, its callers are asked (amendment 112 asks
+     them of a node that is freed): each one's own flow says whether the owner
+     below the argument may hold a block at the call, and one that only passes
+     its parameter on is asked in turn (`emptyInCalls`, `whoGives`). The owner
+     is then null until the function changes it: a second store, or one in a
+     loop, is an error as before, and so is any where one call gives an object
+     that is filled, where the function calls itself, or where its address is
+     taken. Test `test/Safe/ownership-empty-in-calls.c`.
+173. **A share given up releases no link (amendment 117, RFC 0064 §3).** After a
+     function of the file changed a `struct page` with a count, `unpin(page)`
+     was an error: `page->next` might own a block, and `unpin` frees the page.
+     It does with the last share alone, and tests the link then. The same test
+     file.

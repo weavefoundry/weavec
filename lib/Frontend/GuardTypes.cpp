@@ -626,8 +626,21 @@ private:
                              nothing, {module.ptr, module.ptr}, false)),
           {pointer, layout});
     }
+    // Amendment 40: who is given the block does not hear of more than one
+    // object: what is asked of the others says that the block has them.
+    if (kind == Kind::Begins && layout != nullptr) {
+      llvm::IRBuilder<> builder(&call);
+      builder.CreateCall(
+          module.runtime("begins",
+                         llvm::FunctionType::get(
+                             nothing, {module.ptr, module.ptr}, false)),
+          {pointer, layout});
+      if (auto *made = llvm::dyn_cast<llvm::Instruction>(pointer))
+        made->setMetadata(BegunBlock, llvm::MDNode::get(module.context, {}));
+    }
     llvm::Constant *text = layoutGlobal(module, unit.textLayout);
-    if (kind != Kind::Opens && kind != Kind::Untyped && text != nullptr) {
+    if (kind != Kind::Begins && kind != Kind::Opens && kind != Kind::Untyped &&
+        text != nullptr) {
       std::vector<std::pair<llvm::CallBase *, unsigned>> writers;
       for (const llvm::Use &use : call.uses())
         if (auto *writer = llvm::dyn_cast<llvm::CallBase>(use.getUser());
@@ -1791,6 +1804,7 @@ void noteAllocations(ModuleContext &module, llvm::Module &ir) {
             ? llvm::dyn_cast<llvm::MDString>(token->getOperand(0))
             : nullptr;
     if (name == nullptr || !call->getType()->isPointerTy() ||
+        saidUntyped(module, *call) ||
         !module.options.safe->layouts.contains(name->getString()))
       continue;
     // A block an array `new` puts a cookie in records no type: its

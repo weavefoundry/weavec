@@ -25,6 +25,7 @@
 #include "clang/Lex/Lexer.h"
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Path.h"
 
 namespace weavec::frontend {
 
@@ -183,3 +184,13 @@ const clang::Expr *unmarked(const clang::Expr *expression) {
 }
 
 } // namespace weavec::frontend
+
+bool weavec::frontend::inSourceFile(const clang::SourceManager &sources,
+                                    clang::SourceLocation at) {
+  at = sources.getExpansionLoc(at);
+  if (sources.isInMainFile(at))
+    return true;
+  const llvm::StringRef type =
+      llvm::sys::path::extension(sources.getFilename(at));
+  return type == ".c" || type == ".cc" || type == ".cpp" || type == ".cxx";
+}

@@ -3496,6 +3496,17 @@ struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address) {
   return object;
 }
 
+/* (Most blocks have a type already: nothing more is asked of them.) */
+void __weavec_rt_opens(const void *address,
+                       const struct __weavec_rt_layout *type) {
+  if (inArena((uintptr_t)address) && slotTypes != NULL) {
+    const SlotRef ref = slotOf((uintptr_t)address);
+    if (__atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED) != 0)
+      return;
+  }
+  weavecRtOpens(address, type);
+}
+
 uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t size) {
   if (__builtin_expect(inArena(address) && slotTypes != NULL, 1)) {
     const SlotRef ref = slotOf(address);

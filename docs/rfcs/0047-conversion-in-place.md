@@ -1155,6 +1155,21 @@ building it and from what the gates found. They override the body.
     (`aliasedAlternative`). Hold it by a `std::unique_ptr`. That was the rule
     for what an aliased class holds (§5.1); it now stands for where one is
     held.
+25. **A lambda has one name (§1.4).** What the rules find of a function goes to
+    the guard passes by its symbol. Clang gives a lambda of a function that is
+    not inline no number, and its symbol then ends in one of the order in which
+    a mangler first met it: the code generator meets it where it is called, the
+    rules where it is written. Of two lambdas of a function with the same
+    parameters, one could have the bounds that the other declared: a false
+    `pointer-out-of-bounds` in the one, and in the other an access that nothing
+    compared. Each such lambda now has a number before any code is made
+    (`numberLambdas` in `SafeNames.cpp`), which both read.
+
+    The library's functions made for such a lambda (`std::sort` with one) are
+    this unit's alone, and were taken for code of the program that is not safe:
+    guarded, with no typed allocation, and marking (RFC 0058) every block whose
+    iterators they pass on. They are known by name too, and are the library's.
+    Tests `test/Guards/lambdas-apart.cpp`, `refs-sorted.cpp`.
 
 ## Measured gates
 

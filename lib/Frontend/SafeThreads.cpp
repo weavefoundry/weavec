@@ -1045,8 +1045,7 @@ private:
   /// decides whether it changes, which the link compares (amendment 23).
   [[nodiscard]] bool inHeader(const clang::RecordDecl &record) const {
     const clang::SourceManager &sources = ast.getSourceManager();
-    return !sources.isInMainFile(
-        sources.getExpansionLoc(record.getDefinition()->getLocation()));
+    return !inSourceFile(sources, record.getDefinition()->getLocation());
   }
   /// The files that share the objects of such a struct, with no lock, may be
   /// others than this one.

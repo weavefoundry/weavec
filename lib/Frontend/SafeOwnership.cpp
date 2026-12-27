@@ -4986,7 +4986,8 @@ private:
     const llvm::SmallVector<const clang::Stmt *, 2> gives =
         givesUp(variable, body);
     // (`n = l->head; unlink(l, n); free(n);`: the call takes it out.)
-    if (gives.empty() || detached(variable, body))
+    if (gives.empty() || detached(variable, body) ||
+        givesCounted(variable, gives, body))
       return;
     ownerLocals.insert(&variable);
     // (Of an element that nothing names the same way twice, `a[--n]`, it
@@ -5500,6 +5501,41 @@ private:
         gives.push_back(ret);
     });
     return gives;
+  }
+
+  /// RFC 0064 amendment 12: whether each of `gives` gives away a share that the
+  /// function counted (`p = c->first; if (!p) return NULL; p->refs++; return
+  /// p;`), so that `variable` itself only borrows.
+  [[nodiscard]] bool givesCounted(const clang::VarDecl &variable,
+                                  llvm::ArrayRef<const clang::Stmt *> gives,
+                                  const clang::Stmt *body) const {
+    if (ast.getLangOpts().CPlusPlus)
+      return false;
+    llvm::SmallVector<const clang::Stmt *, 2> counted;
+    forEachStatement(body, [&](const clang::Stmt *each) {
+      if (const std::optional<CountStep> step = countStep(*each, ast);
+          step && step->by > 0 && reads(step->object, variable))
+        counted.append(
+            std::min(static_cast<std::size_t>(step->by), gives.size()), each);
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
+        for (unsigned i = 0; i < call->getNumArgs(); ++i)
+          if (reads(call->getArg(i), variable) && countsFor(*call, i))
+            counted.push_back(each);
+    });
+    if (counted.size() >= gives.size())
+      return true;
+    const auto before = [&](llvm::ArrayRef<const clang::Stmt *> all,
+                            const clang::Stmt *give) {
+      return llvm::count_if(all, [&](const clang::Stmt *each) {
+        // (Of two returns, the function comes to one.)
+        return !llvm::isa<clang::ReturnStmt>(each) &&
+               sources.isBeforeInTranslationUnit(each->getBeginLoc(),
+                                                 give->getBeginLoc());
+      });
+    };
+    return llvm::all_of(gives, [&](const clang::Stmt *give) {
+      return before(counted, give) > before(gives, give);
+    });
   }
 
   /// The lvalue a load reads.
@@ -8290,6 +8326,43 @@ private:
         .callee = function.getCanonicalDecl(),
         .parameter = parameter->getFunctionScopeIndex(),
         .path = {field.path.begin(), field.path.end()}};
+    return whoGives(taken);
+  }
+
+  /// Amendment 172: whether each call of this function, all of which are in
+  /// this file, gives it an object whose owner at `place`, below a parameter
+  /// that only borrows it, is null: `static int fill(struct pager *p) { p->file
+  /// = …; }`, where the callers made `p` just before. The function has not
+  /// changed it yet.
+  [[nodiscard]] bool emptyInCalls(const Flow &flow, const Place &place) {
+    const auto *parameter =
+        llvm::dyn_cast_or_null<clang::ParmVarDecl>(place.root);
+    if (parameter == nullptr || !parameter->getType()->isPointerType() ||
+        isOwnerType(parameter->getType()) || !followed.contains(parameter) ||
+        place.path.size() < 2 || place.path.front() != StepDeref ||
+        !onlyCalled(&function))
+      return false;
+    const auto known = flow.owners.find(place);
+    if (known != flow.owners.end() &&
+        (!known->second.untold ||
+         (known->second.bits & (StateMoved | StatePending)) != 0))
+      return false;
+    const OwnerSummaries::Taken taken{
+        .callee = function.getCanonicalDecl(),
+        .parameter = parameter->getFunctionScopeIndex(),
+        .path = {place.path.begin(), place.path.end()}};
+    // (One that calls itself says nothing of the first call.)
+    if (!summaries.asking.insert(taken).second)
+      return false;
+    const std::optional<const clang::CallExpr *> giver = whoGives(taken);
+    summaries.asking.erase(taken);
+    return giver && *giver == nullptr;
+  }
+
+  /// The call that may give a function a block in the owner `taken` names; null
+  /// if none does, and nothing where that is not known.
+  [[nodiscard]] std::optional<const clang::CallExpr *>
+  whoGives(const OwnerSummaries::Taken &taken) const {
     const auto [known, added] = summaries.holding.try_emplace(taken, nullptr);
     if (!added)
       return known->second;
@@ -8339,6 +8412,17 @@ private:
     const Value value = classify(given);
     if (value.kind == Value::Kind::Null)
       return false;
+    if (!isOwnerType(
+            question->callee->getParamDecl(question->parameter)->getType())) {
+      const Located object = pointeeOf(given);
+      if (!object.known || !object.named)
+        return true;
+      Place owner = object.place;
+      owner.path.append(std::next(question->path.begin()),
+                        question->path.end());
+      return (stateOf(flow, owner).bits & (StateHolds | StatePending)) != 0 &&
+             !emptyInCalls(flow, owner);
+    }
     if (value.kind == Value::Kind::OwnedCall) {
       std::set<Place> nulls;
       nullsOf(given, nulls);
@@ -10662,13 +10746,14 @@ private:
       const clang::Stmt *parent = parents.getParent(at);
       if (parent == nullptr)
         return false;
-      if (const auto *compound = llvm::dyn_cast<clang::CompoundStmt>(parent))
-        if (std::any_of(std::next(llvm::find(compound->body(), at)),
-                        compound->body_end(), [](const clang::Stmt *next) {
-                          return llvm::isa<clang::BreakStmt, clang::ReturnStmt,
-                                           clang::GotoStmt>(next);
-                        }))
-          return false;
+      if (const auto *compound = llvm::dyn_cast<clang::CompoundStmt>(parent);
+          compound != nullptr &&
+          std::any_of(std::next(llvm::find(compound->body(), at)),
+                      compound->body_end(), [](const clang::Stmt *next) {
+                        return llvm::isa<clang::BreakStmt, clang::ReturnStmt,
+                                         clang::GotoStmt>(next);
+                      }))
+        return false;
       const auto *counted = llvm::dyn_cast<clang::ForStmt>(parent);
       if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(parent) &&
           (counted == nullptr || counted->getInit() != at))
@@ -13319,7 +13404,10 @@ private:
       }
     };
     check(callee.starts, "is assigned over");
-    check(callee.dropsLinks, "is in the block that is released");
+    // (A share that is given up: the last one tests its links itself, and what
+    // others hold is not released.)
+    if (refcountOf(call.getArg(i)->getType()->getPointeeType()) == nullptr)
+      check(callee.dropsLinks, "is in the block that is released");
   }
 
   /// Visits the statements that `body` runs whatever path it takes. (`if
@@ -14180,7 +14268,8 @@ private:
       return;
     const OwnerState state = stateOf(flow, place);
     if (!state.mayLeak() ||
-        ((state.bits & StatePending) == 0 && firstTime(place, by)))
+        ((state.bits & StatePending) == 0 && firstTime(place, by)) ||
+        (emit && summary == nullptr && emptyInCalls(flow, place)))
       return;
     // Amendment 153: `if (l->tail) l->tail->next = n; else l->head = n;`: the
     // compiler tests that there was none.

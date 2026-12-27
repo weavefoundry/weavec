@@ -1058,6 +1058,27 @@ building it and from what S0 and the gates found. They override the body.
     (`GuardFast.cpp`), the operand bundle `weavec.trusted` (`GuardLibrary.cpp`),
     `escapes` (`GuardExpand.cpp`), `givesObject` and `boundTables`
     (`GuardSafe.cpp`). Tests `test/Guards/texts.cpp` and `ir-texts.cpp`.
+14. **A string's own text has its end.** `strcmp(a.c_str(), b.c_str())` measured
+    both strings with the shadow. What `std::string::c_str` returns ends where
+    the class says (the table's `strings(c_str)`), and the rules end it with its
+    string: a C function that safe code gives it needs no check of it, and where
+    the row bounds another argument by its length, `strlen` says that. Not under
+    `verify`. The code: `givenText` in `GuardLibrary.cpp`. Test
+    `test/Guards/ir-formats.cpp`.
+15. **`std::format` is trusted.** Its format is compared with the types of its
+    arguments when the program is compiled, and what it is given are references
+    and views. What nothing checked is that a string it is given (`const char
+    *`, an array of characters) ends, which is now looked at once, where safe
+    code calls it (`formattedTexts` in `SafeCxx.cpp`; the table's `class
+    std::basic_format_string : formats`). `std::print` is the same.
+
+    The library's code for it is a class with virtual functions, which the
+    trusted copies of amendment 1 did not reach: a constructor's copy now stores
+    the address of a copy of its class's table, which names the copies
+    (`tableAt` in `GuardFast.cpp`). So is a `std::shared_ptr`'s control block. A
+    program that writes a directory as JSON with `std::format` takes 1.28 times
+    what it takes unguarded, instead of 1.60. Tests `test/Guards/formats.cpp`,
+    `ir-formats.cpp`.
 
 ## Measured gates
 

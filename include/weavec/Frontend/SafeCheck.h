@@ -460,6 +460,9 @@ struct SafeUnit {
   llvm::StringSet<> cxxSafe;
   llvm::StringSet<> cxxOther;
   llvm::StringSet<> cxxTrusted;
+  /// RFC 0047, amendment 25: the library's functions that only this unit has
+  /// (`std::sort` with one of its lambdas).
+  llvm::StringSet<> cxxInternal;
   /// RFC 0050, amendment 13: those whose result is null or points to one
   /// object (`operator->`, and the `get()` of a class that has one).
   llvm::StringSet<> cxxObjects;
@@ -510,8 +513,15 @@ struct SafeUnit {
   struct TextArgument {
     unsigned pointer = 0;
     std::optional<unsigned> count;
+    /// Amendment 15: `pointer` counts from the last argument (which is 1), and
+    /// the argument may be the address of the pointer.
+    bool fromLast = false;
+    bool indirect = false;
   };
-  llvm::StringMap<TextArgument> texts;
+  llvm::StringMap<std::vector<TextArgument>> texts;
+  /// RFC 0050, amendment 14: the trusted library functions whose result is a
+  /// text that their object keeps terminated (`std::string::c_str`), by symbol.
+  llvm::StringSet<> givenTexts;
   /// RFC 0050 §2.4: the hidden iterator's calls of the range-based `for`s of
   /// safe functions over an array, a library container or a checked view,
   /// as `<file>:<line>:<column>:<symbol>` (the file's name, the loop's
@@ -690,6 +700,9 @@ struct SafeUnit {
       Zeroes,
       /// An allocation that is to have no type.
       Untyped,
+      /// Amendment 40: a new block, whose size says nothing of `layout`, is to
+      /// be one, which other structs begin with.
+      Begins,
     };
     Kind kind = Kind::Opens;
     std::string layout;

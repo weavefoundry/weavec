@@ -1936,6 +1936,16 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
     (`std::make_unique<Text>(options)` ended every borrow into `options`). A
     constructor whose body the unit has, and that changes nothing it is given,
     does not. Test `test/Safe/cxx-constructor-hides.cpp`.
+120. **What a formatter is given (§6).** A `std::formatter` of the program's
+    returns `std::format_to(context.out(), …)`, or what the formatter that it is
+    derived from returned for a part of the object. Both were errors: the result
+    was taken for a borrow of `context`, which its type does not show, and the
+    formatted part for one that `context` keeps. The library makes a context for
+    the call: its members return a copy of what the library put in it, and it
+    keeps nothing of what is formatted. The table says so (`class
+    std::basic_format_context : context`, and the parse context). An iterator
+    into a buffer of the function's own is still not returned. Test
+    `test/Safe/cxx-formatters.cpp`.
 
 ## Measured gates
 

@@ -2184,8 +2184,11 @@ private:
           expression->getType()->getAsCXXRecordDecl();
       if (!names && !constructs && made != nullptr &&
           !kinds.erased(expression->getType()) && call.method != nullptr &&
-          !isLibrary(*call.method) && kinds.tracked(objectType(call)) &&
-          !kinds.mayBorrow(made, objectType(call)))
+          kinds.tracked(objectType(call)) &&
+          (isLibrary(*call.method)
+               // (`context.out()`.)
+               ? CxxKinds::tableIs(pointerType(call), "context")
+               : !kinds.mayBorrow(made, objectType(call))))
         given = seenThrough(flow, viewOf(flow, objectOf(flow, call)), *made);
       value.add(given);
     }
@@ -5261,7 +5264,8 @@ private:
     if (!kinds.tracked(into) || into->isFunctionType() ||
         (takesRange(*argument.parameter) && !standardFunction(call, "writes")))
       return;
-    if (byMember(call, argument) || kinds.onlyRefers(into))
+    if (byMember(call, argument) || kinds.onlyRefers(into) ||
+        CxxKinds::tableIs(into, "context"))
       return;
     // (No function assigns a lambda; its body stores in what it captured.)
     if (const clang::CXXRecordDecl *closure = into->getAsCXXRecordDecl();

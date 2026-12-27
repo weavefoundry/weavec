@@ -448,7 +448,10 @@ public:
   /// its type arguments and is no place in another object: RFC 0053,
   /// amendment 94), `texts` (a pointer to characters that its members, or a
   /// function that is given one of it, take is a string, or as long as the
-  /// count after it says: RFC 0050, amendment 13).
+  /// count after it says: RFC 0050, amendment 13), `formats` (a format that
+  /// was compared with the types of the arguments beside it: amendment 15),
+  /// `context` (an object that the library makes for a call of the program,
+  /// and that keeps nothing of it: RFC 0053, amendment 120).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`

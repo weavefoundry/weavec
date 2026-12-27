@@ -110,6 +110,10 @@ constexpr llvm::StringLiteral InsideFact = "weavec.inside";
 /// a store that was written in one function's copy, which has one
 /// `weavec.other`: two merged stores have two.
 constexpr llvm::StringLiteral OwnerFact = "weavec.owner";
+/// Amendment 26: a store of a structure's member that the function was given,
+/// or that a call returned, in registers: the function that put the pointer in
+/// the structure marked it (or it is a borrow, which the rules follow).
+constexpr llvm::StringLiteral PassedFact = "weavec.passed";
 /// On such a constructor.
 constexpr llvm::StringLiteral OwnerKind = "weavec.refs.owner";
 /// Amendment 15: a local a library function declared (on its `alloca`,
@@ -184,7 +188,7 @@ static bool isFact(const llvm::MDNode *scope) {
   const llvm::StringRef name = llvm::AliasScopeNode(scope).getName();
   return name == LinkFact || name == OwnFact || name == CopiedFact ||
          name == ProgramFact || name == OtherFact || name == InsideFact ||
-         name == OwnerFact;
+         name == OwnerFact || name == PassedFact;
 }
 
 /// The domain's scopes on `instruction`.
@@ -234,6 +238,17 @@ static bool storesInside(const llvm::Instruction *store) {
   return !scopes.empty() && llvm::all_of(scopes, [](const auto *scope) {
     return llvm::AliasScopeNode(scope).getName() == InsideFact;
   });
+}
+
+/// Whether `store`, and every store merged into it, is of what was marked where
+/// it was put in a structure, or a link's.
+static bool storesPassed(const llvm::StoreInst &store) {
+  const llvm::SmallVector<const llvm::MDNode *, 2> scopes = scopesOf(store);
+  return hasFact(store, PassedFact) &&
+         llvm::all_of(scopes, [](const auto *scope) {
+           const llvm::StringRef name = llvm::AliasScopeNode(scope).getName();
+           return name == PassedFact || name == LinkFact || name == ProgramFact;
+         });
 }
 
 /// Whether `load`, or every load merged into it, is a link's.
@@ -833,6 +848,38 @@ static bool mayBecomePrivate(const llvm::Value *address,
   });
 }
 
+/// Amendment 26: whether `store`, of a function as Clang makes it, puts into
+/// a structure of the function's own what it was given for one, or what a call
+/// of a function that WeaveC compiled returned, whole or a part at a time: a
+/// scalar parameter goes to a variable of its own, and a call's scalar result
+/// is no structure.
+static bool isPassed(const ModuleContext &module, const llvm::StoreInst &store,
+                     bool safe) {
+  const auto *local = llvm::dyn_cast<llvm::AllocaInst>(
+      llvm::getUnderlyingObject(store.getPointerOperand(), 0));
+  if (local == nullptr || !local->getAllocatedType()->isStructTy())
+    return false;
+  const llvm::Value *value = store.getValueOperand();
+  // (Arm passes a structure of two words as an array of integers.)
+  if (llvm::isa<llvm::Argument>(value))
+    return value->getType()->isPointerTy() || value->getType()->isArrayTy();
+  if (const auto *part = llvm::dyn_cast<llvm::ExtractValueInst>(value))
+    value = part->getAggregateOperand();
+  const auto *call = value->getType()->isAggregateType()
+                         ? llvm::dyn_cast<llvm::CallBase>(value)
+                         : nullptr;
+  const llvm::Function *callee =
+      call == nullptr ? nullptr : call->getCalledFunction();
+  if (callee == nullptr || callee->isIntrinsic())
+    return false;
+  // (One of another file has no contract, or a link needs its definition from a
+  // unit that WeaveC compiled: RFC 0057.)
+  return callee->isDeclaration()
+             ? safe && !libraryRow(module, libraryName(callee->getName()),
+                                   call->arg_size())
+             : !skips(*callee);
+}
+
 /// Amendment 20: the mark of each pointer the program stores into an object
 /// is recorded before inlining, beside the store. The store itself is
 /// marked at the end, when it still writes memory; when the optimizer has
@@ -840,7 +887,7 @@ static bool mayBecomePrivate(const llvm::Value *address,
 /// that keeps a pointer in it), there is no store, but the program still
 /// loads the member after the block is released.
 static void markEarly(ModuleContext &module, llvm::Function &function,
-                      bool library) {
+                      bool library, llvm::MDNode *passed) {
   std::optional<PrivateLocals> locals;
   std::vector<llvm::StoreInst *> stores;
   for (llvm::Instruction &instruction : llvm::instructions(function)) {
@@ -848,6 +895,12 @@ static void markEarly(ModuleContext &module, llvm::Function &function,
     if (store == nullptr || hasFact(*store, LinkFact) ||
         hasFact(*store, OwnFact))
       continue;
+    if (passed != nullptr && !library &&
+        isPassed(module, *store,
+                 module.options.safe->find(function.getName()) != nullptr)) {
+      addScope(*store, passed);
+      continue;
+    }
     const llvm::Value *value = store->getValueOperand();
     const llvm::Type *type = value->getType();
     if (!type->isPointerTy() &&
@@ -967,11 +1020,13 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
   linkByTags(ir, link);
   linkByOffsets(module, ir, link);
   keepHolders(ir);
+  llvm::MDNode *passed =
+      module.options.safe != nullptr ? fact(PassedFact) : nullptr;
   for (llvm::Function &function : ir)
     if (!skips(function)) {
       const FastCode code = fastCodeOf(module, function);
       markEarly(module, function,
-                code == FastCode::Library || code == FastCode::Trusted);
+                code == FastCode::Library || code == FastCode::Trusted, passed);
     }
   // §4.2, §4.3: the standard library's code in a fast C++ unit.
   if (!fastCxxUnit(module))
@@ -994,7 +1049,8 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
               instruction)) {
         addScope(instruction, program);
         if (!hasFact(instruction, LinkFact) &&
-            !hasFact(instruction, CopiedFact))
+            !hasFact(instruction, CopiedFact) &&
+            !hasFact(instruction, PassedFact))
           addScope(instruction, other);
       } else if (const auto *call =
                      llvm::dyn_cast<llvm::CallInst>(&instruction);
@@ -1197,6 +1253,11 @@ private:
       llvm::Value *value = store->getValueOperand();
       if (!holdsPointer(value->getType()) && !carriesPointer(value))
         return;
+      if (storesPassed(*store)) {
+        if (ledger() != nullptr)
+          ++ledger()->copiedStores;
+        return;
+      }
       if (storesLink(*store)) {
         if (ledger() != nullptr)
           ++(hasFact(*store, OwnFact) ? ledger()->ownStores

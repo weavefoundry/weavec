@@ -27,6 +27,8 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 
 #include <array>
 #include <cstdint>
@@ -40,6 +42,7 @@
 
 namespace clang {
 class ASTContext;
+class ASTNameGenerator;
 class CXXRecordDecl;
 class Decl;
 class FieldDecl;
@@ -81,6 +84,11 @@ llvm::StringRef sourceText(clang::CharSourceRange range,
                            const clang::SourceManager &sources,
                            const clang::LangOptions &options,
                            bool *invalid = nullptr);
+
+/// `at` is in the file that is compiled, or in a source file that it includes
+/// (a program built as one file): no other file reads what is declared there.
+[[nodiscard]] bool inSourceFile(const clang::SourceManager &sources,
+                                clang::SourceLocation at);
 
 /// Gives the pointers that `function`'s declaration says nothing of the
 /// annotations of an earlier one.
@@ -764,6 +772,8 @@ struct OwnerSummaries {
   /// The call that gives a function a block in which that owner may hold one;
   /// null: none does.
   std::map<Taken, const clang::CallExpr *> holding;
+  /// Those whose answer is being looked for (amendment 172).
+  std::set<Taken> asking;
   /// Amendment 113: whether the annotated locals of a function borrow until
   /// the place they were read from is assigned.
   std::map<const clang::FunctionDecl *, bool> borrowing;
@@ -872,6 +882,23 @@ void keptAddresses(clang::ASTContext &ast, const clang::FunctionDecl &function,
 /// RFC 0053, amendment 113: makes the classes, from templates, that the
 /// program's declarations name and nothing used yet.
 void completeTypes(clang::ASTContext &ast, clang::Sema &sema);
+
+/// Gives each lambda that `declaration` writes and Clang left without a number
+/// the next one, so that its symbol does not depend on who asks for it.
+void numberLambdas(clang::Decl &declaration, unsigned &next);
+
+/// RFC 0045 §4: the symbols of `function` as the IR names them: the
+/// mangled names without the target's label prefix (Darwin's `_`), each
+/// between `before` and `after`.
+void symbolsOf(const clang::FunctionDecl &function,
+               clang::ASTNameGenerator &names, llvm::StringSet<> &into,
+               const llvm::Twine &before = "", const llvm::Twine &after = "");
+
+/// Fills `cxxInternal` with the symbols of `instances`, the library's functions
+/// that only this unit has.
+void nameInternalLibrary(clang::ASTContext &ast,
+                         llvm::ArrayRef<const clang::FunctionDecl *> instances,
+                         SafeUnit &unit);
 
 /// RFC 0044: Safe C++'s rules for a C++ unit, and its functions and
 /// classes' members for the ledger.

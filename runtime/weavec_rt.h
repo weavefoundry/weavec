@@ -434,6 +434,12 @@ WEAVEC_RT_API uint64_t __weavec_rt_cast(const void *address,
  * without pointers or the size of the block. */
 WEAVEC_RT_API void __weavec_rt_opens(const void *address,
                                      const struct __weavec_rt_layout *type);
+/* RFC 0054 amendment 40: an allocation of a size that says nothing of `type`
+ * is to be one, which other structs begin with: in a block with no type yet
+ * and room for more, one of those may be what it was made for. The first
+ * conversion to one says so. */
+WEAVEC_RT_API void __weavec_rt_begins(const void *address,
+                                      const struct __weavec_rt_layout *type);
 /* RFC 0054 amendment 32: a function that is not safe gives out the bytes at
  * `address`. At the start of a block of plain bytes, the block has no type yet;
  * inside a block, code that is not safe divides it among objects, and what a
@@ -698,6 +704,7 @@ struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address);
 /* The type of the live block of `size` bytes that starts at `address`; 0 when
  * there is none, or it has none. */
 uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t size);
+void weavecRtOpens(const void *address, const struct __weavec_rt_layout *type);
 /* The end of the arena slot `address` lies in (the bytes after it are
  * another slot's, whatever their shadow says), or 0 outside the arena. */
 uintptr_t weavecRtHeapSlotEnd(uintptr_t address);
@@ -707,6 +714,9 @@ void weavecRtSetBlockType(uintptr_t base, uint32_t type);
 /* RFC 0054 amendment 32: the type of a block that is divided among objects;
  * and gives a block `type` (0, or this) in place of its own, out of any pool. */
 #define WEAVEC_RT_DIVIDED UINT32_MAX
+/* RFC 0054 amendment 40: added to the type of a block whose object was only
+ * begun: a struct that others begin with, in a block with room for more. */
+#define WEAVEC_RT_BEGUN 0x40000000U
 void weavecRtRetypeBlock(uintptr_t base, uint32_t type);
 /* The table of types (weavec_types.c): a layout's index + 1, made on first
  * use (0 when the table is full), and the layout and name of an index. */

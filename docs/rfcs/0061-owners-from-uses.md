@@ -576,6 +576,16 @@ written by hand.
       back to it with the same place.
 
     Test `test/Driver/safe-fix-not-meant.c`.
+40. **Tags that macros test (§2, RFC 0054 §4).** `#define IS_OBJ(v) ((v).type ==
+    VAL_OBJ)` and `#define AS_OBJ(v) ((v).as.obj)` gave no evidence of the tag, or
+    a fix with the macro's name in it, which did not compile and took the other
+    fixes of its round along. The struct that is tested and the one that is read
+    are compared as expressions, whatever macros write them, and an enumerator is
+    written by its name. A read is also under the test before its `&&`. A
+    literal that gives a tag and a member at once, `(Value){VAL_BOOL, {.boolean =
+    b}}`, says which belong together, for a value of the tag that no other
+    member has; one that stores zero says so only if nothing else does. Test
+    `test/Safe/fix-tagged-macros.c`.
 
 ## Measured gates
 

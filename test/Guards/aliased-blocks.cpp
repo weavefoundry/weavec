@@ -67,8 +67,11 @@ int main() {
   reuse("map", [] { return std::map<int, Node>{{1, Node()}}; }, front);
   // CHECK: plain is reused
   reuse("plain", [] { return std::make_unique<Plain>(); }, pointee);
-  // CHECK: plain map is reused
+  // (Whether a node or an array of the library's is reused at once is the
+  // library's to say: some versions keep a pointer to it while they make it,
+  // which marks it.)
+  // CHECK: plain map {{is reused|waits}}
   reuse("plain map", [] { return std::map<int, Plain>{{1, Plain()}}; }, front);
-  // CHECK: owners is reused
+  // CHECK: owners {{is reused|waits}}
   reuse("owners", [] { return std::vector<std::unique_ptr<Node>>(3); }, front);
 }

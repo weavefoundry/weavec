@@ -95,3 +95,10 @@ These come with the next version. The pages they changed say so. To use them now
 - **An opaque handle is followed.** After `db_compact(db)`, a row that `db_find(db, id)` returned is no longer used, even where only the header of the database is known. Take `const struct db *` in the functions that change nothing.
 - **What an object refers to is not passed beside it.** `list(options_.roots)` in a class that keeps an `Options &` is an error when `list` may change the options, and a constructor that hides a reference in a `std::unique_ptr<Base>` says so with `WEAVEC_LIFETIMEBOUND`. Both were accepted, and could read freed memory. What an object was given as `const` it is trusted not to change.
 - **Strings cost less in Safe C++.** A text given to `std::string` is checked once, where you give it, and not again by every function of the library. An XML parser that took 1.9 times what it takes without WeaveC takes 1.3 times.
+- **Code in several files is faster.** A safe function that calls one of another file passes the bounds it knows, so nothing is looked up again, and a small struct passed by value no longer makes a block wait for a sweep. `c_str()`, `std::format` and `std::sort` with a lambda cost less too.
+- **A `std::formatter` of your own is accepted** as the standard library's documentation writes it.
+- **Reports name your functions as you wrote them**, each call once.
+- **A `static` function may set an owner in the struct it is given** without a test, when each call of it gives one that is empty.
+- **A getter that counts a reference compiles as plain C**: `if (!p) return NULL; p->refs++; return p;`.
+- **Interpreters allocate as they do in C.** `(String *)allocate_object(sizeof(String), STRING)`, where the function returns the first part of every object, is a checked conversion: the block is a `String` from there on.
+- **`weavec fix` finds tags behind macros**, such as `IS_OBJ(value)` and `AS_OBJ(value)`, and writes `WEAVEC_TAGGED_BY` and `WEAVEC_WHEN` for them.
