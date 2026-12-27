@@ -368,6 +368,348 @@ private:
   }
 };
 
+/// RFC 0069 §4: a function that keeps what a parameter refers to
+/// (WEAVEC_ESCAPES) goes only where the type of the pointer says so too: its
+/// callers give it their locals otherwise.
+class KeepersGiven final : public clang::RecursiveASTVisitor<KeepersGiven> {
+public:
+  using Error = std::function<void(clang::SourceLocation, llvm::StringRef,
+                                   const std::string &, const std::string &)>;
+  KeepersGiven(clang::ASTContext &ast, CxxKinds &kinds, Error error)
+      : ast(ast), kinds(kinds), error(std::move(error)) {}
+
+  /// What the function whose body is visited returns.
+  void returns(clang::QualType type) { result = type; }
+
+  /// `value` is given to `declared` (or null), of `type`.
+  void given(clang::QualType type, const clang::Decl *declared,
+             const clang::Expr *value) {
+    if (value == nullptr)
+      return;
+    type = type.getNonReferenceType();
+    eachFunction(*value, [&](const clang::Expr &each) {
+      bool all = true;
+      for (const unsigned index : keptOf(each))
+        all = all && keptThrough(type, declared, index, ast).has_value();
+      if (all)
+        said.insert(&each);
+    });
+  }
+
+  // RecursiveASTVisitor's names.
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  bool VisitVarDecl(clang::VarDecl *variable) {
+    given(variable->getType(), variable, variable->getInit());
+    return true;
+  }
+  bool VisitInitListExpr(clang::InitListExpr *list) {
+    const clang::InitListExpr *made =
+        list->isSemanticForm() ? list : list->getSemanticForm();
+    if (made == nullptr)
+      return true;
+    if (const auto *array = ast.getAsArrayType(made->getType())) {
+      for (const clang::Expr *each : made->inits())
+        given(array->getElementType(), nullptr, each);
+    } else if (const clang::RecordDecl *record =
+                   made->getType()->getAsRecordDecl();
+               record != nullptr && !record->isUnion()) {
+      const auto *object = llvm::dyn_cast<clang::CXXRecordDecl>(record);
+      unsigned index = object == nullptr ? 0 : object->getNumBases();
+      for (const clang::FieldDecl *field : record->fields())
+        if (!field->isUnnamedBitField() && index < made->getNumInits())
+          given(field->getType(), field, made->getInit(index++));
+    }
+    return true;
+  }
+  bool VisitBinaryOperator(clang::BinaryOperator *op) {
+    if (op->getOpcode() == clang::BO_Assign) {
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(
+          op->getLHS()->IgnoreParenImpCasts());
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+          op->getLHS()->IgnoreParenImpCasts());
+      const clang::ValueDecl *declared = nullptr;
+      if (member != nullptr)
+        declared = member->getMemberDecl();
+      else if (named != nullptr)
+        declared = named->getDecl();
+      given(op->getLHS()->getType(), declared, op->getRHS());
+      compared(*op->getLHS());
+    } else if (op->isEqualityOp()) {
+      compared(*op->getLHS());
+      compared(*op->getRHS());
+    }
+    return true;
+  }
+  bool VisitCastExpr(clang::CastExpr *cast) {
+    if (cast->getCastKind() == clang::CK_PointerToBoolean ||
+        cast->getCastKind() == clang::CK_ToVoid)
+      compared(*cast->getSubExpr());
+    return true;
+  }
+  bool VisitCallExpr(clang::CallExpr *call) {
+    compared(*call->getCallee());
+    const clang::FunctionDecl *callee = call->getDirectCallee();
+    if (callee == nullptr) {
+      const auto *prototype = call->getCallee()->getType()->isPointerType()
+                                  ? call->getCallee()
+                                        ->getType()
+                                        ->getPointeeType()
+                                        ->getAs<clang::FunctionProtoType>()
+                                  : nullptr;
+      for (unsigned i = 0; prototype != nullptr && i < call->getNumArgs() &&
+                           i < prototype->getNumParams();
+           ++i)
+        given(prototype->getParamType(i), nullptr, call->getArg(i));
+      return true;
+    }
+    if (isLibrary(*callee)) {
+      libraryCall(*call, *callee);
+      return true;
+    }
+    const unsigned skip = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
+                                  llvm::isa<clang::CXXMethodDecl>(callee)
+                              ? 1
+                              : 0;
+    for (unsigned i = 0;
+         i + skip < call->getNumArgs() && i < callee->getNumParams(); ++i) {
+      given(callee->getParamDecl(i)->getType(), callee->getParamDecl(i),
+            call->getArg(i + skip));
+      if (callee->getPrimaryTemplate() != nullptr)
+        eachFunction(*call->getArg(i + skip),
+                     [&](const clang::Expr &each) { generic.insert(&each); });
+    }
+    return true;
+  }
+  bool VisitCXXConstructExpr(clang::CXXConstructExpr *construct) {
+    const clang::CXXConstructorDecl *made = construct->getConstructor();
+    if (!isLibrary(*made)) {
+      for (unsigned i = 0;
+           i < construct->getNumArgs() && i < made->getNumParams(); ++i)
+        given(made->getParamDecl(i)->getType(), made->getParamDecl(i),
+              construct->getArg(i));
+    } else if (kinds.erased(construct->getType())) {
+      for (const clang::Expr *argument : construct->arguments())
+        erased(*argument, construct->getType());
+    }
+    return true;
+  }
+  bool VisitReturnStmt(clang::ReturnStmt *statement) {
+    if (!result.isNull())
+      given(result, nullptr, statement->getRetValue());
+    return true;
+  }
+  bool TraverseLambdaExpr(clang::LambdaExpr *lambda) {
+    const llvm::SaveAndRestore<clang::QualType> of(
+        result, lambda->getCallOperator()->getReturnType());
+    return RecursiveASTVisitor::TraverseLambdaExpr(lambda);
+  }
+  bool VisitDeclRefExpr(clang::DeclRefExpr *named) {
+    check(*named);
+    return true;
+  }
+  bool VisitMemberExpr(clang::MemberExpr *member) {
+    if (member->getType()->isFunctionPointerType())
+      check(*member);
+    return true;
+  }
+  // (`[](Node &WEAVEC_ESCAPES n) { … }`, converted to a pointer.)
+  bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr *call) {
+    check(*call);
+    return true;
+  }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+private:
+  clang::ASTContext &ast;
+  CxxKinds &kinds;
+  Error error;
+  /// What a type says, or a call names, or a comparison reads.
+  llvm::DenseSet<const clang::Expr *> said;
+  /// Given to a template's parameter, whose type is deduced.
+  llvm::DenseSet<const clang::Expr *> generic;
+  clang::QualType result;
+
+  /// The function that a lambda with no captures converts to, if `e` is that.
+  static const clang::FunctionDecl *converted(const clang::Expr &e) {
+    const auto *call = llvm::dyn_cast<clang::CXXMemberCallExpr>(&e);
+    const auto *conversion =
+        call == nullptr ? nullptr
+                        : llvm::dyn_cast_or_null<clang::CXXConversionDecl>(
+                              call->getMethodDecl());
+    return conversion == nullptr || !conversion->getParent()->isLambda()
+               ? nullptr
+               : conversion->getParent()->getLambdaCallOperator();
+  }
+
+  static bool keepsParameter(const clang::FunctionDecl &function,
+                             unsigned index, const clang::ASTContext &ast) {
+    const auto says =
+        annotationsOf(function.getParamDecl(index)->getType(), ast);
+    return hasAnnotation(says, EscapesAnnotation) &&
+           !hasAnnotation(says, OwnedAnnotation);
+  }
+
+  /// The parameters that the function `e` names or points to keeps.
+  llvm::SmallVector<unsigned, 2> keptOf(const clang::Expr &e) const {
+    llvm::SmallVector<unsigned, 2> found;
+    const clang::FunctionDecl *function = converted(e);
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(&e);
+        function == nullptr && named != nullptr)
+      function = llvm::dyn_cast<clang::FunctionDecl>(named->getDecl());
+    if (function != nullptr) {
+      if (!isLibrary(*function))
+        for (unsigned i = 0; i < function->getNumParams(); ++i)
+          if (keepsParameter(*function, i, ast))
+            found.push_back(i);
+      return found;
+    }
+    const clang::QualType type = e.getType();
+    const auto *prototype =
+        type->isPointerType()
+            ? type->getPointeeType()->getAs<clang::FunctionProtoType>()
+            : nullptr;
+    for (unsigned i = 0; prototype != nullptr && i < prototype->getNumParams();
+         ++i)
+      if (keptThrough(e, i, ast))
+        found.push_back(i);
+    return found;
+  }
+
+  /// The functions, and the pointers to them, whose value `value` is.
+  static void eachFunction(const clang::Expr &value,
+                           llvm::function_ref<void(const clang::Expr &)> then) {
+    const clang::Expr *e = value.IgnoreParenImpCasts();
+    if (const auto *made = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(e))
+      e = made->getSubExpr()->IgnoreParenImpCasts();
+    if (const auto *cleanups = llvm::dyn_cast<clang::ExprWithCleanups>(e))
+      e = cleanups->getSubExpr()->IgnoreParenImpCasts();
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e);
+        op != nullptr && (op->getOpcode() == clang::UO_AddrOf ||
+                          op->getOpcode() == clang::UO_Deref)) {
+      eachFunction(*op->getSubExpr(), then);
+      return;
+    }
+    if (const auto *either =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
+      eachFunction(*either->getTrueExpr(), then);
+      eachFunction(*either->getFalseExpr(), then);
+      return;
+    }
+    then(*e);
+  }
+
+  void compared(const clang::Expr &value) {
+    eachFunction(value, [&](const clang::Expr &each) { said.insert(&each); });
+  }
+
+  void check(const clang::Expr &e) {
+    const bool deduced = generic.contains(&e);
+    if (said.contains(&e))
+      return;
+    const llvm::SmallVector<unsigned, 2> kept = keptOf(e);
+    if (kept.empty() || !said.insert(&e).second)
+      return;
+    error(e.getExprLoc(), rule::Escape,
+          spelled(e) + " keeps its parameter " +
+              std::to_string(kept.front() + 1) +
+              (deduced ? ", and the template it is given to sees only its type"
+                       : ", and the type of the pointer it is given to does "
+                         "not say so"),
+          deduced ? "give the template a lambda that calls it and whose "
+                    "parameter says WEAVEC_ESCAPES too"
+                  : "write WEAVEC_ESCAPES on that parameter in the type of the "
+                    "function pointer ('void (*add)(Node &WEAVEC_ESCAPES n)'), "
+                    "or let the function keep a copy or an index");
+  }
+
+  std::string spelled(const clang::Expr &e) const {
+    if (converted(e) != nullptr)
+      return "the lambda";
+    return "'" +
+           sourceText(clang::CharSourceRange::getTokenRange(e.getSourceRange()),
+                      ast.getSourceManager(), ast.getLangOpts())
+               .str() +
+           "'";
+  }
+
+  /// The call operator of `record`, a class of the program, or its lambda's.
+  static const clang::FunctionDecl *
+  callOperator(const clang::CXXRecordDecl *record) {
+    if (record == nullptr || !record->hasDefinition())
+      return nullptr;
+    if (record->isLambda())
+      return record->getLambdaCallOperator();
+    for (const clang::CXXMethodDecl *method : record->methods())
+      if (method->getOverloadedOperator() == clang::OO_Call)
+        return method;
+    return nullptr;
+  }
+
+  /// `argument`, a callable, is put in an object of `holder`, whose callers do
+  /// not see what it keeps.
+  void erased(const clang::Expr &argument, clang::QualType holder) {
+    const auto hidden = [&](const std::string &what, unsigned index) {
+      error(argument.getExprLoc(), rule::Escape,
+            what + " keeps its parameter " + std::to_string(index + 1) +
+                ", and nothing that calls it through '" +
+                holder.getNonReferenceType()
+                    .getUnqualifiedType()
+                    .getCanonicalType()
+                    .getAsString(ast.getPrintingPolicy()) +
+                "' sees that",
+            "let it keep a copy or an index; or take the callable as a "
+            "template parameter ('template <class F> void each(F &&f)') or as "
+            "a function pointer whose type says WEAVEC_ESCAPES");
+    };
+    const clang::CXXRecordDecl *record =
+        argument.getType().getNonReferenceType()->getAsCXXRecordDecl();
+    if (record == nullptr) {
+      eachFunction(argument, [&](const clang::Expr &each) {
+        if (const auto kept = keptOf(each);
+            !kept.empty() && !said.contains(&each)) {
+          hidden(spelled(each), kept.front());
+          said.insert(&each);
+        }
+      });
+      return;
+    }
+    const clang::FunctionDecl *function =
+        isLibrary(*record) ? nullptr : callOperator(record);
+    if (function == nullptr)
+      return;
+    for (unsigned i = 0; i < function->getNumParams(); ++i)
+      if (keepsParameter(*function, i, ast)) {
+        hidden(record->isLambda() ? "the lambda" : "the callable", i);
+        return;
+      }
+  }
+
+  /// A call of the library that puts a callable in what hides it.
+  void libraryCall(const clang::CallExpr &call,
+                   const clang::FunctionDecl &callee) {
+    clang::QualType holder;
+    const auto hides = [&](clang::QualType type) {
+      const clang::CXXRecordDecl *record =
+          type.getNonReferenceType()->getAsCXXRecordDecl();
+      if (record == nullptr || !isLibrary(*record) || !holder.isNull())
+        return;
+      // (`std::bind_front(f, x)`)
+      if (kinds.erased(type) ||
+          (record->hasDefinition() && callOperator(record) != nullptr))
+        holder = type;
+    };
+    hides(call.getType());
+    if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call))
+      hides(member->getObjectType());
+    for (const clang::Expr *argument : call.arguments())
+      hides(argument->getType());
+    if (holder.isNull() || callee.getOverloadedOperator() == clang::OO_Call)
+      return;
+    for (const clang::Expr *argument : call.arguments())
+      erased(*argument, holder);
+  }
+};
+
 /// §4: the rules of single expressions, over one safe function's body and
 /// the lambdas in it.
 class CxxRules final : public clang::RecursiveASTVisitor<CxxRules> {
@@ -404,6 +746,18 @@ public:
           break;
         }
     checkAnnotations(function.getReturnType(), function.getLocation());
+    KeepersGiven keepers = keepersGiven();
+    keepers.returns(function.getReturnType());
+    if (const auto *constructor =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(&function))
+      for (const clang::CXXCtorInitializer *initializer : constructor->inits())
+        if (initializer->isWritten()) {
+          if (const clang::FieldDecl *member = initializer->getAnyMember())
+            keepers.given(member->getType(), member, initializer->getInit());
+          keepers.TraverseStmt(initializer->getInit());
+        }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    keepers.TraverseStmt(const_cast<clang::Stmt *>(body));
     // A constructor's member initializers are its code too.
     if (const auto *constructor =
             llvm::dyn_cast<clang::CXXConstructorDecl>(&function))
@@ -422,8 +776,18 @@ public:
   }
   void run(const clang::FieldDecl &field) {
     body = nullptr;
-    if (field.hasInClassInitializer())
-      TraverseStmt(field.getInClassInitializer());
+    if (!field.hasInClassInitializer())
+      return;
+    TraverseStmt(field.getInClassInitializer());
+    KeepersGiven keepers = keepersGiven();
+    keepers.given(field.getType(), &field, field.getInClassInitializer());
+    keepers.TraverseStmt(field.getInClassInitializer());
+  }
+  /// RFC 0069 §4: the initializer of a global.
+  void runGlobal(clang::VarDecl &variable) {
+    KeepersGiven keepers = keepersGiven();
+    keepers.given(variable.getType(), &variable, variable.getInit());
+    keepers.TraverseStmt(variable.getInit());
   }
 
   // RecursiveASTVisitor's names.
@@ -1003,6 +1367,13 @@ private:
 
   /// `expanded`: the construct is a library macro's own (`va_start`,
   /// WEAVEC_UNSAFE), reported where the function wrote the macro.
+  [[nodiscard]] KeepersGiven keepersGiven() {
+    return {ast, kinds,
+            [this](clang::SourceLocation at, llvm::StringRef id,
+                   const std::string &message,
+                   const std::string &fix) { error(at, id, message, fix); }};
+  }
+
   void error(clang::SourceLocation at, llvm::StringRef id,
              const std::string &message, const std::string &fix,
              bool expanded = false) {
@@ -1483,6 +1854,7 @@ private:
       if (annotation.name == OwnedAnnotation ||
           annotation.name == DropsAnnotation ||
           annotation.name == PreservesAnnotation ||
+          annotation.name == KeptByAnnotation ||
           annotation.name == LockedAnnotation ||
           annotation.name == UnsharedAnnotation) {
         error(at, rule::BadAnnotation,
@@ -2571,6 +2943,7 @@ private:
         variable.getInit()->isValueDependent())
       return;
     rules.run(*variable.getInit());
+    rules.runGlobal(variable);
     initialized(variable);
   }
 
@@ -2997,6 +3370,13 @@ public:
 
   bool VisitCallExpr(clang::CallExpr *call) {
     const clang::FunctionDecl *callee = call->getDirectCallee();
+    // RFC 0069 §4: as the type of the pointer to the function says.
+    for (unsigned i = 0; callee == nullptr && i < call->getNumArgs(); ++i)
+      if (keptAt(*call, i, ast))
+        keep(call->getArg(i)->getType()->isPointerType()
+                 ? valueOrigins(call->getArg(i))
+                 : objectOrigins(call->getArg(i)),
+             call->getExprLoc(), "the function it is given to");
     if (callee == nullptr)
       return true;
     const bool member = llvm::isa<clang::CXXOperatorCallExpr>(call) &&

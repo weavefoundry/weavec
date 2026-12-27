@@ -753,15 +753,26 @@ struct FunctionsDiffer {
   std::string write;
   /// What to do, if that is something else.
   std::string note;
+  /// RFC 0069 §4: the function keeps a parameter, and the type does not say so.
+  bool keeps = false;
 };
 } // namespace
+
+/// Whether `declared` is a parameter or a member that a system header declares.
+static bool isLibraryDeclared(const clang::Decl *declared,
+                              const clang::ASTContext &ast) {
+  return declared != nullptr &&
+         ast.getSourceManager().isInSystemHeader(declared->getLocation());
+}
 
 /// Amendment 23: how the function `given` takes or returns owners and the
 /// function pointer type `taken` does not say, or the reverse; empty when
 /// they agree. The two are one type to C, so that no cast says it.
 static FunctionsDiffer functionsDiffer(clang::QualType taken,
                                        const clang::Expr *given,
+                                       const clang::Decl *declared,
                                        const clang::ASTContext &ast) {
+  const clang::Expr *whole = given;
   const auto prototype = [](clang::QualType type) {
     if (type->isPointerType())
       type = type->getPointeeType();
@@ -832,6 +843,39 @@ static FunctionsDiffer functionsDiffer(clang::QualType taken,
         differs.write = "WEAVEC_OWNED_IF(return != NULL)";
       return differs;
     }
+    // RFC 0069 §4: the callers of the pointer give it what ends before that.
+    // (The library's say so in the table.)
+    if (const std::optional<int> kept = keptThrough(*whole, i, ast);
+        kept && !isLibraryDeclared(declared, ast)) {
+      const std::optional<int> said = keptThrough(taken, declared, i, ast);
+      if (!said || (*said >= 0 && *said != *kept)) {
+        FunctionsDiffer differs;
+        differs.how = cat("keeps its parameter ", std::to_string(i + 1));
+        differs.note =
+            "write WEAVEC_ESCAPES on that parameter in the type of the "
+            "function pointer";
+        if (*kept >= 0)
+          differs.note += cat(", or WEAVEC_KEPT_BY with the name of parameter ",
+                              std::to_string(*kept + 1));
+        differs.keeps = true;
+        differs.lacks = static_cast<int>(i);
+        differs.write = *kept >= 0 ? "kept_by" : "escapes";
+        differs.depth = static_cast<unsigned>(std::max(*kept, 0));
+        return differs;
+      }
+    }
+    if (boundThrough(*whole, i) && !isLibraryDeclared(declared, ast) &&
+        !boundThrough(declared, i)) {
+      FunctionsDiffer differs;
+      differs.how =
+          cat("returns a pointer into its parameter ", std::to_string(i + 1));
+      differs.note = "write WEAVEC_LIFETIMEBOUND after the name of that "
+                     "parameter in the type of the function pointer";
+      differs.keeps = true;
+      differs.lacks = static_cast<int>(i);
+      differs.write = "lifetimebound";
+      return differs;
+    }
     // RFC 0066 §1: the callers of the pointer go on using what is there.
     if (const clang::QualType says = to->getParamType(i);
         row.entry == nullptr && says->isPointerType() && own->isPointerType() &&
@@ -868,10 +912,11 @@ static FunctionsDiffer functionsDiffer(clang::QualType taken,
 static void checkFunctionPointer(
     clang::QualType taken, const clang::Expr *given,
     const clang::Decl *declared, const clang::ASTContext &ast,
-    llvm::function_ref<void(clang::SourceLocation, const std::string &,
-                            const std::string &, Want)>
+    llvm::function_ref<void(clang::SourceLocation, llvm::StringRef,
+                            const std::string &, const std::string &, Want)>
         then) {
-  if (const FunctionsDiffer differs = functionsDiffer(taken, given, ast);
+  if (const FunctionsDiffer differs =
+          functionsDiffer(taken, given, declared, ast);
       !differs.how.empty()) {
     const std::string name =
         sourceText(clang::CharSourceRange::getTokenRange(
@@ -893,7 +938,7 @@ static void checkFunctionPointer(
                    "for a function that takes a block over"
                  : cat("write '", differs.write,
                        "' in the type of the function pointer");
-    then(given->getExprLoc(),
+    then(given->getExprLoc(), differs.keeps ? rule::Escape : rule::OwnerSource,
          cat("'", name, "' ", differs.how,
              ", and the type of the function pointer it is given to says "
              "otherwise"),
@@ -903,7 +948,8 @@ static void checkFunctionPointer(
               .subjects = {},
               .depth = differs.depth,
               .signature = lacks,
-              .fact = differs.resized && !toGiven ? "return" : ""});
+              .fact = differs.resized && !toGiven ? "return" : "",
+              .annotation = differs.keeps ? differs.write : ""});
   }
 }
 
@@ -4604,13 +4650,13 @@ private:
         return;
       if (taken->isFunctionPointerType()) {
         eachValue(value, [&](const clang::Expr *each) {
-          checkFunctionPointer(taken, each, declared, ast,
-                               [&](clang::SourceLocation at,
-                                   const std::string &message,
-                                   const std::string &note, Want wanted) {
-                                 error(at, rule::OwnerSource, message, {}, note,
-                                       std::move(wanted));
-                               });
+          checkFunctionPointer(
+              taken, each, declared, ast,
+              [&](clang::SourceLocation at, llvm::StringRef rule,
+                  const std::string &message, const std::string &note,
+                  Want wanted) {
+                error(at, rule, message, {}, note, std::move(wanted));
+              });
         });
         return;
       }
@@ -6346,8 +6392,7 @@ private:
     const Value value = classify(expression);
     // What a call returns through a `lifetimebound` parameter is below its
     // argument (amendment 9), kept in a local or not.
-    if (value.kind == Value::Kind::Other && value.call != nullptr &&
-        value.call->getDirectCallee() != nullptr) {
+    if (value.kind == Value::Kind::Other && value.call != nullptr) {
       bool bound = false;
       for (unsigned i = 0; i < value.call->getNumArgs(); ++i)
         if (resultBelow(*value.call, i)) {
@@ -7764,7 +7809,8 @@ private:
     for (unsigned j = 0; j < call.getNumArgs(); ++j)
       if (const clang::QualType type = parameterType(call, j);
           j != i && !type.isNull() &&
-          hasAnnotation(annotationsOf(type, ast), EscapesAnnotation)) {
+          hasAnnotation(annotationsOf(type, ast), EscapesAnnotation) &&
+          !keptElsewhere(call, j, i)) {
         escapes = true;
         addBorrow(kept, borrowOf(flow, call.getArg(j)));
       }
@@ -7778,6 +7824,14 @@ private:
              [](BorrowState &borrow) { borrow.ended = false; });
     if (!kept.anchors.empty() || !kept.roots.empty())
       addBorrow(flow.views[given.place], kept);
+  }
+
+  /// RFC 0069 §2: whether `call` keeps its argument `index` in a struct that
+  /// another argument than `keeper` points to, and nowhere else.
+  [[nodiscard]] bool keptElsewhere(const clang::CallExpr &call, unsigned index,
+                                   unsigned keeper) const {
+    const std::optional<int> at = keptAt(call, index, ast);
+    return at && *at >= 0 && static_cast<unsigned>(*at) != keeper;
   }
 
   /// A pointer to a place: below the owner whose block holds the place.
@@ -7864,9 +7918,6 @@ private:
   [[nodiscard]] BorrowState lifetimeBorrow(const Flow &flow,
                                            const clang::CallExpr &call) const {
     BorrowState borrow;
-    const clang::FunctionDecl *callee = call.getDirectCallee();
-    if (callee == nullptr)
-      return borrow;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       if (!resultBelow(call, i))
         continue;
@@ -24253,8 +24304,7 @@ private:
       const clang::ParmVarDecl *parameter = function.getParamDecl(index);
       // (A pointer that is kept is a reference for the caller anyhow.)
       if (parameter->hasAttr<clang::LifetimeBoundAttr>() ||
-          hasAnnotation(annotationsOf(parameter->getType(), ast),
-                        EscapesAnnotation))
+          escapesAnywhere(parameter->getType(), ast))
         continue;
       const llvm::SaveAndRestore<bool> reporting(emit, true);
       const std::string name = parameter->getName().str();
@@ -27097,14 +27147,15 @@ void checkGlobalOwners(clang::ASTContext &ast, const clang::VarDecl &global,
           return;
         }
         if (type->isFunctionPointerType())
-          checkFunctionPointer(
-              type, value, declared, ast,
-              [&](clang::SourceLocation at, const std::string &message,
-                  const std::string &note, Want wanted) {
-                if (fixes != nullptr)
-                  fixes->want(at, std::move(wanted));
-                report(at, rule::OwnerSource, message, {}, note);
-              });
+          checkFunctionPointer(type, value, declared, ast,
+                               [&](clang::SourceLocation at,
+                                   llvm::StringRef rule,
+                                   const std::string &message,
+                                   const std::string &note, Want wanted) {
+                                 if (fixes != nullptr)
+                                   fixes->want(at, std::move(wanted));
+                                 report(at, rule, message, {}, note);
+                               });
       };
   if (const clang::Expr *value = global.getInit())
     visit(global.getType(), value, &global);

@@ -82,6 +82,8 @@ inline constexpr llvm::StringLiteral NullTerminatedAnnotation =
 inline constexpr llvm::StringLiteral NullTerminatedOrNullAnnotation =
     "weavec.null_terminated_or_null";
 inline constexpr llvm::StringLiteral EscapesAnnotation = "weavec.escapes";
+/// RFC 0069: kept in a member of what another parameter points to.
+inline constexpr llvm::StringLiteral KeptByAnnotation = "weavec.kept_by";
 inline constexpr llvm::StringLiteral BorrowedAnnotation = "weavec.borrowed";
 /// RFC 0046 §8: the function may hand the callable to another thread.
 inline constexpr llvm::StringLiteral SendsAnnotation = "weavec.sends";
@@ -196,6 +198,10 @@ inline constexpr llvm::StringLiteral AloneMarker = "__weavec.alone";
 /// arrays that the struct says it has (SafeUnit::lentParts), which the program
 /// compares with those that running threads were lent (`overlap-while-shared`).
 inline constexpr llvm::StringLiteral PartsMarker = "__weavec.parts";
+/// RFC 0069 §4: `ptr __weavec.keeps(ptr argument, i64 0)`, which the checker
+/// puts around an argument that a call through a pointer to a function may
+/// keep, as the pointer's type says.
+inline constexpr llvm::StringLiteral KeepsMarker = "__weavec.keeps";
 /// RFC 0054 amendment 35: `ptr __weavec.lend(ptr member, i64 0)`, which the
 /// checker puts around `&v->as.list`, an argument of a call: the union is lent
 /// until the call returns. And `ptr
@@ -338,7 +344,7 @@ struct PointerBounds {
   int end = -1;
   /// The pointer may be null whatever its count (`_OR_NULL`).
   bool orNull = false;
-  /// A parameter: `WEAVEC_ESCAPES`.
+  /// A parameter: `WEAVEC_ESCAPES`, or `WEAVEC_KEPT_BY`.
   bool escapes = false;
   /// A parameter: `lifetimebound`.
   bool lifetimeBound = false;

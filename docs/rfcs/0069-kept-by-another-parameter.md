@@ -1,0 +1,188 @@
+# RFC 0069: Kept by another parameter
+
+- **Status**: Accepted
+- **Authors**: WeaveC authors
+- **Created**: 2026-12-27
+- **Tracking issue**: TBD
+- **Supersedes / superseded by**: Amends [RFC 0041](0041-safe-c.md) §5
+  (`WEAVEC_BORROWED` members, `WEAVEC_ESCAPES`),
+  [RFC 0043](0043-ownership.md) §5 (what a call keeps) and
+  [RFC 0048](0048-safe-code-without-the-shadow.md) §4 (kept parameters, in
+  Safe C++).
+
+## Summary
+
+A function that starts a lexer, a cursor or a reader keeps what it is given in a
+struct of its caller:
+
+```c
+struct lexer { const char *WEAVEC_BORROWED at; int line; };
+
+void lexer_init(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx) source);
+
+int count(const char *source) {      /* borrowed for this call, as usual */
+  struct lexer lx;
+  lexer_init(&lx, source);           /* `lx` holds a borrow of `source` */
+  …
+}
+```
+
+`WEAVEC_KEPT_BY(lx)` says so. The body may store the parameter in a
+`WEAVEC_BORROWED` member of what `lx` points to, and nowhere else. A caller's
+struct holds a borrow of what the caller gave, as if the caller had made the
+assignment. A function that only one file declares needs no annotation, and
+`weavec fix` writes it on the others.
+
+A function that keeps a parameter, or returns a pointer into one, can also be
+given to a pointer to a function. The type of the pointer has to say so now, in
+C and in C++: a call through one that did not could leave the address of a dead
+local in memory.
+
+## Motivation
+
+Until now such a function had one annotation to choose, `WEAVEC_ESCAPES`: the
+parameter may be stored anywhere, for ever. Each caller then needs it for its
+own parameter, and so on up to `main`: the source text of a parser, borrowed by
+every function on the way, had to be declared as kept by all of them. The two
+trials of interpreters met it first thing (`lexer_init`, `vm_init`), and the
+error they saw, "'source' is borrowed for this call and cannot be stored", named
+nothing better. In Rust this is `fn new(source: &'a str) -> Lexer<'a>`, one of
+the first things that a program writes.
+
+The workaround, a function that returns the struct by value, exists
+(`WEAVEC_LIFETIMEBOUND`), but it is not how C programs start their structs, and
+it does not help one that sets a second text later.
+
+## Soundness
+
+- **Bugs caught.** The use of `lx.at` after the block that `lexer_init` was
+  given is released or changed; a struct that outlives what it was given; a
+  body that keeps the parameter elsewhere than it says. With §4, a hole of the
+  rules before it: a function that keeps what it is given, called through a
+  pointer whose type does not say so, was given the address of a local, which
+  the caller left in its frame. After the caller returned, the kept pointer
+  read whatever came to that frame next, and no guard stood in the way in a
+  fast build.
+- **Bugs deliberately not caught.** That a local whose scope has ended is still
+  kept by a struct is no error when it compiles, as for a borrow that the
+  function stores itself; the local is placed on the heap and the read stops
+  the program.
+- **Accepted false errors.** A function that keeps a parameter cannot go into a
+  `std::function`, whose type has no place to say it, though each call of it may
+  give what lives long enough. It can be a function pointer, a template's
+  parameter, or keep a copy.
+- **Assumptions.** Those of RFC 0041: a function that is not safe keeps what
+  its declaration says. A pointer to a function that a system header declares is
+  the library's, and its contract is the table's.
+
+## Detailed design
+
+### 1. The annotation
+
+`WEAVEC_KEPT_BY(p)` is written after the `*` of a parameter that is a borrowed
+pointer. `p` is another parameter of the function: a pointer to a struct that
+the function may change and that has a `WEAVEC_BORROWED` member, itself or in a
+struct within it (or a struct that the file does not define: its own file checks
+that). Anywhere else, or with another name, it is `bad-annotation`.
+
+It is a weaker `WEAVEC_ESCAPES`. Where a rule asks whether a parameter's address
+may outlive the call (a local that is given is placed on the heap, RFC 0041 §6),
+it answers yes.
+
+In the body, the parameter is borrowed for the call, with one exception: it, or
+a part of the object it points to (`c->name`), may be stored in a
+`WEAVEC_BORROWED` member of what `p` points to, directly, through a local that
+points into `*p`, or by a call of a function that says it keeps it there. A
+global, another parameter, a member behind a pointer in `*p`, or `p` after the
+function assigned it, is `escape` as before. So is what a `WEAVEC_BORROWED`
+member of the parameter's own struct points to: that is somebody else's.
+
+### 2. A caller
+
+After `lexer_init(&lx, s)`, `lx` holds a borrow of `s`, exactly as after `lx.at
+= s`: `free(s)` ends it, a copy of `lx` holds it too, and `return lx.at` is a
+borrow of `s`. If the first argument is not a struct of the caller's own but its
+parameter's, the caller keeps `s` there as well, and says so. If it is anything
+else (a global, a block of the heap), `s` must be able to stay: `escape`.
+
+A function that takes `&lx` and says nothing of what it keeps leaves in `lx`
+what was there, or what lives as long as the program: a function of another
+file that keeps an argument in it would say so.
+
+### 3. Inference and the fixer
+
+A function that no other file can see declared (it is `static`, or its file
+declares it alone) is read instead: a parameter whose every store goes to one
+other parameter's struct is kept by that. If another file declares it all the
+same, the link compares the two declarations (RFC 0051 §5) and reports
+`definition-mismatch`; the parameters' names are not compared, their positions
+are.
+
+For the others the error carries the fix, *certain*, on every declaration. If
+the function also stores the parameter elsewhere the fix is `WEAVEC_ESCAPES`,
+which includes it.
+
+### 4. Pointers to functions
+
+The type of a pointer to a function has the annotations of its parameters, in C
+and in C++:
+
+```c
+typedef void initfn(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx) s);
+struct ops { char *(*skip)(char *p WEAVEC_LIFETIMEBOUND); };
+```
+
+A function is given to a pointer (by an initializer, an assignment, an argument
+or a `return`) only if the type says at least what the function does: that it
+keeps a parameter (`WEAVEC_ESCAPES`, or `WEAVEC_KEPT_BY` with the same keeper)
+and that it returns a pointer into one (`WEAVEC_LIFETIMEBOUND`; in Safe C++ the
+types already decide that one). Otherwise it is `escape`. Comparing a function
+with a pointer gives it to nothing.
+
+A call through a pointer is checked by what its type says, as a call by name is
+by the declaration: what is given must be able to stay, a local that is given is
+placed on the heap, the result borrows.
+
+In C++ the same holds for a lambda that becomes a function pointer and for a
+pointer to a member function. A function, a lambda or a functor that keeps a
+parameter and that is put into an object that hides which one it is (a
+`std::function`, a `std::bind_front`) is `escape`: nothing that calls it could
+know. A template that is given a function sees the type of a pointer without its
+annotations, so a function that keeps a parameter is given as a lambda that
+calls it and says so itself; the body of the template is then checked with that.
+
+### What is left out
+
+- Keeping what another struct's `WEAVEC_BORROWED` members point to (`out->at =
+  in->at`, `*out = *in`), which is `escape` between two parameters. It would
+  need an annotation that names the member.
+- `WEAVEC_KEPT_BY` in Safe C++, whose constructors and views say the same by
+  their types.
+
+## Alternatives
+
+- **A rule by types alone**: every parameter could be kept by every struct that
+  has a member of its type. No annotation, but each call of `lexer_error(&lx,
+  text)` would tie `lx` to `text`, and a struct that the caller sees no members
+  of would have to be tied to everything.
+- **`WEAVEC_ESCAPES` on the parameter and `WEAVEC_LIFETIMEBOUND` on the
+  struct.** Two existing annotations that would mean a third thing together.
+  Clang's `lifetime_capture_by(p)` has the shape of `WEAVEC_KEPT_BY(p)`. It is
+  there for warnings about temporaries in C++, and it does not promise that the
+  parameter is kept nowhere else.
+- **An error at the call through a pointer** rather than where the function is
+  given to it. The call cannot know which functions the pointer may hold.
+
+## Test plan
+
+`test/Safe/kept-by.c`, `kept-by-annotation.c`, `function-pointers-keep.c`,
+`cxx-function-pointers-keep.cpp`; `test/Guards/kept-by.c`,
+`function-pointer-keeps.c`; `test/Driver/safe-fix-kept-by.c`,
+`definitions-kept-by.c`.
+
+## Measured gates
+
+The rules decide when a file compiles; the only change to what is compiled is
+the placement of a local that is given through a pointer that says it keeps it.
+The test cases, the documentation's examples and the trial projects give the
+same results as before it.

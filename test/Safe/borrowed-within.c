@@ -82,8 +82,10 @@ void either(struct lexer *l, int c) {
     at = l->text;
   l->token.start = at; // expected-error {{'l' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
 }
+// (Its callers in the file see that 'l' keeps 'text': RFC 0069 §3,
+// kept-by.c.)
 void given(struct lexer *l, const char *text) {
-  l->token.start = text; // expected-error {{'text' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
+  l->token.start = text;
 }
 void across(struct lexer *l, struct lexer *m) {
   l->token.start = m->at; // expected-error {{'m' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}

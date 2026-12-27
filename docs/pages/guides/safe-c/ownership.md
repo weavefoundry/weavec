@@ -450,6 +450,30 @@ int first(const char *WEAVEC_COUNTED_BY(length) text, size_t length) {
 }
 ```
 
+A function that fills in such a struct for its caller keeps what it is given in it. Say so with `WEAVEC_KEPT_BY`, which names the parameter that points to the struct:
+
+```c accepted
+struct lexer { const char *WEAVEC_BORROWED at; int line; };
+
+void lexer_init(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx) source) {
+  lx->at = source;
+  lx->line = 1;
+}
+
+int first_char(const char *source) {
+  struct lexer lx;
+  lexer_init(&lx, source);
+  return *lx.at;
+}
+```
+
+`first_char` may pass a pointer that it only borrows, because `lx` ends before the text does. If the text is freed first, the next use of `lx.at` is an error. `WEAVEC_ESCAPES` would allow `lexer_init` to keep the text anywhere, and then each caller would have to be allowed that too. `weavec fix` writes `WEAVEC_KEPT_BY`, and a function that only its own file declares needs nothing.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have `WEAVEC_KEPT_BY`. There, a function returns the struct by value.
+<!-- /since -->
+
 Such a struct can be copied, passed to other functions, and returned. What it returns points into a parameter, so a function that a header declares marks that parameter `WEAVEC_LIFETIMEBOUND`, as if it returned the pointer:
 
 ```c accepted
@@ -465,6 +489,8 @@ struct part first_word(const char *WEAVEC_NULL_TERMINATED line WEAVEC_LIFETIMEBO
 ```
 
 Using the struct after its text was freed is an error, as it is for a pointer. The struct cannot be stored in memory that outlives the call, so a lexer that keeps its tokens gives them an offset and a length in place of a pointer.
+
+A function that keeps a parameter can be given to a function pointer whose type says the same: `void (*init)(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx) source)`, or `WEAVEC_ESCAPES`. A type also says that a result points into a parameter: `char *(*skip)(char *p WEAVEC_LIFETIMEBOUND)`. Otherwise the caller could pass a local that is gone when the pointer is used.
 
 ## Functions that can fail
 

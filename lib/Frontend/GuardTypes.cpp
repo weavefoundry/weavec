@@ -175,6 +175,19 @@ static void eraseMarker(llvm::CallInst &call, llvm::Value *replacement) {
   call.eraseFromParent();
 }
 
+/// Adds the number of the operand `use` to the metadata `kind` of its
+/// instruction.
+static void noteNumber(ModuleContext &module, const llvm::Use &use,
+                       llvm::StringRef kind) {
+  auto *user = llvm::cast<llvm::Instruction>(use.getUser());
+  llvm::SmallVector<llvm::Metadata *, 4> numbers;
+  if (const llvm::MDNode *before = user->getMetadata(kind))
+    numbers.append(before->op_begin(), before->op_end());
+  numbers.push_back(llvm::ConstantAsMetadata::get(
+      llvm::ConstantInt::get(module.i64, use.getOperandNo())));
+  user->setMetadata(kind, llvm::MDNode::get(module.context, numbers));
+}
+
 namespace {
 
 class Expansion {
@@ -196,6 +209,7 @@ public:
     std::vector<llvm::CallInst *> parts;
     std::vector<llvm::CallInst *> lends;
     std::vector<llvm::CallInst *> wholes;
+    std::vector<llvm::CallInst *> keeps;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         const llvm::Function *callee = call->getCalledFunction();
@@ -225,7 +239,15 @@ public:
           lends.push_back(call);
         else if (isMarker(callee, WholeMarker))
           wholes.push_back(call);
+        else if (isMarker(callee, KeepsMarker))
+          keeps.push_back(call);
       }
+    for (llvm::CallInst *call : keeps) {
+      for (const llvm::Use &use : call->uses())
+        if (llvm::isa<llvm::CallBase>(use.getUser()))
+          noteNumber(module, use, KeepsMetadata);
+      eraseMarker(*call, call->getArgOperand(0));
+    }
     for (llvm::CallInst *call : named)
       alone(*call);
     for (llvm::CallInst *call : parts)
@@ -1066,7 +1088,7 @@ void dropTypeMarkerDeclarations(const llvm::Module &ir) {
   for (const llvm::StringRef name :
        {CastMarker, MemberMarker, TagMarker, MovedMarker, StartsMarker,
         UnlinksMarker, GivenMarker, TakenMarker, MemoryMarker, AloneMarker,
-        PartsMarker, LendMarker, WholeMarker})
+        PartsMarker, LendMarker, WholeMarker, KeepsMarker})
     if (llvm::Function *function = ir.getFunction(name);
         function != nullptr && function->use_empty())
       function->eraseFromParent();
@@ -1075,15 +1097,8 @@ void dropTypeMarkerDeclarations(const llvm::Module &ir) {
 /// RFC 0056 amendment 49: PositionMetadata on the instruction of `use`: a
 /// store of the pointer, or a call with the numbers of such arguments.
 static void notePosition(ModuleContext &module, const llvm::Use &use) {
-  auto *user = llvm::cast<llvm::Instruction>(use.getUser());
-  llvm::SmallVector<llvm::Metadata *, 4> numbers;
-  if (const llvm::MDNode *before = user->getMetadata(PositionMetadata))
-    numbers.append(before->op_begin(), before->op_end());
-  numbers.push_back(llvm::ConstantAsMetadata::get(
-      llvm::ConstantInt::get(module.i64, use.getOperandNo())));
-  if (llvm::isa<llvm::StoreInst, llvm::CallBase>(user))
-    user->setMetadata(PositionMetadata,
-                      llvm::MDNode::get(module.context, numbers));
+  if (llvm::isa<llvm::StoreInst, llvm::CallBase>(use.getUser()))
+    noteNumber(module, use, PositionMetadata);
 }
 
 void readArrivals(ModuleContext &module, const llvm::Module &ir) {

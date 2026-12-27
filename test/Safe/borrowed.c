@@ -50,7 +50,7 @@ WEAVEC_SAFE int parse(const unsigned char *WEAVEC_COUNTED_BY(n) value, size_t n)
 }
 
 WEAVEC_SAFE void through(parse_buffer *b, const unsigned char *WEAVEC_COUNTED_BY(n) v, size_t n) {
-  b->content = v;                 // expected-error {{'v' is borrowed for this call and cannot be stored}}
+  b->content = v;                 // (its callers here see that 'b' keeps 'v': RFC 0069 §3)
   b->length = n;
 }
 

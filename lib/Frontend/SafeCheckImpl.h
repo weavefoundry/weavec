@@ -128,6 +128,7 @@ constexpr unsigned ResultAny = 7;
 [[nodiscard]] std::string shownType(clang::QualType type,
                                     const clang::ASTContext &ast);
 
+/// (What is `WEAVEC_KEPT_BY` escapes too, in one place: RFC 0069.)
 [[nodiscard]] bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
                                  llvm::StringRef name);
 /// Whether an attribute on `declaration` itself says `name`.
@@ -287,7 +288,9 @@ struct Want {
   /// `Owned`: of `declaration`'s pointer behind this many others.
   unsigned depth = 0;
   /// `Owned`: of what the functions that `declaration` points to take as this
-  /// parameter, or (-1) return.
+  /// parameter, or (-1) return. (RFC 0069 §4: `annotation`, `escapes`,
+  /// `lifetimebound` or `kept_by`, is what they say of it instead, the last
+  /// with the number of the parameter that keeps it: `depth`.)
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::optional<int> signature = {};
@@ -421,6 +424,37 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 /// Whether the annotation `name` says what a function does with a pointer, and
 /// nothing of where it may point.
 [[nodiscard]] bool isParameters(llvm::StringRef name);
+
+/// RFC 0069: whether parameter `index` of `function` says `WEAVEC_KEPT_BY`,
+/// and the parameter that it names: -1 for one that names none.
+[[nodiscard]] std::optional<int> keeperOf(const clang::FunctionDecl &function,
+                                          unsigned index,
+                                          const clang::ASTContext &ast);
+/// What a call may keep of its argument `index`, by what the function, or the
+/// type of the pointer to it, says: nothing (null), a pointer in the struct
+/// that another argument points to (its number), or one anywhere (-1).
+[[nodiscard]] std::optional<int> keptAt(const clang::CallExpr &call,
+                                        unsigned index,
+                                        const clang::ASTContext &ast);
+/// The same of a function that `function`, an expression, names or points to.
+[[nodiscard]] std::optional<int> keptThrough(const clang::Expr &function,
+                                             unsigned index,
+                                             const clang::ASTContext &ast);
+/// The same of one that a pointer of `type`, which `declared` (or null) has,
+/// points to.
+[[nodiscard]] std::optional<int> keptThrough(clang::QualType type,
+                                             const clang::Decl *declared,
+                                             unsigned index,
+                                             const clang::ASTContext &ast);
+/// Whether the result of a function that `function` names or points to may
+/// point into its argument `index`: the parameter says `WEAVEC_LIFETIMEBOUND`,
+/// there or in the type of the pointer.
+[[nodiscard]] bool boundThrough(const clang::Expr &function, unsigned index);
+/// The same of a pointer that `declared` declares.
+[[nodiscard]] bool boundThrough(const clang::Decl *declared, unsigned index);
+/// Whether `type`, a parameter's, says `WEAVEC_ESCAPES` itself.
+[[nodiscard]] bool escapesAnywhere(clang::QualType type,
+                                   const clang::ASTContext &ast);
 
 /// The library table's row for a direct call.
 core::LibraryMatch rowOf(const clang::CallExpr &call);

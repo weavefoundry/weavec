@@ -790,6 +790,7 @@ Say what the function does with it:
 | The function | Write |
 | --- | --- |
 | Keeps the pointer | `T *WEAVEC_ESCAPES p` |
+| Keeps it in a `WEAVEC_BORROWED` field of another parameter's struct | `T *WEAVEC_KEPT_BY(s) p`, where `s` is that parameter |
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
 | Takes over the block and always stores it below another argument | `T *WEAVEC_OWNED WEAVEC_ESCAPES p` |
@@ -803,6 +804,17 @@ What the C library makes from the pointer is just as borrowed: the result of `st
 static const char *last;
 void remember(const char *WEAVEC_NULL_TERMINATED path) {
   last = strrchr(path, '.');
+}
+```
+
+A function that starts a lexer, a cursor or a reader keeps the text in its caller's struct. If a header declares it, it says so there. The caller may give it what it only borrows, for as long as it uses the struct:
+
+```c accepted
+struct lexer { const char *WEAVEC_BORROWED at; int line; };
+void lexer_init(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx) source);  /* lexer.h */
+void lexer_init(struct lexer *lx, const char *source) {
+  lx->at = source;
+  lx->line = 1;
 }
 ```
 
@@ -830,6 +842,28 @@ struct entry *table_find(struct table *t WEAVEC_LIFETIMEBOUND, int key);
 ```
 
 Without it, the error is at the `return` in the file that defines `table_find`, and `weavec fix` writes both places. A pointer that the struct only refers to needs nothing.
+
+### Functions given to a pointer
+
+A call through a function pointer sees only the pointer's type. So the type has to say what the function does with its parameters: that it keeps one, or that it returns a pointer into one. Otherwise a caller could pass a local, and the pointer that was kept would outlive it.
+
+```c rejected
+struct slot { int *at; };
+void slot_set(struct slot *s, int *WEAVEC_ESCAPES p) { s->at = p; }
+struct ops { void (*set)(struct slot *s, int *p); };
+const struct ops ops = {slot_set};
+```
+
+```c accepted
+struct slot { int *at; };
+void slot_set(struct slot *s, int *WEAVEC_ESCAPES p) { s->at = p; }
+char *skip(char *p WEAVEC_LIFETIMEBOUND) { return *p == ' ' ? p + 1 : p; }
+struct ops {
+  void (*set)(struct slot *s, int *WEAVEC_ESCAPES p);
+  char *(*skip)(char *p WEAVEC_LIFETIMEBOUND);
+};
+const struct ops ops = {slot_set, skip};
+```
 
 ### The address of a local
 
@@ -881,7 +915,7 @@ void listen(void) {
 
 You can give the address to a function of your own that keeps it. The local is then placed in memory that only ever holds its type, and later uses of the pointer are checked.
 
-**Fix:** `WEAVEC_ESCAPES` on every declaration (certain). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the field of a local struct in C, or on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
+**Fix:** `WEAVEC_ESCAPES`, or `WEAVEC_KEPT_BY` where that is all the function does, on every declaration (certain). The same in the type of a function pointer (likely). `WEAVEC_LIFETIMEBOUND` when every return gives the parameter (likely). `WEAVEC_BORROWED` on the field of a local struct in C, or on the member of a class of views: one that only holds plain values, or one whose objects are locals, as a guard's are (likely).
 
 ### In C++
 
@@ -938,6 +972,34 @@ Span numbers(const std::vector<long> &values) {
   return Span{values.data(), static_cast<long>(values.size())};
 }
 std::vector<int> defaults() { return {1, 2, 3}; }
+```
+
+#### A function that keeps its parameter
+
+A `std::function` has no place to say that what it calls keeps a parameter, so its callers could give it a local that is soon gone. Let the function keep a copy or an index, or take a function pointer whose type says `WEAVEC_ESCAPES`.
+
+```cpp rejected
+struct Sink { int written = 0; };
+struct Log {
+  std::vector<Sink *> sinks;
+  void attach(Sink *WEAVEC_ESCAPES sink) { sinks.push_back(sink); }
+};
+void each(const std::function<void(Sink *)> &f);
+void attach_all(Log &log) {
+  each([&log](Sink *WEAVEC_ESCAPES sink) { log.attach(sink); });
+}
+```
+
+```cpp accepted
+struct Sink { int written = 0; };
+struct Log {
+  std::vector<std::shared_ptr<Sink>> sinks;
+  void attach(std::shared_ptr<Sink> sink) { sinks.push_back(std::move(sink)); }
+};
+void each(const std::function<void(const std::shared_ptr<Sink> &)> &f);
+void attach_all(Log &log) {
+  each([&log](const std::shared_ptr<Sink> &sink) { log.attach(sink); });
+}
 ```
 
 #### A view beside what it points into

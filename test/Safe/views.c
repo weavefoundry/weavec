@@ -50,11 +50,12 @@ struct view of_owner(void) {
   free(copy);
   return v; // expected-error {{'v' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be returned [weavec-safe:escape]}} expected-error {{'v' points into what 'copy' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
 }
-// (What 'init' puts in it, the caller of 'init' does not know.)
+// (What 'init' puts in it is none of what it is given: it would say so,
+// WEAVEC_KEPT_BY: RFC 0069 §2.)
 struct view written(TEXT text) {
   struct view v = {text, 0};
   init(&v, "x");
-  return v; // expected-error {{'v' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be returned [weavec-safe:escape]}}
+  return v;
 }
 struct view copied(const struct view *v) {
   return *v; // expected-error {{'v' is borrowed for this call and cannot be returned [weavec-safe:escape]}}

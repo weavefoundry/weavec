@@ -465,6 +465,12 @@ struct Fixer {
           (aspect == "escapes" || aspect == "lifetimebound") &&
           proposed.contains(declaration.str() + "|owned"))
         continue;
+      // (What is kept in more than one place escapes.)
+      if (const auto [declaration, aspect] = llvm::StringRef(key).rsplit('|');
+          aspect.starts_with("kept_by") &&
+          proposed.contains(declaration.str() + "|escapes" +
+                            aspect.substr(aspect.find('#')).str()))
+        continue;
       std::map<std::string, const RuleFix *> facts;
       for (const RuleFix *fix : fixes)
         facts.emplace(fix->fact, fix);

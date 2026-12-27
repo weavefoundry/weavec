@@ -549,6 +549,14 @@ static bool mayOutlive(const ModuleContext &module, llvm::AllocaInst &alloca,
         // The callee writes its result there and keeps nothing.
         if (call->paramHasAttr(index, llvm::Attribute::StructRet))
           continue;
+        // RFC 0069 §4: kept, as the type of the pointer to the function says.
+        if (const llvm::MDNode *kept = call->getMetadata(KeepsMetadata);
+            kept != nullptr &&
+            llvm::any_of(kept->operands(), [&](const llvm::MDOperand &each) {
+              return llvm::mdconst::extract<llvm::ConstantInt>(each)
+                         ->getZExtValue() == index;
+            }))
+          return true;
         const FunctionBounds *table = calleeBounds(module, *call);
         // (What a library's function reads of its `...`, it does not keep.)
         if (index >= call->getFunctionType()->getNumParams() &&

@@ -161,6 +161,14 @@
  */
 #define WEAVEC_ESCAPES WEAVEC_TYPE_ANNOTATE_("weavec.escapes")
 /**
+ * RFC 0069. After the `*` of a parameter: the function keeps the pointer in a
+ * WEAVEC_BORROWED member of what the parameter `p` points to, and nowhere
+ * else (`void lexer_init(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx)
+ * text)`). A caller may give what it only borrows, and uses its struct while
+ * that is there.
+ */
+#define WEAVEC_KEPT_BY(p) WEAVEC_TYPE_ANNOTATE_("weavec.kept_by", #p)
+/**
  * After the `*` of a field's type: the field may hold a borrowed pointer
  * (a safe function's parameter) when its struct is a local variable; a
  * pointer loaded from it is borrowed.

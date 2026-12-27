@@ -1685,6 +1685,21 @@ struct FixPlanner::Impl {
     if (target == nullptr || isLibrary(*pattern(target)))
       return planned;
     subjects.push_back(key(target));
+    // RFC 0069 §4: what a function that it is given does with a parameter.
+    if (!want.annotation.empty()) {
+      const bool within = want.annotation == "kept_by";
+      const Fact said{.kind = want.annotation,
+                      .name = within ? std::to_string(want.depth) : "",
+                      .parameter = within ? static_cast<int>(want.depth) : -1,
+                      .signature = want.signature};
+      if (auto each = plan(target, said, "likely", said.str(),
+                           want.annotation == "lifetimebound"
+                               ? "a function it is given returns a pointer "
+                                 "into it"
+                               : "a function it is given keeps it"))
+        planned.push_back(std::move(*each));
+      return planned;
+    }
     // (RFC 0063 §5: `realloc` leaves the block where it fails.)
     const Fact fact{.kind = want.fact.empty() ? "owned" : "owned_if",
                     .name = want.fact,
@@ -1736,7 +1751,7 @@ struct FixPlanner::Impl {
   /// parameter or a result of a function; `arguments`, a fact's name in each.
   bool annotate(const clang::Decl *target, const Fact &fact, Insertions &out) {
     const auto name = [&](const clang::FunctionDecl *function) {
-      if (fact.parameter < 0)
+      if (fact.parameter < 0 || fact.signature)
         return fact.name;
       if (static_cast<unsigned>(fact.parameter) >= function->getNumParams())
         return std::string();
@@ -1744,7 +1759,7 @@ struct FixPlanner::Impl {
           ->getName()
           .str();
     };
-    const auto put = [&](clang::TypeLoc type, const std::string &argument) {
+    const auto put = [&](clang::TypeLoc type, std::string argument) {
       if (!fact.name.empty() && argument.empty())
         return false;
       if (fact.signature) {
@@ -1759,6 +1774,25 @@ struct FixPlanner::Impl {
           if (own == nullptr || own->getTypeSourceInfo() == nullptr)
             return false;
           type = own->getTypeSourceInfo()->getTypeLoc();
+          if (fact.kind == "lifetimebound")
+            return own->getName().empty()
+                       ? after(type.getEndLoc(), "p WEAVEC_LIFETIMEBOUND", out)
+                       : after(own->getLocation(), "WEAVEC_LIFETIMEBOUND", out,
+                               /*leading=*/true);
+          // (`void (*)(struct lexer *, const char *)`: the first gets a name.)
+          if (fact.kind == "kept_by") {
+            const clang::ParmVarDecl *keeper =
+                function.getParam(static_cast<unsigned>(fact.parameter));
+            if (keeper == nullptr || keeper->getTypeSourceInfo() == nullptr)
+              return false;
+            argument = keeper->getName().str();
+            if (argument.empty()) {
+              argument = "to";
+              if (!after(keeper->getTypeSourceInfo()->getTypeLoc().getEndLoc(),
+                         argument, out))
+                return false;
+            }
+          }
         }
       }
       const auto at = sigil(type, fact.depth);
@@ -1777,7 +1811,7 @@ struct FixPlanner::Impl {
             each->getParamDecl(parameter->getFunctionScopeIndex());
         if (own->getTypeSourceInfo() == nullptr)
           continue;
-        if (fact.kind == "lifetimebound") {
+        if (fact.kind == "lifetimebound" && !fact.signature) {
           // The attribute follows a parameter's name, and an array's
           // bound after it (`buf[N]`).
           clang::SourceLocation last = own->getLocation();
@@ -3986,6 +4020,18 @@ struct FixPlanner::Impl {
     }
     case Want::Kind::Escapes: {
       subject(want.declaration);
+      // RFC 0069 §3: in a member of the struct of another parameter.
+      if (want.into) {
+        const auto *keeper = llvm::cast<clang::ParmVarDecl>(want.subjects[0]);
+        if (auto each = plan(want.declaration,
+                             {.kind = "kept_by",
+                              .name = keeper->getName().str(),
+                              .parameter = static_cast<int>(
+                                  keeper->getFunctionScopeIndex())},
+                             "certain", "kept_by", ""))
+          planned.push_back(std::move(*each));
+        return planned;
+      }
       // RFC 0043 amendment 100: an owner that the callee keeps below another
       // argument, which the unit that defines it says.
       if (!want.rests.empty()) {
@@ -4431,10 +4477,8 @@ struct FixPlanner::Impl {
       // RFC 0048 §4: WEAVEC_ESCAPES on a parameter, or after the list.
       for (unsigned i = 0; i < from.getNumParams() && i < to.getNumParams();
            ++i)
-        if (hasAnnotation(annotationsOf(from.getParamDecl(i)->getType(), ast),
-                          EscapesAnnotation) &&
-            !hasAnnotation(annotationsOf(to.getParamDecl(i)->getType(), ast),
-                           EscapesAnnotation) &&
+        if (escapesAnywhere(from.getParamDecl(i)->getType(), ast) &&
+            !escapesAnywhere(to.getParamDecl(i)->getType(), ast) &&
             to.getParamDecl(i)->getTypeSourceInfo() != nullptr)
           if (const auto at =
                   sigil(to.getParamDecl(i)->getTypeSourceInfo()->getTypeLoc());

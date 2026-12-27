@@ -318,9 +318,9 @@ A function marked `WEAVEC_SAFE`, and every function of a unit compiled with `-fw
 
 `SafeCheck.cpp` has the rules about bounds and types. It also writes each pointer field's bound and kind (owner, reference or borrowed) where the passes and the ledger can read them.
 
-`checkOwnership` (`SafeOwnership.cpp`) has the rules about owners. It is one forward dataflow over Clang's control-flow graph of the function. For each owner the function names it knows whether it is null, holds a block, or was moved, in part or whole. For each borrow in a local, it knows the owner it points into. Of a struct that counts its owners (`SafeCounts.cpp`), an owner is one share of the block, and the dataflow knows how many shares the function has counted that no owner took yet.
+`checkOwnership` (`SafeOwnership.cpp`) has the rules about owners. It is one forward dataflow over Clang's control-flow graph of the function. For each owner the function names it knows whether it is null, holds a block, or was moved, in part or whole. For each borrow in a local, it knows the owner it points into. Of a struct that counts its owners (`SafeCounts.cpp`), an owner is one share of the block, and the dataflow knows how many shares the function has counted that no owner took yet. What a call keeps in a local struct (`WEAVEC_KEPT_BY`) makes the struct a borrow of it. A function's own pointers to functions have types that say what those keep and return, so a call through one is checked as a call by name is.
 
-Design: [RFC 0041](rfcs/0041-safe-c.md), [RFC 0042](rfcs/0042-typed-memory.md), [RFC 0043](rfcs/0043-ownership.md).
+Design: [RFC 0041](rfcs/0041-safe-c.md), [RFC 0042](rfcs/0042-typed-memory.md), [RFC 0043](rfcs/0043-ownership.md), [RFC 0069](rfcs/0069-kept-by-another-parameter.md).
 
 ### Threads in Safe C
 

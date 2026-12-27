@@ -2002,6 +2002,23 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
   rewrites.back().apply();
 }
 
+void TypeMarks::keeps(clang::CallExpr &call) {
+  if (call.getDirectCallee() != nullptr)
+    return;
+  for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+    clang::Expr *argument = call.getArg(i);
+    if (!argument->getType()->isPointerType() || !keptAt(call, i, ast) ||
+        !arrived.insert(argument).second)
+      continue;
+    rewrites.push_back({.node = nullptr,
+                        .original = argument,
+                        .replacement = this->call(KeepsMarker, argument, 0,
+                                                  argument->getExprLoc()),
+                        .slot = &*std::next(call.child_begin(), i + 1)});
+    rewrites.back().apply();
+  }
+}
+
 void TypeMarks::gives(clang::BinaryOperator &assign) {
   if (!giving.try_emplace(&assign, unit.given.size()).second)
     return;
@@ -2467,6 +2484,7 @@ public:
       for (clang::Expr *argument : call->arguments())
         marks.takes(argument);
       marks.fills(*call);
+      marks.keeps(*call);
     }
     if (movesElements(*call, ast))
       marks.moved(*call, &*std::next(call->child_begin()));

@@ -358,6 +358,8 @@ public:
   /// RFC 0043 amendment 169: marks each address of a pointer (`&p`) that
   /// `call` is given.
   void fills(clang::CallExpr &call);
+  /// RFC 0069 §4: marks what a call through a pointer may keep.
+  void keeps(clang::CallExpr &call);
   /// RFC 0058 amendment 23: `assign`'s value is marked; `given`, once the
   /// rules find that its place is an owner.
   void gives(clang::BinaryOperator &assign);
