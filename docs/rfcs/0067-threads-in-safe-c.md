@@ -634,6 +634,16 @@ following: two holes, then code that is correct and was rejected.
     `test/Safe/threads-kept-config.c`, `threads-nested-lock.c`,
     `threads-relocks.c`, `test/Driver/threads-opaque.c`,
     `test/Guards/main-only-global.c`.
+29. **Several views of one object, and views of `const`.** (2026-12-27) A search
+    program in Safe C gave each of its threads a struct with pointers to the
+    same queue, the same matcher and the same options. An object whose address
+    two locals had was shared for good, so that reading the queue after the join
+    was `thread-lent`. Each object now knows all the locals that have its
+    address, and is the function's again when none of them is lent. Lending a
+    struct that has only pointers to `const` to what it is given leaves these
+    objects readable while the thread runs; and a function that is given a
+    struct whose pointers all say `WEAVEC_BORROWED` keeps none of them. Test
+    `test/Safe/threads-several-views.c`.
 
 ## Measured gates
 

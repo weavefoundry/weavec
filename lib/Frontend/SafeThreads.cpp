@@ -629,9 +629,9 @@ struct State {
   /// The call that started the only thread of one of `own`; null: there may be
   /// more.
   std::map<const clang::VarDecl *, const clang::CallExpr *> shared;
-  /// Objects of the function whose address is only in another local of it
-  /// (`works[i].map = &map;`): they are shared while that one is lent.
-  std::map<const clang::VarDecl *, const clang::VarDecl *> heldBy;
+  /// Objects of the function whose address is only in other locals of it
+  /// (`works[i].map = &map;`): they are shared while one of those is lent.
+  std::map<const clang::VarDecl *, std::set<const clang::VarDecl *>> heldBy;
   std::map<const clang::VarDecl *, Behind> behind;
   std::vector<Lend> lends;
   /// The last value that each local pointer was given.
@@ -1166,8 +1166,16 @@ private:
                 const std::string &from, clang::QualType type,
                 const clang::FieldDecl *member, const clang::Expr *value) const;
   [[nodiscard]] std::vector<Link> leadsTo(const std::string &from);
-  [[nodiscard]] std::vector<std::pair<const clang::VarDecl *, std::string>>
-  aliasesOf(const std::string &key);
+  /// A name in the function that leads to some memory; `reads`: by way of a
+  /// pointer to `const`.
+  struct Alias {
+    const clang::VarDecl *root = nullptr;
+    std::string path;
+    bool reads = false;
+  };
+  [[nodiscard]] std::vector<Alias> aliasesOf(const std::string &key);
+  [[nodiscard]] bool onlyBorrows(clang::QualType holder,
+                                 unsigned depth = 0) const;
   [[nodiscard]] std::optional<SafeUnit::LentPart>
   partIn(const clang::FieldDecl &field) const;
   [[nodiscard]] bool isLentToo(const clang::VarDecl &lent,
@@ -1412,13 +1420,14 @@ bool Threads::meet(State &into, const State &from, bool first) {
     if (before.alone.contains(each))
       own.insert(each);
   into.own = std::move(own);
-  for (const auto &[variable, holder] : from.heldBy) {
-    const auto [at, added] = into.heldBy.try_emplace(variable, holder);
-    if (!added && at->second != holder) {
-      into.alone.erase(variable);
-      into.heldBy.erase(at);
-    }
-  }
+  // (Not one that is in more than locals on the other way.)
+  std::erase_if(into.heldBy, [&](const auto &each) {
+    return !from.heldBy.contains(each.first) &&
+           !from.alone.contains(each.first);
+  });
+  for (const auto &[variable, holders] : from.heldBy)
+    if (before.heldBy.contains(variable) || before.alone.contains(variable))
+      into.heldBy[variable].insert(holders.begin(), holders.end());
   for (const auto &[variable, by] : from.shared) {
     const auto [at, added] = into.shared.try_emplace(variable, by);
     if (!added && at->second != by)
@@ -2714,15 +2723,32 @@ void Threads::keep(State &state, const clang::Expr *pointer) {
   if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(object->root))
     facts.keeps[parameter] = true;
   const clang::VarDecl *holder = holderOf(pointer);
-  if (holder != nullptr && holder != object->root && isAlone(state, *object) &&
-      !state.heldBy.contains(object->root)) {
-    state.heldBy[object->root] = holder;
+  if (holder != nullptr && holder != object->root &&
+      (isAlone(state, *object) || state.heldBy.contains(object->root))) {
+    state.heldBy[object->root].insert(holder);
     return;
   }
-  if (const auto held = state.heldBy.find(object->root);
-      holder != nullptr && held != state.heldBy.end() && held->second == holder)
-    return;
   forgo(state, *object->root);
+}
+
+/// Each pointer in an object of type `holder` is declared WEAVEC_BORROWED: a
+/// function that is given the object keeps none of them.
+bool Threads::onlyBorrows(clang::QualType holder, unsigned depth) const {
+  while (const clang::ArrayType *array = ast.getAsArrayType(holder))
+    holder = array->getElementType();
+  if (holder->isPointerType())
+    return holder->isFunctionPointerType() ||
+           hasAnnotation(annotationsOf(holder, ast), BorrowedAnnotation);
+  const clang::RecordDecl *record = holder->getAsRecordDecl();
+  if (record == nullptr)
+    return true;
+  record = record->getDefinition();
+  return record != nullptr && !record->isUnion() && depth < 8 &&
+         llvm::all_of(
+             record->fields(),
+             [&](const clang::FieldDecl *field) {
+               return onlyBorrows(field->getType(), depth + 1);
+             });
 }
 
 /// More than this function has `variable`, or what it holds, from here on.
@@ -2734,7 +2760,7 @@ void Threads::forgo(State &state, const clang::VarDecl &variable) {
       loan.returns = false;
   state.heldBy.erase(&variable);
   for (auto it = state.heldBy.begin(); it != state.heldBy.end();) {
-    if (it->second != &variable) {
+    if (!it->second.contains(&variable)) {
       ++it;
       continue;
     }
@@ -2986,8 +3012,8 @@ void Threads::unlend(State &state,
   for (const clang::VarDecl *object : back)
     if (over(object))
       state.alone.insert(object);
-  for (const auto &[object, holder] : state.heldBy)
-    if (over(holder))
+  for (const auto &[object, holders] : state.heldBy)
+    if (over(object) && llvm::all_of(holders, over))
       state.alone.insert(object);
 }
 
@@ -3443,8 +3469,8 @@ void Threads::start(State &state, const clang::CallExpr &call,
     lend.slot = Slot::Current;
   if (shares)
     state.alone.erase(root);
-  for (const auto &[held, holder] : state.heldBy)
-    if (holder == root)
+  for (const auto &[held, holders] : state.heldBy)
+    if (holders.contains(root))
       state.alone.erase(held);
   const auto have = llvm::find_if(state.lends, [&](const Lend &each) {
     return each.by == &call && each.object == root && each.key.empty() &&
@@ -3672,21 +3698,24 @@ std::vector<Link> Threads::leadsTo(const std::string &from) {
 }
 
 /// The names in the function that lead to the memory at `key`, or into it.
-std::vector<std::pair<const clang::VarDecl *, std::string>>
-Threads::aliasesOf(const std::string &key) {
-  std::vector<std::pair<const clang::VarDecl *, std::string>> found = {
-      {nullptr, key}};
+std::vector<Threads::Alias> Threads::aliasesOf(const std::string &key) {
+  std::vector<Alias> found = {{.root = nullptr, .path = key}};
   for (std::size_t i = 0; i < found.size() && found.size() < 64; ++i) {
-    const std::string path = found[i].second;
+    const std::string path = found[i].path;
+    const bool reads = found[i].reads;
     for (const Link &link : linksOf()) {
       if (link.to.empty() || !related(link.to, path))
         continue;
       std::string alias = link.from;
       if (llvm::StringRef rest = path; rest.consume_front(link.to))
         alias += rest.str();
-      if (llvm::none_of(found,
-                        [&](const auto &each) { return each.second == alias; }))
-        found.emplace_back(link.holder, std::move(alias));
+      const bool onlyReads = reads || !link.writes;
+      if (llvm::none_of(found, [&](const Alias &each) {
+            return each.path == alias && each.reads == onlyReads;
+          }))
+        found.push_back({.root = link.holder,
+                         .path = std::move(alias),
+                         .reads = onlyReads});
     }
   }
   return found;
@@ -3812,7 +3841,7 @@ void Threads::lendParts(State &state, const Lend &whole,
           (other.bounded && lend.bounded) ||
           other.elsewhere.contains(target.root) ||
           llvm::none_of(aliasesOf(other.key), [&](const auto &alias) {
-            return related(alias.second, lend.key);
+            return related(alias.path, lend.key);
           }))
         continue;
       if (assumes(type, whole.by->getExprLoc()))
@@ -4006,11 +4035,13 @@ void Threads::touched(const State &state, const clang::DeclRefExpr &reference,
       if (isElsewhere(element, *around(&reference)))
         continue;
     }
-    for (const auto &[root, path] : aliasesOf(lend.key)) {
+    for (const auto &[root, path, reads] : aliasesOf(lend.key)) {
       if ((root == nullptr ? lend.object : root) != &variable)
         continue;
       const Touch how = touch(reference, path);
-      if (how == Touch::No || (lend.read && how == Touch::Reads))
+      // (A function that is given a struct with a pointer to `const` reads.)
+      if (how == Touch::No || (lend.read && (how == Touch::Reads ||
+                                             (how == Touch::Passed && reads))))
         continue;
       if (how == Touch::Passed && passesPart(reference, lend))
         continue;
@@ -4068,7 +4099,7 @@ bool Threads::passesPart(const clang::DeclRefExpr &reference,
       if (!link.to.empty() && within(link.from, from) &&
           llvm::any_of(aliases,
                        [&](const auto &alias) {
-                         return related(link.to, alias.second);
+                         return related(link.to, alias.path);
                        }) &&
           (link.member == nullptr || link.member->getParent() != record ||
            !partIn(*link.member)))
@@ -4111,7 +4142,7 @@ bool Threads::leadsThere(const Lend &lend, const clang::VarDecl &variable,
     if (link.root == &variable)
       return !lend.elsewhere.contains(&variable);
     return !link.to.empty() && llvm::any_of(aliases, [&](const auto &alias) {
-      return related(alias.second, link.to);
+      return related(alias.path, link.to);
     });
   });
 }
@@ -4207,9 +4238,10 @@ void Threads::call(State &state, const clang::CallExpr &call) {
     const clang::Expr *given = call.getArg(i);
     const std::vector<TypeAnnotation> says = annotationsOf(type, ast);
     const std::optional<Name> object = pointeeName(given);
-    // (The function may keep what is in it.)
+    // (The function may keep what is in it, unless it is borrowed there.)
     if (object && llvm::any_of(state.heldBy, [&](const auto &each) {
-          return each.second == object->root;
+          return each.second.contains(object->root) &&
+                 !onlyBorrows(object->root->getType());
         }))
       forgo(state, *object->root);
     const clang::FieldDecl *lock = kinds.lockOf(type->getPointeeType());
