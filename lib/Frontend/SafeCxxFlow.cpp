@@ -4730,8 +4730,8 @@ private:
                 (given.root.field == nullptr || loan.root.field == nullptr ||
                  given.root.field == loan.root.field) &&
                 !given.root.elsewhere(loan.root) &&
-                !(loan.root.beyond && !given.root.beyond &&
-                  changesOnlyItself(*other)) &&
+                (!loan.root.beyond || given.root.beyond ||
+                 !changesOnlyItself(*other)) &&
                 (loan.depth != 0 || loan.root.field != nullptr)) {
               Loan through = loan;
               through.root = {

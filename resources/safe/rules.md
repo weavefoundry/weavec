@@ -295,11 +295,57 @@ int rises(const int *WEAVEC_COUNTED_BY(n) a, size_t n) {
 }
 ```
 
+A block that the function allocates has as many elements as it asked for. The text below needs one more, for its NUL:
+
+```c rejected
+char *WEAVEC_OWNED copy(const char *WEAVEC_COUNTED_BY(n) s, size_t n) {
+  char *p = malloc(n);
+  if (p == NULL)
+    return NULL;
+  memcpy(p, s, n);
+  p[n] = 0;
+  return p;
+}
+```
+
+The same goes for calls: `strcpy(p, s)` after `p = malloc(strlen(s))` is an error.
+
 The rule finds only what is wrong each time. An index that is wrong for some inputs stops the program when it runs.
 
 ### In C++
 
-The same, for members and parameters with a declared count.
+The same, for members and parameters with a declared count, and for `std::vector`, `std::array`, `std::span` and `std::string_view`:
+
+```cpp rejected
+bool sorted(const std::vector<int> &v) {
+  bool yes = true;
+  for (std::size_t i = 0; i < v.size(); ++i)
+    if (v[i] > v[i + 1])
+      yes = false;
+  return yes;
+}
+```
+
+```cpp rejected
+long ways(int n) {
+  std::vector<long> steps(n);
+  steps[0] = steps[1] = 1;
+  for (int i = 2; i <= n; ++i)
+    steps[i] = steps[i - 1] + steps[i - 2];
+  return steps[n];
+}
+```
+
+```cpp accepted
+long ways(int n) {
+  std::vector<long> steps(n + 1, 1);
+  for (int i = 2; i <= n; ++i)
+    steps[i] = steps[i - 1] + steps[i - 2];
+  return steps[n];
+}
+```
+
+A pointer with a count:
 
 ```cpp rejected
 class Slice {

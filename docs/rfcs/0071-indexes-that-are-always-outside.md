@@ -43,15 +43,16 @@ sides of these comparisons in its hands.
 ## Soundness
 
 - **Bugs caught.** Accesses that are out of bounds each time they run, or in the
-  last turn of a loop that has any. All of them trap today.
+  first or the last turn of a loop that has any. All of them trap today.
 - **Bugs deliberately not caught.** Every index whose place depends on a value
-  that the rule does not follow: a copy of the count in a local, a narrowing
-  conversion, a `while` loop, a loop that may end early. The comparison when the
-  program runs stays for all accesses, reported or not, so nothing rests on the
-  rule.
+  that the rule does not follow: a copy of the count in a local, a conversion to
+  fewer than 32 bits, a loop that may end early. The comparison when the program
+  runs stays for all accesses, reported or not, so nothing rests on the rule.
 - **Accepted false traps.** None. Code that never runs may hold such an access;
   what constants switch off (`if (N > 4)`) is not looked at, and the rest is an
-  error that says the truth about the access.
+  error that says the truth about the access. A count of 2^32 or more that is
+  converted to an `int` may name an element after all; the rule takes the
+  conversion to keep the number, as its writer did.
 
 ## Detailed design
 
@@ -83,11 +84,13 @@ An array of one element at the end of a struct may run on, and is left alone.
 In C, reading through a pointer declared `WEAVEC_COUNTED_BY(0)`, an end, is the
 same error. (Safe C++ has `index-single` for it.)
 
-### 2. The last turn of a loop
+### 2. The first and the last turn of a loop
 
-In `for (…; i < E; i++)`, or with `<=`, the last turn has `i == E - 1`, or `E`.
-An access `p[i + k]` that each turn makes is then compared as in §1, with that
-value in the place of `i`. This needs
+In `for (…; i < E; i++)`, or with `<=`, the last turn has `i == E - 1`, or `E`;
+with `i--` and `>` or `>=` it is `E + 1`, or `E`. `while (i < E) { …; i++; }` is
+the same loop. The first turn of `for (i = E; …)` has `i == E`. An access
+`p[i + k]` that each turn makes is then compared as in §1, with that value in the
+place of `i`. This needs
 
 - that the body only reads `i`, and does not change the count or the pointer:
   for a member, no store to it and no call that is given something it could be
@@ -98,7 +101,27 @@ value in the place of `i`. This needs
   of an `if`).
 
 Where the loop has no turn at all, there is no access. This is the only case in
-which the error speaks of something that may not happen.
+which the error speaks of something that may not happen. (A loop that has none by
+its constants is left alone.)
+
+### 3. Blocks, containers and calls
+
+A local that is only ever `malloc(E)`, `calloc(E, sizeof(T))` or
+`malloc(E * sizeof(T))`, or a call of any function with Clang's `alloc_size`, has
+`E` elements where `E` reads only variables declared before it that the function
+does not change, members that nothing in the function changes, and `strlen` of a
+text that is only read.
+
+A container of the library whose table row has `counts(data, …)` has `v.size()`
+elements: `v[v.size()]` is an error, and `v[i + 1]` in a loop over all of them, if
+the body of the loop does not resize `v` and calls nothing that could. So is
+`v[n]` after `std::vector<T> v(n)`, if nothing in the function resizes `v`. A
+`std::string` has one element more, which is zero, and is left alone.
+
+A call of a function of the table always uses the bytes that its row says:
+`strcpy(p, s)` needs `strlen(s) + 1` of them. It is an error where the block has
+fewer, by the same comparison. Where both numbers are constants, Clang has a
+warning of its own.
 
 ## Annotation surface
 
@@ -113,6 +136,9 @@ vec.c:6:11: error: 'v->items[v->len++]' is always out of bounds: 'items' has 'v-
 vec.c:6:11: note: a bound says how many elements there is room for, not how many are in use: if 'items' has room for 'cap' of them, declare it 'WEAVEC_COUNTED_BY(cap)'
 sum.c:3:37: error: 'a[i]' is out of bounds in the last turn of its loop, which goes on while 'i <= n': 'a' has 'n' elements [weavec-safe:index-bound]
 sum.c:3:37: note: let the loop go on only while 'i < n'
+vec.cpp:4:18: error: 'v[i + 1]' is out of bounds in the last turn of its loop, which goes on while 'i < v.size()': 'v' has 'v.size()' elements [weavec-safe:index-bound]
+copy.c:6:3: error: 'strcpy' always writes past the end of 'p': 'p' has 'strlen(s)' elements [weavec-safe:index-bound]
+copy.c:6:3: note: a text ends with a NUL, which needs a byte too: make room for 'strlen(s) + 1'
 ```
 
 The note names another count when the struct has exactly one other integer
@@ -144,7 +170,8 @@ when the program runs, and warns of some constants.
 
 ## Measured gates
 
-- `test/Safe/index-bound.c`, `test/Safe/cxx-index-bound.cpp`.
+- `test/Safe/index-bound.c`, `index-bound-blocks.c`, `cxx-index-bound.cpp`,
+  `cxx-container-indexes.cpp`.
 - No error in the regression projects, the corpus or the documentation's
   accepted examples that is not a bug there.
 
@@ -154,4 +181,4 @@ None.
 
 ## Future work
 
-`while` loops, and a local that is a copy of the count.
+A local that is a copy of the count, and `std::deque`.

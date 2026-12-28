@@ -110,9 +110,13 @@ int b14(struct words *w) {
 // expected-error@+1 {{'w->w[w->bytes]' is always out of bounds: 'w' has 'w->bytes' bytes [weavec-safe:index-bound]}}
   return w->w[w->bytes];
 }
-// (A narrowing conversion is not followed.)
-void g18(struct vec *v) {
+// (A conversion to 32 bits is taken to keep the number; to fewer, not.)
+void b15(struct vec *v) {
+// expected-error@+1 {{'v->items[(int)v->len]' is always out of bounds: 'items' has 'v->len' elements [weavec-safe:index-bound]}}
   v->items[(int)v->len] = 1;
+}
+void g18(struct vec *v) {
+  v->items[(unsigned char)v->len] = 1;
 }
 
 int g1(int *WEAVEC_COUNTED_BY(n) a, size_t n) {

@@ -1619,10 +1619,11 @@ private:
               "a '" + name + "' is converted to a '" + to +
                   "', which owns more, and nothing tells a caller that a '" +
                   name + "' may be one",
-              "give '" + name + "' a virtual destructor, 'virtual ~" + name +
+              "take a '" + to + "'; or keep what differs in a member of '" +
+                  name + "' (a 'std::variant'); or give '" + name +
+                  "' a virtual destructor, 'virtual ~" + name +
                   "() = default;': callers then expect any class derived from "
-                  "it; or take a '" +
-                  to + "'");
+                  "it, and borrow less");
   }
 
   void castError(clang::SourceLocation at, const std::string &message,
