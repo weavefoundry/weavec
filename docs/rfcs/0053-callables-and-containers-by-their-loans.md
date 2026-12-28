@@ -2289,6 +2289,23 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      lambda's body says what it stores, and where; a member that is an object of
      the library and holds no view keeps none. Test:
      `test/Safe/cxx-lambda-given-views.cpp`.
+147. **A view of an object's own part, stored elsewhere.** A member function
+     that stored a view of what its object owns in what the object only refers
+     to (`sink->push_back(buf_);`, with `std::vector<std::string_view> *sink`)
+     was accepted, and so were its callers, whose types do not show that the
+     sink now depends on the object. That is `escape` now, in member functions,
+     destructors and constructors, in functions that are given the object, and
+     through lambdas and helpers. A view that the object itself only holds goes
+     on, as its caller answers for it, and so does one into a parameter of the
+     function, which the caller sees. Test:
+     `test/Safe/cxx-own-parts-kept-elsewhere.cpp`.
+148. **Callables in an object that a call runs.** A lambda that stores what it
+     is given in a captured local was followed where the function called it, or
+     passed it on, but not where it stands in a member of an object whose
+     function then runs it (`Emitter e{[&](std::string_view s) { last = s; }};
+     e.emit();`). Each call of a member function of such an object, and each
+     call that is given it, counts as a call that runs the lambda. Test:
+     `test/Safe/cxx-emitters-keep-views.cpp`.
 
 ## Measured gates
 

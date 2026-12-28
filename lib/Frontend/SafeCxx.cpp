@@ -4744,6 +4744,7 @@ private:
       return;
     }
     if (origin.kind == Kind::Local && parameter == nullptr &&
+        origin.variable != nullptr &&
         origin.variable->getTLSKind() == clang::VarDecl::TLS_None) {
       place(*origin.variable);
       return;

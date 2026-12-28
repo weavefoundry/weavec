@@ -3931,6 +3931,39 @@ public:
            (record->hasAttr<clang::PointerAttr>() || record->isLambda());
   }
 
+  /// Something of type `type` holds a view of a library class, itself or in a
+  /// part of it, and not only pointers, which are references in memory.
+  [[nodiscard]] static bool keepsViews(clang::QualType type,
+                                       unsigned depth = 0) {
+    if (depth > 8)
+      return true;
+    type = type.getNonReferenceType();
+    if (const auto *array = type->getAsArrayTypeUnsafe())
+      return keepsViews(array->getElementType(), depth + 1);
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return false;
+    if (pointerClass(type))
+      return !record->isLambda();
+    if (const auto *made =
+            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+        made != nullptr && isLibrary(*record))
+      return llvm::any_of(typeArguments(*made), [&](clang::QualType argument) {
+        return keepsViews(argument, depth + 1);
+      });
+    record = record->getDefinition();
+    return !isLibrary(*record) &&
+           (llvm::any_of(record->fields(),
+                         [&](const clang::FieldDecl *field) {
+                           return !field->getType()->isReferenceType() &&
+                                  keepsViews(field->getType(), depth + 1);
+                         }) ||
+            llvm::any_of(record->bases(),
+                         [&](const clang::CXXBaseSpecifier &base) {
+                           return keepsViews(base.getType(), depth + 1);
+                         }));
+  }
+
   /// A view that owns nothing itself (`std::string_view`, an iterator): a
   /// borrow taken through it points where it points.
   [[nodiscard]] bool pureView(clang::QualType type) {

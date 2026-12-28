@@ -7948,6 +7948,30 @@ private:
     return nullptr;
   }
 
+  /// `target` is in what the object that `loan` is of refers to, and in no
+  /// part of it.
+  [[nodiscard]] static bool onlyBeyond(const Value &target, const Loan &loan) {
+    bool beyond = false;
+    for (const Loan &place : target.loans)
+      if (place.root.kind == loan.root.kind &&
+          place.root.base == loan.root.base) {
+        if (!place.root.beyond)
+          return false;
+        beyond = true;
+      }
+    return beyond;
+  }
+  /// `loan` is of the object of the member function, or of a parameter's that
+  /// is given by reference: what outlives the call, as the caller knows.
+  [[nodiscard]] bool ownedByReceived(const Loan &loan) const {
+    if (loan.root.kind == RootKind::This)
+      return true;
+    const auto *parameter =
+        llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
+    return parameter != nullptr && ownLocal(*parameter) &&
+           CxxKinds::pointerLike(parameter->getType());
+  }
+
   /// §7: a view stored where it outlives the function's locals, or in the
   /// object it points into. `into`: the type of what it is stored in.
   /// `pointer`: it is stored as a plain pointer, which the rule of kept
@@ -8150,15 +8174,35 @@ private:
         return;
       }
       // What a function gives a lambda, no caller sees kept in a member of
-      // the object the lambda captured.
-      if (viewTarget && toThis && writtenAs != nullptr &&
-          parameter != nullptr && ownLocal(*parameter)) {
+      // the object the lambda captured, or in what that points to.
+      if (viewTarget && (toThis || target.loans.empty()) &&
+          writtenAs != nullptr && parameter != nullptr &&
+          ownLocal(*parameter)) {
         error(at, rule::Escape,
               where + " would keep a borrow of the parameter " +
                   nameOf(loan.root) + ", which is lent for the call only",
               at,
               "store a copy that owns its data, or an index; or let the "
               "lambda return it and store it outside");
+        return;
+      }
+      // Amendment 147: what an object owns, in what the same object refers to:
+      // no caller sees that the one keeps the other.
+      // (Through a pointer in memory, it is not known where.)
+      if (!pointer && !loan.root.beyond && ownedByReceived(loan) &&
+          ((target.loans.empty() && writtenAs == nullptr) ||
+           onlyBeyond(target, loan) ||
+           // (Nor of an object that is only made.)
+           (loan.root.kind == RootKind::This && intoParameter(nullptr) &&
+            llvm::isa<clang::CXXConstructorDecl>(&function))) &&
+          (into.isNull() || kinds.keepsViews(into))) {
+        error(at, rule::Escape,
+              where + " would keep a borrow of " + nameOf(loan.root) +
+                  ", which the same object owns and callers do not see kept",
+              at,
+              "store a copy that owns its data; or take what keeps it as a "
+              "parameter of its own ('std::vector<std::string_view> &out'), "
+              "so that callers see that it borrows from the object");
         return;
       }
       // In the function's own view member, any parameter it borrowed; in
@@ -15875,6 +15919,8 @@ private:
     bool self = false;
     /// It is stored in what `into`, a pointer, points to (`p->text = s`).
     bool pointed = false;
+    /// It is stored in what `member`, a pointer, points to.
+    bool beyond = false;
     /// The type of the part of it that is stored in (`node->text`).
     clang::QualType leaf;
     /// The variables of the enclosing function, and the members of `*this`
@@ -16040,8 +16086,10 @@ private:
                    unsigned depth = 0) {
     if (statement == nullptr || depth > 4)
       return;
+    // `called`: `into` is the object of a call, which a pointer points to.
     const auto note = [&](const clang::Expr *into,
-                          llvm::ArrayRef<const clang::Expr *> from) {
+                          llvm::ArrayRef<const clang::Expr *> from,
+                          bool called = false) {
       // (What the lambda is given by a parameter, through locals of the body.)
       const StoredPlace place = storedPlace(into);
       const bool out = place.out;
@@ -16049,7 +16097,10 @@ private:
       if (place.variable != nullptr)
         changed.variables.insert(place.variable->getCanonicalDecl());
       into = strip(into)->IgnoreParenImpCasts();
-      const clang::QualType leaf = llvm::isa<clang::CXXThisExpr>(into)
+      const bool beyond = called && place.self &&
+                          into->getType()->isPointerType() &&
+                          !llvm::isa<clang::CXXThisExpr>(into);
+      const clang::QualType leaf = beyond || llvm::isa<clang::CXXThisExpr>(into)
                                        ? into->getType()->getPointeeType()
                                        : into->getType();
       const bool part = llvm::isa<clang::MemberExpr>(into);
@@ -16122,13 +16173,16 @@ private:
         ViewStored stored;
         stored.member = member;
         stored.self = true;
+        stored.beyond = beyond;
         stored.leaf = leaf;
         llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
         for (const clang::Expr *source : from)
           storedFrom(source, stored, seen);
         stored.given = false;
-        stored.members.clear();
-        if (!stored.from.empty())
+        // (What is stored in the object itself, the body's own rules see.)
+        if (!beyond)
+          stored.members.clear();
+        if (!stored.from.empty() || !stored.members.empty())
           found.push_back(std::move(stored));
       }
     };
@@ -16150,7 +16204,7 @@ private:
       if (call.object != nullptr &&
           (changing(call) ||
            (observed != nullptr && kinds.writesThrough(objectType(call)))))
-        note(call.object, kept);
+        note(call.object, kept, /*called=*/true);
       if (call.object != nullptr) {
         given.push_back(call.object);
         const std::optional<MemberFacts> facts = factsOf(call);
@@ -16506,7 +16560,10 @@ private:
     // (Only a call of the lambda itself is known to run it.)
     llvm::SmallPtrSet<const clang::Stmt *, 4> always;
     const auto bodies = bodiesOf(lambda);
-    if (bodies.size() == 1 && callable != nullptr && callable == call.object)
+    // (`emitter.run()`, whose member the lambda is, is no call of it.)
+    const bool itself = callable != nullptr && callable == call.object &&
+                        CxxKinds::anyCallable(objectType(call));
+    if (bodies.size() == 1 && itself)
       assignsAlways(bodies.front(), always);
     for (const clang::Stmt *instance : bodies)
       viewsStored(instance, all, always);
@@ -16520,7 +16577,7 @@ private:
       given.push_back(call.object);
     // A function of the program the lambda is passed to may give it a view of
     // a local of its own; one of the library gives it what it was given.
-    const bool passed = callable != nullptr && callable != call.object &&
+    const bool passed = callable != nullptr && !itself &&
                         (call.callee == nullptr || !isLibrary(*call.callee) ||
                          handsTemporaries(call, callable, lambda));
     for (const ViewStored &each : all) {
@@ -16607,8 +16664,9 @@ private:
       }
       if (each.into == nullptr) {
         Value self;
-        self.add({.root = {.kind = RootKind::This, .field = each.member},
-                  .depth = 0});
+        if (!each.beyond)
+          self.add({.root = {.kind = RootKind::This, .field = each.member},
+                    .depth = 0});
         if (!onlyPolymorphic(into) && !keepsCallables(into))
           storedOutside(self, value, call.at,
                         each.member == nullptr
@@ -19227,6 +19285,37 @@ private:
   }
   std::set<std::pair<Place, unsigned>> reportedMoves;
 
+  /// An object of a class of the program with a lambda in it, which its type
+  /// names (`template <class F> struct Walker { F visit; };`).
+  [[nodiscard]] static bool holdsLambda(clang::QualType type,
+                                        unsigned depth = 0) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || depth > 4 || isLibrary(*record) ||
+        record->isLambda() || !record->hasDefinition())
+      return false;
+    return llvm::any_of(
+        record->getDefinition()->fields(), [&](const clang::FieldDecl *field) {
+          const clang::QualType part = field->getType().getNonReferenceType();
+          return CxxKinds::anyLambda(part) || holdsLambda(part, depth + 1);
+        });
+  }
+
+  /// The lambdas that an object made from `made` may hold.
+  void keepMade(const clang::Stmt *made,
+                llvm::SmallVectorImpl<const clang::LambdaExpr *> &lambdas) {
+    if (made == nullptr)
+      return;
+    if (const auto *part = llvm::dyn_cast<clang::Expr>(made);
+        part != nullptr && CxxKinds::anyLambda(part->getType())) {
+      if (const clang::LambdaExpr *lambda = lambdaOf(part);
+          lambda != nullptr && !llvm::is_contained(lambdas, lambda))
+        lambdas.push_back(lambda);
+      return;
+    }
+    for (const clang::Stmt *child : made->children())
+      keepMade(child, lambdas);
+  }
+
   void declare(Flow &flow, const clang::VarDecl &variable) {
     const clang::VarDecl *canonical = variable.getCanonicalDecl();
     unmove(flow, {canonical, nullptr});
@@ -19264,6 +19353,8 @@ private:
         if (!llvm::is_contained(keptLambdas[canonical], lambda))
           keptLambdas[canonical].push_back(lambda);
     // (One that is given something else later may still hold it.)
+    if (holdsLambda(variable.getType()))
+      keepMade(variable.getInit(), keptLambdas[canonical]);
     if (erasesOne(variable.getType()) && !variable.getType()->isReferenceType())
       for (const clang::LambdaExpr *lambda : givenOf(variable).lambdas)
         if (!llvm::is_contained(keptLambdas[canonical], lambda))
