@@ -59,6 +59,7 @@ weavec_add_library(
           SafeCounts.cpp
           SafeDivided.cpp
           SafeEnds.cpp
+          SafeIndexes.cpp
           SafeInherit.cpp
           SafePaths.cpp
           SafeRefills.cpp

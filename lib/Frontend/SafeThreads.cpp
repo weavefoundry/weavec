@@ -1965,11 +1965,9 @@ void Threads::run() {
   };
   if (tests.find(*cfg))
     paths = &tests;
-  if (!solve()) {
-    if (!tests.onlyFlags() || !solve()) {
-      paths = nullptr;
-      solve();
-    }
+  if (!solve() && (!tests.onlyFlags() || !solve())) {
+    paths = nullptr;
+    solve();
   }
   emit = true;
   for (const clang::CFGBlock *block : llvm::reverse(*cfg)) {

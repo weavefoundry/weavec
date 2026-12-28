@@ -37,7 +37,7 @@ Write modern C++ (C++20 or later) in which values own things and references are 
 
 Write C11 or later, `#include <weavec.h>`, and declare what the compiler cannot see. Each annotation goes after the `*`. Write it once, on the first declaration (the one in the header): the definition may leave it out.
 
-- `WEAVEC_COUNTED_BY(n)`: the pointer reaches `n` elements, where `n` is another parameter, a field beside it, or a constant. `WEAVEC_SIZED_BY(n)` counts bytes.
+- `WEAVEC_COUNTED_BY(n)`: the pointer reaches `n` elements, where `n` is another parameter, a field beside it, or a constant. `WEAVEC_SIZED_BY(n)` counts bytes. For a vector, `n` is its capacity, not its length: `items[len++] = x` is outside of `WEAVEC_COUNTED_BY(len)`.
 - `WEAVEC_NULL_TERMINATED`: a string, for reading. A buffer you write is not one: give it its size, or no annotation. A parameter that may be null is `WEAVEC_NULL_TERMINATED_OR_NULL`.
 - `WEAVEC_OWNED`: whoever has the pointer must release it once. Put it on a field, a result or a parameter that takes the block. `malloc` returns an owner and `free` takes one, and so does a function you write that says `WEAVEC_OWNED`.
 - `WEAVEC_OWNED_IF(return == 0)`, on a parameter: the function takes the block only with these results, and the caller keeps it with the others: `int list_add(struct list *l, struct item *WEAVEC_OWNED_IF(return == 0) it)`. On what a parameter points to, `int read_all(FILE *f, char *WEAVEC_OWNED_IF(return == 0) *out)`, it says when there is a block in `*out`. On a struct that the function fills in, `int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p)`, it says when there is anything to release in it. The condition compares `return` with zero, or is `return` or `!return`. The caller tests the result.

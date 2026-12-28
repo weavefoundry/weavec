@@ -12,6 +12,7 @@ export const ruleGroups = [
         'C, C++',
         'Index a pointer only when the compiler knows what it points to.',
       ),
+      rule('index-bound', 'C, C++', 'An index stays below the bound that is declared.'),
       rule('call-args', 'C, C++', 'An argument reaches as far as the parameter says it does.'),
       rule('counted-pair', 'C, C++', 'A pointer and its count change together.'),
       rule('field-address', 'C, C++', 'The address of a pointer field stays in the function.'),

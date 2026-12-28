@@ -243,6 +243,84 @@ unsigned digits(const char *WEAVEC_ENDED_BY(end) p, const char *end) {
 
 Design: [RFC 0056](/rfcs/0056-bounds-without-declarations/).
 
+## index-bound
+
+An index stays below the bound that the pointer's declaration states. The program compares each index when it runs. Where the code shows that an index is never below, the compiler says so.
+
+```c rejected
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len, cap;
+};
+void push(struct vec *v, int x) {
+  if (v->len < v->cap)
+    v->items[v->len++] = x;
+}
+```
+
+A bound says how many elements there is room for, not how many are in use:
+
+```c accepted
+struct vec {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  size_t len, cap;
+};
+void push(struct vec *v, int x) {
+  if (v->len < v->cap)
+    v->items[v->len++] = x;
+}
+```
+
+If a text has a NUL after its last character, the count includes the NUL.
+
+A loop's last turn counts too:
+
+```c rejected
+int rises(const int *WEAVEC_COUNTED_BY(n) a, size_t n) {
+  int up = 0;
+  for (size_t i = 0; i < n; i++)
+    if (a[i] < a[i + 1])
+      up++;
+  return up;
+}
+```
+
+```c accepted
+int rises(const int *WEAVEC_COUNTED_BY(n) a, size_t n) {
+  int up = 0;
+  for (size_t i = 0; i + 1 < n; i++)
+    if (a[i] < a[i + 1])
+      up++;
+  return up;
+}
+```
+
+The rule finds only what is wrong each time. An index that is wrong for some inputs stops the program when it runs.
+
+### In C++
+
+The same, for members and parameters with a declared count.
+
+```cpp rejected
+class Slice {
+public:
+  char last() const { return data_[size_]; }
+private:
+  const char *WEAVEC_COUNTED_BY(size_) data_ = nullptr;
+  std::size_t size_ = 0;
+};
+```
+
+```cpp accepted
+class Slice {
+public:
+  char last() const { return data_[size_ - 1]; }
+private:
+  const char *WEAVEC_COUNTED_BY(size_) data_ = nullptr;
+  std::size_t size_ = 0;
+};
+```
+
 ## int-to-pointer
 
 An integer does not become a pointer. The exceptions are a constant null, and an integer that is only compared with a pointer, as in `mmap(…) == MAP_FAILED`. In C, a thread may also be given a number, or return one, where the other side [only reads it as a number](/guides/safe-c/threads/#take-what-a-thread-returns).

@@ -2762,6 +2762,7 @@ public:
     // RFC 0051 §4: what the function may not assert, in both languages.
     checkUndefined(ast, function, report, fixes);
     checkVariadic(ast, function, unit, report);
+    checkIndexes(ast, function, report);
   }
 
   /// RFC 0041, amendment 24: the borrowed parameters the function's results

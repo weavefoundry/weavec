@@ -186,6 +186,8 @@ struct CountSet {
 /// one (a call, `i++`).
 [[nodiscard]] std::optional<std::string>
 spelledPlace(const clang::Expr *expression);
+/// The same of a variable.
+[[nodiscard]] std::string spelledVariable(const clang::ValueDecl &variable);
 
 /// `s->ready.first`, which a macro spells `(&s->ready)->first`, for a message;
 /// empty for what is no path of members from a variable.
@@ -379,6 +381,12 @@ void wantFormat(const clang::FunctionDecl &callee, const std::string &attribute,
 void checkVariadic(
     clang::ASTContext &ast, const clang::FunctionDecl &function,
     const SafeUnit &unit,
+    const std::function<void(clang::SourceLocation, llvm::StringRef,
+                             llvm::StringRef, llvm::StringRef)> &report);
+/// RFC 0071 (SafeIndexes.cpp): `index-bound`, for the accesses in the body of
+/// a safe function that a declared bound says are always outside.
+void checkIndexes(
+    clang::ASTContext &ast, const clang::FunctionDecl &function,
     const std::function<void(clang::SourceLocation, llvm::StringRef,
                              llvm::StringRef, llvm::StringRef)> &report);
 /// RFC 0041 amendment 29: `variadic` for a function that reads arguments by a

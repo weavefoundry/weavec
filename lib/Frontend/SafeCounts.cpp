@@ -340,17 +340,21 @@ std::string spelledOut(const clang::Expr *expression) {
              member->getMemberDecl()->getName().str());
 }
 
+std::string spelledVariable(const clang::ValueDecl &variable) {
+  return cat(variable.getName().str(), "@",
+             std::to_string(
+                 variable.getCanonicalDecl()->getLocation().getRawEncoding()));
+}
+
 std::optional<std::string> spelledPlace(const clang::Expr *expression) {
   const clang::Expr *e = expression->IgnoreParenCasts();
   if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
     if (!llvm::isa<clang::VarDecl>(named->getDecl()))
       return std::nullopt;
-    return cat(named->getDecl()->getName().str(), "@",
-               std::to_string(named->getDecl()
-                                  ->getCanonicalDecl()
-                                  ->getLocation()
-                                  .getRawEncoding()));
+    return spelledVariable(*named->getDecl());
   }
+  if (llvm::isa<clang::CXXThisExpr>(e))
+    return "this";
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
     std::optional<std::string> base = spelledPlace(member->getBase());
     if (base)

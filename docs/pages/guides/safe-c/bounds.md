@@ -65,6 +65,14 @@ int samples_add(struct samples *s, float value) {
 
 The two belong together, so change them in adjacent statements. The compiler checks that the new pointer covers the new count, once, there. After that, `s->data[i]` costs one comparison with `s->capacity`.
 
+The bound is `capacity`, not `length`. With `WEAVEC_COUNTED_BY(length)`, `s->data[s->length++]` would be one past the end each time. The compiler finds such an index, and a loop whose last turn goes too far.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not find it when it compiles. The program stops when it runs.
+
+<!-- /since -->
+
 ```c rejected counted-pair
 struct samples {
   float *WEAVEC_COUNTED_BY(capacity) data;
@@ -186,6 +194,7 @@ Most pointers point to a single object, and need nothing: `struct session *s`. F
 
 ## Going further
 
+- [index-bound](/reference/rules/index-bound/), for an index that is always out of bounds.
 - [index-single](/reference/rules/index-single/) and [call-args](/reference/rules/call-args/), for what cannot be indexed or passed on.
 - [All of `weavec.h`](/reference/annotations/).
 - [What a bound promises](/reference/specification/#safe-functions), precisely.
