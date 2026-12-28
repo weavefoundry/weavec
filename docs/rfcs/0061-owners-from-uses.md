@@ -634,6 +634,24 @@ written by hand.
     compares it with null, only for the link of a list. The result of a function
     is the owner, and not a `WEAVEC_BORROWED` member that the block was also
     stored in. Test `test/Driver/safe-fix-not-owners.c`.
+50. **A comparison of a number stays.** For an owner that is null in one branch
+    of a test, the fixer writes the test of the owner itself, where the
+    condition was of a number that counts a list's nodes. It took any number
+    that the function changes for such a count, and wrote `d == NULL` for `left
+    == 0`, where `left` was a length: the program did something else. A count
+    starts from a constant and is changed by steps; every other number's test
+    stays.
+51. **Tags that were just stored.** What the fixer writes in `WEAVEC_WHEN` came
+    from the tests around a member's uses. A use after `n->kind = KIND_ITEM;` in
+    the same block says a tag too: the member is then of both kinds, where it
+    was of the tested one before and the program stopped at the other.
+52. **Releases by the program's own functions.** Before a store over an owner,
+    and where a local is lost, the fixer wrote `free(p->text)`, also in a
+    program that releases that member with an allocator of its own. It writes
+    what the program does there now: a wrapper of one parameter (`xfree`) is
+    called; for a release through a pointer or with more arguments nothing is
+    written, and the note shows the program's own call. Test for 50 to 52:
+    `test/Driver/safe-fix-evidence.c`.
 
 ## Measured gates
 

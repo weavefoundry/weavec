@@ -269,3 +269,9 @@ the table says of the library's functions only.
    between, its negation (`return !ok;`), a comparison, or a `?:` that asks for
    it (`return status ? -1 : 0;`). Arithmetic says nothing: `return -status;`
    stays an error. Test `test/Safe/ownership-result-paths.c`.
+8. **Returns before anything took the block.** `if (p->full) return 0;` ahead of
+   the statements that store the parameter was asked for what they put below it,
+   since the parameter's copies were taken together for the whole function: an
+   error at a return that has done nothing. A return that stands before the
+   first copy of the parameter, outside loops, is asked only for what the
+   function did until there. Test `test/Safe/ownership-result-early.c`.

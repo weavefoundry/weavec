@@ -27,6 +27,6 @@ struct unknown {
   int *WEAVEC_OWNED WEAVEC_COUNTED_BY(NOWHERE) at;
 };
 int last(const struct buffer *b) { return b->at[BLOCK - 1]; }
-int over(const struct buffer *b) { return b->at[BLOCK]; }
-int row(const int *WEAVEC_COUNTED_BY(ROWS) rows) { return rows[ROWS]; }
+int over(const struct buffer *b) { return b->at[BLOCK]; } // expected-error {{'b->at[BLOCK]' is always out of bounds: 'at' has BLOCK elements [weavec-safe:index-bound]}}
+int row(const int *WEAVEC_COUNTED_BY(ROWS) rows) { return rows[ROWS]; } // expected-error {{'rows[ROWS]' is always out of bounds: 'rows' has ROWS elements [weavec-safe:index-bound]}}
 int member(const struct shadowed *s) { return s->at[99]; }

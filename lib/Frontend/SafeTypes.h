@@ -385,6 +385,10 @@ public:
   /// a tagged union and its tag.
   void lends(clang::Stmt **slot);
   void whole(clang::Stmt **slot, std::uint64_t size);
+  /// Amendment 50: the uses of the locals of `function` that name members of
+  /// tagged unions, which compare the tag again.
+  void memberNames(clang::FunctionDecl &function,
+                   const llvm::DenseSet<const clang::VarDecl *> &locals);
   /// The mark on the function that `call` calls.
   void around(clang::CallExpr &call, std::uint64_t index);
 

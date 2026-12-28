@@ -211,6 +211,11 @@ calls it and says so itself; the body of the template is then checked with that.
    `escape`: the caller sees that `src` is kept, and not what it holds; the note
    says to take it by value. Tests `test/Safe/kept-by-value.c`,
    `test/Guards/kept-by-value.c`, `test/Driver/safe-fix-kept-by-value.c`.
+2. **A struct that is made of a parameter's members.** `struct chunk c =
+   {in.data + at, n}; *out = c;` was `escape`, where `out->data = in.data + at;
+   out->len = n;` was accepted: a struct stored as a whole is what its
+   initializer gave it, if nothing else may have filled it. Test
+   `test/Safe/kept-by-whole-struct.c`.
 
 ## Measured gates
 

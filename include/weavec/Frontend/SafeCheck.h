@@ -448,6 +448,9 @@ class DividedMemory;
 /// The unit's table (§8), filled at the end of the unit, before the guard
 /// passes run.
 struct SafeUnit {
+  /// The number that a macro or an enumerator of the unit stands for, while
+  /// the rules run.
+  std::function<std::optional<std::uint64_t>(llvm::StringRef)> constantNamed;
   /// By the function's symbol.
   llvm::StringMap<FunctionBounds> functions;
   /// `-fweavec-safe-checks=full` (§7): safe functions keep their guards.

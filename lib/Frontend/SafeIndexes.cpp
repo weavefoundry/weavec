@@ -42,6 +42,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -63,6 +64,8 @@ static std::string cat(const Parts &...parts) {
 
 using IndexReport = std::function<void(clang::SourceLocation, llvm::StringRef,
                                        llvm::StringRef, llvm::StringRef)>;
+using ConstantNamed =
+    std::function<std::optional<std::uint64_t>(llvm::StringRef)>;
 
 namespace {
 
@@ -286,8 +289,9 @@ class IndexRules : public clang::RecursiveASTVisitor<IndexRules> {
 
 public:
   IndexRules(clang::ASTContext &ast, const clang::FunctionDecl &function,
-             const IndexReport &report)
-      : ast(ast), function(function), report(report) {}
+             const ConstantNamed &constantNamed, const IndexReport &report)
+      : ast(ast), function(function), constantNamed(constantNamed),
+        report(report) {}
 
   void run() {
     clang::Stmt *body = function.getBody();
@@ -379,6 +383,7 @@ public:
 private:
   clang::ASTContext &ast;
   const clang::FunctionDecl &function;
+  const ConstantNamed &constantNamed;
   const IndexReport &report;
   /// The variables that hold what they were given, and what else the function
   /// does.
@@ -798,6 +803,26 @@ private:
   }
   llvm::DenseMap<const clang::VarDecl *, std::optional<Extent>> counts;
 
+  /// Whether `name`, in the bound of `field` or of `variable`, is a member of
+  /// that struct, or a parameter or a variable declared beside it.
+  [[nodiscard]] bool namedBeside(llvm::StringRef name,
+                                 const clang::FieldDecl *field,
+                                 const clang::VarDecl *variable) const {
+    const auto isNamed = [&](const clang::NamedDecl *each) {
+      return each->getName() == name;
+    };
+    if (field != nullptr)
+      return llvm::any_of(field->getParent()->fields(), isNamed);
+    if (llvm::isa_and_nonnull<clang::ParmVarDecl>(variable))
+      return llvm::any_of(function.parameters(), isNamed);
+    return variable != nullptr &&
+           llvm::any_of(variable->getDeclContext()->getRedeclContext()->lookup(
+                            &ast.Idents.get(name)),
+                        [](const clang::NamedDecl *each) {
+                          return llvm::isa<clang::VarDecl>(each);
+                        });
+  }
+
   /// The parameter or global `name`, whose value the bound of `of` is.
   [[nodiscard]] const clang::VarDecl *counted(const clang::VarDecl &of,
                                               llvm::StringRef name) const {
@@ -862,8 +887,22 @@ private:
                     .declared = declared,
                     .name = {},
                     .text = annotation.argument};
+      const auto *field = llvm::dyn_cast<clang::FieldDecl>(declared);
+      const clang::VarDecl *count =
+          variable == nullptr ? nullptr
+                              : counted(*variable, annotation.argument);
       std::uint32_t constant = 0;
-      if (!llvm::StringRef(annotation.argument).getAsInteger(0, constant)) {
+      bool number =
+          !llvm::StringRef(annotation.argument).getAsInteger(0, constant);
+      // (`WEAVEC_COUNTED_BY(SIZE)`: what no member or variable is named.)
+      if (!number && !namedBeside(annotation.argument, field, variable))
+        if (const std::optional<std::uint64_t> value =
+                constantNamed(annotation.argument);
+            value && *value <= std::numeric_limits<std::int32_t>::max()) {
+          constant = static_cast<std::uint32_t>(*value);
+          number = true;
+        }
+      if (number) {
         // (A parameter that was stepped is not at its start.)
         if (variable != nullptr && !variable->isFileVarDecl() &&
             (!llvm::isa<clang::ParmVarDecl>(variable) ||
@@ -874,7 +913,6 @@ private:
         return extent;
       }
       if (member != nullptr) {
-        const auto *field = llvm::dyn_cast<clang::FieldDecl>(declared);
         std::optional<std::string> object = spelledPlace(member->getBase());
         if (field == nullptr || !object ||
             llvm::none_of(field->getParent()->fields(),
@@ -887,9 +925,6 @@ private:
         extent.text = cat(spelledObject(*member), annotation.argument);
         return extent;
       }
-      const clang::VarDecl *count =
-          variable == nullptr ? nullptr
-                              : counted(*variable, annotation.argument);
       if (count == nullptr)
         return std::nullopt;
       extent.count.place = spelledVariable(*count);
@@ -1439,8 +1474,9 @@ private:
 } // namespace
 
 void checkIndexes(clang::ASTContext &ast, const clang::FunctionDecl &function,
+                  const ConstantNamed &constantNamed,
                   const IndexReport &report) {
-  IndexRules(ast, function, report).run();
+  IndexRules(ast, function, constantNamed, report).run();
 }
 
 } // namespace weavec::frontend

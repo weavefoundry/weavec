@@ -168,6 +168,15 @@ Rust rejects a constant index into an array (`unconditional_panic`) and says
 nothing of a slice's length. Clang's `-fbounds-safety` leaves these to the check
 when the program runs, and warns of some constants.
 
+## Implementation amendments
+
+1. **Counts that are constants with a name.** `WEAVEC_COUNTED_BY(SLOTS)`, with an
+   enumerator or a macro whose value is a constant expression, was read as the
+   name of a count that nobody declares, and no index was compared with it. Its
+   value is the bound now (RFC 0041, amendments 38 and 39), unless a member of
+   the struct, a parameter or a variable beside it has the name. The error gives
+   the name and the number. Test `test/Safe/bounds-by-macros.c`.
+
 ## Measured gates
 
 - `test/Safe/index-bound.c`, `index-bound-blocks.c`, `cxx-index-bound.cpp`,

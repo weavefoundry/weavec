@@ -1260,9 +1260,13 @@ struct FixPlanner::Impl {
         stray(index, before, at, found);
       }
       found.written = found.written || writes(function, subscript);
-      // (`data[4] != 0` looks at a byte of a record.)
+      // (`data[4] != 0` looks at a byte of a record, and `colors[x] != 0` at a
+      // number.)
       if (pure && !subscript->getIdx()->isIntegerConstantExpr(ast) &&
-          testsZero(function, subscript))
+          testsZero(function, subscript) &&
+          (clang::ASTContext::hasSameUnqualifiedType(subscript->getType(),
+                                                     ast.CharTy) ||
+           loopsToZero(function, subscript)))
         found.clues.push_back(
             {.fact = {.kind = "null_terminated", .name = "", .parameter = -1},
              .why = "a byte of it is tested against zero at line " +
@@ -1665,21 +1669,33 @@ struct FixPlanner::Impl {
   }
 
   /// The integer parameter after `pointer` that the function's body compares
-  /// with a constant.
+  /// with a constant; or the one before it, if that comes after no other
+  /// pointer: `int argc, char **argv`.
   static const clang::ParmVarDecl *
   lengthBeside(const clang::ParmVarDecl &pointer) {
     const auto *function =
         llvm::dyn_cast<clang::FunctionDecl>(pointer.getDeclContext());
     function = function == nullptr ? nullptr : function->getDefinition();
-    const unsigned next = pointer.getFunctionScopeIndex() + 1;
-    if (function == nullptr || next >= function->getNumParams())
+    const unsigned at = pointer.getFunctionScopeIndex();
+    if (function == nullptr || at >= function->getNumParams())
       return nullptr;
-    const clang::ParmVarDecl *length = function->getParamDecl(next);
+    if (at + 1 < function->getNumParams())
+      if (const clang::ParmVarDecl *length = comparedLength(*function, at + 1))
+        return length;
+    return at == 0 ||
+                   (at > 1 &&
+                    function->getParamDecl(at - 2)->getType()->isPointerType())
+               ? nullptr
+               : comparedLength(*function, at - 1);
+  }
+  static const clang::ParmVarDecl *
+  comparedLength(const clang::FunctionDecl &function, unsigned index) {
+    const clang::ParmVarDecl *length = function.getParamDecl(index);
     if (!length->getType()->isIntegerType() ||
         length->getType()->isBooleanType() || length->getName().empty())
       return nullptr;
     bool compared = false;
-    forEachStatement(function->getBody(), [&](const clang::Stmt *each) {
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
       const auto *op = llvm::dyn_cast<clang::BinaryOperator>(each);
       if (op == nullptr || !op->isComparisonOp())
         return;

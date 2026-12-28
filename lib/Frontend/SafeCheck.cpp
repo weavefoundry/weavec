@@ -1979,8 +1979,15 @@ public:
     return false;
   }
 
+  /// What the bound `name` is, where it names no member and no parameter.
+  [[nodiscard]] std::optional<std::uint64_t>
+  constantNamed(llvm::StringRef name) const {
+    const std::optional<std::uint64_t> value = macroConstant(name);
+    return value ? value : enumerator(name);
+  }
+
   /// A bound that names an object-like macro whose expansion is an integer
-  /// literal, perhaps in parentheses (`#define SIZE 21`).
+  /// constant (`#define SIZE 21`, `#define PIXELS (WIDTH * HEIGHT)`).
   [[nodiscard]] std::optional<std::uint64_t>
   macroConstant(llvm::StringRef name) const {
     if (ambiguousMacro(name))
@@ -2010,9 +2017,10 @@ public:
   /// Whether `name` is a macro the unit undefines, or defines to more than
   /// one value: the rules run at the end of the unit, where the value may
   /// not be the one the bound was written with.
-  [[nodiscard]] bool ambiguousMacro(llvm::StringRef name) const {
+  [[nodiscard]] bool ambiguousMacro(llvm::StringRef name,
+                                    unsigned depth = 0) const {
     const clang::IdentifierInfo *identifier = identifierOf(name);
-    if (identifier == nullptr)
+    if (identifier == nullptr || depth > 8)
       return false;
     std::optional<std::optional<std::uint64_t>> first;
     for (const clang::MacroDirective *directive =
@@ -2024,7 +2032,7 @@ public:
           llvm::dyn_cast<clang::DefMacroDirective>(directive);
       if (definition == nullptr)
         continue;
-      const auto value = literalOf(*definition->getInfo());
+      const auto value = literalOf(*definition->getInfo(), depth);
       if (first.has_value() && *first != value)
         return true;
       first = value;
@@ -2782,25 +2790,114 @@ private:
     return preprocessor->getIdentifierInfo(name);
   }
 
-  /// Exactly one integer literal, perhaps in parentheses: an expression
-  /// (`(2*30+1)`) is not read, so a bound is never a part of one.
-  static std::optional<std::uint64_t> literalOf(const clang::MacroInfo &macro) {
-    if (macro.isFunctionLike())
+  /// The number that the object-like macro `macro` expands to, if it is a
+  /// constant expression of literals and other such macros (RFC 0041
+  /// amendment 39): `21`, `(WIDTH * HEIGHT)`.
+  [[nodiscard]] std::optional<std::uint64_t>
+  literalOf(const clang::MacroInfo &macro, unsigned depth = 0) const {
+    std::vector<clang::Token> tokens;
+    if (!expand(macro, tokens, depth))
       return std::nullopt;
-    std::optional<std::uint64_t> found;
+    llvm::ArrayRef<clang::Token> left = tokens;
+    const std::optional<std::uint64_t> value = constantOf(left, 0);
+    return left.empty() ? value : std::nullopt;
+  }
+
+  /// The tokens of `macro`, with those of the macros that it names. Each stands
+  /// for a number of its own, or for an operator.
+  [[nodiscard]] bool expand(const clang::MacroInfo &macro,
+                            std::vector<clang::Token> &out,
+                            unsigned depth) const {
+    if (macro.isFunctionLike() || depth > 8)
+      return false;
     for (const clang::Token &token : macro.tokens()) {
-      if (token.isOneOf(clang::tok::l_paren, clang::tok::r_paren))
-        continue;
-      if (!token.is(clang::tok::numeric_constant) || found.has_value())
+      const clang::IdentifierInfo *name =
+          token.isAnyIdentifier() ? token.getIdentifierInfo() : nullptr;
+      if (name == nullptr) {
+        out.push_back(token);
+      } else {
+        const clang::MacroInfo *inner =
+            ambiguousMacro(name->getName(), depth + 1)
+                ? nullptr
+                : preprocessor->getMacroInfo(name);
+        if (inner == nullptr || !expand(*inner, out, depth + 1))
+          return false;
+      }
+      if (out.size() > 256)
+        return false;
+    }
+    return true;
+  }
+
+  /// The value of the constant expression that `left` starts with, of the
+  /// operators that bind at least as tightly as `level` says: `<<` and `>>`
+  /// (0), `+` and `-` (1), `*`, `/` and `%` (2). One that is no `int` on the
+  /// way has none.
+  static std::optional<std::uint64_t>
+  constantOf(llvm::ArrayRef<clang::Token> &left, unsigned level) {
+    if (level == 3) {
+      if (left.empty())
         return std::nullopt;
-      llvm::StringRef spelled(token.getLiteralData(), token.getLength());
-      spelled = spelled.rtrim("uUlL");
+      const clang::Token token = left.front();
+      left = left.drop_front();
+      if (token.is(clang::tok::l_paren)) {
+        const std::optional<std::uint64_t> value = constantOf(left, 0);
+        if (left.empty() || left.front().isNot(clang::tok::r_paren))
+          return std::nullopt;
+        left = left.drop_front();
+        return value;
+      }
+      if (token.isNot(clang::tok::numeric_constant))
+        return std::nullopt;
+      const llvm::StringRef spelled =
+          llvm::StringRef(token.getLiteralData(), token.getLength())
+              .rtrim("uUlL");
       unsigned long long value = 0;
       if (spelled.getAsInteger(0, value))
         return std::nullopt;
-      found = value;
+      return value;
     }
-    return found;
+    std::optional<std::uint64_t> value = constantOf(left, level + 1);
+    while (value && !left.empty()) {
+      const clang::tok::TokenKind kind = left.front().getKind();
+      const bool ours =
+          level == 0 ? kind == clang::tok::lessless ||
+                           kind == clang::tok::greatergreater
+          : level == 1
+              ? kind == clang::tok::plus || kind == clang::tok::minus
+              : kind == clang::tok::star || kind == clang::tok::slash ||
+                    kind == clang::tok::percent;
+      if (!ours)
+        break;
+      left = left.drop_front();
+      const std::optional<std::uint64_t> other = constantOf(left, level + 1);
+      value = other ? combined(*value, kind, *other) : std::nullopt;
+    }
+    return value;
+  }
+  static std::optional<std::uint64_t>
+  combined(std::uint64_t one, clang::tok::TokenKind kind, std::uint64_t other) {
+    constexpr std::uint64_t Most = std::numeric_limits<std::int32_t>::max();
+    if (one > Most || other > Most)
+      return std::nullopt;
+    std::uint64_t value = 0;
+    if (kind == clang::tok::plus)
+      value = one + other;
+    else if (kind == clang::tok::minus && one >= other)
+      value = one - other;
+    else if (kind == clang::tok::star)
+      value = one * other;
+    else if (kind == clang::tok::slash && other != 0)
+      value = one / other;
+    else if (kind == clang::tok::percent && other != 0)
+      value = one % other;
+    else if (kind == clang::tok::lessless && other < 31)
+      value = one << other;
+    else if (kind == clang::tok::greatergreater && other < 31)
+      value = one >> other;
+    else
+      return std::nullopt;
+    return value <= Most ? std::optional(value) : std::nullopt;
   }
 
   /// Whether `record`, or an anonymous struct or union in it, has a field
@@ -2885,7 +2982,12 @@ public:
     // RFC 0051 §4: what the function may not assert, in both languages.
     checkUndefined(ast, function, report, fixes);
     checkVariadic(ast, function, unit, report);
-    checkIndexes(ast, function, report);
+    checkIndexes(
+        ast, function,
+        [&](llvm::StringRef name) -> std::optional<std::uint64_t> {
+          return unit.constantNamed ? unit.constantNamed(name) : std::nullopt;
+        },
+        report);
   }
 
   /// RFC 0041, amendment 24: the borrowed parameters the function's results
@@ -3956,6 +4058,8 @@ private:
   /// the struct too.
   llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
       valuesOf;
+  /// Local structs that a call may fill with what `valuesOf` does not name.
+  llvm::DenseSet<const clang::VarDecl *> filledUnseen;
   /// RFC 0070 §3: what the function stores in the WEAVEC_BORROWED members of a
   /// block that it made, by the local that owns the block.
   llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
@@ -4193,8 +4297,10 @@ private:
         if (!assigned || isMade(*name))
           storedInBlock[name].push_back(value);
     }
-    for (const clang::VarDecl *variable : written)
+    for (const clang::VarDecl *variable : written) {
       knownStructs.erase(variable);
+      filledUnseen.insert(variable);
+    }
     // (A struct that is only given what it owns.)
     for (const auto &[variable, values] : blocksOf)
       valuesOf.try_emplace(variable);
@@ -6064,6 +6170,56 @@ private:
                : nullptr;
   }
 
+  /// The same for a struct that the function was given, which a statement of
+  /// `block` before `assignment` sets as a whole: `*v = (struct vec){0};`.
+  static bool clearedIn(const clang::CompoundStmt &block,
+                        const clang::MemberExpr &count,
+                        const clang::Expr &assignment) {
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+        count.getBase()->IgnoreParenImpCasts());
+    if (!count.isArrow() || named == nullptr)
+      return false;
+    const auto names = [&](const clang::Expr *e) {
+      const auto *other =
+          llvm::dyn_cast<clang::DeclRefExpr>(e->IgnoreParenImpCasts());
+      return other != nullptr && other->getDecl() == named->getDecl();
+    };
+    bool cleared = false;
+    for (const clang::Stmt *each : block.body()) {
+      bool here = false;
+      bool moves = false;
+      const auto look = [&](const auto &self, const clang::Stmt *in) -> void {
+        if (in == nullptr)
+          return;
+        here = here || in == &assignment;
+        if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(in);
+            op != nullptr && op->isAssignmentOp())
+          moves = moves || names(op->getLHS());
+        if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(in);
+            op != nullptr && (op->isIncrementDecrementOp() ||
+                              op->getOpcode() == clang::UO_AddrOf))
+          moves = moves || names(op->getSubExpr());
+        for (const clang::Stmt *child : in->children())
+          self(self, child);
+      };
+      look(look, each);
+      if (here)
+        return cleared && !moves;
+      const auto *op = llvm::dyn_cast<clang::BinaryOperator>(each);
+      const auto *through = op == nullptr || op->getOpcode() != clang::BO_Assign
+                                ? nullptr
+                                : llvm::dyn_cast<clang::UnaryOperator>(
+                                      op->getLHS()->IgnoreParens());
+      if (through != nullptr && through->getOpcode() == clang::UO_Deref &&
+          names(through->getSubExpr()))
+        cleared = llvm::isa<clang::CompoundLiteralExpr>(
+            op->getRHS()->IgnoreParenImpCasts());
+      if (moves)
+        return false;
+    }
+    return false;
+  }
+
   /// Whether `block` sets up a struct that starts as zero, and `assignment`
   /// gives it the only count it has there, before or after one of `pointers`
   /// is assigned: `s->p = calloc(n, …); if (!s->p) return …; s->n = n;`. The
@@ -6074,7 +6230,8 @@ private:
                          const clang::MemberExpr &count,
                          const clang::Expr &assignment,
                          llvm::ArrayRef<const clang::FieldDecl *> pointers) {
-    if (startedIn(block, count.getBase()) == nullptr)
+    if (startedIn(block, count.getBase()) == nullptr &&
+        !clearedIn(block, count, assignment))
       return false;
     bool pointer = false;
     bool again = false;
@@ -6170,8 +6327,11 @@ private:
     report(assignment.getExprLoc(), rule::CountedPair,
            "'" + count + "' bounds '" + pointer +
                "' and is assigned without it",
-           "assign '" + pointer + "' in the next statement, or '" + pointer +
-               " = " + pointer + "' if only the count shrinks");
+           "assign '" + pointer +
+               "' in the statement before this or after "
+               "it, with no test between them (a block is tested in a local, "
+               "before it is stored), or '" +
+               pointer + " = " + pointer + "' if only the count shrinks");
   }
 
   /// Whether `expression` is or holds the address of a pointer field (or of
@@ -6826,8 +6986,23 @@ private:
       });
     if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(e))
       return givenItself(*cast->getSubExpr(), seen);
-    if (e->getType()->isRecordType())
-      return false;
+    if (e->getType()->isRecordType()) {
+      // (`struct chunk c = {in.data + at, n}; *out = c;`)
+      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e);
+      const auto *local =
+          named == nullptr ? nullptr
+                           : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+      if (local == nullptr || !isLocalView(*local) ||
+          filledUnseen.contains(local))
+        return false;
+      if (!seen.insert(local).second)
+        return true;
+      const auto values = valuesOf.find(local);
+      return values != valuesOf.end() &&
+             llvm::all_of(values->second, [&](const clang::Expr *each) {
+               return givenItself(*each, seen);
+             });
+    }
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
       return !hasAnnotation(
                  annotationsOf(member->getMemberDecl()->getType(), ast),
@@ -10108,6 +10283,9 @@ private:
           [this](clang::SourceLocation at, llvm::StringRef rule,
                  llvm::StringRef message,
                  llvm::StringRef fix) { report(at, rule, message, fix); });
+    out->constantNamed = [this](llvm::StringRef name) {
+      return unitDeclarations->constantNamed(name);
+    };
     return *unitDeclarations;
   }
 

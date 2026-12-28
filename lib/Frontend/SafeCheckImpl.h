@@ -385,8 +385,11 @@ void checkVariadic(
                              llvm::StringRef, llvm::StringRef)> &report);
 /// RFC 0071 (SafeIndexes.cpp): `index-bound`, for the accesses in the body of
 /// a safe function that a declared bound says are always outside.
+/// `constantNamed`: the number that a macro or an enumerator stands for.
 void checkIndexes(
     clang::ASTContext &ast, const clang::FunctionDecl &function,
+    const std::function<std::optional<std::uint64_t>(llvm::StringRef)>
+        &constantNamed,
     const std::function<void(clang::SourceLocation, llvm::StringRef,
                              llvm::StringRef, llvm::StringRef)> &report);
 /// RFC 0041 amendment 29: `variadic` for a function that reads arguments by a
@@ -788,6 +791,10 @@ struct OwnerChanges {
   };
   std::vector<Given> given;
   std::set<RunFunction> callees;
+  /// Amendment 207: of a member that is an array, the parameter that says which
+  /// element of it the function changes (`p->field[i]`), if that is all it
+  /// does to it; none where it does more.
+  std::map<OwnerRoot, std::optional<unsigned>> elements;
   /// Amendment 111: it calls what the unit does not define and the library
   /// table does not have, or may give a pointer variable of the program
   /// another value.
@@ -838,6 +845,14 @@ struct OwnerSummaries {
   /// The members whose blocks go back to a function of the library other than
   /// `free`, by what the unit stores in them and how it releases that.
   std::optional<std::map<const clang::FieldDecl *, llvm::StringRef>> families;
+  /// RFC 0061 amendment 52: and the function of the program that does, with the
+  /// first such call; null for one that takes more than the block, or that a
+  /// pointer names.
+  struct Releaser {
+    const clang::FunctionDecl *function = nullptr;
+    const clang::CallExpr *call = nullptr;
+  };
+  std::map<const clang::FieldDecl *, Releaser> releasers;
   /// The calls in a function's body that return a `void *`, and what each is
   /// converted to there (amendment 196).
   std::map<const clang::FunctionDecl *,

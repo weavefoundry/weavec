@@ -2368,6 +2368,28 @@ conversion agents reported (S7). They override the body.
     read from `a[i]` borrows still, where it was an owner before, and the
     block had two. Tests `test/Safe/ownership-taken-element.c`,
     `test/Guards/taken-element.c` and `test/Convert/array-list.c`.
+205. **A link that was taken.** `struct node *next = n->next; n->next = NULL;`
+     makes `next` the owner of the rest of the list, as Rust's `take()` does,
+     and what is left of the unlinking (`next->prev = n->prev`, `n->prev->next =
+     next`) gives it on. It was a borrow of a walk before, whose place had just
+     lost its block, and an error. Test `test/Safe/ownership-take-link.c`.
+206. **Calls that release nothing, and locals that nothing reads.** A function
+     of the system that is given only numbers (`toupper(c)`) releases nothing of
+     the program, and neither does `realloc` with a constant null pointer: no
+     borrow ends at them. A local whose address was only lent to a call, also
+     through `i == 0 ? &first : &second`, is read by nothing after the call, and
+     needs no null when its block has moved out. Tests
+     `test/Safe/ownership-given-numbers.c`,
+     `test/Safe/ownership-choice-of-locals.c`.
+207. **A function that takes one element.** `put(c->args[3], take(c, 4))` was an
+     error, and so was `take(c, 4)` after a local read from `c->args[3]`: a call
+     was taken to change any element of an array of owners. What a function of
+     the file changes now says so where it is one element, at the value of a
+     parameter that the function never changes (`c->args[i] = NULL;`), and
+     nothing else: a caller's borrow of an element at another index stays. The
+     two indexes have to differ for sure (`3` and `4`, `i` and `i + 1`), and the
+     parameter has at least 32 bits, since `take(c, 257)` with an `unsigned
+     char` is element 1. Test `test/Safe/ownership-take-element.c`.
 
 ## Measured gates
 

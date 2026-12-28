@@ -1247,6 +1247,16 @@ building it and from what S0 and the gates found. They override the body.
     call of a function. The block's record gives its type and its size, so a
     block of the type that is larger than one struct and smaller than two is
     answered at once too.
+50. **Names for a member of a tagged union.** `struct list *l = &v->as.list;`
+    was `union-member`: the address of a member may not leave the comparison of
+    the tag. A local of a C function may name one now, if the local is given its
+    value once, where it is declared, and is used only in place (`l->n`, `*l`,
+    `sizeof *l`) or lent to a call that may be lent the member (amendment 37).
+    It is a name and no pointer: each use is compiled as the path, so the tag is
+    compared at each use, and a store of the tag in between stops the next one.
+    The path is of members only, and may start with one local pointer, which the
+    function does not change. A local that is assigned, stored, returned or
+    compared is an error as before. Test `test/Safe/tagged-union-named.c`.
 
 ## Measured gates
 

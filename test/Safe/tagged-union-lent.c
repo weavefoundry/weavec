@@ -88,7 +88,7 @@ int itemAfter(struct value *v) {
 
 // The address goes elsewhere, or comes back.
 int variable(struct value *v) {
-  struct list *l = &v->as.list; // expected-error {{the address of 'list' would outlive the check of 'kind' [weavec-safe:union-pointer]}}
+  struct list *l = &v->as.list; // (tagged-union-named.c)
   return (int)l->n;
 }
 int chosen(struct value *v, struct list *other) {

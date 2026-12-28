@@ -817,7 +817,7 @@ If the union holds a `WEAVEC_OWNED` member, release it or move it out before you
 
 ### No pointer into the union
 
-The address of a member would outlive the check of the tag, so you cannot keep it, return it or put it in a variable. You also cannot copy the union apart from its struct. Copy the struct.
+The address of a member would outlive the check of the tag, so you cannot keep it or return it. You also cannot copy the union apart from its struct. Copy the struct.
 
 ```c rejected
 enum kind { KIND_NUMBER, KIND_TEXT };
@@ -830,6 +830,34 @@ struct value {
 };
 char **slot(struct value *v) { return &v->as.text; }
 ```
+
+In C, a local may name a member, if you only use it in place. Each `l->` below compares the tag, as `v->as.list.` would:
+
+```c accepted
+enum kind { KIND_NUMBER, KIND_LIST };
+struct list {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) items;
+  size_t len;
+};
+struct value {
+  enum kind kind;
+  union {
+    double number WEAVEC_WHEN(KIND_NUMBER);
+    struct list list WEAVEC_WHEN(KIND_LIST);
+  } as WEAVEC_TAGGED_BY(kind);
+};
+long sum(const struct value *v) {
+  if (v->kind != KIND_LIST)
+    return 0;
+  const struct list *l = &v->as.list;
+  long total = 0;
+  for (size_t i = 0; i < l->len; ++i)
+    total += l->items[i];
+  return total;
+}
+```
+
+The local is given its value once, where it is declared. The path has members only, after one pointer that the function does not change.
 
 In C, a call may use the member directly, if the function does not keep the pointer:
 
@@ -2588,6 +2616,8 @@ struct vec *WEAVEC_OWNED vec_new(size_t cap) {
 }
 ```
 
+The same holds for a struct that the function was given, after `*v = (struct vec){0};`.
+
 A count can change alone by a step, as in `n++`, `n -= k` or `n = 0`. That is checked when it runs.
 
 ### In C++
@@ -3843,6 +3873,8 @@ int first_after_grow(struct vec *v) {
   return v->cap > 0 ? first[0] : 0;
 }
 ```
+
+The same goes for one expression: in `printf("%s %d\n", e->text, reset(e))`, `reset` may run first and free the text. Call it in a statement of its own.
 
 There are three ways to fix it:
 

@@ -368,6 +368,11 @@ None.
    &trees[0])`) is none of these: it is where it was told to point. Tests:
    `test/Safe/cxx-aliased-found.cpp`, `cxx-own-place.cpp`,
    `cxx-views-of-pointers.cpp`.
+7. **Taking a node out.** An aliased object that has an owning link may be
+   anyone's, so moving its link out (`n->prev->next = n->next`) and clearing it
+   later was `owner-slot`: a call between the two could follow the link. Where
+   nothing in between is called or released, and the link is cleared in the same
+   block, nothing does, and it is accepted. Test `test/Safe/aliased-unlink.c`.
 
 ## Measured gates
 

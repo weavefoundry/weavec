@@ -342,10 +342,69 @@ static bool mayBeWithin(clang::QualType inside, clang::QualType type,
          });
 }
 
+/// Amendment 50: the member of a tagged union that the local `variable` of a C
+/// function is made to point to: `struct list *l = &v->as.list;`. Null for any
+/// other local.
+static const clang::MemberExpr *memberNamed(const clang::VarDecl &variable) {
+  const clang::Expr *init = variable.getInit();
+  if (init == nullptr || !variable.hasLocalStorage() ||
+      llvm::isa<clang::ParmVarDecl>(variable) ||
+      variable.getASTContext().getLangOpts().CPlusPlus)
+    return nullptr;
+  const auto *address =
+      llvm::dyn_cast<clang::UnaryOperator>(init->IgnoreParenImpCasts());
+  const auto *member =
+      address == nullptr || address->getOpcode() != clang::UO_AddrOf
+          ? nullptr
+          : llvm::dyn_cast<clang::MemberExpr>(
+                address->getSubExpr()->IgnoreParens());
+  return member != nullptr && unionAccess(*member) != nullptr ? member
+                                                              : nullptr;
+}
+
+/// The use of a local in `place`, an object that the local points to or a part
+/// of its own bytes: `l->head`, `(*l).items[i]`. Null if there is none.
+static const clang::DeclRefExpr *namedIn(const clang::Expr &place) {
+  const clang::Expr *at = place.IgnoreParens();
+  while (true) {
+    const clang::Expr *pointer = nullptr;
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at)) {
+      if (!member->isArrow()) {
+        at = member->getBase()->IgnoreParens();
+        continue;
+      }
+      pointer = member->getBase();
+    } else if (const auto *element =
+                   llvm::dyn_cast<clang::ArraySubscriptExpr>(at)) {
+      at = element->getBase()->IgnoreParenImpCasts();
+      if (!at->getType()->isArrayType())
+        return nullptr;
+      continue;
+    } else if (const auto *star = llvm::dyn_cast<clang::UnaryOperator>(at);
+               star != nullptr && star->getOpcode() == clang::UO_Deref) {
+      pointer = star->getSubExpr();
+    }
+    return pointer == nullptr ? nullptr
+                              : llvm::dyn_cast<clang::DeclRefExpr>(
+                                    pointer->IgnoreParenImpCasts());
+  }
+}
+
 /// The member of a tagged union whose own bytes `argument` points to:
-/// `&v->as.list`, `v->as.text`, `&v->as.list.items`, `&v->as.text[i]`.
+/// `&v->as.list`, `v->as.text`, `&v->as.list.items`, `&v->as.text[i]`, and by
+/// a local that names the member: `l`, `&l->items`.
 static const clang::MemberExpr *partOfUnion(const clang::Expr &argument) {
   const clang::Expr *at = argument.IgnoreParenImpCasts();
+  const auto through =
+      [](const clang::DeclRefExpr *use) -> const clang::MemberExpr * {
+    const auto *local = use == nullptr
+                            ? nullptr
+                            : llvm::dyn_cast<clang::VarDecl>(use->getDecl());
+    return local == nullptr ? nullptr : memberNamed(*local);
+  };
+  if (const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(at);
+      use != nullptr && at->getType()->isPointerType())
+    return through(use);
   if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(at);
       address != nullptr && address->getOpcode() == clang::UO_AddrOf)
     at = address->getSubExpr()->IgnoreParens();
@@ -362,7 +421,7 @@ static const clang::MemberExpr *partOfUnion(const clang::Expr &argument) {
     if (member == nullptr || unionAccess(*member) != nullptr)
       return member;
     if (member->isArrow())
-      return nullptr;
+      return through(namedIn(*member));
     at = member->getBase()->IgnoreParens();
   }
 }
@@ -503,6 +562,128 @@ bool lendsPart(const clang::CallExpr &call, unsigned index,
                const clang::ASTContext &ast) {
   return lentMember(call, index, /*unused=*/false, ast) != nullptr;
 }
+
+namespace {
+/// Amendment 50: the locals of a function that name members of tagged unions
+/// (`memberNamed`) and do nothing else. Each is given its value once, its
+/// address is not taken, and it is used to read and write the member in place,
+/// or to lend it to a call; and what its own path starts with is not changed.
+/// Each use of one is then the path again, with the comparison of the tag.
+class MemberNames final : public clang::RecursiveASTVisitor<MemberNames> {
+public:
+  explicit MemberNames(const clang::ASTContext &ast) : ast(ast) {}
+
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  bool VisitStmt(clang::Stmt *statement) {
+    unused.visit(*statement);
+    return true;
+  }
+  bool VisitVarDecl(clang::VarDecl *variable) {
+    if (memberNamed(*variable) != nullptr)
+      locals.push_back(variable);
+    return true;
+  }
+  bool VisitDeclRefExpr(clang::DeclRefExpr *use) {
+    if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(use->getDecl()))
+      uses[variable].push_back(use);
+    return true;
+  }
+  bool VisitImplicitCastExpr(clang::ImplicitCastExpr *cast) {
+    if (cast->getCastKind() != clang::CK_LValueToRValue)
+      return true;
+    if (const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(
+            cast->getSubExpr()->IgnoreParens()))
+      values.insert(use);
+    inPlace(*cast->getSubExpr());
+    return true;
+  }
+  bool VisitBinaryOperator(clang::BinaryOperator *op) {
+    if (op->isAssignmentOp())
+      inPlace(*op->getLHS());
+    return true;
+  }
+  bool VisitUnaryOperator(clang::UnaryOperator *op) {
+    if (op->isIncrementDecrementOp())
+      inPlace(*op->getSubExpr());
+    return true;
+  }
+  bool VisitUnaryExprOrTypeTraitExpr(clang::UnaryExprOrTypeTraitExpr *size) {
+    if (!size->isArgumentType())
+      inPlace(*size->getArgumentExpr());
+    return true;
+  }
+  bool VisitCallExpr(clang::CallExpr *call) {
+    for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+      if (lentMember(*call, i, unused.contains(*call), ast) == nullptr)
+        continue;
+      const clang::Expr *given = call->getArg(i)->IgnoreParenImpCasts();
+      if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(given))
+        given = address->getSubExpr();
+      if (const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(given))
+        placed.insert(use);
+      else
+        inPlace(*given);
+    }
+    return true;
+  }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+  /// The locals that are such names.
+  [[nodiscard]] llvm::DenseSet<const clang::VarDecl *> results() const {
+    llvm::DenseSet<const clang::VarDecl *> found;
+    for (const clang::VarDecl *local : locals) {
+      const auto named = uses.find(local);
+      if (named == uses.end())
+        continue;
+      if (llvm::all_of(named->second,
+                       [&](const clang::DeclRefExpr *use) {
+                         return values.contains(use) && placed.contains(use);
+                       }) &&
+          staysPut(*local))
+        found.insert(local);
+    }
+    return found;
+  }
+
+private:
+  const clang::ASTContext &ast;
+  UnusedCalls unused;
+  std::vector<const clang::VarDecl *> locals;
+  llvm::DenseMap<const clang::VarDecl *,
+                 std::vector<const clang::DeclRefExpr *>>
+      uses;
+  /// The uses that only read the variable, and those by which what it points to
+  /// is read or written in place.
+  llvm::DenseSet<const clang::DeclRefExpr *> values;
+  llvm::DenseSet<const clang::DeclRefExpr *> placed;
+
+  void inPlace(const clang::Expr &place) {
+    if (const clang::DeclRefExpr *use = namedIn(place))
+      placed.insert(use);
+  }
+
+  /// Whether the path that `local` is given names one pointer at most, a local
+  /// that is never changed, and starts with a local.
+  [[nodiscard]] bool staysPut(const clang::VarDecl &local) const {
+    const clang::Expr *at = memberNamed(local);
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at)) {
+      at = member->getBase()->IgnoreParenImpCasts();
+      if (member->isArrow() && !llvm::isa<clang::DeclRefExpr>(at))
+        return false;
+    }
+    const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(at);
+    const auto *root = use == nullptr
+                           ? nullptr
+                           : llvm::dyn_cast<clang::VarDecl>(use->getDecl());
+    if (root == nullptr || !root->hasLocalStorage())
+      return false;
+    return !root->getType()->isPointerType() ||
+           llvm::all_of(uses.lookup(root), [&](const clang::DeclRefExpr *use) {
+             return values.contains(use);
+           });
+  }
+};
+} // namespace
 
 bool programDefines(const clang::FunctionDecl &function,
                     const clang::ASTContext &ast) {
@@ -1157,6 +1338,7 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
   if (depth == 0 && !record->isUnion())
     for (const clang::FieldDecl *field : record->fields())
       last = field;
+  const std::size_t before = out.parts.size();
   for (const clang::FieldDecl *field : record->fields()) {
     if (field->isBitField())
       continue;
@@ -1284,6 +1466,22 @@ void TypeLayouts::flatten(clang::QualType type, std::uint64_t offset,
                                ast.getTypeSizeInChars(element).getQuantity()),
                            .elements = count,
                            .flags = flags | inside});
+    } else if (out.parts.size() > before && inside == 0 &&
+               (fieldType->isArithmeticType() || fieldType->isEnumeralType()) &&
+               out.parts.back().identity == identityOf(fieldType)) {
+      // RFC 0056 amendment 70: a number right after an array of its type is a
+      // part, too: a pointer to it is not only that array's end.
+      const SafeUnit::TypeLayout::Part &ahead = out.parts.back();
+      const auto width = static_cast<std::uint64_t>(
+          ast.getTypeSizeInChars(fieldType).getQuantity());
+      const std::uint64_t length =
+          stride == 0 ? ahead.elements : ahead.flags >> 8U;
+      if (length > 1 && ahead.offset + (length * width) == at)
+        out.parts.push_back({.identity = ahead.identity,
+                             .offset = static_cast<std::uint32_t>(at),
+                             .stride = stride,
+                             .elements = elements,
+                             .flags = flags});
     }
     trailing();
   }
@@ -4093,6 +4291,14 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
     begun = blocks.results();
     beginning.insert(begun.begin(), begun.end());
   }
+  // (Before the marks, so that each use has its own.)
+  if (!ast.getLangOpts().CPlusPlus) {
+    MemberNames names(ast);
+    names.TraverseStmt(function.getBody());
+    if (const llvm::DenseSet<const clang::VarDecl *> named = names.results();
+        !named.empty())
+      memberNames(function, named);
+  }
   Marker visitor(*this, ast, function.getBody());
   visitor.TraverseStmt(function.getBody());
   // A constructor's member initializers are its code too.
@@ -4118,6 +4324,79 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
     if (startsThread(*function.getBody()))
       parts(*function.getBody());
     globals(*function.getBody());
+  }
+}
+
+/// `path`, the address of a member of a tagged union by the names of members
+/// (`&v->as.list`), as if it stood at `at`: what fails there is told there.
+static clang::Expr *pathAt(clang::ASTContext &ast, clang::Expr *path,
+                           clang::SourceLocation at) {
+  if (auto *paren = llvm::dyn_cast<clang::ParenExpr>(path))
+    return pathAt(ast, paren->getSubExpr(), at);
+  if (const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(path))
+    return clang::DeclRefExpr::Create(
+        ast, clang::NestedNameSpecifierLoc(), clang::SourceLocation(),
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+        const_cast<clang::ValueDecl *>(use->getDecl()),
+        /*RefersToEnclosingVariableOrCapture=*/false, at, use->getType(),
+        use->getValueKind());
+  if (auto *member = llvm::dyn_cast<clang::MemberExpr>(path)) {
+    auto *copy = clang::MemberExpr::CreateImplicit(
+        ast, pathAt(ast, member->getBase(), at), member->isArrow(),
+        member->getMemberDecl(), member->getType(), member->getValueKind(),
+        member->getObjectKind());
+    copy->setMemberLoc(at);
+    return copy;
+  }
+  if (auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(path))
+    return clang::ImplicitCastExpr::Create(
+        ast, cast->getType(), cast->getCastKind(),
+        pathAt(ast, cast->getSubExpr(), at), /*BasePath=*/nullptr,
+        cast->getValueKind(), cast->getFPFeatures());
+  if (auto *address = llvm::dyn_cast<clang::UnaryOperator>(path);
+      address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+    return clang::UnaryOperator::Create(
+        ast, pathAt(ast, address->getSubExpr(), at), clang::UO_AddrOf,
+        address->getType(), address->getValueKind(), address->getObjectKind(),
+        at, /*CanOverflow=*/false, clang::FPOptionsOverride());
+  return path;
+}
+
+/// Amendment 50: `l->n`, for `struct list *l = &v->as.list;`, is `(&v->as.list)
+/// ->n`, which compares the tag again.
+void TypeMarks::memberNames(
+    clang::FunctionDecl &function,
+    const llvm::DenseSet<const clang::VarDecl *> &locals) {
+  std::vector<std::pair<clang::Stmt **, clang::Expr *>> slots;
+  llvm::DenseSet<const clang::Stmt *> visited;
+  const auto collect = [&](clang::Stmt *statement, const auto &self) -> void {
+    if (statement == nullptr || !visited.insert(statement).second)
+      return;
+    for (clang::Stmt *&child : statement->children()) {
+      const auto *cast = llvm::dyn_cast_or_null<clang::ImplicitCastExpr>(child);
+      const auto *use =
+          cast == nullptr || cast->getCastKind() != clang::CK_LValueToRValue
+              ? nullptr
+              : llvm::dyn_cast<clang::DeclRefExpr>(
+                    cast->getSubExpr()->IgnoreParens());
+      const auto *local = use == nullptr
+                              ? nullptr
+                              : llvm::dyn_cast<clang::VarDecl>(use->getDecl());
+      if (local != nullptr && locals.contains(local))
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+        slots.emplace_back(&child, const_cast<clang::Expr *>(local->getInit()));
+      else
+        self(child, self);
+    }
+  };
+  collect(function.getBody(), collect);
+  for (const auto &[slot, path] : slots) {
+    rewrites.push_back(
+        {.node = nullptr,
+         .original = llvm::cast<clang::Expr>(*slot),
+         .replacement = pathAt(ast, path, (*slot)->getBeginLoc()),
+         .slot = slot});
+    rewrites.back().apply();
   }
 }
 
@@ -4584,6 +4863,70 @@ static Evidence gather(const clang::FieldDecl &unionField,
         made.push_back(list);
       return true;
     }
+    /// RFC 0061 amendment 51: the uses of members under no test, with their
+    /// structs. One that follows an assignment of the tag is for that value
+    /// (`n->kind = ITEM; n->as.list.start = 1;`).
+    std::vector<std::pair<const clang::MemberExpr *, std::string>> untested;
+    void addStored() {
+      if (evidence.tag == nullptr)
+        return;
+      for (const auto &[member, text] : untested)
+        if (const clang::Expr *constant = storedBefore(*member, text)) {
+          clang::Expr::EvalResult result;
+          if (constant->isValueDependent() ||
+              !constant->EvaluateAsInt(result, *ast))
+            continue;
+          const std::uint64_t value = result.Val.getInt().getZExtValue();
+          if (llvm::none_of(evidence.values, [&](const auto &each) {
+                return llvm::is_contained(llvm::make_second_range(each.second),
+                                          value);
+              }))
+            evidence
+                .values[llvm::cast<clang::FieldDecl>(member->getMemberDecl())]
+                .emplace_back(constantText(*constant, *ast), value);
+        }
+    }
+    /// What the last statement before `member`'s that assigns the tag of the
+    /// struct spelled `text` gives it; null if that is not known.
+    const clang::Expr *storedBefore(const clang::MemberExpr &member,
+                                    const std::string &text) {
+      const auto stores = [&](const clang::Stmt *statement) {
+        const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(
+            llvm::dyn_cast_or_null<clang::Expr>(statement));
+        const auto *to =
+            assign == nullptr || assign->getOpcode() != clang::BO_Assign
+                ? nullptr
+                : llvm::dyn_cast<clang::MemberExpr>(
+                      assign->getLHS()->IgnoreParens());
+        return to != nullptr && to->getMemberDecl() == evidence.tag &&
+                       printed(*to->getBase(), *ast) == text
+                   ? assign
+                   : nullptr;
+      };
+      const clang::Stmt *child = &member;
+      for (unsigned depth = 0; depth < 64; ++depth) {
+        const auto parents = ast->getParents(*child);
+        const auto *parent =
+            parents.empty() ? nullptr : parents[0].get<clang::Stmt>();
+        if (parent == nullptr)
+          return nullptr;
+        if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(parent)) {
+          const clang::Expr *last = nullptr;
+          for (const clang::Stmt *each : block->body()) {
+            if (each == child)
+              break;
+            if (const clang::BinaryOperator *assign = stores(each))
+              last = assign->getRHS();
+            else if (last != nullptr && llvm::isa<clang::SwitchCase>(each))
+              last = nullptr;
+          }
+          if (last != nullptr)
+            return last;
+        }
+        child = parent;
+      }
+      return nullptr;
+    }
     /// RFC 0061 amendment 40: a literal says the tag and the member at once
     /// (`(Value){VAL_BOOL, {.boolean = b}}`). One that stores zero, for a
     /// value that no member holds, is asked only where nothing else says.
@@ -4637,17 +4980,22 @@ static Evidence gather(const clang::FieldDecl &unionField,
       const auto *chosen =
           llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
       if (base == nullptr || base->getMemberDecl() != unionField ||
-          chosen == nullptr || written.contains(member))
+          chosen == nullptr ||
+          ast->getSourceManager().isInSystemHeader(member->getExprLoc()))
         return true;
-      if (ast->getSourceManager().isInSystemHeader(member->getExprLoc()))
+      if (written.contains(member)) {
+        untested.emplace_back(member, printed(*base->getBase(), *ast));
         return true;
+      }
       const auto guard = guards->of(*member, *unionField->getParent(),
                                     printed(*base->getBase(), *ast));
       // A read under no test is checked when it runs, under the tag the
       // others say; a read under another field's test leaves the choice to
       // the program.
-      if (!guard)
+      if (!guard) {
+        untested.emplace_back(member, printed(*base->getBase(), *ast));
         return true;
+      }
       if (evidence.tag != nullptr && evidence.tag != guard->field) {
         evidence.consistent = false;
         return true;
@@ -4669,6 +5017,7 @@ static Evidence gather(const clang::FieldDecl &unionField,
   reads.ast = &ast;
   reads.guards = &guards;
   reads.TraverseDecl(ast.getTranslationUnitDecl());
+  reads.addStored();
   reads.addMade();
   return reads.evidence;
 }
@@ -4811,6 +5160,23 @@ public:
     return RecursiveASTVisitor::TraverseMemberExpr(member);
   }
 
+  /// Amendment 50: a local may name a member.
+  bool VisitVarDecl(clang::VarDecl *variable) {
+    const clang::MemberExpr *member = memberNamed(*variable);
+    if (member == nullptr)
+      return true;
+    if (!names) {
+      MemberNames all(ast);
+      all.TraverseStmt(
+          llvm::cast<clang::FunctionDecl>(variable->getParentFunctionOrMethod())
+              ->getBody());
+      names = all.results();
+    }
+    if (names->contains(variable))
+      lent.insert(member);
+    return true;
+  }
+
   /// Amendment 35: a call may be lent a part of a member.
   /// (What a fortified call asks of its argument reads nothing.)
   bool VisitCallExpr(clang::CallExpr *call) {
@@ -4852,7 +5218,8 @@ public:
              (ast.getLangOpts().CPlusPlus
                   ? "copy '"
                   : "give it to the call that uses it, which may not keep "
-                    "it, copy '") +
+                    "it, or to a local pointer that is only used in place "
+                    "('p->x'), copy '") +
                  chosen->getNameAsString() + "' out, or pass '" +
                  unionField->getParent()->getNameAsString() + "'");
     }
@@ -4921,6 +5288,8 @@ private:
   llvm::DenseSet<const clang::MemberExpr *> bases;
   llvm::DenseSet<const clang::MemberExpr *> lent;
   llvm::DenseSet<const clang::InitListExpr *> lists;
+  /// Amendment 50: the locals of the function that name members.
+  std::optional<llvm::DenseSet<const clang::VarDecl *>> names;
 
   /// Whether the glvalue `at` (a tagged union's member, or a tag) is used
   /// other than as the rules allow: read, assigned or stepped, a member or

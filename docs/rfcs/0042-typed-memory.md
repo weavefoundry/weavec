@@ -1197,6 +1197,13 @@ bytes at <address>` (the destination is not named); its object line is
     may be in a frame. A `char *` that is not declared a string may point to the
     bytes of anything, and stays a borrow. In C only. Test
     `test/Safe/views-of-other-objects.c`.
+41. **A pair in a struct that was just cleared.** `*v = (struct vec){0};` makes
+    every pair of `*v` true, as `calloc` does, so that the count may be stored
+    away from its pointer there, after a test of the allocation: `v->items =
+    calloc(n, sizeof *v->items); if (v->items == NULL) return false; v->capacity
+    = n;`. This holds in the block that has the statement, for the only count
+    that it stores and while `v` itself does not change. Test
+    `test/Safe/counted-pair-zeroed.c`.
 
 ## Measured gates
 

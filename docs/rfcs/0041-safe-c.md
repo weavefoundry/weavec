@@ -1296,6 +1296,15 @@ They override the body.
     value is the bound; one that is negative is no count, and none is an end
     (`WEAVEC_ENDED_BY`). Tests `test/Safe/bounds-by-enumerators.c`,
     `test/Guards/counted-by-enumerator.c`.
+39. **Bounds that are macros with an expression.** A macro in a bound had to
+    expand to one literal: with `#define LINES 144` and `#define PIXELS (160 *
+    LINES)`, `WEAVEC_COUNTED_BY(PIXELS)` was `bad-annotation`. A macro stands
+    for a constant now if it expands to an integer constant expression of
+    literals, enumerators, other such macros, parentheses, casts to a named
+    integer type and the arithmetic operators. One that is defined differently
+    where the declaration is read again is an error as before. The bound in the
+    annotation itself is still one name or number. Test
+    `test/Safe/bounds-by-macros.c`.
 
 ## Measured gates
 
