@@ -1,6 +1,6 @@
 // RFC 0036 amendment 12: pages that the program unmapped are not mapped again
 // while a pointer into them is kept, so that a stale one finds no other
-// mapping.
+// mapping. A length that is no whole page stands for its pages.
 // RUN: %weavec_cc -O2 -fweavec-safe -std=gnu17 %s -o %t
 // RUN: not --crash %t 2>&1 | FileCheck %s
 // RUN: %t again | FileCheck --check-prefix=AGAIN %s
@@ -48,13 +48,13 @@ int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "again") == 0)
     return again();
   struct object o;
-  char *first = map(4096);
+  char *first = map(100);
   if (!first)
     return 1;
   strcpy(first, "first");
-  add(&o, (struct bytes){first, 4096});
-  munmap(first, 4096);
-  char *second = map(4096);
+  add(&o, (struct bytes){first, 100});
+  munmap(first, 100);
+  char *second = map(100);
   if (!second)
     return 1;
   strcpy(second, "SECRET");
@@ -63,5 +63,5 @@ int main(int argc, char **argv) {
   // CHECK-NOT: allocated
   // CHECK-NOT: SECRET
   printf("%c\n", o.image.data[0]);
-  munmap(second, 4096);
+  munmap(second, 100);
 }

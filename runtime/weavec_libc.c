@@ -741,7 +741,9 @@ int __weavec_rt_munmap(void *address, size_t length,
     if (length != 0 && low % page == 0 && low < high) {
       if (weavecRtReserved(low, high))
         return 0;
-      if (weavecRtMappingAt(low, &base, &size) && high <= base + size) {
+      /* (Of whole pages, whatever length the program asked for.) */
+      if (weavecRtMappingAt(low, &base, &size) &&
+          high <= ((base + size + page - 1) & ~(page - 1))) {
         weavecRtDropMapping(low, length);
         if (weavecRtReserve(low, high - low)) {
           weavecRtShadowClear(low, high);
