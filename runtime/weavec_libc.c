@@ -24,6 +24,7 @@
 #include "weavec_rt.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -696,8 +697,18 @@ int __weavec_rt_strncasecmp(const char *a, const char *b, size_t n,
 void *__weavec_rt_mmap(void *address, size_t length, int protection,
                        int flags, int fd, long long offset,
                        const struct __weavec_rt_site *site) {
-  void *mapped = mmap(address, length, protection, flags, fd, (off_t)offset);
+  void *mapped;
   (void)site;
+  /* RFC 0036 amendment 12: an address that the program names is its to use
+   * again. */
+  if (address != NULL)
+    weavecRtUnreserve((uintptr_t)address, (uintptr_t)address + length);
+  mapped = mmap(address, length, protection, flags, fd, (off_t)offset);
+  if (mapped == MAP_FAILED && errno == ENOMEM) {
+    /* (What is reserved may be what no room is left for.) */
+    weavecRtSweep();
+    mapped = mmap(address, length, protection, flags, fd, (off_t)offset);
+  }
   if (mapped != MAP_FAILED) {
     weavecRtShadowClear((uintptr_t)mapped, (uintptr_t)mapped + length);
     weavecRtAddMapping((uintptr_t)mapped, length);
@@ -720,8 +731,28 @@ int __weavec_rt_munmap(void *address, size_t length,
         site};
     weavecRtFailRelease(&bad);
   }
+  /* RFC 0036 amendment 12: what the program mapped is mapped again only when
+   * nothing points to it. */
+  {
+    const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    const uintptr_t high = (low + length + page - 1) & ~(page - 1);
+    uintptr_t base = 0;
+    uint64_t size = 0;
+    if (length != 0 && low % page == 0 && low < high) {
+      if (weavecRtReserved(low, high))
+        return 0;
+      if (weavecRtMappingAt(low, &base, &size) && high <= base + size) {
+        weavecRtDropMapping(low, length);
+        if (weavecRtReserve(low, high - low)) {
+          weavecRtShadowClear(low, high);
+          return 0;
+        }
+      }
+    }
+    weavecRtUnreserve(low, low + length);
+  }
   /* (Before: what is unmapped may be mapped again at once.) */
-  weavecRtDropMapping((uintptr_t)address, length);
+  weavecRtDropMapping(low, length);
   result = munmap(address, length);
   if (result == 0)
     weavecRtShadowClear((uintptr_t)address, (uintptr_t)address + length);

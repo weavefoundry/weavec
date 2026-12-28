@@ -292,7 +292,19 @@ typedef struct {
   uint32_t released;
   /* RFC 0054 section 1.2: its type's index + 1 (0: none). */
   uint32_t type;
+  /* RFC 0036 amendment 12: what the program mapped and unmapped. */
+  int mapping;
 } HugeBlock;
+
+/* What a released huge block counts for in the quarantine: its size. One that
+ * was a mapping holds address space alone, and is counted for less. */
+static size_t heldFor(const HugeBlock *block) {
+  enum { MappingShare = 16, LeastShare = 16384 };
+  if (!block->mapping)
+    return block->size;
+  return block->size / MappingShare > LeastShare ? block->size / MappingShare
+                                                 : LeastShare;
+}
 
 static WeavecRtLock initLock;
 static WeavecRtLock hugeLock;
@@ -1500,6 +1512,47 @@ static long hugeIndex(uintptr_t address) {
   return (long)low - 1;
 }
 
+/* Room for one more huge block in the list. The lock is held. */
+static int growHuge(void) {
+  const size_t capacity = hugeCapacity != 0 ? hugeCapacity * 2 : 256;
+  HugeBlock *grown;
+  if (hugeCount < hugeCapacity)
+    return 1;
+  grown = (HugeBlock *)mmap(NULL, capacity * sizeof(HugeBlock),
+                            PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if ((void *)grown == MAP_FAILED)
+    return 0;
+  if (hugeCount != 0)
+    memcpy(grown, hugeBlocks, hugeCount * sizeof(HugeBlock));
+  weavecRtInternal((uintptr_t)grown,
+                   (uintptr_t)grown + capacity * sizeof(HugeBlock));
+  if (hugeBlocks != NULL) {
+    weavecRtInternalDrop((uintptr_t)hugeBlocks);
+    (void)munmap(hugeBlocks, hugeCapacity * sizeof(HugeBlock));
+  }
+  hugeBlocks = grown;
+  hugeCapacity = capacity;
+  return 1;
+}
+
+/* A new entry of the list, which has room, for the pages at `map`. The lock is
+ * held. */
+static size_t addHuge(uintptr_t map, size_t mapBytes) {
+  const size_t at = (size_t)(hugeIndex(map) + 1);
+  memmove(&hugeBlocks[at + 1], &hugeBlocks[at],
+          (hugeCount - at) * sizeof(HugeBlock));
+  memset(&hugeBlocks[at], 0, sizeof(HugeBlock));
+  hugeBlocks[at].map = map;
+  hugeBlocks[at].mapBytes = mapBytes;
+  ++hugeCount;
+  if (map < __atomic_load_n(&hugeLow, __ATOMIC_RELAXED))
+    __atomic_store_n(&hugeLow, map, __ATOMIC_RELAXED);
+  if (map + mapBytes > __atomic_load_n(&hugeHigh, __ATOMIC_RELAXED))
+    __atomic_store_n(&hugeHigh, map + mapBytes, __ATOMIC_RELAXED);
+  return at;
+}
+
 static void *hugeAlloc(size_t size, size_t alignment, unsigned form,
                        uint32_t stack) {
   const size_t page = pageBytes;
@@ -1534,48 +1587,18 @@ static void *hugeAlloc(size_t size, size_t alignment, unsigned form,
   (void)mprotect((void *)(base + bytes), page, PROT_NONE);
 
   take(&hugeLock);
-  if (hugeCount == hugeCapacity) {
-    const size_t capacity = hugeCapacity != 0 ? hugeCapacity * 2 : 256;
-    HugeBlock *grown =
-        (HugeBlock *)mmap(NULL, capacity * sizeof(HugeBlock),
-                          PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
-                          -1, 0);
-    if ((void *)grown == MAP_FAILED) {
-      give(&hugeLock);
-      (void)munmap((void *)map, mapBytes);
-      errno = ENOMEM;
-      return NULL;
-    }
-    if (hugeCount != 0)
-      memcpy(grown, hugeBlocks, hugeCount * sizeof(HugeBlock));
-    weavecRtInternal((uintptr_t)grown,
-                     (uintptr_t)grown + capacity * sizeof(HugeBlock));
-    if (hugeBlocks != NULL) {
-      weavecRtInternalDrop((uintptr_t)hugeBlocks);
-      (void)munmap(hugeBlocks, hugeCapacity * sizeof(HugeBlock));
-    }
-    hugeBlocks = grown;
-    hugeCapacity = capacity;
+  if (!growHuge()) {
+    give(&hugeLock);
+    (void)munmap((void *)map, mapBytes);
+    errno = ENOMEM;
+    return NULL;
   }
-  at = (size_t)(hugeIndex(map) + 1);
-  memmove(&hugeBlocks[at + 1], &hugeBlocks[at],
-          (hugeCount - at) * sizeof(HugeBlock));
+  at = addHuge(map, mapBytes);
   hugeBlocks[at].base = base;
   hugeBlocks[at].size = size;
-  hugeBlocks[at].map = map;
-  hugeBlocks[at].mapBytes = mapBytes;
-  hugeBlocks[at].dead = 0;
-  hugeBlocks[at].marked = 0;
   hugeBlocks[at].form = form;
   hugeBlocks[at].allocated = stack;
-  hugeBlocks[at].released = 0;
-  hugeBlocks[at].type = 0;
-  ++hugeCount;
   shadowLive(base, size, bytes);
-  if (map < __atomic_load_n(&hugeLow, __ATOMIC_RELAXED))
-    __atomic_store_n(&hugeLow, map, __ATOMIC_RELAXED);
-  if (map + mapBytes > __atomic_load_n(&hugeHigh, __ATOMIC_RELAXED))
-    __atomic_store_n(&hugeHigh, map + mapBytes, __ATOMIC_RELAXED);
   give(&hugeLock);
   return (void *)base;
 }
@@ -1646,7 +1669,7 @@ static int hugeFree(uintptr_t address, unsigned form, size_t bytes,
                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
     ok = 1;
     ++hugeDeadCount;
-    (void)__atomic_add_fetch(&hugeDeadBytes, block->size, __ATOMIC_RELAXED);
+    (void)__atomic_add_fetch(&hugeDeadBytes, heldFor(block), __ATOMIC_RELAXED);
   }
   give(&hugeLock);
   return ok;
@@ -2231,6 +2254,75 @@ captureStack(ThreadCache *self, uintptr_t fp) {
     self->thread = weavecRtThread();
   }
   return weavecRtStackId(fp, self->stackLow, self->stackHigh, self->thread);
+}
+
+/* RFC 0036 amendment 12: `[low, low + bytes)`, whole pages that the program
+ * mapped and unmaps, stays reserved until a sweep finds no pointer into it.
+ * False when it cannot be (nothing is changed). */
+int weavecRtReserve(uintptr_t low, size_t bytes) {
+  int kept = 0;
+  const uint32_t stack = captureStack(
+      ownCache(), (uintptr_t)__builtin_frame_address(0));
+  take(&hugeLock);
+  if (growHuge() &&
+      mmap((void *)low, bytes, PROT_NONE,
+           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1,
+           0) != MAP_FAILED) {
+    HugeBlock *block = &hugeBlocks[addHuge(low, bytes)];
+    block->base = low;
+    block->size = bytes;
+    block->dead = ++hugeReleases;
+    block->released = stack;
+    block->mapping = 1;
+    ++hugeDeadCount;
+    (void)__atomic_add_fetch(&hugeDeadBytes, heldFor(block), __ATOMIC_RELAXED);
+    kept = 1;
+  }
+  give(&hugeLock);
+  if (kept && overBudget())
+    weavecRtSweep();
+  return kept;
+}
+
+/* Whether all of `[low, high)` is reserved so. */
+int weavecRtReserved(uintptr_t low, uintptr_t high) {
+  if (!maybeHuge(low))
+    return 0;
+  take(&hugeLock);
+  while (low < high) {
+    const long index = hugeIndex(low);
+    if (index < 0 || !hugeBlocks[index].mapping ||
+        low >= hugeBlocks[index].map + hugeBlocks[index].mapBytes)
+      break;
+    low = hugeBlocks[index].map + hugeBlocks[index].mapBytes;
+  }
+  give(&hugeLock);
+  return low >= high;
+}
+
+/* Gives back what is reserved so in `[low, high)`, which the program asks for
+ * by its address. */
+void weavecRtUnreserve(uintptr_t low, uintptr_t high) {
+  size_t i;
+  if (__atomic_load_n(&hugeDeadCount, __ATOMIC_RELAXED) == 0 ||
+      high <= __atomic_load_n(&hugeLow, __ATOMIC_RELAXED) ||
+      low >= __atomic_load_n(&hugeHigh, __ATOMIC_RELAXED))
+    return;
+  take(&hugeLock);
+  for (i = 0; i < hugeCount;) {
+    HugeBlock *block = &hugeBlocks[i];
+    if (!block->mapping || block->map + block->mapBytes <= low ||
+        block->map >= high) {
+      ++i;
+      continue;
+    }
+    (void)munmap((void *)block->map, block->mapBytes);
+    (void)__atomic_sub_fetch(&hugeDeadBytes, heldFor(block), __ATOMIC_RELAXED);
+    --hugeDeadCount;
+    --hugeCount;
+    memmove(block, block + 1, (hugeCount - i) * sizeof(HugeBlock));
+  }
+  give(&hugeLock);
 }
 
 static void *typedAllocate(size_t size, unsigned form,
@@ -3488,7 +3580,7 @@ uintptr_t weavecRtHeapSlotEnd(uintptr_t address) {
 }
 
 struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address) {
-  struct weavecRtHeapObject object = {0, 0, 0, 0, 0, 0, 0, 0};
+  struct weavecRtHeapObject object = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
     const uint32_t word = wordOf(ref);
@@ -3524,6 +3616,7 @@ struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address) {
       object.allocated = block.allocated;
       object.released = block.released;
       object.type = block.type;
+      object.mapping = block.mapping;
     }
   }
   return object;
@@ -4233,7 +4326,7 @@ void weavecRtRecycle(struct weavecRtSweepCounts *counts, int recycle) {
     if (block->dead == 0 || block->marked || !recycle) {
       if (block->dead != 0) {
         ++counts->retained;
-        counts->retainedBytes += block->size;
+        counts->retainedBytes += heldFor(block);
       }
       block->marked = 0;
       ++i;
@@ -4241,7 +4334,7 @@ void weavecRtRecycle(struct weavecRtSweepCounts *counts, int recycle) {
     }
     weavecRtShadowClear(block->base, block->base + block->size + 16);
     (void)munmap((void *)block->map, block->mapBytes);
-    hugeDeadBytes -= block->size;
+    hugeDeadBytes -= heldFor(block);
     memmove(block, block + 1, (hugeCount - i - 1) * sizeof(HugeBlock));
     --hugeCount;
     --hugeDeadCount;

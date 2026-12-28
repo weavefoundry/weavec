@@ -710,6 +710,8 @@ struct weavecRtHeapObject {
   uint32_t released;
   /* RFC 0054 section 1.2: the index + 1 of its type (0: none). */
   uint32_t type;
+  /* RFC 0036 amendment 12: it is a mapping, which the program unmapped. */
+  int mapping;
 };
 struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address);
 /* The type of the live block of `size` bytes that starts at `address`; 0 when
@@ -1360,6 +1362,11 @@ int weavecRtReadable(uintptr_t at);
 void weavecRtAddMapping(uintptr_t low, uint64_t size);
 void weavecRtDropMapping(uintptr_t low, uint64_t size);
 int weavecRtMappingAt(uintptr_t address, uintptr_t *base, uint64_t *size);
+/* RFC 0036 amendment 12: the pages of a mapping that was unmapped, which stay
+ * reserved until a sweep finds no pointer into them. */
+int weavecRtReserve(uintptr_t low, size_t bytes);
+int weavecRtReserved(uintptr_t low, uintptr_t high);
+void weavecRtUnreserve(uintptr_t low, uintptr_t high);
 /* Up to `max` call addresses from the frame records at `fp`, after `pc`
  * (a faulting instruction) or else past the runtime's own frames. */
 unsigned weavecRtUnwind(uintptr_t *frames, unsigned max, uintptr_t fp,

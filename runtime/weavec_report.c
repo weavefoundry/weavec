@@ -551,7 +551,9 @@ static int describeHeap(uintptr_t address) {
     put(&line, "the ");
   }
   putUnsigned(&line, object->size, 10);
-  put(&line, object->live ? "-byte heap object " : "-byte heap block ");
+  put(&line, object->mapping ? "-byte mapping "
+             : object->live  ? "-byte heap object "
+                             : "-byte heap block ");
   /* RFC 0054 section 1.2: of the type its allocation or a conversion gave
    * it. */
   if (object->type != 0) {
@@ -564,7 +566,8 @@ static int describeHeap(uintptr_t address) {
   if (object->live)
     putWhose(&line, "allocated", &report.allocated);
   else
-    putWhose(&line, "released", &report.released);
+    putWhose(&line, object->mapping ? "unmapped" : "released",
+             &report.released);
   *line.at = 0;
   return 1;
 }
@@ -917,7 +920,7 @@ static void writeText(struct Line *line) {
   }
   if (report.memory == HeapMemory) {
     putStack(line, report.heap.live ? &report.allocated : &report.released);
-    if (!report.heap.live) {
+    if (!report.heap.live && !report.heap.mapping) {
       put(line, "weavec: the block was allocated");
       if (report.allocated.count != 0) {
         put(line, " by thread ");
