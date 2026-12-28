@@ -97,7 +97,6 @@ void m13(struct obj *o, int n) {
   o->refs += n;
 }
 void m14(struct obj *o, int **p) {
-  // CHECK-DAG: [[@LINE+2]]:{{[0-9]+}}: error: 'o' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]
   // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'o->refs' counts owners, and this changes it in a way that says nothing of them [weavec-safe:owner-count]
   *p = &o->refs;
 }

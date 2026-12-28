@@ -459,6 +459,10 @@ struct SafeUnit {
   bool fast = false;
   /// A C++ unit (RFC 0044).
   bool cxx = false;
+  /// RFC 0072 §4: the parameters, as `NAME#INDEX`, of functions that other
+  /// files call that could say that they only borrow the pointers they point
+  /// to.
+  llvm::StringSet<> lends;
   /// RFC 0045 §4, §5 (C++): the symbols of the unit's safe functions (their
   /// lambdas and the implicit members of its safe classes), of the unit's
   /// other functions, and of the library functions its safe functions call

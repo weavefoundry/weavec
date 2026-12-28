@@ -47,7 +47,7 @@ void byval(int WEAVEC_SHARES n);
 void lent(struct val WEAVEC_BORROWED v);
 // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: WEAVEC_BORROWED is on a parameter that is passed by value and owns nothing [weavec-safe:bad-annotation]
 void lent2(struct plain WEAVEC_BORROWED v);
-// CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: WEAVEC_BORROWED is for a field of a struct, or a parameter that is a struct passed by value [weavec-safe:bad-annotation]
+// CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: WEAVEC_BORROWED is for a field of a struct, the pointers that a parameter points to ('T *WEAVEC_BORROWED *p'), or a parameter that is a struct passed by value [weavec-safe:bad-annotation]
 void lent3(struct obj *WEAVEC_BORROWED v);
 struct holder {
   // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: WEAVEC_SHARES is for a parameter [weavec-safe:bad-annotation]

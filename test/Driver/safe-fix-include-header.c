@@ -11,7 +11,7 @@
 // CHECK: 0 after
 // HEADER: #define H_H
 // HEADER: #include <weavec.h>
-// HEADER: void name_keep(const char **slot, const char *WEAVEC_ESCAPES name);
+// HEADER: void name_keep(const char *WEAVEC_BORROWED *slot, const char *WEAVEC_KEPT_BY(slot) name);
 //--- base.h
 #ifndef BASE_H
 #define BASE_H

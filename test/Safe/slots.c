@@ -6,8 +6,8 @@
 #include <weavec.h>
 
 const char *kept;
-int count(const char *const *WEAVEC_NULL_TERMINATED v);
-char **first(char **v WEAVEC_LIFETIMEBOUND);
+int count(const char *WEAVEC_BORROWED const *WEAVEC_NULL_TERMINATED v);
+char **first(char *WEAVEC_BORROWED *v WEAVEC_LIFETIMEBOUND);
 void keep(const char *const *WEAVEC_ESCAPES v);
 
 // Stored, read and passed on.

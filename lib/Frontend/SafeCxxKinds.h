@@ -1138,15 +1138,17 @@ public:
   /// view of type `given`. A stream has none, whatever it is derived from; nor
   /// has a callable, which keeps no borrow of a parameter (§5.3), or what the
   /// library makes for a call of the program (amendment 120).
-  [[nodiscard]] bool keepsSomewhere(clang::QualType type,
-                                    clang::QualType given) {
+  /// `exact`: the object is of the class itself, as a member function that is
+  /// not virtual knows it (amendment 160).
+  [[nodiscard]] bool keepsSomewhere(clang::QualType type, clang::QualType given,
+                                    bool exact = false) {
     llvm::SmallPtrSet<const clang::CXXRecordDecl *, 8> seen;
-    return keepsSomewhere(type, given, seen, 0);
+    return keepsSomewhere(type, given, seen, 0, exact);
   }
   [[nodiscard]] bool
   keepsSomewhere(clang::QualType type, clang::QualType given,
                  llvm::SmallPtrSetImpl<const clang::CXXRecordDecl *> &seen,
-                 unsigned depth) {
+                 unsigned depth, bool exact = false) {
     type = type.getNonReferenceType();
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
@@ -1164,8 +1166,8 @@ public:
     // (A node of a list leads to another.)
     if (record != nullptr && !seen.insert(record).second)
       return false;
-    if (record == nullptr || depth > 24 || erased(type) || derivable(*record) ||
-        declaresBorrows(*record))
+    if (record == nullptr || depth > 24 || erased(type) ||
+        (derivable(*record) && !exact) || declaresBorrows(*record))
       return true;
     if (isLibrary(*record) && record->isPolymorphic() &&
         !llvm::isa<clang::ClassTemplateSpecializationDecl>(record))
@@ -4191,9 +4193,10 @@ public:
   }
 
   /// §6: a parameter of a library function that is not a member, taken by
-  /// reference to an object that is not const, where an overload takes the
-  /// same object as const (`std::get`, `std::begin`): the function only
-  /// gives access through it.
+  /// reference, where an overload takes the same object as const, or as one
+  /// that is not (`std::get`, `std::begin`): the function only gives access
+  /// through it. (The `const` one matters where what an object owns is not
+  /// `const` with it, RFC 0053 §7.)
   [[nodiscard]] static bool
   accessorParameter(const clang::ParmVarDecl &parameter, bool pointer = false) {
     const auto *function =
@@ -4213,8 +4216,9 @@ public:
     const auto passes = [&](clang::QualType each) {
       return pointer ? each->isPointerType() : each->isLValueReferenceType();
     };
-    if (!passes(type) || type->getPointeeType().isConstQualified())
+    if (!passes(type))
       return false;
+    const bool constant = type->getPointeeType().isConstQualified();
     return llvm::any_of(
         mine.getDeclContext()->getRedeclContext()->lookup(mine.getDeclName()),
         [&](const clang::NamedDecl *other) {
@@ -4224,7 +4228,8 @@ public:
             return false;
           const clang::QualType twin =
               candidate->getParamDecl(index)->getType();
-          return passes(twin) && twin->getPointeeType().isConstQualified() &&
+          return passes(twin) &&
+                 twin->getPointeeType().isConstQualified() != constant &&
                  clang::ASTContext::hasSameUnqualifiedType(
                      twin->getPointeeType(), type->getPointeeType());
         });

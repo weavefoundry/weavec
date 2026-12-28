@@ -2319,8 +2319,24 @@ void TypeMarks::redo() {
 
 namespace {
 
+/// Walks the code of one function, without the bodies of its generic lambdas:
+/// each instance of one is made from that text, and has its own marks.
+template <typename Derived>
+class OwnCodeVisitor : public clang::RecursiveASTVisitor<Derived> {
+public:
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  bool TraverseLambdaExpr(clang::LambdaExpr *lambda) {
+    if (!lambda->isGenericLambda())
+      return clang::RecursiveASTVisitor<Derived>::TraverseLambdaExpr(lambda);
+    return llvm::all_of(lambda->capture_inits(), [this](clang::Expr *captured) {
+      return this->getDerived().TraverseStmt(captured);
+    });
+  }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+};
+
 /// Finds the forms one safe function's body marks.
-class Marker final : public clang::RecursiveASTVisitor<Marker> {
+class Marker final : public OwnCodeVisitor<Marker> {
 public:
   Marker(TypeMarks &marks, clang::ASTContext &ast, const clang::Stmt *body)
       : marks(marks), ast(ast), replaced(body, ast) {}
@@ -2958,7 +2974,7 @@ namespace {
 
 /// RFC 0056 §2: marks each pointer one safe function's body reads (the
 /// value of a variable, of memory, a call's result) with its arrival.
-class Arrivals final : public clang::RecursiveASTVisitor<Arrivals> {
+class Arrivals final : public OwnCodeVisitor<Arrivals> {
 public:
   Arrivals(TypeMarks &marks, const clang::CXXRecordDecl *closure)
       : marks(marks), closure(closure) {}
@@ -3512,7 +3528,7 @@ namespace {
 /// (`char *p = malloc(n); if (!p) die(); return p;` in a function that returns
 /// a `void *`): nothing is read or written through them, so that the block is
 /// of no type yet.
-class PassedOn final : public clang::RecursiveASTVisitor<PassedOn> {
+class PassedOn final : public OwnCodeVisitor<PassedOn> {
 public:
   explicit PassedOn(clang::ASTContext &ast) : ast(ast) {}
 
@@ -3824,7 +3840,7 @@ private:
 /// RFC 0054 amendment 32: marks what a safe function says of memory that has
 /// no type yet: a pointer to a type that becomes a `void *`, and the bytes a
 /// library call writes through one.
-class UntypedMemory final : public clang::RecursiveASTVisitor<UntypedMemory> {
+class UntypedMemory final : public OwnCodeVisitor<UntypedMemory> {
 public:
   UntypedMemory(TypeMarks &marks, const clang::ASTContext &ast,
                 const llvm::DenseSet<const clang::VarDecl *> &passed)
@@ -4121,7 +4137,7 @@ namespace {
 /// writes first (`strcpy(g.name, s)`), in code of any kind. The passes read
 /// a field off LLVM's address of it, but a global's is a constant with no
 /// type, and one moved in the field (`s->name + n`) names no field.
-class WrittenFields final : public clang::RecursiveASTVisitor<WrittenFields> {
+class WrittenFields final : public OwnCodeVisitor<WrittenFields> {
 public:
   WrittenFields(TypeMarks &marks, const clang::Stmt *dividing)
       : marks(marks), dividing(dividing) {}

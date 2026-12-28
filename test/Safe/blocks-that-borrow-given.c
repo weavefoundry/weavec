@@ -28,10 +28,15 @@ void bad1(struct parser *p, const char *t) { push(p, lexer_new(t)); }
 void bad2(struct parser *p) { char b[4] = "ab"; push(p, lexer_new(b)); }
 // expected-error@+1 {{what 'p' owns refers to local 'b', and cannot be returned [weavec-safe:escape]}}
 struct parser *WEAVEC_OWNED bad3(void) { char b[4] = "ab"; struct parser *p = calloc(1, sizeof *p); if (p == NULL) return NULL; p->lx = lexer_new(b); return p; }
-// expected-error@+1 {{what 'p' owns refers to 't', which is borrowed for this call, and cannot be stored where it outlives the call [weavec-safe:escape]}}
-void bad4(struct parser *WEAVEC_OWNED *out, const char *t) { struct parser *p = parser_new(t); parser_free(*out); *out = p; }
+// (`*out` then refers to `t`, as this file alone sees: RFC 0072 §2.)
+void keep4(struct parser *WEAVEC_OWNED *out, const char *t) { struct parser *p = parser_new(t); parser_free(*out); *out = p; }
 void local(void) { char b[4] = "ab"; struct parser p = {0}; p.lx = lexer_new(b); lexer_free(p.lx); }
 void local2(const char *t) { struct parser p = {0}; push(&p, lexer_new(t)); lexer_free(p.lx); }
 struct parser *WEAVEC_OWNED ok4(const char *src WEAVEC_LIFETIMEBOUND) { struct parser *p = calloc(1, sizeof *p); if (p) push(p, lexer_new(src)); return p; }
 // expected-error@+1 {{what 'p' owns refers to local 'b', and cannot be returned [weavec-safe:escape]}}
 struct parser *WEAVEC_OWNED bad5(void) { char b[4] = "ab"; struct parser *p = calloc(1, sizeof *p); if (p) push(p, lexer_new(b)); return p; }
+// expected-error@+1 2 {{'p' points into what 't' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
+int bad6(void) { char *t = strdup("ab"); if (!t) return 1; struct parser *p = NULL; keep4(&p, t); free(t); int c = p ? p->n : 0; parser_free(p); return c; }
+int ok5(void) { char *t = strdup("ab"); if (!t) return 1; struct parser *p = NULL; keep4(&p, t); int c = p ? p->n : 0; parser_free(p); free(t); return c; }
+// expected-error@+1 {{what 'p' owns refers to local 't', and cannot be returned [weavec-safe:escape]}}
+struct parser *WEAVEC_OWNED bad7(void) { char t[3] = "a"; struct parser *p = NULL; keep4(&p, t); return p; }

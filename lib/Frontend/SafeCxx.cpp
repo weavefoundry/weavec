@@ -2428,6 +2428,15 @@ public:
     return clang::RecursiveASTVisitor<CxxUnit>::TraverseDecl(declaration);
   }
 
+  /// (What a generic lambda became is in no declaration that a walk comes to.)
+  bool VisitLambdaExpr(clang::LambdaExpr *lambda) {
+    if (const clang::FunctionTemplateDecl *made =
+            lambda->getDependentCallOperator())
+      for (clang::FunctionDecl *instance : made->specializations())
+        TraverseDecl(instance);
+    return true;
+  }
+
   bool VisitFunctionDecl(clang::FunctionDecl *function) {
     if (function->isDependentContext() || function->isImplicit() ||
         isLibrary(*function))

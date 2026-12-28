@@ -215,6 +215,17 @@ functions: a C++ program has containers.
    another file was taken to release no text. Only a `va_list` that is a struct
    is told by its type; one that is a pointer owns nothing as it is declared.
    Test: `test/Safe/ownership-char-va-list.c`.
+7. **Calls inside a function that preserves.** Its body may call a function of
+   another file that is given something else: `node_new(g, db, key)` reads a
+   database and makes a node of the arena in `g`. The call was an error if any
+   type that it named could lead to what `g` owns. It is one now only if the
+   callee is given what `g` owns, or what refers to it: a struct with a plain
+   `struct graph *` in it may lead to `g` itself, so such a parameter has to say
+   `WEAVEC_PRESERVES`, which it now may although its struct owns nothing itself,
+   and its body is held to for what it refers to. A `void *` in what is given
+   (the context of a callback) and a pointer to a struct that is only named are
+   trusted to lead elsewhere, as calls of the program's callbacks are. Test
+   `test/Safe/ownership-preserves-calls.c`.
 
 ## Measured gates
 

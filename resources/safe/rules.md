@@ -922,6 +922,7 @@ Say what the function does with it:
 | Keeps it in a block that it makes and returns | `T *p WEAVEC_LIFETIMEBOUND`, and a `WEAVEC_BORROWED` field in the block |
 | Copies a `WEAVEC_BORROWED` field into another field of the same struct | `WEAVEC_BORROWED` on both fields |
 | Puts it in a local array of pointers | Nothing: `cols[n++] = p` stays in the function |
+| Reads or changes the caller's pointer, and keeps none | `T *WEAVEC_BORROWED *p` |
 
 What the C library makes from the pointer is just as borrowed: the result of `strchr`, the end that `strtol` stores, or an array inside the struct it points to.
 
@@ -961,15 +962,27 @@ Its caller owns the block, and may use it as long as the text is there. The bloc
 
 ```c rejected
 struct lexer { const char *WEAVEC_BORROWED at; int line; };
-struct parser { struct lexer *WEAVEC_OWNED lexer; };
 struct lexer *WEAVEC_OWNED lexer_new(const char *source WEAVEC_LIFETIMEBOUND);
-void parser_set(struct parser *p, const char *source) {
-  free(p->lexer);
-  p->lexer = lexer_new(source);   /* `source` is the caller's */
+static struct lexer *WEAVEC_OWNED current;
+void start(const char *source) {
+  free(current);
+  current = lexer_new(source);   /* `source` is the caller's */
 }
 ```
 
-Give `parser_set` the finished lexer (`struct lexer *WEAVEC_OWNED lexer`), or make the parser in the function that has the text.
+Keep the lexer in a local of the function that has the text. Or put it where the caller does: a function may store the block in its caller's struct or pointer, if it says that this one then refers to the text:
+
+```c accepted
+int split(char *WEAVEC_KEPT_BY(parts) text, char *WEAVEC_BORROWED *WEAVEC_OWNED *parts);
+int count(const char *line) {
+  char *text = strdup(line);
+  char *WEAVEC_BORROWED *WEAVEC_OWNED words = NULL;
+  int n = text ? split(text, &words) : 0;
+  free(words);   /* before `text`, which they are parts of */
+  free(text);
+  return n;
+}
+```
 
 A struct may move a borrowed pointer among its own fields, as a lexer does with its place and its token:
 
@@ -995,6 +1008,67 @@ struct entry *table_find(struct table *t WEAVEC_LIFETIMEBOUND, int key);
 ```
 
 Without it, the error is at the `return` in the file that defines `table_find`, and `weavec fix` writes both places. A pointer that the struct only refers to needs nothing.
+
+### Pointers to pointers
+
+A function that is given the address of a pointer, or an array of pointers, can keep what it finds there. If a header declares it, it says that it does not, with `WEAVEC_BORROWED` after the inner `*`:
+
+```c rejected
+void skip_blanks(const char **at);                             /* scan.h */
+int first(const char *line) {
+  skip_blanks(&line);
+  return *line;
+}
+```
+
+```c accepted
+void skip_blanks(const char *WEAVEC_BORROWED *at);             /* scan.h */
+int first(const char *line) {
+  skip_blanks(&line);
+  return *line;
+}
+```
+
+If the function stores another parameter there, that one is `WEAVEC_KEPT_BY`: `bool next_word(const char *WEAVEC_KEPT_BY(word) text, const char *WEAVEC_BORROWED *word)`.
+
+An array of borrowed pointers can also be a member. A work list owns its array and none of the nodes in it:
+
+```c accepted
+struct node { struct node *left, *right; int value; };
+struct queue {
+  struct node *WEAVEC_BORROWED *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) items;
+  size_t cap, count;
+};
+bool push(struct queue *q, struct node *WEAVEC_KEPT_BY(q) n) {
+  if (q->count == q->cap) {
+    size_t cap = q->cap ? 2 * q->cap : 16;
+    struct node **items = realloc(q->items, cap * sizeof *items);
+    if (items == NULL)
+      return false;
+    q->items = items;
+    q->cap = cap;
+  }
+  q->items[q->count++] = n;
+  return true;
+}
+int sum(struct node *root) {
+  struct queue q = {0};
+  int total = 0;
+  push(&q, root);
+  while (q.count > 0) {
+    struct node *n = q.items[--q.count];
+    total += n->value;
+    if (n->left)
+      push(&q, n->left);
+    if (n->right)
+      push(&q, n->right);
+  }
+  free(q.items);
+  return total;
+}
+```
+
+A struct like that can be returned too, as a parser returns the slices of its text. The text is then `WEAVEC_LIFETIMEBOUND`.
 
 ### Functions given to a pointer
 
@@ -1676,6 +1750,19 @@ std::size_t count() {
   const auto document = parse("two\nlines", Options{"plain"});
   return document->lines.size();  // the options are gone, and it needs none
 }
+```
+
+A constructor may say it too, of what it only reads while it makes the object. A pool that forgets where its setup came from does not have to end before it:
+
+```cpp accepted
+struct Setup { std::string_view name; std::vector<int> sizes; };
+class Pool {
+  std::string name_;
+  std::vector<int> sizes_;
+public:
+  explicit Pool(const Setup &WEAVEC_BORROWED setup)
+      : name_(setup.name), sizes_(setup.sizes) {}
+};
 ```
 
 #### Functions that keep nothing of their object

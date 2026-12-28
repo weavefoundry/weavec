@@ -5,7 +5,7 @@
 // RUN: %weavec explain exempt | FileCheck %s --check-prefix=EXEMPT
 // RUN: %weavec explain owner-source | FileCheck %s --check-prefix=SHORT
 // RUN: %weavec explain weavec-safe:escape | FileCheck %s --check-prefix=LONG
-// RUN: %weavec explain escape 2 | FileCheck %s --check-prefix=PART
+// RUN: %weavec explain escape 3 | FileCheck %s --check-prefix=PART
 // RUN: %weavec explain escape all owner-moved | FileCheck %s --check-prefix=ALL
 // RUN: %weavec explain escape c++ | FileCheck %s --check-prefix=CXX
 // RUN: %weavec explain owner-moved c++ | FileCheck %s --check-prefix=CXX-SHORT
@@ -25,8 +25,8 @@
 // LONG: {{^}}## escape
 // LONG-NOT: {{^}}###
 // LONG: This page has more parts:
-// LONG-NEXT: {{^}}   1  Functions given to a pointer
-// LONG-NEXT: {{^}}   2  The address of a local
+// LONG-NEXT: {{^}}   1  Pointers to pointers
+// LONG-NEXT: {{^}}   2  Functions given to a pointer
 // LONG: 'weavec explain escape <number>' prints one, and 'weavec explain escape all' every one.
 
 // PART-NOT: ## escape
@@ -45,7 +45,7 @@
 // CXX-NOT: {{^}}### The address
 // CXX: {{^}}### In C++
 // CXX: This page has more parts:
-// CXX-NEXT: {{^}}   5    Returning a view of a local
+// CXX-NEXT: {{^}}   6    Returning a view of a local
 // CXX-SHORT: {{^}}## owner-moved
 // CXX-SHORT-NOT: {{^}}### `realloc`
 // CXX-SHORT: {{^}}### In C++

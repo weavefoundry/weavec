@@ -1184,6 +1184,19 @@ bytes at <address>` (the destination is not named); its object line is
     to, since the symbol could have been of what the caller only lent. It is one
     now only if the type of such a member leads to an object of the type stored,
     or to a `void`. Test: `test/Safe/found-entry-kept.c`.
+40. **What a call returns of another object.** `n->name =
+    arena_strdup(&g->arena, text);` was an `escape`: a pointer that a function
+    returns with a `WEAVEC_LIFETIMEBOUND` parameter is a borrow of it, and `n`
+    was not seen to be in the same arena. For a pointer to a struct the rules
+    had asked whether the object could be in the bytes of what was given (then
+    it is a borrow of those) or is memory of its own (then it is a reference,
+    whose block waits: RFC 0058). They ask the same of pointers to numbers, to
+    pointers and to strings now. It stays a borrow where the object given has
+    numbers of that size or pointers of that type in its own bytes, in a member
+    or an array, or a `WEAVEC_BORROWED` member that may lead to them, for those
+    may be in a frame. A `char *` that is not declared a string may point to the
+    bytes of anything, and stays a borrow. In C only. Test
+    `test/Safe/views-of-other-objects.c`.
 
 ## Measured gates
 

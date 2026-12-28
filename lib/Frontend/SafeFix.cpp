@@ -4397,6 +4397,21 @@ struct FixPlanner::Impl {
     case Want::Kind::Lent: {
       subject(want.declaration);
       const bool lent = want.kind == Want::Kind::Lent;
+      // RFC 0072 §3: the pointers that it points to.
+      if (lent && want.depth != 0) {
+        if (auto each = plan(want.declaration,
+                             {.kind = "borrowed",
+                              .name = "",
+                              .parameter = -1,
+                              .depth = want.depth},
+                             want.level, "lent", "")) {
+          each->what = "declare it '" + each->what + "'" + want.description;
+          each->fix.text = each->what;
+          each->fix.rests = want.rests;
+          planned.push_back(std::move(*each));
+        }
+        return planned;
+      }
       if (auto each = plan(want.declaration,
                            {.kind = lent ? "borrowed" : "shares",
                             .name = "",

@@ -1159,11 +1159,12 @@ private:
   [[nodiscard]] std::string reachingMember(const Root &root,
                                            clang::QualType borrow) {
     const clang::VarDecl *variable = root.variable();
-    clang::QualType type = root.field != nullptr ? root.field->getType()
-                           : variable != nullptr ? variable->getType()
-                                                 : clang::QualType();
-    if (type.isNull())
+    const clang::ValueDecl *of = variable;
+    if (root.field != nullptr)
+      of = root.field;
+    if (of == nullptr)
       return "";
+    clang::QualType type = of->getType();
     type = type.getNonReferenceType();
     if (type->isPointerType())
       type = type->getPointeeType();
@@ -2690,12 +2691,18 @@ private:
       const clang::QualType given = argument.expression->getType();
       // (`std::remove_if(first, last, [&](auto &e) { return e == name; })`
       // returns an iterator, which holds nothing of what it asked.)
+      // Amendment 158: nor does the element that a container's `extract(it)`
+      // gives up point to where it was.
+      if (!constructs && !names && !byReferenceTo(argument) &&
+          call.method != nullptr && CxxKinds::pointerClass(given) &&
+          CxxKinds::libraryOwner(call.method->getParent()) &&
+          type->isRecordType() && !kinds.pureView(type))
+        continue;
       if (!constructs && onlyAsked(call, argument) &&
           (names || type->isPointerType() ||
            (type->isRecordType() && !madeFor(type, given))))
         continue;
-      const bool byReference = argument.parameter != nullptr &&
-                               argument.parameter->getType()->isReferenceType();
+      const bool byReference = byReferenceTo(argument);
       // RFC 0053, amendment 126: `NodePtr pick(std::span<const NodePtr>)`.
       // (Through a pointer to a function, or a `std::function`, too, and
       // `std::vector<NodePtr>(first, last)`.)
@@ -3463,6 +3470,11 @@ private:
                          names ? ast.getLValueReferenceType(type) : type);
   }
 
+  [[nodiscard]] static bool byReferenceTo(const Call::Argument &argument) {
+    return argument.parameter != nullptr &&
+           argument.parameter->getType()->isReferenceType();
+  }
+
   /// What a reference (or marked) argument gives a result of `type`.
   [[nodiscard]] Value contribution(const Flow &flow, const Call &call,
                                    const Call::Argument &argument,
@@ -3953,6 +3965,16 @@ private:
            kinds.mayOwn(type, borrow, /*near=*/false);
   }
 
+  /// Amendment 159: `root` is a variable declared `const`, of a type that is
+  /// `const` with all it owns: nothing changes it, whoever refers to it.
+  [[nodiscard]] bool neverChanges(const Root &root) {
+    const clang::VarDecl *variable = root.beyond ? nullptr : root.variable();
+    return variable != nullptr && !variable->getType()->isReferenceType() &&
+           !variable->getType()->isPointerType() &&
+           variable->getType().isConstQualified() &&
+           kinds.frozen(variable->getType());
+  }
+
   /// `type`: of the objects, where it is known.
   void
   invalidate(Flow &flow, const Value &reached, Ends ends, End::Why why,
@@ -3965,6 +3987,9 @@ private:
     if (why == End::Why::Reached || why == End::Why::Object)
       llvm::erase_if(objects.loans,
                      [](const Loan &loan) { return loan.reads; });
+    if (why != End::Why::Destroyed)
+      llvm::erase_if(objects.loans,
+                     [&](const Loan &loan) { return neverChanges(loan.root); });
     const bool byOwn = ofObject && ofClass(by);
     if (observed != nullptr && objects.reference && ends != Ends::Nothing)
       observed->changesGiven = observed->changesHeld = observed->heldAnywhere =
@@ -4444,8 +4469,7 @@ private:
         llvm::dyn_cast<clang::FunctionDecl>(parameter.getDeclContext());
     const clang::QualType type = parameter.getType();
     if (of == nullptr || type->isReferenceType() || !kinds.pureView(type) ||
-        CxxKinds::anyCallable(type) || kinds.erased(type) ||
-        llvm::isa<clang::CXXConstructorDecl>(of))
+        CxxKinds::anyCallable(type) || kinds.erased(type))
       return false;
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(of);
     const unsigned index = parameter.getFunctionScopeIndex();
@@ -4460,7 +4484,7 @@ private:
     const auto *of =
         llvm::dyn_cast<clang::FunctionDecl>(parameter.getDeclContext());
     const clang::QualType type = parameter.getType();
-    return of != nullptr && !llvm::isa<clang::CXXConstructorDecl>(of) &&
+    return of != nullptr &&
            (type->isReferenceType()
                 ? !CxxKinds::aliased(
                       type->getPointeeType()->getAsCXXRecordDecl())
@@ -4545,8 +4569,9 @@ private:
           parameter->getDeclContext() != &function)
         continue;
       const unsigned index = parameter->getFunctionScopeIndex();
-      // (What a reference names is kept nowhere without `WEAVEC_ESCAPES`.)
-      if (!loan.root.beyond)
+      // (What a reference names is kept nowhere without `WEAVEC_ESCAPES`, but
+      // by a constructor, whose callers read the class.)
+      if (!loan.root.beyond && !llvm::isa<clang::CXXConstructorDecl>(function))
         continue;
       if (parameter->getType()->isReferenceType() && lentForCall(*parameter)) {
         errorLent(at, loan, "is kept here");
@@ -4873,13 +4898,26 @@ private:
                                  argument.parameter->getFunctionScopeIndex());
     // Amendment 89: nor does one whose body the unit does not have, if nothing
     // it is called on or given has a place for the view.
-    return call.object != nullptr &&
-           !kinds.keepsSomewhere(objectType(call), type) &&
-           llvm::none_of(call.arguments, [&](const Call::Argument &other) {
-             return &other != &argument && other.parameter != nullptr &&
-                    CxxKinds::pointerLike(other.parameter->getType()) &&
-                    kinds.keepsSomewhere(
-                        other.parameter->getType()->getPointeeType(), type);
+    return hasNoPlace(*call.callee, *argument.parameter);
+  }
+
+  /// Amendment 160: nothing that `of`, a member function, is called on or
+  /// given has a place for `parameter`, a view: its callers take it to keep
+  /// none, and its body is held to it (`storedOutside`).
+  [[nodiscard]] bool hasNoPlace(const clang::FunctionDecl &of,
+                                const clang::ParmVarDecl &parameter) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&of);
+    const clang::QualType type = parameter.getType();
+    return method != nullptr && !method->isStatic() &&
+           !method->getParent()->isLambda() &&
+           !llvm::isa<clang::CXXConstructorDecl>(method) &&
+           !kinds.keepsSomewhere(ast.getCanonicalTagType(method->getParent()),
+                                 type, /*exact=*/!method->isVirtual()) &&
+           llvm::none_of(of.parameters(), [&](const clang::ParmVarDecl *other) {
+             return other != &parameter &&
+                    CxxKinds::pointerLike(other->getType()) &&
+                    kinds.keepsSomewhere(other->getType()->getPointeeType(),
+                                         type);
            });
   }
 
@@ -6104,18 +6142,17 @@ private:
   }
 
   /// RFC 0053, amendment 139: a `std::function` given by reference to a
-  /// function of the program that does not say it keeps it, and called on an
-  /// object that keeps no callable: it gives out nothing of what it captured
-  /// but by its calls, which return a number.
+  /// function of the program that does not say it keeps it: it gives out
+  /// nothing of what it captured but by its calls, which return a number. (One
+  /// that kept a copy is an error itself, `keepsReceived`, whatever its object
+  /// can keep: amendment 157.)
   [[nodiscard]] bool onlyRuns(const Call::Argument &argument,
                               const Call &into) {
     const clang::ParmVarDecl *parameter = argument.parameter;
     if (into.object == nullptr || into.callee == nullptr ||
         parameter == nullptr || isLibrary(*into.callee) ||
         !parameter->getType()->isReferenceType() || keeps(parameter) ||
-        parameter->hasAttr<clang::LifetimeBoundAttr>() ||
-        kinds.holdsErased(objectType(into)) || kinds.erased(objectType(into)) ||
-        onlyPolymorphic(objectType(into)))
+        parameter->hasAttr<clang::LifetimeBoundAttr>())
       return false;
     const clang::QualType given = parameter->getType().getNonReferenceType();
     const auto *callable =
@@ -8304,6 +8341,25 @@ private:
               where + " would keep a borrow of the parameter " +
                   nameOf(loan.root) + ", which its type does not show",
               at, "store a copy that owns its data, or " + say);
+        return;
+      }
+      // Amendment 160: a member function whose class shows no place for it.
+      if (parameter != nullptr && loan.root.beyond &&
+          !parameter->getType()->isReferenceType() &&
+          kinds.pureView(parameter->getType()) &&
+          !kinds.erased(parameter->getType()) &&
+          !CxxKinds::anyCallable(parameter->getType()) && !keeps(parameter) &&
+          !lentView(*parameter) &&
+          parameter->getDeclContext() == &enclosing() &&
+          hasNoPlace(enclosing(), *parameter)) {
+        error(at, rule::Escape,
+              "a borrow of the parameter " + nameOf(loan.root) +
+                  " is stored in " + where +
+                  ", and the class of the object does not show it",
+              at,
+              "store a copy that owns its data, or declare the parameter "
+              "WEAVEC_ESCAPES, so that callers see that what they pass is "
+              "kept");
         return;
       }
       // Amendment 126: the same for what another parameter refers to: the
@@ -14844,6 +14900,25 @@ private:
     }
   }
 
+  /// How to write what `owner`, a `const` pointer that owns, points to: a
+  /// local that says `const` need not, where the function's object is none.
+  [[nodiscard]] std::string writeInstead(const clang::Expr &owner) {
+    const auto *named =
+        llvm::dyn_cast<clang::DeclRefExpr>(owner.IgnoreParenImpCasts());
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&enclosing());
+    if (named != nullptr && !llvm::isa<clang::ParmVarDecl>(named->getDecl()) &&
+        named->getDecl()->getDeclContext()->isFunctionOrMethod() &&
+        (method == nullptr || !method->isConst())) {
+      const std::string name = named->getDecl()->getNameAsString();
+      return llvm::isa<clang::BindingDecl>(named->getDecl())
+                 ? "declare '" + name + "' without 'const' ('auto &[…]')"
+                 : "declare '" + name + "' without 'const' ('auto &" + name +
+                       "')";
+    }
+    return "write it in a member function that is not 'const', or keep what "
+           "changes in a 'std::atomic' or behind a lock";
+  }
+
   /// A guard local or parameter named directly.
   [[nodiscard]] static const clang::VarDecl *
   guardNamed(const clang::Expr *expression) {
@@ -14903,10 +14978,9 @@ private:
               spell(call.object, ast) +
                   " is 'const' here, and what it points to is written",
               call.at,
-              "write it in a member function that is not 'const', or keep "
-              "what changes in a 'std::atomic' or behind a lock; to only read "
-              "it, take it as 'const': 'const auto &' or "
-              "'std::as_const(*" +
+              writeInstead(*call.object) +
+                  "; to only read it, take it as 'const': 'const auto &' or "
+                  "'std::as_const(*" +
                   bare(call.object) + ")'");
     }
     if (call.object != nullptr && call.method != nullptr) {
@@ -18103,8 +18177,16 @@ private:
                 !CxxKinds::shared(
                     each.root.variable()->getType()->getAsCXXRecordDecl()));
       });
-      if (loan == held.loans.end())
-        return false;
+      if (loan == held.loans.end()) {
+        // Amendment 156: what a caller handed, in what is made of it. (A
+        // member of an object that is made here goes where that does.)
+        if (into == nullptr)
+          return false;
+        const Value within = lentCallables(flow, given);
+        noteWithin(within);
+        noteCopies(flow, given);
+        return keepsReceived(within, at, keeper);
+      }
       error(at, rule::Escape,
             spell(given, ast) + " is kept by " + keeper +
                 " and holds a borrow of " + nameOf(loan->root),
@@ -18622,6 +18704,8 @@ private:
       Value lent;
       bool stops = false;
       for (const Call::Argument &argument : call.arguments) {
+        if (onlyRuns(argument, call))
+          continue;
         Value given = lentCallables(flow, argument.expression);
         // (An element of the container's own, or where it is, `erase(it)`,
         // brings it nothing.)
@@ -19681,7 +19765,7 @@ private:
         plain != nullptr && passesThrough(*plain))
       return lentCallables(flow, plain->getArg(0));
     // (`std::make_unique<Command>("quit", [&] { … })`; `std::bind(run, 1)`.)
-    if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(given))
+    if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(given)) {
       if (const Call makes = describe(*plain);
           standardFunction(makes, "makes") ||
           (makes.callee != nullptr && isStandard(*makes.callee) &&
@@ -19689,6 +19773,14 @@ private:
            CxxKinds::anyCallable(made)))
         for (const Call::Argument &argument : makes.arguments)
           lent.add(lentCallables(flow, argument.expression));
+      else if (makes.callee != nullptr && !isLibrary(*makes.callee) &&
+               plain->isPRValue() && !viewsCallables(made))
+        // Amendment 156: a function of the program, of what it is given.
+        for (const Call::Argument &argument : makes.arguments)
+          if (argument.parameter != nullptr &&
+              argument.parameter->getType()->isReferenceType())
+            lent.add(lentCallables(flow, argument.expression));
+    }
     if (const auto *list =
             llvm::dyn_cast<clang::CXXStdInitializerListExpr>(given))
       return lentCallables(flow, list->getSubExpr());
@@ -19754,21 +19846,62 @@ private:
           return loan.root.kind == RootKind::This;
         }))
       return;
-    if (observed == nullptr || !kinds.holdsErased(given->getType()) ||
-        CxxKinds::anyCallable(given->getType()))
+    if (observed == nullptr || !callerAnswers(given->getType()))
       return;
     const clang::Expr *from = strip(given)->IgnoreImplicit();
     if (const auto *construct = llvm::dyn_cast<clang::CXXConstructExpr>(from);
         construct != nullptr && construct->getNumArgs() == 1)
       from = construct->getArg(0);
-    for (const Loan &loan :
-         (from->isGLValue() ? object(flow, from) : points(flow, from)).loans)
+    noteWithin(from->isGLValue() ? object(flow, from) : points(flow, from));
+  }
+  /// Of each object that `given` is made from.
+  void noteCopies(const Flow &flow, const clang::Expr *given) {
+    if (observed == nullptr || given == nullptr)
+      return;
+    given = strip(given);
+    if (const auto *temporary =
+            llvm::dyn_cast<clang::MaterializeTemporaryExpr>(given))
+      given = strip(temporary->getSubExpr());
+    if (callerAnswers(given->getType()))
+      noteLent(flow, given);
+    if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(given)) {
+      for (const clang::Expr *copied : lambda->capture_inits())
+        noteCopies(flow, copied);
+    } else if (const auto *made =
+                   llvm::dyn_cast<clang::CXXConstructExpr>(given)) {
+      for (const clang::Expr *argument : made->arguments())
+        noteCopies(flow, argument);
+    } else if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(given)) {
+      for (const clang::Expr *init : list->inits())
+        noteCopies(flow, init);
+    } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(given);
+               call != nullptr && given->isPRValue() &&
+               !llvm::isa<clang::CXXMemberCallExpr>(call)) {
+      for (const clang::Expr *argument : call->arguments())
+        noteCopies(flow, argument);
+    }
+  }
+  void noteWithin(const Value &value) {
+    if (observed == nullptr)
+      return;
+    for (const Loan &loan : value.loans)
       if (const auto *parameter =
               llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
           parameter != nullptr && ownLocal(*parameter) &&
           !llvm::is_contained(observed->stored,
                               parameter->getFunctionScopeIndex()))
         observed->stored.push_back(parameter->getFunctionScopeIndex());
+  }
+
+  /// An object of `type`, given by reference, may hold callables that its
+  /// class does not say it was lent, as a `std::function` does: a struct, a
+  /// container of them, or a class of the program with a call operator.
+  [[nodiscard]] bool callerAnswers(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return kinds.holdsErased(type) &&
+           (!CxxKinds::anyCallable(type) ||
+            (record != nullptr && !record->isLambda() && !isLibrary(*record)));
   }
 
   /// For what a callable changes, how it and the function may share it: a
@@ -19795,8 +19928,7 @@ private:
       const clang::QualType given = argument.expression->getType();
       if (argument.parameter == nullptr ||
           !argument.parameter->getType()->isReferenceType() ||
-          kinds.tracked(given) || CxxKinds::anyCallable(given) ||
-          !kinds.holdsErased(given))
+          kinds.tracked(given) || !callerAnswers(given))
         continue;
       const Value lent = lentCallables(flow, argument.expression);
       const auto *const loan = llvm::find_if(lent.loans, [&](const Loan &each) {
@@ -20181,7 +20313,9 @@ private:
   }
 
   /// What the locals a call is given hold, when they can hold a callable
-  /// that captured it (`Handler h([&x] {…}); h.callback()`).
+  /// that captured it (`Handler h([&x] {…}); h.callback()`); and what a
+  /// callable that is written there, or a temporary made from one, holds
+  /// (`negated([&x](int i) { … })`, amendment 156).
   [[nodiscard]] Value givenLocals(const Flow &flow, const Call &call) {
     Value value;
     const auto add = [&](const clang::Expr *given) {
@@ -20201,10 +20335,23 @@ private:
             for (const Loan &inner : found->second.loans)
               value.add(inner);
     };
+    const auto written = [&](const Call::Argument &argument) {
+      const clang::Expr *given = argument.expression;
+      if (argument.parameter == nullptr ||
+          !argument.parameter->getType()->isReferenceType() ||
+          !(kinds.holdsErased(given->getType()) || lambdaOf(given) != nullptr))
+        return;
+      for (const Loan &loan : lentCallables(flow, given).loans)
+        if (loan.root.except != nullptr || localRoot(loan.root) ||
+            loan.root.kind == RootKind::This)
+          value.add(loan);
+    };
     if (call.object != nullptr)
       add(call.object);
-    for (const Call::Argument &argument : call.arguments)
+    for (const Call::Argument &argument : call.arguments) {
       add(argument.expression);
+      written(argument);
+    }
     return value;
   }
 
@@ -21385,6 +21532,10 @@ private:
                        visit(*each->getMember(), each->getInit());
                  });
     const clang::FieldDecl *field = initializer.getMember();
+    // Amendment 157: what a base, or another constructor, is given.
+    if (field == nullptr && initializer.getInit() != nullptr)
+      checkLent(points(flow, initializer.getInit()),
+                initializer.getSourceLocation());
     if (field == nullptr || initializer.getInit() == nullptr)
       return;
     if (!makesEmpty(initializer.getInit()))

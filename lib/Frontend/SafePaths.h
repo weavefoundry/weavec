@@ -86,6 +86,12 @@ public:
   [[nodiscard]] std::optional<std::int64_t>
   valueOf(const PathFacts &facts, const clang::Expr *value) const;
 
+  /// Calls `then` for what the tests on the path say of `value`, which a
+  /// `return` gives: `value <op> number`, or not.
+  void
+  eachAnswer(const PathFacts &facts, const clang::Expr &value,
+             const std::function<void(int, std::int64_t, bool)> &then) const;
+
   /// The arm of the `?:` that `value` is, where the path did not take the
   /// other one, a constant; null if that is not known.
   [[nodiscard]] const clang::Expr *armTaken(const PathFacts &facts,
@@ -105,7 +111,15 @@ private:
     /// It reads memory in another way than by a member.
     bool memory = false;
     unsigned uses = 0;
+    /// `flag <op> number`, for a test of a local.
+    const clang::VarDecl *flag = nullptr;
+    int op = 0;
+    std::int64_t number = 0;
   };
+  /// Fills in `flag <op> number` for a test of such a shape.
+  void compares(const Shape &shape, Test &test) const;
+  /// The tests that say something of `value`, which a `return` gives.
+  [[nodiscard]] std::vector<unsigned> testsOf(const clang::Expr &value) const;
 
   [[nodiscard]] static Shape shapeOf(const clang::Expr &condition,
                                      const clang::ASTContext &ast);

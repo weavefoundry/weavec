@@ -424,10 +424,15 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 }
 
 /// Whether `type` is a struct (or an array of them) with a field, at some
-/// depth, marked `WEAVEC_BORROWED`.
+/// depth, marked `WEAVEC_BORROWED`, or whose elements are, or that owns a block
+/// of such structs (RFC 0072 §2).
 [[nodiscard]] bool holdsBorrowed(clang::QualType type,
-                                 const clang::ASTContext &ast,
-                                 unsigned depth = 0);
+                                 const clang::ASTContext &ast);
+
+/// RFC 0072 §1: whether what a pointer of `type` points to, or the elements of
+/// an array of it, are pointers that say `WEAVEC_BORROWED`.
+[[nodiscard]] bool lendsElements(clang::QualType type,
+                                 const clang::ASTContext &ast);
 
 /// Whether the annotation `name` says what a function does with a pointer, and
 /// nothing of where it may point.
@@ -604,6 +609,11 @@ struct LinkIn {
 };
 [[nodiscard]] LinkIn linkIn(const clang::FieldDecl &link,
                             const clang::ASTContext &ast);
+
+/// RFC 0066 amendment 7: the types of the blocks that the pointers in a `type`
+/// lead to an owner of, however far, by references too.
+void addReferred(clang::QualType type, const clang::ASTContext &ast,
+                 std::set<const clang::Type *> &blocks);
 
 /// Whether a `type` is an owner, or holds one in its own bytes.
 [[nodiscard]] bool ownsWithin(clang::QualType type,
@@ -802,6 +812,9 @@ struct Releases {
   /// Some of `types` are what a function that the unit does not have may
   /// release, by the types of its arguments (amendment 194).
   bool unseen = false;
+  /// RFC 0066 amendment 7: what those functions may release by the references
+  /// in what they are given.
+  std::set<const clang::Type *> referred;
   /// What makes `any` or `unseen` so, and, for each type, one that releases it.
   const clang::Stmt *why = nullptr;
   std::map<const clang::Type *, const clang::Stmt *> where;

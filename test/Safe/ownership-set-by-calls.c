@@ -10,7 +10,7 @@
 struct map;
 const char *map_find(const struct map *m WEAVEC_LIFETIMEBOUND, const char *k);
 void map_remove(struct map *m, const char *k);
-size_t map_next(const struct map *m, size_t it, const char **v);
+size_t map_next(const struct map *m, size_t it, const char *WEAVEC_BORROWED *v);
 
 void set_again(struct map *m) {
   const char *v = map_find(m, "location");

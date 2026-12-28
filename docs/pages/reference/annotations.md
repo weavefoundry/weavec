@@ -70,7 +70,7 @@ How far a pointer reaches. Use them on parameters, results, fields and globals. 
 | `char *WEAVEC_NULL_TERMINATED p` | A string, with its zero byte                              |
 | `T *WEAVEC_COUNTED_BY(0) p`      | No element. It is an end, to compare with and not to read |
 
-`n` names an integer parameter or a field of the same struct, or is a constant. Where the pointer may be null, use `WEAVEC_COUNTED_BY_OR_NULL`, `WEAVEC_SIZED_BY_OR_NULL` or `WEAVEC_NULL_TERMINATED_OR_NULL`. A result or a field may always be null. A parameter that is `WEAVEC_NULL_TERMINATED` may be if the function tests it for null.
+`n` names an integer parameter or a field of the same struct, or is a constant: a number, a macro or an enumerator that is declared at file scope. Where the pointer may be null, use `WEAVEC_COUNTED_BY_OR_NULL`, `WEAVEC_SIZED_BY_OR_NULL` or `WEAVEC_NULL_TERMINATED_OR_NULL`. A result or a field may always be null. A parameter that is `WEAVEC_NULL_TERMINATED` may be if the function tests it for null.
 
 Every declaration of a function has to give the same bounds, and in C++ every override as well. Clang's `counted_by`, `sized_by` and their `_or_null` forms on struct fields mean the same as these.
 
@@ -85,8 +85,9 @@ What happens to a pointer after a call. See [Ownership](/guides/safe-c/ownership
 | `void f() WEAVEC_ESCAPES;`  | Member function, C++      | The function may keep `this`                                                                                                                                                                                                 |
 | `T *p WEAVEC_LIFETIMEBOUND` | Parameter, after its name | The result may point into `p`                                                                                                                                                                                                |
 | `T *WEAVEC_BORROWED p`      | Field                     | The field holds a borrowed pointer, so its struct must not outlive what it points to                                                                                                                                         |
+| `T *WEAVEC_BORROWED *p`     | Parameter or field, C     | The pointers that `p` points to are borrowed: a function keeps none of them, and a struct that owns such an array must not outlive what they point to. `T *WEAVEC_BORROWED v[N]` says it of a field that is an array         |
 
-In C++, a view passed by value takes two of these. `std::string_view WEAVEC_ESCAPES text` says that a virtual function keeps the view, and `std::string_view WEAVEC_BORROWED text` that a function keeps nothing of it, and returns nothing that points into it. The second may also stand on a reference: `const Options &WEAVEC_BORROWED options`. See [functions that keep nothing of a view](/reference/rules/escape/#functions-that-keep-nothing-of-a-view).
+In C++, a view passed by value takes two of these. `std::string_view WEAVEC_ESCAPES text` says that a virtual function keeps the view, and `std::string_view WEAVEC_BORROWED text` that a function keeps nothing of it, and returns nothing that points into it. The second may also stand on a reference: `const Options &WEAVEC_BORROWED options`, and on a parameter of a constructor. See [functions that keep nothing of a view](/reference/rules/escape/#functions-that-keep-nothing-of-a-view).
 
 After a member function's parameter list, `WEAVEC_BORROWED` says that the function keeps nothing of its object, except in what it returns: `std::string_view parse(std::string_view text, Context &c) WEAVEC_BORROWED;`. On a reference or a pointer to an object of a `WEAVEC_ALIASED` class, it says that the function doesn't keep its address. The compiler checks both in the function's body, and in the functions that override it.
 

@@ -3269,3 +3269,15 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      `WEAVEC_PRESERVES` there and not `const` on the one in between. Tests:
      `test/Safe/ownership-releases-nothing.c`,
      `test/Driver/safe-fix-preserves-deep.c`.
+203. **Calls that are given nothing that owns.** A function of another file is
+     taken to release what the objects that it is given own (amendment 167).
+     `db_read(db, key)`, whose `struct db` has a file descriptor and numbers,
+     was still taken to release something where another argument or the result
+     led to a type that owned: what it could release was read from the types
+     that a call names, not from what is owned under its arguments. If nothing
+     is, it releases nothing. If an argument refers to what owns by a plain
+     pointer, it may release what that leads to: only a function that says
+     `WEAVEC_PRESERVES` is held to that (RFC 0066, amendment 7). A result that
+     is a `void *` is judged by what the arguments own as well: `void
+     *map_get(const struct map *m, int key)` says nothing about blocks of the
+     program. Test `test/Safe/ownership-preserves-calls.c`.

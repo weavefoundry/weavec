@@ -1229,6 +1229,16 @@ building it and from what S0 and the gates found. They override the body.
     now, as one to a struct is: the runtime's records say whether a `bool`, or
     memory with no type yet, is there (`bad-cast`). Test:
     `test/Guards/cast-bool.c`.
+48. **Generic lambdas.** `[&](const auto &x) { return static_cast<A *>(base)->n
+    + x; }` is a template. The compiler marked the lambda as it is written,
+    which is no code, and code generation stopped on the mark where it met it;
+    the instances, which are the code, were not marked. A conversion in one
+    asked nothing when the program ran, and a pointer that one indexed had no
+    bound found (RFC 0056): the guards of the checked build still stopped an
+    access outside a block. The rules, the marks and the bounds are of each
+    instance now, inside other lambdas and in functions that are instances
+    themselves. Tests `test/Guards/generic-lambdas.cpp`,
+    `test/Safe/cxx-places-in-derived.cpp`.
 
 ## Measured gates
 

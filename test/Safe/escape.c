@@ -154,7 +154,7 @@ WEAVEC_SAFE void swapped_kept(const char *WEAVEC_ESCAPES WEAVEC_NULL_TERMINATED 
   a = b;
   kept = a;                       // expected-error {{'b' is borrowed for this call and cannot be stored}}
 }
-void point(const char **at);
+void point(const char *WEAVEC_BORROWED *at);
 WEAVEC_SAFE void addressed(TEXT a) {
   const char *at = a;
   point(&at);

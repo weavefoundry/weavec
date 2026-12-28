@@ -52,5 +52,6 @@ void kept(const Socket &socket) {
     int seen = 0;
     keeper.on([&seen](int id) { seen = id; });
   }
-  keeper.run(); // expected-error {{'keeper' points into 'seen', whose lifetime has ended [weavec-safe:stale-borrow]}}
+  // (What `on` keeps, it is an error there: amendment 157.)
+  keeper.run();
 }

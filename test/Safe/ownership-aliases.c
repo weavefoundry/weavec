@@ -342,7 +342,7 @@ void step_other(struct item *it) {
   free(first->name); // expected-error {{'first->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   it->name = NULL;
 }
-void set(struct item **to);
+void set(struct item *WEAVEC_BORROWED *to);
 void set_between(struct item *it) {
   free(it->name); // expected-error {{'it->name' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   set(&it);

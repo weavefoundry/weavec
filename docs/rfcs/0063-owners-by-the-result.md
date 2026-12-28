@@ -258,3 +258,14 @@ the table says of the library's functions only.
    may also be a comparison of the result with null (`ok = error == NULL`).
    Tests `test/Safe/ownership-result-flags.c`,
    `ownership-result-flags-errors.c`.
+7. **A result that says what was tested.** `if (status != 0) image_close(img);
+   return status;` takes the block exactly when it returns 0, and was an error
+   for `WEAVEC_OWNED_IF(return == 0)`: at the one `return`, the two ways had
+   met, and the function returned "any number" with the block and without it.
+   What a `return` gives is a question like the condition of an `if` now, so the
+   paths that a test of the same value tells apart (RFC 0043, amendment 123)
+   stay apart up to it, and each is judged by the numbers that its test left
+   possible. The value may be a local or a member that nothing assigns in
+   between, its negation (`return !ok;`), a comparison, or a `?:` that asks for
+   it (`return status ? -1 : 0;`). Arithmetic says nothing: `return -status;`
+   stays an error. Test `test/Safe/ownership-result-paths.c`.

@@ -267,10 +267,71 @@ void PathTests::noteChoice(const clang::Expr *value) {
   }
 }
 
+void PathTests::compares(const Shape &shape, Test &test) const {
+  if (const clang::VarDecl *flag = flagOf(*shape.left)) {
+    const auto number = shape.right == nullptr ? std::optional<std::int64_t>(0)
+                                               : valueOf({}, shape.right);
+    if (!number)
+      return;
+    test.flag = flag;
+    test.op = shape.right == nullptr ? clang::BO_NE : shape.op;
+    test.number = *number;
+    return;
+  }
+  const clang::VarDecl *flag =
+      shape.right == nullptr ? nullptr : flagOf(*shape.right);
+  const auto number = flag == nullptr ? std::nullopt : valueOf({}, shape.left);
+  if (!number)
+    return;
+  test.flag = flag;
+  test.op = shape.op == clang::BO_LT ? clang::BO_GT : shape.op;
+  test.number = *number;
+}
+
+std::vector<unsigned> PathTests::testsOf(const clang::Expr &value) const {
+  std::vector<unsigned> about;
+  const auto same = indices.find(identityOf(shapeOf(value, ast)));
+  const clang::VarDecl *flag = flagOf(value);
+  for (const auto &[index, test] : llvm::enumerate(known))
+    if ((same != indices.end() && same->second == index) ||
+        (flag != nullptr && test.flag == flag))
+      about.push_back(static_cast<unsigned>(index));
+  return about;
+}
+
+void PathTests::eachAnswer(
+    const PathFacts &facts, const clang::Expr &value,
+    const std::function<void(int, std::int64_t, bool)> &then) const {
+  if (!value.getType()->isIntegralOrEnumerationType())
+    return;
+  const Shape shape = shapeOf(value, ast);
+  const auto same = indices.find(identityOf(shape));
+  const clang::VarDecl *flag = flagOf(value);
+  for (const auto &[index, answer] : facts.tests) {
+    if (flag != nullptr && known[index].flag == flag)
+      then(known[index].op, known[index].number, answer);
+    else if (same != indices.end() && same->second == index)
+      then(clang::BO_NE, 0, answer != shape.negated);
+  }
+}
+
+/// What a `return` gives, if that is a number that is not a constant.
+static const clang::Expr *givenNumber(const clang::Stmt &statement,
+                                      const clang::ASTContext &ast) {
+  const auto *ret = llvm::dyn_cast<clang::ReturnStmt>(&statement);
+  const clang::Expr *value = ret == nullptr ? nullptr : ret->getRetValue();
+  clang::Expr::EvalResult constant;
+  return value != nullptr && !value->isValueDependent() &&
+                 value->getType()->isIntegralOrEnumerationType() &&
+                 !value->EvaluateAsInt(constant, ast)
+             ? value
+             : nullptr;
+}
+
 bool PathTests::find(const clang::CFG &graph) {
+  llvm::SmallVector<const clang::Expr *, 8> given;
   llvm::SmallPtrSet<const clang::VarDecl *, 8> tested;
   llvm::SmallPtrSet<const clang::VarDecl *, 8> assigned;
-  std::vector<const clang::Expr *> conditions;
   for (const clang::CFGBlock *block : graph) {
     for (const clang::CFGElement &element : *block) {
       const auto statement = element.getAs<clang::CFGStmt>();
@@ -298,6 +359,12 @@ bool PathTests::find(const clang::CFG &graph) {
         if (const clang::VarDecl *flag =
                 flagOf(*ret->getRetValue()->IgnoreParenImpCasts()))
           tested.insert(flag);
+      // (`if (rc != 0) close(t); return rc;`: what is returned says which way
+      // the test went.)
+      if (const clang::Expr *value = givenNumber(*statement->getStmt(), ast)) {
+        given.push_back(value);
+        noteChoice(value);
+      }
       if (const auto *declaration =
               llvm::dyn_cast<clang::DeclStmt>(statement->getStmt()))
         for (const clang::Decl *decl : declaration->decls())
@@ -324,12 +391,16 @@ bool PathTests::find(const clang::CFG &graph) {
       if (const clang::VarDecl *flag =
               side == nullptr ? nullptr : flagOf(*side))
         tested.insert(flag);
+    compares(shape, test);
     const auto [found, added] =
         indices.try_emplace(identityOf(shape), known.size());
     if (added)
       known.push_back(std::move(test));
     ++known[found->second].uses;
   }
+  for (const clang::Expr *value : given)
+    for (const unsigned test : testsOf(*value))
+      ++known[test].uses;
   for (const clang::VarDecl *variable : tested)
     if (assigned.contains(variable))
       flags.insert(variable);
@@ -384,6 +455,10 @@ void PathTests::findAsked(const clang::CFG &graph) {
           ret != nullptr && ret->getRetValue() != nullptr)
         if (const clang::VarDecl *flag = flagOf(*ret->getRetValue()))
           returned.insert(flag);
+      if (const clang::Expr *value = givenNumber(*statement->getStmt(), ast))
+        for (const unsigned test : testsOf(*value))
+          if (left.tests.contains(test))
+            own.uses.tests.insert(test);
       PathFacts after = all;
       change(after, *statement->getStmt());
       std::erase_if(left.tests, [&](const auto &each) {

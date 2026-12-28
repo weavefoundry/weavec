@@ -1289,6 +1289,13 @@ They override the body.
     value; a function of another file is taken to keep them apart, as it is
     taken to keep no pointer that its declaration does not show. One that does
     not reads a reference (RFC 0058). Test `test/Safe/borrowed-members-apart.c`.
+38. **Bounds that an enumerator says.** `enum { BLOCK = 4096 };` is C's constant
+    for a size that a debugger shows, and `WEAVEC_COUNTED_BY(BLOCK)` was
+    `bad-annotation`: a name was a member, a parameter or a macro. It may be an
+    enumerator that is declared at file scope now, looked for after those. Its
+    value is the bound; one that is negative is no count, and none is an end
+    (`WEAVEC_ENDED_BY`). Tests `test/Safe/bounds-by-enumerators.c`,
+    `test/Guards/counted-by-enumerator.c`.
 
 ## Measured gates
 

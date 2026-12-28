@@ -535,6 +535,39 @@ Free the lexer before the text. The other order is [`stale-borrow`](/reference/r
 Version %VERSION% does not accept `lexer_new`. There, `source` is `WEAVEC_ESCAPES`, and so is each caller's pointer.
 <!-- /since -->
 
+A container of borrowed pointers owns its array and none of what the pointers point to. `WEAVEC_BORROWED` after the inner `*` says that:
+
+```c accepted
+struct words {
+  const char *WEAVEC_BORROWED *WEAVEC_OWNED WEAVEC_COUNTED_BY(count) at;
+  size_t count;
+};
+
+/* Where each word of the text begins. */
+struct words words_of(const char *WEAVEC_NULL_TERMINATED text WEAVEC_LIFETIMEBOUND) {
+  struct words w = {0};
+  const char **at = calloc(strlen(text) + 1, sizeof *at);
+  if (at == NULL)
+    return w;
+  size_t count = 0;
+  for (size_t i = 0; text[i] != '\0'; i++)
+    if (text[i] != ' ' && (i == 0 || text[i - 1] == ' '))
+      at[count++] = text + i;
+  w.at = at;
+  w.count = count;
+  return w;
+}
+```
+
+The caller frees `w.at`, before or after the text, and uses no word once the text is gone.
+
+A parameter can say it too. `void skip(const char *WEAVEC_BORROWED *at)` moves its caller's pointer and keeps no copy of it. A function in a header has to say so before a caller may give it the address of a borrowed pointer. See [pointers to pointers](/reference/rules/escape/#pointers-to-pointers).
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not have `WEAVEC_BORROWED` on the pointers that a pointer points to.
+<!-- /since -->
+
 A function that keeps a parameter can be given to a function pointer whose type says the same: `void (*init)(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx) source)`, or `WEAVEC_ESCAPES`. A type also says that a result points into a parameter: `char *(*skip)(char *p WEAVEC_LIFETIMEBOUND)`. Otherwise the caller could pass a local that is gone when the pointer is used.
 
 ## Functions that can fail

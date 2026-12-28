@@ -36,15 +36,14 @@ int main(void) {
   return !good;
 }
 #else
-// What the callee stores is held to its own rules.
-// CHECK: field-address.c:[[@LINE+2]]:{{[0-9]+}}: error: 'e' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]
+// What the callee stores there of another parameter is the caller's to answer
+// for (RFC 0072).
 static void inside(struct entry *e, const char **out) {
   *out = e->text;
 }
-void borrowed(struct entry *to) {
-  struct entry local = {0};
-  inside(&local, &to->error);
-  free(local.block);
+void borrowed(struct entry *from, struct entry *to) {
+  // CHECK: field-address.c:[[@LINE+1]]:{{[0-9]+}}: error: 'from' is borrowed for this call and cannot be passed to 'inside', which keeps it where it outlives this call [weavec-safe:escape]
+  inside(from, &to->error);
 }
 
 static void any(int **out) { *out = NULL; }

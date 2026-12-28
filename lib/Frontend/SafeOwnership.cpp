@@ -839,6 +839,19 @@ callersDiffer(clang::QualType says, clang::QualType own, unsigned index,
     }
     return differs;
   }
+  // RFC 0072 §3: what a caller gives it pointers to.
+  if (lendsElements(says, ast) && !lendsElements(own, ast) &&
+      own->isPointerType() && own->getPointeeType()->isPointerType()) {
+    FunctionsDiffer differs;
+    differs.how = cat("does not say that it only borrows the pointers that "
+                      "parameter ",
+                      std::to_string(index + 1), " points to");
+    differs.rule = rule::Escape;
+    differs.note = "declare that parameter of the function 'T *WEAVEC_BORROWED "
+                   "*', if the function keeps none of those pointers longer "
+                   "than the call";
+    return differs;
+  }
   return std::nullopt;
 }
 
@@ -2882,10 +2895,14 @@ private:
     while (llvm::isa_and_nonnull<clang::ParenExpr, clang::CastExpr>(parent))
       parent = parents.getParent(parent);
     const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(parent);
-    if (call == nullptr || call->getNumArgs() != 1)
+    return call != nullptr && isFree(*call);
+  }
+  /// Whether `call` is one of `free`.
+  [[nodiscard]] bool isFree(const clang::CallExpr &call) const {
+    if (call.getNumArgs() != 1)
       return false;
-    const core::LibraryMatch row = rowOf(*call);
-    return row.entry != nullptr && effectOf(*call, 0) == Effect::Release &&
+    const core::LibraryMatch row = rowOf(call);
+    return row.entry != nullptr && effectOf(call, 0) == Effect::Release &&
            !closesOnly(row);
   }
 
@@ -8111,11 +8128,30 @@ private:
   /// A call given a local struct's address may read what it holds, and store
   /// the pointers it is given that escape.
   void callViews(Flow &flow, const clang::CallExpr &call) {
+    // (RFC 0072 §2: `free(v.items)` reads no element.)
+    if (isFree(call))
+      return;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       const std::vector<Located> places = viewsGiven(flow, call.getArg(i));
       for (const Located &given : places)
         callView(flow, call, i, given, places.size() == 1 && given.named);
+      // (RFC 0072 §3: `split(text, &lines)`, whose block refers to `text`.)
+      if (places.empty() && !ast.getLangOpts().CPlusPlus)
+        if (const Located given = pointeeOf(call.getArg(i));
+            given.known && given.place.root != nullptr && keepsFor(call, i) &&
+            (isLocalOwner(given) || viewLocals.contains(given.place.root)))
+          callView(flow, call, i, given, /*exact=*/true);
     }
+  }
+
+  /// Whether `call` keeps an argument in what its argument `keeper` points to.
+  [[nodiscard]] bool keepsFor(const clang::CallExpr &call,
+                              unsigned keeper) const {
+    for (unsigned i = 0; i < call.getNumArgs(); ++i)
+      if (const std::optional<int> at = keptAt(call, i, ast);
+          at && std::cmp_equal(*at, keeper))
+        return true;
+    return false;
   }
 
   /// `exact`: argument `i` points to `given` and nothing else.
@@ -16975,7 +17011,11 @@ private:
                                  const clang::FunctionDecl &in,
                                  std::set<const clang::Type *> &types) const {
     const clang::QualType type = call.getType();
-    if (type->isVoidType() || (type->isVoidPointerType() && givesNumbers(call)))
+    // (What nothing that is given owns did not come out of it. What comes out
+    // and is no owner by its declaration is still where it was.)
+    if (type->isVoidType() || types.empty() ||
+        (type->isPointerType() && !isOwnerType(type)) ||
+        (type->isVoidPointerType() && givesNumbers(call)))
       return true;
     if (!type->isVoidPointerType())
       return ownedUnder(type, types);
@@ -20647,7 +20687,7 @@ private:
           return argument->getType()->isFunctionPointerType();
         }))
       leavesPlaces(flow, &call, {});
-    if (!viewLocals.empty())
+    if (!viewLocals.empty() || !ast.getLangOpts().CPlusPlus)
       callViews(flow, call);
     if (movesElements(call, ast))
       takeClosed(flow, call);
@@ -23256,6 +23296,17 @@ private:
               releasesByTypes(*call, *body, types)) {
             if (givesNumbers(*call))
               return;
+            if (types.empty()) {
+              // (`db_read(db, key)`: only by what `db` refers to.)
+              std::set<const clang::Type *> referred;
+              for (const clang::Expr *argument : call->arguments())
+                addReferred(argument->IgnoreParenCasts()->getType(), ast,
+                            referred);
+              for (const clang::Type *type : referred)
+                found.where.try_emplace(type, by);
+              found.referred.insert(referred.begin(), referred.end());
+              return;
+            }
             if (!found.unseen)
               blame();
             found.unseen = true;
@@ -24803,7 +24854,7 @@ private:
     const std::string name = parameter.getName().str();
     const Releases &releases = releasesOf(function);
     // (`count(&s->bytes, n)`, which is given nothing that owns.)
-    if (releases.any || (releases.unseen && !releases.types.empty())) {
+    if (releases.any || releases.unseen) {
       const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(releases.why);
       return Broken{releases.why,
                     call == nullptr
@@ -24821,6 +24872,9 @@ private:
       below.insert(pointee->getPointeeType().getCanonicalType().getTypePtr());
     ownedTypes(isOwnerType(pointee) ? pointee->getPointeeType() : pointee,
                below);
+    // (One that owns nothing says it of what it refers to: amendment 7.)
+    if (below.empty())
+      addReferred(pointee, ast, below);
     const bool all = pointee->isIncompleteType() ||
                      llvm::any_of(below, [](const clang::Type *type) {
                        return type->isIncompleteType();
@@ -24855,6 +24909,14 @@ private:
     };
     if (auto broken = release(releases.types, false))
       return broken;
+    if (auto broken = release(releases.referred, false)) {
+      const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(broken->first);
+      if (call != nullptr)
+        broken->second = cat("calls '", calleeName(*call),
+                             "', which is given what leads to what '", name,
+                             "' owns, and may release it");
+      return broken;
+    }
     for (const auto &[index, types] : releases.from) {
       const clang::ParmVarDecl *from = function.getParamDecl(index);
       // (What another argument owns is not below this one. What it only refers
@@ -25374,6 +25436,22 @@ private:
         break;
       e = cast->getSubExpr()->IgnoreParens();
     }
+    // (`return status ? -1 : 0;`, where the path took one of the two.)
+    if (paths != nullptr &&
+        llvm::isa_and_nonnull<clang::ConditionalOperator>(e)) {
+      const auto *either = llvm::cast<clang::ConditionalOperator>(e);
+      const clang::Expr *arm = paths->armTaken(flow.facts, either);
+      for (const clang::Expr *each :
+           {either->getTrueExpr(), either->getFalseExpr()})
+        if (const std::optional<std::int64_t> number =
+                paths->valueOf(flow.facts, either);
+            number && arm == nullptr && paths->valueOf({}, each) == number)
+          arm = each;
+      if (arm != nullptr) {
+        eachOutcome(flow, arm, then);
+        return;
+      }
+    }
     if (const auto *conditional =
             llvm::dyn_cast_or_null<clang::ConditionalOperator>(e);
         conditional != nullptr && !conditional->HasSideEffects(ast)) {
@@ -25412,6 +25490,16 @@ private:
         possible = ResultZero | ResultPositive;
       if (value->getType()->isIntegralOrEnumerationType())
         possible &= testedResults(*value);
+      // RFC 0063 amendment 7: and by the tests on the path to it.
+      if (paths != nullptr)
+        paths->eachAnswer(
+            flow.facts, *value, [&](int op, std::int64_t number, bool answer) {
+              const auto kind = static_cast<clang::BinaryOperatorKind>(op);
+              possible &= resultsWhere(
+                  answer ? kind
+                         : clang::BinaryOperator::negateComparisonOp(kind),
+                  llvm::APSInt::get(number));
+            });
     }
     const bool tested = possible != ResultNegative && possible != ResultZero &&
                         possible != ResultPositive && value != nullptr &&

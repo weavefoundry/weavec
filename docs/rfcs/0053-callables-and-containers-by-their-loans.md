@@ -2364,6 +2364,59 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      lexer may change those. The note now says which member it is, where only
      one can be (`reachingMember`), and the way out: without the member, and
      with the object as an argument of the calls that need it, the tokens stay.
+156. **Callables that are made of others.** A function that is given a
+     `std::function` by reference to `const`, with no `WEAVEC_ESCAPES`, may keep
+     no copy of it, and its callers go by that. The copy was looked for by its
+     type alone: `kept_ = std::bind(task, 1)`, `kept_ = Functor{task}`, `kept_ =
+     [again = wrap(task)] { again(); }` and a list of them hold the same
+     captures, and were accepted. What a value holds of such a parameter is
+     followed through what is made of it now, and through a function of the
+     program that returns a callable (`negated(task)`), whose result is taken to
+     hold what its reference arguments hold. Where the parameter is a struct, a
+     container, or an object of a class of the program that has a call operator,
+     its type does not say which callables it holds, and the caller answers: it
+     gives a function that may keep a copy none that holds a borrow of its
+     locals. Tests `test/Safe/cxx-callable-copies.cpp`,
+     `cxx-functors-of-callables.cpp`, `cxx-callables-returned.cpp`.
+157. **What is lent for a call is lent, whatever the callee could keep.** Of a
+     function whose body the unit does not have, the rules asked whether its
+     object could keep the callable that it is given, and took it to if so:
+     `cluster.run(on_event)` was an error for a `cluster` that holds timers.
+     With amendment 156 every way to keep one is an error where the function is
+     defined, so its callers ask nothing. For the same reason `WEAVEC_BORROWED`
+     on a parameter of a constructor, a view or a reference, means what it says
+     elsewhere: the object that is made is no borrow of it. The constructor is
+     held to that in its body, in what its members are made of, and in what a
+     base or another constructor is given. Tests
+     `test/Safe/cxx-callables-only-lent.cpp`, `cxx-lent-to-constructors.cpp`,
+     `cxx-lent-callbacks.cpp`.
+158. **Nodes taken out, and `std::get`.** `auto node = peers.extract(it);` gives
+     a handle that owns its element. It was a borrow of `peers`, as the iterator
+     is, and ended with the next change of the map. It holds what the elements
+     hold, and nothing of where they were. `std::get` of a `const` pair, which a
+     structured binding over a `const` map calls, is the accessor that it is
+     without the `const`: it had been taken to change what the elements lead to.
+     Tests `test/Safe/cxx-extracted-nodes.cpp`, `cxx-get-const.cpp`.
+159. **Variables that are declared `const`.** A call that may change what its
+     arguments refer to ended every borrow into an object that one of them leads
+     to. A local, a global or a member of a local that is declared `const`, of a
+     type that is `const` with all that it owns (RFC 0046, D4: no owner of a
+     pointer to something that may change, no `mutable` member), is changed by
+     nobody while it lives: casting the `const` away is an error. Only its end
+     ends borrows into it. A reference to `const` promises nothing of the kind.
+     Test `test/Safe/cxx-const-variables.cpp`.
+160. **Views given to a member function of a base class.**
+     `node.sync(request.name)`, where a class may be derived from `Node`, was an
+     error for a caller that only borrows the name: an object of a derived class
+     may have a place for a view. A function that is not virtual is written for
+     `Node`, though, and has to go out of its way to reach one: by a virtual
+     function that keeps it, which says `WEAVEC_ESCAPES`, or by a downcast. So
+     its callers ask only what `Node` itself has a place for, and its body may
+     store such a parameter, or give it to be kept, nowhere outside its own
+     locals. A virtual function is judged as before. The note of `owner-path`
+     for `for (const auto &client : clients) client->close();` says to write
+     `auto &client`. Tests `test/Safe/cxx-places-for-views.cpp`,
+     `cxx-places-in-derived.cpp`, `cxx-const-loop-owners.cpp`.
 
 ## Measured gates
 

@@ -203,7 +203,7 @@ public:
   void no45(A &o) { std::copy(o.list.begin(), o.list.end(), list.begin()); } // expected-error {{'o.list.begin()' may be given a callable that may use 'this object', in which it is kept [weavec-safe:escape]}}
   void no46(A &o) { one = std::exchange(o.one, nullptr); } // expected-error {{'std::exchange(o.one, nullptr)' is kept by 'this->one' and holds a borrow of 'o' [weavec-safe:escape]}}
   Task no47() { return std::exchange(one, nullptr); } // expected-error {{what is returned is a copy of a callable that may use 'this object', in which it is kept [weavec-safe:escape]}}
-  std::vector<Command> no48() { return std::exchange(list, {}); }
+  std::vector<Command> no48() { return std::exchange(list, {}); } // expected-error {{what is returned is a copy of a callable that may use 'this object', in which it is kept [weavec-safe:escape]}}
   int no49() { return size(items, one); } // expected-error {{'this->one' may change 'this object', which is passed with it [weavec-safe:call-alias]}}
   int size(std::vector<int> &v, const Task &t) {
     int &r = v[0];
