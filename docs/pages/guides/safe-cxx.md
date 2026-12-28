@@ -122,4 +122,5 @@ Deadlocks are outside the rules, and so is a wrong answer.
 - [Borrows and lifetimes](/guides/safe-cxx/borrows/), for what ends a borrow and how to write around it.
 - [Patterns](/guides/safe-cxx/patterns/), for code to start from.
 - [Threads](/guides/safe-cxx/threads/), for how data races are ruled out.
+- [Coroutines](/guides/safe-cxx/coroutines/), for tasks that wait, and generators.
 - `weavec explain safe-cxx`, for the whole model on one page, in the terminal.

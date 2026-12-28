@@ -15,7 +15,8 @@ struct Owns : Job { int n; explicit Owns(int n) : n(n) {} void run() override { 
 using Any = std::unique_ptr<Job>;
 
 void owned(std::vector<Any> &v, std::vector<int> &w) { for (int x : w) v.push_back(std::make_unique<Owns>(x)); }
-void local() { std::vector<Any> v; int n = 0; v.push_back(std::make_unique<Lends>(n)); v[0]->run(); }
+void local() { int n = 0; std::vector<Any> v; v.push_back(std::make_unique<Lends>(n)); v[0]->run(); }
+void after() { std::vector<Any> v; int n = 0; v.push_back(std::make_unique<Lends>(n)); v[0]->run(); } // expected-error {{'n' is destroyed before 'v', whose destructor may use it [weavec-safe:stale-borrow]}}
 void pushed(std::vector<Any> &v) { int n = 0; v.push_back(std::make_unique<Lends>(n)); } // expected-error {{a borrow of 'n' is stored in 'v', which outlives it [weavec-safe:escape]}}
 void moved(std::vector<Any> &v) { int n = 0; Any p = std::make_unique<Lends>(n); v.push_back(std::move(p)); } // expected-error {{a borrow of 'n' is stored in 'v', which outlives it [weavec-safe:escape]}}
 void out(Any &p) { int n = 0; p = std::make_unique<Lends>(n); } // expected-error {{a borrow of 'n' is stored in 'p', which outlives it [weavec-safe:escape]}}

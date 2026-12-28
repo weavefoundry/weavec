@@ -828,6 +828,9 @@ public:
             "'std::optional' or a 'std::unique_ptr' instead");
       return true;
     }
+    if (!llvm::isa<clang::CXXConversionDecl>(method) &&
+        method->getOverloadedOperator() == clang::OO_None)
+      usesHandle(*call, *method);
     // A member function of a library owner that is not const, has no const
     // twin and returns a raw pointer hands its block away (`release()`).
     const clang::QualType result = method->getReturnType();
@@ -841,6 +844,20 @@ public:
             "move the owner itself ('std::move(p)') to where the block "
             "should go");
     return true;
+  }
+
+  /// RFC 0073 §6: what a handle names may have been destroyed.
+  void usesHandle(const clang::CallExpr &call,
+                  const clang::CXXMethodDecl &method) {
+    if (CxxKinds::tableIs(ast.getCanonicalTagType(method.getParent()),
+                          "coroutine"))
+      error(call.getExprLoc(), rule::RawOwner,
+            "'" + method.getNameAsString() +
+                "' uses a coroutine by its handle, which does not own it",
+            "nothing says that the coroutine was not destroyed: let the object "
+            "that owns it run it ('co_await', the loop of a "
+            "'weavec::generator'); a class that keeps handles is "
+            "WEAVEC_GUARDED");
   }
 
   bool VisitCXXConstructExpr(clang::CXXConstructExpr *construct) {
@@ -948,6 +965,9 @@ public:
         declared.insert(callee->getCanonicalDecl()).second)
       for (const clang::ParmVarDecl *parameter : callee->parameters())
         checkAnnotations(parameter->getType(), parameter->getLocation());
+    if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
+        method != nullptr && method->isStatic())
+      usesHandle(*call, *method);
     aliasedInPlace(*call, *callee);
     copiesGiven(*call, *callee);
     if (callee->hasAttr<clang::ReturnsTwiceAttr>()) {
@@ -1052,6 +1072,10 @@ public:
   }
 
   bool VisitCXXOperatorCallExpr(clang::CXXOperatorCallExpr *call) {
+    if (const auto *called = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
+            call->getDirectCallee());
+        called != nullptr && call->getOperator() == clang::OO_Call)
+      usesHandle(*call, *called);
     if (call->getOperator() == clang::OO_Equal && call->getNumArgs() == 2)
       constView(call->getArg(0)->getType(), call->getArg(1),
                 call->getOperatorLoc());
@@ -1853,7 +1877,8 @@ private:
         !(CxxKinds::pointerLike(type) &&
           CxxKinds::aliased(type->getPointeeType()->getAsCXXRecordDecl())) &&
         (type->isPointerType() ||
-         !(type->isReferenceType() || kinds.pureView(type)) ||
+         !(type->isReferenceType() || kinds.pureView(type) ||
+           kinds.holdsCoroutine(type)) ||
          CxxKinds::anyCallable(type.getNonReferenceType()) ||
          kinds.erased(type.getNonReferenceType()))) {
       error(
@@ -3026,13 +3051,6 @@ private:
     const clang::Stmt *body = function.getBody();
     if (body == nullptr)
       return true;
-    if (llvm::isa<clang::CoroutineBodyStmt>(body)) {
-      report(function.getLocation(), rule::NotModeled,
-             "a coroutine is not checked", function.getLocation(),
-             "a borrow kept across a suspension is not followed; keep this "
-             "function WEAVEC_GUARDED");
-      return true;
-    }
     rules.run(function);
     kept(function);
     usedBounds = bounds.check(function) || declaresBounds(function);
@@ -3049,6 +3067,17 @@ private:
   /// amendment 5).
   bool flow(const clang::FunctionDecl &function, const clang::Stmt &body,
             const clang::LambdaExpr *lambda) {
+    // RFC 0073 §1.
+    if (llvm::isa<clang::CoroutineBodyStmt>(body) &&
+        !CxxKinds::ownsCoroutine(function.getReturnType())) {
+      report(function.getLocation(), rule::NotModeled,
+             "a coroutine is not checked if its return type does not own it",
+             function.getLocation(),
+             "return a class that keeps the 'std::coroutine_handle' of its "
+             "promise and destroys it ('weavec::task', 'weavec::generator'): "
+             "nothing says how long this one uses what it was given");
+      return true;
+    }
     kinds.waiting = 0;
     const bool settled =
         checkCxxFlow(ast, kinds, function, body, lambda, report);
@@ -3106,7 +3135,8 @@ private:
   /// the checker counts; nothing else of the unit changes.
   void survey(const clang::FunctionDecl &function) {
     const clang::Stmt *body = function.getBody();
-    if (body == nullptr || llvm::isa<clang::CoroutineBodyStmt>(body))
+    if (body == nullptr || (llvm::isa<clang::CoroutineBodyStmt>(body) &&
+                            !CxxKinds::ownsCoroutine(function.getReturnType())))
       return;
     // (What its callees do is read as it will be once they are safe too.)
     surveying = true;
@@ -3409,7 +3439,9 @@ public:
                  ? valueOrigins(call->getArg(i))
                  : objectOrigins(call->getArg(i)),
              call->getExprLoc(), "the function it is given to");
-    if (callee == nullptr)
+    // (RFC 0073 §4: what a coroutine yields stays where it is until its caller
+    // is done with it.)
+    if (callee == nullptr || yields(*call))
       return true;
     const bool member = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
                         llvm::isa<clang::CXXMethodDecl>(callee);
@@ -3446,6 +3478,18 @@ public:
       argument(*callee, *callee->getParamDecl(p), *call->getArg(i),
                call->getExprLoc());
     return true;
+  }
+
+  /// The call of `yield_value` that a `co_yield` makes.
+  static bool yields(const clang::CallExpr &call) {
+    const auto *named = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call);
+    const auto *promise =
+        named == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::DeclRefExpr>(
+                  named->getImplicitObjectArgument()->IgnoreParenImpCasts());
+    return promise != nullptr && promise->getDecl()->isImplicit() &&
+           named->getNumArgs() == 1;
   }
 
   /// A temporary whose constructor keeps it, or of an aliased class.
@@ -4819,12 +4863,11 @@ private:
                  ? "the object ends here: what keeps its address must let go "
                    "of it first, or only borrow it"
                  : "write WEAVEC_ESCAPES after the parameter list of '" +
-                       function.getNameAsString() + "'" +
-                       (CxxKinds(ast).aliasable(method->getParent())
-                            ? ", or declare '" +
-                                  method->getParent()->getNameAsString() +
-                                  "' WEAVEC_ALIASED"
-                            : "");
+                       function.getNameAsString() + "'";
+      if (const clang::CXXRecordDecl *of = method->getParent();
+          !llvm::isa<clang::CXXDestructorDecl>(method) && of != nullptr &&
+          CxxKinds(ast).aliasable(of))
+        note += ", or declare '" + of->getNameAsString() + "' WEAVEC_ALIASED";
       break;
     case Kind::Temporary:
       message = "a temporary is kept by " + where;
@@ -4832,6 +4875,8 @@ private:
              "of the heap";
       break;
     case Kind::Local:
+      if (origin.variable == nullptr)
+        return;
       message = parameter != nullptr
                     ? "the address of '" + parameter->getNameAsString() +
                           "', a parameter taken by value, is kept by " + where

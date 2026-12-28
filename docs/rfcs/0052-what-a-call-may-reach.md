@@ -979,6 +979,18 @@ building it and from what S0 and the gates found. They override the body.
     has some, for its own counts. Only a `mutable` member of the program's own
     classes that can hold a borrow has a place for one. Test:
     `test/Safe/cxx-kept-through-const.cpp`.
+28. **The operands of one expression (§2).** `take(names[0], grow(names))`,
+    where `take` has a `std::string_view` parameter, takes the view, lets `grow`
+    move the strings, and gives `take` what is gone; or it does the two in the
+    other order, as the compiler likes. The rules asked only whether a borrow in
+    a *variable* was used after it had ended, and this one is in none. A borrow
+    that an operand takes is now held until the expression that uses it, against
+    each operand that may run in between. The language's order counts where it
+    has one: the left operand of `<<`, `&&` and `,` before the right one, the
+    right side of an assignment before the left, the object of a call before its
+    arguments. A value (`std::string` from `names[0]`) holds nothing. The error
+    is `stale-borrow`, at the operand that is borrowed, and names the call that
+    may end it; its fix is a local. Test `test/Safe/cxx-operands.cpp`.
 
 ## Measured gates
 

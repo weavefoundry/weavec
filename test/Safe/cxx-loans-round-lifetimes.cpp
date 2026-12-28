@@ -559,7 +559,7 @@ void hole() {
   V v = std::string("hello");
   std::string &s = std::get<std::string>(v);
   { F f{v}; }
-  s[0] = 'Z'; // expected-error {{'s' points into 'v', which the call to '~F' may reach through its object [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' points into 'v', which the destructor of 'F' may change [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace j01_view_dtor
@@ -584,7 +584,7 @@ void hole() {
   V v = std::string("hello");
   std::string &s = std::get<std::string>(v);
   (void)F{v};
-  s[0] = 'Z'; // expected-error {{'s' points into 'v', which the call to '~F' may reach through its object [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' points into 'v', which the destructor of 'F' may change [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace j05_view_dtor_temp

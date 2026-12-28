@@ -795,6 +795,7 @@ survives every call that does not receive its owner as non-`const`. So:
   read in place as a reference (RFC 0043 §9), and a view is not stored in
   one.
 - **Coroutines**, and the constructs of `not-modeled`, are rejected.
+  (Coroutines are checked since [RFC 0073](0073-coroutines.md).)
 
 ### 11. How it is checked
 
@@ -1408,6 +1409,15 @@ They override the body.
     constructor (`function std::locale::locale : adopts;`). A facet that holds a
     view, a pointer or a callable stays an error, as a locale's type does not
     show what it borrows. Test `test/Guards/locale-facet.cpp`.
+25. **What a handler knows (§10).** A handler of a `try` block was reached, for
+    the rules, from calls that Clang's CFG gives an edge to it, and from no
+    constructor, no destructor and no suspension of a coroutine. `try {
+    std::string s; view = s; Order order(names); } catch (...) { use(view); }`
+    was accepted where the constructor was what threw. Each of them that may
+    throw reaches the handlers now, with what had ended and what had moved by
+    then, and with the locals of the block gone. A `noexcept` function, a
+    destructor that is not `noexcept(false)`, and a library function that the
+    table says does not throw reach none. Test `test/Safe/cxx-try-handlers.cpp`.
 
 ## Measured gates
 

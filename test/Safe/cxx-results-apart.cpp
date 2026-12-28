@@ -184,7 +184,11 @@ std::string &ok7(Lru2<int, std::string> &l) {
   return l.put(1, std::string("a"));
 }
 std::string &ok8(Lru2<int, std::string> &l) {
-  return l.ok6(1, [](int) { return std::string("b"); }) = l.ok5(2);
+  return l.ok6(1, [](int) { return std::string("b"); }) = "c";
+}
+std::string &no8(Lru2<int, std::string> &l) {
+  return l.ok6(1, [](int) { return std::string("b"); }) =
+      l.ok5(2); // expected-error {{'l.ok5(2)' points into 'l.es', which 'ok6' may change before it is used [weavec-safe:stale-borrow]}}
 }
 std::string &no9() {
   Lru2<int, std::string> l;

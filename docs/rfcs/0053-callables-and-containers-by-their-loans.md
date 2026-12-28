@@ -2417,6 +2417,36 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      for `for (const auto &client : clients) client->close();` says to write
      `auto &client`. Tests `test/Safe/cxx-places-for-views.cpp`,
      `cxx-places-in-derived.cpp`, `cxx-const-loop-owners.cpp`.
+161. **Objects that refer to others are not views of them.** `struct Connection
+     { Server &server; int fd; std::string in; };` refers to its server, and a
+     `Connection &c` into a list of them was held to point into the server too.
+     So each loop `for (Connection &c : connections) read(c);` ended at its first
+     call, as `read` may change what `c` leads to, and the server was one of the
+     things that `c` was. What such an object refers to is found through the
+     object, each time that it is used: a reference to the object borrows the
+     object alone. (A copy of it, or a member taken out, borrows what it did.)
+     Test `test/Safe/cxx-loops-refer-on.cpp`.
+162. **How libc++ writes a binder.** `std::bind(task, 1)` with libc++ is a
+     `std::__bind<const std::function<void()> &, int>`, whose first argument
+     says how the function was *given*, and not what the binder holds, which is
+     a copy. Amendment 156 took it for a reference, and let a function keep such
+     a copy. A class row of the library table may say `decays`: the arguments of
+     the template are read without their references.
+163. **What `std::bind` keeps, and what `std::shared_ptr<void>` hides.** `f =
+     std::bind(run, Session{store})` was accepted for an `f` that outlives
+     `store` if `Session` has a destructor: a class of the standard library
+     whose destructor does something is read by its type arguments, and
+     libstdc++'s `std::_Bind<void (*(Session))(Session &)>` has them in one
+     function type, which was read as a function's. The row `decays` says how to
+     read it (amendment 162). A `std::shared_ptr<void>`, made from any other,
+     destroys what it owns and does not say what that is: it holds a borrow as a
+     `std::any` does, so it is not kept beyond what its object refers to. Tests
+     `test/Safe/cxx-loans-bound.cpp`, `cxx-destroyed-hidden.cpp`.
+164. **Members that only read (amendment 118).** An object that a constructor
+     makes from a reference to `const` does not change what that names, and its
+     later calls leave it alone. An aggregate made with braces is the same now,
+     member by member: `Job{&config, name, out}`, with `const Config *` and
+     `std::string_view` members, changes `out` alone.
 
 ## Measured gates
 

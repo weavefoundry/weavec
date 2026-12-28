@@ -818,8 +818,128 @@ public:
       record = record->getDefinition();
     if (record == nullptr)
       return false;
-    return held(views, record, [&] {
-      return computeView(*record) || declaresBorrows(*record);
+    return coroutineClass(record) || held(views, record, [&] {
+             return computeView(*record) || declaresBorrows(*record);
+           });
+  }
+
+  /// RFC 0073 §1: an object of `record` runs a coroutine: the class is one that
+  /// a coroutine may return (it has a `promise_type`), or it holds a handle of
+  /// one of a known promise (an iterator, an awaiter). What it refers to is
+  /// what the coroutine was given, which its members do not show.
+  [[nodiscard]] static bool coroutineClass(const clang::CXXRecordDecl *record) {
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || record->isDependentContext())
+      return false;
+    if (promiseOf(*record) != nullptr)
+      return true;
+    return !isStandard(*record) &&
+           (llvm::any_of(record->fields(),
+                         [](const clang::FieldDecl *field) {
+                           return runsPromise(field->getType());
+                         }) ||
+            llvm::any_of(
+                record->bases(), [](const clang::CXXBaseSpecifier &base) {
+                  return coroutineClass(base.getType()->getAsCXXRecordDecl());
+                }));
+  }
+  /// §1: an object of `type`, which a coroutine returns, owns the coroutine: it
+  /// keeps its handle, and has a destructor.
+  [[nodiscard]] static bool ownsCoroutine(clang::QualType type) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    return record != nullptr && !record->isDependentContext() &&
+           promiseOf(*record) != nullptr && !record->hasTrivialDestructor() &&
+           keepsHandle(*record);
+  }
+  [[nodiscard]] static bool keepsHandle(const clang::CXXRecordDecl &record) {
+    const clang::CXXRecordDecl *defined = record.getDefinition();
+    return defined != nullptr &&
+           (llvm::any_of(defined->fields(),
+                         [](const clang::FieldDecl *field) {
+                           return runsPromise(field->getType());
+                         }) ||
+            llvm::any_of(
+                defined->bases(), [](const clang::CXXBaseSpecifier &base) {
+                  const auto *of = base.getType()->getAsCXXRecordDecl();
+                  return of != nullptr && keepsHandle(*of);
+                }));
+  }
+  /// `record`'s own `promise_type`.
+  [[nodiscard]] static const clang::CXXRecordDecl *
+  promiseOf(const clang::CXXRecordDecl &record) {
+    const clang::ASTContext &ast = record.getASTContext();
+    for (const clang::NamedDecl *found :
+         record.lookup(&ast.Idents.get("promise_type")))
+      if (const auto *type = llvm::dyn_cast<clang::TypeDecl>(found))
+        if (const clang::CXXRecordDecl *promise =
+                ast.getTypeDeclType(type)->getAsCXXRecordDecl())
+          return promise->getDefinition();
+    return nullptr;
+  }
+  /// `type` is a `std::coroutine_handle` of a promise's class.
+  [[nodiscard]] static bool runsPromise(clang::QualType type) {
+    const auto *handle =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+    return handle != nullptr && tableIs(type, "coroutine") &&
+           !typeArguments(*handle).empty() &&
+           typeArguments(*handle).front()->isRecordType();
+  }
+  /// RFC 0073 §4: a coroutine that returns `type` gives its caller values as it
+  /// goes on (`co_yield`), and what it was given as `const` does not change in
+  /// between.
+  [[nodiscard]] static bool generates(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    const clang::CXXRecordDecl *promise =
+        record == nullptr ? nullptr : promiseOf(*record);
+    return promise != nullptr && givesValues(*promise);
+  }
+  [[nodiscard]] static bool givesValues(const clang::CXXRecordDecl &promise) {
+    const clang::CXXRecordDecl *defined = promise.getDefinition();
+    return defined != nullptr &&
+           (!defined->lookup(&promise.getASTContext().Idents.get("yield_value"))
+                 .empty() ||
+            llvm::any_of(
+                defined->bases(), [](const clang::CXXBaseSpecifier &base) {
+                  const auto *of = base.getType()->getAsCXXRecordDecl();
+                  return of != nullptr && givesValues(*of);
+                }));
+  }
+  /// An object of `type` runs coroutines: it, a part of it, an element.
+  [[nodiscard]] bool holdsCoroutine(clang::QualType type, unsigned depth = 0) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || depth > Deepest)
+      return false;
+    if (coroutineClass(record))
+      return true;
+    return held(coroutines, record, [&] {
+      if (isStandard(*record)) {
+        const auto *made =
+            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+        return made != nullptr && !tableIs(type, "coroutine") &&
+               llvm::any_of(typeArguments(*made), [&](clang::QualType each) {
+                 return holdsCoroutine(each, depth + 1);
+               });
+      }
+      return llvm::any_of(record->bases(),
+                          [&](const clang::CXXBaseSpecifier &base) {
+                            return holdsCoroutine(base.getType(), depth + 1);
+                          }) ||
+             llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+               return !field->getType()->isReferenceType() &&
+                      holdsCoroutine(field->getType(), depth + 1);
+             });
     });
   }
 
@@ -839,6 +959,8 @@ public:
         part = part->getDefinition();
       if (part == nullptr)
         return false;
+      if (coroutineClass(part))
+        return true;
       // (Of a `std::unique_ptr<Impl>`, what it is made with.)
       if (isLibrary(*part))
         return computeView(*part, [&](const clang::CXXRecordDecl *inner) {
@@ -846,12 +968,12 @@ public:
         });
       return !hiddenFrom(record, *part) && showsBorrows(*part);
     };
-    return held(shown, &record, [&] {
-      return declaresBorrows(record) ||
-             computeView(record, [&](const clang::CXXRecordDecl *part) {
-               return shows(shows, part);
-             });
-    });
+    return coroutineClass(&record) || held(shown, &record, [&] {
+             return declaresBorrows(record) ||
+                    computeView(record, [&](const clang::CXXRecordDecl *part) {
+                      return shows(shows, part);
+                    });
+           });
   }
   /// Whether `record` has a part that is not defined where it is, and a member
   /// function that keeps a view that it is given (`WEAVEC_ESCAPES`).
@@ -976,13 +1098,16 @@ public:
     erasures[record] = false;
     bool erases =
         core::LibrarySpec::shipped().classIs(qualifiedName(*record), "erased");
+    // (A `std::shared_ptr<void>` destroys what it owns, whatever that is.)
+    const bool shares = classIs(*record, "shared");
     if (const auto *specialization =
             llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
         specialization != nullptr && !erases)
       for (const clang::TemplateArgument &argument :
            specialization->getTemplateArgs().asArray())
         erases |= argument.getKind() == clang::TemplateArgument::Type &&
-                  erased(argument.getAsType());
+                  (erased(argument.getAsType()) ||
+                   (shares && argument.getAsType()->isVoidType()));
     erasures[record] = erases;
     return erases;
   }
@@ -1006,21 +1131,12 @@ public:
       const bool position =
           !record->lookup(&ast.Idents.get("iterator_category")).empty();
       return specialization != nullptr &&
-             llvm::any_of(
-                 typeArguments(*specialization), [&](clang::QualType argument) {
-                   if (position && argument->isPointerType())
-                     argument = argument->getPointeeType();
-                   // (What `std::bind` makes names its function and its
-                   // arguments as a function type.)
-                   if (const auto *binds =
-                           argument->getAs<clang::FunctionProtoType>())
-                     return holdsErased(binds->getReturnType(), depth + 1) ||
-                            llvm::any_of(binds->param_types(),
-                                         [&](clang::QualType each) {
-                                           return holdsErased(each, depth + 1);
-                                         });
-                   return holdsErased(argument, depth + 1);
-                 });
+             llvm::any_of(typeArguments(*specialization),
+                          [&](clang::QualType argument) {
+                            if (position && argument->isPointerType())
+                              argument = argument->getPointeeType();
+                            return holdsErased(argument, depth + 1);
+                          });
     }
     return llvm::any_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {
@@ -1065,7 +1181,8 @@ public:
     const auto key = std::make_pair(record, given.getTypePtr());
     if (const auto found = borrowsOf.find(key); found != borrowsOf.end())
       return found->second;
-    if (declaresBorrows(*record) || madeBorrowing(*record, given))
+    if (coroutineClass(record) || declaresBorrows(*record) ||
+        madeBorrowing(*record, given))
       return borrowsOf[key] = true;
     Seen seen;
     const bool answer = keepsBorrow(record, given, seen, 0, false);
@@ -2472,6 +2589,8 @@ public:
     record = record->getDefinition();
     if (record == nullptr || synchronizer(*record))
       return false;
+    if (coroutineClass(record))
+      return true;
     // RFC 0053 §6 (D5): a class derived from a polymorphic one may write
     // through what it holds.
     if (!how.exact && (derivable(*record) ||
@@ -2984,7 +3103,7 @@ public:
   /// knows it.
   [[nodiscard]] static bool pinned(const clang::CXXRecordDecl *record,
                                    unsigned depth = 0) {
-    if (record == nullptr || !record->hasDefinition() || isLibrary(*record) ||
+    if (record == nullptr || !record->hasDefinition() || isStandard(*record) ||
         depth > 8)
       return false;
     record = record->getDefinition();
@@ -3554,44 +3673,15 @@ public:
   /// the program wrote, or may (that of a class derived from a polymorphic
   /// one a smart pointer owns).
   [[nodiscard]] bool endsInProgram(clang::QualType type) {
-    type = type.getNonReferenceType();
-    while (const clang::ArrayType *array = ast.getAsArrayType(type))
-      type = array->getElementType();
-    if (type->isPointerType())
-      return false;
-    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
-    if (record != nullptr)
-      record = record->getDefinition();
-    if (record == nullptr || record->isLambda())
-      return false;
-    return held(endings, record, [&] {
-      if (isLibrary(*record)) {
-        const auto *specialization =
-            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
-        return specialization != nullptr &&
-               llvm::any_of(
-                   typeArguments(*specialization),
-                   [&](clang::QualType argument) {
-                     const clang::CXXRecordDecl *owned =
-                         argument->getAsCXXRecordDecl();
-                     return endsInProgram(argument) ||
-                            (owned != nullptr && owned->hasDefinition() &&
-                             !isLibrary(*owned) && owned->isPolymorphic() &&
-                             !owned->hasAttr<clang::FinalAttr>());
-                   });
-      }
-      const clang::CXXDestructorDecl *destructor = record->getDestructor();
-      return (destructor != nullptr && destructor->isUserProvided()) ||
-             llvm::any_of(record->bases(),
-                          [&](const clang::CXXBaseSpecifier &base) {
-                            return endsInProgram(base.getType());
-                          }) ||
-             llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
-               return endsInProgram(field->getType());
-             });
+    return endsWith(endings, type, [](clang::QualType) { return true; });
+  }
+  /// And one that may use what the object borrows: the class that has it holds
+  /// a borrow or a callable itself.
+  [[nodiscard]] bool usesAtEnd(clang::QualType type) {
+    return endsWith(uses, type, [&](clang::QualType part) {
+      return tracked(part) || holdsErased(part);
     });
   }
-
   /// The `Want` of `pin`: after the last constructor, or where the public
   /// members start.
   [[nodiscard]] std::optional<Want> pinWant(const clang::CXXRecordDecl &record,
@@ -3821,7 +3911,10 @@ public:
       return false;
     if (!record->hasDefinition() || depth > 8)
       return true;
-    if (isLibrary(*record)) {
+    // (What a handle names is elsewhere, as what a pointer does.)
+    if (runsPromise(type))
+      return false;
+    if (isStandard(*record)) {
       const auto *specialization =
           llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
       return specialization != nullptr &&
@@ -4370,7 +4463,27 @@ public:
     for (const clang::TemplateArgument &argument :
          specialization.getTemplateArgs().asArray())
       add(argument, add);
-    return types;
+    if (llvm::none_of(types,
+                      [](clang::QualType each) {
+                        return each->isReferenceType() ||
+                               each->isFunctionType();
+                      }) ||
+        !classIs(specialization, "decays"))
+      return types;
+    // (`_Bind<F(int)>` holds an `F` and an `int`.)
+    llvm::SmallVector<clang::QualType, 4> parts;
+    for (const clang::QualType each : types)
+      if (const auto *binds = each->getAs<clang::FunctionProtoType>()) {
+        parts.push_back(binds->getReturnType());
+        llvm::append_range(parts, binds->param_types());
+      } else {
+        parts.push_back(each);
+      }
+    // (`__bind<const F &, int>` holds an `F`.)
+    for (clang::QualType &each : parts)
+      if (each->isReferenceType() && !each->getPointeeType()->isFunctionType())
+        each = each->getPointeeType().getUnqualifiedType();
+    return parts;
   }
 
 private:
@@ -4423,7 +4536,55 @@ private:
     bool leaned = false;
   };
 
+  /// Whether an object of `type` ends in a destructor that the program wrote,
+  /// of a class that `counts`.
+  [[nodiscard]] bool
+  endsWith(Held &answers, clang::QualType type,
+           llvm::function_ref<bool(clang::QualType)> counts) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (type->isPointerType())
+      return false;
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || record->isLambda())
+      return false;
+    // (RFC 0073 §1: with a coroutine, all that its frame holds.)
+    if (holdsCoroutine(type))
+      return true;
+    return held(answers, record, [&] {
+      if (isLibrary(*record)) {
+        const auto *specialization =
+            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+        return specialization != nullptr &&
+               llvm::any_of(
+                   typeArguments(*specialization),
+                   [&](clang::QualType argument) {
+                     const clang::CXXRecordDecl *owned =
+                         argument->getAsCXXRecordDecl();
+                     return endsWith(answers, argument, counts) ||
+                            (owned != nullptr && owned->hasDefinition() &&
+                             !isLibrary(*owned) && owned->isPolymorphic() &&
+                             !owned->hasAttr<clang::FinalAttr>());
+                   });
+      }
+      const clang::CXXDestructorDecl *destructor = record->getDestructor();
+      return (destructor != nullptr && destructor->isUserProvided() &&
+              counts(type)) ||
+             llvm::any_of(record->bases(),
+                          [&](const clang::CXXBaseSpecifier &base) {
+                            return endsWith(answers, base.getType(), counts);
+                          }) ||
+             llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+               return endsWith(answers, field->getType(), counts);
+             });
+    });
+  }
+
   Held views;
+  Held coroutines;
   Held shown;
   Held borrowers;
   /// `writesThrough`, of a class and of one that is a private part of an
@@ -4642,6 +4803,9 @@ private:
     record = record->getDefinition();
     if (isLibrary(*record))
       return computeLibrary(which, type, *record);
+    // (RFC 0073 §6: what a coroutine keeps, its type does not say.)
+    if (coroutineClass(record))
+      return false;
     if (sends) {
       return llvm::all_of(record->bases(),
                           [&](const clang::CXXBaseSpecifier &base) {
@@ -4835,6 +4999,7 @@ private:
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfCaptures;
   Held programs;
   Held endings;
+  Held uses;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> erasures;
   llvm::DenseMap<const clang::FunctionProtoType *,
                  llvm::SmallVector<const clang::ParmVarDecl *, 4>>
@@ -4939,7 +5104,7 @@ private:
               : signature->getReturnType(),
           named, seen, depth + 1, {.all = true, .calls = true});
     if (record == nullptr || depth > Deepest || erased(type) ||
-        declaresBorrows(*record) ||
+        coroutineClass(record) || declaresBorrows(*record) ||
         (how.all && !how.exact && mayDerive(*record)))
       return false;
     if (how.all && !how.exact &&
@@ -5018,6 +5183,10 @@ private:
     if (record == nullptr || depth > Deepest)
       return true;
     if (synchronizer(*record) || !seen.insert({record, owned ? 1U : 0U}).second)
+      return false;
+    // (RFC 0073 §1: a coroutine that a part of it runs was given what it holds
+    // where that was made.)
+    if (coroutineClass(record))
       return false;
     if (erased(ast.getCanonicalTagType(record)))
       return true;
@@ -5103,6 +5272,8 @@ private:
           return search(whole, target, seen, depth + 1,
                         {.exact = true, .alone = how.alone, .near = how.near});
         }))
+      return true;
+    if (coroutineClass(record))
       return true;
     if (synchronizer(*record) ||
         !seen.insert({record, how.owned ? 1U : 0U}).second ||
@@ -5340,6 +5511,11 @@ private:
       // holds is not read from its private members.
       const auto *specialization =
           llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+      if (specialization != nullptr && classIs(record, "decays"))
+        return llvm::any_of(
+            typeArguments(*specialization), [&](clang::QualType argument) {
+              return viewArgument(clang::TemplateArgument(argument), holds);
+            });
       return specialization != nullptr &&
              llvm::any_of(specialization->getTemplateArgs().asArray(),
                           [&](const clang::TemplateArgument &argument) {

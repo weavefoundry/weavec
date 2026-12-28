@@ -364,7 +364,7 @@ int g6(std::string &x) {
   {
     Assigns s(std::move(p));
   }
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~Assigns' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'Assigns' may change [weavec-safe:stale-borrow]}}
 }
 // Leaving where the parameter owns something destroys it.
 struct AssignsUnless {
@@ -379,5 +379,5 @@ int g7(std::string &x) {
   NodePtr p = std::make_unique<Ref>(x);
   std::string_view r = x;
   AssignsUnless s(std::move(p));
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'unique_ptr' may change [weavec-safe:stale-borrow]}}
 }

@@ -251,7 +251,7 @@ struct Task {
     void unhandled_exception() {}
   };
 };
-Task coroutine() { // expected-error {{a coroutine is not checked [weavec-safe:not-modeled]}}
+Task coroutine() { // expected-error {{a coroutine is not checked if its return type does not own it [weavec-safe:not-modeled]}}
   co_return;
 }
 int statementExpression(int n) {

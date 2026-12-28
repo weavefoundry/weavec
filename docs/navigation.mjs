@@ -46,6 +46,7 @@ export const sections = [
         page('Borrows and lifetimes', 'guides/safe-cxx/borrows'),
         page('Patterns', 'guides/safe-cxx/patterns'),
         page('Threads', 'guides/safe-cxx/threads'),
+        page('Coroutines', 'guides/safe-cxx/coroutines'),
         page('Convert existing C++', 'guides/convert-cxx'),
       ]),
       group('Both languages', [

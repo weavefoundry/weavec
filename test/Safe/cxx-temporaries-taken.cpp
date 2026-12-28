@@ -121,28 +121,28 @@ int a7(std::string &x) {
 int b1(std::string &x) {
   std::string_view r = x;
   sink(std::make_unique<Ref>(x));
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'unique_ptr' may change [weavec-safe:stale-borrow]}}
 }
 
 int b2(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.maybe(std::make_unique<Ref>(x));
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'unique_ptr' may change [weavec-safe:stale-borrow]}}
 }
 
 int b3(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.lose(std::make_unique<Ref>(x));
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'unique_ptr' may change [weavec-safe:stale-borrow]}}
 }
 
 int b4(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.tries(std::make_unique<Ref>(x));
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'unique_ptr' may change [weavec-safe:stale-borrow]}}
 }
 
 int b5(std::string &x) {
@@ -152,13 +152,13 @@ int b5(std::string &x) {
     v.push_back(std::make_unique<Ref>(x));
   } catch (...) {
   }
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'unique_ptr' may change [weavec-safe:stale-borrow]}}
 }
 
 int b6(std::string &x) {
   std::string_view r = x;
   NodePtr(std::make_unique<Ref>(x));
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'unique_ptr' may change [weavec-safe:stale-borrow]}}
 }
 
 int b7(std::string &x) {
@@ -186,7 +186,7 @@ int b10(std::string &x) {
   std::string_view r = x;
   Scene s;
   s.ends(std::make_unique<Ref>(x));
-  return r.size(); // expected-error {{'r' points into 'x', which the call to '~unique_ptr' may reach through its object [weavec-safe:stale-borrow]}}
+  return r.size(); // expected-error {{'r' points into 'x', which the destructor of 'unique_ptr' may change [weavec-safe:stale-borrow]}}
 }
 
 // What moves or copies objects of a class whose copies, moves and destructor

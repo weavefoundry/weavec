@@ -995,7 +995,7 @@ private:
         continue;
       if (param.bytes->kind == core::LibTerm::Kind::Sum)
         report(call.getExprLoc(), rule::IndexBound,
-               cat("'", callee->getNameAsString(),
+               cat("'", row->entry->name,
                    "' always writes past the "
                    "end of '",
                    text(*given), "': ", has(*extent)),
@@ -1004,7 +1004,7 @@ private:
                    extent->text, " + 1'"));
       else
         report(call.getExprLoc(), rule::IndexBound,
-               cat("'", callee->getNameAsString(),
+               cat("'", row->entry->name,
                    "' is given a count past "
                    "the end of '",
                    text(*given), "': ", has(*extent)),

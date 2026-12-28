@@ -764,7 +764,7 @@ A call of a function the table marks `unshared` is `thread-share` in a
 safe C++ function, with the reentrant form in the note (`localtime_r`,
 `strtok_r`, `<random>`).
 
-Coroutines stay rejected (RFC 0044).
+Coroutines stay rejected (RFC 0044; since RFC 0073 they are not sendable).
 
 ### 10. Safe C
 

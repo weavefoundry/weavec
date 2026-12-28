@@ -47,6 +47,17 @@ Three facts about a type decide what threads may do with it. The compiler reads 
 
 The rules are [`thread-send`](#thread-send), [`thread-share`](#thread-share), [`thread-lent`](#thread-lent) and [`lock-held`](#lock-held). Nothing checks these when the program runs.
 
+### Coroutines
+
+What a coroutine returns (a `weavec::task`, a generator) is a view of everything the coroutine was given: its reference and pointer arguments, what its views point into, its object, and the captures of a lambda. So the rules above say what it may outlive.
+
+- At a `co_await` and a `co_yield`, others run. A borrow into what they may change ends there: what a reference parameter, `this` or a global leads to. Locals, parameters taken by value, and what a `std::string_view` or `std::span<const T>` parameter shows stay as they are ([`stale-borrow`](#stale-borrow)).
+- One that goes on after its caller (`weavec::spawn`) owns what it uses ([`escape`](#escape)).
+- No lock is held at a `co_await` ([`lock-held`](#lock-held)), nothing of others' is left moved ([`owner-moved`](#owner-moved)), and no coroutine crosses to another thread ([`thread-send`](#thread-send)).
+- Handles are for the coroutine types themselves, which are `WEAVEC_GUARDED` ([`raw-owner`](#raw-owner)).
+
+`<weavec/task.h>` has tasks, scopes, timeouts and channels, and `<weavec/generator.h>` a generator. The guide is [Coroutines](/guides/safe-cxx/coroutines/).
+
 ### An example
 
 ```cpp accepted
@@ -72,7 +83,7 @@ private:
 };
 ```
 
-Design: [RFC 0044](/rfcs/0044-safe-cxx/), and [RFC 0046](/rfcs/0046-thread-safety/) for threads.
+Design: [RFC 0044](/rfcs/0044-safe-cxx/), [RFC 0046](/rfcs/0046-thread-safety/) for threads, and [RFC 0073](/rfcs/0073-coroutines/) for coroutines.
 
 ## fix
 
@@ -1964,7 +1975,41 @@ public:
 };
 ```
 
-Design: [RFC 0044](/rfcs/0044-safe-cxx/), [RFC 0048](/rfcs/0048-safe-code-without-the-shadow/), [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/).
+A coroutine uses what it was given until it ends, and the task that it returns is a view of all of it. A `return` of the task leaves the locals behind:
+
+```cpp rejected
+#include <weavec/task.h>
+weavec::task<std::string> fetch(std::string_view url);
+weavec::task<std::string> front() {
+  const std::string url = "/index";
+  return fetch(url);
+}
+```
+
+```cpp accepted
+#include <weavec/task.h>
+weavec::task<std::string> fetch(std::string_view url);
+weavec::task<std::string> front() {
+  const std::string url = "/index";
+  co_return co_await fetch(url);  // `url` stays until it is done
+}
+```
+
+One that nothing waits for owns what it uses, and so does one that is kept in an object of another class:
+
+```cpp rejected
+#include <weavec/task.h>
+weavec::task<void> log(const std::string &line);
+void note(const std::string &line) { weavec::spawn(log(line)); }
+```
+
+```cpp accepted
+#include <weavec/task.h>
+weavec::task<void> log(std::string line);
+void note(const std::string &line) { weavec::spawn(log(line)); }
+```
+
+Design: [RFC 0044](/rfcs/0044-safe-cxx/), [RFC 0048](/rfcs/0048-safe-code-without-the-shadow/), [RFC 0052](/rfcs/0052-what-a-call-may-reach/), [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/) and [RFC 0073](/rfcs/0073-coroutines/).
 
 ## call-args
 
@@ -4195,6 +4240,56 @@ std::size_t rename(Item &one, Item &other) {
 }
 ```
 
+While a coroutine waits, others run, and may change what a reference parameter leads to. Copy before the `co_await`, or take the borrow again after it:
+
+```cpp rejected
+#include <weavec/task.h>
+struct Session { std::vector<std::string> lines; };
+weavec::task<std::size_t> first(Session &session) {
+  const std::string &line = session.lines.front();
+  co_await weavec::yield();
+  co_return line.size();
+}
+```
+
+```cpp accepted
+#include <weavec/task.h>
+struct Session { std::vector<std::string> lines; };
+weavec::task<std::size_t> first(Session &session) {
+  co_await weavec::yield();
+  const std::string &line = session.lines.front();
+  co_return line.size();
+}
+```
+
+What is awaited uses its arguments all the while, so `co_await send(session.lines[0])` is an error too. A coroutine that only reads takes a `std::string_view` or a `std::span<const T>` by value, and not a `const T &`: who runs it then keeps what it looks at.
+
+Locals end in the reverse of their order. Declare what a task uses before the `weavec::scope` that runs it:
+
+```cpp rejected
+#include <weavec/task.h>
+weavec::task<void> count(int &hits);
+weavec::task<int> both() {
+  weavec::scope tasks;
+  int hits = 0;
+  tasks.spawn(count(hits));
+  co_await tasks.join();
+  co_return hits;
+}
+```
+
+```cpp accepted
+#include <weavec/task.h>
+weavec::task<void> count(int &hits);
+weavec::task<int> both() {
+  int hits = 0;
+  weavec::scope tasks;
+  tasks.spawn(count(hits));
+  co_await tasks.join();
+  co_return hits;
+}
+```
+
 ## call-alias
 
 A call is not given an object that it may change together with a pointer into the same object. The function would change one and be left with a stale pointer in the other.
@@ -4655,6 +4750,17 @@ private:
 };
 ```
 
+### A coroutine's handle
+
+`std::coroutine_handle` owns a frame as a raw pointer owns a block: nothing says whether the coroutine is still there, or waits. Safe code may hold one, and does not resume it, destroy it or ask whether it is done.
+
+```cpp rejected
+#include <coroutine>
+void go(std::coroutine_handle<> waiting) { waiting.resume(); }
+```
+
+The classes that do are `WEAVEC_GUARDED`: a task type, its promise, and what it awaits. `<weavec/task.h>` has them.
+
 ## not-modeled
 
 The rules do not follow some constructs. They reject them, since a guess could be wrong. Write it another way, or make the function `WEAVEC_GUARDED`.
@@ -4663,7 +4769,8 @@ In C, that is a thread whose function the call does not name: write `pthread_cre
 
 ### In C++
 
-- Coroutines, `goto`, GNU statement expressions and `setjmp`.
+- `goto`, GNU statement expressions and `setjmp`.
+- A coroutine whose caller gets nothing that owns it (a "fire and forget" type, a `std::coroutine_handle`). Return a `weavec::task<void>` from `<weavec/task.h>`, or a type of your own that keeps the handle and destroys it in its destructor.
 - The C functions that start threads. Use `std::jthread`.
 - Algorithms with a parallel execution policy, and OpenMP.
 - A guard made with `std::adopt_lock` or from another guard.
@@ -4763,6 +4870,26 @@ public:
     entries_.push_back(Entry{id, std::move(f)});
   }
 };
+```
+
+### Coroutines and threads
+
+The type of a task does not say what its coroutine keeps, so none is handed to a thread. Give the thread what the coroutine is made from:
+
+```cpp rejected
+#include <weavec/task.h>
+weavec::task<void> work(std::string name);
+void start() {
+  std::jthread worker([task = work("a")]() mutable { weavec::run(std::move(task)); });
+}
+```
+
+```cpp accepted
+#include <weavec/task.h>
+weavec::task<void> work(std::string name);
+void start() {
+  std::jthread worker([] { weavec::run(work("a")); });
+}
 ```
 
 ### In C
@@ -5309,6 +5436,38 @@ public:
 ```
 
 The same goes for a lambda with a name, if the lock is held at each place where it is called or passed.
+
+### At a `co_await`
+
+The next coroutine to run in the thread may take the same lock, and would wait for it forever. So no guard is alive at a `co_await`. Take what you need out of the lock first.
+
+```cpp rejected
+#include <weavec/task.h>
+class Queue {
+  std::mutex mu_;
+  std::vector<std::string> items_;
+public:
+  weavec::task<void> push(std::string item) {
+    const std::lock_guard lock(mu_);
+    co_await weavec::yield();
+    items_.push_back(std::move(item));
+  }
+};
+```
+
+```cpp accepted
+#include <weavec/task.h>
+class Queue {
+  std::mutex mu_;
+  std::vector<std::string> items_;
+public:
+  weavec::task<void> push(std::string item) {
+    co_await weavec::yield();
+    const std::lock_guard lock(mu_);
+    items_.push_back(std::move(item));
+  }
+};
+```
 
 ### Trying to lock
 

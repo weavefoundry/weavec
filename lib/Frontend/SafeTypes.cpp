@@ -2333,6 +2333,10 @@ public:
     });
   }
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+private:
+  friend Derived;
+  OwnCodeVisitor() = default;
 };
 
 /// Finds the forms one safe function's body marks.

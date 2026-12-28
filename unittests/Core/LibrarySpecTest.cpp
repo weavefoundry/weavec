@@ -723,6 +723,12 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(
       table.classIs("std::ranges::__detail::_CachedPosition", "caches"));
   EXPECT_TRUE(table.classIs("std::ranges::__non_propagating_cache", "caches"));
+  EXPECT_TRUE(table.classIs("std::coroutine_handle", "coroutine"));
+  EXPECT_TRUE(table.classIs("weavec::channel", "unsynchronized"));
+  EXPECT_TRUE(table.classIs("std::_Bind", "decays"));
+  EXPECT_TRUE(table.classIs("std::_Bind_result", "decays"));
+  EXPECT_TRUE(table.classIs("std::__bind", "decays"));
+  EXPECT_TRUE(table.classIs("std::__bind_r", "decays"));
   EXPECT_TRUE(table.classIs("std::ranges::join_view", "flattens"));
   EXPECT_TRUE(table.classIs("std::ranges::join_with_view", "flattens"));
   EXPECT_FALSE(table.classIs("std::ranges::filter_view", "flattens"));

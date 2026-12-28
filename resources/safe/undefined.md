@@ -307,15 +307,15 @@ Rows of the same family say "as row N" or "as above". A row is one line of the s
 | `expr.shift.neg.and.width` | A shift by a negative count or the width or more | defined | the count is taken modulo the width (§2) | `test/Guards/ir-defined.cpp` |
 | `expr.assign.overlap` | An assignment's source overlaps its destination | defined | a safe function's copy of an object is a move (GuardDefine) | `test/Guards/ir-defined.c` |
 | `stmt.return.flow.off` | A value-returning function flows off its end | stops | missing-return (§3.1) | `test/Guards/missing-return.cpp` |
-| `stmt.return.coroutine.flow.off` | A coroutine flows off its end | cannot | not-modeled rejects a coroutine | `test/Safe/cxx-expressions.cpp` |
+| `stmt.return.coroutine.flow.off` | A coroutine flows off its end | rule | -Wreturn-type is an error | `test/Safe/cxx-coroutine-returns.cpp` |
 | `stmt.dcl.local.static.init.recursive` | A static local's initialization re-enters itself | stops | the C++ runtime's guard ends the program | `test/Guards/report-cxx.cpp` |
 | `dcl.type.cv.modify.const.obj` | A const object is changed | rule | pointer-cast rejects a cast that removes const; const globals are read-only memory | `test/Safe/cxx-casts.cpp` |
 | `dcl.type.cv.access.volatile` | A volatile object is accessed as non-volatile | defined | an ordinary access Clang emits | `test/Guards/ir-defined.cpp` |
 | `dcl.ref.incompatible.function` | A function reference binds to an incompatible function | rule | pointer-cast | `test/Safe/cxx-casts.cpp` |
 | `dcl.ref.incompatible.type` | An object is accessed through a reference that may not | rule | pointer-cast | `test/Safe/cxx-casts.cpp` |
 | `dcl.ref.uninitialized.reference` | A reference is evaluated before it is bound | stops | what holds it is zeroes: the reference is null (null-dereference) | `test/Guards/null-base.c` |
-| `dcl.fct.def.coroutine.resume.not.suspended` | A coroutine that is not suspended is resumed | cannot | not-modeled rejects a coroutine | `test/Safe/cxx-expressions.cpp` |
-| `dcl.fct.def.coroutine.destroy.not.suspended` | A coroutine that is not suspended is destroyed | cannot | as above | `test/Safe/cxx-expressions.cpp` |
+| `dcl.fct.def.coroutine.resume.not.suspended` | A coroutine that is not suspended is resumed | rule | raw-owner: safe code resumes none (RFC 0073) | `test/Safe/cxx-coroutine-handles.cpp` |
+| `dcl.fct.def.coroutine.destroy.not.suspended` | A coroutine that is not suspended is destroyed | rule | as above | `test/Safe/cxx-coroutine-handles.cpp` |
 | `dcl.attr.assume.false` | An [[assume]] expression is false | rule | assumed: [[assume]] is not accepted (§4.1) | `test/Safe/assumed.cpp` |
 | `dcl.attr.noreturn.eventually.returns` | A [[noreturn]] function returns | rule | -Winvalid-noreturn is an error; declarations are compared | `test/Safe/defined.cpp` |
 | `class.dtor.no.longer.exists` | A destructor runs on an ended object | cannot | raw-owner rejects a destructor called by hand | `test/Safe/cxx-expressions.cpp` |

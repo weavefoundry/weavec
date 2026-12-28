@@ -238,7 +238,8 @@
 #              | 'unsynchronized' | 'spawns' | 'makes' '(' NAME { ',' NAME } ')' | 'inserts'
 #              | 'cut' | 'apart' | 'moves' '(' NAME { ',' NAME } ')' | 'takes' '(' NAME { ',' NAME } ')'
 #              | 'caches' | 'flattens' | 'nullable' | 'deferred' | 'consumes' | 'values'
-#              | 'texts' | 'formats' | 'context' | 'alternatives'
+#              | 'texts' | 'formats' | 'context' | 'alternatives' | 'coroutine'
+#              | 'decays'
 #              | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
@@ -310,6 +311,12 @@
 #   context (RFC 0053, amendment 120): an object that the library makes for
 #   one call of the program: what it holds is the library's, its members
 #   return a copy of that, and it keeps nothing of what it is given beside.
+#   coroutine (RFC 0073): a handle of a coroutine, which nothing keeps from
+#   being used after the coroutine has ended: safe code may keep one, and
+#   neither resumes nor destroys what it is of.
+#   decays (RFC 0053, amendment 156): a template whose arguments say how its
+#   function was given what it holds a copy of (libc++'s std::__bind), or
+#   name both as a function type (libstdc++'s std::_Bind<F(Args...)>).
 #   consumes (RFC 0052, amendment 21): an iterator that gives its elements
 #   to be moved from (std::move_iterator).
 #   deferred (RFC 0046, amendment 33): a tag with which a guard is made
@@ -2021,6 +2028,11 @@ class std::thread : erased, thread, joins(join), detaches(detach);
 class std::future : erased, joins(get, wait);
 class std::shared_future : erased, joins(get, wait);
 class std::jthread : erased, thread, joins(join), detaches(detach);
+class std::coroutine_handle : coroutine;
+class std::_Bind : decays;
+class std::_Bind_result : decays;
+class std::__bind : decays;
+class std::__bind_r : decays;
 
 #============================================================================
 # C++ member functions that reset their object (RFC 0044 section 5)
@@ -2393,6 +2405,8 @@ class std::barrier : shareable;
 class std::counting_semaphore : shareable;
 # weavec/cell.h (RFC 0060): `const` functions count the uses.
 class weavec::cell : unsynchronized;
+# weavec/task.h (RFC 0073): so do a channel's.
+class weavec::channel : unsynchronized;
 
 # <dirent.h>: an entry is only as long as its name.
 class dirent : cut;

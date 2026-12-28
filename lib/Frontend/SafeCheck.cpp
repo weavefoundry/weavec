@@ -90,6 +90,8 @@ constexpr llvm::StringLiteral FieldAddress = "field-address";
 /// holding borrowed pointers it is or points into.
 using Origins = llvm::SmallPtrSet<const clang::NamedDecl *, 2>;
 
+} // namespace
+
 /// The one of `origins` that an error names: the first in the text, whatever
 /// their order in memory.
 static const clang::NamedDecl &firstOf(const Origins &origins) {
@@ -99,8 +101,6 @@ static const clang::NamedDecl &firstOf(const Origins &origins) {
                b->getLocation().getRawEncoding();
       });
 }
-
-} // namespace
 
 bool inSafeFile(const SafeUnit &unit, const clang::SourceManager &sources,
                 clang::SourceLocation at) {
@@ -7563,8 +7563,8 @@ private:
     if (to->isPointerType() || outer->isPointerType())
       return to->isPointerType() && outer->isPointerType() &&
              (outer->isVoidPointerType() || to->isVoidPointerType() ||
-              ast.hasSameUnqualifiedType(outer->getPointeeType(),
-                                         to->getPointeeType()));
+              clang::ASTContext::hasSameUnqualifiedType(outer->getPointeeType(),
+                                                        to->getPointeeType()));
     return outer->isIncompleteType() || to->isIncompleteType() ||
            ast.getTypeSize(outer) == ast.getTypeSize(to);
   }
@@ -7723,9 +7723,10 @@ private:
     blame(origins);
     const bool field = llvm::isa<clang::FieldDecl>(firstOf(origins));
     const bool whole = !cxx && value->getType()->isRecordType();
-    if (!field && !whole && wantsElement(into, firstOf(origins), at)) {
-      // (`*word = text + n;`: §2 of RFC 0072.)
-    } else if (!field && !wantKeepers(lacking, at) && !whole)
+    // (`*word = text + n;`: §2 of RFC 0072.)
+    const bool element =
+        !field && !whole && wantsElement(into, firstOf(origins), at);
+    if (!element && !field && !wantKeepers(lacking, at) && !whole)
       want(at, {.kind = Want::Kind::Escapes,
                 .declaration = &firstOf(origins),
                 .expression = nullptr,
@@ -9663,7 +9664,7 @@ private:
   /// walk over the program's text comes to, while it returns true.
   static bool forEachInstance(const clang::LambdaExpr &lambda,
                               llvm::function_ref<bool(clang::Decl *)> then) {
-    clang::FunctionTemplateDecl *made = lambda.getDependentCallOperator();
+    const clang::FunctionTemplateDecl *made = lambda.getDependentCallOperator();
     if (made == nullptr)
       return true;
     const llvm::SmallVector<clang::FunctionDecl *, 4> instances(
@@ -10292,7 +10293,7 @@ private:
     struct Candidate {
       const clang::FunctionDecl *function = nullptr;
       const clang::ParmVarDecl *parameter = nullptr;
-      std::vector<clang::QualType> types = {};
+      std::vector<clang::QualType> types;
       bool own = false;
       bool lent = true;
     };
@@ -10301,10 +10302,11 @@ private:
          ast.getTranslationUnitDecl()->decls()) {
       const auto *function = llvm::dyn_cast<clang::FunctionDecl>(declaration);
       if (function == nullptr || !function->doesThisDeclarationHaveABody() ||
-          sources.isInSystemHeader(function->getLocation()) ||
-          !(isSafe(*function, sources) ||
-            (out->survey && !exempt(*function) &&
-             !hasAnnotateAttr(*function, UnsafeAnnotation))))
+          sources.isInSystemHeader(function->getLocation()))
+        continue;
+      const bool surveyed = out->survey && !exempt(*function) &&
+                            !hasAnnotateAttr(*function, UnsafeAnnotation);
+      if (!surveyed && !isSafe(*function, sources))
         continue;
       const bool own = function->getStorageClass() == clang::SC_Static ||
                        llvm::all_of(function->redecls(), [&](const auto *each) {

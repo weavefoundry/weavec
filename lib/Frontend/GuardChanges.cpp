@@ -19,6 +19,7 @@
 
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
@@ -235,6 +236,25 @@ static void holdWhile(ModuleContext &module, llvm::Function &function,
   }
 }
 
+/// RFC 0073 §9: the same of a coroutine, which other functions run between the
+/// parts of: `types` are in the word during each call that it makes.
+static void holdInCalls(ModuleContext &module, llvm::Function &function,
+                        std::uint64_t types) {
+  llvm::SmallVector<llvm::CallBase *, 16> calls;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        call != nullptr && !call->isInlineAsm() && !call->isMustTailCall())
+      if (const llvm::Function *callee = call->getCalledFunction();
+          callee == nullptr || (!callee->isIntrinsic() &&
+                                !callee->getName().starts_with("__weavec")))
+        calls.push_back(call);
+  const HeldTypes all{.borrowed = {.bits = types}, .released = {.bits = types}};
+  SafeUnit::Unfollowed change;
+  change.held.push_back(all);
+  for (llvm::CallBase *call : calls)
+    holdDuring(module, *call, change);
+}
+
 /// Where an exception is caught, the word is what it was as the function
 /// began: what it came through did not put it back.
 static void restoreCaught(ModuleContext &module, llvm::Function &function) {
@@ -262,12 +282,14 @@ void expandChanges(ModuleContext &module, llvm::Module &ir) {
   const bool on = unit->fast && !unit->full;
   if (on)
     for (llvm::Function &function : ir) {
-      if (function.isDeclaration() || function.isPresplitCoroutine())
+      if (function.isDeclaration())
         continue;
+      const bool coroutine = function.isPresplitCoroutine();
       if (const auto waiting = unit->cxxWaiting.find(function.getName());
           waiting != unit->cxxWaiting.end())
-        holdWhile(module, function, waiting->second);
-      else if (unit->cxxSafe.contains(function.getName()))
+        (coroutine ? holdInCalls : holdWhile)(module, function,
+                                              waiting->second);
+      else if (!coroutine && unit->cxxSafe.contains(function.getName()))
         restoreCaught(module, function);
     }
   const auto changeOf =
