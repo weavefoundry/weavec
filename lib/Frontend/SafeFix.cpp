@@ -3980,6 +3980,128 @@ struct FixPlanner::Impl {
     }
     // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   };
+  /// The functions that the unit gives to pointers, by the typedef that the
+  /// pointers' type is written with, or by the pointer (RFC 0061 amendment 53).
+  struct GivenFunctions : clang::RecursiveASTVisitor<GivenFunctions> {
+    llvm::DenseMap<const clang::Decl *,
+                   llvm::SmallSetVector<const clang::FunctionDecl *, 4>>
+        given;
+
+    static const clang::Decl *keyOf(const clang::ValueDecl &pointer) {
+      const auto *alias = pointer.getType()->getAs<clang::TypedefType>();
+      return alias != nullptr ? static_cast<const clang::Decl *>(
+                                    alias->getDecl()->getCanonicalDecl())
+                              : pointer.getCanonicalDecl();
+    }
+    void give(const clang::ValueDecl *pointer, const clang::Expr *value) {
+      const auto *named =
+          value == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+      const auto *function =
+          named == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::FunctionDecl>(named->getDecl());
+      if (pointer != nullptr && function != nullptr &&
+          pointer->getType()->isFunctionPointerType())
+        given[keyOf(*pointer)].insert(function->getCanonicalDecl());
+    }
+    // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    static bool shouldVisitImplicitCode() { return true; }
+    bool VisitBinaryOperator(clang::BinaryOperator *binary) {
+      const clang::Expr *target = binary->getLHS()->IgnoreParenImpCasts();
+      if (binary->getOpcode() != clang::BO_Assign)
+        return true;
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(target))
+        give(member->getMemberDecl(), binary->getRHS());
+      else if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(target))
+        give(named->getDecl(), binary->getRHS());
+      return true;
+    }
+    bool VisitVarDecl(clang::VarDecl *variable) {
+      give(variable, variable->getInit());
+      return true;
+    }
+    bool VisitInitListExpr(clang::InitListExpr *list) {
+      const clang::RecordDecl *record = list->getType()->getAsRecordDecl();
+      if (record == nullptr || !list->isSemanticForm() || record->isUnion())
+        return true;
+      unsigned at = 0;
+      for (const clang::FieldDecl *field : record->fields())
+        if (!field->isUnnamedBitField() && at < list->getNumInits())
+          give(field, list->getInit(at++));
+      return true;
+    }
+    bool VisitCallExpr(clang::CallExpr *call) {
+      if (const clang::FunctionDecl *callee = call->getDirectCallee())
+        for (unsigned i = 0; i < call->getNumArgs() && i < callee->param_size();
+             ++i)
+          give(callee->getParamDecl(i), call->getArg(i));
+      return true;
+    }
+    // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  };
+  std::optional<GivenFunctions> givenFunctions;
+
+  /// Whether `function` hands its parameter `index`, or a local that is given
+  /// it, to a call, or stores it.
+  static bool handsOn(const clang::FunctionDecl &function, unsigned index) {
+    struct Visitor : clang::RecursiveASTVisitor<Visitor> {
+      llvm::SmallPtrSet<const clang::Decl *, 4> names;
+      bool found = false;
+
+      bool isOne(const clang::Expr *value) const {
+        const auto *named =
+            value == nullptr
+                ? nullptr
+                : llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+        return named != nullptr && names.contains(named->getDecl());
+      }
+      // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+      bool VisitVarDecl(clang::VarDecl *variable) {
+        if (isOne(variable->getInit()))
+          names.insert(variable);
+        return true;
+      }
+      bool VisitBinaryOperator(clang::BinaryOperator *binary) {
+        found = found || (binary->getOpcode() == clang::BO_Assign &&
+                          isOne(binary->getRHS()));
+        return true;
+      }
+      bool VisitCallExpr(clang::CallExpr *call) {
+        found = found || llvm::any_of(call->arguments(),
+                                      [&](const clang::Expr *argument) {
+                                        return isOne(argument);
+                                      });
+        return true;
+      }
+      // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    } visitor;
+    visitor.names.insert(function.getParamDecl(index));
+    visitor.TraverseStmt(function.getBody());
+    return visitor.found;
+  }
+
+  /// A function that only reads its parameter `index` where `function` releases
+  /// it, and that is given to the same pointers: an owner in their type would
+  /// take the block at each call. Null if there is none.
+  const clang::FunctionDecl *besideReader(const clang::FunctionDecl &function,
+                                          unsigned index) {
+    if (!givenFunctions)
+      givenFunctions.emplace().TraverseDecl(ast.getTranslationUnitDecl());
+    for (const auto &[pointer, functions] : givenFunctions->given) {
+      if (!functions.contains(function.getCanonicalDecl()))
+        continue;
+      for (const clang::FunctionDecl *each : functions) {
+        const clang::FunctionDecl *body = nullptr;
+        if (each != function.getCanonicalDecl() && each->hasBody(body) &&
+            index < body->getNumParams() && !handsOn(*body, index))
+          return body;
+      }
+    }
+    return nullptr;
+  }
+
   /// Amendment 49: the members that the unit steps.
   std::optional<llvm::DenseSet<const clang::Decl *>> steppedMembers;
   bool isStepped(const clang::Decl &declaration) {
@@ -4239,6 +4361,21 @@ struct FixPlanner::Impl {
                 "view of it"));
         continue;
       }
+      if (parameter != nullptr && owner.depth == 0 && !stored &&
+          want.declaration == nullptr && function != nullptr &&
+          llvm::is_contained(function->parameters(), parameter))
+        if (const clang::FunctionDecl *reader =
+                besideReader(*function, parameter->getFunctionScopeIndex())) {
+          planned.push_back(choice(
+              owner.declaration, "owned", "owned",
+              "'" + nameOf(reader) +
+                  "' is called through a pointer of the same type and only "
+                  "reads what it is given: leave the block to what owns it, "
+                  "and release it there; or give this one a pointer of its "
+                  "own, whose type says '" +
+                  shownType(type->getPointeeType(), ast) + " *WEAVEC_OWNED'"));
+          continue;
+        }
       if (auto each =
               plan(owner.declaration,
                    {.kind = "owned",
@@ -4421,8 +4558,14 @@ struct FixPlanner::Impl {
                               .parameter = -1,
                               .depth = want.depth},
                              want.level, "lent", "")) {
-          each->what = "declare it '" + each->what + "'" + want.description;
-          each->fix.text = each->what;
+          // (A choice's text says it all; another's is put around it below.)
+          if (want.level == "choice") {
+            each->what = "declare it '" + each->what + "'" + want.description;
+            each->fix.text = each->what;
+          } else if (!want.description.empty()) {
+            each->fix.evidence =
+                llvm::StringRef(want.description).ltrim(", ").str();
+          }
           each->fix.rests = want.rests;
           planned.push_back(std::move(*each));
         }

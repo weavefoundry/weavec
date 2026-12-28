@@ -210,3 +210,16 @@ These come with the next version. The pages they changed say so. To use them now
 - **A bound may be a macro with an expression**, such as `#define PIXELS (WIDTH * HEIGHT)`, and an index past one is an error when it compiles.
 - **Unlinking a node takes no workaround.** `struct node *next = n->next; n->next = NULL;` makes `next` the owner of what follows, as Rust's `take()` does.
 - **`weavec fix` reads more of the file.** It writes every tag a member has, counts `argv` by `argc`, takes a byte for text only where a loop ends at 0, and writes no `free` where the program has its own way to release a member.
+- **Structs passed by value are checked where the call reads them.** On x86-64, `f(*p)` with a large struct copies `*p` when it makes the call. No check stood before that copy, so a released or a too short `*p` was read. The program stops now.
+- **Vector instructions are checked.** `_mm_loadu_si128`, `_mm256_maskstore_epi32`, `_mm_i32gather_epi32`, `vld4q_u8` and the others that read or write memory were left out: the check is now what any other access has, a bounds check in safe code included.
+- **A `dynamic_cast` of a pointer to a released object** stops the program. The C++ runtime read the object unseen.
+- **Interpreters are faster.** Tagged values in local arrays are copied without their padding, and small functions that take a struct by value are inlined again.
+- **Cursors and slices work in plain functions.** `struct bytes b = *r; b.p += n; *r = b;` was an `escape`, and so was a function that gives the next part of its caller's bytes in an out parameter. The second says `WEAVEC_KEPT_BY(out)`, which `weavec fix` writes.
+- **A pointer and its count in an element of an array**, `frames[i].data = copy; frames[i].len = len;`, are a [pair](/reference/rules/counted-pair/) as they are behind a pointer.
+- **Unlinking and freeing at once** is accepted for a struct that is `WEAVEC_ALIASED`: `n->prev->next = n->next; free(n->name); free(n);`.
+- **A node that a function may have freed is not used again.** `drop(t, c); return c->dead;`, where `drop` looks for `c` in a list and frees it if it is there, was accepted.
+- **Views of one object are not given to a function together** if it may change one of them, in Safe C++: `update(read, write)` with a `std::span<const Name>` and a `std::span<Name>` of one array is a [`call-alias`](/reference/rules/call-alias/).
+- **`weavec check` compares each program of a command line** or a target with several `main`s as its link would. It said nothing of them before.
+- **`memcpy` and `memset` in loops** of safe code read no shadow memory with glibc's fortified headers.
+- **Safe libraries in programs of other compilers** allocate from WeaveC's heap for their own use, so that a wrapper of `malloc` gives pointers whose bounds are known there too.
+- **Blocks of an allocator that WeaveC did not compile** have the size that its declaration says, `WEAVEC_SIZED_BY(size)`, after a conversion to a struct. Such a block was one object.

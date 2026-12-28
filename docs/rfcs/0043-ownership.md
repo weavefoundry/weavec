@@ -2390,6 +2390,32 @@ conversion agents reported (S7). They override the body.
      two indexes have to differ for sure (`3` and `4`, `i` and `i + 1`), and the
      parameter has at least 32 bits, since `take(c, 257)` with an `unsigned
      char` is element 1. Test `test/Safe/ownership-take-element.c`.
+208. **What a call that empties a struct leaves.** After `queue_purge(&c->rx)`,
+     with a parameter that says `WEAVEC_DROPS`, every borrow that the function
+     held of anything of `c`'s types ended, also one of `c->tx`, which the call
+     does not reach: that the owners below the parameter are gone was a reason
+     to believe nothing of the arguments' types. But the callee's body is
+     checked to leave null where it released, so a pointer to the struct finds
+     null there and is no stale borrow; only what pointed to what was released
+     is. A call that says `WEAVEC_DROPS` is read by its arguments as any other
+     is (amendment 167). Test `test/Safe/ownership-drops-beside.c`.
+209. **Released if it was found.** A `static` function that looks for its
+     argument in a list, takes it out and frees it released it for its callers
+     only where its paths were read apart. Read together, the block of `c` was
+     still in the list on the path that did not find it, `free(c)` was an error
+     of that reading alone, and the summary said that nothing was released:
+     `drop(t, c); return c->dead;` was accepted. The release now counts in every
+     reading. A function that says with its result whether it released is read
+     by that, as before (RFC 0063). Test
+     `test/Safe/ownership-released-if-found.c`.
+210. **The reading that names the mistake.** Where the paths read apart leave as
+     many errors as read together (amendment 123), the reading together was
+     reported, and it may say that an owner was moved where it was not: a
+     function that took `c` out of its list and forgot `c->q` was told that
+     `*at` still owned the block. Of two readings with as many errors, that with
+     fewer `owner-moved` ones is reported. And a link that an error said is left
+     moved is not lost a second time where its node is released. Test
+     `test/Safe/notes-ownership.c`.
 
 ## Measured gates
 

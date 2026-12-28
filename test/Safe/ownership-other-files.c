@@ -119,16 +119,23 @@ int only_reads(struct hidden *h) {
   struct user *u = hidden_user(h, 1);
   return hidden_size(h) + u->age;
 }
-// Another pointer to it would find a name that is gone.
+// Another pointer to it finds null there; a pointer to the name does not
+// (amendment 208).
 void user_drop(struct user *WEAVEC_DROPS u);
 int dropped(struct app *a) {
   struct user *u = user_find(a, 1);
   if (a->users.count == 0)
     return 0;
   user_drop(&a->users.all[0]);
-  int named = u->name != NULL; // expected-error {{'u' was taken from '*a->users.all' before the call to 'user_drop'}}
-  a->users.all[0].name = NULL;
-  return named;
+  return u->name != NULL;
+}
+int dropped_name(struct app *a) {
+  struct user *u = user_find(a, 1);
+  if (a->users.count == 0)
+    return 0;
+  const char *name = u->name;
+  user_drop(&a->users.all[0]);
+  return name != NULL ? name[0] : 0; // expected-error {{before the call to 'user_drop'}}
 }
 void both(struct app *a) {
   struct user *u = user_find(a, 1);

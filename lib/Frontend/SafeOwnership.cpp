@@ -1877,12 +1877,18 @@ private:
   /// Amendment 123: which paths of the function a reading keeps apart.
   enum class Kept : std::uint8_t { Joined, Apart, ByFlags };
 
-  /// The errors that a reading of this function leaves, which is not reported.
-  [[nodiscard]] unsigned errorsWith(bool borrow, Kept apart) const {
+  /// The errors that a reading of this function leaves, which is not reported;
+  /// and those of an owner that is `moved` where it may not be.
+  [[nodiscard]] unsigned errorsWith(bool borrow, Kept apart,
+                                    unsigned *moved = nullptr) const {
     unsigned count = 0;
-    const RuleReport counting = [&count](clang::SourceLocation, llvm::StringRef,
-                                         llvm::StringRef, clang::SourceLocation,
-                                         llvm::StringRef) { ++count; };
+    const RuleReport counting = [&](clang::SourceLocation,
+                                    llvm::StringRef broken, llvm::StringRef,
+                                    clang::SourceLocation, llvm::StringRef) {
+      ++count;
+      if (moved != nullptr && broken == rule::OwnerMoved)
+        ++*moved;
+    };
     SafeUnit scratch;
     scratch.definedSafe = unit.definedSafe;
     Ownership probe(ast, function, scratch, counting, summaries, nullptr);
@@ -1898,11 +1904,17 @@ private:
   /// than the paths joined; or, in a function with too many of them, those that
   /// its flags alone tell apart.
   [[nodiscard]] Kept betterApart() const {
-    const unsigned joined = errorsWith(annotatedBorrow, Kept::Joined);
+    unsigned movedJoined = 0;
+    unsigned movedApart = 0;
+    const unsigned joined =
+        errorsWith(annotatedBorrow, Kept::Joined, &movedJoined);
     if (joined == 0)
       return Kept::Joined;
-    const unsigned apart = errorsWith(annotatedBorrow, Kept::Apart);
-    if (apart < joined)
+    const unsigned apart =
+        errorsWith(annotatedBorrow, Kept::Apart, &movedApart);
+    // (As many, and the first reading did not see which local took the block:
+    // the second says what is wrong with the function.)
+    if (apart < joined || (apart == joined && movedApart < movedJoined))
       return Kept::Apart;
     return apart == std::numeric_limits<unsigned>::max() &&
                    errorsWith(annotatedBorrow, Kept::ByFlags) < joined
@@ -2601,6 +2613,23 @@ private:
       found = candidate;
     }
     return others ? nullptr : found;
+  }
+
+  /// Whether `taker` stores the block that it is given (`pool->free = p;`).
+  [[nodiscard]] bool putsElsewhere(const clang::FunctionDecl &taker) const {
+    const clang::FunctionDecl *body = nullptr;
+    if (!taker.hasBody(body))
+      return false;
+    bool puts = false;
+    forEachStatement(body->getBody(), [&](const clang::Stmt *each) {
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+      puts = puts ||
+             (assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+              localOf(assign->getLHS()) == nullptr &&
+              variableOf(assign->getRHS()->IgnoreParenCasts()) ==
+                  body->getParamDecl(0));
+    });
+    return puts;
   }
 
   /// Whether a `type` points to another of its kind, which it may own (no
@@ -8260,6 +8289,8 @@ private:
         escapes = true;
         if (!type->isRecordType()) {
           addBorrow(kept, borrowOf(flow, call.getArg(j)));
+          // (RFC 0069 amendment 3: it may keep what the struct holds.)
+          contentsGiven(flow, call.getArg(j), kept);
           continue;
         }
         // (RFC 0069 amendment 1: what the struct holds.)
@@ -8404,11 +8435,25 @@ private:
       for (const clang::VarDecl *root : from.roots)
         addUnique(borrow.roots, root);
       // (`rest(&c)` points where what `c` holds does.)
-      for (const Located &given : viewsGiven(flow, call.getArg(i)))
-        forViews(flow, given.place,
-                 [&](const BorrowState &view) { addBorrow(borrow, view); });
+      contentsGiven(flow, call.getArg(i), borrow);
     }
     return borrow;
+  }
+
+  /// Adds to `borrow` what the struct that `argument` points to holds: a local
+  /// one (`&c`), or one in a block that a local owns (`&p->input`).
+  void contentsGiven(const Flow &flow, const clang::Expr *argument,
+                     BorrowState &borrow) const {
+    for (const Located &given : viewsGiven(flow, argument))
+      forViews(flow, given.place,
+               [&](const BorrowState &view) { addBorrow(borrow, view); });
+    const Located given = pointeeOf(argument);
+    if (!given.known || given.place.root == nullptr ||
+        !given.place.root->getType()->isPointerType())
+      return;
+    if (const auto found = flow.views.find(Place{.root = given.place.root});
+        found != flow.views.end())
+      addBorrow(borrow, found->second);
   }
 
   /// RFC 0070 §2: whether `place` is a local pointer that owns a block.
@@ -9890,7 +9935,8 @@ private:
         checkUnions(*located.place.root, *expr);
       for (const Place &field : fields) {
         const OwnerState state = stateOf(flow, field);
-        if (!state.mayLeak())
+        // (That it was left moved is an error already, with the way to end it.)
+        if (!state.mayLeak() || leftMoved.contains(field))
           continue;
         if (array) {
           const std::string inner =
@@ -9960,6 +10006,9 @@ private:
     endBelow(flow, located.place, how, by, movesAlong);
   }
 
+  /// The owners that an error said are left moved.
+  std::set<Place> leftMoved;
+
   /// A struct is not moved, passed or left while an owner in it is moved.
   void checkWhole(const Flow &flow, const Place &place, const clang::Expr *at,
                   const std::function<std::string()> &what,
@@ -9975,6 +10024,7 @@ private:
         continue;
       std::optional<Want> lent = lentTo(state.cause, inner);
       const std::string name = text(inner);
+      leftMoved.insert(inner);
       error(at->getExprLoc(), rule::OwnerMoved,
             cat(what(), " while '", name,
                 "' was moved out of it and not assigned"),
@@ -10802,7 +10852,9 @@ private:
   /// RFC 0068 amendment 1: whether `slot`, a member that has a name here and
   /// that `by` moved out, is assigned before another pointer to its object can
   /// be used to read it: `if (n->prev) { n->prev->next = n->next; } …; n->next
-  /// = NULL;`. (What reads it by this name is followed.)
+  /// = NULL;`. (What reads it by this name is followed.) Or its object is
+  /// released there, which leaves nothing in it: `…; free(n->name); free(n);`
+  /// (amendment 8).
   [[nodiscard]] bool clearedInSight(const clang::Expr *slot,
                                     const clang::Stmt *by) const {
     if (!llvm::isa<clang::MemberExpr>(slot->IgnoreParenImpCasts()))
@@ -10820,6 +10872,33 @@ private:
       }
       return cleared && leavesAlone(value, slot);
     };
+    // The pointer to the object that the slot is in.
+    const clang::Expr *base = slot->IgnoreParenImpCasts();
+    bool within = true;
+    while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(base)) {
+      base = member->getBase()->IgnoreParenImpCasts();
+      within = !member->isArrow();
+      if (!within)
+        break;
+    }
+    const clang::VarDecl *object = within ? nullptr : variableOf(base);
+    const auto releases = [&](const clang::Stmt *next) {
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(next);
+      return call != nullptr && object != nullptr && call->getNumArgs() == 1 &&
+             effectOf(*call, 0) == Effect::Release &&
+             variableOf(call->getArg(0)->IgnoreParenImpCasts()) == object;
+    };
+    // (A function of the program that is given a block may have a pointer to
+    // this object, and follow the link.)
+    const auto calls = [&](const clang::Stmt *next) {
+      bool found = false;
+      forEachStatement(next, [&](const clang::Stmt *each) {
+        if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
+          found = found || call->getNumArgs() != 1 ||
+                  effectOf(*call, 0) != Effect::Release;
+      });
+      return found;
+    };
     const clang::Stmt *child = by;
     for (const clang::Stmt *parent = parents.getParent(child);
          parent != nullptr; child = parent, parent = parents.getParent(child)) {
@@ -10834,9 +10913,10 @@ private:
       for (const clang::Stmt *next :
            llvm::make_range(std::next(llvm::find(compound->body(), child)),
                             compound->body_end())) {
-        if (clears(next))
+        if (clears(next) || releases(next))
           return true;
-        if (!leavesAlone(next, slot, /*library=*/false, /*itself=*/true))
+        if (calls(next) ||
+            !leavesAlone(next, slot, /*library=*/false, /*itself=*/true))
           return false;
       }
     }
@@ -17123,15 +17203,6 @@ private:
            !mayBeWithin(to, types);
   }
 
-  /// Whether a parameter of what `call` calls says `WEAVEC_DROPS`.
-  [[nodiscard]] bool leavesDropped(const clang::CallExpr &call) const {
-    return llvm::any_of(llvm::seq(call.getNumArgs()), [&](unsigned i) {
-      const clang::QualType type = parameterType(call, i);
-      return !type.isNull() &&
-             hasAnnotation(annotationsOf(type, ast), DropsAnnotation);
-    });
-  }
-
   /// Amendment 196: what the result of `call`, in the body of `in`, which is
   /// of a function whose body the unit does not have, is a block of, with what
   /// that owns; false if that is not known. A `void *` is of the type that it
@@ -17174,7 +17245,7 @@ private:
   releasesByTypes(const clang::CallExpr &call, const clang::FunctionDecl &in,
                   std::set<const clang::Type *> &types) const {
     return definitionOf(call) == nullptr && rowOf(call).entry == nullptr &&
-           call.getBuiltinCallee() == 0 && !leavesDropped(call) &&
+           call.getBuiltinCallee() == 0 &&
            llvm::all_of(
                llvm::seq(call.getNumArgs()),
                [&](unsigned i) { return reachesUnder(call, i, types); }) &&
@@ -17199,10 +17270,6 @@ private:
   [[nodiscard]] bool outlastsByTypes(const clang::CallExpr &call,
                                      clang::QualType held,
                                      const clang::VarDecl *variable) const {
-    // (What a parameter that is `WEAVEC_DROPS` leaves holds owners that are
-    // gone, which another pointer to it would read.)
-    if (leavesDropped(call))
-      return false;
     if (definitionOf(call) != nullptr || rowOf(call).entry != nullptr ||
         call.getBuiltinCallee() != 0 || held.isNull() ||
         !held->isPointerType() || held->getPointeeType()->isPointerType())
@@ -21342,8 +21409,20 @@ private:
           giveUnless(flow, value.place.place, given);
           break;
         }
-        if (movedBefore(flow, value, expression))
+        if (movedBefore(flow, value, expression)) {
+          // (An error where these paths are read together. The block is gone
+          // all the same, for what follows and for the callers.)
+          if (OwnerState &state = flow.owners[value.place.place];
+              state.how == How::Lent) {
+            const How how =
+                argument.effect == Effect::Consume ? How::Moved : How::Released;
+            state.how = how;
+            state.cause = &call;
+            endBorrow(flow.borrows[value.place.place.root], how, &call,
+                      value.place.place);
+          }
           break;
+        }
         if (argument.effect == Effect::Consume) {
           ownerSource(value, expression,
                       "argument " + std::to_string(i + 1) + " of '" +
@@ -22765,7 +22844,13 @@ private:
             {},
             releaser != nullptr
                 ? cat("give up the share: '", releaser->getName().str(), "(",
-                      name, ");'")
+                      name, ");'",
+                      putsElsewhere(*releaser)
+                          ? cat("; or, as that may put the block back in a "
+                                "list, release it here if this was the last: "
+                                "'if (--",
+                                memberOf(name, count), " == 0) …'")
+                          : std::string())
                 : cat("give up the share, and release the block if it was "
                       "the last: 'if (--",
                       memberOf(name, count), " == 0) …'"));
@@ -26958,8 +27043,14 @@ private:
     Unlink::End end = Unlink::End::Left;
     if ((state.bits & (StateMoved | StatePending)) != 0) {
       const bool lentOn = state.how == How::Lent;
-      end = state.how == How::Returned || lentOn ? Unlink::End::Returned
-                                                 : Unlink::End::Gone;
+      // (Released on one path, and still in its place on another: the borrow
+      // says that it ended.)
+      const auto borrow = flow.borrows.find(&parameter);
+      const bool ended =
+          lentOn && borrow != flow.borrows.end() && borrow->second.ended;
+      end = state.how == How::Returned || (lentOn && !ended)
+                ? Unlink::End::Returned
+                : Unlink::End::Gone;
       if (lentOn && (state.bits & StateHolds) != 0)
         summary->unlinks[parameter.getFunctionScopeIndex()].stays = true;
     }

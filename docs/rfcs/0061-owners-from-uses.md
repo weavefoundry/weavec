@@ -652,6 +652,16 @@ written by hand.
     called; for a release through a pointer or with more arguments nothing is
     written, and the note shows the program's own call. Test for 50 to 52:
     `test/Driver/safe-fix-evidence.c`.
+53. **A callback's context.** A callback that frees the `void *` it is given got
+    the certain fix to make the parameter `WEAVEC_OWNED`; `weavec fix` then
+    carried that to the type of the pointer, the member and each other callback,
+    which would own the context at every event. Where another function that is
+    given to a pointer of the same type only reads its context, the note is a
+    choice, and says so: leave the block to what owns it, or give this callback
+    a pointer with a type of its own. Nor does the note for a share of a counted
+    block propose the program's function that gives one up without a warning, if
+    that function may put the block back in a list, which the loop at hand may
+    be walking. Test `test/Safe/notes-ownership.c`.
 
 ## Measured gates
 

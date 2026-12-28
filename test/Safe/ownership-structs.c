@@ -255,7 +255,13 @@ void through_const(const struct items *l) {
 int find_ends(struct items *l) {
   struct item *it = item_in(l, 0);
   item_drop(l->at);
-  return it->v; // expected-error {{stale-borrow}}
+  return it->v;
+}
+int find_ends_name(struct items *l) {
+  struct item *it = item_in(l, 0);
+  const char *name = it->name;
+  item_drop(l->at);
+  return name != NULL ? name[0] : 0; // expected-error {{stale-borrow}}
 }
 struct item unknown_copy(struct items *l) {
   return *item_at(l, 0); // expected-error {{copying '*item_at(l, 0)' moves its owners, and this function does not know what owns it [weavec-safe:owner-source]}}

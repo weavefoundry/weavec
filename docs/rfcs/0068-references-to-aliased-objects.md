@@ -373,6 +373,11 @@ None.
    later was `owner-slot`: a call between the two could follow the link. Where
    nothing in between is called or released, and the link is cleared in the same
    block, nothing does, and it is accepted. Test `test/Safe/aliased-unlink.c`.
+8. **Taking a node out and freeing it.** Amendment 7 asked for the link to be
+   cleared; `n->prev->next = n->next; …; free(n);` leaves no link either. A
+   release of the node itself in the same block counts as clearing it, if only
+   releases are called in between: a function of the program may have a pointer
+   to the node, and follow it. Test `test/Safe/aliased-unlink.c`.
 
 ## Measured gates
 

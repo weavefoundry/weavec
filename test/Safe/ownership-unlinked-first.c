@@ -104,7 +104,7 @@ void too_early(struct list *l) {
   if (!n)
     return;
   free(n); // expected-error {{'n' is given up while 'l->head' still owns its block [weavec-safe:owner-moved]}}
-  unlink_node(l, n);
+  unlink_node(l, n); // expected-error {{'n' is used after it was released by 'free' [weavec-safe:stale-borrow]}}
 } // expected-error {{'n' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
 void twice(struct list *l) {
   struct node *n = l->head;

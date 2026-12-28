@@ -64,3 +64,44 @@ struct node *WEAVEC_OWNED d5(struct list *l, struct node *n) {
 // expected-error@+1 {{'n' is returned while 'n->next' was moved out of it and not assigned [weavec-safe:owner-moved]}}
   return n;
 }
+struct WEAVEC_ALIASED conn { struct conn *WEAVEC_OWNED next; struct conn *prev; char *WEAVEC_OWNED name; };
+struct table { struct conn *WEAVEC_OWNED head; };
+// Amendment 8: or the node is released, by the library: nothing is left in it.
+void drop(struct table *t, struct conn *n) {
+  if (n->prev) n->prev->next = n->next; else t->head = n->next;
+  if (n->next) n->next->prev = n->prev;
+  free(n->name);
+  free(n);
+}
+void drop_one(struct table *t, struct conn *n) {
+  if (n->prev) n->prev->next = n->next; else t->head = n->next;
+  if (n->next) n->next->prev = n->prev;
+// expected-error@+1 {{'n->name' may still own its block when 'n' is released [weavec-safe:owner-leak]}}
+  free(n);
+}
+void drop_log(struct table *t, struct conn *n) {
+// expected-error@+2 {{'n->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+// expected-error@+1 {{'n->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  if (n->prev) n->prev->next = n->next; else t->head = n->next;
+  if (n->next) n->next->prev = n->prev;
+  log1(NULL);
+  free(n->name);
+  free(n);
+}
+void consume(char *WEAVEC_OWNED s);
+void drop_give(struct table *t, struct conn *n) {
+// expected-error@+2 {{'n->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+// expected-error@+1 {{'n->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  if (n->prev) n->prev->next = n->next; else t->head = n->next;
+  if (n->next) n->next->prev = n->prev;
+  consume(n->name);
+  free(n);
+}
+void drop_maybe(struct table *t, struct conn *n, int all) {
+// expected-error@+2 {{'n->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+// expected-error@+1 {{'n->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  if (n->prev) n->prev->next = n->next; else t->head = n->next;
+  if (n->next) n->next->prev = n->prev;
+  if (all) { free(n->name); free(n); }
+// expected-error@+1 {{returning while 'n' may still own its block [weavec-safe:owner-leak]}}
+}

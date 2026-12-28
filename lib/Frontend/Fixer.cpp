@@ -649,6 +649,47 @@ struct Fixer {
     return true;
   }
 
+  /// The annotation that `text` begins with, its arguments included: nothing if
+  /// it begins with none.
+  static llvm::StringRef annotationAt(llvm::StringRef text) {
+    if (!text.starts_with("WEAVEC_"))
+      return {};
+    const auto inWord = [](char c) { return llvm::isAlnum(c) || c == '_'; };
+    std::size_t end = text.take_while(inWord).size();
+    if (end < text.size() && text[end] == '(') {
+      unsigned depth = 0;
+      for (; end < text.size(); ++end) {
+        depth += text[end] == '(' ? 1U : 0U;
+        if (text[end] == ')' && --depth == 0)
+          return text.take_front(end + 1);
+      }
+      return {};
+    }
+    return text.take_front(end);
+  }
+
+  /// Whether `added`, one annotation, is among those written at `offset` of
+  /// `text`: two errors may ask for it, in words or at places of their own.
+  static bool written(llvm::StringRef text, unsigned offset,
+                      llvm::StringRef added) {
+    added = added.trim();
+    if (added.empty() || annotationAt(added) != added)
+      return false;
+    const std::size_t before = text.take_front(offset).find_last_of("*&,;{}");
+    llvm::StringRef rest =
+        text.drop_front(before == llvm::StringRef::npos ? 0 : before + 1);
+    for (rest = rest.ltrim(); rest.starts_with("WEAVEC_");
+         rest = rest.ltrim()) {
+      const llvm::StringRef each = annotationAt(rest);
+      if (each.empty())
+        return false;
+      if (each == added)
+        return true;
+      rest = rest.drop_front(each.size());
+    }
+    return false;
+  }
+
   /// Inserts at each offset of the current text, keeping the record of
   /// what the fixer inserted in step.
   void insert(const std::string &file,
@@ -659,10 +700,19 @@ struct Fixer {
     });
     std::string &text = texts[file];
     std::vector<Inserted> &record = inserted[file];
+    // (An annotation that is moved stands in its old place until then.)
+    const auto takenAway = [&](const auto &added) {
+      const llvm::StringRef annotation = llvm::StringRef(added.text).trim();
+      return llvm::any_of(edits, [&](const auto &each) {
+        return llvm::StringRef(each.second.removed).contains(annotation);
+      });
+    };
     for (auto &[offset, edit] : edits) {
       if (offset > text.size() ||
           (!edit.removed.empty() &&
-           text.compare(offset, edit.removed.size(), edit.removed) != 0))
+           text.compare(offset, edit.removed.size(), edit.removed) != 0) ||
+          (edit.removed.empty() && !takenAway(edit) &&
+           written(text, offset, edit.text)))
         continue;
       text.erase(offset, edit.removed.size());
       text.insert(offset, edit.text);
