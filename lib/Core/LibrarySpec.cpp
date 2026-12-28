@@ -1386,7 +1386,8 @@ bool LibrarySpecParser::parseClass(bool function) {
     } else if (clause == "resets" || clause == "joins" ||
                clause == "detaches" || clause == "locks" || clause == "makes" ||
                clause == "moves" || clause == "takes" || clause == "strings" ||
-               clause == "adds" || clause == "rehashes" || clause == "holds") {
+               clause == "adds" || clause == "rehashes" || clause == "holds" ||
+               clause == "finishes") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {

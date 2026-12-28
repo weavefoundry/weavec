@@ -233,6 +233,79 @@ of a thread name what runs now.
   as fast, checked and guarded code, and a reference to an aliased object that
   is held across a suspension.
 
+## Implementation amendments
+
+What a server written with the headers found (a port of an asynchronous Redis
+from Rust). They override the body.
+
+1. **A function that starts a coroutine in its caller's scope.** `void
+   go(weavec::scope &in, std::string &to) { in.spawn(put(to)); }` was accepted
+   where `to` was `WEAVEC_ESCAPES`, and its caller saw nothing: `go(tasks,
+   lines[0]); lines.clear();` left a coroutine writing to a released string. A
+   call that says it keeps an argument now makes each object that it is given,
+   and that may hold a coroutine or a view of the kind, a borrow of what it
+   keeps; a member function, its own object. Tests
+   `test/Safe/cxx-coroutine-scopes.cpp`, `test/Safe/cxx-kept-by-member.cpp`.
+2. **What a function leaves behind is good when it returns.** `out = from; from
+   = std::string(50, 'x');` gave the caller a view that had ended before it was
+   seen. What a function stores in what a parameter refers to is followed to its
+   return, as what `*this` keeps is, and a change of what it is of, in between,
+   is `stale-borrow` there. Test `test/Safe/cxx-kept-out.cpp`.
+3. **A scope that was joined runs nothing.** After `co_await tasks.join()` and
+   `tasks.end()`, what the coroutines used may change and end: the class says so
+   in the library table (`finishes(end, join)`). A coroutine may be destroyed
+   while it waits for them, though, and then its locals end in the reverse of
+   their order (§2); so a local that the scope's coroutines use is still
+   declared before the scope. Test `test/Safe/cxx-coroutine-joined.cpp`.
+4. **Two coroutines of one call.** `start(tasks, line)`, whose body starts two
+   coroutines that use `line` by turns, was an error at each suspension of the
+   caller: one might change what the other borrows. That is the callee's
+   question, which its body answered. What a call keeps in an object is apart
+   among itself, and is still compared with everything else.
+5. **A coroutine that a function was given.** `task<void> outer(task<void>
+   inner)` that hands `inner` on was asked whether what `inner` refers to stays;
+   whoever holds `outer` answers for it. What a coroutine gives that points
+   there is asked as before.
+6. **A callable's frame.** What a `std::function` returned is run with the
+   lambda that is in the function's block, so that `co_await shared->handler()`
+   is an error while others may assign the handler, and `const auto handler =
+   shared->handler; co_await handler();` is not: a kept callable captures no
+   borrow (RFC 0052, §5.3), so its copy depends on nothing. Test
+   `test/Safe/cxx-coroutine-copied-callables.cpp`.
+7. **Names of a structured binding.** `auto &[key, value] = entry;` made `value`
+   moved when `key` was. Each name is a part of its own; the object is moved
+   from when one of them is. Test `test/Safe/cxx-moved-bindings.cpp`.
+8. **More in `<weavec/task.h>`.** `race` waits for the first of several tasks,
+   of one type or of several, and ends the others; `event` is a flag that tasks
+   wait for (`wait`, `set`, `notify`); `semaphore` bounds how many run a part at
+   once, by permits that are given back when they end; a channel has `try_send`
+   and `try_receive`. A receiver that is destroyed after it was woken, before it
+   ran, hands the value to another one, or leaves it in the channel: a timeout
+   loses nothing. Test `test/Guards/coroutine-races.cpp`.
+   `race`, `all` and `with_timeout` take a task or anything else that waits: a
+   receive, an event's `wait`, a timer, a permit, a scope's `join`. What such a
+   call returns (`channel::receiver` and the like) is a class with
+   `[[gsl::Pointer]]`: a view of the channel, the event or the scope, not of
+   what is in it. Before, it was taken to refer to nothing, so that
+   `return stop.wait();` was accepted with a local `stop`. A function of
+   WeaveC's own headers that returns a coroutine is one that keeps what it is
+   given (§1), as the program's are. What a scope's tasks use is asked where
+   each is started, and not again at `join`. Tests
+   `test/Safe/cxx-coroutine-awaitables.cpp`,
+   `test/Guards/coroutine-selects.cpp`.
+9. **A call that gives as much again.** Amendment 2 made an error of `for (const
+   auto &pass : passes_) pass->run(document);` in a function that is given the
+   document: by its types, `run` may leave a view of its object there, and the
+   next `run` may change that object. The same was said of a local document. A
+   call that changes what an out parameter borrows, and by its types gives it as
+   much again, is now taken to have put that in its place; not in a container,
+   which keeps what it had. The object that the call is made on is still
+   compared with what it is given, so that `while (lexer.next(token))` stays
+   `call-alias`, and the note says what to write if `next` keeps nothing of its
+   object there: `WEAVEC_BORROWED`, after its parameter list (RFC 0053,
+   amendment 116). What an object of an aliased class refers to is no borrow
+   here either (RFC 0068). Test `test/Safe/cxx-refilled-parameters.cpp`.
+
 ## Measured gates
 
 Measured on an x86-64 Linux machine with four cores, `-O2`, the best of seven

@@ -23,7 +23,7 @@ public:
     while (std::optional<std::string> line = co_await mine->receive()) {
       room.log.push_back(name + ": " + *line);
       for (const auto &[who, to] : room.members) // expected-error {{the loop over 'this->room.members' continues after the suspension here, during which 'this object' may change [weavec-safe:stale-borrow]}}
-        if (who != name) co_await to->send(*line);
+        if (who != name) co_await to->send(*line); // expected-error {{what is awaited uses 'to', a borrow into 'room', which may change before it is done [weavec-safe:stale-borrow]}}
     }
     room.members.erase(name);
   }

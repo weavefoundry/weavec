@@ -12,6 +12,9 @@ keywords:
     'weavec::task',
     'weavec::scope',
     'weavec::channel',
+    'weavec::race',
+    'weavec::semaphore',
+    select,
   ]
 ---
 
@@ -175,16 +178,47 @@ weavec::task<void> handle(std::string text) {
 
 `save` should take a `std::string`, and `handle` give it `std::move(text)`.
 
+A function that starts tasks in its caller's scope says that it keeps what they use, with `WEAVEC_ESCAPES`. The caller's scope then uses it until the scope is joined or ends:
+
+```cpp accepted
+#include <weavec/task.h>
+
+weavec::task<void> count(int &hits, int times) {
+  for (int i = 0; i < times; ++i) {
+    co_await weavec::yield();
+    ++hits;
+  }
+}
+
+void start(weavec::scope &tasks, int &WEAVEC_ESCAPES hits) {
+  tasks.spawn(count(hits, 3));
+  tasks.spawn(count(hits, 4));
+}
+
+weavec::task<int> both() {
+  int hits = 0;
+  weavec::scope tasks;
+  start(tasks, hits);
+  co_await tasks.join();
+  co_return hits;
+}
+```
+
 The rest of the header:
 
 | Call                                | Gives                                                                              |
 | ----------------------------------- | ---------------------------------------------------------------------------------- |
 | `co_await all(a, b)`                | A tuple of what each gave. They run beside each other. A `std::vector` works too.  |
 | `co_await with_timeout(time, task)` | A `std::optional`, empty if the task was not done in time. The task is then ended. |
+| `co_await race(a, b)`               | A `std::variant` of what the first one gave. The others are ended.                 |
 | `co_await sleep_for(time)`          | Nothing, after that time.                                                          |
 | `co_await yield()`                  | Nothing, after the other tasks had a turn.                                         |
 | `co_await readable(fd)`             | Nothing, when the file or socket can be read. `writable(fd)` is the other one.     |
 | `scope::join`, `scope::end`         | `join` waits for all of its tasks. `end` ends those that are not done.             |
+
+`all`, `race` and `with_timeout` take tasks and anything else that waits: `queue.receive()`, `stopping.wait()`, `sleep_for(time)`, `limit.acquire()` or `scope.join()`.
+
+`race` is what other libraries call `select`. Given a `std::vector` of tasks, it gives the index of the first and its value.
 
 To end a task is to destroy it where it waits: its locals are destroyed as at a `return`, and what it was waiting for ends with it.
 
@@ -236,6 +270,32 @@ weavec::task<int> pipeline() {
   weavec::scope tasks;
   tasks.spawn(produce(numbers));
   co_return co_await consume(numbers);
+}
+```
+
+Two more things tasks wait for:
+
+| Type                | What it does                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `weavec::event`     | `co_await stop.wait()` goes on once a task has called `stop.set()`. `notify()` wakes only the tasks that are waiting.                      |
+| `weavec::semaphore` | `const weavec::semaphore::permit one = co_await limit.acquire();` waits for one of the permits, and gives it back at the end of its scope. |
+
+A channel also has `try_send` and `try_receive`, which do not wait. A `receive` that is ended by a timeout or a `race` loses no value: it stays in the channel, or goes to the next receiver.
+
+This one stops when it is told to, whatever it waits for:
+
+```cpp accepted
+#include <weavec/task.h>
+
+weavec::task<int> serve(const weavec::channel<int> &work, const weavec::event &stop) {
+  int done = 0;
+  while (true) {
+    auto next = co_await weavec::race(work.receive(), stop.wait());
+    const std::optional<int> *job = std::get_if<0>(&next);
+    if (job == nullptr || !*job)
+      co_return done;  // told to stop, or the channel is closed
+    done += **job;
+  }
 }
 ```
 

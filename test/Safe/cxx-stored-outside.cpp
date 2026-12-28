@@ -250,7 +250,7 @@ int ended26() {
     std::string t = "a";
     std::exchange(v, t);
   }
-  return (int)v.size(); // expected-error {{'v' was taken from 't' before the call to 'exchange', which may change what 't' owns [weavec-safe:stale-borrow]}}
+  return (int)v.size(); // expected-error {{'v' points into 't', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 
 int ended27() {

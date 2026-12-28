@@ -31,11 +31,14 @@
 //   run(t)              runs `t`, and what it starts, until `t` is done
 //   spawn(t)            starts `t` beside the caller; ends with `run`
 //   scope               starts tasks, and ends them where it ends
-//   all(...)            awaits several, together
+//   all(...)            awaits several, together: tasks, or what else waits
+//   race(...)           awaits several, until the first is done
 //   with_timeout(d, t)  awaits `t`, or gives up on it
 //   sleep_for(d), sleep_until(t), yield()
 //   readable(fd), writable(fd)
 //   channel<T>          a queue between tasks
+//   event               what tasks wait for until another says it happened
+//   semaphore           lets so many tasks do something at once
 //
 // Everything runs in the thread that called `run`, one task at a time: another
 // one runs only where a task waits. An exception leaves through `co_await`,
@@ -102,6 +105,16 @@
 #define WEAVEC_TASK_OWNER_
 #endif
 
+/* What refers to what it was made from: to a channel, an event or a scope. */
+#if defined(__has_cpp_attribute)
+#if __has_cpp_attribute(gsl::Pointer)
+#define WEAVEC_TASK_VIEW_ [[gsl::Pointer]]
+#endif
+#endif
+#ifndef WEAVEC_TASK_VIEW_
+#define WEAVEC_TASK_VIEW_
+#endif
+
 namespace weavec {
 
 template <class T = void>
@@ -162,9 +175,16 @@ class timer;
 
 /// A coroutine that waits, in the ring of what it waits for. It is a part of
 /// the coroutine's frame, so that it leaves the ring if that is destroyed.
-class waiter : public link {
+class WEAVEC_TASK_OWNER_ waiter : public link {
 public:
   waiter() = default;
+  /// What waits for nothing yet may be moved to where it does.
+  waiter(waiter &&other) noexcept {
+    if (!other.alone())
+      WEAVEC_TASK_STOP_("what a weavec::task waits for is moved");
+  }
+  waiter &operator=(waiter &&) = delete;
+  ~waiter() = default;
   /// The coroutine that is running waits here.
   inline void suspend(std::coroutine_handle<> what);
   /// It goes on when those that are ready before it have.
@@ -293,9 +313,13 @@ inline void waiter::wake() noexcept {
 }
 
 /// Wakes a coroutine at a time.
-class timer {
+class WEAVEC_TASK_OWNER_ timer {
 public:
   timer() = default;
+  timer(timer &&other) noexcept {
+    if (other.in != nullptr)
+      WEAVEC_TASK_STOP_("what a weavec::task waits for is moved");
+  }
   timer(const timer &) = delete;
   timer &operator=(const timer &) = delete;
   ~timer() { cancel(); }
@@ -484,6 +508,8 @@ struct access {
   }
   /// Throws what a task that `spawn` started ended with.
   static inline void check(scope &beside);
+  /// The first task in `beside` that is done ends the others.
+  static inline void first(scope &beside) noexcept;
 };
 
 } // namespace task_detail
@@ -603,8 +629,9 @@ public:
       children.pop_back();
   }
 
-  class joiner {
+  class WEAVEC_TASK_VIEW_ joiner final {
   public:
+    joiner(joiner &&other) noexcept = default;
     joiner(const joiner &) = delete;
     joiner &operator=(const joiner &) = delete;
     ~joiner() { leave(); }
@@ -677,7 +704,10 @@ private:
     /// (What the task was given goes with it, and may own the scope.)
     void leave() {
       std::list<child> gone;
-      gone.splice(gone.begin(), in.children, self);
+      if (in.only)
+        gone.swap(in.children);
+      else
+        gone.splice(gone.begin(), in.children, self);
       if (in.waits != nullptr && (in.children.empty() || in.error))
         in.waits->wake();
     }
@@ -692,12 +722,17 @@ private:
   std::list<child> children;
   task_detail::waiter *waits = nullptr;
   std::exception_ptr error;
+  /// The first that is done ends the others.
+  bool only = false;
 };
 
 namespace task_detail {
 inline void access::check(scope &beside) {
   if (beside.error)
     std::rethrow_exception(std::exchange(beside.error, nullptr));
+}
+inline void access::first(scope &beside) noexcept {
+  beside.only = true;
 }
 /// The tasks that `spawn` started in the `run` that is running.
 struct access_scope {
@@ -748,14 +783,38 @@ namespace task_detail {
 template <class T>
 using kept = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
 
-template <class T>
-task<void> into(task<T> what, std::optional<kept<T>> &to) {
-  if constexpr (std::is_void_v<T>) {
+/// A task, or what else a function here gives to wait for: `sleep_for(d)`, a
+/// channel's `receive()`, an event's `wait()`.
+template <class What>
+concept awaitable = requires(What &what) {
+  { what.await_ready() } -> std::convertible_to<bool>;
+  what.await_resume();
+};
+/// What awaiting it gives.
+template <awaitable What>
+using given = decltype(std::declval<What &>().await_resume());
+
+template <awaitable What>
+task<void> into(What what, std::optional<kept<given<What>>> &to) {
+  if constexpr (std::is_void_v<given<What>>) {
     co_await std::move(what);
     to.emplace();
   } else {
     to.emplace(co_await std::move(what));
   }
+}
+/// The one of `each` that has a value.
+template <class Won, class... T, std::size_t... Index>
+void take_first(Won &won, std::tuple<std::optional<T>...> &each,
+                std::index_sequence<Index...>) {
+  const auto take =
+      [&]<std::size_t At>(std::integral_constant<std::size_t, At>) {
+        if (std::optional<std::tuple_element_t<At, std::tuple<T...>>> &one =
+                std::get<At>(each);
+            one && !won)
+          won.emplace(std::in_place_index<At>, *std::move(one));
+      };
+  (take(std::integral_constant<std::size_t, Index>()), ...);
 }
 } // namespace task_detail
 
@@ -781,10 +840,12 @@ inline task<void> all(std::vector<task<void>> what) {
 }
 /// The same, of tasks of several types (`std::monostate` for a `task<void>`):
 /// `auto [page, size] = co_await weavec::all(fetch(url), measure(file));`.
-template <class... T>
-  requires(sizeof...(T) > 1)
-task<std::tuple<task_detail::kept<T>...>> all(task<T>... what) {
-  std::tuple<std::optional<task_detail::kept<T>>...> each;
+template <task_detail::awaitable... What>
+  requires(sizeof...(What) > 1)
+task<std::tuple<task_detail::kept<task_detail::given<What>>...>>
+all(What... what) {
+  std::tuple<std::optional<task_detail::kept<task_detail::given<What>>>...>
+      each;
   scope beside;
   std::apply(
       [&](auto &...to) {
@@ -794,18 +855,65 @@ task<std::tuple<task_detail::kept<T>...>> all(task<T>... what) {
   co_await beside.join();
   co_return std::apply(
       [](auto &...value) {
-        return std::tuple<task_detail::kept<T>...>(*std::move(value)...);
+        return std::tuple<task_detail::kept<task_detail::given<What>>...>(
+            *std::move(value)...);
       },
       each);
 }
 
+/// Awaits the first of `what` that is done, and destroys the others where they
+/// wait: `index()` of the result says which it was.
+///
+///   const auto got = co_await weavec::race(read_line(in), stop.wait());
+///   if (got.index() == 0)
+///     std::cout << std::get<0>(got);
+///
+/// No other ends as well: a task that waits for a channel's next value beside
+/// one that is done leaves the value there.
+template <task_detail::awaitable... What>
+  requires(sizeof...(What) > 1)
+task<std::variant<task_detail::kept<task_detail::given<What>>...>>
+race(What... what) {
+  std::tuple<std::optional<task_detail::kept<task_detail::given<What>>>...>
+      each;
+  scope beside;
+  task_detail::access::first(beside);
+  std::apply(
+      [&](auto &...to) {
+        (beside.spawn(task_detail::into(std::move(what), to)), ...);
+      },
+      each);
+  co_await beside.join();
+  std::optional<std::variant<task_detail::kept<task_detail::given<What>>...>>
+      won;
+  task_detail::take_first(won, each, std::index_sequence_for<What...>());
+  co_return *std::move(won);
+}
+/// The same, of tasks of one type: which was the first, and what it gave.
+template <class T>
+  requires(!std::is_void_v<T>)
+task<std::pair<std::size_t, T>> race(std::vector<task<T>> what) {
+  std::vector<std::optional<T>> each(what.size());
+  scope beside;
+  task_detail::access::first(beside);
+  for (std::size_t i = 0; i != what.size(); ++i)
+    beside.spawn(task_detail::into(std::move(what[i]), each[i]));
+  co_await beside.join();
+  std::size_t won = 0;
+  while (won != each.size() && !each[won])
+    ++won;
+  if (won == each.size())
+    WEAVEC_TASK_STOP_("a weavec::race of no tasks");
+  co_return std::pair<std::size_t, T>(won, *std::move(each[won]));
+}
+
 /// Awaits `what` for no longer than `time`; then it is destroyed, and there is
 /// no value.
-template <class Rep, class Period, class T>
-  requires(!std::is_void_v<T>)
-task<std::optional<T>> with_timeout(std::chrono::duration<Rep, Period> time,
-                                    task<T> what) {
-  std::optional<T> value;
+template <class Rep, class Period, task_detail::awaitable What>
+  requires(!std::is_void_v<task_detail::given<What>>)
+task<std::optional<task_detail::given<What>>>
+with_timeout(std::chrono::duration<Rep, Period> time, What what) {
+  std::optional<task_detail::given<What>> value;
   scope one;
   one.spawn(task_detail::into(std::move(what), value));
   co_await one.join_for(time);
@@ -813,11 +921,12 @@ task<std::optional<T>> with_timeout(std::chrono::duration<Rep, Period> time,
   co_return std::move(value);
 }
 /// Whether it was done in time.
-template <class Rep, class Period>
-task<bool> with_timeout(std::chrono::duration<Rep, Period> time,
-                        task<void> what) {
+template <class Rep, class Period, task_detail::awaitable What>
+  requires std::is_void_v<task_detail::given<What>>
+task<bool> with_timeout(std::chrono::duration<Rep, Period> time, What what) {
+  std::optional<std::monostate> done;
   scope one;
-  one.spawn(std::move(what));
+  one.spawn(task_detail::into(std::move(what), done));
   co_return co_await one.join_for(time);
 }
 
@@ -837,7 +946,8 @@ task<bool> with_timeout(std::chrono::duration<Rep, Period> time,
 ///   }
 ///
 /// Its functions are `const`, so that tasks share one by reference or by a
-/// `std::shared_ptr`. It hands out no reference to what it holds.
+/// `std::shared_ptr`. It hands out no reference to what it holds. A task that
+/// is destroyed while it receives loses nothing: the value is the next one's.
 template <class T>
 class channel {
 public:
@@ -846,7 +956,7 @@ public:
   channel &operator=(const channel &) = delete;
   ~channel() { close(); }
 
-  class sender : private task_detail::waiter {
+  class WEAVEC_TASK_VIEW_ sender final : private task_detail::waiter {
   public:
     [[nodiscard]] bool await_ready() {
       if (of->closed)
@@ -871,8 +981,16 @@ public:
     bool sent = false;
   };
 
-  class receiver : private task_detail::waiter {
+  class WEAVEC_TASK_VIEW_ receiver final : private task_detail::waiter {
   public:
+    receiver(receiver &&other) noexcept
+        : of(other.of), value(std::exchange(other.value, std::nullopt)) {}
+    receiver(const receiver &) = delete;
+    receiver &operator=(const receiver &) = delete;
+    ~receiver() {
+      if (value)
+        of->back(*std::move(value));
+    }
     [[nodiscard]] bool await_ready() {
       value = of->take();
       return value.has_value() || of->closed;
@@ -881,7 +999,9 @@ public:
       suspend(what);
       of->receivers.append(*this);
     }
-    [[nodiscard]] std::optional<T> await_resume() { return std::move(value); }
+    [[nodiscard]] std::optional<T> await_resume() {
+      return std::exchange(value, std::nullopt);
+    }
 
   private:
     friend class channel;
@@ -894,6 +1014,17 @@ public:
   sender send(T value) const { return sender(*this, std::move(value)); }
   /// The next value; none when the channel is closed and empty.
   [[nodiscard]] receiver receive() const { return receiver(*this); }
+
+  /// The same, of a function that does not wait: false when it is closed or
+  /// full, and `value` is given up.
+  [[nodiscard]] bool try_send(T value) const {
+    if (closed || (receivers.alone() && values.size() >= most))
+      return false;
+    put(std::move(value));
+    return true;
+  }
+  /// The next value, if there is one now.
+  [[nodiscard]] std::optional<T> try_receive() const { return take(); }
 
   /// Nothing more is sent. What it holds can still be received.
   void close() const noexcept {
@@ -922,6 +1053,13 @@ private:
     to.value.emplace(std::move(value));
     to.wake();
   }
+  /// `value` was taken for a task that is no more: it is the next again.
+  void back(T value) const {
+    if (receivers.alone())
+      values.push_front(std::move(value));
+    else
+      put(std::move(value));
+  }
   [[nodiscard]] std::optional<T> take() const {
     std::optional<T> value;
     if (!values.empty()) {
@@ -949,10 +1087,164 @@ private:
   mutable bool closed = false;
 };
 
+/// Something that happens: tasks wait until another task, or a function that is
+/// no coroutine, says that it did.
+///
+///   while (jobs.empty())
+///     co_await more.wait();    // elsewhere: jobs.push_back(job);
+///                              //            more.notify();
+///
+/// Its functions are `const`, as a channel's are.
+class event {
+public:
+  event() = default;
+  event(const event &) = delete;
+  event &operator=(const event &) = delete;
+  ~event() { notify(); }
+
+  class WEAVEC_TASK_VIEW_ waiting final : private task_detail::waiter {
+  public:
+    [[nodiscard]] bool await_ready() const noexcept { return of->happened; }
+    void await_suspend(std::coroutine_handle<> what) {
+      suspend(what);
+      of->waits.append(*this);
+    }
+    static void await_resume() noexcept {}
+
+  private:
+    friend class event;
+    explicit waiting(const event &from) noexcept : of(&from) {}
+    const event *of;
+  };
+
+  /// Until it happens; not at all if it is set.
+  [[nodiscard]] waiting wait() const { return waiting(*this); }
+  /// It happened, for those that wait now.
+  void notify() const noexcept {
+    while (!waits.alone())
+      static_cast<task_detail::waiter &>(*waits.first()).wake();
+  }
+  /// It happened, for those that wait later too, until `reset`.
+  void set() const noexcept {
+    happened = true;
+    notify();
+  }
+  void reset() const noexcept { happened = false; }
+  [[nodiscard]] bool is_set() const noexcept { return happened; }
+
+private:
+  mutable task_detail::link waits;
+  mutable bool happened = false;
+};
+
+/// Lets so many tasks do something at once: each has a permit while it does,
+/// and gives it back where that is destroyed.
+///
+///   const weavec::semaphore::permit one = co_await connections.acquire();
+///
+/// Those that wait get theirs in their order.
+class semaphore {
+  struct state {
+    std::size_t left = 0;
+    task_detail::link waits;
+  };
+
+public:
+  explicit semaphore(std::size_t permits) : of(std::make_shared<state>()) {
+    of->left = permits;
+  }
+
+  class WEAVEC_TASK_OWNER_ permit {
+  public:
+    permit(permit &&other) noexcept = default;
+    permit &operator=(permit &&other) noexcept {
+      if (this != &other) {
+        release();
+        of = std::move(other.of);
+      }
+      return *this;
+    }
+    ~permit() { release(); }
+    /// Gives it back before that.
+    void release() noexcept {
+      if (const std::shared_ptr<state> was = std::exchange(of, nullptr))
+        give(*was);
+    }
+
+  private:
+    friend class semaphore;
+    explicit permit(std::shared_ptr<state> from) noexcept
+        : of(std::move(from)) {}
+    std::shared_ptr<state> of;
+  };
+
+  class WEAVEC_TASK_OWNER_ acquiring : private task_detail::waiter {
+  public:
+    acquiring(acquiring &&other) noexcept
+        : of(std::move(other.of)), has(std::exchange(other.has, false)) {}
+    acquiring(const acquiring &) = delete;
+    acquiring &operator=(const acquiring &) = delete;
+    ~acquiring() {
+      if (has)
+        give(*of);
+    }
+    [[nodiscard]] bool await_ready() noexcept {
+      has = take(*of);
+      return has;
+    }
+    void await_suspend(std::coroutine_handle<> what) {
+      suspend(what);
+      of->waits.append(*this);
+    }
+    [[nodiscard]] permit await_resume() noexcept {
+      has = false;
+      return permit(std::move(of));
+    }
+
+  private:
+    friend class semaphore;
+    explicit acquiring(std::shared_ptr<state> from) noexcept
+        : of(std::move(from)) {}
+    std::shared_ptr<state> of;
+    bool has = false;
+  };
+
+  /// Waits until there is a permit.
+  [[nodiscard]] acquiring acquire() const { return acquiring(of); }
+  /// One, if there is one now.
+  [[nodiscard]] std::optional<permit> try_acquire() const {
+    if (!take(*of))
+      return std::nullopt;
+    return permit(of);
+  }
+  /// How many are left.
+  [[nodiscard]] std::size_t available() const noexcept { return of->left; }
+
+private:
+  [[nodiscard]] static bool take(state &of) noexcept {
+    if (of.left == 0 || !of.waits.alone())
+      return false;
+    --of.left;
+    return true;
+  }
+  static void give(state &of) noexcept {
+    if (of.waits.alone()) {
+      ++of.left;
+      return;
+    }
+    auto &next = static_cast<acquiring &>(
+        static_cast<task_detail::waiter &>(*of.waits.first()));
+    next.has = true;
+    next.wake();
+  }
+  std::shared_ptr<state> of;
+};
+
 } // namespace weavec
 
 #undef WEAVEC_TASK_STOP_
 #undef WEAVEC_TASK_OWNER_
+#undef WEAVEC_TASK_VIEW_
 #undef WEAVEC_TASK_POLL_
 
 #endif // WEAVEC_TASK_H

@@ -3034,6 +3034,10 @@ public:
                                          bool owned) {
     if (record.isLambda())
       return false;
+    // (What a `weavec::task` awaits, `channel::receiver`, leaves a ring where
+    // it is destroyed, and refers to the channel.)
+    if (!isStandard(record) && record.hasAttr<clang::PointerAttr>())
+      return false;
     return isLibrary(record) ? owned || !record.hasTrivialDestructor()
                              : ownsBlocks(record);
   }
@@ -4124,7 +4128,8 @@ public:
       type = array->getElementType();
     return view(type) || erased(type) ||
            borrowing(type.getNonReferenceType()->getAsCXXRecordDecl()) ||
-           polymorphicHolder(type);
+           // (RFC 0073 §2: what a scope runs, no member of it shows.)
+           holdsCoroutine(type) || polymorphicHolder(type);
   }
 
   /// RFC 0053 §6 (D5): a polymorphic class of the program that is not
@@ -5093,6 +5098,11 @@ private:
                          {.all = how.all, .calls = how.calls});
       });
     record = record->getDefinition();
+    // (An owner of WeaveC's own headers says so: `weavec::task_detail::waiter`
+    // keeps the handle of the coroutine that it is a part of.)
+    if (record != nullptr && isLibrary(*record) && !isStandard(*record) &&
+        record->hasAttr<clang::OwnerAttr>())
+      return true;
     if (const clang::FunctionType *signature =
             how.calls && record != nullptr && erased(type)
                 ? signatureOf(*record)

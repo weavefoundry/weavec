@@ -242,6 +242,7 @@
 #              | 'decays'
 #              | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
+#              | 'finishes' '(' NAME { ',' NAME } ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
@@ -296,6 +297,9 @@
 #   object whose type does not show it (std::basic_ios::rdbuf).
 #   compares (RFC 0048, amendment 26): what a parameter that refers to const
 #   names is compared with the elements, and is not stored (std::remove).
+#   finishes(...) (RFC 0073, amendment 3): the member functions of a class
+#   whose objects run coroutines that return, or whose results are done when
+#   they are awaited, once the object runs none.
 #   adopts (RFC 0044, amendment 24): the object made here owns the one that
 #   `new` makes in its argument, as the standard says (std::locale's facet).
 #   RFC 0052, amendment 17. apart: a pointer that owns an object which
@@ -2407,6 +2411,9 @@ class std::counting_semaphore : shareable;
 class weavec::cell : unsynchronized;
 # weavec/task.h (RFC 0073): so do a channel's.
 class weavec::channel : unsynchronized;
+class weavec::event : unsynchronized;
+class weavec::semaphore : unsynchronized;
+class weavec::scope : finishes(end, join);
 
 # <dirent.h>: an entry is only as long as its name.
 class dirent : cut;

@@ -725,6 +725,10 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.classIs("std::ranges::__non_propagating_cache", "caches"));
   EXPECT_TRUE(table.classIs("std::coroutine_handle", "coroutine"));
   EXPECT_TRUE(table.classIs("weavec::channel", "unsynchronized"));
+  EXPECT_TRUE(table.classIs("weavec::event", "unsynchronized"));
+  EXPECT_TRUE(table.classIs("weavec::semaphore", "unsynchronized"));
+  EXPECT_TRUE(table.classMember("weavec::scope", "finishes", "join"));
+  EXPECT_FALSE(table.classMember("weavec::scope", "finishes", "join_for"));
   EXPECT_TRUE(table.classIs("std::_Bind", "decays"));
   EXPECT_TRUE(table.classIs("std::_Bind_result", "decays"));
   EXPECT_TRUE(table.classIs("std::__bind", "decays"));
