@@ -714,9 +714,9 @@ struct weavecRtHeapObject {
   int mapping;
 };
 struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address);
-/* The type of the live block of `size` bytes that starts at `address`; 0 when
+/* The type of the live block that starts at `address`, and its size; 0 when
  * there is none, or it has none. */
-uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t size);
+uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t *size);
 void weavecRtOpens(const void *address, const struct __weavec_rt_layout *type);
 /* The end of the arena slot `address` lies in (the bytes after it are
  * another slot's, whatever their shadow says), or 0 outside the arena. */
@@ -1200,7 +1200,8 @@ struct __weavec_rt_question {
   struct __weavec_rt_question *next;
   /* The last answer that was a part of one object: four numbers of 16 bits,
    * the block's type (0: none yet), the offset asked for, and the part's
-   * first and end offsets. */
+   * first and end offsets; or (amendment 69) a flexible array member's: the
+   * type, 0, the member's offset, and 0. */
   uint64_t part;
 };
 WEAVEC_RT_API struct __weavec_rt_bounds

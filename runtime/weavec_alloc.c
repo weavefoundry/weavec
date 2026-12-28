@@ -3526,7 +3526,7 @@ void weavecRtPoolStats(size_t *count, size_t *bytes) {
 
 /*===-- Types (RFC 0054 section 1.2) ---------------------------------------===*/
 
-void weavecRtSetBlockType(uintptr_t base, uint32_t type) {
+static void writeBlockType(uintptr_t base, uint32_t type) {
   if (inArena(base)) {
     const SlotRef ref = slotOf(base);
     if (slotTypes != NULL && ref.base == base)
@@ -3538,6 +3538,13 @@ void weavecRtSetBlockType(uintptr_t base, uint32_t type) {
       hugeBlocks[hugeIndex(base)].base == base)
     hugeBlocks[hugeIndex(base)].type = type;
   give(&hugeLock);
+}
+
+/* (RFC 0056 amendment 69: what a function was told of the block before, with
+ * another type or none, is asked again.) */
+void weavecRtSetBlockType(uintptr_t base, uint32_t type) {
+  ++__weavec_rt_held.ended;
+  writeBlockType(base, type);
 }
 
 /* (A pool's slot keeps the type it was written once with: the block leaves its
@@ -3557,7 +3564,7 @@ void __weavec_rt_note_type(const void *block, struct __weavec_rt_type *type) {
     return;
   index = typeIndexOf(type);
   if (index != 0)
-    weavecRtSetBlockType((uintptr_t)block, index);
+    writeBlockType((uintptr_t)block, index);
 }
 
 /*===-- Reports ------------------------------------------------------------===*/
@@ -3633,13 +3640,14 @@ void __weavec_rt_opens(const void *address,
   weavecRtOpens(address, type);
 }
 
-uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t size) {
+uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t *size) {
   if (__builtin_expect(inArena(address) && slotTypes != NULL, 1)) {
     const SlotRef ref = slotOf(address);
     const uint32_t word = wordOf(ref);
-    if (ref.base == address && (word & WeavecRtWordState) == WeavecRtLive &&
-        weavecRtLiveSize(word) == size)
+    if (ref.base == address && (word & WeavecRtWordState) == WeavecRtLive) {
+      *size = weavecRtLiveSize(word);
       return __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+    }
   }
   return 0;
 }
@@ -3691,6 +3699,22 @@ __weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
         const struct __weavec_rt_bounds bounds = {
             ref.base + ((part >> 16) & 0xFFFF), ref.base + (part & 0xFFFF)};
         return bounds;
+      }
+      /* (Amendment 69: it was the flexible array member's, to the block's
+       * end.) */
+      if ((part & 0xFFFF) == 0 && part >> 48 == type &&
+          (layout = weavecRtTypeLayout(type)) != NULL &&
+          layout->size < weavecRtLiveSize(word) && element->size <= 0xFFFFFFFF) {
+        const uint32_t first = (uint32_t)(part >> 16) & 0xFFFF;
+        const uint32_t each = (uint32_t)element->size;
+        const uint32_t held = weavecRtLiveSize(word) - first;
+        const uint32_t past = (uint32_t)offset - first;
+        if (offset >= first && past <= held &&
+            (each == 1 || past % each == 0)) {
+          const struct __weavec_rt_bounds bounds = {
+              ref.base + first, ref.base + first + held - held % each};
+          return bounds;
+        }
       }
     }
   }

@@ -3281,3 +3281,14 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      is a `void *` is judged by what the arguments own as well: `void
      *map_get(const struct map *m, int key)` says nothing about blocks of the
      program. Test `test/Safe/ownership-preserves-calls.c`.
+204. **The operands of one expression.** `take(p->name, drop(p))`, where `drop`
+     releases `p->name`, gave `take` a released string: the rules asked whether
+     a borrow in a *local* was used after its block had gone, and this one is in
+     none. A pointer that is an operand is held now until the expression that
+     uses it, against each call beside it: the other arguments of a call, the
+     other elements of an initializer, what is added to it, and its index. C
+     says no order for them, so a call to the left counts as one to the right
+     does. A number (`p->n + release(p)`) holds nothing, and the left side of an
+     assignment is evaluated after the right one. The error is `stale-borrow`,
+     at the operand; its fix is a local for what the call returns. Safe C++ asks
+     the same (RFC 0052, amendment 28). Test `test/Safe/ownership-operands.c`.

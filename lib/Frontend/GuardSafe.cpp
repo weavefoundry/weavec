@@ -2939,6 +2939,7 @@ private:
     llvm::ArrayType *type = heldType(module, slots.size());
     llvm::IRBuilder<> entry(&*function.getEntryBlock().getFirstInsertionPt());
     llvm::AllocaInst *array = entry.CreateAlloca(type, nullptr, "weavec.held");
+    array->setMetadata(HeldMetadata, llvm::MDNode::get(module.context, {}));
     llvm::IRBuilder<> builder(early ? start.getTerminator() : &call);
     builder.SetCurrentDebugLocation(call.getDebugLoc());
     llvm::Constant *none = llvm::ConstantInt::get(module.i64, 0);

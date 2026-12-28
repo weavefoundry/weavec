@@ -20066,6 +20066,116 @@ private:
   // Statements
   //===--------------------------------------------------------------------===//
 
+  /// Amendment 204: the pointers, and the structs that hold borrows, that are
+  /// operands beside `call` in one expression, and are used after it:
+  /// `p->name`, for `drop(p)` in `take(p->name, drop(p))`. (C says no order; an
+  /// assignment's right side is evaluated first here.)
+  [[nodiscard]] llvm::SmallVector<const clang::Expr *, 2>
+  besideCall(const clang::CallExpr &call) const {
+    llvm::SmallVector<const clang::Expr *, 2> found;
+    const auto add = [&](const clang::Expr *operand) {
+      if ((operand->getType()->isPointerType() &&
+           !llvm::isa<clang::StringLiteral>(operand->IgnoreParenCasts())) ||
+          (operand->isPRValue() && operand->getType()->isRecordType() &&
+           isViewType(operand->getType())))
+        found.push_back(operand);
+    };
+    const clang::Stmt *child = &call;
+    for (const clang::Stmt *parent = parents.getParent(child);
+         parent != nullptr && llvm::isa<clang::Expr>(parent);
+         child = parent, parent = parents.getParent(parent)) {
+      if (const auto *outer = llvm::dyn_cast<clang::CallExpr>(parent)) {
+        for (const clang::Expr *each : outer->arguments())
+          if (each != child && child != outer->getCallee())
+            add(each);
+      } else if (const auto *list =
+                     llvm::dyn_cast<clang::InitListExpr>(parent)) {
+        for (const clang::Expr *each : list->inits())
+          if (each != child)
+            add(each);
+      } else if (const auto *index =
+                     llvm::dyn_cast<clang::ArraySubscriptExpr>(parent)) {
+        add(child == index->getLHS() ? index->getRHS() : index->getLHS());
+      } else if (const auto *binary =
+                     llvm::dyn_cast<clang::BinaryOperator>(parent);
+                 binary != nullptr && binary->isAdditiveOp()) {
+        add(child == binary->getLHS() ? binary->getRHS() : binary->getLHS());
+      }
+    }
+    return found;
+  }
+
+  /// Amendment 204: `call` ends no borrow that an operand beside it is.
+  void endsBeside(const Flow &flow, const clang::CallExpr &call) {
+    if (!emit || summary != nullptr)
+      return;
+    const llvm::SmallVector<const clang::Expr *, 2> operands = besideCall(call);
+    if (operands.empty())
+      return;
+    Flow after = flow;
+    llvm::SmallVector<std::pair<const clang::Expr *, const clang::VarDecl *>, 2>
+        held;
+    for (const clang::Expr *operand : operands) {
+      const clang::VarDecl *&holder = operandHolders[operand];
+      if (holder == nullptr)
+        holder = clang::VarDecl::Create(
+            ast,
+            const_cast<clang::FunctionDecl *>(
+                &function), // NOLINT(*-const-cast)
+            operand->getExprLoc(), operand->getExprLoc(), nullptr,
+            operand->getType().getUnqualifiedType(), nullptr, clang::SC_None);
+      std::vector<std::pair<Place, BorrowState>> all;
+      if (operand->getType()->isRecordType())
+        viewsIn(flow, operand->getType(), operand, Place{.root = holder}, all);
+      else
+        all.emplace_back(Place{.root = holder}, borrowOf(flow, operand));
+      std::erase_if(all, [](const auto &each) {
+        const BorrowState &borrow = each.second;
+        return borrow.ended || borrow.gone ||
+               (borrow.anchors.empty() && borrow.roots.empty());
+      });
+      if (all.empty())
+        continue;
+      held.emplace_back(operand, holder);
+      for (auto &[place, borrow] : all)
+        if (place.path.empty())
+          after.borrows[holder] = std::move(borrow);
+        else
+          addBorrow(after.views[place], borrow);
+    }
+    if (held.empty())
+      return;
+    {
+      const llvm::SaveAndRestore<bool> quiet(emit, false);
+      transfer(after, &call);
+      here = &flow;
+    }
+    for (const auto &[operand, holder] : held) {
+      const BorrowState *stale = nullptr;
+      eachBorrow(after, [&](const clang::VarDecl *variable, const Place *,
+                            const BorrowState &borrow) {
+        if (variable == holder && borrow.ended)
+          stale = &borrow;
+      });
+      if (stale == nullptr || !besideReported.insert(operand).second)
+        continue;
+      const std::string name = text(operand->IgnoreParenImpCasts());
+      const std::string owner = text(stale->endedAt);
+      error(operand->getExprLoc(), rule::StaleBorrow,
+            name == owner
+                ? cat("'", name, "' is used in the expression in which '",
+                      calleeName(call), "' may release it")
+                : cat("'", name, "' points into what '", owner,
+                      "' owns, which '", calleeName(call),
+                      "' may release or replace before it is used"),
+            call.getExprLoc(),
+            "called in the same expression; call it before, and keep what it "
+            "returns in a local");
+    }
+  }
+  llvm::DenseMap<const clang::Expr *, const clang::VarDecl *> operandHolders;
+  llvm::DenseSet<const clang::Expr *> besideReported;
+
   void transfer(Flow &flow, const clang::Stmt *statement) {
     here = &flow;
     if (changesCount(flow, *statement))
@@ -20092,6 +20202,7 @@ private:
       return;
     }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
+      endsBeside(flow, *call);
       forgetAnswers(flow);
       handleCall(flow, *call);
       if (assignedThrough(*call)) {

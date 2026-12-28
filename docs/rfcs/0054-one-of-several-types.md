@@ -1239,6 +1239,14 @@ building it and from what S0 and the gates found. They override the body.
     instance now, inside other lambdas and in functions that are instances
     themselves. Tests `test/Guards/generic-lambdas.cpp`,
     `test/Safe/cxx-places-in-derived.cpp`.
+49. **A block larger than its struct.** The runtime's first look at a conversion
+    of a pointer to its block (`(struct closure *)object`, with `object` the
+    first member) answered only where the block was as large as the struct. A
+    struct with a flexible array member, or one allocated with bytes after it,
+    took the general path, 30 ns each time; in a virtual machine that is each
+    call of a function. The block's record gives its type and its size, so a
+    block of the type that is larger than one struct and smaller than two is
+    answered at once too.
 
 ## Measured gates
 

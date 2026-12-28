@@ -81,7 +81,8 @@ int main(void) {
     put(&t, i, i % 2 ? "odd" : "even");
   put(&t, 5, "five");
   // CHECK: five even none 1 0
-  printf("%s %s %s %d", get(&t, 5), get(&t, 8), get(&t, 40), drop(&t, 9));
+  printf("%s %s %s ", get(&t, 5), get(&t, 8), get(&t, 40));
+  printf("%d", drop(&t, 9));
   printf(" %d\n", drop(&t, 9));
   // CHECK-NEXT: odd none
   printf("%s %s\n", get(&t, 1), get(&t, 9));

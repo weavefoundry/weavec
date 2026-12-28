@@ -1448,6 +1448,23 @@ building it and from what S0 and the gates found. They override the body.
     indexes and an integer parameter right after it that is compared with a
     constant is bounded by that parameter. Test
     `test/Driver/safe-fix-not-owners.c`.
+69. **What ends a kept answer** (§6, amendment 51). A script language's virtual
+    machine, converted by an agent, still asked for the bound of its instruction
+    pointer and its stack at each call and each return, 21 million times in
+    `fib(32)`, though it released nothing. Three causes. Any local that began
+    ended every answer in a function that had an array, even one of a path that
+    did not run, an array of the optimizer's (the padding of a struct) or the
+    array in which a caller passes the bounds it holds: an answer now ends where
+    the lifetime of an array ends whose address the function gives away, because
+    only its space can be another's afterwards. The runtime's checks were taken
+    for functions that may release: those that only look end nothing, and the
+    ones that may give a block a type (`__weavec_rt_cast`, `__weavec_rt_opens`)
+    count it in `__weavec_rt_held.ended`, as a release does. And the elements of
+    a flexible array member (a string object's `char chars[]`) had no short
+    answer, because each block has another size: a question keeps the member's
+    offset now, and the block's size gives the end. The machine's questions went
+    from 35 million to 14 in `fib(32)`. Test
+    `test/Guards/found-bounds-interpreter.c`.
 
 ## Measured gates
 

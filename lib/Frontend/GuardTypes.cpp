@@ -1419,6 +1419,49 @@ static bool keepsHeap(llvm::StringRef name) {
           }));
 }
 
+/// Whether the runtime's function `name` asks about a type, and may give a
+/// block one, which it counts as an end (amendment 69).
+static bool typesBlocks(llvm::StringRef name) {
+  static constexpr std::array<llvm::StringLiteral, 5> Names = {
+      "cast", "opens", "begins", "divides", "written"};
+  return name.consume_front("__weavec_rt_") && llvm::is_contained(Names, name);
+}
+
+/// Whether the runtime's function `name` only looks, or stops the program
+/// (amendment 69).
+static bool onlyChecks(llvm::StringRef name) {
+  static constexpr std::array<llvm::StringLiteral, 13> Names = {
+      "bound",    "guard",        "guard_jump", "range",  "range_ok",
+      "color_ok", "string_entry", "strlen",     "wcslen", "overlap",
+      "jump",     "parts",        "lent_check"};
+  return name.consume_front("__weavec_rt_") &&
+         (name.ends_with("_fail") || llvm::is_contained(Names, name));
+}
+
+/// Whether the function only loads and stores at `address`, a local's: no
+/// question is about a pointer into it (amendment 69: the optimizer keeps the
+/// padding of a struct in such an array).
+static bool onlyAccessed(const llvm::Value &address) {
+  return llvm::all_of(address.users(), [&](const llvm::User *user) {
+    if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user))
+      return store->getValueOperand() != &address;
+    return llvm::isa<llvm::LoadInst, llvm::MemIntrinsic,
+                     llvm::LifetimeIntrinsic>(user) ||
+           (llvm::isa<llvm::GetElementPtrInst>(user) && onlyAccessed(*user));
+  });
+}
+
+/// Whether `call` ends the lifetime of an array that a question may have been
+/// about: its space may be another local's from here (amendment 69).
+static bool endsArray(const llvm::IntrinsicInst &call) {
+  if (call.getIntrinsicID() != llvm::Intrinsic::lifetime_end)
+    return false;
+  const auto *local = llvm::dyn_cast<llvm::AllocaInst>(call.getArgOperand(0));
+  return local == nullptr ||
+         (holdsArray(local->getAllocatedType()) &&
+          !local->hasMetadata(HeldMetadata) && !onlyAccessed(*local));
+}
+
 /// What `instruction` may do to an answer: release its block, or let its
 /// space be another local's.
 static Ending endingOf(const ModuleContext &module,
@@ -1429,8 +1472,8 @@ static Ending endingOf(const ModuleContext &module,
   if (call == nullptr)
     return Ending::None;
   if (const auto *intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call))
-    return intrinsic->getIntrinsicID() == llvm::Intrinsic::lifetime_start ||
-                   intrinsic->getIntrinsicID() == llvm::Intrinsic::stackrestore
+    return intrinsic->getIntrinsicID() == llvm::Intrinsic::stackrestore ||
+                   endsArray(*intrinsic)
                ? Ending::Certain
                : Ending::None;
   if (ModuleContext::markerOf(*call) || call->onlyReadsMemory() ||
@@ -1440,8 +1483,10 @@ static Ending endingOf(const ModuleContext &module,
   if (callee == nullptr)
     return Ending::Certain;
   const llvm::StringRef name = callee->getName();
-  if (keepsHeap(name))
+  if (keepsHeap(name) || typesBlocks(name))
     return Ending::Counted;
+  if (onlyChecks(name))
+    return Ending::None;
   if (ModuleContext::isRuntimeName(name) || namesStandardLibrary(name))
     return Ending::Certain;
   const std::optional<core::LibraryMatch> row =
@@ -1507,18 +1552,9 @@ static void keepAnswers(ModuleContext &module, llvm::Function &function,
     return;
   llvm::SmallVector<llvm::Instruction *, 8> ends;
   bool counted = false;
-  // (A local that takes the space of another ends its run: a run of more than
-  // one element is an array.)
-  const bool arrays = llvm::any_of(
-      llvm::instructions(function), [](const llvm::Instruction &instruction) {
-        const auto *local = llvm::dyn_cast<llvm::AllocaInst>(&instruction);
-        return local != nullptr && (!local->isStaticAlloca() ||
-                                    holdsArray(local->getAllocatedType()));
-      });
   for (llvm::Instruction &instruction : llvm::instructions(function)) {
     const Ending ending = endingOf(module, instruction);
-    if (ending == Ending::Certain &&
-        (arrays || !llvm::isa<llvm::IntrinsicInst>(instruction)))
+    if (ending == Ending::Certain)
       ends.push_back(&instruction);
     counted = counted || ending == Ending::Counted;
   }

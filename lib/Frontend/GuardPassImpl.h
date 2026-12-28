@@ -131,6 +131,9 @@ inline constexpr llvm::StringLiteral PositionMetadata = "weavec.position";
 /// RFC 0069 §4: the numbers of the arguments that a call through a pointer may
 /// keep.
 inline constexpr llvm::StringLiteral KeepsMetadata = "weavec.keeps";
+/// Marks the local in which a caller passes the bounds it holds (RFC 0056
+/// amendment 69): no pointer of the program is to it.
+inline constexpr llvm::StringLiteral HeldMetadata = "weavec.held";
 /// RFC 0048 §3: a string marker at a fast unit's entry: in constant time
 /// when the string is in a live heap block.
 inline constexpr unsigned MarkerHeapString = 1U << 19U;

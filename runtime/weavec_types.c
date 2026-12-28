@@ -1023,11 +1023,15 @@ uint64_t __weavec_rt_cast(const void *address,
                           const struct __weavec_rt_layout *target,
                           const struct __weavec_rt_site *site) {
   /* RFC 0054 amendment 36: one object of the type, which has a block of its
-   * own, as a tree's node or a request does. */
+   * own, as a tree's node or a request does; amendment 49: or what follows it
+   * there, the elements of a last member or what was only begun. (Twice its
+   * size or more may be an array of the type.) */
   if (__builtin_expect(target != NULL && !weavecRtStatsOn, 1)) {
+    uint64_t size = 0;
     const struct __weavec_rt_layout *object =
-        weavecRtTypeLayout(weavecRtTypeOfWhole((uintptr_t)address, target->size));
-    if (object != NULL && object->identity == target->identity)
+        weavecRtTypeLayout(weavecRtTypeOfWhole((uintptr_t)address, &size));
+    if (object != NULL && object->identity == target->identity &&
+        size - target->size < target->size)
       return target->size;
   }
   return castSlow(address, target, site);
@@ -1425,6 +1429,20 @@ globalAnswer(uintptr_t address, const struct __weavec_rt_layout *element) {
   return &records->answers[(key ^ (key >> 7)) % GlobalAnswers];
 }
 
+/* Amendment 69: whether a block of `size` bytes is one object of the type and
+ * the elements of its flexible array member, from `low` to the block's end:
+ * any offset among them has the same answer, in any larger block of the type. */
+static int endsInRun(const struct __weavec_rt_layout *object, uint64_t size,
+                     const struct __weavec_rt_layout *element, uint64_t low) {
+  const struct __weavec_rt_part *trailing =
+      object != NULL ? trailingOf(object) : NULL;
+  return trailing != NULL && trailing->elements == 0 && size > object->size &&
+         low != 0 && low == trailing->offset && low <= 0xFFFF &&
+         partOf(trailing, element) && trailing->stride == element->size &&
+         (element->flags &
+          (WeavecRtLayoutBytesRead | WeavecRtLayoutBytesWritten)) == 0;
+}
+
 /* What section 3's table answers for `address`; `*record` says whether a
  * record held it (1), none did (0), or its block was released (2). */
 static struct __weavec_rt_bounds
@@ -1462,6 +1480,10 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
              weavecRtTypeLayout(block.type)->size == block.size)
       *part = ((uint64_t)block.type << 48) | ((address - block.base) << 32) |
               (run.low << 16) | run.high;
+    else if (block.type - 1 < 0xFFFF &&
+             endsInRun(weavecRtTypeLayout(block.type), block.size, element,
+                       run.low))
+      *part = ((uint64_t)block.type << 48) | (run.low << 16);
     return bounds;
   }
   {
