@@ -357,9 +357,11 @@ static unsigned safetyOf(const std::string &file) {
 
 /// The database of the directory people are in: its own, a parent's, or one
 /// in a build directory of either (`build`, `build/debug`, `out`); of
-/// several, one of a safe build, and then the one written last.
-static std::string discover() {
+/// several, one of a safe build, and then the one written last. `others` are
+/// those not taken.
+static std::string discover(std::vector<std::string> &others) {
   std::string found;
+  std::set<std::string> seen;
   fs::file_status best;
   unsigned safety = 0;
   const auto look = [&](const std::string &directory) {
@@ -367,7 +369,12 @@ static std::string discover() {
     fs::file_status status;
     if (fs::status(file, status) || !fs::is_regular_file(status))
       return;
+    // (A link in the sources to the build's.)
+    llvm::SmallString<256> real;
+    if (!fs::real_path(file, real) && !seen.insert(real.str().str()).second)
+      return;
     const unsigned own = safetyOf(file);
+    others.push_back(file);
     if (found.empty() || own > safety ||
         (own == safety &&
          status.getLastModificationTime() > best.getLastModificationTime())) {
@@ -397,10 +404,51 @@ static std::string discover() {
     }
     const llvm::StringRef parent = path::parent_path(here);
     if (!found.empty() || fs::exists(here + "/.git") || parent.empty() ||
-        parent == here)
+        parent == here) {
+      std::erase(others, found);
       return found;
+    }
     here = parent.str();
   }
+}
+
+/// The `CMakeLists.txt` files of the units' directories that were changed after
+/// the build of `project` was configured: what they add is not in its database.
+static std::vector<std::string> newerLists(const Project &project) {
+  const std::string build = path::parent_path(project.database).str();
+  const auto cache = llvm::MemoryBuffer::getFile(build + "/CMakeCache.txt");
+  if (!cache)
+    return {};
+  const llvm::StringRef key = "CMAKE_HOME_DIRECTORY:INTERNAL=";
+  const std::size_t at = (*cache)->getBuffer().find(key);
+  if (at == llvm::StringRef::npos)
+    return {};
+  const std::string home = (*cache)
+                               ->getBuffer()
+                               .substr(at + key.size())
+                               .take_until([](char c) { return c == '\n'; })
+                               .trim()
+                               .str();
+  llvm::sys::TimePoint<> configured;
+  for (const char *written :
+       {"/compile_commands.json", "/CMakeFiles/cmake.check_cache"})
+    if (fs::file_status status; !fs::status(build + written, status))
+      configured = std::max(configured, status.getLastModificationTime());
+  std::set<std::string> directories = {home};
+  for (const ProjectUnit &unit : project.units)
+    for (llvm::StringRef directory = path::parent_path(unit.source);
+         directory.starts_with(home + "/") &&
+         directories.insert(directory.str()).second;
+         directory = path::parent_path(directory)) {
+    }
+  std::vector<std::string> newer;
+  for (const std::string &directory : directories) {
+    const std::string file = directory + "/CMakeLists.txt";
+    if (fs::file_status status; !fs::status(file, status) &&
+                                status.getLastModificationTime() > configured)
+      newer.push_back(file);
+  }
+  return newer;
 }
 
 /// The target of an object CMake names: `lib/CMakeFiles/core.dir/a.cpp.o` is
@@ -533,7 +581,7 @@ bool findProject(const ProjectQuery &query, Project &project,
                  std::string &error) {
   if (!query.flagsGiven) {
     if (query.database.empty())
-      project.database = discover();
+      project.database = discover(project.others);
     else
       project.database =
           absoluteFrom(fs::is_directory(query.database)
@@ -550,8 +598,11 @@ bool findProject(const ProjectQuery &query, Project &project,
                   "-Iinclude)";
     return false;
   }
-  if (!project.database.empty() && !readDatabase(project, error))
-    return false;
+  if (!project.database.empty()) {
+    if (!readDatabase(project, error))
+      return false;
+    project.newer = newerLists(project);
+  }
   for (const std::string &each : query.paths)
     if (!fs::exists(each)) {
       error = "'" + each + "' does not exist";

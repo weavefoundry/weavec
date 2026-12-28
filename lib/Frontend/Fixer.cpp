@@ -87,6 +87,9 @@ struct Fixer {
   unsigned run = 0;
   /// The first error of the last run that is not a rule's.
   std::string broken;
+  /// Of the first run: how many compiles failed so, and what each said. Their
+  /// units are not read.
+  std::vector<std::string> unread;
   /// The messages of the first run's warnings that are errors.
   std::set<std::string> warned;
 
@@ -173,22 +176,36 @@ struct Fixer {
     // (A warning that is an error, of Clang's or of the program's flags: the
     // rules ran, and it stops the fixer only if it is new.)
     const bool first = wants.empty();
-    for (const CompilerRun &each : runs)
+    if (first)
+      unread.clear();
+    std::set<std::string> skipped;
+    for (const CompilerRun &each : runs) {
+      std::string failed;
       if (auto printed = llvm::MemoryBuffer::getFile(each.log))
         for (llvm::StringRef line : llvm::split((*printed)->getBuffer(), '\n'))
-          if (broken.empty() && isError(line) &&
+          if (failed.empty() && isError(line) &&
               !line.contains("[weavec-safe:")) {
             const std::string message =
                 line.substr(line.find(" error: ")).str();
             if (first && line.contains(" [-Werror,-W"))
               warned.insert(message);
             else if (!warned.contains(message))
-              broken = line.str();
+              failed = line.str();
           }
+      if (failed.empty())
+        continue;
+      if (broken.empty())
+        broken = failed;
+      if (first) {
+        unread.push_back(std::move(failed));
+        skipped.insert(llvm::sys::path::stem(each.log).str() + ".ledger.json");
+      }
+    }
     std::vector<std::string> paths;
     ledgersOf(dir, paths);
     for (const std::string &path : paths)
-      ok = read(path) && ok;
+      if (!skipped.contains(llvm::sys::path::filename(path).str()))
+        ok = read(path) && ok;
     return ok;
   }
 
@@ -324,6 +341,12 @@ struct Fixer {
     return !fix.rests.empty() &&
            llvm::all_of(fix.rests, [&](const std::string &fact) {
              const llvm::StringRef text = fact;
+             // (What rests on that no file does otherwise: one that does not
+             // compile may.)
+             if (!unread.empty() &&
+                 (text.starts_with("zeroed ") || text.starts_with("leaves ") ||
+                  text.starts_with("releases ")))
+               return false;
              // (Objects that no file leaves with other bytes.)
              if (text.starts_with("zeroed ") &&
                  !unitOf("raw " + text.substr(7).str()).empty())
@@ -1371,11 +1394,19 @@ int runFix(llvm::ArrayRef<const char *> operands,
         if (!fixer.runAll(surveys, ""))
           return 1;
       }
-    if (!fixer.broken.empty()) {
+    // (The others are fixed all the same, and not those: an annotation that a
+    // header gets is not checked there.)
+    if (fixer.unread.size() == surveys.size()) {
       llvm::errs() << "weavec: fix: a source does not compile: " << fixer.broken
                    << '\n';
       return 1;
     }
+    std::set<std::string> said;
+    for (const std::string &each : fixer.unread)
+      if (said.insert(each).second)
+        llvm::errs() << "weavec: fix: left out, as it does not compile: "
+                     << each << '\n';
+    fixer.broken.clear();
   }
   for (const std::string &path : paths)
     if (!fixer.read(path))

@@ -1076,6 +1076,14 @@ int Check::run() {
     out << "weavec: nothing was checked: every compile of "
         << shownPath(project.database)
         << " says -fno-weavec (name another build with '-p <dir>')\n";
+  else if (!project.others.empty())
+    out << "weavec: checked with the flags of " << shownPath(project.database)
+        << ", and not of " << listed(project.others)
+        << " (name another build with '-p <dir>')\n";
+  if (!project.newer.empty())
+    out << "weavec: changed since the build was configured, so what it adds "
+           "is not seen (configure the build again?): "
+        << listed(project.newer) << '\n';
   if (!project.guessed.empty())
     out << "weavec: " << shownPath(project.database) << " does not have "
         << listed(project.guessed)

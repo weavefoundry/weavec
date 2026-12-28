@@ -1,26 +1,29 @@
-// RFC 0059 amendment 16: of several builds, `weavec check` takes one whose code
-// is safe, and says so when it had nothing to check.
-//
-// RUN: rm -rf %t && split-file %s %t && cd %t
-// RUN: mkdir -p build/checked build/plain
-// RUN: sed "s|DIR|%/t|g; s|FLAG|-fweavec-safe|" db.json > build/checked/compile_commands.json
-// RUN: sed "s|DIR|%/t|g; s|FLAG|-fno-weavec|" db.json > build/plain/compile_commands.json
-// RUN: touch -d 2001-01-01 build/checked/compile_commands.json || touch -t 200101010000 build/checked/compile_commands.json
-// RUN: not %weavec check --no-cache | FileCheck %s
-// RUN: not %weavec check --no-cache -p build/plain | FileCheck %s --check-prefix=PLAIN
-// RUN: not %weavec check --no-cache --json -p build/plain
+// RFC 0059 amendment 17: `weavec check` says which build's flags it used where
+// there are several, and that a CMakeLists.txt changed since it was configured.
+// RUN: rm -rf %t && split-file %s %t && mkdir -p %t/build/safe %t/build/plain/CMakeFiles
+// RUN: sed "s|DIR|%/t|g; s|FLAG|-fweavec-safe|" %t/commands.in > %t/build/safe/compile_commands.json
+// RUN: sed "s|DIR|%/t|g; s|FLAG|-O2|" %t/commands.in > %t/build/plain/compile_commands.json
+// RUN: echo "CMAKE_HOME_DIRECTORY:INTERNAL=%/t" > %t/build/safe/CMakeCache.txt
+// RUN: touch -t 203001010000 %t/build/safe/compile_commands.json
+// RUN: touch -t 202001010000 %t/CMakeLists.txt %t/src/CMakeLists.txt
+// RUN: cd %t && %weavec check | FileCheck %s
+// RUN: touch -t 203101010000 %t/src/CMakeLists.txt
+// RUN: cd %t && %weavec check | FileCheck %s --check-prefixes=CHECK,NEWER
+// A build that is named, or linked to, is the one.
+// RUN: cd %t && %weavec check -p build/safe | FileCheck %s --check-prefix=NAMED
+// RUN: cd %t && rm -r build/plain && ln -s build/safe/compile_commands.json compile_commands.json
+// RUN: cd %t && %weavec check | FileCheck %s --check-prefix=NAMED
+// CHECK: weavec: no errors
+// CHECK: weavec: checked with the flags of build/safe/compile_commands.json, and not of build/plain/compile_commands.json (name another build with '-p <dir>')
+// NEWER-NEXT: weavec: changed since the build was configured, so what it adds is not seen (configure the build again?): src/CMakeLists.txt
+// CHECK-NOT: configure
+// NAMED: weavec: no errors
+// NAMED-NOT: with the flags of
 
-// CHECK: error: {{.*}}[weavec-safe:escape]
-// PLAIN: weavec: nothing was checked: every compile of {{.*}}compile_commands.json says -fno-weavec (name another build with '-p <dir>')
-
-//--- db.json
-[
-{"directory": "DIR", "file": "DIR/a.c", "command": "cc FLAG -c DIR/a.c -o a.o"}
-]
-//--- a.c
-int *f(void);
-int *f(void) {
-  int x = 1;
-  int *p = &x;
-  return p;
-}
+//--- commands.in
+[{"directory": "DIR", "file": "DIR/src/main.c",
+  "arguments": ["cc", "FLAG", "-c", "DIR/src/main.c"]}]
+//--- CMakeLists.txt
+//--- src/CMakeLists.txt
+//--- src/main.c
+int main(void) { return 0; }

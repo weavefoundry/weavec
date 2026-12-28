@@ -67,6 +67,10 @@ struct Project {
   std::vector<std::string> missing;
   std::vector<std::string> unlisted;
   std::vector<std::string> guessed;
+  /// Other databases that were found beside the one taken.
+  std::vector<std::string> others;
+  /// CMake's files for the units that changed after the build was configured.
+  std::vector<std::string> newer;
 };
 
 /// Finds the units `query` names. False, with `error`, when it cannot.

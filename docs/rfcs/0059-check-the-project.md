@@ -357,6 +357,17 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
     written of those that are equal. If every compile that it was given says
     `-fno-weavec`, it says that nothing was checked, and fails. Test
     `test/Driver/check-builds.c`.
+17. **What a run left out, and which build it read.** `weavec fix <file>...`
+    wrote nothing if any unit that reads a named header did not compile, and
+    named that unit alone. A unit that does not compile is now left out, each
+    with its first error, and the others are fixed; if every one fails, the
+    error is what it was. A fix that rests on what *no* file does (RFC 0061,
+    amendments 25 and 27; RFC 0063 §5) stays a choice then, as the file left out
+    may do it. And `weavec check` says which compile database it used if it
+    found several (a plain build beside a checked one), and names a
+    `CMakeLists.txt` that changed after the build was configured, whose new
+    sources and flags it can't know. Tests: `test/Driver/safe-fix-left-out.c`,
+    `check-builds.c`.
 
 ## Measured gates
 
