@@ -246,6 +246,17 @@ Rust's `Option`. `clang-tidy` has no check of this; the Clang static analyzer's
 `alpha.cplusplus.IteratorRange` models containers path by path, and is a warning
 that is off by default. Swift's `firstIndex(of:)` returns an optional.
 
+## Implementation amendments
+
+1. **What is a node (§4).** The library's code is asked which type its accessor
+   converts the base of a node to. `*maybe` of a `std::optional<const P *>`
+   converts the storage it is in to a type of the same size, and was taken for a
+   list whose base says that it has no element: in a checked build (the default
+   without optimization) `**maybe` stopped a correct program with
+   `iterator-end`. A pointer is no node, whatever it is to, and neither are the
+   accessor's own class, its bases and what derives from it. Test:
+   `test/Guards/accessors-asked.cpp`.
+
 ## Measured gates
 
 - `test/Safe/cxx-iterator-end.cpp`, `test/Guards/iterator-end.cpp`,

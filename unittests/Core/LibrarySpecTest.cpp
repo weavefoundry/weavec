@@ -771,6 +771,8 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.classMember("std::unique_ptr", "unchecked", "operator[]"));
   EXPECT_TRUE(table.functionIs("std::make_shared", "counts"));
   EXPECT_FALSE(table.functionIs("std::make_unique", "counts"));
+  EXPECT_TRUE(table.classIs("std::pair", "positions"));
+  EXPECT_FALSE(table.classIs("std::vector", "positions"));
   EXPECT_FALSE(table.classMember("std::unordered_set", "searches", "extract"));
   EXPECT_TRUE(table.classMember("std::span", "starts", "begin"));
   EXPECT_TRUE(table.classMember("std::array", "ends", "end"));

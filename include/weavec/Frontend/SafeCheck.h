@@ -167,6 +167,14 @@ inline constexpr llvm::StringLiteral ExtentMarker = "__weavec.extent";
 /// GuardInsert makes it a guard of the object, which is removed where the
 /// function knows the object already.
 inline constexpr llvm::StringLiteral RefersMarker = "__weavec.refers";
+/// RFC 0056 amendment 74: the same of a pointer that a container keeps, or a
+/// member that a function of the library assigns: it is null or points to an
+/// object of that many bytes.
+inline constexpr llvm::StringLiteral HoldsMarker = "__weavec.holds";
+/// The same of the pointer in the place whose address it is given, which it
+/// returns. Its number is that of the pointer's arrival (below 2^32), and
+/// above that the bytes of the object.
+inline constexpr llvm::StringLiteral PlaceMarker = "__weavec.place";
 
 /// RFC 0043 amendment 29: `ptr __weavec.moved(ptr destination, i64 element)`,
 /// which the checker puts around the destination of a `memmove` within one
@@ -879,6 +887,11 @@ struct SafeUnit {
     std::string declared = {};
     /// Amendment 49: the pointer may be a position (isPositionType).
     bool position = false;
+    /// Amendment 74: the pointer, to a struct, is read from a place that no
+    /// declaration of the program says it of, and may be where an array ends
+    /// (PointerPlaces::mayEnd); `inside`, which may be inside an object.
+    bool unsaid = false;
+    bool inside = false;
   };
   std::vector<Arrival> arrivals;
   /// RFC 0056 §8: the declarations with no bound whose bound a safe
@@ -1077,6 +1090,11 @@ createSafeChecker(clang::CompilerInstance &compiler,
 /// WEAVEC_SAFE_FILE expands to, on the compiler's preprocessor.
 void addSafeFilePragma(const clang::CompilerInstance &compiler,
                        std::shared_ptr<SafeUnit> unit);
+
+/// RFC 0041 amendment 41: from here on, a name that begins as an annotation
+/// does, stands where one goes and is no macro ends the compile, with the
+/// annotation that was meant.
+void watchAnnotations(const clang::CompilerInstance &compiler);
 
 /// RFC 0041 amendment 29: from here on, what Clang says of a function that
 /// takes a format and does not declare it goes to `unit`, for the rule

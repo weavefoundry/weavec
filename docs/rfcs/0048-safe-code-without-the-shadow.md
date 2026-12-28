@@ -1376,6 +1376,19 @@ building it and from what the gates found. They override the body.
     array, the element of a range-based `for`). A null pointer is reported there
     as `null-dereference`, no longer at the first access. (Test
     `test/Guards/references-made.cpp`.)
+32. **References that a local holds.** A pointer that is loaded from the
+    function's own local is the function's value, which may be a position, and
+    its accesses keep their guards (§2.1). A *reference* that a local struct,
+    tuple or lambda holds is not: it was made to an object, and compared there
+    (amendment 31). Clang says how the object is aligned where it loads a
+    reference, and where it loads no pointer, so that the two are told apart
+    without the source. The same holds of what a function of the library returns
+    that only loads one, `std::get` of a tuple of references, which structured
+    bindings call (in declarations that the source does not show) and
+    `std::apply` calls for the parameters of its lambda. A range-based `for`
+    over the components of an entity, `for (auto [position, velocity] : view)`,
+    took 6 times as long as with plain Clang and takes the same time now. Tests:
+    `test/Guards/ir-held-references.cpp`, `held-references.cpp`.
 
 ## Measured gates
 

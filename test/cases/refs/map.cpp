@@ -1,7 +1,9 @@
 // RFC 0058: references kept as the values of a std::map and of a
 // std::unordered_map (in the library's nodes): members of a
 // class that also owns the objects, which the rules let refer to each other.
-// CLEAN
+// The block is not reused, and since a map's elements are pairs, which may hold
+// any pointer, they are read against the shadow (RFC 0056 amendment 74), which
+// tells that the object is dead: the fast build stops there too.
 // FLAGS: -std=c++20 -O2 -fweavec-safe
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +29,7 @@ public:
   __attribute__((noinline)) long admins() const {
     long count = 0;
     for (const auto &[key, user] : byId)
-      count += user->admin;
+      count += user->admin; // TRAP: heap-use-after-free
     for (const auto &[key, user] : byName)
       count += user->admin;
     return count;

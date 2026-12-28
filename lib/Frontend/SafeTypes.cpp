@@ -1737,7 +1737,7 @@ std::string TypeLayouts::typeInformation(clang::QualType type) {
 //---------------------------------------------------===//
 
 TypeMarks::TypeMarks(clang::ASTContext &ast, SafeUnit &unit)
-    : ast(ast), unit(unit), layouts(ast, unit) {}
+    : ast(ast), unit(unit), layouts(ast, unit), places(ast) {}
 
 TypeMarks::~TypeMarks() = default;
 
@@ -1894,27 +1894,41 @@ static std::string arrivalDeclared(const clang::Expr &expression,
   return FixPlanner::placeOf(*from, ast.getSourceManager()).text();
 }
 
-clang::Expr *TypeMarks::arrivalMark(clang::Expr *value, clang::QualType type,
-                                    const clang::Expr &origin,
-                                    VoidAccess bytes) {
+std::optional<std::uint64_t> TypeMarks::arrivalOf(clang::QualType type,
+                                                  const clang::Expr &origin,
+                                                  VoidAccess bytes) {
   const std::string layout =
       bytes != VoidAccess::None
           ? layouts.layoutOfBytes(bytes == VoidAccess::Write)
           : layouts.layoutOf(type);
   if (layout.empty())
-    return nullptr;
+    return std::nullopt;
   const std::string text = arrivalText(origin, ast);
   const std::string declared = arrivalDeclared(origin, ast);
+  const bool anywhere = bytes == VoidAccess::None && type->isRecordType() &&
+                        origin.getType()->isPointerType() &&
+                        places.mayEnd(origin);
   const auto [entry, added] = arrivalIndex.try_emplace(
-      layout + '\0' + text + '\0' + declared,
+      layout + '\0' + text + '\0' + declared + (anywhere ? "\1" : ""),
       static_cast<std::uint64_t>(unit.arrivals.size()));
+  if (added && anywhere)
+    unsaid.emplace_back(entry->second, type);
   if (added)
     unit.arrivals.push_back(
         {.layout = layout,
          .text = text,
          .declared = declared,
-         .position = bytes == VoidAccess::None && isPositionType(type)});
-  return call(ArrivalMarker, value, entry->second, origin.getExprLoc());
+         .position = bytes == VoidAccess::None && isPositionType(type),
+         .unsaid = anywhere});
+  return entry->second;
+}
+
+clang::Expr *TypeMarks::arrivalMark(clang::Expr *value, clang::QualType type,
+                                    const clang::Expr &origin,
+                                    VoidAccess bytes) {
+  const std::optional<std::uint64_t> index = arrivalOf(type, origin, bytes);
+  return index ? call(ArrivalMarker, value, *index, origin.getExprLoc())
+               : nullptr;
 }
 
 void TypeMarks::arrive(clang::Stmt **slot, clang::QualType type,
@@ -2046,6 +2060,38 @@ void TypeMarks::refer(clang::Expr &place) {
                     ast.getTypeSize(ast.getPointerDiffType()))),
                 ast.getPointerDiffType(), at));
   // NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
+}
+
+void TypeMarks::holds(clang::Stmt **slot) {
+  auto *kept = llvm::cast<clang::Expr>(*slot);
+  const clang::QualType object = kept->getType()->getPointeeType();
+  const clang::SourceLocation at = kept->getExprLoc();
+  const auto bytes =
+      static_cast<std::uint64_t>(ast.getTypeSizeInChars(object).getQuantity());
+  clang::Expr *replacement = nullptr;
+  if (kept->isPRValue()) {
+    replacement = unlessConstant(kept, call(HoldsMarker, kept, bytes, at));
+  } else {
+    // `place` is made `*compared(&place)`.
+    const std::uint64_t index = arrivalOf(object, *kept).value_or(UINT32_MAX);
+    clang::Expr *address = clang::UnaryOperator::Create(
+        ast, kept, clang::UO_AddrOf, ast.getPointerType(kept->getType()),
+        clang::VK_PRValue, clang::OK_Ordinary, at, false,
+        clang::FPOptionsOverride());
+    rewritten.insert(address);
+    replacement = clang::UnaryOperator::Create(
+        ast,
+        unlessConstant(address,
+                       call(PlaceMarker, address, bytes << 32U | index, at)),
+        clang::UO_Deref, kept->getType(), kept->getValueKind(),
+        kept->getObjectKind(), at, false, clang::FPOptionsOverride());
+    rewritten.insert(replacement);
+  }
+  rewrites.push_back({.node = nullptr,
+                      .original = kept,
+                      .replacement = replacement,
+                      .slot = slot});
+  rewrites.back().apply();
 }
 
 /// The member function that gives the array whose element `call`, `a[i]`, is
@@ -2778,6 +2824,11 @@ public:
   }
 
   bool VisitMemberExpr(clang::MemberExpr *member) {
+    // RFC 0056 amendment 74: `std::end(local.items)` may be read from a place
+    // that says nothing of it, where the bound is asked for.
+    if (marks.unit.fast && ast.getLangOpts().CPlusPlus &&
+        !subscripted.contains(member) && marks.places.endsAtMembers(*member))
+      record(*member);
     if (unionAccess(*member) != nullptr)
       markAccess(*member, *llvm::cast<clang::MemberExpr>(
                               member->getBase()->IgnoreParenImpCasts()));
@@ -2864,8 +2915,15 @@ public:
   bool VisitArraySubscriptExpr(clang::ArraySubscriptExpr *subscript) {
     // (Visited before its base: an element read in place is no address.)
     subscripted.insert(subscript->getBase()->IgnoreParens());
+    subscripted.insert(subscript->getBase()->IgnoreParenImpCasts());
     return true;
   }
+  bool VisitCXXForRangeStmt(clang::CXXForRangeStmt *loop) {
+    if (loop->getRangeInit() != nullptr)
+      subscripted.insert(loop->getRangeInit()->IgnoreParenImpCasts());
+    return true;
+  }
+
   bool VisitImplicitCastExpr(clang::ImplicitCastExpr *cast) {
     switch (cast->getCastKind()) {
     case clang::CK_ArrayToPointerDecay:
@@ -2902,6 +2960,9 @@ public:
       marks.fills(*call);
       marks.keeps(*call);
     }
+    if (const auto *indexed = llvm::dyn_cast<clang::CXXOperatorCallExpr>(call);
+        indexed != nullptr && indexed->getOperator() == clang::OO_Subscript)
+      subscripted.insert(indexed->getArg(0)->IgnoreParenImpCasts());
     if (movesElements(*call, ast))
       marks.moved(*call, &*std::next(call->child_begin()));
     marks.drops(*call);
@@ -3073,9 +3134,10 @@ private:
     if (record == nullptr || depth > 6)
       return false;
     record = record->getDefinition();
-    if (record == nullptr ||
-        ast.getSourceManager().isInSystemHeader(record->getLocation()))
+    if (record == nullptr)
       return false;
+    if (ast.getSourceManager().isInSystemHeader(record->getLocation()))
+      return depth != 0 && PointerPlaces::arrayOfStructs(type, ast);
     if (const auto *klass = llvm::dyn_cast<clang::CXXRecordDecl>(record))
       for (const clang::CXXBaseSpecifier &base : klass->bases())
         if (holdsArray(base.getType(), depth + 1))
@@ -3394,8 +3456,10 @@ public:
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
       markVoids(*call);
     findPositions(*statement);
-    if (marks.unit.fast && marks.ast.getLangOpts().CPlusPlus)
+    if (marks.unit.fast && marks.ast.getLangOpts().CPlusPlus) {
       findReferences(*statement);
+      findKept(*statement);
+    }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
       if (const clang::FunctionDecl *callee = call->getDirectCallee();
           callee != nullptr && (callee->getBuiltinID() != 0 ||
@@ -3509,6 +3573,8 @@ public:
     for (const Step &each : llvm::reverse(positions))
       if (each.local == nullptr || given.contains(each.local))
         marks.position(each.slot);
+    for (clang::Stmt **slot : llvm::reverse(kept))
+      marks.holds(slot);
     // (What leads to a place was found after it, and is marked before it.)
     llvm::SmallPtrSet<const clang::Expr *, 8> marked;
     for (clang::Expr *place : llvm::reverse(references))
@@ -3574,6 +3640,17 @@ public:
     }
   }
 
+  /// `member(place)`: the pointer that is read, whose expression has no parent
+  /// that would hold its own mark.
+  void keepsRead(clang::Expr &initializer) {
+    clang::Expr *read = initializer.IgnoreParens();
+    if (auto *full = llvm::dyn_cast<clang::ExprWithCleanups>(read))
+      read = full->getSubExpr()->IgnoreParens();
+    if (auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(read);
+        cast != nullptr && cast->getCastKind() == clang::CK_LValueToRValue)
+      keeps(&*cast->child_begin());
+  }
+
 private:
   /// RFC 0048 amendment 31: what references are made to, from the outermost.
   std::vector<clang::Expr *> references;
@@ -3581,6 +3658,93 @@ private:
   /// The variables that range-based `for`s declare, which are elements that
   /// the loop compared with the end.
   llvm::SmallPtrSet<const clang::VarDecl *, 4> looped;
+
+  /// RFC 0056 amendment 74: the pointers to structs that are kept where they
+  /// are believed to point to objects.
+  std::vector<clang::Stmt **> kept;
+
+  /// `slot` is given to what keeps it: the pointer that it is, or the place of
+  /// one, if it may be the end of an array.
+  void keeps(clang::Stmt **slot) {
+    while (true) {
+      auto *expression = llvm::dyn_cast_or_null<clang::Expr>(*slot);
+      if (expression == nullptr || marks.seen(expression))
+        return;
+      if (llvm::isa<clang::ParenExpr, clang::FullExpr,
+                    clang::MaterializeTemporaryExpr>(expression) ||
+          (expression->isGLValue() && llvm::isa<clang::CastExpr>(expression))) {
+        slot = &*expression->child_begin();
+        continue;
+      }
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(expression);
+          call != nullptr && call->isGLValue() && call->getNumArgs() == 1 &&
+          (call->getBuiltinCallee() == clang::Builtin::BImove ||
+           call->getBuiltinCallee() == clang::Builtin::BIforward)) {
+        slot = &*std::next(expression->child_begin());
+        continue;
+      }
+      const clang::QualType type = expression->getType();
+      if (!type->isPointerType() || !type->getPointeeType()->isRecordType() ||
+          type->getPointeeType()->isIncompleteType() ||
+          !marks.places.mayEnd(*expression))
+        return;
+      kept.push_back(slot);
+      return;
+    }
+  }
+
+  /// What `statement` gives to a container, or to a function of the library
+  /// that assigns a member of the program's.
+  void findKept(clang::Stmt &statement) {
+    if (auto *list =
+            llvm::dyn_cast<clang::CXXStdInitializerListExpr>(&statement)) {
+      auto *made = llvm::dyn_cast<clang::InitListExpr>(
+          list->getSubExpr()->IgnoreParenImpCasts());
+      if (const auto *lasting = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(
+              list->getSubExpr()))
+        made = llvm::dyn_cast<clang::InitListExpr>(
+            lasting->getSubExpr()->IgnoreParenImpCasts());
+      if (made != nullptr)
+        for (clang::Stmt *&each : made->children())
+          keeps(&each);
+      return;
+    }
+    if (!llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(statement))
+      return;
+    llvm::SmallVector<clang::Stmt **, 4> passed;
+    for (clang::Stmt *&each : statement.children())
+      passed.push_back(&each);
+    const clang::FunctionDecl *callee = nullptr;
+    // (The first is what is called, and then the object.)
+    std::size_t first = 0;
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&statement)) {
+      callee = call->getDirectCallee();
+      first = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
+                      llvm::isa_and_nonnull<clang::CXXMethodDecl>(callee)
+                  ? 2
+                  : 1;
+    } else if (const auto *made =
+                   llvm::dyn_cast<clang::CXXConstructExpr>(&statement)) {
+      callee = made->getConstructor();
+    }
+    if (callee == nullptr || !isStandard(*callee) || passed.size() <= first)
+      return;
+    // `std::swap(h->p, end)`.
+    const bool assigns = !llvm::isa<clang::CXXMethodDecl>(callee) &&
+                         llvm::any_of(passed, [&](clang::Stmt **slot) {
+                           const auto *place =
+                               llvm::dyn_cast_or_null<clang::Expr>(*slot);
+                           return place != nullptr && place->isLValue() &&
+                                  place->getType()->isPointerType() &&
+                                  !place->getType().isConstQualified() &&
+                                  PointerPlaces::declares(*place);
+                         });
+    for (std::size_t i = first; i < passed.size(); ++i)
+      if (assigns ||
+          PointerPlaces::keepsObject(llvm::cast<clang::Expr>(statement),
+                                     static_cast<unsigned>(i - first)))
+        keeps(passed[i]);
+  }
 
   /// `place` is of the object that `pointer` points to.
   void leads(clang::Expr &place, const clang::Expr &pointer) {
@@ -4665,7 +4829,7 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
         visitor.TraverseStmt(initializer->getInit());
   // RFC 0056 §2: after the checked forms, which read the code as it was
   // written: the pointers the function reads.
-  if (unit.foundBounds)
+  if (unit.foundBounds || (unit.fast && ast.getLangOpts().CPlusPlus))
     arrivalsOf(function);
   // (Around what those marks made.)
   for (clang::CastExpr *cast : gives)
@@ -4769,6 +4933,9 @@ void TypeMarks::arrivalsOf(clang::FunctionDecl &function) {
         if (unit.fast && initializer->isAnyMemberInitializer() &&
             initializer->getInit()->isGLValue())
           arrivals.refers(initializer->getInit());
+        else if (unit.fast && ast.getLangOpts().CPlusPlus &&
+                 initializer->isAnyMemberInitializer())
+          arrivals.keepsRead(*initializer->getInit());
         arrivals.TraverseStmt(initializer->getInit());
       }
   arrivals.finish();
@@ -4953,6 +5120,11 @@ void TypeMarks::limitCalls(clang::FunctionDecl &function, bool safe) {
                        function.getReturnType()->isVoidPointerType();
   WrittenFields(*this, divides ? function.getBody() : nullptr)
       .TraverseStmt(function.getBody());
+}
+
+void TypeMarks::findInside() {
+  for (const auto &[index, type] : unsaid)
+    unit.arrivals[index].inside = places.endsInside(type);
 }
 
 void TypeMarks::collect() {

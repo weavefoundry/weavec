@@ -1418,6 +1418,11 @@ They override the body.
     then, and with the locals of the block gone. A `noexcept` function, a
     destructor that is not `noexcept(false)`, and a library function that the
     table says does not throw reach none. Test `test/Safe/cxx-try-handlers.cpp`.
+26. **One spelling for a borrow of the object (§11).** `WEAVEC_LIFETIMEBOUND`
+    was Clang's GNU spelling, which stands after a parameter's name and nowhere
+    else, and a member function had to say `[[clang::lifetimebound]]` of its
+    object. In C++ the macro is that spelling now: `std::string_view name()
+    const WEAVEC_LIFETIMEBOUND;`, and the errors that ask for it say so.
 
 ## Measured gates
 

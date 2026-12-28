@@ -22735,19 +22735,33 @@ private:
         known->second = known->second && one;
         continue;
       }
-      if (declared && !one)
+      if (declared && !one) {
+        const std::string named = parameter->getName().str();
+        const std::string step =
+            cat("'", named, "->",
+                refcountOf(type->getPointeeType()) == nullptr
+                    ? "refs"
+                    : refcountOf(type->getPointeeType())->getName().str(),
+                "++;'");
+        // (`return o;` of a WEAVEC_OWNED result gives the share away.)
+        const clang::QualType result = function.getReturnType();
+        const bool given =
+            counted.least == 0 && result->isPointerType() &&
+            hasAnnotation(annotationsOf(result, ast), OwnedAnnotation) &&
+            ast.hasSameUnqualifiedType(result->getPointeeType(),
+                                       type->getPointeeType());
         error(at, rule::OwnerCount,
               cat("returning with ",
                   counted.least == 0 ? "no share" : "more than one share",
-                  " of '", parameter->getName().str(),
-                  "' counted, and it is WEAVEC_SHARES"),
+                  " of '", named, "' counted, and it is WEAVEC_SHARES"),
               {},
-              cat("count one on every path: '", parameter->getName().str(),
-                  "->",
-                  refcountOf(type->getPointeeType()) == nullptr
-                      ? "refs"
-                      : refcountOf(type->getPointeeType())->getName().str(),
-                  "++;'"));
+              given ? cat("the result is WEAVEC_OWNED, and takes the share "
+                          "that ",
+                          step,
+                          " counts: if that is the one for the "
+                          "caller, remove WEAVEC_SHARES")
+                    : cat("count one on every path: ", step));
+      }
       const OwnerSummary &mine = summaryOf(&function);
       const auto all = mine.shares.find(i);
       if (declared ||

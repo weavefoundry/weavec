@@ -110,7 +110,9 @@ inline constexpr unsigned MarkerKeep = 1U << 16U;
 /// RFC 0042 §8: a range a library call scanned (RFC 0038 §2), which a
 /// search of a string stops within.
 inline constexpr unsigned MarkerScan = 1U << 17U;
-/// RFC 0045 §10: verify mode's monitor of an access §4 or §5 believed.
+/// RFC 0045 §10: verify mode's monitor of an access §4 or §5 believed. Without
+/// MarkerProven, the comparison of a pointer that is copied, not used, which a
+/// released block passes (RFC 0056 amendment 74).
 inline constexpr unsigned MarkerBelieved = 1U << 18U;
 /// RFC 0048 §6.4: a read-only library call of a safe function whose
 /// arguments are strings it holds: called as it is, not redirected.
@@ -798,6 +800,12 @@ void expandGuards(ModuleContext &module, llvm::Function &function,
 /// function, or the runtime's.
 [[nodiscard]] bool skips(const llvm::Function &function);
 
+/// RFC 0048 amendment 32: whether `pointer` is a reference that was read from
+/// an object, also by a function of the library (`std::get` of a tuple): it was
+/// compared where it was made, so that it refers to an object.
+[[nodiscard]] bool heldReference(const ModuleContext &module,
+                                 const llvm::Value &pointer);
+
 /// RFC 0045 (GuardFast.cpp): a unit compiled as safe in the fast mode, and
 /// what each of its functions is there: safe code, the standard library's
 /// (or the unit's implicit members), a trusted clone (§5), or the unit's
@@ -831,8 +839,9 @@ void guardMadeViews(ModuleContext &module, llvm::Function &function);
 void askNodes(ModuleContext &module, llvm::Function &function);
 /// RFC 0048 amendment 31: guards the object of `bytes` that `pointer`, the
 /// operand of the mark `marker`, says a reference is made to.
+/// `orNull`, that the pointer may be null.
 void guardReference(ModuleContext &module, llvm::CallInst &marker,
-                    llvm::Value *pointer, std::uint64_t bytes);
+                    llvm::Value *pointer, std::uint64_t bytes, bool orNull);
 /// RFC 0045, amendment 29: and whether a container has the element that a
 /// member function needs, where the library does not ask.
 void askElements(ModuleContext &module, llvm::Function &function);

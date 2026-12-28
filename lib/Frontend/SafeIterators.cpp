@@ -78,7 +78,13 @@ public:
   /// The node whose value `function`, `operator*` or `operator->`, returns.
   [[nodiscard]] std::optional<Node>
   nodeOf(const clang::FunctionDecl &function) const {
-    const clang::QualType value = named(function.getReturnType());
+    // (A reference to a pointer is to the pointer.)
+    const clang::QualType result = function.getReturnType();
+    const clang::QualType value = result->isReferenceType()
+                                      ? result.getNonReferenceType()
+                                            .getCanonicalType()
+                                            .getUnqualifiedType()
+                                      : named(result);
     const clang::QualType node = returned(function, 0);
     if (node.isNull() || value->isIncompleteType() || value->isVoidType())
       return std::nullopt;
@@ -86,6 +92,13 @@ public:
     record = record != nullptr ? record->getDefinition() : nullptr;
     if (record == nullptr || record->isInvalidDecl() || record->field_empty())
       return std::nullopt;
+    // (A `std::optional` converts itself to a base that holds its value.)
+    if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function)) {
+      const clang::CXXRecordDecl &object = *method->getParent();
+      if (record->getCanonicalDecl() == object.getCanonicalDecl() ||
+          record->isDerivedFrom(&object) || object.isDerivedFrom(record))
+        return std::nullopt;
+    }
     const clang::FieldDecl *last = nullptr;
     for (const clang::FieldDecl *field : record->fields())
       last = field;
@@ -633,8 +646,15 @@ private:
     std::string shown = said(expression.getSourceRange());
     constexpr std::size_t Longest = 60;
     if (shown.size() > Longest || shown.find('\n') != std::string::npos)
-      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&expression))
-        shown = said(call->getCallee()->getSourceRange()) + "(...)";
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&expression)) {
+        // (`std::ranges::find` is an object.)
+        const auto *op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(call);
+        const bool object =
+            op != nullptr && op->getOperator() == clang::OO_Call;
+        shown = said((object ? op->getArg(0) : call->getCallee())
+                         ->getSourceRange()) +
+                "(...)";
+      }
     return shown;
   }
 
@@ -1475,10 +1495,13 @@ void NodeReads::asks(const clang::FunctionDecl &callee) {
   if (!bits && !ring && !counted && !range)
     return;
   using Shape = SafeUnit::ElementAsk::Shape;
-  const Shape shape = bits      ? Shape::Bits
-                      : counted ? Shape::CountedBits
-                      : range   ? Shape::Range
-                                : Shape::Ring;
+  Shape shape = Shape::Ring;
+  if (bits)
+    shape = Shape::Bits;
+  else if (counted)
+    shape = Shape::CountedBits;
+  else if (range)
+    shape = Shape::Range;
   llvm::StringSet<> symbols;
   symbolsOf(*method, finder->names, symbols);
   const std::string shown = bits || counted ? name + "<bool>" : name;

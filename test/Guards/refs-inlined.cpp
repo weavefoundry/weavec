@@ -3,13 +3,19 @@
 // function (a local whose member functions are inlined): the store is gone
 // by the time the marks are made, but not the loads after the block's
 // release. However the pointer came to be there, the stale member reads its
-// own dead object, zeroed, and never a later one.
+// own dead object, zeroed, and never a later one. (What a `std::pair` holds is
+// read against the shadow, RFC 0056 amendment 74, which tells that the object
+// is dead.)
+// PAIR: weavec: heap-use-after-free at {{.*}}refs-inlined.cpp:
 // RUN: %weavec_cxx -std=c++20 -O1 -fweavec-safe %s -o %t.1
 // RUN: %t.1 | FileCheck %s
+// RUN: not --crash %t.1 pair 2>&1 | FileCheck %s --check-prefix=PAIR
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t.2
 // RUN: %t.2 | FileCheck %s
+// RUN: not --crash %t.2 pair 2>&1 | FileCheck %s --check-prefix=PAIR
 // RUN: %weavec_cxx -std=c++20 -O3 -fweavec-safe %s -o %t.3
 // RUN: %t.3 | FileCheck %s
+// RUN: not --crash %t.3 pair 2>&1 | FileCheck %s --check-prefix=PAIR
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -fweavec-safe-checks=full %s -o %t.full
 // RUN: not --crash %t.full 2>&1 | FileCheck %s --check-prefix=FULL
 // FULL: weavec: heap-use-after-free at
@@ -132,7 +138,11 @@ static int byTie() {
   return sum;
 }
 
-int main() {
+int main(int argc, char **) {
+  if (argc > 1) {
+    std::printf("pair %d\n", byPair());
+    return 0;
+  }
   // CHECK: member 0
   std::printf("member %d\n", byMember());
   // CHECK: nested 0
@@ -141,8 +151,6 @@ int main() {
   std::printf("exchange %d\n", byExchange());
   // CHECK: whole 0
   std::printf("whole %d\n", byWhole());
-  // CHECK: pair 0
-  std::printf("pair %d\n", byPair());
   // CHECK: tie 0
   std::printf("tie %d\n", byTie());
 }

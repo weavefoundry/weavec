@@ -94,12 +94,24 @@ struct LockedClass {
   bool severalLocks = false;
 };
 
-/// RFC 0046 §6: a guard the flow knows is held: on the lock member `lock`
-/// of `this` (a null `object`) or of the local or parameter `object`, by
-/// the guard local `guard`; `shared` to read.
+/// RFC 0046 §6: the object that a lock is a member of: `this`, a local or a
+/// parameter, or what is reached from one of them by members that own it or
+/// that it is a part of (`core_->mutex`, `state_.mutex`; amendment 55).
+struct LockedObject {
+  /// Null for `this`.
+  const clang::VarDecl *variable = nullptr;
+  llvm::SmallVector<const clang::FieldDecl *, 2> path;
+  [[nodiscard]] bool isThis() const {
+    return variable == nullptr && path.empty();
+  }
+  bool operator==(const LockedObject &) const = default;
+};
+
+/// RFC 0046 §6: a guard the flow knows is held: on the lock member `lock` of
+/// `object`, by the guard local `guard`; `shared` to read.
 struct HeldGuard {
   const clang::VarDecl *guard = nullptr;
-  const clang::VarDecl *object = nullptr;
+  LockedObject object;
   const clang::FieldDecl *lock = nullptr;
   bool shared = false;
   bool operator==(const HeldGuard &) const = default;
@@ -1656,6 +1668,59 @@ public:
         return held;
     return nullptr;
   }
+  /// RFC 0068 amendment 9: how many owners deep in an object of `type` the
+  /// nearest object of an aliased class can be: 0 in its own bytes, 1 in a
+  /// block that it owns. Never more than it is: what is not known counts as
+  /// near.
+  [[nodiscard]] unsigned nearestAliased(clang::QualType type) {
+    llvm::SmallPtrSet<const clang::CXXRecordDecl *, 16> seen;
+    llvm::SmallVector<clang::QualType, 8> here{type};
+    llvm::SmallVector<clang::QualType, 8> below;
+    unsigned level = 0;
+    for (; !here.empty(); here = std::exchange(below, {}), ++level)
+      while (!here.empty()) {
+        clang::QualType each = here.pop_back_val().getNonReferenceType();
+        while (const clang::ArrayType *array = ast.getAsArrayType(each))
+          each = array->getElementType();
+        if (each->isPointerType()) {
+          here.push_back(each->getPointeeType());
+          continue;
+        }
+        const clang::CXXRecordDecl *record = each->getAsCXXRecordDecl();
+        if (record == nullptr ||
+            !seen.insert(record->getCanonicalDecl()).second)
+          continue;
+        record = record->getDefinition();
+        if (record == nullptr || aliased(record) ||
+            (!isLibrary(*record) && derivable(*record)))
+          return level;
+        if (isLibrary(*record)) {
+          llvm::SmallVector<clang::QualType, 4> parts;
+          if (const auto *specialization =
+                  llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+                      record))
+            parts = typeArguments(*specialization);
+          // (A `std::function` may hold one; a list of them no nearer.)
+          if (erased(each) && llvm::none_of(parts, [&](clang::QualType part) {
+                return erased(part);
+              }))
+            return level;
+          for (const clang::QualType argument : parts)
+            (!apart(each) && ((tracked(each) && !libraryOwner(record)) ||
+                              holdsInside(each, argument))
+                 ? here
+                 : below)
+                .push_back(argument);
+          continue;
+        }
+        for (const clang::CXXBaseSpecifier &base : record->bases())
+          here.push_back(base.getType());
+        for (const clang::FieldDecl *field : record->fields())
+          here.push_back(field->getType());
+      }
+    return ~0U;
+  }
+
   /// RFC 0068 amendment 3: whether an object of `type` may have one of an
   /// aliased class in its own bytes, which ends with it; not one that it keeps
   /// in a block.

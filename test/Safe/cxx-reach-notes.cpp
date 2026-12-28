@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -128,3 +129,21 @@ private:
   Lexer lexer_;
   Token current_;
 };
+
+// What is left moved, and a parsed text returned with views of it.
+void leftMoved(std::vector<int> &numbers, std::vector<int> &into) {
+  into = std::move(numbers);
+}
+// CHECK: error: 'numbers' is left moved when the function returns [weavec-safe:owner-moved]
+// CHECK-NEXT: note: moved here; assign to it before returning ('numbers = {}', or move with 'std::exchange(numbers, {})'), or take the object by value or by rvalue reference
+struct Parsed {
+  std::string text;
+  std::string_view first;
+};
+Parsed parsed(std::string text) {
+  Parsed made{std::move(text), {}};
+  made.first = std::string_view(made.text).substr(0, 1);
+  return made;
+}
+// CHECK: error: what is returned points into 'made.text', which does not outlive the function [weavec-safe:escape]
+// CHECK-NEXT: note: an object that points into itself breaks when it is moved: keep in 'first' where the text is ('std::size_t at, size;') and make the view when it is asked for ('std::string_view(text).substr(at, size)'), or keep a 'std::string', a copy; or make both in a constructor, of a class that nothing copies ('Parsed(const Parsed &) = delete;')

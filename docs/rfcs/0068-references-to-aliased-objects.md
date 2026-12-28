@@ -378,6 +378,20 @@ None.
    release of the node itself in the same block counts as clearing it, if only
    releases are called in between: a function of the program may have a pointer
    to the node, and follow it. Test `test/Safe/aliased-unlink.c`.
+9. **How deep the nearest aliased object is.** A borrow into what an object owns
+   that also owns aliased ones (§3) was ended by a change of any of them, if it
+   was two owners deep: in a `std::vector<Value>`, whose values are functions
+   with names of parameters and a shared scope, a name was taken to be in a
+   scope. The borrow says how deep it is, and the types say how deep the nearest
+   aliased object can be; one that is no deeper than that object is not in it.
+   What a type hides (a `std::function`, a class that others derive from) counts
+   as near. The other way, a borrow that a function returned whose body is not
+   here may be deeper than it says (amendment 98 of RFC 0053), and was asked
+   only at the depth it showed: `table.find(1)` of a table with shared scopes,
+   marked `WEAVEC_LIFETIMEBOUND`, was a borrow of the table alone, and a change
+   of a scope that it was in went unseen. It is ended now if the table owns an
+   aliased object at all. Where the body is here, it says the depth of a marked
+   function's result too. Test `test/Safe/cxx-aliased-depths.cpp`.
 
 ## Measured gates
 

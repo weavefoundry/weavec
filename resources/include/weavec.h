@@ -119,7 +119,12 @@
 #ifndef WEAVEC_TYPE_ANNOTATE_
 #define WEAVEC_TYPE_ANNOTATE_(...) [[clang::annotate_type(__VA_ARGS__)]]
 #endif
+/* (The spelling that C++ takes after a member function's parameters too.) */
+#if defined(__cplusplus) && __cplusplus >= 201103L
+#define WEAVEC_LIFETIMEBOUND [[clang::lifetimebound]]
+#else
 #define WEAVEC_LIFETIMEBOUND __attribute__((lifetimebound))
+#endif
 #else
 #ifndef WEAVEC_TYPE_ANNOTATE_
 #define WEAVEC_TYPE_ANNOTATE_(...)

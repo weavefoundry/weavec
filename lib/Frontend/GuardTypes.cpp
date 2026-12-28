@@ -1140,8 +1140,10 @@ static void notePosition(ModuleContext &module, const llvm::Use &use) {
 }
 
 void readArrivals(ModuleContext &module, const llvm::Module &ir) {
-  const bool found =
-      module.options.safe != nullptr && module.options.safe->foundBounds;
+  // (What a fast unit of C++ believes rests on where a pointer came from.)
+  const bool found = module.options.safe != nullptr &&
+                     (module.options.safe->foundBounds ||
+                      (module.options.safe->fast && module.options.safe->cxx));
   if (llvm::Function *marker = ir.getFunction(ArrivalMarker)) {
     std::vector<llvm::CallInst *> calls;
     for (llvm::User *user : marker->users())
@@ -1198,8 +1200,37 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
     if (marker->use_empty())
       marker->eraseFromParent();
   }
+  // RFC 0056 amendment 74: the pointer in a place is null or points to an
+  // object: it is read there, as an arrival.
+  if (llvm::Function *marker = ir.getFunction(PlaceMarker)) {
+    std::vector<llvm::CallInst *> calls;
+    for (llvm::User *user : marker->users())
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->getCalledFunction() == marker)
+        calls.push_back(call);
+    for (llvm::CallInst *call : calls) {
+      llvm::Value *place = call->getArgOperand(0);
+      if (const auto *said =
+              llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
+          said != nullptr && found) {
+        const std::uint64_t index = said->getZExtValue() & UINT32_MAX;
+        llvm::IRBuilder<> builder(call);
+        llvm::LoadInst *pointer = builder.CreateLoad(module.ptr, place);
+        if (index < module.options.safe->arrivals.size())
+          module.arrivals.insert({pointer, static_cast<unsigned>(index)});
+        guardReference(module, *call, pointer, said->getZExtValue() >> 32U,
+                       /*orNull=*/true);
+      }
+      eraseMarker(*call, place);
+    }
+    if (marker->use_empty())
+      marker->eraseFromParent();
+  }
   // RFC 0048 amendment 31: a reference is made to an object.
-  if (llvm::Function *marker = ir.getFunction(RefersMarker)) {
+  for (const llvm::StringLiteral &name : {RefersMarker, HoldsMarker}) {
+    llvm::Function *marker = ir.getFunction(name);
+    if (marker == nullptr)
+      continue;
     std::vector<llvm::CallInst *> calls;
     for (llvm::User *user : marker->users())
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
@@ -1209,7 +1240,8 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
       llvm::Value *pointer = call->getArgOperand(0);
       if (const auto *bytes =
               llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1)))
-        guardReference(module, *call, pointer, bytes->getZExtValue());
+        guardReference(module, *call, pointer, bytes->getZExtValue(),
+                       /*orNull=*/name == HoldsMarker);
       eraseMarker(*call, pointer);
     }
     if (marker->use_empty())

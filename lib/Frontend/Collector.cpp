@@ -105,13 +105,13 @@ static bool ofWord(char c) {
 /// RFC 0059 amendment 15: an annotation of weavec.h at the wrong side of
 /// the name it is for. Clang's message names the attribute behind the macro
 /// and not where it goes; this one says that, with the edit that moves it.
-static bool sayPlace(const clang::Diagnostic &info, CompileDiagnostic &each) {
+static void sayPlace(const clang::Diagnostic &info, CompileDiagnostic &each) {
   if (!info.hasSourceManager() || !info.getLocation().isMacroID())
-    return false;
+    return;
   const bool type =
       llvm::StringRef(each.message).contains("clang::annotate_type");
   if (!type && !llvm::StringRef(each.message).contains("'lifetimebound'"))
-    return false;
+    return;
   const clang::SourceManager &sources = info.getSourceManager();
   const clang::CharSourceRange range =
       sources.getExpansionRange(info.getLocation());
@@ -119,7 +119,7 @@ static bool sayPlace(const clang::Diagnostic &info, CompileDiagnostic &each) {
   bool invalid = false;
   const llvm::StringRef text = sources.getBufferData(file, &invalid);
   if (invalid || !text.substr(begin).starts_with("WEAVEC_"))
-    return false;
+    return;
   const auto word = [&](std::size_t from) {
     return text.substr(from).take_while(ofWord);
   };
@@ -145,10 +145,10 @@ static bool sayPlace(const clang::Diagnostic &info, CompileDiagnostic &each) {
                       text[to - 1] == '[' || text[to - 1] == ']'))
       --to;
     if (to == 0 || text[to - 1] != '*')
-      return false;
+      return;
     const llvm::StringRef after = text.slice(to, begin).trim();
     if (after.empty())
-      return false;
+      return;
     insert = annotation + " ";
     declared = "*" + insert + after.str();
   } else {
@@ -159,7 +159,7 @@ static bool sayPlace(const clang::Diagnostic &info, CompileDiagnostic &each) {
         ++to;
       const llvm::StringRef next = word(to);
       if (next.empty())
-        return false;
+        return;
       const bool more = next.starts_with("WEAVEC_") || next == "const" ||
                         next == "restrict" || next == "volatile";
       to = more ? arguments(to + next.size()) : to + next.size();
@@ -196,40 +196,6 @@ static bool sayPlace(const clang::Diagnostic &info, CompileDiagnostic &each) {
   note.line = each.line;
   note.column = each.column;
   note.message = "write '" + declared + "'";
-  each.notes.push_back(std::move(note));
-  return true;
-}
-
-/// A line that uses an annotation in a file that sees no weavec.h.
-static void sayInclude(const clang::Diagnostic &info, CompileDiagnostic &each) {
-  if (!info.hasSourceManager() || info.getLocation().isInvalid())
-    return;
-  const clang::SourceManager &sources = info.getSourceManager();
-  const auto [file, offset] =
-      sources.getDecomposedLoc(sources.getFileLoc(info.getLocation()));
-  bool invalid = false;
-  const llvm::StringRef text = sources.getBufferData(file, &invalid);
-  if (invalid)
-    return;
-  const std::size_t line = text.rfind('\n', offset) + 1;
-  if (!text.substr(line)
-           .take_until([](char c) { return c == '\n'; })
-           .contains("WEAVEC_"))
-    return;
-  for (unsigned i = 0; i < sources.local_sloc_entry_size(); ++i) {
-    const clang::SrcMgr::SLocEntry &entry = sources.getLocalSLocEntry(i);
-    if (entry.isFile() && entry.getFile().getContentCache().OrigEntry &&
-        llvm::sys::path::filename(
-            entry.getFile().getContentCache().OrigEntry->getName()) ==
-            "weavec.h")
-      return;
-  }
-  RuleNote note;
-  note.file = each.file;
-  note.line = each.line;
-  note.column = each.column;
-  note.message = "the WEAVEC_ annotations are in <weavec.h>: add '#include "
-                 "<weavec.h>'";
   each.notes.push_back(std::move(note));
 }
 
@@ -286,8 +252,8 @@ void DiagnosticCollector::HandleDiagnostic(
                           .text = hint.CodeToInsert,
                           .removed = data.slice(offset, end).str()});
   }
-  if (level >= clang::DiagnosticsEngine::Error && !sayPlace(info, each))
-    sayInclude(info, each);
+  if (level >= clang::DiagnosticsEngine::Error)
+    sayPlace(info, each);
   collected.push_back(std::move(each));
 }
 

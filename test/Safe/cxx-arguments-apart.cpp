@@ -5,6 +5,8 @@
 // its container or an element that may be the same one; and of two objects that
 // may refer to one, the callee takes a change through either to be one of both.
 
+#include <weavec.h>
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -297,7 +299,7 @@ struct Environment {
 class Scope : public Environment {
 public:
   Scope() = default;
-  explicit Scope(std::string &log WEAVEC_LIFETIMEBOUND); // expected-error {{expected ')'}}
+  explicit Scope(std::string &log WEAVEC_LIFETIMEBOUND);
   std::string lookup(std::string_view name) const override;
   void load(std::string_view path);
 

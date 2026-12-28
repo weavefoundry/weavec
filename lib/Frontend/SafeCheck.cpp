@@ -19,6 +19,7 @@
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
+#include "SafePositions.h"
 #include "SafeThreads.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
@@ -2536,13 +2537,7 @@ public:
   /// struct whose objects the C library cuts short (`struct dirent`; the
   /// table's `cut`), so that its accesses are checked and not the whole.
   [[nodiscard]] std::uint64_t objectSize(clang::QualType type) const {
-    if (const auto *record = type->getAsRecordDecl();
-        record != nullptr && record->getIdentifier() != nullptr &&
-        ast.getSourceManager().isInSystemHeader(record->getLocation()) &&
-        core::LibrarySpec::shipped().classIs(record->getQualifiedNameAsString(),
-                                             "cut"))
-      return 0;
-    return sizeOf(type);
+    return PointerPlaces::cutShort(type, ast) ? 0 : sizeOf(type);
   }
 
   /// The bytes of a complete object type; 0 for `void`, an incomplete or a
@@ -10159,6 +10154,7 @@ private:
     if (typeMarks->walked) {
       for (clang::FunctionDecl *function : typeMarks->found)
         markTypes(*function);
+      typeMarks->findInside();
       return;
     }
     struct Functions final : clang::RecursiveASTVisitor<Functions> {
@@ -10180,6 +10176,7 @@ private:
     functions.checker = this;
     functions.TraverseDecl(ast.getTranslationUnitDecl());
     typeMarks->collect();
+    typeMarks->findInside();
   }
 
   clang::CompilerInstance &compiler;

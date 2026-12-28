@@ -2548,6 +2548,42 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      and the function that returned a reference into it was told that it does
      not outlive the function. It is accepted now. (Test
      `test/Safe/cxx-lambda-returns-its-own.cpp`.)
+175. **Values that a library function is given.** Two correct calls were errors.
+     `std::vector<T> copy(first, last)` keeps its allocator, which a default
+     argument makes, and `T` may point to anything: the source was said to point
+     into a temporary allocator. A default argument that a function of the
+     library gives itself is stored in nothing the caller passes. And
+     `std::fill(first, last, value)` takes `value` by a reference, which was
+     read as one more place that the call fills, so that what `value` came from
+     was said to be stored in it. An argument that a function only reads is no
+     such place. Test: `test/Safe/cxx-ranges-given.cpp`.
+176. **A view that writes nothing, kept where a callable reaches it.** A walk
+     that calls itself through a `std::function` and lists the names it visits
+     (`out.push_back(name)`, a `std::vector<std::string_view>`) was rejected:
+     what the list holds was put among what the callable reaches, and a call of
+     it was taken to change that. §1 says that a call reaches nothing through a
+     view of `const`; a borrow now says so itself where it is kept (amendment
+     110's `reads`): one that a lambda stores as a view that writes nothing, or
+     takes from such a view or from a reference to `const`, is not changed by a
+     call of the lambda, or of what holds it. A list of pointers, or of
+     references, is as it was. Test `test/Safe/cxx-recursive-visitors.cpp`.
+177. **Copies of types that contain themselves.** Whether making an object from
+     another may change that one is asked of the classes of its parts (amendment
+     22), and was answered with yes below eight levels, which a type that
+     contains itself always reaches (a function value with an environment of
+     values). Each class is now asked once. Nor does a `std::unique_ptr` or a
+     `std::shared_ptr` make what it owns. The same test. And the note of an
+     object that is returned with views of its own part (*points into itself*)
+     names the way that works: both are made in a constructor, of a class that
+     nothing copies.
+178. **A borrow into what a member function leaves alone.** In a loop over
+     `targets_.at(name).deps`, `get(d)` was `call-alias`, since `get` is not
+     `const`: the body of `get` adds to `done_`, and to nothing in `targets_`,
+     so that `d` stays. If the unit has the body, a borrow into a member is
+     ended only by a call that may change that member, as `stale-borrow` said
+     already. A call that may run a polymorphic object of the class, or change
+     what it is given, is an error as before. Test
+     `test/Safe/cxx-memoized-members.cpp`.
 
 ## Measured gates
 

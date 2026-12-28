@@ -1606,6 +1606,37 @@ building it and from what the gates found. They override the body.
     the rules ask whether an object is only read: `static_cast<Derived
     &>(*all[0]).name.size()` is a read, and a change after such a cast is one.
     Tests `test/Safe/cxx-const-owner-casts.cpp`, `cxx-shared-lock-reads.cpp`.
+54. **What is copied out of a `const` object.** `std::pair(a->n, a->id)`, where
+    `a` is a `const std::unique_ptr<Node> &`, takes the numbers by `U &&`, a
+    reference through which they could be written, and was `owner-path`; so was
+    `std::tie(a->n, a->id) < std::tie(b->n, b->id)`, how two objects are
+    compared. What the library makes of what it is given (a constructor, a
+    function that `makes`, a member function that `takes`) holds a copy, unless
+    a type in it is a reference, a callable or a class of the program whose
+    constructor takes one that is not to `const`. A tuple of references that is
+    only compared changes nothing. Test `test/Safe/cxx-copied-from-const.cpp`.
+55. **A lock behind an owner.** §6 lets a locked member be reached through
+    `this` or a variable, and nothing else, so that `std::lock_guard
+    l(core_->mutex); core_->made++;`, with `core_` a `std::shared_ptr<Core>`,
+    was `lock-held` at every use: how most concurrent classes in C++ are
+    written. `o` may now be a path: from `this` or a variable, by members and by
+    what a class that is `nullable` in the table holds (`std::unique_ptr`,
+    `std::shared_ptr`, `std::optional`). A plain pointer on the way must be
+    `const`. A guard and a use are of one object if their paths are the same.
+    Three things follow. A guard made through an owner is a borrow of what the
+    owner has (`declareGuard`): an assignment, a `reset`, a `swap`, a move or a
+    call that changes the owner ends it, nothing it guarded may be used from
+    there on, and its own end, which would unlock a mutex that may be gone, is
+    `stale-borrow`. A lambda inherits a guard with that borrow, unless it holds
+    a copy of the owner that may be older. And what is reached through a locked
+    member is not "reached through a `std::shared_ptr`" (RFC 0047 §5.2): who
+    holds the lock changes it, by a reference or in a loop too. A `Core &c =
+    *core_;` needs no path, but gained the last of these as well. Two owners may
+    have one object whose `std::recursive_mutex` a thread locks twice: a second
+    guard by another path ends the borrows taken under the first (amendment 25
+    says it of calls). A lambda that captures a `std::shared_ptr` by copy, and
+    changes what it owns, now ends the borrows into that. Test
+    `test/Safe/cxx-lock-owners.cpp`.
 
 ## Measured gates
 

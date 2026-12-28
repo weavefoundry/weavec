@@ -97,7 +97,7 @@ Version %VERSION% does not have the second, and takes a view given to a virtual 
 
 <!-- /since -->
 
-`WEAVEC_LIFETIMEBOUND` is Clang's `lifetimebound`. To say it of the object of a C++ member function, write `[[clang::lifetimebound]]` after the parameter list: `std::unique_ptr<Task> task() const [[clang::lifetimebound]];`. A C function that no header declares does not need it: the compiler reads it from the body.
+`WEAVEC_LIFETIMEBOUND` is Clang's `lifetimebound`. To say it of the object of a C++ member function, write it after the parameter list: `std::unique_ptr<Task> task() const WEAVEC_LIFETIMEBOUND;`. A C function that no header declares does not need it: the compiler reads it from the body.
 
 ## C only
 

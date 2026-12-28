@@ -1065,6 +1065,16 @@ private:
                " again after the call, or copy what is needed before it";
         break;
       }
+      if (end.root.kind == RootKind::Guard && end.by == nullptr) {
+        message = (loop ? "the loop over '" + *loop + "' continues"
+                        : name + " is used") +
+                  " after a second lock was taken, which may be on the object "
+                  "whose lock " +
+                  owner + " holds";
+        note = "taken here, and a 'std::recursive_mutex' lets its thread lock "
+               "it again: copy what is needed before it";
+        break;
+      }
       if (end.root.kind == RootKind::Guard) {
         message =
             (loop ? "the loop over '" + *loop + "' continues after"
@@ -1575,13 +1585,18 @@ private:
       // RFC 0046 §6: a locked member points into the guards on its lock.
       if (const LockedClass *info = lockedMember(*field);
           info != nullptr && info->lock != nullptr)
-        if (const std::optional<const clang::VarDecl *> owner =
+        if (const std::optional<LockedObject> owner =
                 lockedObject(member->getBase()))
-          for (const HeldGuard &guard : heldOn(flow, *owner, info->lock))
+          for (const HeldGuard &guard : heldOn(flow, *owner, info->lock)) {
             base.add({.root = {.kind = RootKind::Guard,
                                .base = guard.guard,
                                .field = field},
                       .depth = 0});
+            // Amendment 55: however the object is shared, who has the lock
+            // changes what it guards.
+            base.reference = false;
+            base.shared = false;
+          }
       return base;
     }
     if (llvm::isa<clang::CoroutineSuspendExpr>(expression))
@@ -2815,12 +2830,12 @@ private:
     // object, narrows the result to those.
     const bool boundThis = call.method != nullptr && call.object != nullptr &&
                            lifetimeBoundThis(*call.method);
-    const bool marked =
-        boundThis ||
+    const bool markedArgument =
         llvm::any_of(call.arguments, [](const Call::Argument &argument) {
           return argument.parameter != nullptr &&
                  argument.parameter->hasAttr<clang::LifetimeBoundAttr>();
         });
+    const bool marked = boundThis || markedArgument;
     // §7: a callable returned in a type that hides its captures owns
     // them (the callee is checked for it): only a view passed by value
     // comes back out.
@@ -2838,9 +2853,10 @@ private:
     // RFC 0046, amendment: an erased object a library member function
     // returns by value (`get_future()`) shares the state the object holds,
     // not a place in it.
-    // Amendment 51: what the body of a member function says of its result.
+    // Amendment 51: what the body of a member function says of its result. (An
+    // annotation that says that it is of the object does not say where.)
     const std::optional<Value> part =
-        !marked && !constructs && !owning &&
+        !markedArgument && !constructs && !owning &&
                 (names || type->isPointerType() || kinds.pureView(type))
             ? returnedPart(flow, call)
             : std::nullopt;
@@ -4260,6 +4276,8 @@ private:
     const Root *root = nullptr;
     const clang::FieldDecl *member = nullptr;
     bool shared = false;
+    /// It may be deeper than that (amendment 98 of RFC 0053).
+    bool deeper = false;
     [[nodiscard]] bool direct() const {
       return CxxKinds::aliased(type->getAsCXXRecordDecl());
     }
@@ -4280,14 +4298,16 @@ private:
                        .depth = loan.depth,
                        .root = &loan.root,
                        .member = nullptr,
-                       .shared = false});
+                       .shared = false,
+                       .deeper = loan.deeper});
     for (const Reference::Object &each : reference.into)
       if (own || !each.passed)
         all.push_back({.type = ast.getCanonicalTagType(each.record),
                        .depth = each.depth,
                        .root = nullptr,
                        .member = each.field,
-                       .shared = each.shared});
+                       .shared = each.shared,
+                       .deeper = false});
     return all;
   }
 
@@ -4319,12 +4339,16 @@ private:
       if (changed.isNull())
         changed =
             object.field() != nullptr ? object.field()->getType() : object.type;
+      const unsigned nearest = kinds.nearestAliased(
+          place.field() != nullptr ? place.field()->getType() : place.type);
       return object.direct() &&
              (!sharesAliased(place.field() != nullptr ? place.field()->getType()
                                                       : place.type) ||
               kinds.mayOwn(changed, ast.getPointerType(place.type),
                            /*near=*/false)) &&
-             (place.depth > 1 || kinds.aliasedPart(place.type) != nullptr) &&
+             (kinds.aliasedPart(place.type) != nullptr ||
+              (place.deeper ? nearest != ~0U
+                            : place.depth > std::max(nearest, 1U))) &&
              kinds.mayOwn(place.type, ast.getPointerType(object.type),
                           /*near=*/false);
     }
@@ -4372,7 +4396,8 @@ private:
              clang::QualType type = {}) {
     Value objects = reached;
     // (Amendment 118: what an object was given as `const` it does not change.)
-    if (why == End::Why::Reached || why == End::Why::Object)
+    if (why == End::Why::Reached || why == End::Why::Object ||
+        why == End::Why::Runs)
       llvm::erase_if(objects.loans,
                      [](const Loan &loan) { return loan.reads; });
     if (why != End::Why::Destroyed)
@@ -5868,9 +5893,10 @@ private:
               llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
                   method->getParent()))
         made.append(CxxKinds::typeArguments(*of));
+    llvm::SmallPtrSet<const clang::CXXRecordDecl *, 8> asked;
     return llvm::any_of(made,
                         [&](clang::QualType part) {
-                          return madeByChanging(part, given, 0);
+                          return madeByChanging(part, given, asked);
                         })
                ? Change::Everything
                : Change::Nothing;
@@ -6041,24 +6067,30 @@ private:
   /// it: a class of the program, in it or in a part of it, has a
   /// constructor (not its copy) that takes one by a reference that is not
   /// `const`, and does not, by its body, only bind it (amendment 119).
-  [[nodiscard]] bool madeByChanging(clang::QualType made, clang::QualType given,
-                                    unsigned depth) {
+  /// `asked`: the classes that were looked at, of which a list of trees of
+  /// lists has each once.
+  [[nodiscard]] bool
+  madeByChanging(clang::QualType made, clang::QualType given,
+                 llvm::SmallPtrSetImpl<const clang::CXXRecordDecl *> &asked) {
     made = made.getNonReferenceType();
-    if (made->isPointerType())
+    // (No pointer makes the object that it is given one to.)
+    if (made->isPointerType() || CxxKinds::apart(made))
       return false;
     const clang::CXXRecordDecl *record = made->getAsCXXRecordDecl();
     if (record == nullptr)
       return false;
-    if (record->getDefinition() == nullptr || depth > 8)
+    if (record->getDefinition() == nullptr)
       return true;
     record = record->getDefinition();
+    if (!asked.insert(record).second)
+      return false;
     if (isLibrary(*record)) {
       const auto *specialization =
           llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
       return specialization != nullptr &&
              llvm::any_of(CxxKinds::typeArguments(*specialization),
                           [&](clang::QualType argument) {
-                            return madeByChanging(argument, given, depth + 1);
+                            return madeByChanging(argument, given, asked);
                           });
     }
     const auto takesIt = [&](const clang::CXXConstructorDecl &constructor,
@@ -6093,7 +6125,7 @@ private:
     return record->isAggregate() &&
            llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
              return !field->getType()->isReferenceType() &&
-                    madeByChanging(field->getType(), given, depth + 1);
+                    madeByChanging(field->getType(), given, asked);
            });
   }
 
@@ -6957,6 +6989,11 @@ private:
     const clang::Expr *expression = argument.expression;
     if (expression->getType()->isNullPtrType())
       return {};
+    // (The standard library keeps no reference to a default argument: the
+    // allocator of `std::vector<T> copy(first, last)`.)
+    if (llvm::isa<clang::CXXDefaultArgExpr>(expression) &&
+        argument.parameter != nullptr && isStandard(*argument.parameter))
+      return {};
     // Amendment 116: what an aliased class, or one that others are derived
     // from, keeps of a pointer, the function says (WEAVEC_ESCAPES), and it is
     // a reference (RFC 0058): only a view in it can be a borrow.
@@ -7477,8 +7514,12 @@ private:
     for (const Call::Argument *each : outputs) {
       const Call::Argument &argument = *each;
       const clang::QualType type = argument.expression->getType();
+      // (`std::fill(slots.begin(), slots.end(), tree.root)`: a range is given
+      // by value, and what its elements are given by a reference.)
       if (!(type->isPointerType() || kinds.view(type)) || inserts(type) ||
-          CxxKinds::anyCallable(type) || type->isFunctionPointerType())
+          CxxKinds::anyCallable(type) || type->isFunctionPointerType() ||
+          (argument.parameter != nullptr &&
+           argument.parameter->getType()->isReferenceType()))
         continue;
       const clang::QualType element = steppedOver(type);
       if (element.isNull() || element.isConstQualified() ||
@@ -7962,8 +8003,11 @@ private:
       return;
     }
     // Amendment 19: what a reference member names is not `*this`'s, and a
-    // member no borrow can point into (a mutex) may be changed.
-    if (!readOnlyThis || !kinds.lends(type))
+    // member no borrow can point into (a mutex) may be changed. (Nor is what a
+    // shared pointer in it owns, under a lock there.)
+    if (!readOnlyThis || !kinds.lends(type) ||
+        (guarded(objects) &&
+         throughShared(objects, expression, /*locked=*/false)))
       return;
     // Amendment 150: a view that `blocks_ | std::views::transform(f)` makes
     // gives access, as an iterator does.
@@ -8002,17 +8046,29 @@ private:
     return false;
   }
 
+  /// It is what a lock guards, or in that.
+  [[nodiscard]] static bool guarded(const Value &objects) {
+    return llvm::any_of(objects.loans, [](const Loan &loan) {
+      return loan.root.kind == RootKind::Guard;
+    });
+  }
+
   /// RFC 0047 §5.2 (W): whether `expression` (or the borrow it names) is
-  /// reached through a `std::shared_ptr`.
+  /// reached through a `std::shared_ptr`; `locked`: from what a lock guards, if
+  /// it is `guarded`.
   [[nodiscard]] bool throughShared(const Value &objects,
-                                   const clang::Expr *expression) {
+                                   const clang::Expr *expression,
+                                   bool locked = true) {
     const auto sharedType = [](clang::QualType type) {
       return CxxKinds::shared(type.getNonReferenceType()->getAsCXXRecordDecl());
     };
-    // Into what the handle points to (depth 1 and more), not the handle.
+    // Into what the handle points to (depth 1 and more), not the handle. (Nor
+    // into what a lock in that object guards.)
+    locked = locked && guarded(objects);
     if (llvm::any_of(objects.loans, [&](const Loan &loan) {
           const clang::VarDecl *variable = loan.root.variable();
           return loan.depth >= 1 &&
+                 (!locked || loan.root.kind == RootKind::Guard) &&
                  ((variable != nullptr && sharedType(variable->getType()) &&
                    !freshShared(*variable)) ||
                   (loan.root.field != nullptr &&
@@ -8022,6 +8078,10 @@ private:
     for (const clang::Expr *e = expression; e != nullptr;) {
       e = e->IgnoreParenImpCasts();
       if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
+        if (const auto *field =
+                llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+            locked && field != nullptr && lockedMember(*field) != nullptr)
+          return false;
         e = member->getBase();
       } else if (const auto *op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(e);
                  op != nullptr && op->getNumArgs() >= 1 &&
@@ -8722,6 +8782,16 @@ private:
         llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
     return parameter != nullptr && ownLocal(*parameter) &&
            CxxKinds::pointerLike(parameter->getType());
+  }
+
+  /// How an object that was moved is given a value again.
+  static std::string filled(const std::string &name) {
+    std::string how = "'";
+    how += name;
+    how += " = {}', or move with 'std::exchange(";
+    how += name;
+    how += ", {})'";
+    return how;
   }
 
   /// §7: a view stored where it outlives the function's locals, or in the
@@ -12770,6 +12840,26 @@ private:
              kinds.endsThrough(ast.getPointerType(one.place),
                                ast.getPointerType(two.place));
     };
+    // Amendment 178: the callee's body, which the unit has, changes other parts
+    // of its object than the one that it is given a borrow into:
+    // `for (const auto &d : targets_.at(name).deps) get(d);`, where `get` adds
+    // to `done_`.
+    const auto leavesBorrow = [&](const Passed &changer, const Loan &mine,
+                                  const Passed &other, const Loan &theirs) {
+      if (library || changer.expression != call.object || other.changer ||
+          other.kept || mine.root.beyond || theirs.root.beyond ||
+          !facts.has_value() || facts->runs)
+        return false;
+      Value whole;
+      whole.loans.push_back(mine);
+      return llvm::none_of(
+          facts->changes, [&](const MemberFacts::Change &change) {
+            return llvm::any_of(placed(whole, change.object).loans,
+                                [&](const Loan &changed) {
+                                  return changed.root.overlaps(theirs.root);
+                                });
+          });
+    };
     for (const Passed &changer : passed) {
       if (!changer.changer)
         continue;
@@ -12824,7 +12914,8 @@ private:
                                borrowed(other.expression)))) &&
                   mine.root.overlaps(theirs.root) &&
                   !leavesMember(call, changer.parameter, changer.place, mine,
-                                theirs)) ||
+                                theirs) &&
+                  !leavesBorrow(changer, mine, other, theirs)) ||
                  (theirs.depth == 0 && mine.depth == 0 &&
                   (changer.place.isNull() ||
                    !kinds.holdsOwners(changer.place) ||
@@ -13087,7 +13178,22 @@ private:
                 return (!kinds.tracked(call->getType()) &&
                         !call->getType()->isPointerType() &&
                         !call->isGLValue()) ||
-                       discarded(*call) || viewRead(*call, depth, numbers);
+                       discarded(*call) || comparedOnly(*call) ||
+                       viewRead(*call, depth, numbers);
+            if (!pointer && parameter != nullptr && isLibrary(*callee) &&
+                parameter->getType()->isLValueReferenceType() &&
+                forwards(*parameter)) {
+              const Call given = describe(*call);
+              const auto *method =
+                  llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
+              if ((standardFunction(given, "makes") &&
+                   copiesGiven(call->getType(), at->getType())) ||
+                  (method != nullptr && given.object != nullptr &&
+                   (CxxKinds::memberIs(*method, objectType(given), "takes") ||
+                    CxxKinds::memberIs(*method, objectType(given), "adds")) &&
+                   copiesGiven(objectType(given), at->getType())))
+                return true;
+            }
             if (const auto *member =
                     llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
                 pointer && member != nullptr &&
@@ -13109,7 +13215,15 @@ private:
           return viewRead(*construct, depth, numbers);
         for (unsigned i = 0; i < construct->getNumArgs(); ++i)
           if (construct->getArg(i)->IgnoreParens() == at)
-            return (pointer &&
+            return (!pointer && isLibrary(*constructor) &&
+                    i < constructor->getNumParams() &&
+                    constructor->getParamDecl(i)
+                        ->getType()
+                        ->isLValueReferenceType() &&
+                    forwards(*constructor->getParamDecl(i)) &&
+                    (copiesGiven(construct->getType(), at->getType()) ||
+                     comparedOnly(*construct))) ||
+                   (pointer &&
                     takesAsConst(constructor, construct, at->getType())) ||
                    passedConst(i < constructor->getNumParams()
                                    ? constructor->getParamDecl(i)
@@ -13186,6 +13300,79 @@ private:
       return !llvm::isa<clang::Expr>(up);
     }
     return false;
+  }
+
+  /// RFC 0046, amendment 54: an object of `made`, or an element of such a
+  /// container, holds a copy of what it is made from, an object of `given`, and
+  /// none of the types in it takes a reference to that to change it by:
+  /// `std::pair(node->n, node->id)`.
+  [[nodiscard]] bool copiesGiven(clang::QualType made, clang::QualType given,
+                                 unsigned depth = 0) {
+    const auto changes = [&](clang::QualType type) {
+      return type->isLValueReferenceType() &&
+             !type->getPointeeType().isConstQualified();
+    };
+    if (depth > 8 || made->isReferenceType() || made->isFunctionType())
+      return false;
+    if (made->isScalarType())
+      return true;
+    const clang::CXXRecordDecl *record = made->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return false;
+    // (`std::less`, `std::default_delete`.)
+    if (isLibrary(*record) && record->isEmpty())
+      return true;
+    if (CxxKinds::anyCallable(made) || kinds.erased(made))
+      return false;
+    if (clang::ASTContext::hasSameUnqualifiedType(made, given))
+      return !llvm::any_of(record->getDefinition()->ctors(),
+                           [&](const clang::CXXConstructorDecl *each) {
+                             return each->isCopyConstructor() &&
+                                    changes(each->getParamDecl(0)->getType());
+                           });
+    if (isLibrary(*record)) {
+      const auto *of =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      return !isLibraryView(made) &&
+             (of == nullptr ||
+              llvm::all_of(CxxKinds::typeArguments(*of),
+                           [&](clang::QualType argument) {
+                             return copiesGiven(argument, given, depth + 1);
+                           }));
+    }
+    record = record->getDefinition();
+    return llvm::none_of(record->fields(),
+                         [&](const clang::FieldDecl *field) {
+                           return changes(field->getType());
+                         }) &&
+           llvm::none_of(record->decls(), [&](const clang::Decl *declared) {
+             if (const auto *generic =
+                     llvm::dyn_cast<clang::FunctionTemplateDecl>(declared))
+               return llvm::isa<clang::CXXConstructorDecl>(
+                   generic->getTemplatedDecl());
+             const auto *constructor =
+                 llvm::dyn_cast<clang::CXXConstructorDecl>(declared);
+             return constructor != nullptr &&
+                    llvm::any_of(constructor->parameters(),
+                                 [&](const clang::ParmVarDecl *each) {
+                                   return changes(each->getType());
+                                 });
+           });
+  }
+
+  /// The same: `made`, a tuple or a pair of references, is only compared with
+  /// another (`std::tie(a->n, a->id) < std::tie(b->n, b->id)`).
+  [[nodiscard]] bool comparedOnly(const clang::Expr &made) const {
+    const clang::Stmt *up = parents.getParentIgnoreParens(&made);
+    while (llvm::isa_and_nonnull<clang::ImplicitCastExpr,
+                                 clang::MaterializeTemporaryExpr,
+                                 clang::CXXBindTemporaryExpr>(up))
+      up = parents.getParentIgnoreParens(up);
+    const auto *compares =
+        llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(up);
+    return compares != nullptr && compares->isComparisonOp() &&
+           compares->getDirectCallee() != nullptr &&
+           isLibrary(*compares->getDirectCallee());
   }
 
   /// The body of the outermost lambda `at` is in, or of the function.
@@ -13788,8 +13975,7 @@ private:
     type = type.getNonReferenceType();
     if (type->isPointerType()) {
       type = type->getPointeeType();
-    } else if (CxxKinds::apart(type) &&
-               !CxxKinds::shared(type->getAsCXXRecordDecl())) {
+    } else if (CxxKinds::apart(type)) {
       const auto *owner =
           llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
               type->getAsCXXRecordDecl());
@@ -14920,20 +15106,58 @@ private:
   // RFC 0046 §6: guards and locked members
   //===--------------------------------------------------------------------===//
 
-  /// The object a locked member is reached through: `this` (null), or a
-  /// variable named directly, but not a pointer that may be pointed
-  /// elsewhere unseen; nothing for any other expression.
-  [[nodiscard]] std::optional<const clang::VarDecl *>
-  lockedObject(const clang::Expr *base) const {
+  /// The object a locked member is reached through: `this`, or a variable, but
+  /// not a pointer that may be pointed elsewhere unseen; nothing for any other
+  /// expression. Amendment 55: or a member of one of them, and what a smart
+  /// pointer owns. (One that is given another object ends the guard, which is
+  /// a borrow of what it owned.)
+  [[nodiscard]] static std::optional<LockedObject>
+  lockedObject(const clang::Expr *base,
+               const llvm::DenseSet<const clang::VarDecl *> &reseated) {
     base = base->IgnoreParenImpCasts();
     if (llvm::isa<clang::CXXThisExpr>(base))
-      return nullptr;
-    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(base))
-      if (const clang::VarDecl *variable = variableOf(*named);
-          variable != nullptr &&
-          !reseated.contains(variable->getCanonicalDecl()))
-        return variable->getCanonicalDecl();
-    return std::nullopt;
+      return LockedObject{};
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(base)) {
+      const clang::VarDecl *variable = variableOf(*named);
+      if (variable == nullptr ||
+          reseated.contains(variable->getCanonicalDecl()))
+        return std::nullopt;
+      return LockedObject{.variable = variable->getCanonicalDecl(), .path = {}};
+    }
+    if (const auto *operation = llvm::dyn_cast<clang::UnaryOperator>(base))
+      return operation->getOpcode() == clang::UO_Deref
+                 ? lockedObject(operation->getSubExpr(), reseated)
+                 : std::nullopt;
+    if (const auto *operation =
+            llvm::dyn_cast<clang::CXXOperatorCallExpr>(base)) {
+      if ((operation->getOperator() != clang::OO_Arrow &&
+           operation->getOperator() != clang::OO_Star) ||
+          operation->getNumArgs() != 1)
+        return std::nullopt;
+      const clang::QualType holder =
+          operation->getArg(0)->IgnoreParenImpCasts()->getType();
+      return CxxKinds::tableIs(holder, "nullable")
+                 ? lockedObject(operation->getArg(0), reseated)
+                 : std::nullopt;
+    }
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(base);
+    const auto *field =
+        member == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+    if (field == nullptr || (CxxKinds::pointerLike(field->getType()) &&
+                             !field->getType()->isReferenceType() &&
+                             !field->getType().isConstQualified()))
+      return std::nullopt;
+    std::optional<LockedObject> object =
+        lockedObject(member->getBase(), reseated);
+    if (object.has_value())
+      object->path.push_back(field->getCanonicalDecl());
+    return object;
+  }
+  [[nodiscard]] std::optional<LockedObject>
+  lockedObject(const clang::Expr *base) const {
+    return lockedObject(base, reseated);
   }
 
   /// The lock member a guard is constructed from, and of which object.
@@ -14947,11 +15171,10 @@ private:
             : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
     if (field == nullptr || !CxxKinds::lockClass(field->getType()))
       return std::nullopt;
-    const std::optional<const clang::VarDecl *> object =
-        lockedObject(member->getBase());
+    std::optional<LockedObject> object = lockedObject(member->getBase());
     if (!object.has_value())
       return std::nullopt;
-    return HeldGuard{.object = *object, .lock = field};
+    return HeldGuard{.object = *std::move(object), .lock = field};
   }
 
   /// A guard local constructed where it is declared.
@@ -14970,6 +15193,16 @@ private:
     llvm::SmallVector<HeldGuard, 1> &locks =
         guardLocks[variable.getCanonicalDecl()];
     locks.clear();
+    // Amendment 55: it releases the lock where its scope ends, so that what
+    // owns the lock's object keeps it until then.
+    Borrow owned;
+    for (const clang::Expr *argument : construct->arguments())
+      if (CxxKinds::lockClass(argument->getType()))
+        for (const Loan &loan : object(flow, argument).loans)
+          if (loan.depth != 0)
+            owned.loans.push_back(loan);
+    if (!owned.loans.empty())
+      flow.borrows[variable.getCanonicalDecl()] = std::move(owned);
     for (const clang::Expr *argument : construct->arguments()) {
       if (llvm::isa<clang::CXXDefaultArgExpr>(argument) || defers(argument))
         continue;
@@ -14998,12 +15231,17 @@ private:
   /// A lock taken where a guard already holds it: the thread waits for
   /// itself (not for a `std::recursive_mutex`). `method` is the member function
   /// that takes it.
-  void lockedTwice(const Flow &flow, const HeldGuard &taken,
-                   clang::SourceLocation at,
+  void lockedTwice(Flow &flow, const HeldGuard &taken, clang::SourceLocation at,
                    const clang::CXXMethodDecl *method) {
+    // (By another pointer it may be the same one, which this thread holds: what
+    // a guard on it lets change is what was read before.)
+    if (CxxKinds::tableIs(taken.lock->getType(), "reenters")) {
+      mayReenter(flow, at, nullptr, &taken);
+      return;
+    }
     const llvm::SmallVector<HeldGuard, 2> held =
         heldOn(flow, taken.object, taken.lock);
-    if (held.empty() || CxxKinds::tableIs(taken.lock->getType(), "reenters"))
+    if (held.empty())
       return;
     const std::string lock = "'" + taken.lock->getNameAsString() + "'";
     const std::string guard = "'" + held.front().guard->getNameAsString() + "'";
@@ -15150,7 +15388,7 @@ private:
       use->second.uses = countUses(&body, named->getDecl());
     use->second.run.insert(named);
     const auto [found, inserted] =
-        kinds.lambdaGuards.try_emplace(lambda, flow.guards);
+        kinds.lambdaGuards.try_emplace(lambda, inherited(flow, *lambda));
     if (!inserted)
       llvm::erase_if(found->second, [&](const HeldGuard &held) {
         return !llvm::is_contained(flow.guards, held);
@@ -15256,7 +15494,7 @@ private:
   /// A guard of this function on `object`'s lock `lock` that is alive at
   /// `use`, where it may not hold it.
   [[nodiscard]] const clang::VarDecl *
-  guardBeside(const clang::VarDecl *object, const clang::FieldDecl *lock,
+  guardBeside(const LockedObject &object, const clang::FieldDecl *lock,
               const clang::Stmt &use) const {
     for (const clang::Stmt *at = &use; at != nullptr;
          at = parents.getParent(at))
@@ -15311,13 +15549,45 @@ private:
 
   /// The guards held on `object`'s lock `lock`.
   [[nodiscard]] static llvm::SmallVector<HeldGuard, 2>
-  heldOn(const Flow &flow, const clang::VarDecl *object,
+  heldOn(const Flow &flow, const LockedObject &object,
          const clang::FieldDecl *lock) {
     llvm::SmallVector<HeldGuard, 2> held;
     for (const HeldGuard &guard : flow.guards)
-      if (guard.object == object && guard.lock == lock)
+      if (guard.object == object && guard.lock == lock &&
+          !replaced(flow, guard))
         held.push_back(guard);
     return held;
+  }
+
+  /// Amendment 55: `guard` was taken through a pointer that has another object
+  /// since then, whose lock nobody holds.
+  [[nodiscard]] static bool replaced(const Flow &flow, const HeldGuard &guard) {
+    const auto found = flow.borrows.find(guard.guard);
+    return found != flow.borrows.end() &&
+           found->second.end.why != End::Why::None;
+  }
+
+  /// The guards that `lambda` finds held where it is called here: not one on
+  /// what a pointer has, if the lambda's copy of the pointer may be older.
+  [[nodiscard]] llvm::SmallVector<HeldGuard, 2>
+  inherited(const Flow &flow, const clang::LambdaExpr &lambda) const {
+    llvm::SmallVector<HeldGuard, 2> guards = flow.guards;
+    llvm::erase_if(guards, [&](const HeldGuard &guard) {
+      const LockedObject &object = guard.object;
+      return replaced(flow, guard) ||
+             llvm::any_of(
+                 lambda.captures(), [&](const clang::LambdaCapture &capture) {
+                   return capture.getCaptureKind() == clang::LCK_StarThis
+                              ? object.variable == nullptr
+                              : capture.getCaptureKind() == clang::LCK_ByCopy &&
+                                    object.variable != nullptr &&
+                                    capture.getCapturedVar()
+                                            ->getCanonicalDecl() ==
+                                        object.variable &&
+                                    assignedLocals.contains(object.variable);
+                 });
+    });
+    return guards;
   }
 
   /// A locked member, or a thread member, of a class with such members.
@@ -15353,8 +15623,7 @@ private:
     const LockedClass *info = field == nullptr ? nullptr : lockedMember(*field);
     if (info == nullptr || !emit)
       return;
-    const std::optional<const clang::VarDecl *> object =
-        lockedObject(member.getBase());
+    const std::optional<LockedObject> object = lockedObject(member.getBase());
     const bool thread = info->threads.contains(field);
     if (!llvm::isa<clang::CXXDestructorDecl>(function) &&
         positionsKept(*field, *info) && mayGiveElements(member))
@@ -15372,7 +15641,7 @@ private:
     // object, unless its own thread, or one it started, may already run;
     // member initializers run before it starts.
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
-    if (object.has_value() && *object == nullptr && method != nullptr &&
+    if (object.has_value() && object->isThis() && method != nullptr &&
         llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(
             method) &&
         ((info->threads.empty() && !flow.started) || thread ||
@@ -15388,7 +15657,7 @@ private:
              name + " is reached through an expression the rules do not "
                     "follow to its lock",
              member.getMemberLoc(),
-             "name the object first ('auto &queue = *owner;'), then take "
+             "name the object first ('auto &queue = queues[i];'), then take "
              "its lock with a guard");
       return;
     }
@@ -15406,9 +15675,31 @@ private:
                  ")' tests whether it does, '" + own + ".lock();' takes it");
       return;
     }
+    if (const auto *const before = llvm::find_if(
+            flow.guards,
+            [&](const HeldGuard &guard) {
+              return guard.object == *object && guard.lock == info->lock;
+            });
+        held.empty() && before != flow.guards.end()) {
+      report(member.getMemberLoc(), rule::LockHeld,
+             name + " is used without a lock on " + lock,
+             before->guard->getLocation(),
+             "'" + before->guard->getNameAsString() +
+                 "' locks the object that " + spell(member.getBase(), ast) +
+                 " was when it was made, and it may be another one now");
+      return;
+    }
     if (held.empty()) {
-      const std::string which =
+      std::string which =
           lock.empty() ? "mutex_" : lock.substr(1, lock.size() - 2);
+      if (!member.isImplicitAccess() &&
+          !llvm::isa<clang::CXXThisExpr>(
+              member.getBase()->IgnoreParenImpCasts()))
+        which = sourceText(clang::CharSourceRange::getTokenRange(
+                               member.getBase()->getSourceRange()),
+                           ast.getSourceManager(), ast.getLangOpts())
+                    .str() +
+                (member.isArrow() ? "->" : ".") + which;
       std::string advice;
       if (info->lock == nullptr && constUse(&member))
         advice = "a thread that has the object may ask while the constructor "
@@ -15506,7 +15797,7 @@ private:
       if (parameter->getType()->isLValueReferenceType() &&
           CxxKinds::guardClass(parameter->getType()))
         flow.guards.push_back({.guard = parameter->getCanonicalDecl(),
-                               .object = nullptr,
+                               .object = {},
                                .lock = info.lock,
                                .shared = CxxKinds::tableIs(parameter->getType(),
                                                            "guard(shared)")});
@@ -15593,10 +15884,9 @@ private:
       // Helpers take the guard: one held on the lock of the object the
       // helper is called on.
       const LockedClass &info = kinds.lockedClass(*call.method->getParent());
-      std::optional<const clang::VarDecl *> object =
-          call.object == nullptr
-              ? std::optional<const clang::VarDecl *>(nullptr)
-              : lockedObject(call.object);
+      const std::optional<LockedObject> object =
+          call.object == nullptr ? std::optional(LockedObject{})
+                                 : lockedObject(call.object);
       if (info.lock == nullptr || !object.has_value() ||
           llvm::none_of(
               heldOn(flow, *object, info.lock),
@@ -15612,7 +15902,7 @@ private:
       if (const LockedClass &info =
               kinds.lockedClass(*call.method->getParent());
           info.lock != nullptr)
-        if (const std::optional<const clang::VarDecl *> object =
+        if (const std::optional<LockedObject> object =
                 lockedObject(call.object);
             object.has_value() && !heldOn(flow, *object, info.lock).empty()) {
           llvm::SmallPtrSet<const clang::FunctionDecl *, 8> seen;
@@ -15629,7 +15919,7 @@ private:
     if (call.object != nullptr && call.method != nullptr &&
         call.method->getOverloadedOperator() == clang::OO_Call) {
       if (const clang::LambdaExpr *written = lambdaInPlace(call.object))
-        kinds.lambdaGuards[written] = flow.guards;
+        kinds.lambdaGuards[written] = inherited(flow, *written);
       else
         runsNamed(flow, call.object, expression);
     }
@@ -15637,7 +15927,7 @@ private:
       if (keeps(argument.parameter) || sends(argument.parameter))
         continue;
       if (const clang::LambdaExpr *written = lambdaInPlace(argument.expression))
-        kinds.lambdaGuards[written] = flow.guards;
+        kinds.lambdaGuards[written] = inherited(flow, *written);
       else
         runsNamed(flow, argument.expression, expression);
     }
@@ -16641,7 +16931,11 @@ private:
       type = type->getPointeeType();
     if (lambdaOf(callable) == nullptr && kinds.readsOnly(type))
       return {};
-    return reachOf(flow, callable, moved);
+    // (Nor what it holds as a `std::string_view`, which a list that it
+    // captured was given.)
+    Value reach = reachOf(flow, callable, moved);
+    llvm::erase_if(reach.loans, [](const Loan &loan) { return loan.reads; });
+    return reach;
   }
 
   /// RFC 0053 amendment 41: whether a class with a call operator that holds no
@@ -16858,11 +17152,21 @@ private:
         continue;
       }
       bool leads = true;
-      if (byReference || held->isPointerType()) {
+      const bool shares =
+          CxxKinds::shared(held->getAsCXXRecordDecl()) && CxxKinds::apart(held);
+      if (byReference || held->isPointerType() || shares) {
         bool named = false;
         const bool owns = CxxKinds::apart(held);
+        // (A copy of a shared pointer leads to what the pointer owns.)
+        const clang::Expr *from = given;
+        if (const auto *copy =
+                shares ? llvm::dyn_cast<clang::CXXConstructExpr>(strip(given))
+                       : nullptr;
+            copy != nullptr && copy->getNumArgs() == 1 &&
+            copy->getConstructor()->isCopyOrMoveConstructor())
+          from = copy->getArg(0)->IgnoreParenImpCasts();
         Value whole =
-            held->isPointerType() ? points(flow, given) : object(flow, given);
+            held->isPointerType() ? points(flow, from) : object(flow, from);
         if (owns)
           whole = whole.inside(true);
         // Amendment 94: (or only some of its members.)
@@ -16872,16 +17176,16 @@ private:
             changed.has_value()) {
           leads = named;
           for (const auto &[field, moves] : *changed) {
-            Value from = whole;
+            Value parts = whole;
             // (Not what views in the others point to.)
             if (!owns && !held->isPointerType() &&
                 !kinds.tracked(field->getType()))
-              llvm::erase_if(from.loans, [](const Loan &loan) {
+              llvm::erase_if(parts.loans, [](const Loan &loan) {
                 return loan.root.beyond && loan.depth != 0;
               });
             const Value part =
-                placed(from, {.root = {.kind = RootKind::Var, .field = field},
-                              .depth = 0});
+                placed(parts, {.root = {.kind = RootKind::Var, .field = field},
+                               .depth = 0});
             if (moves)
               reaches.push_back({.objects = part, .held = kept, .moves = true});
             else
@@ -16889,6 +17193,8 @@ private:
           }
         } else if (byReference) {
           objects.add(object(flow, given));
+        } else if (shares) {
+          objects.add(whole);
         }
       }
       // (A pointer that it only gives another object, and reads through:
@@ -16907,8 +17213,7 @@ private:
           tracked && byReference && storesOnly(lambda, *variable);
       if (tracked && !itself && leads &&
           (writes || held->isPointerType() ||
-           CxxKinds::anyCallable(variable->getType())) &&
-          !CxxKinds::shared(variable->getType()->getAsCXXRecordDecl()))
+           CxxKinds::anyCallable(variable->getType())))
         objects.add(byReference && onlyPolymorphic(held) ? known(flow, given)
                                                          : points(flow, given));
       objects.through.clear();
@@ -17619,6 +17924,15 @@ private:
               "let " +
                   by + " return what it finds");
       Value value;
+      // (What keeps a `std::string_view`, or a part of what it was given as
+      // `const`, changes nothing through it.)
+      const auto read = [&](clang::QualType type, Value from) {
+        if (onlyReads(type) || namesConst(type) ||
+            (!each.leaf.isNull() && onlyReads(each.leaf)))
+          for (Loan &loan : from.loans)
+            loan.reads = true;
+        return from;
+      };
       const auto add = [&](const Value &objects, clang::QualType type) {
         type = type.getNonReferenceType();
         if (kinds.tracked(type))
@@ -17632,12 +17946,13 @@ private:
         // of its own.)
         if (each.out && CxxKinds::anyCallable(from->getType()))
           continue;
-        if (from->getType()->isPointerType())
-          value.add(borrowOf(flow, *from));
-        else if (from->getType()->isReferenceType())
-          add(borrowOf(flow, *from), from->getType());
+        const clang::QualType type = from->getType();
+        if (type->isPointerType())
+          value.add(read(type, borrowOf(flow, *from)));
         else
-          add(at(*from), from->getType());
+          add(read(type,
+                   type->isReferenceType() ? borrowOf(flow, *from) : at(*from)),
+              type);
       }
       for (const clang::FieldDecl *member : each.members) {
         const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
@@ -17646,8 +17961,10 @@ private:
         Value self;
         self.add(
             {.root = {.kind = RootKind::This, .field = member}, .depth = 0});
-        add(self, member != nullptr ? member->getType()
-                                    : method->getFunctionObjectParameterType());
+        const clang::QualType type =
+            member != nullptr ? member->getType()
+                              : method->getFunctionObjectParameterType();
+        add(read(type, std::move(self)), type);
       }
       if (each.given)
         for (const clang::Expr *argument : given) {
@@ -17655,7 +17972,7 @@ private:
             Value inside = points(flow, argument);
             if (!each.leaf.isNull())
               ofElements(inside, argument->getType(), each.leaf);
-            value.add(inside);
+            value.add(read(argument->getType(), std::move(inside)));
           } else if (argument->isGLValue() &&
                      (each.leaf.isNull() ||
                       couldName(each.leaf, argument->getType()))) {
@@ -20266,10 +20583,18 @@ private:
           borrow.crossed || (borrow.end.why == End::Why::None &&
                              !kinds.refersToAliased(typeOf(*variable)) &&
                              inAliasedObject(borrow.loans, borrow.reference));
-    // RFC 0046, amendment 25: it may lock a `std::recursive_mutex` this
-    // thread holds, and change what it guards.
+    mayReenter(flow, at, by, nullptr);
+  }
+
+  /// RFC 0046, amendment 25: `by` may lock a `std::recursive_mutex` this
+  /// thread holds, and change what it guards. Amendment 55: or `taken` is a
+  /// guard on the lock of an object that has another name.
+  void mayReenter(Flow &flow, clang::SourceLocation at,
+                  const clang::NamedDecl *by, const HeldGuard *taken) {
     for (const HeldGuard &held : flow.guards)
       if (held.lock != nullptr &&
+          (taken == nullptr ||
+           (held.lock == taken->lock && !(held.object == taken->object))) &&
           CxxKinds::tableIs(held.lock->getType(), "reenters")) {
         Value guarded;
         guarded.loans.push_back(
@@ -21119,14 +21444,15 @@ private:
   /// the locals.
   void noteHeld(const Flow &flow) {
     for (const auto &[variable, borrow] : flow.borrows) {
+      const bool guard = CxxKinds::guardClass(typeOf(*variable));
       if (borrow.loans.empty() || !ownLocal(*variable) ||
-          !kinds.holdsErased(typeOf(*variable)))
+          (!guard && !kinds.holdsErased(typeOf(*variable))))
         continue;
       if (kinds.callees == nullptr)
         kinds.callees = std::make_shared<CalleeFacts>();
       Loans &held = kinds.callees->held[variable];
       for (const Loan &loan : borrow.loans)
-        if (!loan.root.beyond && loan.root.except == nullptr &&
+        if ((guard || !loan.root.beyond) && loan.root.except == nullptr &&
             !llvm::is_contained(held, loan))
           held.push_back(loan);
     }
@@ -21736,7 +22062,7 @@ private:
                                                       .end = {}};
         // RFC 0046 §6: the guards taken through it were on another object.
         llvm::erase_if(flow.guards, [&](const HeldGuard &held) {
-          return held.object == variable->getCanonicalDecl();
+          return held.object.variable == variable->getCanonicalDecl();
         });
         // What was moved out through it was another object's.
         unmove(flow, {variable->getCanonicalDecl(), nullptr});
@@ -21951,7 +22277,7 @@ private:
                 "what is returned points into " + nameOf(loan.root) +
                     ", and only a parameter is marked WEAVEC_LIFETIMEBOUND",
                 statement.getReturnLoc(),
-                "write [[clang::lifetimebound]] after the parameter list too");
+                "write WEAVEC_LIFETIMEBOUND after the parameter list too");
           return;
         }
         if (parameter == nullptr ||
@@ -22033,7 +22359,7 @@ private:
               "what is returned holds a borrow of " + held +
                   ", which its type " + typeName(type) + " does not show",
               statement.getReturnLoc(),
-              "write [[clang::lifetimebound]] after the parameter list of '" +
+              "write WEAVEC_LIFETIMEBOUND after the parameter list of '" +
                   function.getNameAsString() +
                   "', so that callers see that the result borrows from its "
                   "object; or give what is returned a copy of what it needs");
@@ -22173,7 +22499,11 @@ private:
             : kinds.borrowingMember(type);
     if (member == nullptr || member->getParent()->isLambda())
       return std::nullopt;
-    return besideNote(part, member->getType(), member->getNameAsString());
+    const std::string name = member->getParent()->getNameAsString();
+    return besideNote(part, member->getType(), member->getNameAsString()) +
+           "; or make both in a constructor, of a class that nothing copies "
+           "('" +
+           name + "(const " + name + " &) = delete;')";
   }
 
   /// An object of class `record` could borrow what the views in one of type
@@ -23478,8 +23808,9 @@ private:
                                 : std::string("'*this'")) +
                    " is left moved while the coroutine is suspended",
                where,
-               "moved here; assign to it before this ('x = {}', or move with "
-               "'std::exchange(x, {})'): what runs in between may use it");
+               "moved here; assign to it before this (" +
+                   filled(left != nullptr ? left->getNameAsString() : "*this") +
+                   "): what runs in between may use it");
       }
     const clang::Expr *given = nullptr;
     if (awaits != nullptr)
@@ -23857,7 +24188,9 @@ private:
                   automatic->getVarDecl()->getCanonicalDecl());
               found != flow.borrows.end()) {
             held = borrowOf(flow, *automatic->getVarDecl());
-            stale = found->second.end.used;
+            stale = found->second.end.used ||
+                    (CxxKinds::guardClass(type) &&
+                     found->second.end.why != End::Why::None);
           }
         } else if (temporary && !emptied(*temporary->getBindTemporaryExpr())) {
           held = points(flow, temporary->getBindTemporaryExpr());
@@ -23886,7 +24219,8 @@ private:
                     automatic->getVarDecl()->getCanonicalDecl());
                 found != flow.borrows.end() &&
                 found->second.end.why != End::Why::None &&
-                (found->second.end.used || kinds.usesAtEnd(type)) &&
+                (found->second.end.used || kinds.usesAtEnd(type) ||
+                 CxxKinds::guardClass(type)) &&
                 llvm::none_of(flow.moved, [&](const auto &moved) {
                   return moved.first.first == found->first;
                 }))
@@ -24013,9 +24347,8 @@ private:
       if (emit && reportedMoves.emplace(place, where.getRawEncoding()).second)
         report(at, rule::OwnerMoved,
                "'" + name + "' is left moved when the function returns", where,
-               "moved here; assign to it before returning ('x = {}', or "
-               "move with 'std::exchange(x, {})'), or take the object by "
-               "value or by rvalue reference");
+               "moved here; assign to it before returning (" + filled(name) +
+                   "), or take the object by value or by rvalue reference");
     }
   }
 

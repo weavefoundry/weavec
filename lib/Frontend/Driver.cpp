@@ -396,6 +396,7 @@ protected:
     if (safe) {
       // RFC 0047 §6: `#pragma weavec safe` (WEAVEC_SAFE_FILE).
       addSafeFilePragma(compiler, safe);
+      watchAnnotations(compiler);
       consumers.push_back(createSafeChecker(compiler, safe, unitSafe));
     }
     if (asanCompat)

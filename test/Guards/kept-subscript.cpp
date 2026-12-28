@@ -1,10 +1,12 @@
 // RFC 0048 amendment 24: `vars[name] = &p` keeps what `p` refers to, as a
 // member does, so a local that a caller lends for it is placed in typed memory:
 // what is written through the map afterwards never reaches another function's
-// frame.
+// frame. (What the map holds is read against the shadow, RFC 0056 amendment 74,
+// which tells that the local is gone.)
 // RUN: %weavec_cxx -std=c++20 -O2 -w -fweavec-safe %s -o %t
-// RUN: %t | FileCheck %s
-// CHECK: untouched
+// RUN: not --crash %t 2>&1 | FileCheck %s
+// CHECK: weavec: heap-use-after-free at {{.*}}kept-subscript.cpp:
+// CHECK-NOT: written
 #include <cstdio>
 #include <map>
 #include <string>

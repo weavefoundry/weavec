@@ -32,6 +32,8 @@ weavec_add_library(
           # RFC 0045: type-stable memory in fast safe units.
           GuardFast.cpp
           SafeCheck.cpp
+          # RFC 0041 amendment 41: names that are no annotation.
+          AnnotationNames.cpp
           # RFC 0051 §4: what a safe function may not assert.
           SafeHandlers.cpp
           SafeUndefined.cpp
@@ -63,6 +65,7 @@ weavec_add_library(
           SafeIterators.cpp
           SafeInherit.cpp
           SafePaths.cpp
+          SafePositions.cpp
           SafeRefills.cpp
           SafeSpelling.cpp
           SafeTags.cpp

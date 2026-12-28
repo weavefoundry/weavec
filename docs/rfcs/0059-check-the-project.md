@@ -337,8 +337,8 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
     errors for the wrong one name the attribute behind the macro
     ("'clang::annotate_type' attribute cannot be applied to a declaration").
     `weavec check` says where the annotation goes and how the declaration is
-    written then, with the edit in JSON. An error on a line that uses an
-    annotation in a file that reads no `weavec.h` says to include it. Test
+    written then, with the edit in JSON. (That a file reads no `weavec.h` is
+    now an error of its own: RFC 0041, amendment 41.) Test
     `test/Driver/check-misplaced.c`.
 15. **A program and its libraries (§6).** The units were compared within each
     target of the build, so a header and a source that disagree across a library

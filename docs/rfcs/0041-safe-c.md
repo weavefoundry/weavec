@@ -1312,6 +1312,15 @@ They override the body.
     `goto` may pass the statement), and so does an assignment inside an `if` or
     a loop. This is for C; C++ follows loans by the order in which they are
     made. Test `test/Safe/parameters-assigned.c`.
+41. **Names that are no annotation.** The parser took `char *WEAVEC_CSTR name`
+    for a declaration of `WEAVEC_CSTR`: it said "expected ')'", then that `name`
+    is not declared at each use, twenty errors for one name. A name that begins
+    with `WEAVEC_`, is neither a macro nor declared, and stands where an
+    annotation goes is one error of `bad-annotation` now. It says the annotation
+    that was meant, by the words that other tools use for it (`CSTR`, `NONNULL`,
+    `CONSUMES`) or by its spelling, or that `<weavec.h>` is not included. Every
+    such name of the file is listed, and the compile ends there. The rule holds
+    in files that are not safe too. Test `test/Safe/annotation-names.c`.
 
 ## Measured gates
 

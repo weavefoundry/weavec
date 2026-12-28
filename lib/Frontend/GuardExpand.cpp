@@ -328,6 +328,9 @@ static void removeDominated(llvm::Function &function,
       if (other == candidate || !available.test(other))
         continue;
       const Access &guard = accesses[candidates[other]];
+      // (What a released block passes says nothing of an access.)
+      if (guard.believed && !guard.pruned && !access.believed)
+        continue;
       if (guard.offset <= access.offset &&
           access.offset + static_cast<std::int64_t>(access.width) <=
               guard.offset + static_cast<std::int64_t>(guard.width))

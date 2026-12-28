@@ -809,7 +809,8 @@ enum {
    * block to its pool. */
   WeavecRtSiteTyped = 16,
   /* Section 10: verify mode's monitor of a believed access, which a released
-   * heap block passes (its pointer reaches memory of its type). */
+   * heap block passes (its pointer reaches memory of its type); and a pointer
+   * that is copied, not used (RFC 0056 amendment 74). */
   WeavecRtSiteBelieved = 32,
   /* RFC 0056 section 5: a found bound's conversion to a declared one
    * (`bounds-conversion`). */

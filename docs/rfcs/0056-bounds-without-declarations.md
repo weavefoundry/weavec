@@ -1496,6 +1496,44 @@ building it and from what S0 and the gates found. They override the body.
     are written without a lock, one of them mixed with the other, so that a
     half-written entry answers nobody; they are forgotten when an image is
     unloaded, whose layouts another may replace. The same call takes 10 ns.
+74. **Pointers that may stand where an array ends.** A fast unit believes a
+    pointer to a struct that it reads from memory (RFC 0048 §2.1): what was
+    stored there was compared. That holds for a member, a global and an element,
+    and not for what no declaration of the program describes: a local that a
+    lambda captured, a reference to a pointer, what a pointer to a pointer leads
+    to, the parts of a `std::pair`. Each holds what a local holds, which may be
+    the end of an array of structs, and `[&] { return end->name; }` read what
+    follows the array. If the array is a member of an object, what follows are
+    the object's other members, and no shadow tells.
+
+    A place is now asked what it is (`PointerPlaces`,
+    `lib/Frontend/SafePositions.cpp`). A member of the program's class, a
+    global, and an element of an array, of an owned block or of a container of
+    the library are *declared to be objects*: a pointer to a struct that is
+    stored there is null or points to one, and is compared where it is stored,
+    also where a function of the library stores it (`v.push_back(p)`,
+    `std::fill(first, last, p)`, `std::make_unique<T>(p)`, `T(p)` in a
+    constructor's initializer). Every other place may hold an end: a pointer
+    that is read from one is compared where it is used, by the shadow, or by a
+    question (section 2) if some class of the unit has an array of the struct as
+    a member; and where it is stored in a place of the first kind, passed or
+    returned. The table says `positions` of the library's classes that hold
+    pointers as a local does: `std::pair`, `std::tuple`, `std::optional`,
+    `std::variant`, `std::expected`, the maps (whose elements are pairs),
+    `std::reference_wrapper`, `std::atomic`, the futures, and `std::span`, which
+    may be made over one local.
+
+    The comparison of a pointer that is only copied asks where it points, not
+    whether what is there is alive: `items[i] = items[--n]` after
+    `free(items[i])` is right though the last item is the one that was freed,
+    and the pointer reaches the bytes of its own dead block alone (RFC 0058). In
+    a checked unit every access is compared with the shadow, and copies are not.
+
+    The type of an arrival is that of what the pointer is to. For `part =
+    &cases.back().text` it was also given to the object that the member is in,
+    whose bound was then asked with the member's type; it stops at the member
+    now. Tests: `test/Guards/array-ends.cpp`, `array-ends.c`,
+    `array-ends-held.cpp`.
 
 ## Measured gates
 

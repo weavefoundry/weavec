@@ -802,18 +802,28 @@ static void guardObject(ModuleContext &module, llvm::Instruction &at,
 }
 
 void guardReference(ModuleContext &module, llvm::CallInst &marker,
-                    llvm::Value *pointer, std::uint64_t bytes) {
-  llvm::Function &function = *marker.getFunction();
+                    llvm::Value *pointer, std::uint64_t bytes, bool orNull) {
+  const llvm::Function &function = *marker.getFunction();
   if (bytes == 0 || !fastCxxUnit(module) ||
       fastCodeOf(module, function) != FastCode::Safe ||
       module.isUnsafe(marker.getDebugLoc()) ||
       namedObject(pointer, bytes, module.layout) != nullptr)
     return;
+  llvm::Instruction *before = &marker;
+  if (orNull && !llvm::isa<llvm::GetElementPtrInst>(pointer)) {
+    if (llvm::isa<llvm::ConstantPointerNull>(pointer))
+      return;
+    llvm::IRBuilder<> builder(&marker);
+    before = llvm::SplitBlockAndInsertIfThen(builder.CreateIsNotNull(pointer),
+                                             marker.getIterator(),
+                                             /*Unreachable=*/false);
+  }
   const unsigned row =
       module.row(function, marker.getDebugLoc(), "reference", bytes,
                  LedgerRow::Outcome::Guarded, "reference");
   llvm::CallInst *guard = module.insertGuard(
-      &marker, pointer, bytes, llvm::Align(1), /*flags=*/0, nullptr, row);
+      before, pointer, bytes, llvm::Align(1),
+      orNull ? MarkerBelieved | MarkerKeep : 0, nullptr, row);
   guard->setDebugLoc(marker.getDebugLoc());
   guard->setMetadata(RefersMetadata, madeOf(module, bytes));
 }
@@ -948,6 +958,43 @@ static bool fromReference(const llvm::Value &pointer) {
   return load != nullptr && load->hasMetadata(llvm::LLVMContext::MD_align);
 }
 
+/// How many calls `std::get` of a tuple is made of, at most.
+constexpr unsigned DeepestAccessor = 6;
+
+bool heldReference(const ModuleContext &module, const llvm::Value &pointer) {
+  const llvm::Value *value = unspilled(&pointer);
+  for (unsigned depth = 0; depth < DeepestAccessor; ++depth) {
+    // (Clang says how the object is aligned where it loads a reference, and
+    // where it loads no pointer.)
+    if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
+      const auto *local = llvm::dyn_cast<llvm::AllocaInst>(
+          llvm::getUnderlyingObject(load->getPointerOperand()));
+      return load->hasMetadata(llvm::LLVMContext::MD_align) &&
+             (local == nullptr || local->getAllocatedType()->isStructTy());
+    }
+    const auto *call = llvm::dyn_cast<llvm::CallBase>(value);
+    const llvm::Function *callee =
+        call != nullptr ? call->getCalledFunction() : nullptr;
+    if (callee == nullptr || callee->isDeclaration())
+      return false;
+    if (const FastCode code = fastCodeOf(module, *callee);
+        code != FastCode::Library && code != FastCode::Trusted)
+      return false;
+    const llvm::Value *returned = nullptr;
+    for (const llvm::BasicBlock &block : *callee)
+      if (const auto *leave =
+              llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator())) {
+        if (returned != nullptr || leave->getReturnValue() == nullptr)
+          return false;
+        returned = leave->getReturnValue();
+      }
+    if (returned == nullptr)
+      return false;
+    value = unspilled(returned);
+  }
+  return false;
+}
+
 /// Whether `callee` does nothing with its parameter `index`, as the call of an
 /// object with no members does not with the object.
 static bool ignoresParameter(const llvm::Function *callee, unsigned index) {
@@ -1005,7 +1052,8 @@ static void guardGivenByLibrary(ModuleContext &module,
           !call->isByValArgument(index) &&
           namedObject(pointer, bytes, module.layout) == nullptr &&
           !believedAccess(module, function, pointer, bytes) &&
-          !fromReference(*pointer) && !ignoresParameter(callee, index))
+          !fromReference(*pointer) && !heldReference(module, *pointer) &&
+          !ignoresParameter(callee, index))
         guardObject(module, *call, pointer, bytes, call->getDebugLoc());
     }
   }

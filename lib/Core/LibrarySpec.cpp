@@ -1348,7 +1348,7 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "context" || clause == "alternatives" ||
                clause == "coroutine" || clause == "decays" ||
                clause == "heap" || clause == "indexes" ||
-               clause == "unhardened") {
+               clause == "unhardened" || clause == "positions") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);

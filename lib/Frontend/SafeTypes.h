@@ -16,6 +16,7 @@
 #define WEAVEC_LIB_FRONTEND_SAFETYPES_H
 
 #include "SafeCheckImpl.h"
+#include "SafePositions.h"
 #include "weavec/Frontend/SafeCheck.h"
 
 #include "clang/AST/Type.h"
@@ -291,6 +292,10 @@ public:
   void redo();
   /// The layouts of the unit's allocated types and globals.
   void collect();
+  /// RFC 0056 amendment 74: says of each pointer read where no declaration
+  /// says what it is whether the end of an array of its type may be inside an
+  /// object: once every type of the unit is known.
+  void findInside();
   /// The functions a walk the checker makes anyway found, marked after the
   /// rules (in place of a walk of `finish`'s own).
   std::vector<clang::FunctionDecl *> found;
@@ -320,6 +325,9 @@ public:
   /// RFC 0048 amendment 31: marks the address that `place`, `a[i]`, `*p` or
   /// `p->m`, takes its object from, which a reference is made to.
   void refer(clang::Expr &place);
+  /// RFC 0056 amendment 74: marks the pointer to a struct in `*slot`, or in
+  /// the place that `*slot` names, which is kept where it is believed.
+  void holds(clang::Stmt **slot);
   /// RFC 0045 amendment 31: `*slot` is `a[i]`, of a class of the library that
   /// holds an array and compares the index with nothing: it is made
   /// `a.get()[i]`, an index into an array whose bound is found. The element,
@@ -403,6 +411,7 @@ public:
   clang::ASTContext &ast;
   SafeUnit &unit;
   TypeLayouts layouts;
+  PointerPlaces places;
   /// RFC 0045 amendment 31: has a member function of a class template of the
   /// library made, which the program did not call.
   std::function<void(clang::CXXMethodDecl &, clang::SourceLocation)>
@@ -425,6 +434,8 @@ private:
   /// RFC 0056 §2: the index of an arrival's record (SafeUnit::arrivals),
   /// one for each layout and text.
   llvm::StringMap<std::uint64_t> arrivalIndex;
+  /// Amendment 74: the types of those that are read from such a place.
+  std::vector<std::pair<std::uint64_t, clang::QualType>> unsaid;
   /// The pointers already marked as arrivals.
   llvm::DenseSet<const clang::Expr *> arrived;
   /// The indexes of the links marked (SafeUnit::startedLinks).
@@ -452,6 +463,11 @@ private:
   /// code that holds it, and the builtin that tells the two apart.
   clang::Expr *unlessConstant(clang::Expr *plain, clang::Expr *arrival);
   clang::FunctionDecl *constantEvaluated = nullptr;
+  /// The number of the arrival of a pointer to `type` that `origin` holds;
+  /// none for a pointee with no layout.
+  std::optional<std::uint64_t> arrivalOf(clang::QualType type,
+                                         const clang::Expr &origin,
+                                         VoidAccess bytes = VoidAccess::None);
   /// The arrival's mark on `value`, a pointer `origin` holds; null for a
   /// pointee with no layout.
   clang::Expr *arrivalMark(clang::Expr *value, clang::QualType type,

@@ -132,6 +132,13 @@ void m19(struct obj *WEAVEC_SHARES o, int c) {
     o->refs++;
 // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: returning with no share of 'o' counted, and it is WEAVEC_SHARES [weavec-safe:owner-count]
 }
+// (The share goes to the caller with the result.)
+struct obj *WEAVEC_OWNED m19a(struct obj *WEAVEC_SHARES o) {
+  o->refs++;
+  // CHECK-DAG: [[@LINE+2]]:{{[0-9]+}}: error: returning with no share of 'o' counted, and it is WEAVEC_SHARES [weavec-safe:owner-count]
+  // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: note: the result is WEAVEC_OWNED, and takes the share that 'o->refs++;' counts: if that is the one for the caller, remove WEAVEC_SHARES
+  return o;
+}
 // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: WEAVEC_SHARES is for a pointer to a struct that counts its owners [weavec-safe:bad-annotation]
 void m20(int *WEAVEC_SHARES o) {
   *o = 1;

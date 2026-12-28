@@ -1459,7 +1459,7 @@ std::unique_ptr<Task> counting(int &count WEAVEC_LIFETIMEBOUND) {
 }
 ```
 
-A member function that makes the object from a part of its own, or from what its members refer to, says so of its object, with `[[clang::lifetimebound]]` after its parameters:
+A member function that makes the object from a part of its own, or from what its members refer to, says so of its object, with `WEAVEC_LIFETIMEBOUND` after its parameters:
 
 ```cpp accepted
 struct Task {
@@ -1473,7 +1473,7 @@ struct Count : Task {
 };
 struct Counter {
   int &count;
-  std::unique_ptr<Task> task() const [[clang::lifetimebound]] {
+  std::unique_ptr<Task> task() const WEAVEC_LIFETIMEBOUND {
     return std::make_unique<Count>(count);
   }
 };
@@ -2517,6 +2517,16 @@ int sum(const int *WEAVEC_COUNTED_BY(count) v, size_t n);
 
 ```c accepted
 int sum(const int *WEAVEC_COUNTED_BY(n) v, size_t n);
+```
+
+An annotation that `<weavec.h>` does not have is an error too, which says the one that was meant. So is one in a file that does not include the header:
+
+```c rejected
+size_t length(const char *WEAVEC_CSTR s);
+```
+
+```c accepted
+size_t length(const char *WEAVEC_NULL_TERMINATED s);
 ```
 
 Every declaration of a function gives it the same bounds.
@@ -5556,6 +5566,63 @@ public:
 ```
 
 The same goes for a lambda with a name, if the lock is held at each place where it is called or passed.
+
+### A lock behind a pointer
+
+What several threads own together is often a struct with its lock in a `std::shared_ptr`. Lock it where it is, and use its members by the same path.
+
+```cpp accepted
+class Queue {
+  struct Core {
+    std::mutex mutex;
+    std::vector<std::string> items;
+  };
+  std::shared_ptr<Core> core_ = std::make_shared<Core>();
+public:
+  void rename(const std::string &from, const std::string &to) {
+    const std::lock_guard lock(core_->mutex);
+    for (std::string &item : core_->items)
+      if (item == from)
+        item = to;
+  }
+};
+```
+
+A guard locks the object that the pointer had when the guard was made. After the pointer has another one, or none, nothing in it is locked, and the guard would unlock a mutex that may be gone. So the pointer keeps its object until the guard's scope ends.
+
+```cpp rejected
+class Settings {
+  struct Core {
+    std::mutex mutex;
+    std::vector<std::string> names;
+  };
+  std::unique_ptr<Core> core_ = std::make_unique<Core>();
+public:
+  void reset() {
+    const std::lock_guard lock(core_->mutex);
+    core_ = std::make_unique<Core>();
+    core_->names.push_back("default");
+  }
+};
+```
+
+```cpp accepted
+class Settings {
+  struct Core {
+    std::mutex mutex;
+    std::vector<std::string> names;
+  };
+  std::unique_ptr<Core> core_ = std::make_unique<Core>();
+public:
+  void reset() {
+    const std::lock_guard lock(core_->mutex);
+    core_->names.clear();
+    core_->names.push_back("default");
+  }
+};
+```
+
+An element that is found by an index needs a name first: `Shard &shard = *shards_[i];`, then `std::lock_guard lock(shard.mutex);`.
 
 ### At a `co_await`
 

@@ -174,7 +174,7 @@ void placed(Index index) { keep_place(index); } // expected-error {{the address 
 class Source {
 public:
   explicit Source(const Scope &scope) : scope_(scope) {}
-  std::unique_ptr<Evaluator> open() const [[clang::lifetimebound]];
+  std::unique_ptr<Evaluator> open() const WEAVEC_LIFETIMEBOUND;
 
 private:
   const Scope &scope_;
