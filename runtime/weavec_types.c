@@ -1173,6 +1173,35 @@ static struct Run unionIn(const struct __weavec_rt_layout *object,
   return found;
 }
 
+/* The array of `element`s in `object`, or in an element of one of its arrays,
+ * that `within` is one past the last of; an empty run if there is none. */
+static struct Run endingAt(const struct __weavec_rt_layout *object,
+                           uint64_t within,
+                           const struct __weavec_rt_layout *element) {
+  struct Run run = {within, within, 0};
+  uint32_t i;
+  for (i = 0; i < object->count; ++i) {
+    const struct __weavec_rt_part *part = &object->parts[i];
+    if (!partOf(part, element))
+      continue;
+    if (weavecRtPartInner(part) > 1) {
+      const uint64_t bytes = weavecRtPartInner(part) * element->size;
+      if (within < part->offset + bytes ||
+          (within - part->offset - bytes) % part->stride != 0 ||
+          (within - part->offset - bytes) / part->stride >= part->elements)
+        continue;
+      run.low = within - bytes;
+      return run;
+    }
+    if (part->stride != element->size || part->elements == 0 ||
+        within != part->offset + (uint64_t)part->elements * part->stride)
+      continue;
+    run.low = part->offset;
+    return run;
+  }
+  return run;
+}
+
 /* The run around `offset` in an object of `extent` bytes whose record is
  * `object` (null: no type), for elements of `element`: section 3's table.
  * An empty run at `offset` when no object of the type can be there. */
@@ -1276,6 +1305,20 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
     if (!partOf(part, element) || within < part->offset)
       continue;
     at = within - part->offset;
+    /* Amendment 70: a number that stands right after an array of its type:
+     * `&a->step` is that array's end, too, and nothing says which was meant. */
+    if ((part->flags & WeavecRtPartPointer) == 0 && plainScalar(element) &&
+        weavecRtPartInner(part) <= 1 &&
+        (part->stride == 0 ? at == 0
+                           : part->stride != size && at % part->stride == 0 &&
+                                 at / part->stride < part->elements)) {
+      const struct Run ending = endingAt(object, within, element);
+      if (ending.low != ending.high) {
+        run.low = start + ending.low;
+        run.high = start + within + size;
+        return run;
+      }
+    }
     if (part->stride == 0) {
       /* (Past the first object a lone scalar or pointer member is as
        * likely the data after a header: see below. A member that is a
@@ -1318,24 +1361,13 @@ static struct Run runIn(const struct __weavec_rt_layout *object,
       return run;
     }
   }
-  for (i = 0; i < object->count; ++i) {
-    const struct __weavec_rt_part *part = &object->parts[i];
-    if (partOf(part, element) && weavecRtPartInner(part) > 1) {
-      const uint64_t bytes = weavecRtPartInner(part) * size;
-      if (within < part->offset + bytes ||
-          (within - part->offset - bytes) % part->stride != 0 ||
-          (within - part->offset - bytes) / part->stride >= part->elements)
-        continue;
-      run.low = start + within - bytes;
+  {
+    const struct Run ending = endingAt(object, within, element);
+    if (ending.low != ending.high) {
+      run.low = start + ending.low;
       run.high = start + within;
       return run;
     }
-    if (!partOf(part, element) || part->stride != size || part->elements == 0 ||
-        within != part->offset + (uint64_t)part->elements * part->stride)
-      continue;
-    run.low = start + part->offset;
-    run.high = start + within;
-    return run;
   }
   /* A plain scalar views the bytes of a plain object, in whole
    * elements. */
@@ -1593,6 +1625,13 @@ findBounds(uintptr_t address, const struct __weavec_rt_layout *element,
   return bounds;
 }
 
+struct weavecRtPart weavecRtParts[WeavecRtPartCount];
+void weavecRtForgetParts(void) {
+  uint32_t i;
+  for (i = 0; i < WeavecRtPartCount; ++i)
+    __atomic_store_n(&weavecRtParts[i].mixed, 0, __ATOMIC_RELAXED);
+}
+
 struct __weavec_rt_bounds
 weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
                   struct __weavec_rt_question *question) {
@@ -1612,8 +1651,16 @@ weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
   /* Section 7: the block's type, for the short path's next answer. */
   if (wholeType != 0 && question != NULL)
     __atomic_store_n(&question->type, wholeType, __ATOMIC_RELAXED);
-  if (part != 0 && question != NULL)
+  if (part != 0 && question != NULL) {
     __atomic_store_n(&question->part, part, __ATOMIC_RELAXED);
+    if ((part & 0xFFFF) != 0) {
+      struct weavecRtPart *kept =
+          weavecRtPartFor(element, (uint32_t)(part >> 32));
+      __atomic_store_n(&kept->mixed, part ^ (uint64_t)(uintptr_t)element,
+                       __ATOMIC_RELAXED);
+      __atomic_store_n(&kept->part, part, __ATOMIC_RELAXED);
+    }
+  }
   /* (With the statistics on every question comes here; these are the ones
    * the short path answers without them.) */
   if (whole)

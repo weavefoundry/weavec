@@ -338,6 +338,10 @@ its structs that they lead to any type.
 
    One way is left: a pointer to the first member that is passed as a `void *`
    and converted to the whole. Test `test/Guards/changes-widened.c`.
+7. **The thread's word has no guard.** The passes put none on an access to the
+   word of held types (section 4), but did not know it through the intrinsic
+   that gives a thread its copy, so that each call that holds something tested
+   the shadow of the runtime's own memory twice.
 
 ## Gates
 

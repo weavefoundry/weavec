@@ -409,6 +409,16 @@ WEAVEC_RT_API void __weavec_rt_give(void *p, size_t size, unsigned how,
  * `operator delete`: the short paths stay off (its allocations are its
  * own). */
 extern int weavecRtForeign;
+/* weavec_host.c (RFC 0038 amendment 31): whether the program is one that
+ * weavec-cc did not link, whose calls to `free` the runtime takes; looks at the
+ * images loaded since the last time; and whether one of them has guarded code,
+ * whose accesses to the program's heap are not checked. */
+extern int weavecRtInHost;
+void weavecRtScanHost(void);
+int weavecRtHostIsGuarded(void);
+/* The function that the process's calls of `name` reach; null if there is
+ * none. */
+void *weavecRtProcessSymbol(const char *name);
 /* RFC 0055 section 3: a fast unit's `realloc` (D3): the old block's type
  * wins, from its type's pool; `type`, the site's, gives a null or untyped
  * block its type; `site` as `realloc_at`'s (a typed one returns the old
@@ -1207,6 +1217,24 @@ struct __weavec_rt_question {
 WEAVEC_RT_API struct __weavec_rt_bounds
 __weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
                   struct __weavec_rt_question *question);
+/* RFC 0056 amendment 73: the answers that were a part of one object, for every
+ * question: `question->part` is only the last of one that is asked at several
+ * offsets by turns. An entry's words are written apart, by any thread: `mixed`
+ * is the element's layout exclusive-or'ed with `part`, so that two halves of
+ * different entries answer nobody. */
+struct weavecRtPart {
+  uint64_t mixed;
+  uint64_t part;
+};
+#define WeavecRtPartCount 512U
+extern struct weavecRtPart weavecRtParts[WeavecRtPartCount];
+static inline struct weavecRtPart *
+weavecRtPartFor(const struct __weavec_rt_layout *element, uint32_t place) {
+  const uint64_t key = ((uint64_t)(uintptr_t)element >> 3) ^ place;
+  return &weavecRtParts[(key * UINT64_C(0x9E3779B97F4A7C15)) >> 55];
+}
+/* Forgets them: a layout may be another one's at its address (`dlclose`). */
+void weavecRtForgetParts(void);
 /* The general path (weavec_types.c): every row of section 3's table. */
 struct __weavec_rt_bounds
 weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
@@ -1249,7 +1277,9 @@ void weavecRtFailForeign(const char *function, uint64_t bytes,
 /* Section 3.1: the objects a unit defines that have no redzone (a string
  * literal, a constant the linker may merge, a global with a section): each
  * record is the object's address as an offset from the record, and its
- * size. */
+ * size; with WeavecRtExtentFar in the size, the offset is that of a pointer to
+ * the object, which another image may define (amendment 71). */
+#define WeavecRtExtentFar (UINT64_C(1) << 63)
 struct __weavec_rt_extent {
   int64_t address;
   uint64_t size;

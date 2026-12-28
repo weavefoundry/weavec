@@ -999,6 +999,23 @@ override the body.
     scan, and it is bounded (a few words per thread, for its lifetime).
     The test, and `sweep-leaves-program-signals`, now create their thread
     before they release the block.
+31. **Safe libraries in programs of other compilers.** A library built with
+    `-fweavec-safe` and used by a program that `weavec-cc` did not link (one of
+    gcc's, Python) gave it a typed block of the arena, and the program's `free`
+    is the C library's, which stopped at it. Where the process's `free` is the C
+    library's, the runtime now takes its place for the images that call it: when
+    it is loaded, and when a library was loaded since, it writes its own
+    functions into the slots of each image for `free`, `realloc`,
+    `reallocarray`, `malloc_usable_size` and `dlsym` (Linux, 64 bits). A block
+    of the arena is released there, and every other one is given to the C
+    library as before; a program with an allocator of its own is left alone,
+    since typed allocations go to that one. The calls that the C library makes
+    itself (`getline`, which makes a block larger) reach the same functions, as
+    they go through a slot too. The note that the program's allocator is not
+    WeaveC's is printed only where a library of the process checks its accesses
+    against the shadow, which such a program's blocks have none in: code that is
+    safe and fast does not read it. Code in `runtime/weavec_host.c`, test
+    `test/Guards/host-program.c`.
 
 ## Measured gates
 

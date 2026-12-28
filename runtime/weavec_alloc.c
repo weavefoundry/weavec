@@ -2373,6 +2373,8 @@ static int refillEntry(ThreadCache *self, size_t size,
 static __attribute__((noinline)) void *
 allocTypedSlow(size_t size, unsigned form, struct __weavec_rt_type *type) {
   ThreadCache *self = ownCache();
+  if (weavecRtInHost)
+    weavecRtScanHost();
   if (self != NULL && refillEntry(self, size, type)) {
     void *block = poolTake(size, form, type);
     if (block != NULL)
@@ -3690,9 +3692,19 @@ __weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
     if ((word & WeavecRtWordState) == WeavecRtLive && type != 0) {
       /* (The part of an object that the question's last answer was, at the
        * same offset of a block of the same type that is one object.) */
-      const uint64_t part = __atomic_load_n(&question->part, __ATOMIC_RELAXED);
+      uint64_t part = __atomic_load_n(&question->part, __ATOMIC_RELAXED);
       const uint64_t offset = address - ref.base;
       const struct __weavec_rt_layout *layout;
+      /* (Or one that any question's was, amendment 73.) */
+      if ((part & 0xFFFF) != 0 && offset <= 0xFFFF &&
+          part >> 32 != (((uint64_t)type << 16) | offset)) {
+        const struct weavecRtPart *kept =
+            weavecRtPartFor(element, (type << 16) | (uint32_t)offset);
+        const uint64_t other = __atomic_load_n(&kept->part, __ATOMIC_RELAXED);
+        if ((__atomic_load_n(&kept->mixed, __ATOMIC_RELAXED) ^ other) ==
+            (uint64_t)(uintptr_t)element)
+          part = other;
+      }
       if (offset <= 0xFFFF && part >> 32 == (((uint64_t)type << 16) | offset) &&
           (layout = weavecRtTypeLayout(type)) != NULL &&
           layout->size == weavecRtLiveSize(word)) {

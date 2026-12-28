@@ -21,6 +21,7 @@ add_library(
   weavec_alloc.c
   weavec_asan.c
   weavec_guard.c
+  weavec_host.c
   weavec_libc.c
   weavec_malloc.c
   weavec_report.c

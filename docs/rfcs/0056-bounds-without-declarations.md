@@ -1465,6 +1465,37 @@ building it and from what S0 and the gates found. They override the body.
     offset now, and the block's size gives the end. The machine's questions went
     from 35 million to 14 in `fib(32)`. Test
     `test/Guards/found-bounds-interpreter.c`.
+70. **A number after an array of its type.** In `struct { uint8_t registers[48];
+    uint8_t step; }`, `&s->step` is also where the array ends, and the records
+    gave it the bound of the array: `++*p` in a function that was given it
+    stopped. Nothing says which of the two was meant, so the bound holds both:
+    the pointer may use the member, and the elements before it. A pointer that
+    came there by stepping over the array may use the member too, and nothing
+    after it. Test `test/Guards/byte-after-array.c`.
+71. **Globals that another image may define.** The list of extents (amendment
+    52) holds the address of each global as an offset from the list. The loader
+    has no such relocation for a global that another image may define, and
+    refused a library built with `-fPIC` that has a class with virtual functions
+    or an inline variable: `unexpected reloc type`. Its entry is the offset of a
+    pointer to it now, which the loader fills, and says so in the top bit of the
+    size. A class's tables are not in the list any more: no program asks about
+    them. Test `test/Driver/shared-virtual.cpp`.
+72. **What the fixer takes for a string or a count.** A byte at a variable index
+    that is compared with 0 made `weavec fix --bounds=likely` write
+    `WEAVEC_NULL_TERMINATED`, also on `const uint8_t *colors`; now it does for
+    `char`, or where the comparison ends a loop. And the count may be the
+    parameter before the pointer: `int argc, char **argv` is
+    `WEAVEC_COUNTED_BY(argc)`, and not the largest constant index. Test
+    `test/Driver/safe-fix-evidence.c`.
+73. **Answers for every question.** A question keeps the last answer that was a
+    part of one object (section 7, amendment 69), and one that is asked at
+    several offsets by turns, `*pair(cpu, op)` for a function that returns a
+    pointer to one of the registers, went the long way each time: 300 ns in a
+    struct of 60 members. The process now keeps 512 more of these answers, by
+    the element's layout, the block's type and the offset. An entry's two words
+    are written without a lock, one of them mixed with the other, so that a
+    half-written entry answers nobody; they are forgotten when an image is
+    unloaded, whose layouts another may replace. The same call takes 10 ns.
 
 ## Measured gates
 

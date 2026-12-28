@@ -85,6 +85,10 @@ static bool hasExtent(const llvm::GlobalVariable &global,
   if (name.starts_with("llvm.") || name.starts_with("__weavec") ||
       name.starts_with("__llvm"))
     return false;
+  // (No program has a pointer into a class's tables that it asks about.)
+  if (name.starts_with("_ZTV") || name.starts_with("_ZTI") ||
+      name.starts_with("_ZTT") || name.starts_with("_ZTC"))
+    return false;
   // (The compiler's own metadata is not emitted, and a section the loader
   // reads, as Darwin's `__DATA,__objc_*`, is not the program's memory.)
   if (global.hasSection() && (global.getSection().contains("__objc") ||
@@ -118,8 +122,19 @@ static llvm::GlobalVariable *keepApart(ModuleContext &module,
   return apart;
 }
 
+/// RFC 0056 amendment 71: whether another image's definition may be the one
+/// that the process uses, so that the linker leaves the address of `global` to
+/// the loader, which has none that is relative to a place.
+static bool isPreemptible(const llvm::GlobalVariable &global,
+                          const llvm::Module &module) {
+  return !global.isDSOLocal() && !global.hasLocalLinkage() &&
+         module.getTargetTriple().isOSBinFormatELF();
+}
+
 /// §3.1: the unit's list of `{address, size}`, the address as an offset
-/// from its field, registered when the image is loaded.
+/// from its field, registered when the image is loaded. That of a global which
+/// another image may define is the offset of a pointer to it, and its size has
+/// the top bit.
 static void recordExtents(ModuleContext &module) {
   std::vector<llvm::GlobalVariable *> globals;
   for (llvm::GlobalVariable &global : module.module.globals())
@@ -138,10 +153,19 @@ static void recordExtents(ModuleContext &module) {
     const auto index = static_cast<unsigned>(records.size());
     const std::uint64_t size =
         module.layout.getTypeAllocSize(global->getValueType()).getFixedValue();
+    const bool far = isPreemptible(*global, module.module);
+    if (far) {
+      auto *pointer = new llvm::GlobalVariable(
+          module.module, module.ptr, /*isConstant=*/true,
+          llvm::GlobalValue::PrivateLinkage, global, "__weavec.extent");
+      global = pointer;
+    } else {
+      global = keepApart(module, *global);
+    }
     records.push_back(llvm::ConstantStruct::get(
-        recordType,
-        {module.relative(keepApart(module, *global), array, {0, index, 0}),
-         llvm::ConstantInt::get(module.i64, size)}));
+        recordType, {module.relative(global, array, {0, index, 0}),
+                     llvm::ConstantInt::get(
+                         module.i64, size | (std::uint64_t{far} << 63U))}));
   }
   array->setInitializer(llvm::ConstantArray::get(arrayType, records));
   llvm::Type *voidType = llvm::Type::getVoidTy(context);

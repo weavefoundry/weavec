@@ -106,7 +106,7 @@ The program and one of its libraries were built by different versions. Rebuild b
 weavec: note: the program's allocator is not WeaveC's (…): heap accesses are not checked; preload …/libweavec_rt.so.49 to check them
 ```
 
-On Linux, a program WeaveC did not link has loaded a library that it did, such as a Python extension module. Preload the runtime, as the note says, to check the heap too. `WEAVEC_RT_NOTES=0` silences it.
+On Linux, a program WeaveC did not link has loaded a guarded library that it did, such as a Python extension module. (A library of safe code gives no note: its checks do not depend on the program's heap.) Preload the runtime, as the note says, to check the heap too. `WEAVEC_RT_NOTES=0` silences it.
 
 ### The shadow memory could not be reserved
 

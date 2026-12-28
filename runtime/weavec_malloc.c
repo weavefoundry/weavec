@@ -108,7 +108,7 @@ static void *programs(const char *name, const void *own) {
 #else
   Dl_info mine;
   Dl_info where;
-  void *found = dlsym(RTLD_DEFAULT, name);
+  void *found = weavecRtProcessSymbol(name);
   if (found == NULL || found == own || dladdr(own, &mine) == 0 ||
       dladdr(found, &where) == 0 || where.dli_fbase == mine.dli_fbase ||
       (where.dli_fname != NULL && strstr(where.dli_fname, "/libc.so") != NULL))

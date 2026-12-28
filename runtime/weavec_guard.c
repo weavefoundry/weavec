@@ -633,6 +633,7 @@ void __weavec_rt_globals_unregister(const struct __weavec_rt_global *globals,
   (void)frames;
   (void)m;
   ++__weavec_rt_held.ended;
+  weavecRtForgetParts();
   weavecRtLock(&unitLock);
   for (i = 0; i < unitCount; ++i)
     if (units[i].globals == globals) {
@@ -728,6 +729,7 @@ void __weavec_rt_extents_unregister(const struct __weavec_rt_extent *extents,
                                     uint64_t n) {
   size_t i;
   (void)n;
+  weavecRtForgetParts();
   weavecRtLock(&unitLock);
   for (i = 0; i < extentListCount; ++i)
     if (extentLists[i].extents == extents) {
@@ -916,9 +918,12 @@ static const DefinedIndex *definedNow(void) {
   for (i = 0; i < extentListCount; ++i)
     for (j = 0; j < extentLists[i].n; ++j) {
       const struct __weavec_rt_extent *extent = &extentLists[i].extents[j];
-      index->entries[at].address =
+      uintptr_t address =
           (uintptr_t)((intptr_t)(uintptr_t)extent + (intptr_t)extent->address);
-      index->entries[at].size = extent->size;
+      if ((extent->size & WeavecRtExtentFar) != 0)
+        address = *(const uintptr_t *)address;
+      index->entries[at].address = address;
+      index->entries[at].size = extent->size & ~WeavecRtExtentFar;
       index->entries[at].global = NULL;
       ++at;
     }

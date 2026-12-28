@@ -2225,6 +2225,9 @@ __attribute__((constructor)) static void checkProcess(void) {
     if ((notes != NULL && strcmp(notes, "0") == 0) || found == NULL ||
         dladdr(found, &where) == 0 || where.dli_fbase == own.dli_fbase)
       return;
+    /* (Fast units ask nothing of the shadow of the program's heap.) */
+    if (!weavecRtHostIsGuarded())
+      return;
     /* A program that defines the allocator itself was told so when it was
      * linked. */
     if (dladdr((const void *)getauxval(AT_PHDR), &program) != 0 &&
