@@ -324,10 +324,8 @@ public:
   }
   bool VisitCallExpr(clang::CallExpr *call) {
     const clang::FunctionDecl *callee = call->getDirectCallee();
-    const auto *op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(call);
     const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
-    const bool object = op != nullptr && method != nullptr &&
-                        method->isImplicitObjectMemberFunction();
+    const bool object = objectArguments(*call) != 0;
     for (unsigned i = 0; i < call->getNumArgs(); ++i) {
       if (object && i == 0) {
         if (!method->isConst())
@@ -345,9 +343,9 @@ public:
   }
   bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr *call) {
     if (const clang::CXXMethodDecl *method = call->getMethodDecl();
-        method == nullptr || !method->isConst())
-      if (call->getImplicitObjectArgument() != nullptr)
-        add(call->getImplicitObjectArgument(), changed);
+        call->getImplicitObjectArgument() != nullptr &&
+        (method == nullptr || !method->isConst()))
+      add(call->getImplicitObjectArgument(), changed);
     return true;
   }
   bool VisitCXXConstructExpr(clang::CXXConstructExpr *made) {
@@ -780,7 +778,7 @@ private:
     return !value.isNull() && method.getNumParams() <= 2 &&
            llvm::any_of(
                method.parameters(), [&](const clang::ParmVarDecl *parameter) {
-                 return ast.hasSameUnqualifiedType(
+                 return clang::ASTContext::hasSameUnqualifiedType(
                      parameter->getType().getNonReferenceType(), value);
                });
   }
@@ -812,7 +810,7 @@ private:
     return {};
   }
 
-  void store(const clang::VarDecl &variable, Where where, State &state) const {
+  static void store(const clang::VarDecl &variable, Where where, State &state) {
     // What is named by the variable is not what it was.
     for (auto &[each, held] : state)
       if (llvm::is_contained(held.read, &variable))
@@ -1125,13 +1123,7 @@ private:
     }
     // (What a function is given by reference it may set.)
     const clang::FunctionDecl *callee = call.getDirectCallee();
-    const unsigned skipped =
-        llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-                llvm::isa_and_nonnull<clang::CXXMethodDecl>(callee) &&
-                llvm::cast<clang::CXXMethodDecl>(callee)
-                    ->isImplicitObjectMemberFunction()
-            ? 1
-            : 0;
+    const unsigned skipped = objectArguments(call);
     for (unsigned i = skipped; i < call.getNumArgs(); ++i) {
       const clang::QualType type =
           callee != nullptr && i - skipped < callee->getNumParams()
@@ -1242,7 +1234,7 @@ public:
 /// Whether a body calls something that gives an iterator.
 class Asks final : public clang::RecursiveASTVisitor<Asks> {
 public:
-  // NOLINTNEXTLINE(readability-identifier-naming)
+  // NOLINTNEXTLINE(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   bool VisitCallExpr(clang::CallExpr *call) {
     const auto *op = llvm::dyn_cast<clang::CXXOperatorCallExpr>(call);
     found |= op != nullptr && op->getDirectCallee() != nullptr &&

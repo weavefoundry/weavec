@@ -5408,12 +5408,7 @@ private:
         }
         for (unsigned i = 0; i < call->getNumArgs(); ++i)
           if (call->getArg(i) == child) {
-            const unsigned skip =
-                llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-                        callee != nullptr &&
-                        llvm::isa<clang::CXXMethodDecl>(callee)
-                    ? 1
-                    : 0;
+            const unsigned skip = objectArguments(*call);
             if (callee == nullptr || i < skip ||
                 i - skip >= callee->getNumParams())
               return true;

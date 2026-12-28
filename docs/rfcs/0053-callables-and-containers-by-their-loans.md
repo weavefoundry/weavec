@@ -2528,6 +2528,26 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      part or a polymorphic member is no borrow of `options`. Tests
      `test/Safe/cxx-hidden-pointers.cpp`, `cxx-constructors-that-keep.cpp`,
      `cxx-constructors-that-borrow.cpp`.
+173. **Operators with no implicit object.** A call of a member operator
+     (`object(a, b)`) has the object as its first argument, and the rules took
+     the rest to be the parameters' only where the operator has an implicit
+     object. C++23's `static operator()` and `static operator[]` have none, and
+     the call has the object all the same: each argument was taken for that of
+     the parameter before it, and the last for nobody's. `const auto &s =
+     pick(1, v); v.clear(); use(s);` was accepted, and so was a change of `v` in
+     a loop over `std::views::zip(std::views::iota(0), v)` with a library whose
+     adaptors are static, as libc++'s are. An operator with an explicit object
+     (`this Self &&self`) is the opposite: its object is a parameter. One
+     function says which it is, for every rule (`objectArguments`). (Test
+     `test/Safe/cxx-static-operators.cpp`.)
+174. **What a lambda made of its own.** A lambda may return a reference into
+     what it captured by copy (`[v] -> const std::string & { return v[0]; }`):
+     it is a part of the lambda, which its caller has, and a caller takes the
+     result to point into it. A capture with an initializer (`[v =
+     std::move(v)]`) is the same, but its variable is declared in the lambda,
+     and the function that returned a reference into it was told that it does
+     not outlive the function. It is accepted now. (Test
+     `test/Safe/cxx-lambda-returns-its-own.cpp`.)
 
 ## Measured gates
 

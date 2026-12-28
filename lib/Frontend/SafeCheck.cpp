@@ -92,6 +92,14 @@ using Origins = llvm::SmallPtrSet<const clang::NamedDecl *, 2>;
 
 } // namespace
 
+unsigned objectArguments(const clang::CallExpr &call) {
+  const auto *method =
+      llvm::isa<clang::CXXOperatorCallExpr>(call)
+          ? llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call.getDirectCallee())
+          : nullptr;
+  return method != nullptr && !method->isExplicitObjectMemberFunction() ? 1 : 0;
+}
+
 /// The one of `origins` that an error names: the first in the text, whatever
 /// their order in memory.
 static const clang::NamedDecl &firstOf(const Origins &origins) {
@@ -3476,10 +3484,7 @@ public:
       return true;
     if (cxx) {
       // A member operator's object is its first argument.
-      const unsigned skip = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-                                    llvm::isa<clang::CXXMethodDecl>(callee)
-                                ? 1
-                                : 0;
+      const unsigned skip = objectArguments(*call);
       llvm::SmallVector<const clang::Expr *, 8> arguments;
       for (unsigned i = skip; i < call->getNumArgs(); ++i)
         arguments.push_back(call->getArg(i));

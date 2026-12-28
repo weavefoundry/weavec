@@ -975,6 +975,10 @@ static constexpr auto HeapExpectations = std::to_array<Expectation>({
     {"valloc", "int", "ptr owned", ""},
     // RFC 0040 §5.5: releases with their sites.
     {"free", "none nullable releases", "void", "wrapper=free_at typed=give/0"},
+    {"free_sized", "none nullable releases, int", "void",
+     "wrapper=free_sized_at"},
+    {"free_aligned_sized", "none nullable releases, int, int", "void",
+     "wrapper=free_aligned_sized_at"},
     // RFC 0055 §3 (D3): a block keeps its type through `realloc`.
     {"realloc", "none nullable reallocs, int", "ptr owned",
      "wrapper=realloc_at typed=realloc_typed/0"},

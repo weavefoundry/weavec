@@ -188,6 +188,21 @@ void __weavec_rt_free_at(void *p, const struct __weavec_rt_site *site) {
                         __builtin_return_address(0), site);
 }
 
+void __weavec_rt_free_sized_at(void *p, size_t size,
+                               const struct __weavec_rt_site *site) {
+  if (programFree != NULL && !arenaBlock(p))
+    programFree(p);
+  else
+    weavecRtReleaseForm(p, WeavecRtFormMalloc, size,
+                        __builtin_return_address(0), site);
+}
+
+void __weavec_rt_free_aligned_sized_at(void *p, size_t alignment, size_t size,
+                                       const struct __weavec_rt_site *site) {
+  (void)alignment;
+  __weavec_rt_free_sized_at(p, size, site);
+}
+
 void *__weavec_rt_realloc_at(void *p, size_t size,
                              const struct __weavec_rt_site *site) {
   if (programRealloc != NULL && !arenaBlock(p))

@@ -2650,11 +2650,12 @@ private:
         if (call.method == nullptr)
           call.method = method;
       } else if (llvm::isa<clang::CXXOperatorCallExpr>(plain) &&
-                 method != nullptr &&
-                 method->isImplicitObjectMemberFunction() &&
-                 !arguments.empty()) {
-        call.method = method;
-        call.object = arguments.front();
+                 objectArguments(plain) != 0 && !arguments.empty()) {
+        // (A static one, C++23's, uses no object, and is called on one.)
+        if (method->isImplicitObjectMemberFunction()) {
+          call.method = method;
+          call.object = arguments.front();
+        }
         arguments = arguments.drop_front();
       }
     }
@@ -13049,11 +13050,7 @@ private:
           continue;
         }
         const clang::FunctionDecl *callee = call->getDirectCallee();
-        const unsigned shift =
-            llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-                    llvm::isa_and_nonnull<clang::CXXMethodDecl>(callee)
-                ? 1
-                : 0;
+        const unsigned shift = objectArguments(*call);
         for (unsigned i = 0; i < call->getNumArgs(); ++i)
           if (call->getArg(i)->IgnoreParens() == at) {
             const clang::ParmVarDecl *parameter =
@@ -22115,6 +22112,10 @@ private:
       if (!localRoot(loan.root) &&
           (owner == nullptr || loan.root.beyond || !soleOwner(*owner)))
         continue;
+      // (Amendment 174: what a lambda made of its own, `[v = make()]`, is a
+      // part of it, as a copy is: who calls it has it.)
+      if (owner != nullptr && owner->isInitCapture())
+        continue;
       // RFC 0052 §6: a value built from a borrow (a struct with a pointer
       // member, a list, an aliasing shared pointer, a range adaptor).
       const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
@@ -23203,7 +23204,7 @@ private:
                .depth = 1});
     }
     if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&enclosing());
-        method != nullptr && method->isInstance() &&
+        method != nullptr && method->isImplicitObjectMemberFunction() &&
         (!generator || !method->isConst() ||
          kinds.mutableOwners(ast.getCanonicalTagType(method->getParent())))) {
       shared.add(Loan{.root = {.kind = RootKind::This}, .depth = 0});

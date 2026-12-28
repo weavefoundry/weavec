@@ -964,6 +964,12 @@ override the body.
     inlined there, and the rest of the line is not rewritten. A frame whose
     module has symbols and no line table gets its function in both forms,
     and a module that is not on the machine is warned about once.
+18. **C23's sized releases.** `free_sized(p, n)` and `free_aligned_sized(p, a,
+    n)` have rows of the library table, as `free` has, and wrappers that take
+    the site of the call. A size that is not the block's is
+    `alloc-release-mismatch`, as a sized `operator delete`'s is. The wrappers
+    are the runtime's, so that a program which declares the functions itself may
+    call them where the C library has none. (Test `test/Guards/free-sized.c`.)
 
 ## Measured gates
 

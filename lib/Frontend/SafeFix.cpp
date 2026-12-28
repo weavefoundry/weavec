@@ -1220,10 +1220,9 @@ struct FixPlanner::Impl {
     }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(up)) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
-      const bool object = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-                          llvm::isa_and_nonnull<clang::CXXMethodDecl>(callee);
+
       llvm::SmallVector<const clang::Expr *, 6> arguments;
-      for (unsigned i = object ? 1 : 0; i < call->getNumArgs(); ++i)
+      for (unsigned i = objectArguments(*call); i < call->getNumArgs(); ++i)
         arguments.push_back(call->getArg(i));
       for (unsigned i = 0; callee != nullptr && i < arguments.size(); ++i)
         if (arguments[i] == top)

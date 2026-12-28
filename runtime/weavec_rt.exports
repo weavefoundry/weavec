@@ -52,7 +52,9 @@ __weavec_rt_frame_pop
 __weavec_rt_frame_push
 __weavec_rt_frame_shadow
 __weavec_rt_free
+__weavec_rt_free_aligned_sized_at
 __weavec_rt_free_at
+__weavec_rt_free_sized_at
 __weavec_rt_fscanf
 __weavec_rt_fstat
 __weavec_rt_fstatat

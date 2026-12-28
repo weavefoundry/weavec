@@ -43,6 +43,7 @@
 namespace clang {
 class ASTContext;
 class ASTNameGenerator;
+class CallExpr;
 class CXXRecordDecl;
 class Decl;
 class FieldDecl;
@@ -56,6 +57,12 @@ class Sema;
 } // namespace clang
 
 namespace weavec::frontend {
+
+/// How many arguments of `call` stand before those that its function's
+/// parameters name: the object of a member operator (`object(a, b)`), which
+/// the call has as its first, for a `static` one too (C++23). An explicit
+/// object is a parameter.
+[[nodiscard]] unsigned objectArguments(const clang::CallExpr &call);
 
 /// One annotation of a pointer type.
 struct TypeAnnotation {

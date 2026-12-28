@@ -472,10 +472,7 @@ public:
       libraryCall(*call, *callee);
       return true;
     }
-    const unsigned skip = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-                                  llvm::isa<clang::CXXMethodDecl>(callee)
-                              ? 1
-                              : 0;
+    const unsigned skip = objectArguments(*call);
     for (unsigned i = 0;
          i + skip < call->getNumArgs() && i < callee->getNumParams(); ++i) {
       given(callee->getParamDecl(i)->getType(), callee->getParamDecl(i),
@@ -2222,7 +2219,8 @@ private:
   [[nodiscard]] std::optional<SafeUnit::TextArgument>
   textOf(const clang::FunctionDecl &function) {
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
-    const bool member = method != nullptr && method->isInstance();
+    const bool member =
+        method != nullptr && method->isImplicitObjectMemberFunction();
     if (!(method != nullptr
               ? takesTexts(ast.getCanonicalTagType(method->getParent()))
               : llvm::any_of(function.parameters(),
@@ -2859,7 +2857,7 @@ private:
       return;
     FunctionBounds entry = bounds.tableOf(function);
     if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
-        method != nullptr && method->isInstance()) {
+        method != nullptr && method->isImplicitObjectMemberFunction()) {
       const auto shift = [](PointerBounds &given) {
         if (given.count >= 0)
           ++given.count;
@@ -3485,8 +3483,7 @@ public:
     // is done with it.)
     if (callee == nullptr || yields(*call))
       return true;
-    const bool member = llvm::isa<clang::CXXOperatorCallExpr>(call) &&
-                        llvm::isa<clang::CXXMethodDecl>(callee);
+    const bool member = objectArguments(*call) != 0;
     llvm::SaveAndRestore<const clang::Expr *> into(storedIn, nullptr);
     llvm::SaveAndRestore<bool> own(inOwn, false);
     // (A call within the initializer of a member that is made from it.)
@@ -3790,13 +3787,11 @@ private:
       const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
       const bool instance = method != nullptr && method->isInstance();
       const clang::Expr *object = nullptr;
-      unsigned first = 0;
-      if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call)) {
+      const unsigned first = objectArguments(*call);
+      if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call))
         object = member->getImplicitObjectArgument();
-      } else if (instance && llvm::isa<clang::CXXOperatorCallExpr>(call)) {
+      else if (instance && first != 0)
         object = call->getArg(0);
-        first = 1;
-      }
       const auto giveRest = [&](const clang::Expr *into) {
         for (unsigned i = first; i < call->getNumArgs(); ++i)
           if (call->getArg(i) != into)
@@ -4693,18 +4688,18 @@ private:
       return found;
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
     const bool instance = method != nullptr && method->isInstance();
-    const bool op = llvm::isa<clang::CXXOperatorCallExpr>(call);
+    const unsigned first = objectArguments(call);
     const clang::Expr *object = nullptr;
     if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call))
       object = member->getImplicitObjectArgument();
-    else if (instance && op)
+    else if (instance && first != 0)
       object = call.getArg(0);
     const auto from = [&](const clang::Expr &given) {
       return given.getType()->isPointerType()
                  ? valueOrigins(&given, depth + 1)
                  : objectOrigins(&given, depth + 1);
     };
-    const unsigned first = instance && op ? 1 : 0;
+
     const clang::FunctionDecl *definition = nullptr;
     if (!isLibrary(*callee) && callee->hasBody(definition) &&
         !definition->isDependentContext() &&

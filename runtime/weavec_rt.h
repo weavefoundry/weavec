@@ -1364,6 +1364,13 @@ int weavecRtDynamicLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size);
 /* RFC 0040 sections 5.5, 9: a guarded call's release, with its site. */
 WEAVEC_RT_API void __weavec_rt_free_at(void *p,
                                        const struct __weavec_rt_site *site);
+/* C23's: they work with a C library that has none, too. */
+WEAVEC_RT_API void
+__weavec_rt_free_sized_at(void *p, size_t size,
+                          const struct __weavec_rt_site *site);
+WEAVEC_RT_API void
+__weavec_rt_free_aligned_sized_at(void *p, size_t alignment, size_t size,
+                                  const struct __weavec_rt_site *site);
 WEAVEC_RT_API void *__weavec_rt_realloc_at(void *p, size_t size,
                                            const struct __weavec_rt_site *site);
 WEAVEC_RT_API void *
