@@ -1490,7 +1490,7 @@ void recordThreadReach(const clang::ASTContext &ast, ThreadFacts &facts,
           });
       const bool changes = change != each.uses.end();
       if (each.how == How::Settled && !changes &&
-          !variable->isExternallyVisible())
+          !global->first->isExternallyVisible())
         continue;
       if (started && (changes || each.how != How::Settled))
         continue; // (An error of this file.)
@@ -1498,7 +1498,7 @@ void recordThreadReach(const clang::ASTContext &ast, ThreadFacts &facts,
       use.message = usedText(*used, function->getName());
       use.place = placeOf(changes ? change->at->getExprLoc() : where);
       if (each.how == How::Settled && !changes)
-        use.global = variable->getName().str();
+        use.global = global->first->getName().str();
       reach.uses.push_back(std::move(use));
     }
   };

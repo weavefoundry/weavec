@@ -3257,3 +3257,15 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      asked, since the local gave up the borrow with the `const`; its callers
      then kept the result past a change of the table. The error and its fix are
      those of amendment 192. Test: `test/Safe/ownership-lent-const.c`.
+202. **A function that releases nothing** (§5; amendments 191, 194). `groups(ld,
+     f)`, where `f` is a file of `ld` and `groups` interns its text in a table
+     of `ld` by a function that is `WEAVEC_PRESERVES`: the two arguments
+     overlap, and that was `call-alias`, since `groups` names an owner of `ld`.
+     Naming one is not releasing it: a function of the file that releases no
+     block, by its body and those it runs, but tables of pointers in what a
+     function preserves, may be given both. And where a callee of the file does
+     release something, or may, because it calls a function of another file,
+     however deep, the note names that function, and `weavec fix` writes
+     `WEAVEC_PRESERVES` there and not `const` on the one in between. Tests:
+     `test/Safe/ownership-releases-nothing.c`,
+     `test/Driver/safe-fix-preserves-deep.c`.

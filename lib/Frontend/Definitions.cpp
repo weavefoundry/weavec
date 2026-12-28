@@ -1550,6 +1550,8 @@ static void checkThreadMembers(const std::vector<Records> &each,
   }
 }
 
+namespace {
+
 /// RFC 0067, amendment 30: what a block goes to that becomes a `void *`, from
 /// function to function, and what of that a thread takes.
 class ErasedMoves {
@@ -1584,6 +1586,8 @@ private:
   llvm::StringMap<const Recorded *> taken;
   llvm::StringMap<llvm::SmallVector<llvm::StringRef, 2>> moves;
 };
+
+} // namespace
 
 /// The blocks of types that are not safe to send, which go to a thread so.
 static void checkErased(const std::vector<Records> &each,

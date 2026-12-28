@@ -2308,8 +2308,8 @@ public:
         within.push_back(part);
       return false;
     };
-    for (std::size_t i = 0; i < within.size(); ++i) {
-      clang::QualType type = within[i];
+    while (!within.empty()) {
+      clang::QualType type = within.pop_back_val();
       while (const clang::ArrayType *array = ast.getAsArrayType(type))
         type = array->getElementType();
       if (type->isPointerType()) {
@@ -5367,9 +5367,9 @@ private:
       }
       // (RFC 0068 amendment 6: so is the place that an object of an aliased
       // class keeps of itself in the list that owns it.)
-      if (!placeInList(type) || !aliased(&record))
-        if (holds(type->getAsCXXRecordDecl()))
-          return true;
+      if ((!placeInList(type) || !aliased(&record)) &&
+          holds(type->getAsCXXRecordDecl()))
+        return true;
     }
     return false;
   }

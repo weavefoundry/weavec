@@ -18,6 +18,7 @@
 #include "SafeThreads.h"
 
 #include "SafeCheckImpl.h"
+#include "SafePaths.h"
 #include "SafeTypes.h"
 
 #include "clang/AST/ASTContext.h"
@@ -713,8 +714,13 @@ struct State {
   /// The last value that each local pointer was given.
   std::map<const clang::VarDecl *, const clang::Expr *> pointers;
   /// The variables that hold the result of a call that takes a lock or starts
-  /// a thread.
-  std::map<const clang::VarDecl *, const clang::CallExpr *> results;
+  /// a thread, or whether it is zero (`zero`; amendment 33).
+  struct Result {
+    const clang::CallExpr *call = nullptr;
+    bool zero = false;
+    bool operator==(const Result &) const = default;
+  };
+  std::map<const clang::VarDecl *, Result> results;
   /// The threads that the function started and has not joined, by their
   /// handles; `again`: the call started one before.
   struct Running {
@@ -1073,7 +1079,11 @@ private:
   void ask(const clang::Expr *e, const std::string &what) {
     if (!emit || report == nullptr || unit == nullptr)
       return;
-    if (const clang::DeclRefExpr *root = rootOf(e))
+    // (Once, though several paths come here.)
+    if (const clang::DeclRefExpr *root = rootOf(e);
+        root != nullptr && llvm::none_of(unit->alone, [&](const auto &each) {
+          return each.first == root;
+        }))
       unit->alone.emplace_back(root, what);
   }
 
@@ -1796,6 +1806,27 @@ void Threads::findResults(const clang::Stmt &statement) {
       findResults(*child);
 }
 
+/// The locals of `body` whose address is taken.
+static llvm::SmallPtrSet<const clang::VarDecl *, 8>
+addressedLocals(const clang::Stmt &body) {
+  llvm::SmallPtrSet<const clang::VarDecl *, 8> found;
+  llvm::SmallVector<const clang::Stmt *, 32> left = {&body};
+  while (!left.empty()) {
+    const clang::Stmt *at = left.pop_back_val();
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(at);
+        unary != nullptr && unary->getOpcode() == clang::UO_AddrOf)
+      if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(
+              unary->getSubExpr()->IgnoreParens()))
+        if (const auto *local =
+                llvm::dyn_cast<clang::VarDecl>(reference->getDecl()))
+          found.insert(local);
+    for (const clang::Stmt *child : at->children())
+      if (child != nullptr)
+        left.push_back(child);
+  }
+  return found;
+}
+
 void Threads::run() {
   if (!function.hasBody() || !concerned())
     return;
@@ -1832,18 +1863,41 @@ void Threads::run() {
   const auto known = facts.entries.find(function.getCanonicalDecl());
   mine = function.isMain() ||
          (known != facts.entries.end() && known->second.alone);
-  std::map<const clang::CFGBlock *, State> states;
-  std::deque<const clang::CFGBlock *> left = {&cfg->getEntry()};
-  states[&cfg->getEntry()] = entry();
-  const auto through = [&](const clang::CFGBlock *block) {
-    State state = states[block];
+  // Amendment 33: the paths that the function's flags and repeated tests tell
+  // apart, each with its state.
+  PathTests tests(
+      ast,
+      [addressed = addressedLocals(*body)](const clang::VarDecl *variable) {
+        return addressed.contains(variable);
+      },
+      [](const clang::Expr &e) {
+        const auto *call = llvm::dyn_cast<clang::CallExpr>(&e);
+        return call != nullptr && rowOf(*call).entry != nullptr &&
+               llvm::all_of(call->arguments(), [](const clang::Expr *each) {
+                 const clang::QualType type =
+                     each->IgnoreParenCasts()->getType();
+                 return type->isArithmeticType() ||
+                        (type->isPointerType() &&
+                         type->getPointeeType().isConstQualified());
+               });
+      });
+  using Way = std::pair<PathFacts, State>;
+  std::map<const clang::CFGBlock *, std::vector<Way>> states;
+  const PathTests *paths = nullptr;
+  const auto through = [&](const clang::CFGBlock *block, const Way &way) {
+    Way after = way;
     for (const clang::CFGElement &element : *block) {
-      if (const auto statement = element.getAs<clang::CFGStmt>())
-        transfer(state, statement->getStmt());
-      else if (const auto ends = element.getAs<clang::CFGLifetimeEnds>())
-        ended(state, *ends->getVarDecl(), ends->getTriggerStmt());
+      if (const auto statement = element.getAs<clang::CFGStmt>()) {
+        transfer(after.second, statement->getStmt());
+        if (paths != nullptr)
+          paths->change(after.first, *statement->getStmt());
+      } else if (const auto ends = element.getAs<clang::CFGLifetimeEnds>()) {
+        ended(after.second, *ends->getVarDecl(), ends->getTriggerStmt());
+        if (paths != nullptr)
+          paths->forget(after.first, ends->getVarDecl());
+      }
     }
-    return state;
+    return after;
   };
   const auto onward = [&](const clang::CFGBlock *block, State state,
                           unsigned edge) {
@@ -1863,35 +1917,77 @@ void Threads::run() {
         }
     return state;
   };
-  for (unsigned step = 0; !left.empty() && step < 20000; ++step) {
-    const clang::CFGBlock *block = left.front();
-    left.pop_front();
-    const State after = through(block);
-    unsigned edge = 0;
-    for (const clang::CFGBlock::AdjacentBlock &next : block->succs()) {
-      const unsigned at = edge++;
-      if (next.getReachableBlock() == nullptr)
-        continue;
-      const bool first = !states.contains(next);
-      if (meet(states[next], onward(block, after, at), first) &&
-          !llvm::is_contained(left, next.getReachableBlock()))
-        left.push_back(next);
+  // Whether the states of all paths were found, with no more of them in a block
+  // than can be looked at one by one.
+  const auto solve = [&] {
+    constexpr std::size_t Most = 24;
+    states.clear();
+    states[&cfg->getEntry()] = {{PathFacts(), entry()}};
+    std::deque<std::pair<const clang::CFGBlock *, std::size_t>> left = {
+        {&cfg->getEntry(), 0}};
+    for (unsigned step = 0; !left.empty(); ++step) {
+      if (step == 20000)
+        return paths == nullptr;
+      const auto [block, index] = left.front();
+      left.pop_front();
+      const Way after = through(block, states[block][index]);
+      unsigned edge = 0;
+      for (const clang::CFGBlock::AdjacentBlock &next : block->succs()) {
+        const unsigned at = edge++;
+        if (next.getReachableBlock() == nullptr)
+          continue;
+        PathFacts known = after.first;
+        const clang::Expr *condition =
+            block->succ_size() == 2 ? block->getLastCondition() : nullptr;
+        if (paths != nullptr && condition != nullptr &&
+            !paths->decide(known, *condition, at == 0))
+          continue;
+        if (paths != nullptr)
+          paths->prune(known, *next);
+        std::vector<Way> &ways = states[next];
+        auto same = llvm::find_if(
+            ways, [&](const Way &each) { return each.first == known; });
+        const bool first = same == ways.end();
+        if (first) {
+          if (ways.size() == Most)
+            return false;
+          same = ways.insert(same, {known, State()});
+        }
+        const std::pair<const clang::CFGBlock *, std::size_t> to = {
+            next.getReachableBlock(),
+            static_cast<std::size_t>(same - ways.begin())};
+        if (meet(same->second, onward(block, after.second, at), first) &&
+            !llvm::is_contained(left, to))
+          left.push_back(to);
+      }
+    }
+    return true;
+  };
+  if (tests.find(*cfg))
+    paths = &tests;
+  if (!solve()) {
+    if (!tests.onlyFlags() || !solve()) {
+      paths = nullptr;
+      solve();
     }
   }
   emit = true;
   for (const clang::CFGBlock *block : llvm::reverse(*cfg)) {
-    if (!states.contains(block))
+    const auto found = states.find(block);
+    if (found == states.end())
       continue;
-    State after = through(block);
-    if (block->hasNoReturnElement() ||
-        !llvm::is_contained(block->succs(), &cfg->getExit()))
-      continue;
-    if (llvm::none_of(*block, [](const clang::CFGElement &element) {
-          const auto statement = element.getAs<clang::CFGStmt>();
-          return statement &&
-                 llvm::isa<clang::ReturnStmt>(statement->getStmt());
-        }))
-      leave(after, function.getBody()->getEndLoc());
+    for (const Way &way : found->second) {
+      State after = through(block, way).second;
+      if (block->hasNoReturnElement() ||
+          !llvm::is_contained(block->succs(), &cfg->getExit()))
+        continue;
+      if (llvm::none_of(*block, [](const clang::CFGElement &element) {
+            const auto statement = element.getAs<clang::CFGStmt>();
+            return statement &&
+                   llvm::isa<clang::ReturnStmt>(statement->getStmt());
+          }))
+        leave(after, function.getBody()->getEndLoc());
+    }
   }
   if (exits && report == nullptr)
     facts.leaves[function.getCanonicalDecl()].takes = std::move(*exits);
@@ -2922,10 +3018,30 @@ void Threads::assigned(State &state, const clang::VarDecl &variable,
   if (behind && isLocal(&variable))
     state.behind[&variable] = *behind;
   state.results.erase(&variable);
+  // (`int started = pthread_create(…) == 0;`)
+  bool zero = false;
+  if (value != nullptr && variable.getType()->isIntegralOrEnumerationType()) {
+    const clang::Expr *from = strip(value);
+    while (true) {
+      const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(from);
+      const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(from);
+      if (negated != nullptr && negated->getOpcode() == clang::UO_LNot) {
+        from = strip(negated->getSubExpr());
+        zero = !zero;
+      } else if (binary != nullptr && binary->isEqualityOp() &&
+                 constant(binary->getRHS()) == 0) {
+        from = strip(binary->getLHS());
+        zero = zero != (binary->getOpcode() == clang::BO_EQ);
+      } else {
+        break;
+      }
+    }
+    result = llvm::dyn_cast<clang::CallExpr>(from);
+  }
   if (result != nullptr && isLocal(&variable))
     if (const core::LibraryMatch row = rowOf(*result);
         row.entry != nullptr && (row.entry->spawn || row.entry->thread))
-      state.results[&variable] = result;
+      state.results[&variable] = {.call = result, .zero = zero};
 }
 
 /// `L = R`, where L is no variable.
@@ -4006,7 +4122,10 @@ void Threads::compareParts(const clang::CallExpr &call, unsigned index,
       if (std::optional<SafeUnit::LentPart> part = partIn(*field))
         parts.parts.push_back(std::move(*part));
 
-  if (!parts.parts.empty())
+  if (!parts.parts.empty() &&
+      llvm::none_of(unit->lent, [&](const SafeUnit::Lent &each) {
+        return each.call == &call && each.index == index;
+      }))
     unit->lent.push_back({.call = &call, .index = index, .parts = parts});
 }
 
@@ -4885,8 +5004,10 @@ void Threads::refine(State &state, const clang::Stmt *condition,
   if (call == nullptr)
     if (const clang::VarDecl *variable = variableOf(tested))
       if (const auto found = state.results.find(variable);
-          found != state.results.end())
-        call = found->second;
+          found != state.results.end()) {
+        call = found->second.call;
+        zero = *zero != found->second.zero;
+      }
   if (call == nullptr)
     return;
   for (auto it = state.held.begin(); it != state.held.end();) {

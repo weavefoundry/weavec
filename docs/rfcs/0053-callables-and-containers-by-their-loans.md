@@ -2333,6 +2333,16 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      number: 34 s for one file of the trial, of 600 lines. They look into each
      class once now (0.8 s, of which 0.6 s are Clang's). Test:
      `test/Safe/cxx-graph-of-types.cpp`.
+153. **Members that the class joins, by their parts** (amendment 144). A
+     constructor that makes two members from one argument joined them, whatever
+     parts it gave them: `Parser(Document &d) : source_(d.source),
+     names_(d.names)` made a change of `names_` end what was read of `source_`,
+     two members of `d` that are apart. So was what a view in `d` names, which
+     is not in `d` (amendment 143). They are joined now if one is a part of the
+     other, or if the other could change more than itself. And a call that is
+     given a member (`change(doc_)`) did not ask what the class joins, so that a
+     view of `source_` lived on where `doc_` is the document that it is of. It
+     ends. Test: `test/Safe/cxx-members-from-one.cpp`.
 
 ## Measured gates
 

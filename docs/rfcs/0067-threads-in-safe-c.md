@@ -681,6 +681,15 @@ following: two holes, then code that is correct and was rejected.
     owned" by a place of `arg`, for which nothing had said that the lock was the
     one of `pool`. The unlock now ends, and the lock gives, the places of what
     `arg` points to as well. Test: `test/Safe/threads-relocked-argument.c`.
+33. **Paths that a flag tells apart** (§5). A thread whose start may fail is
+    joined under a flag: `int started = pthread_create(…) == 0; … if (started)
+    pthread_join(…);`, or `started = true;` where the call gave 0. The paths met
+    after the first test, and the struct was lent on both. A local holds the
+    call's answer, or whether it was 0, and the paths that the flags and the
+    repeated tests of a function tell apart are followed one by one, as
+    ownership does (RFC 0043 amendment 123): at most 24 for a block, and joined
+    as before where there are more. The same goes for a lock that is given back
+    and taken again under one test. Test: `test/Safe/threads-by-flags.c`.
 
 ## Measured gates
 

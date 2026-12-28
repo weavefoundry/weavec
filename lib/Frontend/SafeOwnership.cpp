@@ -8410,6 +8410,14 @@ private:
         if (!wanted && outlastsTables(held))
           wanted = preservesWant(*call, changing.front());
       }
+      const clang::CallExpr *within = releasedWithin(*call);
+      if (within != nullptr && !wanted && outlastsTables(held))
+        if (const std::optional<unsigned> index = changingArgument(*within))
+          wanted = preservesWant(*within, *index,
+                                 cat(" ('", calleeName(*call), "' calls it)",
+                                     held->isPointerType()
+                                         ? aliasedHint(held->getPointeeType())
+                                         : std::string()));
       const clang::QualType through =
           changing.size() == 1 ? parameterType(*call, changing.front())
                                : clang::QualType();
@@ -8441,6 +8449,16 @@ private:
         note = cat("it may point into a table of pointers, which '",
                    calleeName(*call), "' may move: take '", name,
                    "' again after the call");
+      else if (within != nullptr)
+        note =
+            cat("'", calleeName(*call), "' calls '", calleeName(*within),
+                "', which is in another file and may release it: take '", name,
+                "' again after the call, or declare the parameter of '",
+                calleeName(*within),
+                "' WEAVEC_PRESERVES if that releases none of what it is "
+                "given",
+                held->isPointerType() ? aliasedHint(held->getPointeeType())
+                                      : std::string());
       else
         note = cat("take '", name,
                    "' again after the call, or declare the parameter ",
@@ -16684,7 +16702,7 @@ private:
   /// What to do where `call` may change, through argument `i`, the owners that
   /// argument `j` is below.
   [[nodiscard]] std::string aliasNote(const clang::CallExpr &call, unsigned i,
-                                      unsigned j) const {
+                                      unsigned j) {
     const clang::QualType given = givenAs(call, j);
     return overlapNote(call, i, j) +
            (given->isPointerType() ? aliasedHint(given->getPointeeType()) : "");
@@ -16750,7 +16768,13 @@ private:
   }
 
   [[nodiscard]] std::string overlapNote(const clang::CallExpr &call, unsigned i,
-                                        unsigned j) const {
+                                        unsigned j) {
+    if (const clang::CallExpr *within = releasedWithin(call))
+      return cat("'", calleeName(call), "' calls '", calleeName(*within),
+                 "', which is in another file and may release it: if that "
+                 "releases none of what it is given, declare its parameter "
+                 "WEAVEC_PRESERVES; if not, pass only the pointer the callee "
+                 "changes");
     const clang::Expr *changed = call.getArg(i);
     const clang::Expr *other = call.getArg(j);
     const std::string callee = calleeName(call);
@@ -17073,7 +17097,8 @@ private:
   /// Amendment 194: whether the callee, whose body the unit has, names no
   /// owner through argument `index`, and releases no block that this points
   /// to, or that is below it, by the types of what it releases: whatever else
-  /// leads there, it stays.
+  /// leads there, it stays. (One that releases nothing at all, but tables of
+  /// pointers, may name one: amendment 202.)
   [[nodiscard]] bool releasesNoneOf(const clang::CallExpr &call,
                                     unsigned index) {
     const clang::FunctionDecl *definition = definitionOf(call);
@@ -17092,17 +17117,59 @@ private:
     };
     std::ignore = touchedBy(*definition, index);
     const auto touched = summaries.touchedWithin.find({definition, index});
-    if (touched == summaries.touchedWithin.end() ||
-        llvm::any_of(touched->second, namesOwner))
+    if (touched == summaries.touchedWithin.end())
+      return false;
+    const bool named = llvm::any_of(touched->second, namesOwner);
+    if (named && !types.empty())
       return false;
     const clang::QualType pointee = pointeeGiven(call.getArg(index));
     std::set<const clang::Type *> below;
-    if (releases.any || releases.tables || pointee.isNull() ||
-        !pointee->isRecordType() || !ownedUnder(pointee, below))
+    if (releases.any || (releases.tables && !types.empty()) ||
+        pointee.isNull() || !pointee->isRecordType() ||
+        !ownedUnder(pointee, below) ||
+        (releases.tables && llvm::any_of(below, [](const clang::Type *each) {
+           return each->isPointerType();
+         })))
       return false;
     below.insert(pointee.getCanonicalType().getUnqualifiedType().getTypePtr());
+    if (named && !changesNoneOf(call, below))
+      return false;
     return llvm::none_of(below, [&](const clang::Type *each) {
       return mayBeWithin(clang::QualType(each, 0), types);
+    });
+  }
+
+  /// Amendment 202: `call` stores to no owner in an object of one of `types`,
+  /// whatever leads there, by the types of what its function changes.
+  [[nodiscard]] bool changesNoneOf(const clang::CallExpr &call,
+                                   const std::set<const clang::Type *> &types) {
+    const OwnerChanges &changes = changesOf(call);
+    if (changes.all || changes.assigns)
+      return false;
+    const auto apart = [&](clang::QualType changed) {
+      std::set<const clang::Type *> objects;
+      if (!ownedUnder(changed, objects))
+        return false;
+      objects.insert(ast.getBaseElementType(changed)
+                         .getCanonicalType()
+                         .getUnqualifiedType()
+                         .getTypePtr());
+      return llvm::none_of(objects, [&](const clang::Type *each) {
+        return owns(clang::QualType(each, 0)) && types.contains(each);
+      });
+    };
+    return llvm::all_of(changes.parameters, [&](const auto &each) {
+      if (each.first >= call.getNumArgs())
+        return false;
+      return llvm::all_of(each.second, [&](const clang::FieldDecl *member) {
+        if (member != nullptr)
+          return apart(ast.getCanonicalTagType(member->getParent())) ||
+                 (!types.contains(ast.getCanonicalTagType(member->getParent())
+                                      .getTypePtr()) &&
+                  apart(member->getType()));
+        const clang::QualType given = pointeeGiven(call.getArg(each.first));
+        return !given.isNull() && apart(given);
+      });
     });
   }
 
@@ -20785,6 +20852,20 @@ private:
           aliased = true;
           break;
         }
+        std::optional<Want> wanted = takeOutWant(call, static_cast<unsigned>(i),
+                                                 static_cast<unsigned>(j));
+        if (const clang::CallExpr *within =
+                wanted ? nullptr : releasedWithin(call))
+          if (const std::optional<unsigned> index = changingArgument(*within)) {
+            const clang::QualType given =
+                givenAs(call, static_cast<unsigned>(j));
+            wanted =
+                preservesWant(*within, *index,
+                              cat(" ('", calleeName(call), "' calls it)",
+                                  given->isPointerType()
+                                      ? aliasedHint(given->getPointeeType())
+                                      : std::string()));
+          }
         error(
             other->getExprLoc(), rule::CallAlias,
             "'" + text(other) + "' and '" + text(changed) + "' overlap, and '" +
@@ -20792,8 +20873,7 @@ private:
                 std::to_string(i + 1),
             {},
             aliasNote(call, static_cast<unsigned>(i), static_cast<unsigned>(j)),
-            takeOutWant(call, static_cast<unsigned>(i),
-                        static_cast<unsigned>(j)));
+            std::move(wanted));
         aliased = true;
         break;
       }
@@ -24893,11 +24973,50 @@ private:
     }
   }
 
+  /// Amendment 202: the call of a function that another file defines, for which
+  /// `call`, of one that this file does, is taken to release what it is given;
+  /// null if the body does so itself.
+  [[nodiscard]] const clang::CallExpr *
+  releasedWithin(const clang::CallExpr &call) {
+    if (rowOf(call).entry != nullptr || definitionOf(call) == nullptr)
+      return nullptr;
+    const Releases &releases = releasesOf(call);
+    const auto *within =
+        releases.inner != nullptr
+            ? releases.inner
+            : llvm::dyn_cast_or_null<clang::CallExpr>(releases.why);
+    return (releases.any || releases.unseen) && within != nullptr &&
+                   within->getDirectCallee() != nullptr &&
+                   rowOf(*within).entry == nullptr &&
+                   definitionOf(*within) == nullptr
+               ? within
+               : nullptr;
+  }
+
+  /// The one argument of `call` through which it may change owners.
+  [[nodiscard]] std::optional<unsigned>
+  changingArgument(const clang::CallExpr &call) const {
+    std::optional<unsigned> changing;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const clang::QualType type = parameterType(call, i);
+      if (type.isNull() || !type->isPointerType() ||
+          type->getPointeeType().isConstQualified() ||
+          !ownsAt(type->getPointeeType()))
+        continue;
+      if (changing)
+        return std::nullopt;
+      changing = i;
+    }
+    return changing;
+  }
+
   /// RFC 0066 §4: `wanted`, for a pointer that ended at `call`, a call of a
   /// function that another file defines: its declaration says that it preserves
   /// what `index` owns, if that file shows it.
-  [[nodiscard]] std::optional<Want> preservesWant(const clang::CallExpr &call,
-                                                  unsigned index) const {
+  /// (`hint`: what else may be done.)
+  [[nodiscard]] std::optional<Want>
+  preservesWant(const clang::CallExpr &call, unsigned index,
+                const std::string &hint = {}) const {
     const clang::FunctionDecl *callee = call.getDirectCallee();
     if (fixes == nullptr || !emit || callee == nullptr ||
         rowOf(call).entry != nullptr || definitionOf(call) != nullptr ||
@@ -24913,7 +25032,7 @@ private:
     wanted.declaration = parameter;
     wanted.rests = {fixes->factOf("preserves", *parameter)};
     wanted.description =
-        cat(" if '", callee->getName().str(), "' releases nothing of it");
+        cat(" if '", callee->getName().str(), "' releases nothing of it", hint);
     return wanted;
   }
 

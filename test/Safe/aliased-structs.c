@@ -140,4 +140,4 @@ void once(struct env *a) {
 }
 
 // NOTE: error: 'a' and 'h' overlap, and 'bump' may change owners through argument 1 [weavec-safe:call-alias]
-// NOTE: note: pass only the pointer the callee changes, or, if 'bump' changes no owner through argument 1, make that parameter 'const'; or, if other objects keep pointers to one, as in a collected heap or a tree, declare 'struct WEAVEC_ALIASED obj': no call ends a pointer to one then, and it reads zeros once the object was released
+// NOTE: note: choice: declare it 'struct heap *WEAVEC_PRESERVES h' if 'collect' releases nothing of it ('bump' calls it); or, if other objects keep pointers to one, as in a collected heap or a tree, declare 'struct WEAVEC_ALIASED obj': no call ends a pointer to one then, and it reads zeros once the object was released

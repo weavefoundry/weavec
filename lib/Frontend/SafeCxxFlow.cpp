@@ -1675,7 +1675,7 @@ private:
   /// objects may hold views of themselves (`holdsPinned`). No view of an object
   /// of another class is stored in the object (`pointsIntoItself`), and no
   /// caller gives a local that holds one (`partOfItself`).
-  [[nodiscard]] bool holdsNoneOfItself(const Root &root) {
+  [[nodiscard]] static bool holdsNoneOfItself(const Root &root) {
     const auto *parameter =
         llvm::dyn_cast_or_null<clang::ParmVarDecl>(root.variable());
     if (parameter == nullptr || !CxxKinds::pointerLike(parameter->getType()))
@@ -4013,19 +4013,7 @@ private:
           (only && !only(*variable)) ||
           (ends == Ends::Iterators && plainReference(variable->getType())))
         continue;
-      Loans of = borrow.loans;
-      if (change)
-        for (const Loan &loan : borrow.loans)
-          if (loan.root.beyond && (loan.root.kind == RootKind::This ||
-                                   loan.root.variable() != nullptr))
-            for (Loan through : joinedIn(loan.root.field)) {
-              through.root.kind = loan.root.kind;
-              through.root.base = loan.root.base;
-              if (loan.depth > 1)
-                through.depth =
-                    std::min(through.depth + loan.depth - 1, Loan::Deepest);
-              of.push_back(through);
-            }
+      const Loans of = change ? withJoined(borrow.loans) : borrow.loans;
       for (const Loan &loan : of) {
         if ((ofOwn && isApartFromViews(loan, typeOf(*variable))) ||
             (why == End::Why::Runs && lentWith(loan, *variable)) ||
@@ -4685,10 +4673,23 @@ private:
             all.emplace_back(into, loan);
             continue;
           }
-          // (`Session(Reader &r) : reader_(r), first_(r.line())`.)
+          // (`Session(Reader &r) : reader_(r), first_(r.line())`; not
+          // `text_(d.text), names_(d.names)`, two parts of one; nor what a
+          // view in an object names, beside the object, which changes nothing
+          // but itself: amendment 143.)
+          const auto changesOnlyItself = [&](const clang::FieldDecl &member) {
+            const clang::QualType type = member.getType().getNonReferenceType();
+            return !type->isPointerType() && !type->isIncompleteType() &&
+                   !kinds.holdsErased(type) && !kinds.writesThrough(type);
+          };
           for (const auto &[other, given] : facts->joined)
             if (other != into && given.depth == 0 &&
                 given.root.variable() == loan.root.variable() &&
+                (given.root.field == nullptr || loan.root.field == nullptr ||
+                 given.root.field == loan.root.field) &&
+                !given.root.elsewhere(loan.root) &&
+                !(loan.root.beyond && !given.root.beyond &&
+                  changesOnlyItself(*other)) &&
                 (loan.depth != 0 || loan.root.field != nullptr)) {
               Loan through = loan;
               through.root = {
@@ -4704,6 +4705,24 @@ private:
       if (into == field)
         loans.push_back(loan);
     return loans;
+  }
+
+  /// `loans`, and what those of a member that the class joins with another are
+  /// of besides.
+  [[nodiscard]] Loans withJoined(const Loans &loans) {
+    Loans all = loans;
+    for (const Loan &loan : loans)
+      if (loan.root.beyond &&
+          (loan.root.kind == RootKind::This || loan.root.variable() != nullptr))
+        for (Loan through : joinedIn(loan.root.field)) {
+          through.root.kind = loan.root.kind;
+          through.root.base = loan.root.base;
+          if (loan.depth > 1)
+            through.depth =
+                std::min(through.depth + loan.depth - 1, Loan::Deepest);
+          all.push_back(through);
+        }
+    return all;
   }
 
   /// Amendment 91: a function of the program may store a view it is given in
@@ -8303,7 +8322,7 @@ private:
            // (Nor of an object that is only made.)
            (loan.root.kind == RootKind::This && intoParameter(nullptr) &&
             llvm::isa<clang::CXXConstructorDecl>(&function))) &&
-          (into.isNull() || kinds.keepsViews(into))) {
+          (into.isNull() || CxxKinds::keepsViews(into))) {
         error(at, rule::Escape,
               where + " would keep a borrow of " + nameOf(loan.root) +
                   ", which the same object owns and callers do not see kept",
@@ -18778,13 +18797,15 @@ private:
           [&](const clang::VarDecl &variable) {
             const auto held = flow.borrows.find(&variable);
             return held == flow.borrows.end() ||
-                   !llvm::all_of(held->second.loans, [&](const Loan &theirs) {
-                     return llvm::all_of(objects.loans, [&](const Loan &mine) {
-                       return !theirs.root.overlaps(mine.root) ||
-                              leavesMember(call, argument.parameter, place,
-                                           mine, theirs);
-                     });
-                   });
+                   !llvm::all_of(
+                       withJoined(held->second.loans), [&](const Loan &theirs) {
+                         return llvm::all_of(
+                             objects.loans, [&](const Loan &mine) {
+                               return !theirs.root.overlaps(mine.root) ||
+                                      leavesMember(call, argument.parameter,
+                                                   place, mine, theirs);
+                             });
+                       });
           },
           change == Change::Elements ? clang::QualType() : place);
     }
