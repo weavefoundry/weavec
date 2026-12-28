@@ -3263,6 +3263,37 @@ private:
                bounds, write);
   }
 
+  /// RFC 0048 §2.1: whether `value` is a reference parameter or `this`, or what
+  /// typed memory gave: an object of its type.
+  bool holdsObject(const llvm::Value *value) {
+    if (!shadowless(module) || !module.options.safe->cxx)
+      return false;
+    llvm::APInt offset(64, 0);
+    const llvm::Value *root = value->stripAndAccumulateConstantOffsets(
+        module.layout, offset, /*AllowNonInbounds=*/true);
+    return offset.isZero() &&
+           (referents.contains(root) || (!rooted(root) && typedPointer(root)));
+  }
+
+  /// The same where the bound of what `value` points to was found, for another
+  /// access, and the pointer is no position.
+  bool holdsFound(const llvm::Value *value) {
+    if (!shadowless(module) || !module.options.safe->cxx || !fromFound(value) ||
+        stepped(value) || !typedPointer(value))
+      return false;
+    llvm::SmallVector<const llvm::Value *, 8> work{value};
+    llvm::SmallPtrSet<const llvm::Value *, 8> seen{value};
+    while (!work.empty()) {
+      const llvm::Value *next = work.pop_back_val();
+      if (foundRoots.contains(next) && positionLeaf(next))
+        return false;
+      for (const llvm::Value *each : derivedFrom(next))
+        if (seen.insert(each).second)
+          work.push_back(each);
+    }
+    return true;
+  }
+
   /// RFC 0042 §6: `value`, about to be stored, passed or returned where a
   /// pointer to `bytes` bytes is declared, covers them or is null
   /// (`bounds-conversion`); a value without bounds here is checked against
@@ -3287,14 +3318,8 @@ private:
     // RFC 0048 §2.1: a reference parameter or `this` is an object of its
     // type, as is what typed memory gave (a pointer loaded or a project
     // function's result), converted to a pointer to it.
-    if (shadowless(module) && module.options.safe->cxx) {
-      llvm::APInt offset(64, 0);
-      const llvm::Value *root = value->stripAndAccumulateConstantOffsets(
-          module.layout, offset, /*AllowNonInbounds=*/true);
-      if (offset.isZero() &&
-          (referents.contains(root) || (!rooted(root) && typedPointer(root))))
-        return;
-    }
+    if (holdsObject(value))
+      return;
     if (!rooted(value)) {
       llvm::IRBuilder<> builder(&before);
       builder.SetCurrentDebugLocation(before.getDebugLoc());
@@ -4742,6 +4767,11 @@ private:
     const bool guard = ModuleContext::markerOf(marker) == MarkerGuard;
     if (inLarge.contains(&marker) && !module.verify())
       return;
+    if (marker.hasMetadata(RefersMetadata) &&
+        (holdsObject(pointer) || holdsFound(pointer))) {
+      removeMarker(marker, *flags, *row);
+      return;
+    }
     // (RFC 0056: a pointer whose bound is found is believed where it would
     // be with no found bound.)
     if ((!rooted(pointer) || fromFound(pointer)) && typedAccess(marker)) {

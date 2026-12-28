@@ -136,6 +136,10 @@ inline constexpr llvm::StringLiteral KeepsMetadata = "weavec.keeps";
 /// RFC 0074 §3: a library call whose result, a reference, is guarded where it
 /// is made, with its bytes; and that guard.
 inline constexpr llvm::StringLiteral MadeMetadata = "weavec.made";
+/// RFC 0048 amendment 31: on the guard of an object that a reference is made
+/// to (RefersMarker), with its bytes: what the function already knows of the
+/// object removes it.
+inline constexpr llvm::StringLiteral RefersMetadata = "weavec.refers";
 /// Marks the local in which a caller passes the bounds it holds (RFC 0056
 /// amendment 69): no pointer of the program is to it.
 inline constexpr llvm::StringLiteral HeldMetadata = "weavec.held";
@@ -825,6 +829,10 @@ void guardMadeViews(ModuleContext &module, llvm::Function &function);
 /// RFC 0074 §4: in a safe C++ function, the runtime is asked whether a node is
 /// where an iterator of a list, a map or a set is read through.
 void askNodes(ModuleContext &module, llvm::Function &function);
+/// RFC 0048 amendment 31: guards the object of `bytes` that `pointer`, the
+/// operand of the mark `marker`, says a reference is made to.
+void guardReference(ModuleContext &module, llvm::CallInst &marker,
+                    llvm::Value *pointer, std::uint64_t bytes);
 /// RFC 0045, amendment 29: and whether a container has the element that a
 /// member function needs, where the library does not ask.
 void askElements(ModuleContext &module, llvm::Function &function);

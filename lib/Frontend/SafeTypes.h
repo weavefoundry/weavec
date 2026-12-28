@@ -317,6 +317,14 @@ public:
   /// Amendment 49: marks `*slot`, a pointer, as one that may be a position
   /// where it goes.
   void position(clang::Stmt **slot);
+  /// RFC 0048 amendment 31: marks the address that `place`, `a[i]`, `*p` or
+  /// `p->m`, takes its object from, which a reference is made to.
+  void refer(clang::Expr &place);
+  /// RFC 0045 amendment 31: `*slot` is `a[i]`, of a class of the library that
+  /// holds an array and compares the index with nothing: it is made
+  /// `a.get()[i]`, an index into an array whose bound is found. The element,
+  /// or null.
+  clang::ArraySubscriptExpr *element(clang::Stmt **slot);
   /// Amendment 29: marks `*slot`, an array converted to a pointer, as one
   /// object of `bytes`.
   void extent(clang::Stmt **slot, std::uint64_t bytes);
@@ -395,6 +403,10 @@ public:
   clang::ASTContext &ast;
   SafeUnit &unit;
   TypeLayouts layouts;
+  /// RFC 0045 amendment 31: has a member function of a class template of the
+  /// library made, which the program did not call.
+  std::function<void(clang::CXXMethodDecl &, clang::SourceLocation)>
+      instantiate;
   /// §2.2: asks for a class's vtable, and so its type information, in the
   /// unit (Sema's `MarkVTableUsed`), while the unit is parsed.
   std::function<void(const clang::CXXRecordDecl &, clang::SourceLocation)>

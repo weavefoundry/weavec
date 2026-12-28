@@ -1,12 +1,14 @@
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t
-// RUN: not --crash %t 0 2>&1 | FileCheck %s
-// RUN: not --crash %t 1 2>&1 | FileCheck %s
+// RUN: not --crash %t 0 2>&1 | FileCheck %s --check-prefix=MADE
+// RUN: not --crash %t 1 2>&1 | FileCheck %s --check-prefix=MADE
 // RUN: not --crash %t 2 2>&1 | FileCheck %s
 // RUN: %t 0 a b c d e | FileCheck --check-prefix=FINE %s
 
 // RFC 0048, amendment 27: an element of an array in a large object, whose
 // address a null pointer's fault may not cover, is checked for null.
 // CHECK: weavec: null-dereference at {{.*}}member-array-null.cpp:{{.*}}: read of 8 bytes at 0x{{50[0-9a-f]+}}
+// (A reference is made only to an object: amendment 31.)
+// MADE: weavec: null-dereference at {{.*}}member-array-null.cpp:{{.*}}: read of 32768 bytes at 0x0
 // FINE: 0
 
 #include <cstdio>

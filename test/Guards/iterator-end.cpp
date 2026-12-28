@@ -11,14 +11,16 @@
 // RUN: not --crash %t erased 2>&1 | FileCheck %s
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -fweavec-safe-checks=full %s -o %t.full
 // RUN: %t.full | FileCheck %s --check-prefix=FINE
-// RUN: not --crash %t.full list 2>&1 | FileCheck %s
-// RUN: not --crash %t.full map 2>&1 | FileCheck %s
-// RUN: not --crash %t.full local 2>&1 | FileCheck %s
+// RUN: not --crash %t.full list 2>&1 | FileCheck %s --check-prefix=FULL
+// RUN: not --crash %t.full map 2>&1 | FileCheck %s --check-prefix=FULL
+// RUN: not --crash %t.full local 2>&1 | FileCheck %s --check-prefix=FULL
 // RUN: %weavec_cxx -std=c++20 -O0 -fweavec-safe %s -o %t.debug
 // RUN: %t.debug | FileCheck %s --check-prefix=FINE
-// RUN: not --crash %t.debug map 2>&1 | FileCheck %s
+// RUN: not --crash %t.debug map 2>&1 | FileCheck %s --check-prefix=FULL
 //
 // CHECK: weavec: iterator-end at {{.*}}iterator-end.cpp:{{[0-9]+(:[0-9]+)?}}: an iterator at the end of its container is read through (at 0x{{[0-9a-f]+}})
+// (The place may be in the library, whose code asks in a checked build.)
+// FULL: weavec: iterator-end at {{.*}}: an iterator at the end of its container is read through
 // FINE: 74
 #include <cstdio>
 #include <cstring>

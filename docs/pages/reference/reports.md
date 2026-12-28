@@ -236,7 +236,7 @@ Safe code gave a thread, or a function that it called while a thread ran, a part
 weavec: null-dereference at null.c:2:34: read of 4 bytes at 0x4
 ```
 
-The access is through a null pointer. The address is the offset of the field, so `0x4` here is the second `int` of a struct. Anything in the lowest 64 KiB is reported this way.
+The access is through a null pointer. The address is the offset of the field, so `0x4` here is the second `int` of a struct. Anything in the lowest 64 KiB is reported this way, and so is any element of an array that is a null pointer.
 
 ### `bad-cast`
 

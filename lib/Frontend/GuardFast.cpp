@@ -519,6 +519,10 @@ static std::uint64_t believedBytes(const ModuleContext &module,
     return 0;
   const SafeUnit &safe = *module.options.safe;
   const llvm::StringRef name = callee->getName();
+  // (RFC 0045 amendment 31: what safe code asks for is given to it only.)
+  if (safe.elementAsks.contains(name.split(TrustedSuffix).first) &&
+      fastCodeOf(module, *call->getFunction()) == FastCode::Library)
+    return 0;
   // A safe or trusted function's reference result; a reference the unit's
   // other code returns is trusted to be one (Y-A1).
   if (!(fastCodeOf(module, *callee) == FastCode::Safe ||
@@ -797,6 +801,23 @@ static void guardObject(ModuleContext &module, llvm::Instruction &at,
   guard(builder.CreateConstGEP1_64(module.i8, pointer, bytes - End), End);
 }
 
+void guardReference(ModuleContext &module, llvm::CallInst &marker,
+                    llvm::Value *pointer, std::uint64_t bytes) {
+  llvm::Function &function = *marker.getFunction();
+  if (bytes == 0 || !fastCxxUnit(module) ||
+      fastCodeOf(module, function) != FastCode::Safe ||
+      module.isUnsafe(marker.getDebugLoc()) ||
+      namedObject(pointer, bytes, module.layout) != nullptr)
+    return;
+  const unsigned row =
+      module.row(function, marker.getDebugLoc(), "reference", bytes,
+                 LedgerRow::Outcome::Guarded, "reference");
+  llvm::CallInst *guard = module.insertGuard(
+      &marker, pointer, bytes, llvm::Align(1), /*flags=*/0, nullptr, row);
+  guard->setDebugLoc(marker.getDebugLoc());
+  guard->setMetadata(RefersMetadata, madeOf(module, bytes));
+}
+
 void askNodes(ModuleContext &module, llvm::Function &function) {
   if (module.options.safe == nullptr ||
       (module.options.safe->nodeReads.empty() &&
@@ -878,7 +899,8 @@ void askElements(ModuleContext &module, llvm::Function &function) {
           type, builder.CreateConstGEP1_64(module.i8, object, at));
     };
     llvm::Value *none = nullptr;
-    if (ask->shape == SafeUnit::ElementAsk::Shape::Ring) {
+    using Shape = SafeUnit::ElementAsk::Shape;
+    if (ask->shape == Shape::Ring) {
       none = builder.CreateICmpEQ(word(0, module.ptr), object);
     } else {
       constexpr std::uint64_t Word = 8;
@@ -887,7 +909,15 @@ void askElements(ModuleContext &module, llvm::Function &function) {
             builder.CreateShl(word(at, module.i64), 3),
             builder.CreateZExt(word(at + Word, module.i32), module.i64));
       };
-      llvm::Value *size = builder.CreateSub(bits(2 * Word), bits(0));
+      llvm::Value *size = nullptr;
+      if (ask->shape == Shape::Bits)
+        size = builder.CreateSub(bits(2 * Word), bits(0));
+      else if (ask->shape == Shape::CountedBits)
+        size = word(Word, module.i64);
+      else
+        size = builder.CreateUDiv(
+            builder.CreateSub(word(Word, module.i64), word(0, module.i64)),
+            llvm::ConstantInt::get(module.i64, ask->element));
       none = ask->indexed
                  ? builder.CreateICmpUGE(
                        builder.CreateZExtOrTrunc(call->getArgOperand(first + 1),

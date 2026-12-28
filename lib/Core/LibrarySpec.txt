@@ -315,6 +315,11 @@
 #   context (RFC 0053, amendment 120): an object that the library makes for
 #   one call of the program: what it holds is the library's, its members
 #   return a copy of that, and it keeps nothing of what it is given beside.
+#   elements(...) (RFC 0045, amendment 31): the member function that gives the
+#   array of which operator[] gives an element, at any index: safe code
+#   compares the index with the bound of the array.
+#   function NAME : counts (amendment 31): the block that it makes holds the
+#   counts of a shared pointer beside the elements of an array.
 #   coroutine (RFC 0073): a handle of a coroutine, which nothing keeps from
 #   being used after the coroutine has ended: safe code may keep one, and
 #   neither resumes nor destroys what it is of.
@@ -2112,12 +2117,22 @@ class std::unordered_multiset : starts(begin, cbegin), ends(end, cend), searches
 # library's hardening: libstdc++'s list, and its `std::vector<bool>`.
 class std::list : nonempty(front, back, pop_front, pop_back);
 class std::vector : nonempty(front, back, pop_back), indexes;
+# (Amendment 31: libc++'s, before its version 20.)
+class std::valarray : indexes;
 # RFC 0045, amendment 30: what no library's hardening checks, so that its code
 # keeps its guards: the number of a bucket, and the parts of a `valarray`.
 class std::unordered_map : unchecked(begin, end, cbegin, cend, bucket_size);
 class std::unordered_multimap : unchecked(begin, end, cbegin, cend, bucket_size);
 class std::unordered_set : unchecked(begin, end, cbegin, cend, bucket_size);
 class std::unordered_multiset : unchecked(begin, end, cbegin, cend, bucket_size);
+# Amendment 31: an element of the array that `get` gives, at any index.
+class std::unique_ptr : elements(get), unchecked(operator[]);
+class std::shared_ptr : elements(get), unchecked(operator[]);
+class std::__shared_ptr_access : unchecked(operator[]);
+function std::make_shared : counts;
+function std::make_shared_for_overwrite : counts;
+function std::allocate_shared : counts;
+function std::allocate_shared_for_overwrite : counts;
 class std::slice : unhardened;
 class std::gslice : unhardened;
 class std::slice_array : unhardened;

@@ -1133,6 +1133,22 @@ building it and from what the gates found. They override the body.
     (`unhardened`), and a function that is one, is a member of one, or takes or
     returns one is not trusted: it keeps its guards. (Test
     `test/Guards/library-unchecked.cpp`.)
+31. **Arrays that a smart pointer owns, and older libraries** (§6). The library
+    compares the index of `std::unique_ptr<T[]>` and `std::shared_ptr<T[]>` with
+    nothing, since it has no count, so a fast build read `p[n]` past the end.
+    The table names the member function that gives the array (`elements(get)`):
+    safe code indexes `p.get()`, whose bound the runtime finds as for any
+    pointer (RFC 0056), once before a loop; that of `std::shared_ptr<T[4]>` is
+    in its type. `std::make_shared` of a `T[]` puts its counts in the block of
+    the elements, before or after them, where the run of objects that the
+    runtime finds does not end: a safe function that calls it is rejected
+    (`not-modeled`; the table's `counts`), and makes the array with
+    `std::make_unique`. The checks of amendment 29 also read the
+    `std::vector<bool>` and the `std::valarray` of libc++ before its version 20,
+    which checked neither, and what safe code asks before a call is believed in
+    safe code only, not where the library makes the same call. (Tests
+    `test/Guards/references-made.cpp`, `elements-needed.cpp`,
+    `library-unchecked.cpp`, `test/Safe/cxx-shared-arrays.cpp`.)
 
 ## Measured gates
 

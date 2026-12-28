@@ -9,13 +9,15 @@
 // RUN: not --crash %t read 2>&1 | FileCheck %s --check-prefix=HEAP
 // RUN: not --crash %t write 2>&1 | FileCheck %s --check-prefix=HEAP
 // RUN: not --crash %t indexes 2>&1 | FileCheck %s --check-prefix=HEAP
-// RUN: not --crash %t assign 2>&1 | FileCheck %s --check-prefix=HEAP
+// RUN: %if libstdcxx %{ not --crash %t assign 2>&1 | FileCheck %s --check-prefix=HEAP %}
 // RUN: %weavec_cxx -std=c++20 -O1 -fweavec-safe -fweavec-safe-checks=full %s -o %t.f
 // RUN: %t.f | FileCheck %s --check-prefix=RIGHT
 // RUN: not --crash %t.f bucket 2>&1 | FileCheck %s --check-prefix=HEAP
 // RUN: not --crash %t.f read 2>&1 | FileCheck %s --check-prefix=HEAP
 // RIGHT: 34
-// HEAP: weavec: heap-buffer-overflow at
+// (libc++ checks some of these itself, and copies as many elements as there
+// are in `assign`.)
+// HEAP: weavec: {{heap-buffer-overflow|library-assertion}} at
 
 #include <cstdio>
 #include <string_view>

@@ -1198,6 +1198,23 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
     if (marker->use_empty())
       marker->eraseFromParent();
   }
+  // RFC 0048 amendment 31: a reference is made to an object.
+  if (llvm::Function *marker = ir.getFunction(RefersMarker)) {
+    std::vector<llvm::CallInst *> calls;
+    for (llvm::User *user : marker->users())
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+          call != nullptr && call->getCalledFunction() == marker)
+        calls.push_back(call);
+    for (llvm::CallInst *call : calls) {
+      llvm::Value *pointer = call->getArgOperand(0);
+      if (const auto *bytes =
+              llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1)))
+        guardReference(module, *call, pointer, bytes->getZExtValue());
+      eraseMarker(*call, pointer);
+    }
+    if (marker->use_empty())
+      marker->eraseFromParent();
+  }
   // Amendment 29: an array a safe function converts to a pointer, or a
   // string call writes to (RFC 0037 amendment 17), is one object of its
   // bytes.

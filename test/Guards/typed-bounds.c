@@ -79,7 +79,7 @@ size_t length(const struct holder *h) {
 
 // A null `_OR_NULL` pointer has no elements, whatever its count says.
 int element(const int *WEAVEC_COUNTED_BY_OR_NULL(n) v, size_t n, size_t i) {
-  // ORNULL: weavec: pointer-out-of-bounds at {{.*}}typed-bounds.c:[[@LINE+1]]:{{[0-9]+}}: read of 4 bytes
+  // ORNULL: weavec: null-dereference at {{.*}}typed-bounds.c:[[@LINE+1]]:{{[0-9]+}}: read of 4 bytes
   return v[i];
 }
 

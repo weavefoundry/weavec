@@ -4893,6 +4893,7 @@ In C, that is a thread whose function the call does not name: write `pthread_cre
 - The C functions that start threads. Use `std::jthread`.
 - Algorithms with a parallel execution policy, and OpenMP.
 - A guard made with `std::adopt_lock` or from another guard.
+- `std::make_shared` of an array (`T[]`), whose block also holds the counts. Give a `std::shared_ptr<T[]>` what `std::make_unique<T[]>(n)` makes, or share a `std::vector`.
 
 ```cpp rejected
 int count_down(int n) {

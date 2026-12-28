@@ -159,6 +159,11 @@ private:
                      of->getOpcode() == clang::UO_AddrOf
                  ? converted(*of->getSubExpr(), depth)
                  : clang::QualType();
+    // (`node->__value_`, as older versions of libc++ have it.)
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(value))
+      return llvm::isa<clang::FieldDecl>(member->getMemberDecl())
+                 ? converted(*member->getBase(), depth)
+                 : clang::QualType();
     // (libc++ converts a null pointer to one.)
     if (const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(value))
       return converted(*either->getTrueExpr(), depth);
@@ -1449,20 +1454,45 @@ void NodeReads::asks(const clang::FunctionDecl &callee) {
   constexpr std::uint64_t Word = sizeof(std::uint64_t);
   const bool bits =
       pointer(0, 0) && bit(1, Word) && pointer(2, 2 * Word) && bit(3, 3 * Word);
+  // (libc++'s `std::vector<bool>`: the words, and the number of bits.)
+  const auto number = [&](std::size_t index, std::uint64_t at) {
+    return scalars.size() > index && scalars[index].first == at &&
+           scalars[index].second->isSpecificBuiltinType(
+               clang::BuiltinType::ULong);
+  };
+  const bool counted = pointer(0, 0) && number(1, Word) && number(2, 2 * Word);
+  // (libc++'s `std::valarray`, whose elements it compared with nothing before
+  // its version 20.)
+  const bool range = indexed && scalars.size() == 2 && pointer(0, 0) &&
+                     pointer(1, Word) &&
+                     scalars[0].second == scalars[1].second &&
+                     !scalars[0].second->getPointeeType()->isIncompleteType() &&
+                     method->getParamDecl(0)->getType()->isIntegerType();
   const bool ring = !indexed && pointer(0, 0) && pointer(1, Word) &&
                     scalars[0].second == scalars[1].second &&
                     scalars[0].second->getPointeeType()->isRecordType() &&
                     name != "std::vector";
-  if (!bits && !ring)
+  if (!bits && !ring && !counted && !range)
     return;
+  using Shape = SafeUnit::ElementAsk::Shape;
+  const Shape shape = bits      ? Shape::Bits
+                      : counted ? Shape::CountedBits
+                      : range   ? Shape::Range
+                                : Shape::Ring;
   llvm::StringSet<> symbols;
   symbolsOf(*method, finder->names, symbols);
-  const std::string shown = bits ? name + "<bool>" : name;
+  const std::string shown = bits || counted ? name + "<bool>" : name;
+  const std::uint64_t element =
+      range ? static_cast<std::uint64_t>(
+                  record.getASTContext()
+                      .getTypeSizeInChars(scalars[0].second->getPointeeType())
+                      .getQuantity())
+            : 0;
   for (const auto &symbol : symbols)
     unit.elementAsks[symbol.getKey()] = {
-        .shape = bits ? SafeUnit::ElementAsk::Shape::Bits
-                      : SafeUnit::ElementAsk::Shape::Ring,
+        .shape = shape,
         .indexed = indexed,
+        .element = element,
         .message =
             indexed
                 ? "the index is not less than the size of the '" + shown + "'"

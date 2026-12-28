@@ -1,6 +1,7 @@
 // RFC 0074 §4, §5: an element read through an iterator of a map asks whether a
 // node is there, and its bytes are believed after that. Where the function
 // compared the iterator with the end, nothing is asked or guarded.
+// REQUIRES: libstdcxx
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -fweavec-safe-checks=full -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FULL
 #include <list>

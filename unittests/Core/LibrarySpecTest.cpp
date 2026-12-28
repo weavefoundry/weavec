@@ -765,6 +765,12 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_FALSE(table.classMember("std::unordered_set", "unchecked", "find"));
   EXPECT_TRUE(table.classIs("std::slice_array", "unhardened"));
   EXPECT_FALSE(table.classIs("std::valarray", "unhardened"));
+  EXPECT_TRUE(table.classIs("std::valarray", "indexes"));
+  EXPECT_TRUE(table.classMember("std::unique_ptr", "elements", "get"));
+  EXPECT_TRUE(table.classMember("std::shared_ptr", "elements", "get"));
+  EXPECT_TRUE(table.classMember("std::unique_ptr", "unchecked", "operator[]"));
+  EXPECT_TRUE(table.functionIs("std::make_shared", "counts"));
+  EXPECT_FALSE(table.functionIs("std::make_unique", "counts"));
   EXPECT_FALSE(table.classMember("std::unordered_set", "searches", "extract"));
   EXPECT_TRUE(table.classMember("std::span", "starts", "begin"));
   EXPECT_TRUE(table.classMember("std::array", "ends", "end"));

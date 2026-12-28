@@ -27,7 +27,8 @@
 // RUN: not --crash %t.f list 2>&1 | FileCheck %s --check-prefix=NODE
 // RUN: not --crash %t.f map 2>&1 | FileCheck %s --check-prefix=NODE
 // RIGHT: 143
-// HEAP: weavec: heap-buffer-overflow at {{.*}}: {{read|write}} of
+// (libc++ checks some of these itself.)
+// HEAP: weavec: {{heap-buffer-overflow at .*: (read|write) of|library-assertion at}}
 // NODE: weavec: iterator-end at {{.*}}: an iterator at the end of its container is read through
 #include <algorithm>
 #include <cstdio>

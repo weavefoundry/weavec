@@ -1359,6 +1359,23 @@ building it and from what the gates found. They override the body.
     iterator that a variable holds. RFC 0074 §5 leaves them out where the
     function compared the iterator with the end of its container and nothing
     since can have moved it past that.
+31. **References are made to objects** (D3). A reference parameter, `this` and
+    what a function returns by reference are believed to be an object of their
+    type, and what made the reference was not asked: Clang's check of an index
+    into an array allows the one past the end where only an address is taken
+    (`read(local[4])`), and a pointer that is dereferenced only to make a
+    reference (`read(*(p + n))`) had no access to guard. The holder then read
+    the bytes after the array as an object. In a fast unit of Safe C++ the
+    checker marks the place where a reference is made to `a[i]`, `*p` or a
+    member of one: an argument, the object of a member function's call, a
+    capture, a member's or a variable's initializer, an element of a braced
+    list, a `return`. The mark is a guard of the whole object: a comparison with
+    the bound where the function holds one, a look at the shadow where it does
+    not, and nothing where it holds the object already (a reference it was
+    given, a pointer to one object, an index that is a constant inside the
+    array, the element of a range-based `for`). A null pointer is reported there
+    as `null-dereference`, no longer at the first access. (Test
+    `test/Guards/references-made.cpp`.)
 
 ## Measured gates
 

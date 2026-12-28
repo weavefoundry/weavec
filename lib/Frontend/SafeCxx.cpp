@@ -981,6 +981,24 @@ public:
             "use the object through the name or the owner that made it");
       return true;
     }
+    // RFC 0045 amendment 31: no bound of the array ends before the counts.
+    if (const auto *made =
+            llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                call->getType()->getAsCXXRecordDecl());
+        made != nullptr && made->getTemplateArgs().size() != 0 &&
+        made->getTemplateArgs()[0].getKind() == clang::TemplateArgument::Type &&
+        made->getTemplateArgs()[0].getAsType()->isIncompleteArrayType() &&
+        isLibrary(*callee) &&
+        core::LibrarySpec::shipped().functionIs(
+            CxxKinds::qualifiedName(*callee), "counts")) {
+      error(call->getExprLoc(), rule::NotModeled,
+            "'std::" + callee->getNameAsString() +
+                "' keeps the counts in the block of the array, where an index "
+                "past its end finds them",
+            "make the array with 'std::make_unique', which a "
+            "'std::shared_ptr' of the array takes, or share a 'std::vector'");
+      return true;
+    }
     // RFC 0046 §9: an algorithm given a parallel execution policy runs its
     // callable on several threads at once.
     if (kinds.threadRules && isLibrary(*callee))
@@ -2185,7 +2203,8 @@ private:
     const std::string name = CxxKinds::qualifiedName(*method->getParent());
     return table.classIs(name, "unhardened") ||
            (method->getNumParams() != 0 &&
-            method->getDeclName().isIdentifier() &&
+            (method->getDeclName().isIdentifier() ||
+             method->getOverloadedOperator() == clang::OO_Subscript) &&
             table.classMember(name, "unchecked", method->getNameAsString()));
   }
 

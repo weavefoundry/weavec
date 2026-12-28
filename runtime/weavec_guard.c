@@ -1060,11 +1060,22 @@ WEAVEC_RT_SLOW void __weavec_rt_limit_fail(uintptr_t address, uint64_t width,
 
 /*===-- Safe functions (RFC 0041 sections 4 and 5) -------------------------===*/
 
+/* What the bounds [lo, hi) of a pointer say of an access outside them: a null
+ * pointer has none. */
+static int nullBounds(uintptr_t address, uint64_t width, uintptr_t lo,
+                      uintptr_t hi, const struct __weavec_rt_site *site) {
+  if (lo != 0 || hi != 0)
+    return 0;
+  weavecRtFail("null-dereference", address, width, site);
+  return 1;
+}
+
 WEAVEC_RT_SLOW void __weavec_rt_bounds_fail(uintptr_t address, uint64_t width,
                                             uintptr_t lo, uintptr_t hi,
                                             const struct __weavec_rt_site *site) {
-  weavecRtFailObject("pointer-out-of-bounds", "bounds of the pointer", address,
-                     width, lo, hi, site);
+  if (!nullBounds(address, width, lo, hi, site))
+    weavecRtFailObject("pointer-out-of-bounds", "bounds of the pointer",
+                       address, width, lo, hi, site);
 }
 
 /* RFC 0056 section 5: outside a found bound. */

@@ -160,6 +160,13 @@ inline constexpr llvm::StringLiteral PositionMarker = "__weavec.position";
 /// makes it a checked object (`__weavec.object`), so that the function's
 /// accesses and the bound it passes on are the array's, not its struct's.
 inline constexpr llvm::StringLiteral ExtentMarker = "__weavec.extent";
+/// RFC 0048 amendment 31: `ptr __weavec.refers(ptr value, i64 bytes)`, which
+/// the checker puts around the address of what a reference is made to in a
+/// fast unit of Safe C++, where an index or a pointer leads there (`use(a[i])`,
+/// `[&r = *p]`, `return a[i]`): who holds the reference believes it.
+/// GuardInsert makes it a guard of the object, which is removed where the
+/// function knows the object already.
+inline constexpr llvm::StringLiteral RefersMarker = "__weavec.refers";
 
 /// RFC 0043 amendment 29: `ptr __weavec.moved(ptr destination, i64 element)`,
 /// which the checker puts around the destination of a `memmove` within one
@@ -554,10 +561,14 @@ struct SafeUnit {
   struct ElementAsk {
     /// A list, which begins with a link to its first node or to itself; or
     /// bits between two positions, each a pointer to a word and a bit's number.
-    enum class Shape : std::uint8_t { Ring, Bits };
+    /// (RFC 0045 amendment 31) or bits, or elements, that a pointer to the
+    /// first and their number, or the end, are kept of.
+    enum class Shape : std::uint8_t { Ring, Bits, CountedBits, Range };
     Shape shape = Shape::Ring;
     /// Whether its argument has to be less than the number of elements.
     bool indexed = false;
+    /// The bytes of an element of a range.
+    std::uint64_t element = 0;
     std::string message;
   };
   llvm::StringMap<ElementAsk> elementAsks;

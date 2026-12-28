@@ -10073,6 +10073,15 @@ private:
     if (!typeMarks) {
       typeMarks = std::make_unique<TypeMarks>(function.getASTContext(), *out);
       if (compiler.hasSema())
+        typeMarks->instantiate = [this](clang::CXXMethodDecl &method,
+                                        clang::SourceLocation at) {
+          clang::Sema &sema = compiler.getSema();
+          sema.MarkFunctionReferenced(at, &method, /*MightBeOdrUse=*/true);
+          // (What is pending may be done already, at the end of the unit.)
+          if (!method.isDefined())
+            sema.InstantiateFunctionDefinition(at, &method, /*Recursive=*/true);
+        };
+      if (compiler.hasSema())
         typeMarks->markVTable = [this](const clang::CXXRecordDecl &record,
                                        clang::SourceLocation at) {
           // (Sema takes the class by a pointer that is not `const`.)
