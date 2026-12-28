@@ -2775,6 +2775,29 @@ public:
     });
   }
 
+  /// Amendment 165: what views of the types `writer` and `other` lead to may be
+  /// one object, or one in the other, which the first may change and which owns
+  /// what a borrow can be into: `std::span<Name>`, `std::span<const Name>`.
+  [[nodiscard]] bool changesSame(clang::QualType writer,
+                                 clang::QualType other) {
+    llvm::SmallVector<clang::QualType, 8> objects;
+    allNamed(other, objects);
+    return llvm::any_of(objects, [&](clang::QualType object) {
+      return changesPart(writer, object);
+    });
+  }
+
+  /// Amendment 165: an object of type `place` may be one that a view of type
+  /// `view` leads to, or in one.
+  [[nodiscard]] bool leadsTo(clang::QualType view, clang::QualType place) {
+    const llvm::SaveAndRestore<bool> as(asWritten, true);
+    llvm::SmallVector<clang::QualType, 8> objects;
+    allNamed(view, objects);
+    return llvm::any_of(objects, [&](clang::QualType object) {
+      return related(object, place) || reachesObject(object, place);
+    });
+  }
+
   /// The types of what an object of `type` refers to, and of what that does.
   void allNamed(clang::QualType type,
                 llvm::SmallVectorImpl<clang::QualType> &objects) {

@@ -2447,6 +2447,24 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      later calls leave it alone. An aggregate made with braces is the same now,
      member by member: `Job{&config, name, out}`, with `const Config *` and
      `std::string_view` members, changes `out` alone.
+165. **Views of one object, given together (amendment 109).** `update(read,
+     write)`, with a `std::span<const Name>` and a `std::span<Name>` of one
+     array, was accepted, and so was `update(read, names[0])`; the callee takes
+     its parameters to be apart, so a view it reads of a name was not ended by
+     the assignment of that name. Of two arguments that are views, one of which
+     the callee may change something through, and whose types may lead to one
+     object, a caller now says that they are apart, as it does of an object and
+     a view of it: `call-alias`. That holds for the library's views and
+     containers of them, for a program's struct that has them beside a plain
+     reference, and for one given by value.
+166. **Two objects that refer to one.** Two structs of the program that each
+     hold a view may be passed together, as before: programs are made like this,
+     and it is the callee that answers (amendment 109), which reads what one
+     struct's member leads to as what the other's may be. A member that is a
+     view of the library's is such a member too now, in an element, an optional,
+     a map, a tuple, a `std::reference_wrapper` or behind a `std::unique_ptr`.
+     Tests for both `test/Safe/cxx-views-of-one.cpp`,
+     `cxx-views-of-one-held.cpp`.
 
 ## Measured gates
 

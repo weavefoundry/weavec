@@ -6,7 +6,9 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <variant>
+#include <vector>
 
 using V = std::variant<std::string, long>;
 struct M {

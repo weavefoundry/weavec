@@ -12275,6 +12275,14 @@ private:
     };
     if (callables(/*below=*/false))
       return true;
+    // Amendment 165: what the views in an argument lead to.
+    const auto ledTo = [&](const Passed &each) {
+      return each.place.isNull() ? each.value
+             : each.expression == nullptr || !kinds.view(each.place) ||
+                     CxxKinds::anyCallable(each.place)
+                 ? Value()
+                 : points(flow, each.expression);
+    };
     // Amendment 109: an object that refers to what the callee may change
     // through it, beside a borrow of that: the callee takes them to be apart.
     if (!library && !starts)
@@ -12286,23 +12294,32 @@ private:
               refers(other) ||
               CxxKinds::anyCallable(other.expression->getType()))
             continue;
+          // (Of two objects that refer to one, the callee knows: shareOwner.)
+          const bool both = holdsReferences(writer.expression->getType()) &&
+                            holdsReferences(other.expression->getType());
+          const bool same =
+              !both && kinds.changesSame(placeType(call, *writer.expression),
+                                         other.expression->getType());
+          Value led = other.value;
+          if (same && !other.place.isNull())
+            led.loans.append(ledTo(other).loans);
           for (const Loan &mine : changes.loans)
-            for (const Loan &theirs : other.value.loans)
+            for (const Loan &theirs : led.loans)
               // (What a member of a parameter's names is counted from the
               // member; what the parameter leads to, from the parameter.)
               if (mine.root.kind != RootKind::Guard &&
                   (theirs.depth != mine.depth ||
                    (theirs.root.field != nullptr && theirs.root.beyond &&
                     theirs.depth != 0) ||
-                   (holderOf(other.expression->getType()).isNull() &&
-                    leadsToOwners(borrowed(other.expression)))) &&
+                   (!both && leadsToOwners(borrowed(other.expression)))) &&
                   mine.root.overlaps(theirs.root) &&
                   (kinds.endsThrough(placeType(call, *writer.expression),
                                      borrowed(other.expression),
                                      mine.root.beyond) ||
                    (!other.place.isNull() &&
                     kinds.changesPart(placeType(call, *writer.expression),
-                                      other.place)))) {
+                                      other.place)) ||
+                   same)) {
                 const std::string with = spell(other.expression, ast);
                 error(call.at, rule::CallAlias,
                       mine.root.kind == RootKind::This && mine.root.beyond
@@ -12507,6 +12524,39 @@ private:
               kinds.reachesObject(changer.place, other.place)) &&
              !otherPlace(*changer.expression, *other.expression);
     };
+    // (Amendment 165: or in what a view leads to.)
+    const auto beside = [&](const Passed &changer, const Loan &mine,
+                            const Loan &theirs) {
+      return mine.depth != 0 && mine.depth >= theirs.depth && !mine.deeper &&
+             mine.root.overlaps(theirs.root) &&
+             mine.root.kind != RootKind::Guard &&
+             !CxxKinds::anyCallable(changer.place) &&
+             kinds.lendsParts(changer.place);
+    };
+    if (!library && !starts)
+      for (const Passed &changer : passed)
+        for (const Passed &other : passed) {
+          if (!changer.changer || &other == &changer || other.own ||
+              other.expression == nullptr || changer.place.isNull() ||
+              refers(other) ||
+              CxxKinds::anyCallable(other.expression->getType()) ||
+              !kinds.leadsTo(placeType(call, *other.expression), changer.place))
+            continue;
+          const Value led = ledTo(other);
+          for (const Loan &mine : changer.value.loans)
+            if (llvm::any_of(led.loans, [&](const Loan &theirs) {
+                  return beside(changer, mine, theirs);
+                })) {
+              error(call.at, rule::CallAlias,
+                    spell(changer.expression, ast) + ", which " +
+                        called(call.callee) + " may change, may be what " +
+                        spell(other.expression, ast) + " refers to",
+                    call.at,
+                    apartNote(call, *changer.expression, *other.expression,
+                              /*holds=*/false));
+              return true;
+            }
+        }
     for (const Passed &changer : passed)
       for (const Passed &other : passed)
         if (changer.changer && &other != &changer && !other.own &&
@@ -21977,7 +22027,8 @@ private:
     // (The member it is, where that is known.)
     if (root.field != nullptr) {
       const clang::QualType member = root.field->getType();
-      return member->isReferenceType() || member->isPointerType()
+      return member->isReferenceType() || member->isPointerType() ||
+                     (member->isRecordType() && kinds.view(member))
                  ? member
                  : holderOf(member);
     }
@@ -21987,6 +22038,11 @@ private:
                  llvm::dyn_cast_or_null<clang::ParmVarDecl>(root.variable()))
       type = typeOf(*parameter).getNonReferenceType();
     return type.isNull() ? type : holderOf(type);
+  }
+  /// An object of a class of the program that refers to others.
+  [[nodiscard]] bool holdsReferences(clang::QualType type) {
+    const clang::QualType holder = holderOf(type.getNonReferenceType());
+    return !holder.isNull() && kinds.view(holder);
   }
   [[nodiscard]] static clang::QualType holderOf(clang::QualType type) {
     if (type->isPointerType())

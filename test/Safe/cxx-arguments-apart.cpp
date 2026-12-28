@@ -204,7 +204,7 @@ int beside(Parser &p, Errors &e);
 int given() {
   Errors errors;
   Parser p{errors};
-  return beside(p, errors); // expected-error {{'p' points into 'errors', which 'beside' may change [weavec-safe:call-alias]}}
+  return beside(p, errors); // expected-error {{'beside' may change 'errors' through 'p', which is passed with 'errors' [weavec-safe:call-alias]}}
 }
 // What the two have in common owns no text; or something else does.
 struct Lexer {
