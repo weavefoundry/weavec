@@ -2343,6 +2343,27 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      given a member (`change(doc_)`) did not ask what the class joins, so that a
      view of `source_` lived on where `doc_` is the document that it is of. It
      ends. Test: `test/Safe/cxx-members-from-one.cpp`.
+154. **A function that changes nothing it is given.** A call of a function of
+     the program was taken to change each argument that it may change by its
+     type, `Node &`, whatever its body does. A function that walks a tree and
+     calls itself for each child gave its own children so, and with a pointer
+     that came out of memory: anything the class refers to might have changed,
+     and the loop over the children ended with the first call (`for (Block
+     *child : tree_.children(&block)) visit(*child);`, from a compiler's value
+     numbering). Where the unit has the body, it is asked, as it is for a
+     constructor (amendment 62): a function that runs nothing it was made with,
+     changes nothing that a parameter names or points to, and stores no borrow
+     outside its locals and `*this` leaves its arguments as they are
+     (`leavesArguments`). A function that calls itself is read as every other
+     is, with what is known of it so far, again until nothing grows. What an
+     object of an aliased class changes through a pointer that it keeps is RFC
+     0068's, as before.
+155. **The member that ends a borrow is named.** A lexer that keeps a
+     `Diagnostics &` beside the text it reads ends each token at the next one:
+     the token's `std::string_view` may be of a message, by its type, and the
+     lexer may change those. The note now says which member it is, where only
+     one can be (`reachingMember`), and the way out: without the member, and
+     with the object as an argument of the calls that need it, the tokens stay.
 
 ## Measured gates
 

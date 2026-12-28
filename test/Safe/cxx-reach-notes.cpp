@@ -95,3 +95,34 @@ private:
   std::map<std::string, std::function<void()>> table_;
 };
 Copied again(const Copied &from) { return from; }
+
+// RFC 0053, amendment 155: the member through which the next call ends a
+// token.
+struct Diagnostics { std::vector<std::string> messages; };
+struct Token { int kind = 0; std::string_view text; };
+class Lexer {
+public:
+  Lexer(std::string_view text, Diagnostics &d) : text_(text), d_(d) {}
+  Token next();
+
+private:
+  std::string_view text_;
+  Diagnostics &d_;
+};
+class Parser {
+public:
+  Parser(std::string_view text, Diagnostics &d)
+      : lexer_(text, d), current_(lexer_.next()) {}
+  Token take() { return std::exchange(current_, lexer_.next()); }
+  std::size_t two() {
+    const Token name = take();
+    // CHECK: cxx-reach-notes.cpp:[[@LINE+3]]:{{[0-9]+}}: error: 'name' points into 'lexer_', which the call to 'take' may reach through its object [weavec-safe:stale-borrow]
+    // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+1]]:{{[0-9]+}}: note: called here; take 'name' again after the call, or give the call a view of what is 'const' ('std::span<const T>', 'const T *'); a 'Lexer' refers to a 'Diagnostics' by its member 'd_', which may own that: without the member, and with 'd_' as an argument of the calls that need it, nothing ends; what 'Token' borrows is in the member 'text' of 'Token', a 'std::string_view'
+    const Token value = take();
+    return name.text.size() + value.text.size();
+  }
+
+private:
+  Lexer lexer_;
+  Token current_;
+};

@@ -1052,6 +1052,8 @@ private:
                   ? std::string("; or call through a 'final' class, whose "
                                 "override the rules see")
                   : std::string());
+      if (end.with == nullptr)
+        note += reachingMember(end.root, variable.getType());
       break;
     }
     case End::Why::Object: {
@@ -1149,6 +1151,46 @@ private:
            note +
                heldBy(variable.getType(), end.why == End::Why::Destroyed &&
                                               end.root.kind == RootKind::Temp));
+  }
+
+  /// The one member of the object `root`, of a class of the program, through
+  /// which a call on it may end a borrow of type `borrow`, for a note: a
+  /// `Diagnostics &` that a lexer keeps beside the text its tokens view.
+  [[nodiscard]] std::string reachingMember(const Root &root,
+                                           clang::QualType borrow) {
+    const clang::VarDecl *variable = root.variable();
+    clang::QualType type = root.field != nullptr ? root.field->getType()
+                           : variable != nullptr ? variable->getType()
+                                                 : clang::QualType();
+    if (type.isNull())
+      return "";
+    type = type.getNonReferenceType();
+    if (type->isPointerType())
+      type = type->getPointeeType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    record = record == nullptr ? nullptr : record->getDefinition();
+    if (record == nullptr || isLibrary(*record) || record->isLambda())
+      return "";
+    const clang::FieldDecl *found = nullptr;
+    clang::QualType refersTo;
+    for (const clang::FieldDecl *field : record->fields()) {
+      const clang::QualType pointee = field->getType()->getPointeeType();
+      if (!kinds.endsThrough(pointee.isNull() ? field->getType()
+                                              : ast.getPointerType(pointee),
+                             borrow))
+        continue;
+      if (found != nullptr || pointee.isNull())
+        return "";
+      found = field;
+      refersTo = pointee;
+    }
+    if (found == nullptr)
+      return "";
+    const std::string name = found->getNameAsString();
+    return "; a '" + record->getNameAsString() + "' refers to a " +
+           typeName(refersTo) + " by its member '" + name +
+           "', which may own that: without the member, and with '" + name +
+           "' as an argument of the calls that need it, nothing ends";
   }
 
   /// Which member of a class of the program makes an object of it hold a
@@ -3932,12 +3974,12 @@ private:
         const auto *given =
             llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
         // (What a member that is a view points to; a parameter taken by value
-        // is the function's own.)
+        // is the function's own, but not what a reference in it names.)
         if (loan.root.kind == RootKind::This
                 ? loan.root.beyond
-                : given != nullptr &&
-                      (loan.depth != 0 || given->getType()->isReferenceType() ||
-                       given->getType()->isPointerType()))
+                : given != nullptr && (loan.depth != 0 || loan.root.beyond ||
+                                       given->getType()->isReferenceType() ||
+                                       given->getType()->isPointerType()))
           observed->changesGiven = true;
         if (loan.root.kind == RootKind::This && loan.root.beyond) {
           observed->changesHeld = true;
@@ -5241,7 +5283,8 @@ private:
                                  const Call::Argument &argument) {
     if (!changes(argument.parameter) || lambdaOnlyReads(argument) ||
         (call.callee != nullptr && !isLibrary(*call.callee) &&
-         onlyLooks(*call.callee)))
+         onlyLooks(*call.callee)) ||
+        leavesArguments(call))
       return Change::Nothing;
     const auto *callee = llvm::dyn_cast<clang::FunctionDecl>(
         argument.parameter->getDeclContext());
@@ -10320,6 +10363,20 @@ private:
             ? factsOf(call)
             : factsOf(*call.callee);
     return facts.has_value() && !facts->runs;
+  }
+
+  /// Amendment 154: a function whose body the unit has changes nothing that its
+  /// parameters name or point to, and stores nothing there (a walk over a tree
+  /// that collects its nodes in `*this`, and calls itself for each child).
+  [[nodiscard]] bool leavesArguments(const Call &call) {
+    if (call.callee == nullptr || isLibrary(*call.callee) ||
+        llvm::isa<clang::CXXConstructorDecl>(call.callee))
+      return false;
+    const std::optional<MemberFacts> facts =
+        call.method != nullptr ? factsOf(call) : factsOf(*call.callee);
+    return facts.has_value() && !facts->runs && !facts->changesGiven &&
+           !facts->storedViews && facts->storedBeyond.empty() &&
+           facts->leaves.empty();
   }
 
   /// Amendment 62: a constructor of the program, called in `call` or by the
@@ -18877,7 +18934,8 @@ private:
     for (const Call::Argument &argument : call.arguments)
       if (writable(argument.expression->getType()) &&
           (made || !onlyPolymorphic(argument.expression->getType()) ||
-           !leavesGiven(call)))
+           !leavesGiven(call)) &&
+          (made || !leavesArguments(call)))
         reachedThrough(
             flow,
             deepen(flow,
