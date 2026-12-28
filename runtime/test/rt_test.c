@@ -2632,6 +2632,43 @@ static void testFrameRecords(void) {
   __weavec_rt_frame_pop(depth);
   /* Unrecorded: believed. */
   __weavec_rt_cast(&storage[2], &circleLayout.head, &trapSite);
+  /* Amendment 52: what the code that records a local itself relies on. */
+  CHECK(__weavec_rt_held.recorded == depth);
+  CHECK(__weavec_rt_held.locals[(int)depth - 1].address -
+            (uintptr_t)__builtin_frame_address(0) <
+        WeavecRtNearby);
+  __weavec_rt_held.locals[depth].address = (uintptr_t)storage;
+  __weavec_rt_held.locals[depth].size = sizeof storage;
+  __weavec_rt_held.locals[depth].layout = &squareLayout.head;
+  __weavec_rt_held.recorded = depth + 1;
+  CHECK(trapsIn(castCircle));
+  __weavec_rt_frame_pop(depth);
+}
+
+/* RFC 0035 amendment 17: a long range is looked for in the heap first. */
+static void testLongRanges(void) {
+  static const size_t sizes[] = {4096, (size_t)8 << 20};
+  unsigned i;
+  /* (The second time round the program has poisoned bytes itself.) */
+  for (i = 0; i < 4; ++i) {
+    const size_t size = sizes[i % 2];
+    char *const block = (char *)__weavec_rt_alloc(size, 16);
+    const uintptr_t at = (uintptr_t)block;
+    CHECK(block != NULL);
+    CHECK(__weavec_rt_range_ok(at, size));
+    CHECK(__weavec_rt_range_ok(at + 100, size - 100));
+    CHECK(!__weavec_rt_range_ok(at, size + 1));
+    CHECK(!__weavec_rt_range_ok(at + 100, size - 99));
+    CHECK(!__weavec_rt_range_ok(at - 16, size));
+    if (i >= 2) {
+      __asan_poison_memory_region(block + 2048, 16);
+      CHECK(!__weavec_rt_range_ok(at, size));
+      __asan_unpoison_memory_region(block + 2048, 16);
+      CHECK(__weavec_rt_range_ok(at, size));
+    }
+    __weavec_rt_free(block);
+    CHECK(!__weavec_rt_range_ok(at, size));
+  }
 }
 
 static uint64_t memberTag = 1;
@@ -3556,6 +3593,7 @@ static const struct {
     {"foreign-watch", testForeignWatch},
     {"foreign-watch-nested", testForeignWatchNested},
     {"foreign-watch-changes", testForeignWatchChanges},
+    {"long-ranges", testLongRanges},
 };
 
 int main(int argc, char **argv) {

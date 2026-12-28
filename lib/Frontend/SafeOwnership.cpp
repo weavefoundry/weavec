@@ -1025,7 +1025,7 @@ static void checkFunctionPointer(
   if (const FunctionsDiffer differs =
           functionsDiffer(taken, given, declared, ast);
       !differs.how.empty()) {
-    const std::string name =
+    std::string name =
         sourceText(clang::CharSourceRange::getTokenRange(
                        given->IgnoreParenImpCasts()->getSourceRange()),
                    ast.getSourceManager(), ast.getLangOpts())
@@ -1036,6 +1036,10 @@ static void checkFunctionPointer(
       source = member->getMemberDecl();
     else if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(from))
       source = named->getDecl();
+    // (The text of what a macro writes is not one text.)
+    if (const auto *known = llvm::dyn_cast_or_null<clang::NamedDecl>(source);
+        name.empty() && known != nullptr)
+      name = known->getNameAsString();
     const bool toGiven = differs.given && source != nullptr;
     const std::optional<int> lacks = toGiven ? differs.given : differs.lacks;
     std::string note = differs.note;
@@ -2825,11 +2829,80 @@ private:
     if (by != nullptr && sources.isBeforeInTranslationUnit(
                              by->getLocation(), function.getLocation()))
       return cat(by->getName(), "(", name, ");");
-    return told ? cat(sourceText(clang::CharSourceRange::getTokenRange(
-                                     call->getSourceRange()),
-                                 sources, ast.getLangOpts()),
-                      ";")
-                : std::string();
+    if (!told)
+      return std::string();
+    // (`FREE(p->name)`: the macro says it as well.)
+    const llvm::StringRef there =
+        sourceText(clang::CharSourceRange::getTokenRange(
+                       sources.getExpansionLoc(call->getBeginLoc()),
+                       sources.getExpansionLoc(call->getEndLoc())),
+                   sources, ast.getLangOpts());
+    return there.empty() ? std::nullopt : std::optional(cat(there, ";"));
+  }
+
+  /// RFC 0061 amendment 54: what releases `name`, the block that `made`, a call
+  /// of a pointer to a function in a struct, returned: the one function beside
+  /// it that takes a block over, `mem->put(name)` for `mem->get(size)`. Null
+  /// for another call, empty if there is none or no telling.
+  [[nodiscard]] std::optional<std::string>
+  releasedBeside(const clang::CallExpr *made, const std::string &name) const {
+    if (made == nullptr || made->getDirectCallee() != nullptr)
+      return std::nullopt;
+    const clang::Expr *callee = made->getCallee()->IgnoreParenImpCasts();
+    if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(callee);
+        op != nullptr && op->getOpcode() == clang::UO_Deref)
+      callee = op->getSubExpr()->IgnoreParenImpCasts();
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(callee);
+    const auto *field =
+        member == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+    if (field == nullptr)
+      return std::string();
+    std::string found;
+    for (const clang::FieldDecl *each : field->getParent()->fields()) {
+      const auto *type =
+          each == field || !each->getType()->isFunctionPointerType()
+              ? nullptr
+              : each->getType()
+                    ->getPointeeType()
+                    ->getAs<clang::FunctionProtoType>();
+      if (type == nullptr || isOwnerType(type->getReturnType()))
+        continue;
+      std::string arguments;
+      unsigned owners = 0;
+      bool known = true;
+      for (unsigned i = 0; i < type->getNumParams(); ++i) {
+        arguments += i == 0 ? "" : ", ";
+        if (isOwnerType(type->getParamType(i))) {
+          ++owners;
+          arguments += name;
+          continue;
+        }
+        // (`mem->put(mem->context, p)`: what the other was given there.)
+        const clang::Expr *same =
+            i < made->getNumArgs() ? made->getArg(i) : nullptr;
+        known = known && same != nullptr &&
+                type->getParamType(i)->isPointerType() &&
+                clang::ASTContext::hasSameUnqualifiedType(
+                    same->getType(), type->getParamType(i)) &&
+                !same->HasSideEffects(ast);
+        if (known)
+          arguments += sourceText(
+              clang::CharSourceRange::getTokenRange(same->getSourceRange()),
+              sources, ast.getLangOpts());
+      }
+      if (owners != 1)
+        continue;
+      const llvm::StringRef base =
+          sourceText(clang::CharSourceRange::getCharRange(
+                         member->getBeginLoc(), member->getMemberLoc()),
+                     sources, ast.getLangOpts());
+      if (!found.empty() || !known || base.empty())
+        return std::string();
+      found = cat(base, each->getName(), "(", arguments, ");");
+    }
+    return found;
   }
 
   /// The statement that releases what `place`, a local or a member of one,
@@ -2881,6 +2954,12 @@ private:
                  releases->getName(), "(", name, ");");
     // What `free` leaves behind, or did not make, is not for it.
     const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
+    if (const std::optional<std::string> beside = releasedBeside(call, name))
+      return beside->empty()
+                 ? ""
+                 : cat((state.bits & StateNull) != 0 ? cat("if (", name, ") ")
+                                                     : "",
+                       *beside);
     if (const std::optional<llvm::StringRef> own = familyAt(place, state);
         own && !own->empty() && !state.mixed) {
       const std::string release = releasedWith(*own, name);
@@ -2913,6 +2992,10 @@ private:
     if (const std::optional<std::string> release =
             releasedElsewhere(place, state, name, /*told=*/true))
       return *release;
+    if (const std::optional<std::string> beside = releasedBeside(
+            llvm::dyn_cast_or_null<clang::CallExpr>(state.since), name);
+        beside && !beside->empty())
+      return *beside;
     const clang::QualType type = declaredType(place);
     bool others = false;
     const clang::FunctionDecl *releases =

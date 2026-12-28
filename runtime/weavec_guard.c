@@ -300,6 +300,10 @@ WEAVEC_RT_SLOW void __weavec_rt_null(uintptr_t address,
   weavecRtFail("null-dereference", address, 0, site);
 }
 
+/* From how many bytes on a range is first looked for in the heap: a tokenizer
+ * that is given the rest of its input at each call asks about all of it. */
+enum { LongRange = 1024 };
+
 /* Whether every byte of [address, address + n) is addressable, for a
  * range inside the window whose shadow is contiguous: every granule's
  * shadow byte but the last is 0, read eight at a time, and the last holds
@@ -334,7 +338,9 @@ void __weavec_rt_range(uintptr_t address, uint64_t n,
                        const struct __weavec_rt_site *site) {
   uintptr_t bad;
   unsigned char value;
-  if (weavecRtQuickOk(address, n) || allAddressable(address, n))
+  if (weavecRtQuickOk(address, n) ||
+      (n >= LongRange && weavecRtInOneBlock(address, n)) ||
+      allAddressable(address, n))
     return;
   weavecRtCount(WeavecRtStatRanges);
   if (firstUnaddressable(address, n, &bad, &value,
@@ -345,7 +351,9 @@ void __weavec_rt_range(uintptr_t address, uint64_t n,
 int __weavec_rt_range_ok(uintptr_t address, uint64_t n) {
   uintptr_t bad;
   unsigned char value;
-  if (weavecRtQuickOk(address, n) || allAddressable(address, n))
+  if (weavecRtQuickOk(address, n) ||
+      (n >= LongRange && weavecRtInOneBlock(address, n)) ||
+      allAddressable(address, n))
     return 1;
   weavecRtCount(WeavecRtStatRanges);
   return !firstUnaddressable(address, n, &bad, &value,

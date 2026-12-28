@@ -1305,6 +1305,13 @@ They override the body.
     where the declaration is read again is an error as before. The bound in the
     annotation itself is still one name or number. Test
     `test/Safe/bounds-by-macros.c`.
+40. **A parameter that was assigned.** A parameter named after a statement of
+    its own of the function's body assigned it (`base = copy(pool, base);
+    p->base = base;`) holds only what it was given there and since: the use is
+    not one of the caller's pointer. A body with a label keeps the caller's (a
+    `goto` may pass the statement), and so does an assignment inside an `if` or
+    a loop. This is for C; C++ follows loans by the order in which they are
+    made. Test `test/Safe/parameters-assigned.c`.
 
 ## Measured gates
 

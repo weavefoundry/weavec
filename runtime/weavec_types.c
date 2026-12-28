@@ -123,22 +123,15 @@ int weavecRtLinkAt(const struct __weavec_rt_layout *layout, uint64_t offset) {
  * it, on a list each thread keeps, pushed where a local's scope begins and
  * popped where it ends. An entry below the stack pointer belongs to a frame
  * that is gone (a non-local exit skipped its pop) and is dropped where it
- * is met. A thread with more than FrameRecords recorded locals records no
+ * is met. A thread with more than WeavecRtLocals recorded locals records no
  * more of them, which are then believed (as are all of a thread's when its
  * list cannot be mapped). */
-enum { FrameRecords = 1024 };
-
-struct FrameRecord {
-  uintptr_t address;
-  uint64_t size;
-  const struct __weavec_rt_layout *layout;
-};
 
 /* The list is mapped on a thread's first push and unmapped when the thread
  * ends: the static TLS block keeps only a pointer and a depth, since a
  * runtime a program that weavec-cc did not link loads with dlopen must fit
  * glibc's small surplus of static TLS (the allocator's cache copy is
- * initial-exec), which a list of FrameRecords entries does not. */
+ * initial-exec), which a list of WeavecRtLocals entries does not. */
 static __thread struct ThreadRecords *threadRecords;
 
 /* RFC 0056 amendment 53: the thread's last answers about globals and the
@@ -174,11 +167,11 @@ static size_t lentBytes(uint64_t capacity) {
 }
 
 struct ThreadRecords {
-  struct FrameRecord frames[FrameRecords];
+  struct __weavec_rt_local below;
+  struct __weavec_rt_local frames[WeavecRtLocals];
   struct GlobalAnswer answers[GlobalAnswers];
   struct LentUnions lent;
 };
-static __thread uint32_t frameDepth;
 static pthread_key_t frameKey;
 static pthread_once_t frameKeyOnce = PTHREAD_ONCE_INIT;
 static int frameKeyReady;
@@ -186,7 +179,8 @@ static int frameKeyReady;
 static void dropThreadRecords(void *records) {
   const struct LentUnions *const lent = &((struct ThreadRecords *)records)->lent;
   threadRecords = NULL;
-  frameDepth = 0;
+  __weavec_rt_held.recorded = 0;
+  __weavec_rt_held.locals = &weavecRtNoLocals[1];
   __weavec_rt_held.lent = 0;
   if (lent->list != NULL)
     (void)munmap(lent->list, lentBytes(lent->capacity));
@@ -215,22 +209,21 @@ static struct ThreadRecords *ownRecords(void) {
     return NULL;
   }
   threadRecords = (struct ThreadRecords *)records;
+  __weavec_rt_held.locals = threadRecords->frames;
   return threadRecords;
 }
-
-enum { NearbyFrames = 1 << 20 };
 
 uint32_t __weavec_rt_frame_push(const void *address,
                                 const struct __weavec_rt_layout *layout,
                                 uint64_t size) {
-  const uint32_t depth = frameDepth;
+  const uint32_t depth = (uint32_t)__weavec_rt_held.recorded;
   const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
   struct ThreadRecords *const records = ownRecords();
-  struct FrameRecord *list;
+  struct __weavec_rt_local *list;
   uint32_t top = depth;
   /* A local that was placed on the heap: its block takes the type. (One just
    * above this frame, of a stack that is not in the arena, is on the stack.) */
-  if ((uintptr_t)address - sp >= NearbyFrames ||
+  if ((uintptr_t)address - sp >= WeavecRtNearby ||
       sp - __weavec_rt_heap.base < __weavec_rt_heap.bytes) {
     const struct weavecRtHeapObject block =
         weavecRtHeapObjectAt((uintptr_t)address);
@@ -248,20 +241,22 @@ uint32_t __weavec_rt_frame_push(const void *address,
   /* The entries of frames that are gone. */
   while (top != 0 && list[top - 1].address < sp)
     --top;
-  if (top < FrameRecords) {
+  /* (So that the next is made without a call: see recordLocal.) */
+  records->below.address = (uintptr_t)address + WeavecRtNearby / 2;
+  if (top < WeavecRtLocals) {
     list[top].address = (uintptr_t)address;
     list[top].size = size;
     list[top].layout = layout;
-    frameDepth = top + 1;
+    __weavec_rt_held.recorded = top + 1;
   } else {
-    frameDepth = top;
+    __weavec_rt_held.recorded = top;
   }
   return top;
 }
 
 void __weavec_rt_frame_pop(uint32_t depth) {
-  if (depth < frameDepth)
-    frameDepth = depth;
+  if (depth < __weavec_rt_held.recorded)
+    __weavec_rt_held.recorded = depth;
 }
 
 /* Control landed in the frame above `frame`, from frames that are gone: an
@@ -270,12 +265,12 @@ void __weavec_rt_frame_pop(uint32_t depth) {
  * live). Their records go, which a frame that grows the stack again past
  * them would otherwise find. */
 void weavecRtSettleFrames(uintptr_t frame) {
-  uint32_t top = frameDepth;
+  uint32_t top = (uint32_t)__weavec_rt_held.recorded;
   if (threadRecords == NULL)
     return;
   while (top != 0 && threadRecords->frames[top - 1].address < frame)
     --top;
-  frameDepth = top;
+  __weavec_rt_held.recorded = top;
   while (__weavec_rt_held.lent != 0 &&
          threadRecords->lent.list[__weavec_rt_held.lent - 1].frame < frame)
     --__weavec_rt_held.lent;
@@ -288,16 +283,16 @@ struct weavecRtInherited {
   size_t bytes;
   uintptr_t low;
   uintptr_t high;
-  struct FrameRecord frames[];
+  struct __weavec_rt_local frames[];
 };
 static __thread const struct weavecRtInherited *inherited;
 
 struct weavecRtInherited *weavecRtCopyRecords(void) {
   const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
   const uint32_t before = inherited == NULL ? 0 : inherited->count;
-  const uint32_t count = before + frameDepth;
+  const uint32_t count = before + (uint32_t)__weavec_rt_held.recorded;
   const size_t bytes = sizeof(struct weavecRtInherited) +
-                       count * sizeof(struct FrameRecord);
+                       count * sizeof(struct __weavec_rt_local);
   struct weavecRtInherited *copy;
   uint32_t i;
   void *map;
@@ -312,7 +307,7 @@ struct weavecRtInherited *weavecRtCopyRecords(void) {
   copy->low = UINTPTR_MAX;
   copy->high = 0;
   for (i = 0; i < count; ++i) {
-    const struct FrameRecord *record = i < before
+    const struct __weavec_rt_local *record = i < before
                                            ? &inherited->frames[i]
                                            : &threadRecords->frames[i - before];
     if (i >= before && record->address < sp)
@@ -338,14 +333,14 @@ void weavecRtInherit(const struct weavecRtInherited *records) {
 /* The recorded local that holds `address`, of this thread's or of those it
  * was started from; or, with `end`, one that ends there when none holds it (a
  * local may end where another begins); or null. */
-static const struct FrameRecord *localAt(uintptr_t address, int end) {
+static const struct __weavec_rt_local *localAt(uintptr_t address, int end) {
   const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
   const int own = address >= sp && address < weavecRtStackTop();
-  const struct FrameRecord *ends = NULL;
-  const struct FrameRecord *records;
+  const struct __weavec_rt_local *ends = NULL;
+  const struct __weavec_rt_local *records;
   uint32_t i;
   if (own) {
-    i = frameDepth;
+    i = (uint32_t)__weavec_rt_held.recorded;
     records = threadRecords == NULL ? NULL : threadRecords->frames;
   } else {
     if (inherited == NULL || address < inherited->low ||
@@ -355,7 +350,7 @@ static const struct FrameRecord *localAt(uintptr_t address, int end) {
     records = inherited->frames;
   }
   while (i != 0) {
-    const struct FrameRecord *record = &records[--i];
+    const struct __weavec_rt_local *record = &records[--i];
     if ((own && record->address < sp) || address < record->address ||
         address - record->address > record->size)
       continue;
@@ -367,7 +362,7 @@ static const struct FrameRecord *localAt(uintptr_t address, int end) {
   return ends;
 }
 
-static const struct FrameRecord *recordAt(uintptr_t address) {
+static const struct __weavec_rt_local *recordAt(uintptr_t address) {
   return localAt(address, 0);
 }
 
@@ -676,7 +671,7 @@ static enum Answer answer(uintptr_t address,
     }
   }
   {
-    const struct FrameRecord *record = recordAt(address);
+    const struct __weavec_rt_local *record = recordAt(address);
     if (record != NULL)
       return objectHolds(record->layout, address - record->address,
                          record->size, target, run);
@@ -753,7 +748,7 @@ static struct Holder holderOf(uintptr_t address) {
     }
   }
   {
-    const struct FrameRecord *record = recordAt(address);
+    const struct __weavec_rt_local *record = recordAt(address);
     if (record != NULL) {
       holder.layout = record->layout;
       holder.offset = address - record->address;
@@ -1546,7 +1541,7 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
     /* (A live local is above the stack pointer, which most of what is not
      * on the stack is below.) */
     const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
-    const struct FrameRecord *holder = localAt(address, 1);
+    const struct __weavec_rt_local *holder = localAt(address, 1);
     if (holder != NULL) {
       run = runIn(holder->layout, holder->size, address - holder->address,
                   element);

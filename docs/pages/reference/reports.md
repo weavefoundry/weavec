@@ -244,7 +244,11 @@ The access is through a null pointer. The address is the offset of the field, so
 weavec: bad-cast at cast.c:4:58: 0x772f80000000 is not a 'struct circle'
 ```
 
-A safe function converted a pointer to a type, and there is no object of that type at the address. The next line says what is there.
+A safe function converted a pointer to a type, and there is no object of that type at the address. The next line says what is there. The usual causes:
+
+- The object is of another type: a tag or a callback's `void *` belongs to something else.
+- The block is too small for the type, or was allocated for another one.
+- The memory is a part of a static `char` array that an allocator of the program gives out. Take it from `malloc` once instead: a heap block that nothing was stored in has no type yet, and its parts take the types they are used as.
 
 ### `union-member`
 

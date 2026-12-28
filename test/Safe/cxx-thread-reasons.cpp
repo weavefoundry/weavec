@@ -102,3 +102,19 @@ void length(Pool &pool, std::string_view text) {
 }
 // CHECK: error: 'task' is a 'std::packaged_task<int ()>', which does not say what it captured, and is handed to a thread
 // CHECK: note: the lambda that is given for it captures 'text', a 'std::string_view': capture a copy that owns its data
+
+// A parameter: what two threads could change in it is named too.
+struct Tagged {
+  std::vector<std::string> names;
+};
+struct Parameter {
+  Tagged tagged;
+  void add() { tagged.names.push_back("x"); }
+};
+// CHECK: error: 'parameter' is shared with a thread, and 'Parameter' is not safe to share
+// CHECK-NEXT: worker
+// CHECK: note: two threads could change 'tagged' of 'Parameter' at once, and a parameter is not lent to a thread
+void lendsParameter(Parameter &parameter) {
+  std::thread worker([&parameter] { parameter.add(); });
+  worker.join();
+}

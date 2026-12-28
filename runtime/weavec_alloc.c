@@ -2063,11 +2063,14 @@ void weavecRtReportWatched(void) {
 
 /* RFC 0062 section 4. (Zero in a process with one image before its first
  * constructor.) */
+struct __weavec_rt_local weavecRtNoLocals[2];
 #if defined(__APPLE__)
-__thread struct __weavec_rt_held_t __weavec_rt_held;
+__thread struct __weavec_rt_held_t __weavec_rt_held = {
+    0, 0, 0, 0, 0, &weavecRtNoLocals[1]};
 #else
 __thread struct __weavec_rt_held_t __weavec_rt_held
-    __attribute__((tls_model("initial-exec")));
+    __attribute__((tls_model("initial-exec"))) = {0, 0, 0,
+                                                  0, 0, &weavecRtNoLocals[1]};
 #endif
 struct __weavec_rt_leads_t __weavec_rt_leads;
 static uint64_t globalsLead;
@@ -3584,6 +3587,26 @@ int weavecRtInLiveBlock(uintptr_t address) {
          address - ref.base <= weavecRtLiveSize(word);
 }
 
+int weavecRtPoisonedBytes;
+
+int weavecRtInOneBlock(uintptr_t address, uint64_t n) {
+  if (__atomic_load_n(&weavecRtPoisonedBytes, __ATOMIC_ACQUIRE))
+    return 0;
+  if (inArena(address)) {
+    const SlotRef ref = slotOf(address);
+    const uint32_t word = wordOf(ref);
+    const uint64_t size = weavecRtLiveSize(word);
+    return (word & WeavecRtWordState) == WeavecRtLive &&
+           address - ref.base <= size && n <= size - (address - ref.base);
+  }
+  {
+    HugeBlock block;
+    return hugeFind(address, &block) && block.dead == 0 && !block.mapping &&
+           address >= block.base && address - block.base <= block.size &&
+           n <= block.size - (address - block.base);
+  }
+}
+
 uintptr_t weavecRtHeapSlotEnd(uintptr_t address) {
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
@@ -3660,40 +3683,33 @@ uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t *size) {
 
 /*===-- Found bounds (RFC 0056 section 7) ----------------------------------===*/
 
-/* The short path: a live slot with no type, or whose type is the one the
- * question's last general answer gave the whole block for (an array of the
- * element's type, or bytes a plain scalar of the same size views), with
- * the pointer on an element boundary. No lock, no layout and no counter; everything else is
- * the general path's. */
-struct __weavec_rt_bounds
-__weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
-                  struct __weavec_rt_question *question) {
-  const uintptr_t address = (uintptr_t)pointer;
+/* A live slot of a type, or of no type and an element whose size is no power
+ * of two: what the question's last general answers say of the slot's type.
+ * No lock and no counter; everything else is the general path's. */
+static __attribute__((noinline)) struct __weavec_rt_bounds
+boundInTyped(uintptr_t address, const struct __weavec_rt_layout *element,
+             struct __weavec_rt_question *question) {
+  const SlotRef ref = slotOf(address);
+  const uint32_t word = wordOf(ref);
+  const uint32_t type =
+      __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
   /* (An element of no bytes, a GNU C empty struct's, is the general
    * path's: no whole number of them makes a block.) */
-  if (__builtin_expect(inArena(address) && slotTypes != NULL, 1) &&
-      !weavecRtStatsOn && element != NULL && element->size != 0) {
-    const SlotRef ref = slotOf(address);
-    const uint32_t word = wordOf(ref);
-    const uint32_t type =
-        __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+  if (!weavecRtStatsOn && element->size != 0 &&
+      (word & WeavecRtWordState) == WeavecRtLive) {
     /* (A block with no type is whole elements on the pointer's
      * alignment, whatever the element.) */
-    if ((word & WeavecRtWordState) == WeavecRtLive &&
-        (type == 0 ||
-         type == __atomic_load_n(&question->type, __ATOMIC_RELAXED))) {
+    if (type == 0 ||
+        type == __atomic_load_n(&question->type, __ATOMIC_RELAXED)) {
       const uint32_t size = weavecRtLiveSize(word);
       const uint32_t offset = (uint32_t)(address - ref.base);
-      const uint32_t shift = (question->flags >> WeavecRtQuestionShift) & 0xFF;
       const uint32_t each = (uint32_t)element->size;
-      if (offset <= size &&
-          (shift != 0 ? ((offset | size) & ((1U << (shift - 1)) - 1)) == 0
-                      : offset % each == 0 && size % each == 0)) {
+      if (offset <= size && offset % each == 0 && size % each == 0) {
         const struct __weavec_rt_bounds bounds = {ref.base, ref.base + size};
         return bounds;
       }
     }
-    if ((word & WeavecRtWordState) == WeavecRtLive && type != 0) {
+    if (type != 0) {
       /* (The part of an object that the question's last answer was, at the
        * same offset of a block of the same type that is one object.) */
       uint64_t part = __atomic_load_n(&question->part, __ATOMIC_RELAXED);
@@ -3728,11 +3744,45 @@ __weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
         if (offset >= first && past <= held &&
             (each == 1 || past % each == 0)) {
           const struct __weavec_rt_bounds bounds = {
-              ref.base + first, ref.base + first + held - held % each};
+              ref.base + first,
+              ref.base + first + held - (each == 1 ? 0 : held % each)};
           return bounds;
         }
       }
     }
+  }
+  return weavecRtBoundSlow(address, element, question);
+}
+
+/* The short path: a live slot with no type, or whose type is the one the
+ * question's last general answer gave the whole block for (an array of the
+ * element's type, or bytes a plain scalar of the same size views), with the
+ * pointer on an element boundary. It is a leaf, whose calls are its last
+ * steps: it saves no register. */
+struct __weavec_rt_bounds
+__weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
+                  struct __weavec_rt_question *question) {
+  const uintptr_t address = (uintptr_t)pointer;
+  if (__builtin_expect(
+          inArena(address) && slotTypes != NULL && element != NULL, 1)) {
+    const SlotRef ref = slotOf(address);
+    const uint32_t word = wordOf(ref);
+    const uint32_t shift = (question->flags >> WeavecRtQuestionShift) & 0xFF;
+    const uint32_t type =
+        __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+    if ((word & WeavecRtWordState) == WeavecRtLive && shift != 0 &&
+        !weavecRtStatsOn &&
+        (type == 0 ||
+         type == __atomic_load_n(&question->type, __ATOMIC_RELAXED))) {
+      const uint32_t size = weavecRtLiveSize(word);
+      const uint32_t offset = (uint32_t)(address - ref.base);
+      if (offset <= size &&
+          ((offset | size) & ((1U << (shift - 1)) - 1)) == 0) {
+        const struct __weavec_rt_bounds bounds = {ref.base, ref.base + size};
+        return bounds;
+      }
+    }
+    return boundInTyped(address, element, question);
   }
   return weavecRtBoundSlow(address, element, question);
 }

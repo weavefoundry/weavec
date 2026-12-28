@@ -340,29 +340,6 @@ bool hasAnnotation(llvm::ArrayRef<TypeAnnotation> annotations,
   });
 }
 
-std::optional<int> keeperOf(const clang::FunctionDecl &function, unsigned index,
-                            const clang::ASTContext &ast) {
-  if (index >= function.getNumParams())
-    return std::nullopt;
-  const auto says = annotationsOf(function.getParamDecl(index)->getType(), ast);
-  const auto found = llvm::find_if(says, [](const TypeAnnotation &each) {
-    return each.name == KeptByAnnotation;
-  });
-  if (found == says.end())
-    return std::nullopt;
-  for (const clang::ParmVarDecl *each : function.parameters())
-    if (!each->getName().empty() &&
-        each->getName() == llvm::StringRef(found->argument).trim())
-      return static_cast<int>(each->getFunctionScopeIndex());
-  return -1;
-}
-
-bool escapesAnywhere(clang::QualType type, const clang::ASTContext &ast) {
-  return llvm::any_of(annotationsOf(type, ast), [](const TypeAnnotation &each) {
-    return each.name == EscapesAnnotation;
-  });
-}
-
 /// The parameters of the function type that `type` is written as or points to,
 /// also where a typedef writes it.
 static clang::FunctionProtoTypeLoc writtenParameters(clang::TypeLoc type) {
@@ -382,6 +359,58 @@ static clang::FunctionProtoTypeLoc writtenParameters(clang::TypeLoc type) {
     }
   }
   return {};
+}
+
+llvm::StringRef parameterName(const clang::FunctionDecl &function,
+                              unsigned index) {
+  const llvm::StringRef own = index < function.getNumParams()
+                                  ? function.getParamDecl(index)->getName()
+                                  : llvm::StringRef();
+  if (!own.empty() || function.getTypeSourceInfo() == nullptr ||
+      !function.getFunctionTypeLoc().isNull())
+    return own;
+  // (`static Handler start;`: a typedef has them, or the definition.)
+  const clang::FunctionProtoTypeLoc written =
+      writtenParameters(function.getTypeSourceInfo()->getTypeLoc());
+  if (!written.isNull() && index < written.getNumParams() &&
+      written.getParam(index) != nullptr &&
+      !written.getParam(index)->getName().empty())
+    return written.getParam(index)->getName();
+  const clang::FunctionDecl *definition = function.getDefinition();
+  return definition == nullptr || definition == &function ||
+                 index >= definition->getNumParams()
+             ? llvm::StringRef()
+             : definition->getParamDecl(index)->getName();
+}
+
+std::optional<int> keeperOf(const clang::FunctionDecl &function, unsigned index,
+                            const clang::ASTContext &ast) {
+  if (index >= function.getNumParams())
+    return std::nullopt;
+  const auto says = annotationsOf(function.getParamDecl(index)->getType(), ast);
+  const auto found = llvm::find_if(says, [](const TypeAnnotation &each) {
+    return each.name == KeptByAnnotation;
+  });
+  if (found == says.end())
+    return std::nullopt;
+  const llvm::StringRef keeper = llvm::StringRef(found->argument).trim();
+  for (unsigned i = 0; i < function.getNumParams(); ++i)
+    if (!keeper.empty() && parameterName(function, i) == keeper)
+      return static_cast<int>(i);
+  // (The rules found it in the definition, whose names may be others.)
+  const clang::FunctionDecl *definition = function.getDefinition();
+  if (function.getFunctionTypeLoc().isNull() && definition != nullptr &&
+      definition != &function)
+    for (const clang::ParmVarDecl *each : definition->parameters())
+      if (!keeper.empty() && each->getName() == keeper)
+        return static_cast<int>(each->getFunctionScopeIndex());
+  return -1;
+}
+
+bool escapesAnywhere(clang::QualType type, const clang::ASTContext &ast) {
+  return llvm::any_of(annotationsOf(type, ast), [](const TypeAnnotation &each) {
+    return each.name == EscapesAnnotation;
+  });
 }
 
 std::optional<int> keptThrough(clang::QualType type,
@@ -3723,11 +3752,17 @@ public:
                                     .expression = localGiven(call, i),
                                     .keeper = nullptr,
                                     .subjects = std::move(keepers)});
-    const std::string name = parameter == nullptr
-                                 ? "parameter " + std::to_string(i + 1) +
-                                       " of "
-                                       "the function"
-                                 : "'" + parameter->getName().str() + "'";
+    const std::string name =
+        parameter == nullptr
+            ? "parameter " + std::to_string(i + 1) +
+                  " of "
+                  "the function"
+            : "'" +
+                  (call.getDirectCallee() == nullptr
+                       ? parameter->getName()
+                       : parameterName(*call.getDirectCallee(), i))
+                      .str() +
+                  "'";
     const clang::FunctionDecl *callee = call.getDirectCallee();
     if (!origins.empty())
       report(argument->getExprLoc(), rule::Escape,
@@ -4622,9 +4657,48 @@ private:
       origins.insert(found->second.begin(), found->second.end());
   }
 
-  void addParameter(const clang::ParmVarDecl &parameter,
-                    Origins &origins) const {
+  /// Whether `parameter`, named by `use`, no longer holds what the caller gave:
+  /// `base = copy(pool, base); p->base = base;`, by a statement of its own of
+  /// the function's body, which every way to `use` runs.
+  bool overwritten(const clang::ParmVarDecl &parameter,
+                   const clang::Expr &use) const {
+    if (cxx || !localOrigins.contains(&parameter))
+      return false;
+    if (!overwrites) {
+      overwrites.emplace();
+      const auto *body =
+          llvm::dyn_cast_or_null<clang::CompoundStmt>(function.getBody());
+      if (body == nullptr || holdsLabel(*body))
+        return false;
+      for (const clang::Stmt *each : body->body())
+        if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(each);
+            op != nullptr && op->getOpcode() == clang::BO_Assign)
+          if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+                  op->getLHS()->IgnoreParens()))
+            overwrites->try_emplace(named->getDecl(), op->getEndLoc());
+    }
+    const auto found = overwrites->find(&parameter);
+    const clang::SourceManager &sources = ast.getSourceManager();
+    return found != overwrites->end() &&
+           sources.isBeforeInTranslationUnit(
+               sources.getExpansionLoc(found->second),
+               sources.getExpansionLoc(use.getExprLoc()));
+  }
+  static bool holdsLabel(const clang::Stmt &statement) {
+    return llvm::isa<clang::LabelStmt>(statement) ||
+           llvm::any_of(statement.children(), [](const clang::Stmt *each) {
+             return each != nullptr && holdsLabel(*each);
+           });
+  }
+  /// Where each variable is first assigned so.
+  mutable std::optional<
+      llvm::DenseMap<const clang::ValueDecl *, clang::SourceLocation>>
+      overwrites;
+
+  void addParameter(const clang::ParmVarDecl &parameter, Origins &origins,
+                    const clang::Expr *use = nullptr) const {
     if (parameter.getType()->isPointerType() &&
+        (use == nullptr || !overwritten(parameter, *use)) &&
         !parameter.getType()->isFunctionPointerType() &&
         !escapesAnywhere(parameter.getType(), ast) &&
         !hasAnnotation(annotationsOf(parameter.getType(), ast),
@@ -5400,7 +5474,7 @@ private:
     if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
       if (const auto *parameter =
               llvm::dyn_cast<clang::ParmVarDecl>(reference->getDecl())) {
-        addParameter(*parameter, origins);
+        addParameter(*parameter, origins, reference);
         return;
       }
       if (const auto *variable =
@@ -6853,11 +6927,11 @@ private:
     if (to->isVoidType() || (isByteType(to) && to.isConstQualified()))
       return;
     const std::string names =
-        "'" + from.getAsString() + " *' to '" + to.getAsString() + " *'";
+        "'" + nameOf(from) + " *' to '" + nameOf(to) + " *'";
     if (holdsPointers(from)) {
       if (!isByteType(to))
         report(cast.getExprLoc(), rule::PointerCast,
-               "converting " + names + ": '" + from.getAsString() +
+               "converting " + names + ": '" + nameOf(from) +
                    "' holds a pointer",
                "convert only between types without pointers, or in a "
                "WEAVEC_GUARDED helper function");
@@ -6875,7 +6949,7 @@ private:
                " in a safe function: a 'void *' may hide memory that holds "
                "pointers",
            "convert an allocation's result where it is made, take a '" +
-               to.getAsString() +
+               nameOf(to) +
                " *' parameter, or convert in a WEAVEC_GUARDED helper");
   }
 
@@ -6904,8 +6978,7 @@ private:
           report(cast.getExprLoc(), rule::PointerCast,
                  "'" + callee->getNameAsString() +
                      "' keeps the bytes of its block: they become a '" +
-                     to.getAsString() + "' only from a '" + to.getAsString() +
-                     " *'",
+                     nameOf(to) + "' only from a '" + nameOf(to) + " *'",
                  "reallocate a pointer of the type it holds, or allocate a "
                  "new block and copy into it");
           return;
@@ -6924,9 +6997,9 @@ private:
         (isByteType(to) && !holdsPointers(sized)))
       return;
     report(cast.getExprLoc(), rule::PointerCast,
-           "converting an allocation sized by '" + sized.getAsString() +
-               "' to '" + pointer.getAsString() +
-               "': its block is reused for a '" + sized.getAsString() + "'",
+           "converting an allocation sized by '" + nameOf(sized) + "' to '" +
+               nameOf(pointer) + "': its block is reused for a '" +
+               nameOf(sized) + "'",
            "size it by what it holds: 'malloc(sizeof *p)' or "
            "'calloc(n, sizeof *p)'");
   }
@@ -7109,12 +7182,15 @@ private:
       if (local == nullptr)
         return false;
       if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(local);
-          parameter != nullptr && !reassigned.contains(parameter))
+          parameter != nullptr && !pointedAt.contains(parameter) &&
+          (!reassigned.contains(parameter) || !valuesOf.contains(parameter)))
         return true;
       if (!seen.insert(local).second)
         return true;
       const auto found = valuesOf.find(local);
       return found != valuesOf.end() &&
+             (!llvm::isa<clang::ParmVarDecl>(local) ||
+              !pointedAt.contains(local)) &&
              llvm::all_of(found->second, [&](const clang::Expr *each) {
                return givenItself(*each, seen);
              });
@@ -8896,17 +8972,17 @@ private:
           "declare " + name +
           " WEAVEC_GUARDED: it is trusted to give out each "
           "part of the block once, and the audit lists it; or allocate each '" +
-          to.getAsString() + "' on its own";
+          nameOf(to) + "' on its own";
       fixes->want(cast.getExprLoc(), std::move(wanted));
     }
     report(cast.getExprLoc(), rule::PointerCast,
            (by == &function ? "bytes of '" + bytes->getName().str() + "'"
                             : name + " returns bytes of '" +
                                   bytes->getName().str() + "', which") +
-               " cannot become a '" + to.getAsString() + "': it holds " +
+               " cannot become a '" + nameOf(to) + "': it holds " +
                (holdsPointers(to) ? "pointers" : "a 'bool'") +
                ", and safe code may have written any value there",
-           "allocate each '" + to.getAsString() +
+           "allocate each '" + nameOf(to) +
                "' on its own; or divide the block among objects in a function "
                "of its own that is WEAVEC_GUARDED: it is trusted to give out "
                "each part once, and the audit lists it");
@@ -9011,8 +9087,7 @@ private:
         return;
       }
       report(cast.getExprLoc(), rule::PointerCast,
-             "converting '" + from.getAsString() + " *' to '" +
-                 to.getAsString() +
+             "converting '" + nameOf(from) + " *' to '" + nameOf(to) +
                  " *' would read memory as a type that holds pointers",
              // (`pthread_join(t, (void **)&result)`)
              to->isVoidPointerType() && llvm::isa<clang::UnaryOperator>(
@@ -9028,10 +9103,10 @@ private:
     if (isByteType(to) && !to.isConstQualified() && holdsPointers(from) &&
         !byteViewAllowed(cast, from))
       report(cast.getExprLoc(), rule::PointerBytes,
-             "writing '" + from.getAsString() +
+             "writing '" + nameOf(from) +
                  "' as bytes could forge the pointers it holds",
              "copy it as its own type ('*d = *s'), memcpy between two '" +
-                 from.getAsString() +
+                 nameOf(from) +
                  "' objects, or memset it to 0 by whole objects ('sizeof "
                  "*p'); a block of another size is cleared by 'calloc'");
     // RFC 0051 §4.2: bytes written into a `bool` may make one that is
@@ -9039,7 +9114,7 @@ private:
     else if (isByteType(to) && !to.isConstQualified() && holdsBool(from) &&
              !byteViewAllowed(cast, from))
       report(cast.getExprLoc(), rule::PointerBytes,
-             "writing '" + from.getAsString() +
+             "writing '" + nameOf(from) +
                  "' as bytes could make a 'bool' that is neither 0 nor 1",
              "a 'bool' is 0 or 1: pass an 'int' and assign the 'bool' from "
              "it, give the member the type 'uint8_t', copy it as its own "
@@ -9167,6 +9242,30 @@ private:
     return false;
   }
 
+  /// The type as Clang prints it, without the annotations in it.
+  std::string nameOf(clang::QualType type) const {
+    std::string text = type.getAsString();
+    return llvm::StringRef(text).contains("[[clang::annotate_type")
+               ? shownType(type, ast)
+               : text;
+  }
+
+  /// `size`, or what the local that holds it was set to, once: `size_t bytes =
+  /// n * sizeof *all; ... memset(all, 0, bytes);`.
+  const clang::Expr &heldSize(const clang::Expr &size) const {
+    const auto *named =
+        llvm::dyn_cast<clang::DeclRefExpr>(size.IgnoreParenImpCasts());
+    const auto *local = named == nullptr
+                            ? nullptr
+                            : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    return local != nullptr && local->hasLocalStorage() && local->hasInit() &&
+                   clang::ASTContext::hasSameUnqualifiedType(
+                       local->getType(), ast.getSizeType()) &&
+                   onlyRead(*function.getBody(), *local)
+               ? *local->getInit()
+               : size;
+  }
+
   /// Whether `size` is that of the block that `given` points to: `struct obj *o
   /// = malloc(size); ... memset(o, 0, size);`, where the function assigns
   /// neither of them again.
@@ -9252,7 +9351,8 @@ private:
     // The size: memcpy's, memmove's and memset's third argument (their
     // fortified forms add the object's size after it), bzero's second.
     const bool whole = wholeObjects(
-        *call->getArg(std::min(2U, call->getNumArgs() - 1)), from, ast);
+        heldSize(*call->getArg(std::min(2U, call->getNumArgs() - 1))), from,
+        ast);
     if (builtin == clang::Builtin::BImemset ||
         builtin == clang::Builtin::BI__builtin_memset ||
         builtin == clang::Builtin::BI__builtin___memset_chk) {
@@ -9260,7 +9360,7 @@ private:
       return call->getNumArgs() > 1 &&
              call->getArg(1)->EvaluateAsInt(value, ast) &&
              value.Val.getInt().isZero() &&
-             (wholeObjects(*call->getArg(2), from, ast) ||
+             (wholeObjects(heldSize(*call->getArg(2)), from, ast) ||
               wholeBlock(*call->getArg(0), *call->getArg(2)));
     }
     if (builtin == clang::Builtin::BIbzero ||

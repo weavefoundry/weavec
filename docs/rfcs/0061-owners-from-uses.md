@@ -662,6 +662,13 @@ written by hand.
     block propose the program's function that gives one up without a warning, if
     that function may put the block back in a list, which the loop at hand may
     be walking. Test `test/Safe/notes-ownership.c`.
+54. **A block of the program's allocator.** What a pointer to a function in a
+    struct returned (`mem->get(size)`) is released by the one pointer to a
+    function beside it that takes a block and returns none, with the other
+    arguments that the first call was given (`mem->put(mem->context, p);`).
+    Where there are several, or none, or an argument is not known, no release is
+    written: `free` is never proposed for such a block. Test
+    `test/Safe/fix-release-beside.c`.
 
 ## Measured gates
 

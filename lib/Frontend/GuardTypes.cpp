@@ -39,6 +39,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -1653,10 +1654,101 @@ static void keepAnswers(ModuleContext &module, llvm::Function &function,
   llvm::PromoteMemToReg(locals, tree);
 }
 
+/// Whether `instruction` ends the scope of a local that the thread records:
+/// another of another type may be there afterwards.
+static bool endsRecorded(const llvm::Instruction &instruction) {
+  const auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+  if (call == nullptr ||
+      call->getIntrinsicID() != llvm::Intrinsic::lifetime_end)
+    return false;
+  const auto *local = llvm::dyn_cast<llvm::AllocaInst>(call->getArgOperand(0));
+  return local == nullptr ||
+         llvm::any_of(local->users(), [](const llvm::User *user) {
+           const auto *push = llvm::dyn_cast<llvm::CallInst>(user);
+           return push != nullptr && push->getCalledFunction() != nullptr &&
+                  push->getCalledFunction()->getName() == PushName;
+         });
+}
+
+/// RFC 0054 amendment 53: the function keeps the last answer that a checked
+/// conversion to one type got while no block ended: a scanner converts its
+/// `struct encoding *` to the larger struct that it is a part of for each byte.
+static void keepCasts(ModuleContext &module, llvm::Function &function) {
+  if (function.hasOptNone())
+    return;
+  llvm::MapVector<const llvm::Value *, llvm::SmallVector<llvm::CallInst *, 4>>
+      types;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+        call != nullptr && call->getCalledFunction() != nullptr &&
+        call->getCalledFunction()->getName() == "__weavec_rt_cast")
+      types[call->getArgOperand(1)].push_back(call);
+  if (types.empty())
+    return;
+  llvm::DominatorTree tree(function);
+  const llvm::LoopInfo loops(tree);
+  types.remove_if([&](const auto &type) {
+    return type.second.size() == 1 &&
+           loops.getLoopFor(type.second.front()->getParent()) == nullptr;
+  });
+  if (types.empty())
+    return;
+  llvm::SmallVector<llvm::Instruction *, 8> ends;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (endingOf(module, instruction) == Ending::Certain ||
+        endsRecorded(instruction))
+      ends.push_back(&instruction);
+  llvm::IRBuilder<> entry(&*function.getEntryBlock().getFirstInsertionPt());
+  llvm::SmallVector<llvm::AllocaInst *, 8> locals;
+  const auto local = [&](llvm::Type *type) {
+    llvm::AllocaInst *made = entry.CreateAlloca(type);
+    entry.CreateStore(llvm::Constant::getNullValue(type), made);
+    locals.push_back(made);
+    return made;
+  };
+  for (const auto &[type, calls] : types) {
+    // (No object is at null: nothing was asked yet.)
+    llvm::AllocaInst *object = local(module.ptr);
+    llvm::AllocaInst *extent = local(module.i64);
+    llvm::AllocaInst *count = local(module.i64);
+    for (llvm::Instruction *end : ends)
+      llvm::IRBuilder<>(end).CreateStore(
+          llvm::ConstantPointerNull::get(module.ptr), object);
+    for (llvm::CallInst *call : calls) {
+      llvm::IRBuilder<> builder(call);
+      builder.SetCurrentDebugLocation(call->getDebugLoc());
+      llvm::Value *other = builder.CreateOr(
+          builder.CreateICmpNE(call->getArgOperand(0),
+                               builder.CreateLoad(module.ptr, object)),
+          builder.CreateICmpNE(
+              builder.CreateLoad(module.i64,
+                                 heldWord(module, builder, EndedField)),
+              builder.CreateLoad(module.i64, count)));
+      llvm::Instruction *then = llvm::SplitBlockAndInsertIfThen(
+          other, call->getIterator(), /*Unreachable=*/false,
+          llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
+      builder.SetInsertPoint(call);
+      call->replaceAllUsesWith(builder.CreateLoad(module.i64, extent));
+      call->moveBefore(then->getIterator());
+      llvm::IRBuilder<> asked(then);
+      asked.CreateStore(call->getArgOperand(0), object);
+      asked.CreateStore(call, extent);
+      // (The conversion may have given the block its type: read afterwards.)
+      asked.CreateStore(
+          asked.CreateLoad(module.i64, heldWord(module, asked, EndedField)),
+          count);
+    }
+  }
+  tree.recalculate(function);
+  llvm::PromoteMemToReg(locals, tree);
+}
+
 void expandBounds(ModuleContext &module, llvm::Module &ir) {
   for (llvm::Function &function : ir)
-    if (!skips(function))
+    if (!skips(function)) {
       countEnds(module, function);
+      keepCasts(module, function);
+    }
   llvm::Function *marker = ir.getFunction(BoundMarker);
   if (marker == nullptr)
     return;
@@ -1843,6 +1935,84 @@ void recordLocals(ModuleContext &module, llvm::Function &function) {
     for (llvm::BasicBlock &block : function)
       if (llvm::isa<llvm::ReturnInst, llvm::ResumeInst>(block.getTerminator()))
         popAt(block.getTerminator());
+  }
+}
+
+/// RFC 0054 amendment 52: `call`, which records the local `address`, as the
+/// runtime's `__weavec_rt_frame_push` does where the last record is of a frame
+/// that still runs, on this stack: it is above the stack pointer, and near.
+static void recordLocal(ModuleContext &module, llvm::CallInst &call) {
+  constexpr std::uint64_t RecordBytes = 24;
+  constexpr std::uint64_t Records = 1024;
+  constexpr std::uint64_t Nearby = 1U << 20U;
+  llvm::IRBuilder<> builder(&call);
+  llvm::Value *count = heldWord(module, builder, RecordedField);
+  llvm::Value *recorded = builder.CreateLoad(module.i64, count, "recorded");
+  llvm::Value *next = builder.CreateGEP(
+      module.i8,
+      builder.CreateLoad(module.ptr, heldWord(module, builder, LocalsField)),
+      builder.CreateMul(recorded, builder.getInt64(RecordBytes)), "record");
+  llvm::Value *last =
+      builder.CreateLoad(module.i64,
+                         builder.CreateConstGEP1_64(
+                             module.i8, next, std::uint64_t{0} - RecordBytes),
+                         "last");
+  llvm::Value *stack =
+      builder.CreatePtrToInt(builder.CreateStackSave(), module.i64);
+  llvm::Value *near = builder.CreateAnd(
+      builder.CreateICmpULT(builder.CreateSub(last, stack),
+                            builder.getInt64(Nearby)),
+      builder.CreateICmpULT(recorded, builder.getInt64(Records)));
+  llvm::Value *depth = builder.CreateTrunc(recorded, module.i32);
+  llvm::Instruction *here = nullptr;
+  llvm::Instruction *slow = nullptr;
+  llvm::SplitBlockAndInsertIfThenElse(
+      near, call.getIterator(), &here, &slow,
+      llvm::MDBuilder(module.context).createLikelyBranchWeights());
+  builder.SetInsertPoint(here);
+  builder.CreateStore(call.getArgOperand(0), next);
+  builder.CreateStore(call.getArgOperand(2),
+                      builder.CreateConstGEP1_64(module.i8, next, 8));
+  builder.CreateStore(call.getArgOperand(1),
+                      builder.CreateConstGEP1_64(module.i8, next, 16));
+  builder.CreateStore(builder.CreateAdd(recorded, builder.getInt64(1)), count);
+  llvm::BasicBlock *after = call.getParent();
+  call.moveBefore(slow->getIterator());
+  builder.SetInsertPoint(after, after->getFirstInsertionPt());
+  llvm::PHINode *made = builder.CreatePHI(module.i32, 2);
+  call.replaceAllUsesWith(made);
+  made->addIncoming(depth, here->getParent());
+  made->addIncoming(&call, slow->getParent());
+}
+
+void expandRecords(ModuleContext &module, llvm::Function &function) {
+  if (function.hasOptNone() || function.hasOptSize())
+    return;
+  std::vector<llvm::CallInst *> calls;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+        call != nullptr && call->getCalledFunction() != nullptr &&
+        (call->getCalledFunction()->getName() == PushName ||
+         call->getCalledFunction()->getName() == PopName))
+      calls.push_back(call);
+  for (llvm::CallInst *call : calls) {
+    if (call->getCalledFunction()->getName() == PushName) {
+      // (A local that was placed in typed memory, or that is a coroutine's.)
+      if (const auto *local = llvm::dyn_cast<llvm::AllocaInst>(
+              llvm::getUnderlyingObject(call->getArgOperand(0)));
+          local != nullptr && local->isStaticAlloca())
+        recordLocal(module, *call);
+      continue;
+    }
+    llvm::IRBuilder<> builder(call);
+    llvm::Value *count = heldWord(module, builder, RecordedField);
+    llvm::Value *now = builder.CreateLoad(module.i64, count, "recorded");
+    builder.CreateStore(
+        builder.CreateBinaryIntrinsic(
+            llvm::Intrinsic::umin, now,
+            builder.CreateZExt(call->getArgOperand(0), module.i64)),
+        count);
+    call->eraseFromParent();
   }
 }
 

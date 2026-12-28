@@ -1271,6 +1271,27 @@ building it and from what S0 and the gates found. They override the body.
     does. The size is of the converted pointer: one that is stored in a member
     with no declared bound, and loaded again, points to one object, as any
     pointer into memory of no record does.
+52. **Locals recorded without a call.** The thread's records and their number
+    are two more words of `__weavec_rt_held`, and the code of an optimized
+    function records a local itself: it reads the last record, and if that one
+    is above the stack pointer and within 1 MiB of it, it writes the three words
+    of the next. Else (the first of a thread, a stack in the arena, a non-local
+    exit, a full list) it calls `__weavec_rt_frame_push` as before, which also
+    gives the record before the first an address near the stack. The scope's end
+    lowers the number. A local that is recorded, and whose address goes nowhere
+    else but to safe code, needs no redzone: its record answers for it (in C++
+    one with an array or a union keeps its frame, since the library is given a
+    text by its shadow). A loop that lends a local for each byte takes 0.25 s
+    for 100 million turns, and took 0.83 s. Tests `rt_test` `frame-records`,
+    `test/Guards/ir-cast.c`.
+53. **Conversions in a loop.** A function that converts one pointer to the same
+    type again, in a loop or at several places, keeps the last pointer, its
+    answer and the thread's count of ended blocks (RFC 0056, amendment 51), and
+    asks the runtime only if one of them differs. An answer is forgotten where a
+    block may have ended unseen, and where the scope of a recorded local ends,
+    whose place another may take. A scanner that takes `struct normal` from its
+    `struct encoding` for each byte took 36 times as long as the plain program,
+    and takes three times as long. Test `test/Guards/cast-kept.c`.
 
 ## Measured gates
 

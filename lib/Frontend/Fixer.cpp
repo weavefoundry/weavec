@@ -87,6 +87,8 @@ struct Fixer {
   unsigned run = 0;
   /// The first error of the last run that is not a rule's.
   std::string broken;
+  /// The first error of each compile that fails so.
+  std::vector<std::string> failures;
   /// Of the first run: how many compiles failed so, and what each said. Their
   /// units are not read.
   std::vector<std::string> unread;
@@ -173,6 +175,7 @@ struct Fixer {
                    << '\n';
     // A compile that fails other than by a rule: an edit broke it.
     broken.clear();
+    failures.clear();
     // (A warning that is an error, of Clang's or of the program's flags: the
     // rules ran, and it stops the fixer only if it is new.)
     const bool first = wants.empty();
@@ -192,6 +195,8 @@ struct Fixer {
             else if (!warned.contains(message))
               failed = line.str();
           }
+      if (!failed.empty())
+        failures.push_back(failed);
       if (failed.empty())
         continue;
       if (broken.empty())
@@ -207,6 +212,44 @@ struct Fixer {
       if (!skipped.contains(llvm::sys::path::filename(path).str()))
         ok = read(path) && ok;
     return ok;
+  }
+
+  /// The fixes of `fixes` that are written on the lines where compiles fail
+  /// (`src/parse.c:12:7: error: …`).
+  std::set<std::string>
+  writtenWhereBroken(const std::map<std::string, RuleFix> &fixes) const {
+    std::set<std::string> found;
+    for (const std::string &failure : failures) {
+      const llvm::StringRef place =
+          llvm::StringRef(failure).split(" error: ").first.rtrim(": ");
+      const auto [before, column] = place.rsplit(':');
+      const auto [file, number] = before.rsplit(':');
+      unsigned line = 0;
+      if (number.getAsInteger(10, line) || line == 0)
+        continue;
+      const llvm::StringRef name = llvm::sys::path::filename(file);
+      for (const auto &[path, record] : inserted) {
+        if (llvm::sys::path::filename(path) != name)
+          continue;
+        const auto text = texts.find(path);
+        if (text == texts.end())
+          continue;
+        std::size_t begin = 0;
+        for (unsigned each = 1; each < line && begin != std::string::npos;
+             ++each) {
+          begin = text->second.find('\n', begin);
+          begin += begin == std::string::npos ? 0 : 1;
+        }
+        const std::size_t end =
+            begin == std::string::npos ? begin : text->second.find('\n', begin);
+        for (const Inserted &each : record)
+          if (begin != std::string::npos && each.offset <= end &&
+              each.offset + each.text.size() >= begin &&
+              fixes.contains(each.key))
+            found.insert(each.key);
+      }
+    }
+    return found;
   }
 
   /// Whether `line` of what a compile printed says an error, and is not a line
@@ -1575,8 +1618,32 @@ int runFix(llvm::ArrayRef<const char *> operands,
       std::ignore = fixer.save(changed);
       return leave(1);
     }
-    // §6 step 5: a likely fix that brought an error with no fix.
     llvm::json::Array reasons;
+    // An edit that does not parse is taken out alone, if the compiler says
+    // where it is.
+    for (unsigned tries = 0; tries < 8 && !fixer.broken.empty(); ++tries) {
+      const std::set<std::string> wrong = fixer.writtenWhereBroken(fixes);
+      if (wrong.empty())
+        break;
+      llvm::errs() << "weavec: fix: round " << round << ": took out "
+                   << counted(wrong.size(), "edit")
+                   << " that broke a compile: " << fixer.broken << '\n';
+      std::set<std::string> again;
+      for (const std::string &key : wrong) {
+        reasons.push_back(llvm::json::Object{
+            {.K = "fix", .V = key}, {.K = "broke", .V = fixer.broken}});
+        fixer.withdrawn[key] = fixes.at(key).fact;
+        again.merge(fixer.takeOutFor(key));
+        fixer.applied.erase(key);
+        again.merge(fixer.takeOut(key));
+        fixes.erase(key);
+      }
+      fixer.dropIncludes(again, round);
+      if (again.empty() || !fixer.save(again) || !fixer.rerun(again))
+        return leave(1);
+    }
+    const std::size_t alone = reasons.size();
+    // §6 step 5: a likely fix that brought an error with no fix.
     std::set<std::string> blame = fixer.blamed(open, /*owners=*/false, reasons);
     if (fixer.broken.empty())
       for (const std::string &key : fixer.repeated(fixes))
@@ -1646,8 +1713,8 @@ int runFix(llvm::ArrayRef<const char *> operands,
                  << counted(edits, "edit") << " in "
                  << counted(changed.size(), "file") << " (" << certain
                  << " certain, " << fixes.size() - certain << " likely)";
-    if (!blame.empty())
-      llvm::outs() << ", " << blame.size() << " withdrawn";
+    if (alone + blame.size() != 0)
+      llvm::outs() << ", " << alone + blame.size() << " withdrawn";
     if (fixer.bounds)
       llvm::outs() << "; " << counted(fixer.foundBounds().size(), "bound")
                    << " found after\n";

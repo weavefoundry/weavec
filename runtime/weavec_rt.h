@@ -365,8 +365,23 @@ struct __weavec_rt_held_t {
   /* RFC 0054 amendment 35: how many unions the calls that are running were
    * lent. */
   uint64_t lent;
+  /* RFC 0054 amendment 52: how many of its running functions' locals the
+   * thread records, and the records. The one before the first is no record: its
+   * address says where the stack was when the first was made. */
+  uint64_t recorded;
+  struct __weavec_rt_local *locals;
 };
+struct __weavec_rt_local {
+  uintptr_t address;
+  uint64_t size;
+  const struct __weavec_rt_layout *layout;
+};
+/* A thread records so many, each nearer to the stack pointer than so many
+ * bytes when the next is made: the code that records one itself knows both. */
+enum { WeavecRtLocals = 1024, WeavecRtNearby = 1 << 20 };
 WEAVEC_RT_API extern __thread struct __weavec_rt_held_t __weavec_rt_held;
+/* What a thread that recorded none has for `locals`. */
+extern struct __weavec_rt_local weavecRtNoLocals[2];
 /* What each struct leads to, by the number of its type's bit, for the units
  * that do not define it: the types of the blocks that it owns; all that it
  * and they hold; and all that is changed through what they refer to. Each
@@ -740,6 +755,12 @@ void weavecRtOpens(const void *address, const struct __weavec_rt_layout *type);
 /* The end of the arena slot `address` lies in (the bytes after it are
  * another slot's, whatever their shadow says), or 0 outside the arena. */
 uintptr_t weavecRtHeapSlotEnd(uintptr_t address);
+/* RFC 0035 amendment 17: whether [address, address + n) lies in one live
+ * block, none of whose bytes the program poisoned itself: then every byte is
+ * addressable, whatever `n` is. */
+int weavecRtInOneBlock(uintptr_t address, uint64_t n);
+/* Set once the program poisoned bytes through ASan's interface. */
+extern int weavecRtPoisonedBytes;
 /* RFC 0054 section 1: the block's type (index + 1 in the table of types),
  * set once an allocation or a conversion gives it one. */
 void weavecRtSetBlockType(uintptr_t base, uint32_t type);

@@ -166,7 +166,7 @@ A file that does not compile is left out, with a line that says why, and the oth
 weavec explain owner-moved
 ```
 
-Print the page of a rule, or of every rule with `all`. Alone, it lists them. A long page prints its beginning and numbers its other parts: `weavec explain escape 3` prints the third, and `weavec explain escape all` every one. `weavec explain escape c++` prints what the rule says of C++. The same pages are [on this site](/reference/rules/).
+Print the page of a rule, or of every rule with `all`. Alone, it lists them. A long page prints its beginning and numbers its other parts: `weavec explain escape 3` prints the third, and `weavec explain escape all` every one. `weavec explain escape c++` prints what the rule says of C++. The same pages are [on this site](/reference/rules/). `weavec explain bad-cast` explains a [report](/reference/reports/) of a program that stopped, by its kind.
 
 ## weavec audit
 

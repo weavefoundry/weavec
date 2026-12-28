@@ -2437,6 +2437,13 @@ private:
       }
     };
     look(look, record);
+    // (libc++ keeps them in a member that has the bases.)
+    if (found == nullptr && record.getNumBases() == 0 &&
+        std::distance(record.field_begin(), record.field_end()) == 1)
+      if (const clang::CXXRecordDecl *all =
+              record.field_begin()->getType()->getAsCXXRecordDecl();
+          all != nullptr && all->hasDefinition())
+        look(look, *all->getDefinition());
     return several ? nullptr : found;
   }
 
@@ -2459,8 +2466,7 @@ private:
       return nullptr;
     const clang::TemplateArgument &which = given->get(0);
     const auto elements = CxxKinds::typeArguments(*record);
-    if (record->field_empty() && record->getNumBases() != 0 &&
-        isLibrary(*callee)) {
+    if (isTuple(*record) && isLibrary(*callee)) {
       std::uint64_t index = elements.size();
       if (which.getKind() == clang::TemplateArgument::Integral)
         index = which.getAsIntegral().getLimitedValue();
@@ -3480,6 +3486,16 @@ private:
     return seen;
   }
 
+  /// A class template of any number of types, and nothing else (`std::tuple`).
+  [[nodiscard]] static bool
+  isTuple(const clang::ClassTemplateSpecializationDecl &record) {
+    const clang::TemplateParameterList *parameters =
+        record.getSpecializedTemplate()->getTemplateParameters();
+    return parameters->size() == 1 &&
+           llvm::isa<clang::TemplateTypeParmDecl>(parameters->getParam(0)) &&
+           parameters->getParam(0)->isParameterPack();
+  }
+
   /// Amendment 167: `call`, of a function of the library, makes a tuple of just
   /// the elements of those that it is given (`std::tuple_cat`), which it moves
   /// or copies: it is a view of what they are views of, and of none of them.
@@ -3491,9 +3507,7 @@ private:
       const auto *record =
           llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
               each.getNonReferenceType()->getAsCXXRecordDecl());
-      if (record == nullptr || !isLibrary(*record) ||
-          !record->hasDefinition() || !record->field_empty() ||
-          record->getNumBases() == 0)
+      if (record == nullptr || !isLibrary(*record) || !isTuple(*record))
         return std::nullopt;
       return std::pair(record->getSpecializedTemplate()->getCanonicalDecl(),
                        CxxKinds::typeArguments(*record));
@@ -14326,7 +14340,17 @@ private:
         continue;
       if (variable != nullptr && llvm::isa<clang::ParmVarDecl>(variable) &&
           !loan.root.beyond) {
-        refuse("a parameter is not lent to a thread; share it as a "
+        bool shares = true;
+        const clang::FieldDecl *cause =
+            kinds.innerBlocker(subject(type), shares);
+        refuse((cause != nullptr ? "two threads could change '" +
+                                       cause->getNameAsString() + "' of " +
+                                       typeName(ast.getCanonicalTagType(
+                                           llvm::cast<clang::CXXRecordDecl>(
+                                               cause->getParent()))) +
+                                       " at once, and a parameter"
+                                 : std::string("a parameter")) +
+               " is not lent to a thread; share it as a "
                "'std::shared_ptr<const T>', or start the threads in the "
                "function that owns it");
         return;
@@ -15447,14 +15471,13 @@ private:
                  " a 'std::mutex' member, or hold an exclusive guard");
       return;
     }
-    if (!reads || !kinds.frozen(field->getType()))
-      report(member.getMemberLoc(), rule::LockHeld,
-             name + " is changed under a shared lock on " + lock +
-                 ", which other readers hold too",
-             member.getMemberLoc(),
-             "change it under an exclusive guard ('std::unique_lock "
-             "lock(" +
-                 lock.substr(1, lock.size() - 2) + ");')");
+    report(member.getMemberLoc(), rule::LockHeld,
+           name + " is changed under a shared lock on " + lock +
+               ", which other readers hold too",
+           member.getMemberLoc(),
+           "change it under an exclusive guard ('std::unique_lock "
+           "lock(" +
+               lock.substr(1, lock.size() - 2) + ");')");
   }
   std::set<unsigned> reportedLocks;
 

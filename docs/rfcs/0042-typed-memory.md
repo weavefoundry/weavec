@@ -1213,6 +1213,12 @@ bytes at <address>` (the destination is not named); its object line is
     The code that stores the pair compares the count with the pointer as it does
     for a member. Tests `test/Safe/counted-pair-elements.c`,
     `test/Guards/element-pairs.c`.
+43. **Sizes held in locals, and those of flexible arrays.** `size_t size = n *
+    sizeof *v; memset(v, 0, size);` clears whole objects: a local of the type
+    `size_t` that is only read is what it was set to. So does `memset(t, 0,
+    sizeof *t + n * sizeof t->items[0])`, where the last member of `*t` is a
+    flexible array of such elements. Any other size may leave half a pointer and
+    stays `pointer-bytes`. Test `test/Safe/sizes-in-locals.c`.
 
 ## Measured gates
 

@@ -976,6 +976,14 @@ override the body.
     and their loads that stop at the first fault have no guard, and neither
     has the memory that inline assembly names. Tests:
     `test/Guards/vector-instructions.c`, `ir-vector-instructions.c`.
+17. **Long ranges in one block (§2.3).** (2026-12-28) A range of 1024 bytes
+    or more that lies inside one live block of the heap is answered by the
+    block's record, without a look at its shadow: a parser that passes the
+    rest of its buffer to a function for each token read that whole
+    remainder's shadow each time, and took a time that was quadratic in the
+    input. The shadow is read as before once the program has poisoned bytes
+    itself (`__asan_poison_memory_region`, the containers' annotations), and
+    for globals and locals. Test: `rt_test` `long-ranges`.
 
 ### Measured gates
 

@@ -2478,7 +2478,10 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      it was given. An object that a coroutine's parameters lead to no longer
      hides what a scope's tasks hold beside it (RFC 0073). Tests
      `test/Safe/cxx-tuple-elements.cpp`, `cxx-binding-parts.cpp`,
-     `cxx-tuple-cat.cpp`.
+     `cxx-tuple-cat.cpp`. A tuple is known by its form: a class template of the
+     library with one parameter, a pack of types. A library class that only has
+     bases, as libstdc++'s `std::shared_ptr`, is none
+     (`cxx-copied-shared.cpp`).
 168. **What a callable captured that its result cannot be of.** (2026-12-28)
      `[&] { return term.get(entity, row); }` returns a `std::tuple<Position &>`,
      and was a borrow of the captured `row`, a number of the enclosing function.

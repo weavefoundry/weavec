@@ -227,6 +227,13 @@ calls it and says so itself; the body of the template is then checked with that.
    members of the struct itself; what another struct that a member points to
    holds, a caller doesn't see, and it stays an error. Test
    `test/Safe/slices.c`.
+4. **Names from a typedef, and stepped parameters.** A function declared through
+   a typedef has no names for its parameters there, and `WEAVEC_KEPT_BY(p)` in
+   its definition names those of the definition: the names are the typedef's, or
+   else the definition's. A parameter that was only stepped (`p++`, `p += n`),
+   or was assigned parts of itself, is still a part of what the caller gave, and
+   may be stored where `WEAVEC_KEPT_BY` says. One whose address was taken may
+   not. Test `test/Safe/parameters-assigned.c`.
 
 ## Measured gates
 

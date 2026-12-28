@@ -11,6 +11,7 @@
 // RUN: %weavec explain owner-moved c++ | FileCheck %s --check-prefix=CXX-SHORT
 // RUN: %weavec explain raw-owner c++ | FileCheck %s --check-prefix=CXX-ALL
 // RUN: not %weavec explain escape 99 2>&1 | FileCheck %s --check-prefix=NONE
+// RUN: %weavec explain bad-cast | FileCheck %s --check-prefix=REPORT
 // RUN: not %weavec explain borrow 2>&1 | FileCheck %s --check-prefix=UNKNOWN
 
 // LIST: {{^}}  escape{{$}}
@@ -54,4 +55,7 @@
 // CXX-ALL: {{^}}### A handle of C
 
 // NONE: weavec: explain: 'escape' has parts 1 to {{[0-9]+}}, and no 99
-// UNKNOWN: weavec: explain: no rule 'borrow'; 'weavec explain' lists them
+// UNKNOWN: weavec: explain: no rule or report 'borrow'; 'weavec explain' lists the rules
+// REPORT: {{^}}### `bad-cast`
+// REPORT: weavec: bad-cast at
+// REPORT-NOT: {{^}}###

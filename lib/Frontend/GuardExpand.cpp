@@ -498,7 +498,9 @@ static bool holdsArray(llvm::Type *type) {
 /// for a temporary, which have none, the local's frame has to.
 static bool boundAsked(const ModuleContext &module,
                        const llvm::AllocaInst &alloca) {
+  // (The bounds that a call is given are the compiler's own array.)
   if (module.options.safe == nullptr || !module.options.safe->foundBounds ||
+      alloca.hasMetadata(HeldMetadata) ||
       !holdsArray(alloca.getAllocatedType()))
     return false;
   bool asked = false;
@@ -525,7 +527,7 @@ static bool boundAsked(const ModuleContext &module,
         if (ModuleContext::markerOf(*call) || call->isCallee(&use))
           continue;
         if (const llvm::Function *callee = call->getCalledFunction()) {
-          if (callee->getName() == "__weavec_rt_frame_push")
+          if (callee->getName() == PushName)
             return false;
           asked |= fastCodeOf(module, *callee) == FastCode::Safe ||
                    callee->getName().ends_with(".weavec.safe");
@@ -589,7 +591,12 @@ static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
         continue;
       }
       if (const auto *call = llvm::dyn_cast<llvm::CallBase>(user)) {
-        if (ModuleContext::markerOf(*call) || passesHeld(*call, use))
+        // (RFC 0054 §1.2: a record's local is in the frame it would be in. In
+        // C++ the library is given a text by its shadow.)
+        if (ModuleContext::markerOf(*call) || passesHeld(*call, use) ||
+            ((typed || (plain && !holdsArray(alloca.getAllocatedType()))) &&
+             call->getCalledFunction() != nullptr &&
+             call->getCalledFunction()->getName() == PushName))
           continue;
         // RFC 0042 §8: a typed function's local passed to a typed body is
         // borrowed by code that compares its accesses with its bounds.

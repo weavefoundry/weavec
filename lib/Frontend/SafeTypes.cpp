@@ -702,6 +702,23 @@ bool wholeObjects(const clang::Expr &size, clang::QualType type,
     return bytes != 0 && wordOf(value.Val.getInt()) % bytes == 0;
   const auto *op =
       llvm::dyn_cast<clang::BinaryOperator>(size.IgnoreParenImpCasts());
+  // (`sizeof *m + n * sizeof m->nodes[0]`, with a flexible array.)
+  if (const clang::RecordDecl *record = type->getAsRecordDecl();
+      op != nullptr && op->getOpcode() == clang::BO_Add && record != nullptr &&
+      record->hasFlexibleArrayMember()) {
+    const clang::FieldDecl *last = nullptr;
+    for (const clang::FieldDecl *each : record->fields())
+      last = each;
+    const clang::ArrayType *array =
+        last == nullptr ? nullptr : ast.getAsArrayType(last->getType());
+    const auto exactly = [&](const clang::Expr &one, const clang::Expr &rest) {
+      return one.EvaluateAsInt(value, ast) &&
+             wordOf(value.Val.getInt()) == bytes &&
+             wholeObjects(rest, array->getElementType(), ast);
+    };
+    return array != nullptr && (exactly(*op->getLHS(), *op->getRHS()) ||
+                                exactly(*op->getRHS(), *op->getLHS()));
+  }
   return op != nullptr && op->getOpcode() == clang::BO_Mul &&
          (wholeObjects(*op->getLHS(), type, ast) ||
           wholeObjects(*op->getRHS(), type, ast));

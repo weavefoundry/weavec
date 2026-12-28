@@ -598,12 +598,14 @@ void Check::linkErrors(std::vector<Finding> &all) {
     std::set<std::size_t> with = {start};
     std::vector<std::size_t> left = {start};
     Records all;
+    const std::string prefix = target + '\n';
     while (!left.empty()) {
       const auto &each = list[left.back()];
       left.pop_back();
       all.push_back(each);
       for (const std::string &symbol : sharedFunctions(each.second))
-        if (const auto definer = definedIn.find(target + '\n' + symbol);
+        if (const auto definer =
+                definedIn.find(llvm::Twine(prefix).concat(symbol).str());
             definer != definedIn.end() && definer->second.size() == 1 &&
             with.insert(*definer->second.begin()).second)
           left.push_back(*definer->second.begin());

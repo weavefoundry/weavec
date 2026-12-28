@@ -1220,8 +1220,9 @@ std::vector<std::string> sharedFunctions(llvm::StringRef record) {
       if (char *name = demangled.getFunctionName(nullptr, nullptr);
           name != nullptr) {
         symbol = name;
-        std::free(
-            name); // NOLINT(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+        // (The demangler's, made by malloc.)
+        // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+        std::free(name);
       }
     names.push_back(std::move(symbol));
   }

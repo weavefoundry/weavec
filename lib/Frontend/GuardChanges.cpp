@@ -42,7 +42,7 @@ namespace weavec::frontend::guard {
 
 llvm::Value *heldWord(ModuleContext &module, llvm::IRBuilder<> &builder,
                       unsigned field) {
-  auto *type = llvm::ArrayType::get(module.i64, 4);
+  auto *type = llvm::ArrayType::get(module.i64, 6);
   llvm::GlobalVariable *held =
       module.module.getGlobalVariable(HeldName, /*AllowInternal=*/true);
   if (held == nullptr)

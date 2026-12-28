@@ -147,6 +147,8 @@ endfunction()
 # undefined behavior, for weavec explain.
 weavec_embed_text(SafeRulesText safe/rules.md)
 weavec_embed_text(SafeUndefinedText safe/undefined.md)
+# The reports of a program that stopped, for the same command.
+weavec_embed_text(ReportsText ../docs/pages/reference/reports.md)
 # RFC 0059 §9: weavec agents, and the files weavec new writes.
 weavec_embed_text(AgentsText safe/agents.md)
 weavec_embed_text(

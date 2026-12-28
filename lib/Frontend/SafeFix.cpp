@@ -1826,6 +1826,26 @@ struct FixPlanner::Impl {
     return {};
   }
 
+  /// Parameter `index` of `function`, which a typedef declares, where that one
+  /// writes it; null if it is not written.
+  static const clang::ParmVarDecl *
+  inTypedef(const clang::FunctionDecl &function, unsigned index) {
+    if (function.getTypeSourceInfo() == nullptr)
+      return nullptr;
+    clang::TypeLoc type = function.getTypeSourceInfo()->getTypeLoc();
+    for (unsigned depth = 0; !type.isNull() && depth < 8; ++depth) {
+      const clang::TypedefNameDecl *alias = nullptr;
+      if (const clang::FunctionProtoTypeLoc written = signatureOf(type, &alias);
+          !written.isNull())
+        return index < written.getNumParams() ? written.getParam(index)
+                                              : nullptr;
+      if (alias == nullptr || alias->getTypeSourceInfo() == nullptr)
+        return nullptr;
+      type = alias->getTypeSourceInfo()->getTypeLoc();
+    }
+    return nullptr;
+  }
+
   /// RFC 0061 §2: what the functions that a declaration points to take over or
   /// return is said where their type is written: in the declaration, or in a
   /// typedef.
@@ -1980,9 +2000,22 @@ struct FixPlanner::Impl {
       const auto *function =
           llvm::cast<clang::FunctionDecl>(parameter->getDeclContext());
       bool any = false;
+      std::set<const clang::ParmVarDecl *> typedefs;
       for (const clang::FunctionDecl *each : function->redecls()) {
         const clang::ParmVarDecl *own =
             each->getParamDecl(parameter->getFunctionScopeIndex());
+        // `static Handler start;`: its parameters are the typedef's, which
+        // other functions have too. What a function that only its file
+        // declares says in its definition is enough.
+        if (each->getFunctionTypeLoc().isNull()) {
+          if (!each->isExternallyVisible() && each->getDefinition() != nullptr)
+            continue;
+          own = inTypedef(*each, parameter->getFunctionScopeIndex());
+          if (own == nullptr || isLibrary(*own))
+            return false;
+          if (!typedefs.insert(own).second)
+            continue;
+        }
         if (own->getTypeSourceInfo() == nullptr)
           continue;
         if (fact.kind == "lifetimebound" && !fact.signature) {
@@ -2021,6 +2054,13 @@ struct FixPlanner::Impl {
           any = true;
           continue;
         }
+        // (One declaration may say it where the other does not.)
+        if (!fact.signature &&
+            (fact.kind == "kept_by" || fact.kind == "escapes") &&
+            hasAnnotation(
+                annotationsOf(own->getTypeSourceInfo()->getType(), ast),
+                fact.kind == "kept_by" ? KeptByAnnotation : EscapesAnnotation))
+          continue;
         if (!put(own->getTypeSourceInfo()->getTypeLoc(), name(each)))
           return false;
         any = true;
@@ -2135,6 +2175,33 @@ struct FixPlanner::Impl {
         whole ? target->getEndLoc() : target->getLocation());
     end = clang::Lexer::getLocForEndOfToken(end, 0, sources, ast.getLangOpts());
     const clang::SourceLocation inserted = insertions.front().first;
+    // (A parameter is written in each declaration of its function: the note is
+    // about the one that the first insertion is in.)
+    // (Or in the typedef that declares it.)
+    const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(target);
+    const auto *function =
+        parameter == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
+    if (function != nullptr &&
+        (function->getFunctionTypeLoc().isNull() ||
+         sources.getFileID(begin) != sources.getFileID(inserted)))
+      for (const clang::FunctionDecl *each : function->redecls()) {
+        const unsigned index = parameter->getFunctionScopeIndex();
+        const clang::ParmVarDecl *own = each->getFunctionTypeLoc().isNull()
+                                            ? inTypedef(*each, index)
+                                            : each->getParamDecl(index);
+        if (own == nullptr || own == target || own->getBeginLoc().isMacroID() ||
+            sources.getFileID(own->getBeginLoc()) !=
+                sources.getFileID(inserted))
+          continue;
+        const clang::SourceLocation last = clang::Lexer::getLocForEndOfToken(
+            sources.getExpansionLoc(own->getEndLoc()), 0, sources,
+            ast.getLangOpts());
+        if (!sources.isBeforeInTranslationUnit(inserted, own->getBeginLoc()) &&
+            !sources.isBeforeInTranslationUnit(last, inserted))
+          return spelled(own, insertions, whole);
+      }
     // An unnamed parameter's location is what follows its type.
     if (const auto *named = llvm::dyn_cast<clang::NamedDecl>(target);
         named != nullptr && named->getDeclName().isEmpty())
@@ -2552,6 +2619,17 @@ struct FixPlanner::Impl {
                                static_cast<unsigned char>(after.front()))))
       return {};
     return rest.drop_back(after.size());
+  }
+
+  /// "declare it '…'", around what a declaration is to say (`WEAVEC_OWNED on
+  /// 'name'` where its text cannot be shown, and a text that says it itself).
+  static std::string declares(const std::string &what) {
+    if (llvm::StringRef(what).starts_with("declare it '"))
+      return what;
+    return llvm::StringRef(what).starts_with("WEAVEC_") &&
+                   llvm::StringRef(what).contains(" on '")
+               ? "write " + what
+               : "declare it '" + what + "'";
   }
 
   /// A choice (never written): what it says, on what.
@@ -4480,7 +4558,7 @@ struct FixPlanner::Impl {
         if (auto each = plan(want.declaration,
                              {.kind = "escapes", .name = "", .parameter = -1},
                              "choice", "kept", "")) {
-          each->what = "declare it '" + each->what + "'" + want.description;
+          each->what = declares(each->what) + want.description;
           each->fix.text = each->what;
           each->fix.rests = want.rests;
           planned.push_back(std::move(*each));
@@ -4560,7 +4638,7 @@ struct FixPlanner::Impl {
                              want.level, "lent", "")) {
           // (A choice's text says it all; another's is put around it below.)
           if (want.level == "choice") {
-            each->what = "declare it '" + each->what + "'" + want.description;
+            each->what = declares(each->what) + want.description;
             each->fix.text = each->what;
           } else if (!want.description.empty()) {
             each->fix.evidence =
@@ -4587,7 +4665,7 @@ struct FixPlanner::Impl {
       if (auto each = plan(want.declaration,
                            {.kind = "preserves", .name = "", .parameter = -1},
                            "choice", "preserves", "")) {
-        each->what = "declare it '" + each->what + "'" + want.description;
+        each->what = declares(each->what) + want.description;
         each->fix.text = each->what;
         each->fix.rests = want.rests;
         planned.push_back(std::move(*each));
@@ -5370,7 +5448,7 @@ FixPlanner::attach(clang::SourceLocation at, RuleError &error,
                    each.fix.aspect == "test" || each.fix.aspect == "table" ||
                    each.fix.aspect == "header" || each.fix.aspect == "copies"
                ? each.what
-               : "declare it '" + each.what + "'");
+               : Impl::declares(each.what));
       std::set<std::string> elsewhere;
       for (const auto &[place, inserted] : each.insertions)
         if (place != each.at && each.fix.aspect != "copy" &&

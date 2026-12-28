@@ -1306,6 +1306,16 @@ building it and from what the gates found. They override the body.
     warning's name in brackets, no longer stop it; an edit that adds one is
     withdrawn as before, and the last message counts them. Test
     `test/Driver/safe-fix-own-errors.c`.
+30. **Declarations through typedefs, and one bad edit.** `extern handler start;`
+    declares a function whose parameters are the typedef's: an annotation of one
+    is written in the typedef, once, and in the definition; for a function that
+    only its file declares, in the definition alone, since other functions have
+    the typedef's parameters too. A declaration that says the annotation already
+    is left as it is. An edit that a compile rejects no longer takes its whole
+    round with it: where the compiler's error is on a line that an edit wrote,
+    that edit is taken out and the compiles run again, up to eight times; only
+    errors elsewhere take the round out as before (section 6). Tests
+    `test/Driver/safe-fix-typedef.c`, `safe-fix-broken-edit.c`.
 
 ## Measured gates
 

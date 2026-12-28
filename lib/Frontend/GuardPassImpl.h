@@ -752,6 +752,14 @@ llvm::Value *heldWord(ModuleContext &module, llvm::IRBuilder<> &builder,
 constexpr unsigned EndedField = 2;
 /// RFC 0054 amendment 35: how many unions the thread's calls are lent.
 constexpr unsigned LentField = 3;
+/// RFC 0054 amendment 52: how many locals the thread records, and where.
+constexpr unsigned RecordedField = 4;
+constexpr unsigned LocalsField = 5;
+inline constexpr llvm::StringLiteral PushName = "__weavec_rt_frame_push";
+inline constexpr llvm::StringLiteral PopName = "__weavec_rt_frame_pop";
+/// The calls that record a function's locals and drop them, made inline where
+/// the local is on the stack.
+void expandRecords(ModuleContext &module, llvm::Function &function);
 /// Makes what the checker's `__weavec.change` marks stand for.
 void expandChanges(ModuleContext &module, llvm::Module &ir);
 /// Amendment 2: at the peephole points, before the function is inlined

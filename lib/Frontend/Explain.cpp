@@ -9,6 +9,8 @@
 // `weavec explain` (RFC 0043 §12, RFC 0059 §1): the rules' pages, embedded
 // from resources/safe/rules.md. A long page is printed in parts, so that
 // whoever looks a rule up reads what it is and the part their code is about.
+// The reports of a program that stopped are explained too, from the site's
+// page docs/pages/reference/reports.md.
 //
 //===----------------------------------------------------------------------===//
 
@@ -18,6 +20,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Format.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
@@ -26,6 +29,7 @@
 
 namespace weavec::frontend {
 
+#include "ReportsText.inc"
 #include "SafeRulesText.inc"
 #include "SafeUndefinedText.inc"
 
@@ -96,6 +100,19 @@ static std::vector<Page> readPages(llvm::StringRef text) {
     pages.push_back(std::move(page));
   }
   return pages;
+}
+
+/// The page of the report `kind` (`bad-cast`), which is a section of the
+/// site's; empty for no kind of report.
+static llvm::StringRef reportPage(llvm::StringRef kind) {
+  const llvm::StringRef text(ReportsTextData, ReportsTextSize);
+  const std::string heading = llvm::formatv("### `{0}`\n", kind);
+  const std::vector<llvm::StringRef> sections =
+      split(text, [](llvm::StringRef line) { return line.starts_with("##"); });
+  const auto found = llvm::find_if(sections, [&](llvm::StringRef section) {
+    return section.starts_with(heading);
+  });
+  return found == sections.end() ? llvm::StringRef() : *found;
 }
 
 /// Prints a part of a page: its links lead to the site from anywhere.
@@ -199,7 +216,8 @@ int runExplain(llvm::ArrayRef<const char *> operands) {
            "explains one, 'weavec explain <rule> c++' what it says of C++, "
            "'weavec explain all' every one, and "
            "'weavec explain undefined' the list of undefined behavior and "
-           "what keeps a safe function from each:\n";
+           "what keeps a safe function from each. A report of a program that "
+           "stopped is explained by its kind ('weavec explain bad-cast'):\n";
     for (const Page &page : pages)
       llvm::outs() << "  " << page.id << '\n';
     return 0;
@@ -226,8 +244,12 @@ int runExplain(llvm::ArrayRef<const char *> operands) {
     const auto found =
         llvm::find_if(pages, [&](const Page &page) { return page.id == id; });
     if (found == pages.end()) {
-      llvm::errs() << "weavec: explain: no rule '" << id
-                   << "'; 'weavec explain' lists them\n";
+      if (const llvm::StringRef report = reportPage(id); !report.empty()) {
+        print(report);
+        continue;
+      }
+      llvm::errs() << "weavec: explain: no rule or report '" << id
+                   << "'; 'weavec explain' lists the rules\n";
       ok = false;
       continue;
     }

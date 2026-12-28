@@ -1436,6 +1436,7 @@ GuardExpandPass::run(llvm::Module &module,
       work.push_back(&function);
   for (llvm::Function *function : work) {
     guard::expandGuards(context, *function, functions);
+    guard::expandRecords(context, *function);
     guard::verified(*function);
     functions.invalidate(*function, llvm::PreservedAnalyses::none());
   }

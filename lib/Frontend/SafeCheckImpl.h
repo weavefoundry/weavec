@@ -441,6 +441,12 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 /// nothing of where it may point.
 [[nodiscard]] bool isParameters(llvm::StringRef name);
 
+/// The name of parameter `index` of `function`: the one in the typedef that
+/// declares it (`static Handler start;`), or in the definition, if the
+/// declaration has none of its own.
+[[nodiscard]] llvm::StringRef parameterName(const clang::FunctionDecl &function,
+                                            unsigned index);
+
 /// RFC 0069: whether parameter `index` of `function` says `WEAVEC_KEPT_BY`,
 /// and the parameter that it names: -1 for one that names none.
 [[nodiscard]] std::optional<int> keeperOf(const clang::FunctionDecl &function,

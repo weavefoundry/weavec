@@ -377,6 +377,12 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
     the comparison between targets (amendment 15) looked for a function's symbol
     among names without parameters and found none. Test
     `test/Driver/check-two-programs.cpp`.
+19. **`explain` explains reports too.** A program that stopped names a kind,
+    `bad-cast`, that is no rule, and `weavec explain bad-cast` said that there
+    is no such rule. It now prints the section of the reports reference
+    (`docs/pages/reference/reports.md`, embedded as the rules' pages are): what
+    the report means and what usually causes it. A name that is a rule's is the
+    rule's page. Test `test/Driver/explain.c`.
 
 ## Measured gates
 
