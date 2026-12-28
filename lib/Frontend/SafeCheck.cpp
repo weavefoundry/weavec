@@ -455,6 +455,65 @@ bool boundThrough(const clang::Expr &function, unsigned index) {
   return boundThrough(declaredFunction(*e), index);
 }
 
+std::optional<DeclaredSize> sizeOfResult(const clang::CallExpr &call,
+                                         const clang::ASTContext &ast) {
+  const clang::QualType result = call.getCallReturnType(ast);
+  if (!result->isPointerType() || call.getBuiltinCallee() != 0 ||
+      llvm::any_of(call.arguments(), [](const clang::Expr *each) {
+        return !each->getType()->isScalarType();
+      }))
+    return std::nullopt;
+  for (const TypeAnnotation &says : annotationsOf(result, ast)) {
+    const bool sized =
+        says.name == SizedByAnnotation || says.name == SizedByOrNullAnnotation;
+    if (!sized && says.name != CountedByAnnotation &&
+        says.name != CountedByOrNullAnnotation)
+      continue;
+    DeclaredSize size;
+    if (!sized) {
+      if (result->getPointeeType()->isIncompleteType())
+        return std::nullopt;
+      size.element = static_cast<std::uint64_t>(
+          ast.getTypeSizeInChars(result->getPointeeType()).getQuantity());
+    }
+    const llvm::StringRef name = llvm::StringRef(says.argument).trim();
+    if (!name.getAsInteger(0, size.constant))
+      return size;
+    const auto named = [&](const clang::ParmVarDecl *each) {
+      return each != nullptr && each->getName() == name;
+    };
+    const clang::ValueDecl *declared =
+        declaredFunction(*unmarked(call.getCallee())->IgnoreParenImpCasts());
+    const auto found = [&](llvm::ArrayRef<clang::ParmVarDecl *> parameters) {
+      const auto *at = llvm::find_if(parameters, named);
+      if (at == parameters.end() ||
+          std::cmp_greater_equal(at - parameters.begin(), call.getNumArgs()))
+        return false;
+      size.argument = static_cast<int>(at - parameters.begin());
+      const clang::QualType counted =
+          call.getArg(static_cast<unsigned>(size.argument))->getType();
+      size.isSigned = counted->isSignedIntegerOrEnumerationType();
+      return counted->isIntegerType();
+    };
+    if (const auto *known =
+            llvm::dyn_cast_or_null<clang::FunctionDecl>(declared)) {
+      for (const clang::FunctionDecl *each : known->redecls())
+        if (found(each->parameters()))
+          return size;
+    } else if (const auto *declarator =
+                   llvm::dyn_cast_or_null<clang::DeclaratorDecl>(declared);
+               declarator != nullptr &&
+               declarator->getTypeSourceInfo() != nullptr) {
+      if (const clang::FunctionProtoTypeLoc written =
+              writtenParameters(declarator->getTypeSourceInfo()->getTypeLoc());
+          !written.isNull() && found(written.getParams()))
+        return size;
+    }
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
 std::optional<int> keptThrough(const clang::Expr &function, unsigned index,
                                const clang::ASTContext &ast) {
   const clang::Expr *e = unmarked(&function)->IgnoreParenImpCasts();
@@ -2860,13 +2919,14 @@ private:
     std::optional<std::uint64_t> value = constantOf(left, level + 1);
     while (value && !left.empty()) {
       const clang::tok::TokenKind kind = left.front().getKind();
-      const bool ours =
-          level == 0 ? kind == clang::tok::lessless ||
-                           kind == clang::tok::greatergreater
-          : level == 1
-              ? kind == clang::tok::plus || kind == clang::tok::minus
-              : kind == clang::tok::star || kind == clang::tok::slash ||
-                    kind == clang::tok::percent;
+      const bool shift =
+          kind == clang::tok::lessless || kind == clang::tok::greatergreater;
+      const bool sum = kind == clang::tok::plus || kind == clang::tok::minus;
+      const bool product = kind == clang::tok::star ||
+                           kind == clang::tok::slash ||
+                           kind == clang::tok::percent;
+      const bool ours = (level == 0 && shift) || (level == 1 && sum) ||
+                        (level > 1 && product);
       if (!ours)
         break;
       left = left.drop_front();
@@ -6084,8 +6144,29 @@ private:
     return llvm::any_of(statement->children(), containsCall);
   }
 
-  /// Whether `a` and `b` name the same struct: a variable, or a member or
-  /// dereference of the same.
+  /// Whether `a` and `b` are the same number when they are read one after the
+  /// other: a literal, a variable, a member of the same struct, or a sum, a
+  /// difference or a product of such.
+  static bool sameNumber(const clang::Expr *a, const clang::Expr *b) {
+    a = a->IgnoreParenImpCasts();
+    b = b->IgnoreParenImpCasts();
+    if (const auto *x = llvm::dyn_cast<clang::IntegerLiteral>(a)) {
+      const auto *y = llvm::dyn_cast<clang::IntegerLiteral>(b);
+      return y != nullptr &&
+             llvm::APInt::isSameValue(x->getValue(), y->getValue());
+    }
+    if (const auto *x = llvm::dyn_cast<clang::BinaryOperator>(a)) {
+      const auto *y = llvm::dyn_cast<clang::BinaryOperator>(b);
+      return y != nullptr && x->getOpcode() == y->getOpcode() &&
+             (x->isAdditiveOp() || x->getOpcode() == clang::BO_Mul) &&
+             sameNumber(x->getLHS(), y->getLHS()) &&
+             sameNumber(x->getRHS(), y->getRHS());
+    }
+    return !a->getType().isVolatileQualified() && sameBase(a, b);
+  }
+
+  /// Whether `a` and `b` name the same struct: a variable, or a member, an
+  /// element or dereference of the same.
   static bool sameBase(const clang::Expr *a, const clang::Expr *b) {
     a = a->IgnoreParenImpCasts();
     b = b->IgnoreParenImpCasts();
@@ -6099,6 +6180,10 @@ private:
         return x->getMemberDecl() == y->getMemberDecl() &&
                x->isArrow() == y->isArrow() &&
                sameBase(x->getBase(), y->getBase());
+    if (const auto *x = llvm::dyn_cast<clang::ArraySubscriptExpr>(a))
+      if (const auto *y = llvm::dyn_cast<clang::ArraySubscriptExpr>(b))
+        return sameBase(x->getBase(), y->getBase()) &&
+               sameNumber(x->getIdx(), y->getIdx());
     if (const auto *x = llvm::dyn_cast<clang::UnaryOperator>(a))
       if (const auto *y = llvm::dyn_cast<clang::UnaryOperator>(b))
         return x->getOpcode() == clang::UO_Deref &&
@@ -6968,8 +7053,10 @@ private:
                : nullptr;
   }
 
-  /// Whether `value` is a pointer that a parameter gives, or one into what that
-  /// points to: not what a WEAVEC_BORROWED member of it holds.
+  /// Whether `value` is a pointer that a parameter gives, one into what that
+  /// points to, or what a WEAVEC_BORROWED member of its struct holds (RFC 0069
+  /// amendment 3), which a caller knows of its own struct: not what one of
+  /// another struct holds, that a member of this points to.
   bool givenItself(const clang::Expr &value,
                    llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) const {
     if (originsOf(&value).empty())
@@ -7004,9 +7091,11 @@ private:
              });
     }
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
-      return !hasAnnotation(
-                 annotationsOf(member->getMemberDecl()->getType(), ast),
-                 BorrowedAnnotation) &&
+      return (!hasAnnotation(
+                  annotationsOf(member->getMemberDecl()->getType(), ast),
+                  BorrowedAnnotation) ||
+              (!cxx && llvm::isa_and_nonnull<clang::ParmVarDecl>(
+                           structOfMember(*member)))) &&
              (member->isArrow() ? givenItself(*member->getBase(), seen)
                                 : partOfGiven(*member->getBase(), seen));
     if (const auto *subscript = llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
@@ -7511,6 +7600,45 @@ private:
     return elementsOf(*values->second.front(), seen);
   }
 
+  /// The struct that `value` is a member of, or `value`: `b` of `b.part.at`.
+  static const clang::Expr *wholeOf(const clang::Expr &value) {
+    const clang::Expr *e = &value;
+    while (const auto *member =
+               llvm::dyn_cast<clang::MemberExpr>(e->IgnoreParenImpCasts())) {
+      if (member->isArrow())
+        break;
+      e = member->getBase();
+    }
+    return e;
+  }
+
+  /// A value of a local struct that comes from the function's parameters, or
+  /// that lasts: null, a number, a string, a global.
+  bool holdsNoLocal(const clang::Expr &value) const {
+    const clang::Expr *e = value.IgnoreParenCasts();
+    if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(e))
+      e = literal->getInitializer();
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e))
+      return llvm::all_of(list->inits(), [&](const clang::Expr *each) {
+        return each == nullptr || holdsNoLocal(*each);
+      });
+    if ((!value.getType()->isPointerType() &&
+         !value.getType()->isRecordType()) ||
+        llvm::isa<clang::StringLiteral, clang::ImplicitValueInitExpr>(e) ||
+        value.isNullPointerConstant(ast,
+                                    clang::Expr::NPC_ValueDependentIsNotNull))
+      return true;
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+      e = wholeOf(*address->getSubExpr())->IgnoreParenImpCasts();
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e))
+      if (const auto *variable =
+              llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+          variable == nullptr || variable->hasGlobalStorage())
+        return true;
+    return !originsOf(&value).empty();
+  }
+
   /// Whether all that `value` borrows is what a WEAVEC_BORROWED field of
   /// `*parameter` held: not `parameter`, nor a pointer into its struct.
   bool heldWithin(const clang::Expr *value, const clang::ParmVarDecl &parameter,
@@ -7523,6 +7651,35 @@ private:
              heldWithin(cast->getSubExpr(), parameter, seen);
     if (elementOf(*e) == &parameter)
       return true;
+    // (`struct bytes b = *r; b.p += n; *r = b;`, and `*r = skip(*r, n)`: a
+    // struct as a whole is what it holds.)
+    if (e->getType()->isRecordType() && !cxx) {
+      if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(e);
+          op != nullptr && op->getOpcode() == clang::UO_Deref)
+        return structAt(*op->getSubExpr()) == &parameter;
+      if (const auto *literal = llvm::dyn_cast<clang::CompoundLiteralExpr>(e))
+        return heldWithin(literal->getInitializer(), parameter, seen);
+      if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(e))
+        return llvm::all_of(list->inits(), [&](const clang::Expr *each) {
+          return each == nullptr || heldWithin(each, parameter, seen);
+        });
+    }
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+            wholeOf(*e)->IgnoreParenImpCasts());
+        named != nullptr && !cxx)
+      if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+          local != nullptr && !llvm::isa<clang::ParmVarDecl>(local) &&
+          local->getType()->isRecordType() && isLocalView(*local) &&
+          !filledUnseen.contains(local)) {
+        if (!seen.insert(local).second)
+          return true;
+        const auto found = valuesOf.find(local);
+        return found != valuesOf.end() &&
+               llvm::all_of(found->second, [&](const clang::Expr *each) {
+                 return holdsNoLocal(*each) &&
+                        heldWithin(each, parameter, seen);
+               });
+      }
     if (const Root root = rootOf(*e);
         root.pointer != nullptr && !cxx && isLentPlace(*e) &&
         (root.blocks != 0 || !llvm::isa<clang::MemberExpr>(e)) &&

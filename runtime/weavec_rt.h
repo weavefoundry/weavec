@@ -409,6 +409,9 @@ WEAVEC_RT_API void __weavec_rt_give(void *p, size_t size, unsigned how,
  * `operator delete`: the short paths stay off (its allocations are its
  * own). */
 extern int weavecRtForeign;
+/* The shadow or the heap could not be reserved: nothing records what is
+ * allocated. */
+extern int weavecRtUnrecorded;
 /* weavec_host.c (RFC 0038 amendment 31): whether the program is one that
  * weavec-cc did not link, whose calls to `free` the runtime takes; looks at the
  * images loaded since the last time; and whether one of them has guarded code,
@@ -468,6 +471,12 @@ __weavec_rt_written(const void *to, uint64_t bytes, uint32_t how,
                     const void *from, const struct __weavec_rt_layout *source,
                     const struct __weavec_rt_layout *text,
                     const struct __weavec_rt_site *site);
+/* RFC 0054 amendment 51: a call's result was converted, which has `run` bytes
+ * of the type after `__weavec_rt_cast`; its declaration says `count` elements
+ * of `element` bytes. Returns their bytes where the memory has no record that
+ * knows better. */
+WEAVEC_RT_API uint64_t __weavec_rt_sized(const void *address, uint64_t run,
+                                         uint64_t count, uint64_t element);
 /* The C++ downcast's check failed (the class's own test said no). */
 WEAVEC_RT_API void __weavec_rt_cast_fail(const void *address,
                                          const struct __weavec_rt_layout *target,

@@ -1016,6 +1016,26 @@ override the body.
     against the shadow, which such a program's blocks have none in: code that is
     safe and fast does not read it. Code in `runtime/weavec_host.c`, test
     `test/Guards/host-program.c`.
+32. **Where nothing can be recorded, nothing is found missing.** Under a limit
+    on the address space (`ulimit -v`) the shadow and the heap can't be
+    reserved: the runtime says once that accesses are not checked, and the
+    program goes on with the C library's allocator. Safe code that asked for a
+    bound or a type then found no record, took memory with none for one object,
+    and stopped a correct program. Where the records can't be kept, a question
+    for a bound is answered with one that nothing passes, and a believed
+    conversion holds. Test `test/Guards/unrecorded-bounds.c`.
+33. **A safe library's untyped blocks are the arena's in every program.**
+    Amendment 31 left `malloc` to the C library in a program that another
+    compiler linked, for the library too. A block that a library made by
+    `weavec-cc` allocates with no type (a wrapper of `malloc` that returns `void
+    *`) then had no record, and a pointer into it was taken to point to one
+    object: a correct program stopped with `pointer-out-of-bounds`. The runtime
+    now writes the allocator's slots of the images that use it as well:
+    `malloc`, `calloc`, `aligned_alloc`, `posix_memalign`, `strdup` and
+    `strndup`, and `realloc` and `reallocarray` of a null pointer, are the
+    arena's there. The program's own images, and the C library's, keep the C
+    library's allocator, and a block of either is released with either image's
+    `free`, as before.
 
 ## Measured gates
 

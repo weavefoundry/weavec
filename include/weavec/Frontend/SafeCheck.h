@@ -310,6 +310,16 @@ struct CountBounds {
   bool operator==(const CountBounds &) const = default;
 };
 
+/// The elements of `element` bytes that a declaration says there are: as many
+/// as argument `argument` of the call, or `constant`.
+struct DeclaredSize {
+  int argument = -1;
+  /// (A negative count is empty.)
+  bool isSigned = false;
+  std::uint64_t constant = 0;
+  std::uint64_t element = 1;
+};
+
 /// What a declaration says about one pointer (§2).
 struct PointerBounds {
   enum class Kind : std::uint8_t {
@@ -668,6 +678,10 @@ struct SafeUnit {
     bool polymorphic = false;
     std::string derivedInfo;
     std::string baseInfo;
+    /// Amendment 51: what is converted is a call's result, whose declaration
+    /// says its size: argument `argument` of `arguments`, or a constant.
+    std::optional<DeclaredSize> size;
+    unsigned arguments = 0;
   };
   std::vector<CheckedCast> casts;
   /// RFC 0043 amendment 49: each member that a `__weavec.starts` mark names,

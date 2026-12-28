@@ -90,8 +90,7 @@ void b33(struct queue *o) { struct node l = {0}; push(o, &l); }
 // expected-error@+1 {{'s' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
 void b34(struct slices *v, const char *WEAVEC_COUNTED_BY(n) s, size_t n) { if (v->count) v->items[0] = (struct slice){s, n}; }
 void g34(struct slices *v, const char *WEAVEC_COUNTED_BY(n) WEAVEC_KEPT_BY(v) s, size_t n) { if (v->count) v->items[0] = (struct slice){s, n}; }
-// expected-error@+2 {{'s' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
-// expected-error@+1 {{'length' bounds 'text' and is assigned without it [weavec-safe:counted-pair]}}
+// expected-error@+1 {{'s' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
 void b35(struct slices *v, const char *WEAVEC_COUNTED_BY(n) s, size_t n) { if (v->count) { v->items[0].length = 0; v->items[0].text = s; v->items[0].length = n; } }
 // expected-error@+3 {{'s' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
 // expected-error@+2 {{'gs' is released by 'free' and is not an owner [weavec-safe:owner-source]}}
@@ -118,7 +117,6 @@ struct slices f2(void) { char b[4] = "abc"; struct slice *items = calloc(1, size
 struct slices f3(void) { char b[4] = "abc"; struct slices v = {calloc(1, sizeof(struct slice)), 1}; if (!v.items) return (struct slices){0}; v.items[0] = (struct slice){b, 4}; return v; }
 // expected-error@+1 {{'v' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be returned [weavec-safe:escape]}}
 struct slices f4(int c) { char b[4] = "abc"; struct slices v = split(b, 4); struct slices w = split("x", 1); if (c) { free(v.items); return w; } free(w.items); return v; }
-// expected-error@+1 {{'length' bounds 'text' and is assigned without it [weavec-safe:counted-pair]}}
 struct slices f5(void) { char *b = calloc(4, 1); if (!b) return (struct slices){0}; struct slice *items = calloc(1, sizeof *items); if (!items) { free(b); return (struct slices){0}; } items[0].length = 0; items[0].text = b; items[0].length = 4; free(b); return (struct slices){items, 1}; }
 struct slices f7(void) { struct slice *items = calloc(1, sizeof *items); if (!items) return (struct slices){0}; items[0] = (struct slice){"abc", 4}; return (struct slices){items, 1}; }
 // expected-error@+1 {{'v' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be stored where it outlives the call [weavec-safe:escape]}}

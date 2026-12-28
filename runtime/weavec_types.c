@@ -218,6 +218,8 @@ static struct ThreadRecords *ownRecords(void) {
   return threadRecords;
 }
 
+enum { NearbyFrames = 1 << 20 };
+
 uint32_t __weavec_rt_frame_push(const void *address,
                                 const struct __weavec_rt_layout *layout,
                                 uint64_t size) {
@@ -226,15 +228,19 @@ uint32_t __weavec_rt_frame_push(const void *address,
   struct ThreadRecords *const records = ownRecords();
   struct FrameRecord *list;
   uint32_t top = depth;
-  /* A local that was placed on the heap: its block takes the type. */
-  const struct weavecRtHeapObject block =
-      weavecRtHeapObjectAt((uintptr_t)address);
-  if (block.found) {
-    const uint32_t index =
-        block.live && block.type == 0 ? weavecRtTypeIndex(layout) : 0;
-    if (index != 0)
-      weavecRtSetBlockType(block.base, index);
-    return depth;
+  /* A local that was placed on the heap: its block takes the type. (One just
+   * above this frame, of a stack that is not in the arena, is on the stack.) */
+  if ((uintptr_t)address - sp >= NearbyFrames ||
+      sp - __weavec_rt_heap.base < __weavec_rt_heap.bytes) {
+    const struct weavecRtHeapObject block =
+        weavecRtHeapObjectAt((uintptr_t)address);
+    if (block.found) {
+      const uint32_t index =
+          block.live && block.type == 0 ? weavecRtTypeIndex(layout) : 0;
+      if (index != 0)
+        weavecRtSetBlockType(block.base, index);
+      return depth;
+    }
   }
   if (records == NULL)
     return depth;
@@ -991,6 +997,10 @@ castSlow(const void *address, const struct __weavec_rt_layout *target,
   result = answer((uintptr_t)address, target, &run);
   if (result == Believed) {
     weavecRtCount(WeavecRtStatBelieved);
+    /* (Under a limit on the address space no heap block has a record, and any
+     * may hold more than one: RFC 0038 amendment 32.) */
+    if (__atomic_load_n(&weavecRtUnrecorded, __ATOMIC_RELAXED))
+      return (uint64_t)1 << 62;
     /* RFC 0056 amendment 44: what is no block, global or local of a type is
      * asked about as a pointer that arrives is (a mapping, a string of the C
      * library's). */
@@ -1035,6 +1045,20 @@ uint64_t __weavec_rt_cast(const void *address,
       return target->size;
   }
   return castSlow(address, target, site);
+}
+
+/* Amendment 51: a block of an allocator that no record knows (a mapping, the
+ * program's own arena) is as large as the function that gave it says. */
+uint64_t __weavec_rt_sized(const void *address, uint64_t run, uint64_t count,
+                           uint64_t element) {
+  uint64_t declared;
+  if (address == NULL || __builtin_mul_overflow(count, element, &declared) ||
+      declared <= run || declared > PTRDIFF_MAX ||
+      weavecRtHeapObjectAt((uintptr_t)address).found ||
+      holderOf((uintptr_t)address).size != 0 ||
+      !__weavec_rt_range_ok((uintptr_t)address, declared))
+    return run;
+  return declared;
 }
 
 void __weavec_rt_cast_fail(const void *address,
@@ -1648,6 +1672,14 @@ weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
   bounds = findBounds(address, element, &record, &whole, &wholeType, &part);
   if (record == 0)
     weavecRtCount(WeavecRtStatBoundsNone);
+  /* (Under a limit on the address space the blocks are the C library's, and
+   * nothing says where one ends: RFC 0038 amendment 32.) */
+  if (record == 0 && element->size != 0 &&
+      __atomic_load_n(&weavecRtUnrecorded, __ATOMIC_RELAXED)) {
+    bounds.low = address % element->size;
+    bounds.high = (uintptr_t)1 << 62;
+    return bounds;
+  }
   /* Section 7: the block's type, for the short path's next answer. */
   if (wholeType != 0 && question != NULL)
     __atomic_store_n(&question->type, wholeType, __ATOMIC_RELAXED);

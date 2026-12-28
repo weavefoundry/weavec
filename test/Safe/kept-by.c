@@ -106,9 +106,9 @@ void behind(struct ref *r, const char *s) {
 // expected-error@+1 {{'s' is borrowed for this call and cannot be passed to 'lexer_set', which keeps it in a struct that is not this function's [weavec-safe:escape]}}
   lexer_set(r->lx, s);
 }
-// (What a member of the parameter's struct borrows is not the parameter's.)
+// (What a member of the parameter's struct borrows is the caller's to keep too:
+// amendment 3, slices.c.)
 void of_text(struct lexer *lx, struct config *WEAVEC_KEPT_BY(lx) c) {
-// expected-error@+1 {{'c' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
   lx->at = c->text;
 }
 

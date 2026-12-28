@@ -1257,6 +1257,20 @@ building it and from what S0 and the gates found. They override the body.
     The path is of members only, and may start with one local pointer, which the
     function does not change. A local that is assigned, stored, returned or
     compared is an error as before. Test `test/Safe/tagged-union-named.c`.
+51. **Memory of no record has the size its allocator says.** A block that comes
+    from a mapping, or from an arena of code that WeaveC did not compile, has no
+    record, so a conversion of it to a struct was a pointer to one object, also
+    where the function that gave it is declared `WEAVEC_SIZED_BY(size)`: a
+    library that allocates through its user's functions (`s->alloc(n * sizeof
+    *items)`) stopped in a correct program. If what is converted is the result
+    of a call whose declaration (the function's, or that of the pointer to it)
+    says its size by an argument or a constant, the conversion has that many
+    bytes where the memory has no record, provided that the shadow shows them
+    all addressable (`__weavec_rt_sized`). A heap block, a registered global and
+    a recorded local are as large as their records say, whatever the declaration
+    does. The size is of the converted pointer: one that is stored in a member
+    with no declared bound, and loaded again, points to one object, as any
+    pointer into memory of no record does.
 
 ## Measured gates
 

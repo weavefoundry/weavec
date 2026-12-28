@@ -2562,6 +2562,12 @@ public:
     if (record.type.empty())
       return true;
     record.delta = conversion->delta;
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(
+            cast->getSubExpr()->IgnoreParenCasts());
+        call != nullptr && record.delta == 0) {
+      record.size = sizeOfResult(*call, ast);
+      record.arguments = call->getNumArgs();
+    }
     if (conversion->polymorphic && ast.getLangOpts().RTTI) {
       record.polymorphic = true;
       record.derivedInfo = marks.layouts.typeInformation(conversion->target);
@@ -4340,7 +4346,7 @@ static clang::Expr *pathAt(clang::ASTContext &ast, clang::Expr *path,
         const_cast<clang::ValueDecl *>(use->getDecl()),
         /*RefersToEnclosingVariableOrCapture=*/false, at, use->getType(),
         use->getValueKind());
-  if (auto *member = llvm::dyn_cast<clang::MemberExpr>(path)) {
+  if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(path)) {
     auto *copy = clang::MemberExpr::CreateImplicit(
         ast, pathAt(ast, member->getBase(), at), member->isArrow(),
         member->getMemberDecl(), member->getType(), member->getValueKind(),
@@ -4353,7 +4359,7 @@ static clang::Expr *pathAt(clang::ASTContext &ast, clang::Expr *path,
         ast, cast->getType(), cast->getCastKind(),
         pathAt(ast, cast->getSubExpr(), at), /*BasePath=*/nullptr,
         cast->getValueKind(), cast->getFPFeatures());
-  if (auto *address = llvm::dyn_cast<clang::UnaryOperator>(path);
+  if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(path);
       address != nullptr && address->getOpcode() == clang::UO_AddrOf)
     return clang::UnaryOperator::Create(
         ast, pathAt(ast, address->getSubExpr(), at), clang::UO_AddrOf,

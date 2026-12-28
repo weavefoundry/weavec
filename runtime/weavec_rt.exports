@@ -112,6 +112,7 @@ __weavec_rt_scanf
 __weavec_rt_sendmsg
 __weavec_rt_shadow
 __weavec_rt_size
+__weavec_rt_sized
 __weavec_rt_snprintf
 __weavec_rt_snprintf_l
 __weavec_rt_sprintf

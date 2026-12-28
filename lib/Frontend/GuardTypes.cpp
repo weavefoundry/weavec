@@ -698,6 +698,33 @@ private:
   }
 
   /// §2.2.
+  /// Amendment 51: the elements that the call whose result is converted says it
+  /// has; null if it says none.
+  llvm::Value *declaredCount(const SafeUnit::CheckedCast &record,
+                             llvm::Value &pointer,
+                             llvm::IRBuilder<> &builder) const {
+    if (!record.size)
+      return nullptr;
+    llvm::Value *count =
+        llvm::ConstantInt::get(module.i64, record.size->constant);
+    if (record.size->argument >= 0) {
+      const auto *made =
+          llvm::dyn_cast<llvm::CallBase>(pointer.stripPointerCasts());
+      const auto index = static_cast<unsigned>(record.size->argument);
+      if (made == nullptr || made->arg_size() != record.arguments ||
+          index >= made->arg_size() ||
+          !made->getArgOperand(index)->getType()->isIntegerTy())
+        return nullptr;
+      count = builder.CreateIntCast(made->getArgOperand(index), module.i64,
+                                    record.size->isSigned);
+      if (record.size->isSigned)
+        count = builder.CreateBinaryIntrinsic(
+            llvm::Intrinsic::smax, count,
+            llvm::ConstantInt::get(module.i64, 0));
+    }
+    return count;
+  }
+
   void cast(llvm::CallInst &call) {
     llvm::Value *pointer = call.getArgOperand(0);
     const auto index = indexOf(call, unit.casts.size());
@@ -799,6 +826,16 @@ private:
       }
     }
     builder.SetInsertPoint(&call);
+    if (llvm::Value *declared = declaredCount(record, *pointer, builder);
+        declared != nullptr && extent != one)
+      extent = builder.CreateCall(
+          module.runtime("sized",
+                         llvm::FunctionType::get(
+                             module.i64,
+                             {module.ptr, module.i64, module.i64, module.i64},
+                             false)),
+          {object, extent, declared,
+           llvm::ConstantInt::get(module.i64, record.size->element)});
     llvm::Value *checked =
         builder.CreateCall(objectMarker(module), {object, one, extent});
     // What the code had: the pointer it converted, now derived from the

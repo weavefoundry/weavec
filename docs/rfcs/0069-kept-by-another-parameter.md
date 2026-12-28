@@ -216,6 +216,17 @@ calls it and says so itself; the body of the template is then checked with that.
    out->len = n;` was accepted: a struct stored as a whole is what its
    initializer gave it, if nothing else may have filled it. Test
    `test/Safe/kept-by-whole-struct.c`.
+3. **Cursors.** A struct with `WEAVEC_BORROWED` members that a function moves
+   along (`struct bytes b = *r; b.at += n; *r = b;`) or splits (`out->at =
+   r->at; r->at += n;`) needed a rewrite member by member, or was `escape`. A
+   local struct that holds only what the parameter's held may be stored back in
+   it as a whole. And what a member of the parameter's struct borrows may be
+   kept by the struct of another parameter that the declaration names, `struct
+   bytes *WEAVEC_KEPT_BY(out) r`: the caller knows what its own struct borrows,
+   so that what it gave `out` ends with that, not with `r`. That is so of the
+   members of the struct itself; what another struct that a member points to
+   holds, a caller doesn't see, and it stays an error. Test
+   `test/Safe/slices.c`.
 
 ## Measured gates
 

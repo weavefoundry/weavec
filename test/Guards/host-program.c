@@ -22,13 +22,15 @@
 
 // RFC 0038 amendment 31: the C library's allocator serves a program that
 // weavec-cc did not link. A block that a safe library returns is the arena's,
-// and the program releases it with `free` all the same.
+// and the program releases it with `free` all the same. (Amendment 33: what the
+// library allocates with no type is the arena's too, which knows its bounds.)
 
 // QUIET-NOT: weavec:
 // NOTE: weavec: note: the program's allocator is not WeaveC's
 // LINKED: title of 3
 // LINKED: grown title of 3
 // LINKED: own block
+// LINKED: sum 2016
 // LINKED: line of text
 // LINKED: done
 // QUIET-NOT: weavec:
@@ -71,8 +73,45 @@ void doc_take(char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED text) {
   free(text);
 }
 
+struct entry {
+  const char *name;
+  size_t at, more;
+};
+static __attribute__((noinline)) void *WEAVEC_OWNED get(int how, size_t n) {
+  void *p = NULL;
+  switch (how) {
+  case 0:
+    return malloc(n);
+  case 1:
+    return calloc(n, 1);
+  case 2:
+    return realloc(NULL, n);
+  case 3:
+    return aligned_alloc(32, (n + 31) / 32 * 32);
+  default:
+    return posix_memalign(&p, 64, n) == 0 ? p : NULL;
+  }
+}
+size_t doc_sum(size_t n) {
+  size_t sum = 0;
+  for (int how = 0; how < 5; ++how) {
+    struct entry *entries = get(how, n * sizeof *entries);
+    if (entries == NULL)
+      return 0;
+    for (size_t i = 0; i < n; ++i)
+      entries[i].at = i;
+    sum = 0;
+    for (size_t i = 0; i < n; ++i)
+      sum += entries[i].at;
+    free(entries);
+  }
+  return sum;
+}
+
 //--- doc.h
+#include <stddef.h>
 #include <weavec.h>
+size_t doc_sum(size_t n);
 struct doc {
   int n;
   char *WEAVEC_OWNED WEAVEC_NULL_TERMINATED title;
@@ -93,6 +132,7 @@ struct doc *doc_new(int);
 void doc_free(struct doc *);
 char *doc_text(const struct doc *);
 void doc_take(char *);
+size_t doc_sum(size_t);
 int main(int argc, char **argv) {
   struct doc *d = doc_new(3);
   char *text = doc_text(d);
@@ -111,6 +151,7 @@ int main(int argc, char **argv) {
   fflush(stdout);
   free(text);
   doc_take(strdup("own block"));
+  printf("sum %zu\n", doc_sum(64));
   fflush(stdout);
   // The C library's own calls: it makes the block larger.
   FILE *in = tmpfile();

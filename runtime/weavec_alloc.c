@@ -829,6 +829,8 @@ static int reserve(unsigned shift) {
   return 1;
 }
 
+int weavecRtUnrecorded;
+
 int weavecRtInitialize(void) {
   static int tried; /* once: a failed reservation is not tried again */
   int ok;
@@ -874,6 +876,8 @@ int weavecRtInitialize(void) {
 #endif
     }
   }
+  if (!ok || !weavecRtShadowReady())
+    __atomic_store_n(&weavecRtUnrecorded, 1, __ATOMIC_RELAXED);
   weavecRtUnlock(&initLock);
   return ok;
 }

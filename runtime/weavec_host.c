@@ -19,6 +19,10 @@
 |* the program allocates is its own. `dlsym` is one of them too, for the names
 |* above, and because an image that was loaded since is looked at then.
 |*
+|* The images that weavec-cc made are given the arena for their untyped blocks
+|* too (amendment 33): one of the C library's has no record, by which safe code
+|* finds the bounds and the type of a pointer that says none.
+|*
 \*===----------------------------------------------------------------------===*/
 
 #ifndef _GNU_SOURCE
@@ -123,20 +127,41 @@ static void *hostReallocArray(void *p, size_t count, size_t size);
 static size_t hostUsable(void *p);
 static void *hostFind(void *library, const char *name);
 
-enum { TakenFree, TakenRealloc, TakenReallocArray, TakenUsable, TakenFind,
-       TakenCount };
+static void *ownMalloc(size_t size);
+static void *ownCalloc(size_t count, size_t size);
+static void *ownRealloc(void *p, size_t size);
+static void *ownReallocArray(void *p, size_t count, size_t size);
+static void *ownAligned(size_t alignment, size_t size);
+static int ownPosixAligned(void **slot, size_t alignment, size_t size);
+static char *ownDuplicate(const char *s);
+static char *ownDuplicateSome(const char *s, size_t count);
 
-/* The names, the runtime's functions for them, and the C library's. */
+enum { TakenFree, TakenRealloc, TakenReallocArray, TakenUsable, TakenFind,
+       TakenMalloc, TakenCalloc, TakenAligned, TakenPosixAligned,
+       TakenDuplicate, TakenDuplicateSome, TakenCount };
+
+/* The names, the runtime's functions for them in each image (none: it keeps the
+ * C library's) and in one that weavec-cc made, and the C library's. */
 static struct Taken {
   const char *name;
   void *ours;
+  void *made;
   void *theirs;
 } taken[TakenCount] = {
-    [TakenFree] = {"free", (void *)hostFree, NULL},
-    [TakenRealloc] = {"realloc", (void *)hostRealloc, NULL},
-    [TakenReallocArray] = {"reallocarray", (void *)hostReallocArray, NULL},
-    [TakenUsable] = {"malloc_usable_size", (void *)hostUsable, NULL},
-    [TakenFind] = {"dlsym", (void *)hostFind, NULL},
+    [TakenFree] = {"free", (void *)hostFree, (void *)hostFree, NULL},
+    [TakenRealloc] = {"realloc", (void *)hostRealloc, (void *)ownRealloc, NULL},
+    [TakenReallocArray] = {"reallocarray", (void *)hostReallocArray,
+                           (void *)ownReallocArray, NULL},
+    [TakenUsable] = {"malloc_usable_size", (void *)hostUsable,
+                     (void *)hostUsable, NULL},
+    [TakenFind] = {"dlsym", (void *)hostFind, (void *)hostFind, NULL},
+    [TakenMalloc] = {"malloc", NULL, (void *)ownMalloc, NULL},
+    [TakenCalloc] = {"calloc", NULL, (void *)ownCalloc, NULL},
+    [TakenAligned] = {"aligned_alloc", NULL, (void *)ownAligned, NULL},
+    [TakenPosixAligned] = {"posix_memalign", NULL, (void *)ownPosixAligned,
+                           NULL},
+    [TakenDuplicate] = {"strdup", NULL, (void *)ownDuplicate, NULL},
+    [TakenDuplicateSome] = {"strndup", NULL, (void *)ownDuplicateSome, NULL},
 };
 
 /* (Its form is not compared: C++'s `operator delete` of the program's library
@@ -171,6 +196,66 @@ static void *hostReallocArray(void *p, size_t count, size_t size) {
 static size_t hostUsable(void *p) {
   return inArena(p) ? __weavec_rt_size(p)
                     : ((Usable)taken[TakenUsable].theirs)(p);
+}
+
+static void *ownMalloc(size_t size) { return __weavec_rt_alloc(size, 0); }
+
+static void *ownCalloc(size_t count, size_t size) {
+  size_t bytes;
+  if (__builtin_mul_overflow(count, size, &bytes)) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  /* Every block is zero-filled. */
+  return __weavec_rt_alloc(bytes, 0);
+}
+
+static void *ownRealloc(void *p, size_t size) {
+  return p == NULL ? __weavec_rt_alloc(size, 0) : hostRealloc(p, size);
+}
+
+static void *ownReallocArray(void *p, size_t count, size_t size) {
+  return p == NULL ? ownCalloc(count, size) : hostReallocArray(p, count, size);
+}
+
+static int alignsTo(size_t alignment) {
+  return alignment != 0 && (alignment & (alignment - 1)) == 0;
+}
+
+static void *ownAligned(size_t alignment, size_t size) {
+  if (!alignsTo(alignment)) {
+    errno = EINVAL;
+    return NULL;
+  }
+  return __weavec_rt_alloc(size, alignment);
+}
+
+static int ownPosixAligned(void **slot, size_t alignment, size_t size) {
+  const int saved = errno;
+  void *block;
+  if (!alignsTo(alignment) || alignment % sizeof(void *) != 0)
+    return EINVAL;
+  block = __weavec_rt_alloc(size, alignment);
+  errno = saved;
+  if (block == NULL)
+    return ENOMEM;
+  *slot = block;
+  return 0;
+}
+
+static char *copied(const char *s, size_t length) {
+  char *copy = length == SIZE_MAX ? NULL : __weavec_rt_alloc(length + 1, 0);
+  if (copy == NULL)
+    return NULL;
+  memcpy(copy, s, length);
+  copy[length] = '\0';
+  return copy;
+}
+
+static char *ownDuplicate(const char *s) { return copied(s, strlen(s)); }
+
+static char *ownDuplicateSome(const char *s, size_t count) {
+  return copied(s, strnlen(s, count));
 }
 
 /* (The C library finds out who asks by where the call returns to, for
@@ -221,7 +306,20 @@ struct Image {
   int fast;
 };
 
-static void readSlots(struct Image *image, const ElfW(Rela) *each,
+/* Whether the image calls the runtime, and whether a fast unit of it does. */
+static void readUses(struct Image *image, const ElfW(Rela) *each,
+                     size_t bytes) {
+  for (size_t n = bytes / sizeof *each; n != 0; --n, ++each) {
+    const char *name =
+        image->names + image->symbols[ELF64_R_SYM(each->r_info)].st_name;
+    if (strncmp(name, "__weavec_rt_", 12) != 0)
+      continue;
+    image->uses = 1;
+    image->fast = image->fast || strcmp(name, "__weavec_rt_fast_program") == 0;
+  }
+}
+
+static void readSlots(const struct Image *image, const ElfW(Rela) *each,
                       size_t bytes) {
   for (size_t n = bytes / sizeof *each; n != 0; --n, ++each) {
     const int type = (int)ELF64_R_TYPE(each->r_info);
@@ -233,14 +331,11 @@ static void readSlots(struct Image *image, const ElfW(Rela) *each,
         /* (That of a call says where its code is, if anything.) */
         (type != SlotCall && each->r_addend != 0))
       continue;
-    if (strncmp(name, "__weavec_rt_", 12) == 0) {
-      image->uses = 1;
-      image->fast = image->fast || strcmp(name, "__weavec_rt_fast_program") == 0;
-      continue;
-    }
     for (unsigned i = 0; i < TakenCount; ++i) {
+      void *const ours = image->uses ? taken[i].made : taken[i].ours;
       uintptr_t held;
-      if (taken[i].theirs == NULL || strcmp(name, taken[i].name) != 0)
+      if (taken[i].theirs == NULL || ours == NULL ||
+          strcmp(name, taken[i].name) != 0)
         continue;
       /* (A call that was not made yet has an address in its own image, whose
        * code asks the loader. Another allocator's stays.) */
@@ -248,7 +343,7 @@ static void readSlots(struct Image *image, const ElfW(Rela) *each,
       if (held == (uintptr_t)taken[i].theirs ||
           (type == SlotCall && held >= image->start && held < image->end &&
            (symbol->st_shndx == SHN_UNDEF || image->base == libraryBase)))
-        set(slot, (uintptr_t)taken[i].ours,
+        set(slot, (uintptr_t)ours,
             (uintptr_t)slot >= image->sealed &&
                 (uintptr_t)slot < image->sealedEnd);
       break;
@@ -313,6 +408,10 @@ static int readImage(struct dl_phdr_info *info, size_t size, void *unused) {
   }
   if (image.symbols == NULL || image.names == NULL)
     return 0;
+  if (calls != NULL)
+    readUses(&image, calls, callBytes);
+  if (others != NULL)
+    readUses(&image, others, otherBytes);
   if (calls != NULL)
     readSlots(&image, calls, callBytes);
   if (others != NULL)

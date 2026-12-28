@@ -87,8 +87,9 @@ void either(struct lexer *l, int c) {
 void given(struct lexer *l, const char *text) {
   l->token.start = text;
 }
+// (And that it keeps what 'm' holds: RFC 0069 amendment 3, slices.c.)
 void across(struct lexer *l, struct lexer *m) {
-  l->token.start = m->at; // expected-error {{'m' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
+  l->token.start = m->at;
 }
 void moved(struct lexer *l, struct lexer *m) {
   const char *at = l->at;

@@ -452,6 +452,11 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 [[nodiscard]] std::optional<int> keptAt(const clang::CallExpr &call,
                                         unsigned index,
                                         const clang::ASTContext &ast);
+/// The bytes that the declaration of what `call` calls (the function's, or that
+/// of the pointer to it) says its result has, if one of its arguments or a
+/// constant says it.
+[[nodiscard]] std::optional<DeclaredSize>
+sizeOfResult(const clang::CallExpr &call, const clang::ASTContext &ast);
 /// The same of a function that `function`, an expression, names or points to.
 [[nodiscard]] std::optional<int> keptThrough(const clang::Expr &function,
                                              unsigned index,
