@@ -1163,6 +1163,52 @@ building it and from what S0 and the gates found. They override the body.
     store that put the pointer there marked its block. A struct with a
     `WEAVEC_BORROWED` pointer or a callable is a borrow as before. Test
     `test/Safe/cxx-loaded-structs.cpp`.
+28. **What a container does with its own pointers makes no mark (§4.2, §4.3).**
+    A profile of a queue, a deque and a stack in a safe unit showed that each
+    node waited for a sweep: 3 to 7 times the time of the same program without
+    WeaveC. None of the marks was of a pointer that the program had. No rule
+    changes: each case below was a link, a move or a copy already, and the facts
+    that say so were lost on the way.
+
+    A pointer that a function reads from a place, steps within its block and
+    puts back (`++_M_cur`) is a copy of what is there, if nothing in between
+    writes that place or releases a block: no store that may overlap it, by a
+    constant distance or by alias analysis, and no call. The same holds of a
+    pointer that is there since an earlier store. The search goes back over at
+    most 256 instructions, and stops where the place or the pointer is computed:
+    before that, both are those of an earlier turn of a loop.
+
+    The inliner drops the scopes of a call in a `try` block when it makes an
+    `invoke` of it. The call's debug location still says which copy of which
+    library function it was inlined into, and the library's functions are listed
+    for that in `weavec.refs.functions`, which the last pass removes. Calls of
+    functions without a result have the scope of the function that they stand
+    in, as the others had.
+
+    A member that is assigned through a function that returns its address
+    (`_M_leftmost() = node`) is a link if every `return` of that function gives
+    the address of one.
+
+    A place that a function of the library's table writes a pointer into
+    (`strtol(text, &end, 10)`) is a value of the function while it is a local
+    whose address goes nowhere else. The text is marked only when the place is
+    any other memory, and never for a null place. So `std::stoi` and a parser of
+    numbers in C mark no text.
+
+    An iterator that is compared as its base class (`found != map.end()`, of a
+    hash table) is no local whose address the program may convert: a class of
+    the standard library is not recorded for that (RFC 0054, amendment 54).
+
+    With libstdc++, in milliseconds without WeaveC, before and after: queues
+    6.6, 42 and 7.4; stacks of strings 6.7, 42 and 9.5; a vector of
+    `std::shared_ptr` 3.9, 16 and 3.9; copies of a `std::set` 21, 63 and 22;
+    lookups in a hash table 23, 29 and 26; `std::stol` of long strings 22, 43
+    and 25. A cache that keeps list iterators in a map marks as before: they are
+    references. Tests `test/Guards/refs-containers.cpp` and
+    `refs-containers-kept.cpp`, which has what must still be marked: a pointer
+    put back after a call that released its block, one stored in several places
+    by a loop, one that the program's own function gives to an algorithm in a
+    `try` block, and pointers and iterators to what containers release.
 
 ## Measured gates
 

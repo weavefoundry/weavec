@@ -1244,7 +1244,7 @@ void expandGuards(ModuleContext &module, llvm::Function &function,
   const std::size_t blocks = function.size();
   guardLibraryCalls(module, function, /*late=*/true);
   // RFC 0058 §3: the marks of a function no earlier pass made them in.
-  markReferences(module, function);
+  markReferences(module, function, /*aliases=*/nullptr);
   if (function.size() != blocks)
     analyses.invalidate(function, llvm::PreservedAnalyses::none());
   std::vector<Access> accesses;

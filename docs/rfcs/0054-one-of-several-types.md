@@ -1292,6 +1292,13 @@ building it and from what S0 and the gates found. They override the body.
     whose place another may take. A scanner that takes `struct normal` from its
     `struct encoding` for each byte took 36 times as long as the plain program,
     and takes three times as long. Test `test/Guards/cast-kept.c`.
+54. **A class of the standard library seen as its base (§1.2).** A local that is
+    converted to its base class is recorded, for a downcast may convert the
+    address back. A class of the C++ standard library without virtual functions
+    is not: only the library converts it back, and it asks nothing. An iterator
+    of a hash table was recorded wherever it was compared with `end()`, which
+    its base class does. Such a class is no reason either to record a local of
+    its base's type.
 
 ## Measured gates
 

@@ -325,7 +325,7 @@ public:
   bool VisitCallExpr(clang::CallExpr *call) {
     const clang::FunctionDecl *callee = call->getDirectCallee();
     const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
-    const bool object = objectArguments(*call) != 0;
+    const bool object = method != nullptr && objectArguments(*call) != 0;
     for (unsigned i = 0; i < call->getNumArgs(); ++i) {
       if (object && i == 0) {
         if (!method->isConst())

@@ -36,6 +36,7 @@
 
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
+#include "SafeCxxKinds.h"
 #include "weavec/Core/LibrarySpec.h"
 
 #include "clang/AST/ASTContext.h"
@@ -2711,7 +2712,13 @@ public:
     case clang::CK_DerivedToBase:
     case clang::CK_UncheckedDerivedToBase:
       // A local seen as its base, which a downcast may convert back.
-      if (cast->getSubExpr()->isGLValue())
+      // (Amendment 54: a class of the standard library is converted back by
+      // the library, which asks nothing: `it != m.end()` compares a hash
+      // table's iterators as their base.)
+      if (const auto *whole =
+              cast->getSubExpr()->getType()->getAsCXXRecordDecl();
+          cast->getSubExpr()->isGLValue() &&
+          (whole == nullptr || whole->isPolymorphic() || !isStandard(*whole)))
         record(*cast->getSubExpr());
       break;
     default:
@@ -3152,7 +3159,7 @@ const llvm::DenseSet<const clang::CXXRecordDecl *> &TypeMarks::bases() {
     basesRead = each;
   }
   const auto basesOf = [&](const clang::CXXRecordDecl &record) {
-    if (!record.hasDefinition())
+    if (!record.hasDefinition() || isStandard(record))
       return;
     for (const clang::CXXBaseSpecifier &base : record.getDefinition()->bases())
       if (const auto *decl = base.getType()->getAsCXXRecordDecl())

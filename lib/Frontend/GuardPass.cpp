@@ -18,6 +18,7 @@
 #include "clang/Basic/CodeGenOptions.h"
 
 #include "llvm/ADT/SmallString.h"
+#include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/GetElementPtrTypeIterator.h"
@@ -1406,13 +1407,15 @@ GuardLoopPass::run(llvm::Function &function,
                  : llvm::PreservedAnalyses::all();
 }
 
-llvm::PreservedAnalyses GuardRefsPass::run(llvm::Function &function,
-                                           llvm::FunctionAnalysisManager &) {
+llvm::PreservedAnalyses
+GuardRefsPass::run(llvm::Function &function,
+                   llvm::FunctionAnalysisManager &analyses) {
   if (guard::skips(function) ||
       function.getParent()->getDataLayout().getPointerSizeInBits() != 64)
     return llvm::PreservedAnalyses::all();
   guard::ModuleContext context(*function.getParent(), options);
-  guard::markReferences(context, function);
+  guard::markReferences(context, function,
+                        &analyses.getResult<llvm::AAManager>(function));
   guard::verified(function);
   return llvm::PreservedAnalyses::none();
 }

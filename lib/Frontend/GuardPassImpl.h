@@ -43,6 +43,7 @@
 #include <vector>
 
 namespace llvm {
+class AAResults;
 class IntrinsicInst;
 class DominatorTree;
 class Loop;
@@ -772,7 +773,8 @@ void expandChanges(ModuleContext &module, llvm::Module &ir);
 void widenScopes(llvm::Function &function);
 /// §3: at the vectorizers' start (or in GuardExpand), the marks of the
 /// pointers `function` stores into memory that is not a private local.
-void markReferences(ModuleContext &module, llvm::Function &function);
+void markReferences(ModuleContext &module, llvm::Function &function,
+                    llvm::AAResults *aliases);
 /// RFC 0058 amendment 22: `store`, in a C unit, stores a pointer that was
 /// compared with the bounds of the pointers it is made from.
 void staysInBlock(llvm::StoreInst &store);

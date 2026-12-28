@@ -2652,7 +2652,7 @@ private:
       } else if (llvm::isa<clang::CXXOperatorCallExpr>(plain) &&
                  objectArguments(plain) != 0 && !arguments.empty()) {
         // (A static one, C++23's, uses no object, and is called on one.)
-        if (method->isImplicitObjectMemberFunction()) {
+        if (method != nullptr && method->isImplicitObjectMemberFunction()) {
           call.method = method;
           call.object = arguments.front();
         }
