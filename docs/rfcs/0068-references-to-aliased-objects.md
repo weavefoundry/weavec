@@ -339,6 +339,35 @@ None.
    for aliased objects: an object that ends in place, inside a block that stays,
    may be followed there by another of its type. Test
    `test/Guards/aliased-contents.cpp`.
+6. **What a function finds and hands out (§2; X3).** (2026-12-28) A trial that
+   wrote a compiler with a graph of instructions, blocks and functions, all of
+   them `WEAVEC_ALIASED`, met twenty-four false errors of a few kinds. A
+   reference to an object of an aliased class was one where it was a local, a
+   member or an element, but not always where a call gave it, or where the types
+   around it were deep: (a) What a function of the program gives (`Node
+   *Worklist::pop()`, `std::shared_ptr<const Tree> Analyses::get(Node &)`) and
+   that borrows nothing but whole objects of aliased classes, which what gave it
+   cannot own, is such a reference, and not a borrow of the function's object or
+   argument. Whether a type is made of nothing else is asked of each class in it
+   once (`refersToAliased`), to any depth: a template between two classes of a
+   graph made the answer "no". (b) Two of them that one owner gave are not the
+   same object passed twice. (c) A pointer to an object of an aliased class is
+   no block of the class that keeps it, though that has a destructor, and a
+   container of them is no holder of what the class's derived ones may add. (d)
+   An object that has a block of its own keeps its place in the list that owns
+   it, `std::list<std::unique_ptr<Node>>::iterator self;`, as a reference, as it
+   keeps a pointer. A local of the type is a borrow of the list, as before. (e)
+   A local whose members name objects that a `std::unique_ptr` in it owns is
+   returned: they stay where they are. (f) A `const` function whose body another
+   file has, or one that is given an object as `const`, changes the edges of a
+   node only by a path that no rule follows. A loop over them goes on, and their
+   block waits as amendment 5 says. (g) A change of a member of one object ends
+   a borrow into another only if the member's type could own what is borrowed
+   (`each->name = "x"` in a loop over `node->edges()`). A pointer that a
+   `std::shared_ptr` was made to share (`std::shared_ptr<Tree>(owner,
+   &trees[0])`) is none of these: it is where it was told to point. Tests:
+   `test/Safe/cxx-aliased-found.cpp`, `cxx-own-place.cpp`,
+   `cxx-views-of-pointers.cpp`.
 
 ## Measured gates
 

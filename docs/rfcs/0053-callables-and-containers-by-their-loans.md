@@ -2306,6 +2306,33 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      e.emit();`). Each call of a member function of such an object, and each
      call that is given it, counts as a call that runs the lambda. Test:
      `test/Safe/cxx-emitters-keep-views.cpp`.
+149. **Places of a list by their elements** (§5; amendment 59). A class may keep the
+     iterators of its own list or tree. A map of them by the address of the
+     element (`std::unordered_map<const Node *,
+     std::list<std::unique_ptr<Node>>::iterator>`) keeps nothing more: the
+     pointer is a reference, as one in a member is. The note of the error had
+     recommended the map. Test: `test/Safe/cxx-own-place.cpp`.
+150. **A pair of accessors that make a range** (§7, D7). A member function that has
+     a `const` twin only gives access, and changes nothing. `blocks_ |
+     std::views::transform(f)` was taken to change `blocks_`, which it is given
+     as one that may be changed; a pipe of the library only makes a view. Test:
+     `test/Safe/cxx-accessor-ranges.cpp`.
+151. **Views of pointers** (§5, D4). What a call may reach is asked by the type that
+     a borrow names, and a pointer type stood for what it points to. For a view
+     whose elements are pointers that is one step too far: `std::span<Node
+     *const>`, an iterator of a `std::vector<Node *>`, a `Node *const &` or a
+     `Node **` that a function of the program gave were taken to be into a
+     `Node`, which no vector of pointers holds, so that a change of the vector
+     by a call left them. A use after the vector had grown was accepted. A
+     pointer now names what holds pointers of its type too (`holdsPointer`).
+     Test: `test/Safe/cxx-views-of-pointers.cpp`.
+152. **Graphs of types are searched once.** Two questions about types (whether
+     an object may hold a borrow of what another leads to) followed each path
+     through the classes, to a depth. For classes that all point to each other,
+     as those of a compiler do, that took time with a high power of their
+     number: 34 s for one file of the trial, of 600 lines. They look into each
+     class once now (0.8 s, of which 0.6 s are Clang's). Test:
+     `test/Safe/cxx-graph-of-types.cpp`.
 
 ## Measured gates
 
