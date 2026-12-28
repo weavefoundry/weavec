@@ -3242,3 +3242,18 @@ R is the Safe C sources with `clang -O2`; both print the same line.
      points into it does still, too, so that a stream over it can be ended
      before it is freed. A borrow that ended in two ways before stays ended.
      Test `test/Safe/ownership-realloc-failed.c`.
+200. **What stands between `n = rest;` and the step** (§5). A loop that takes a
+     list apart by a second local (`struct node *n = rest; rest = n->next;`) was
+     read as such only where nothing stood between the two but reads of a
+     number. Now any statement may that leaves the links of the node alone: a
+     member that is no link is read, changed or released (`free(n->name)`), a
+     function is called with one, and an `if` does either. A `return`, `break`,
+     `continue` or `goto` before the step still is not read so: the list from
+     there on would be lost. Test: `test/Safe/ownership-walk-steps.c`.
+201. **A result found through a `const` parameter** (§6). Amendment 192 asks
+     that a function that returns a pointer into what its parameter owns says
+     `WEAVEC_LIFETIMEBOUND`. A function that takes the table as `const` and
+     walks it by a local that is not (`struct node *s = t->head;`) was not
+     asked, since the local gave up the borrow with the `const`; its callers
+     then kept the result past a change of the table. The error and its fix are
+     those of amendment 192. Test: `test/Safe/ownership-lent-const.c`.

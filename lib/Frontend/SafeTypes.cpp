@@ -689,8 +689,10 @@ std::optional<Conversion> checkedConversion(const clang::CastExpr &cast,
     }
     // Amendment 23: a pointer (a comparator's `const char *const *`), which
     // the record has by what it points to. C++ reads such memory and does
-    // not write it: `const` is a barrier there.
-    if (to->isPointerType() && (!cxx || to.isConstQualified())) {
+    // not write it: `const` is a barrier there. Amendment 47: and a `bool`,
+    // whose byte is 0 or 1, which the record tells from other bytes.
+    if ((to->isPointerType() && (!cxx || to.isConstQualified())) ||
+        (to->isBooleanType() && !cxx)) {
       out.form = Conversion::Form::Void;
       return out;
     }

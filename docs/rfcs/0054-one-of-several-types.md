@@ -1222,6 +1222,13 @@ building it and from what S0 and the gates found. They override the body.
     conversion back is checked as each from a `void *` is, by the runtime's
     record of the object, so the first one is a handle. One that is converted to
     bytes stays an error. Test `test/Safe/pointer-bytes-whole-block.c`.
+47. **`bool` from `void *` in C** (§2). A `bool` has two values, and reading
+    another byte as one is undefined, so that `bool *b = p;` was refused for
+    every `void *` (RFC 0051, `pointer-bytes`), and an array of `bool` from the
+    program's own `xcalloc` could not be written. It is a checked conversion
+    now, as one to a struct is: the runtime's records say whether a `bool`, or
+    memory with no type yet, is there (`bad-cast`). Test:
+    `test/Guards/cast-bool.c`.
 
 ## Measured gates
 

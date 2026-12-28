@@ -1178,6 +1178,12 @@ bytes at <address>` (the destination is not named); its object line is
     so the old pointer was compared with the new count, and a correct program
     stopped with `bounds-conversion`. Marks are passed over now. Test
     `test/Guards/typed-pair-count-first.c`.
+39. **A found object is kept by the struct it was found in** (§6). `ld->entry =
+    symbol_find(ld, id);` is accepted, as `ld` owns the symbol. A member of the
+    struct that is `WEAVEC_BORROWED` made it an error, whatever that member led
+    to, since the symbol could have been of what the caller only lent. It is one
+    now only if the type of such a member leads to an object of the type stored,
+    or to a `void`. Test: `test/Safe/found-entry-kept.c`.
 
 ## Measured gates
 

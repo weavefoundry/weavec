@@ -1957,6 +1957,9 @@ private:
   /// Amendment 191: pointers to `const` that are those, but for that `const`:
   /// no owner may change through them.
   llvm::DenseSet<const clang::VarDecl *> constLocals;
+  /// And those that say no `const` themselves, though what they were read from
+  /// does (`struct node *n = table->first;`, `table` a pointer to `const`).
+  llvm::DenseSet<const clang::VarDecl *> readLocals;
   [[nodiscard]] bool staysBelow(const clang::VarDecl *local) const {
     return pathLocals.contains(local) || constLocals.contains(local);
   }
@@ -5161,19 +5164,25 @@ private:
           }
       }
     }
-    for (const clang::VarDecl *variable : borrowLocals)
-      if (toConst(*variable) && !pathLocals.contains(variable))
-        constLocals.insert(variable);
-    for (bool changed = true; changed;) {
-      changed = false;
+    // (`onPathExpr` asks for `constLocals`: first those of any type.)
+    for (const bool any : {true, false}) {
+      constLocals.clear();
       for (const clang::VarDecl *variable : borrowLocals)
-        if (constLocals.contains(variable) &&
-            !llvm::all_of(assigned[variable], [&](const clang::Expr *value) {
-              return onPathExpr(value, /*reading=*/true);
-            })) {
-          constLocals.erase(variable);
-          changed = true;
-        }
+        if ((any || toConst(*variable)) && !pathLocals.contains(variable))
+          constLocals.insert(variable);
+      for (bool changed = true; changed;) {
+        changed = false;
+        for (const clang::VarDecl *variable : borrowLocals)
+          if (constLocals.contains(variable) &&
+              !llvm::all_of(assigned[variable], [&](const clang::Expr *value) {
+                return onPathExpr(value, /*reading=*/true);
+              })) {
+            constLocals.erase(variable);
+            changed = true;
+          }
+      }
+      if (any)
+        readLocals = constLocals;
     }
   }
 
@@ -5926,6 +5935,40 @@ private:
     return any;
   }
 
+  /// Amendment 200: `statement`, between `node = p;` and `p = node->next;`,
+  /// uses only members of `node` that are no links, does not leave the list of
+  /// statements, and does not name `walker` (`int rank = node->rank;`,
+  /// `free(node->name);`).
+  [[nodiscard]] bool onlyLooksAt(const clang::Stmt &statement,
+                                 const clang::VarDecl &node,
+                                 const clang::VarDecl &walker) const {
+    if (!llvm::isa<clang::DeclStmt, clang::Expr, clang::IfStmt>(statement))
+      return false;
+    bool looks = true;
+    forEachStatement(&statement, [&](const clang::Stmt *each) {
+      looks =
+          looks &&
+          !llvm::isa<clang::StmtExpr, clang::ReturnStmt, clang::BreakStmt,
+                     clang::ContinueStmt, clang::GotoStmt, clang::LabelStmt>(
+              each);
+      const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(each);
+      if (name == nullptr)
+        return;
+      const clang::Stmt *parent = parents.getParentIgnoreParenCasts(name);
+      const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(parent);
+      if (name->getDecl() == &walker ||
+          (name->getDecl() == &node &&
+           (member == nullptr || !member->isArrow() ||
+            member->getType()->isRecordType() ||
+            (member->getType()->isPointerType() &&
+             clang::ASTContext::hasSameUnqualifiedType(
+                 member->getType()->getPointeeType(),
+                 node.getType()->getPointeeType())))))
+        looks = false;
+    });
+    return looks;
+  }
+
   /// Amendment 109: `while (p) { node = p; p = p->next; free(node); }`: `node`
   /// is given each block of the list that `p` walks, and gives it up; both are
   /// owners, for their whole scope. So with the node given at the end of each
@@ -6020,12 +6063,17 @@ private:
         pushes.insert(assign);
         return;
       }
-      const bool goes = thenSteps(one, [&](const clang::Stmt *next) {
-        const auto *move = llvm::dyn_cast<clang::BinaryOperator>(next);
-        return move != nullptr && move->getOpcode() == clang::BO_Assign &&
-               variableOf(move->getLHS()) == walker &&
-               stepsOn(move->getRHS(), walked);
-      });
+      const bool goes = thenSteps(
+          one,
+          [&](const clang::Stmt *next) {
+            const auto *move = llvm::dyn_cast<clang::BinaryOperator>(next);
+            return move != nullptr && move->getOpcode() == clang::BO_Assign &&
+                   variableOf(move->getLHS()) == walker &&
+                   stepsOn(move->getRHS(), walked);
+          },
+          [&](const clang::Stmt *between) {
+            return onlyLooksAt(*between, variable, walked);
+          });
       steps = steps || goes;
       each = each && goes;
     });
@@ -6110,14 +6158,24 @@ private:
 
   /// Amendment 126: whether the first statement to run after `one` is one for
   /// which `isStep` holds: the next of its list, or the first of the loop that
-  /// it begins or goes on with (whose condition is tested between them).
+  /// it begins or goes on with (whose condition is tested between them). Those
+  /// for which `passes` holds may stand between.
   [[nodiscard]] bool
   thenSteps(const clang::Stmt *one,
-            llvm::function_ref<bool(const clang::Stmt *)> isStep) const {
+            llvm::function_ref<bool(const clang::Stmt *)> isStep,
+            llvm::function_ref<bool(const clang::Stmt *)> passes) const {
+    // The first of `list`, from `at` on, that `passes` does not hold for.
+    const auto after = [&](const clang::CompoundStmt &list,
+                           clang::CompoundStmt::const_body_iterator at)
+        -> const clang::Stmt * {
+      while (at != list.body_end() && !isStep(*at) && passes(*at))
+        ++at;
+      return at == list.body_end() ? nullptr : *at;
+    };
     const auto begins = [&](const clang::Stmt *next) {
       while (next != nullptr && !isStep(next)) {
         if (const auto *list = llvm::dyn_cast<clang::CompoundStmt>(next))
-          next = list->body_empty() ? nullptr : list->body_front();
+          next = after(*list, list->body_begin());
         else if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(next))
           next = loop->getBody();
         else if (const auto *again = llvm::dyn_cast<clang::DoStmt>(next))
@@ -6133,9 +6191,9 @@ private:
     for (const clang::Stmt *at = one, *parent = parents.getParent(at);
          parent != nullptr; at = parent, parent = parents.getParent(at)) {
       if (const auto *list = llvm::dyn_cast<clang::CompoundStmt>(parent)) {
-        if (const auto *next = std::next(llvm::find(list->body(), at));
-            next != list->body_end())
-          return begins(*next);
+        if (const clang::Stmt *next =
+                after(*list, std::next(llvm::find(list->body(), at))))
+          return begins(next);
         continue;
       }
       if (const auto *loop = llvm::dyn_cast<clang::ForStmt>(parent))
@@ -17604,7 +17662,7 @@ private:
       const clang::VarDecl *local = variableOf(arm.IgnoreParenCasts());
       other = other || borrow.ended || borrow.gone ||
               (local != nullptr && borrowLocals.contains(local) &&
-               !staysBelow(local));
+               !staysBelow(local) && !readLocals.contains(local));
       bool any = false;
       const auto add = [&](const clang::VarDecl *root) {
         const auto *parameter =
@@ -17617,7 +17675,7 @@ private:
         }
         // (What it was read through is below that, too.)
         other = other || parameter != nullptr || root == nullptr ||
-                !staysBelow(root);
+                (!staysBelow(root) && !readLocals.contains(root));
       };
       for (const Anchor &anchor : borrow.anchors)
         add(anchor.place.root);
@@ -20643,6 +20701,12 @@ private:
       if (unlocked != nullptr && i == rowOf(call).entry->thread->argument) {
         argument.value = unlocked->isArrow() ? classify(unlocked->getBase())
                                              : addressOf(unlocked->getBase());
+        // (`struct pool *pool = arg;`: what `arg` points to.)
+        if (argument.value.kind == Value::Kind::Load)
+          if (std::optional<Located> target = targetOf(argument.value.place)) {
+            argument.value.kind = Value::Kind::Address;
+            argument.value.place = std::move(*target);
+          }
         argument.reach = reachOf(flow, argument.value);
         argument.owners = argument.changing = true;
       }
@@ -25665,8 +25729,8 @@ private:
       borrowLocals.insert(local);
       if (onPathExpr(&call))
         pathLocals.insert(local);
-      else if (toConst(*local) && onPathExpr(&call, /*reading=*/true))
-        constLocals.insert(local);
+      else if (onPathExpr(&call, /*reading=*/true))
+        (toConst(*local) ? constLocals : readLocals).insert(local);
       resultLocals[&call] = local;
       return local;
     }

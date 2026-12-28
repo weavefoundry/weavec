@@ -675,6 +675,12 @@ following: two holes, then code that is correct and was rejected.
     started the others changes nothing below the pointer meanwhile is checked
     for the function that starts them; K-A2 is about the rest. In C only. Test
     `test/Driver/threads-read.c`.
+32. **An argument under the name of its struct** (§3). `struct pool *pool =
+    arg;` is how each start function begins. A block taken out of `pool` under
+    its lock, worked on with the lock given back, and stored again was "still
+    owned" by a place of `arg`, for which nothing had said that the lock was the
+    one of `pool`. The unlock now ends, and the lock gives, the places of what
+    `arg` points to as well. Test: `test/Safe/threads-relocked-argument.c`.
 
 ## Measured gates
 

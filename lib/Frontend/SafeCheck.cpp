@@ -6552,6 +6552,29 @@ private:
                          }));
   }
 
+  /// Whether what a WEAVEC_BORROWED member in an object of `type` points to may
+  /// be, hold or lead to an object of `to`, by the types.
+  bool lendsOne(clang::QualType type, clang::QualType to, bool borrowed,
+                llvm::SmallPtrSetImpl<const clang::Type *> &seen) const {
+    type = ast.getBaseElementType(type);
+    if (type->isPointerType()) {
+      const clang::QualType pointee = type->getPointeeType();
+      if (!borrowed &&
+          !hasAnnotation(annotationsOf(type, ast), BorrowedAnnotation))
+        return false;
+      return pointee->isVoidType() || pointee->isIncompleteType() ||
+             isPartOf(to, pointee) || lendsOne(pointee, to, true, seen);
+    }
+    const clang::RecordDecl *record = type->getAsRecordDecl();
+    record = record == nullptr ? nullptr : record->getDefinition();
+    if (record == nullptr ||
+        (borrowed && !seen.insert(type.getCanonicalType().getTypePtr()).second))
+      return false;
+    return llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+      return lendsOne(field->getType(), to, borrowed, seen);
+    });
+  }
+
   /// RFC 0042 amendment 33: whether a pointer of type `type` that comes from
   /// what the parameter `origin` points to points outside of that object, by
   /// the types: into what it owns or refers to, which is on no stack.
@@ -6562,10 +6585,11 @@ private:
       return false;
     const clang::QualType to = type->getPointeeType();
     const clang::QualType from = parameter->getType()->getPointeeType();
+    llvm::SmallPtrSet<const clang::Type *, 8> seen;
     return to->isRecordType() && from->isRecordType() &&
            !to->isIncompleteType() && !from->isIncompleteType() &&
-           !holdsBorrowed(from, ast) && !isPartOf(to, from) &&
-           !isPartOf(from, to);
+           !lendsOne(from, to, /*borrowed=*/false, seen) &&
+           !isPartOf(to, from) && !isPartOf(from, to);
   }
 
   /// `keeper`: the plain field of a local struct it is stored in; `into`:
