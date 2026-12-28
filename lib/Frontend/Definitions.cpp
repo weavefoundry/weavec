@@ -90,6 +90,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/Magic.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/LLVMContext.h"
@@ -105,6 +106,7 @@
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <array>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <set>
@@ -1208,9 +1210,21 @@ std::vector<std::string> sharedFunctions(llvm::StringRef record) {
   Records records;
   std::ignore = readRecords(record, 0, records);
   std::vector<std::string> names;
-  for (const Recorded &entry : records.entries)
-    if (entry.kind == 'F')
-      names.push_back(entry.text(entry.name).str());
+  for (const Recorded &entry : records.entries) {
+    if (entry.kind != 'F')
+      continue;
+    std::string symbol = entry.text(entry.name).str();
+    llvm::ItaniumPartialDemangler demangled;
+    if (llvm::StringRef(symbol).starts_with("_Z") &&
+        !demangled.partialDemangle(symbol.c_str()) && demangled.isFunction())
+      if (char *name = demangled.getFunctionName(nullptr, nullptr);
+          name != nullptr) {
+        symbol = name;
+        std::free(
+            name); // NOLINT(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+      }
+    names.push_back(std::move(symbol));
+  }
   return names;
 }
 

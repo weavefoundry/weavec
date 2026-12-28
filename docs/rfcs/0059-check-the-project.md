@@ -368,6 +368,15 @@ speed, a cache keyed by contents), `clang-tidy -p` (the database).
     `CMakeLists.txt` that changed after the build was configured, whose new
     sources and flags it can't know. Tests: `test/Driver/safe-fix-left-out.c`,
     `check-builds.c`.
+18. **Several programs in one target.** The files of a command line, or of a
+    build that says no targets, may have more than one `main` (a tool and its
+    tests). What their link would compare was then not compared at all, so that
+    `weavec check` said "no errors" of a program whose link failed. Each `main`
+    now makes a program of its file and the files that define what those use, if
+    only one file does, and each is compared. The names are the ledger's: in C++
+    the comparison between targets (amendment 15) looked for a function's symbol
+    among names without parameters and found none. Test
+    `test/Driver/check-two-programs.cpp`.
 
 ## Measured gates
 

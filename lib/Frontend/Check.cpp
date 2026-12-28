@@ -528,6 +528,10 @@ void Check::linkErrors(std::vector<Finding> &all) {
   std::map<std::string, unsigned> mains;
   // The targets that define each function.
   std::map<std::string, std::set<std::string>> definers;
+  // In a target with several programs (the files of a command line): the units
+  // with a `main`, and those that define each function.
+  std::map<std::string, std::vector<std::size_t>> programs;
+  std::map<std::string, std::set<std::size_t>> definedIn;
   Records records;
   std::map<std::string, std::string> directories;
   bool compiled = true;
@@ -546,27 +550,32 @@ void Check::linkErrors(std::vector<Finding> &all) {
     records.emplace_back(name, each.found.definitions);
     targets[each.unit->target].push_back(records.back());
     directories[name] = each.unit->directory;
+    const std::size_t index = targets[each.unit->target].size() - 1;
     for (const LedgerFunction &function : each.found.functions) {
       defined.insert(function.function);
       definers[function.function].insert(each.unit->target);
-      if (function.function == "main")
+      definedIn[each.unit->target + '\n' + function.function].insert(index);
+      if (function.function == "main") {
         ++mains[each.unit->target];
+        programs[each.unit->target].push_back(index);
+      }
     }
     for (const std::string &symbol : each.found.defines) {
       defined.insert(symbol);
       definers[symbol].insert(each.unit->target);
+      definedIn[each.unit->target + '\n' + symbol].insert(index);
     }
   }
   std::vector<LinkError> found;
   // (A target is linked with the libraries that define what it uses, and
   // with what those use: the build says nothing of it. Of a function that two
   // libraries define, neither is known to be the one.)
-  const auto linked = [&](const std::string &target) {
+  const auto linked = [&](const std::string &target, const Records &own) {
     std::set<std::string> with = {target};
     std::vector<std::string> left = {target};
     Records all;
     while (!left.empty()) {
-      const Records &list = targets[left.back()];
+      const Records &list = left.back() == target ? own : targets[left.back()];
       left.pop_back();
       for (const auto &each : list) {
         all.push_back(each);
@@ -582,17 +591,42 @@ void Check::linkErrors(std::vector<Finding> &all) {
     }
     return all;
   };
+  // (The files of a program: that of its `main`, and those that define what
+  // they use, if only one does.)
+  const auto program = [&](const std::string &target, std::size_t start) {
+    const Records &list = targets[target];
+    std::set<std::size_t> with = {start};
+    std::vector<std::size_t> left = {start};
+    Records all;
+    while (!left.empty()) {
+      const auto &each = list[left.back()];
+      left.pop_back();
+      all.push_back(each);
+      for (const std::string &symbol : sharedFunctions(each.second))
+        if (const auto definer = definedIn.find(target + '\n' + symbol);
+            definer != definedIn.end() && definer->second.size() == 1 &&
+            with.insert(*definer->second.begin()).second)
+          left.push_back(*definer->second.begin());
+    }
+    return all;
+  };
   std::set<std::string> said;
+  const auto compare = [&](const std::string &target, const Records &own) {
+    for (LinkError &error : disagreements(linked(target, own))) {
+      // (Each program that uses a library finds what the library says.)
+      std::string key = error.message;
+      for (const LinkError::Note &note : error.notes)
+        key += '\n' + note.place;
+      if (said.insert(std::move(key)).second)
+        found.push_back(std::move(error));
+    }
+  };
   for (const auto &[target, list] : targets)
     if (mains[target] <= 1)
-      for (LinkError &error : disagreements(linked(target))) {
-        // (Each program that uses a library finds what the library says.)
-        std::string key = error.message;
-        for (const LinkError::Note &note : error.notes)
-          key += '\n' + note.place;
-        if (said.insert(std::move(key)).second)
-          found.push_back(std::move(error));
-      }
+      compare(target, list);
+    else
+      for (const std::size_t start : programs[target])
+        compare(target, program(target, start));
   if (project.whole && compiled &&
       llvm::none_of(project.units,
                     [](const ProjectUnit &unit) { return unit.foreign; }))

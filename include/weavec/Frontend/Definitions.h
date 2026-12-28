@@ -158,8 +158,9 @@ using UnitRecords = llvm::ArrayRef<std::pair<std::string, llvm::StringRef>>;
 using DefinedSymbol =
     llvm::function_ref<bool(llvm::StringRef symbol, llvm::StringRef name)>;
 [[nodiscard]] std::vector<LinkError> disagreements(UnitRecords records);
-/// The symbols of the functions that a unit's record says something of: those
-/// it defines, and those it declares and may call.
+/// The functions that a unit's record says something of, by the names the
+/// ledger gives them (a C++ function's has no parameters): those it defines,
+/// and those it declares and may call.
 [[nodiscard]] std::vector<std::string> sharedFunctions(llvm::StringRef record);
 [[nodiscard]] std::vector<LinkError> undefinedUses(UnitRecords records,
                                                    DefinedSymbol defined);
