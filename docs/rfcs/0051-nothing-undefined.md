@@ -1544,6 +1544,16 @@ building it and from what the gates found. They override the body.
     and C++ (the trials' programs, the idioms, `test/Convert/`) it said nothing
     of code that is right. `-Wconditional-uninitialized`, which guesses, stays
     off. Tests `test/Safe/uninitialized.c`, `uninitialized.cpp`.
+30. **Zeros that a local holds.** (2026-12-28) A structure that is made in a
+    local has its padding filled with zeros (RFC 0035, amendment 1), and the
+    optimizer keeps that padding as small locals which it copies from. Where the
+    destination is one of many pointers, as the stack pointer of an interpreter
+    is, it does not see that the copy only stores zeros: each instruction of the
+    interpreter then stored a few bytes and read them back as one word, which a
+    processor does slowly. `dropZeroLocals` (`GuardDefine.cpp`) makes a local
+    that is only ever filled with zeros and read what it is, a constant. A
+    virtual machine in safe C ran its calls in 0.75 s for 0.82 s. Test:
+    `test/Guards/ir-zero-padding.c`.
 
 ## Measured gates
 

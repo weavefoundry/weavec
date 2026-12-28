@@ -1204,6 +1204,15 @@ bytes at <address>` (the destination is not named); its object line is
     = n;`. This holds in the block that has the statement, for the only count
     that it stores and while `v` itself does not change. Test
     `test/Safe/counted-pair-zeroed.c`.
+42. **A pair in an element.** `t->rows[i].text = p; t->rows[i].length = n;` was
+    a pair of two structs, since the two elements were not known to be the same,
+    so that a table's fields could be written only through a pointer to the
+    element or a struct literal. Two elements are one where the arrays are, and
+    where the indexes are spelled alike and are made of literals, variables and
+    members (`i`, `t->count - 1`), as nothing runs between the two assignments.
+    The code that stores the pair compares the count with the pointer as it does
+    for a member. Tests `test/Safe/counted-pair-elements.c`,
+    `test/Guards/element-pairs.c`.
 
 ## Measured gates
 

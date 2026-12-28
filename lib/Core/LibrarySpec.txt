@@ -1856,6 +1856,10 @@ __fortify_fail (r:str) -> void exits;
 # std::terminate()
 _ZSt9terminatev () -> void exits;
 
+# A dynamic_cast to a class that others may derive from: it reads the
+# object's table of virtual functions, and what that says.
+__dynamic_cast (r:bytes(8), none, none, int) -> ptr;
+
 # The Itanium ABI's throws and the unwinder's, and std::rethrow_exception
 # (libc++, libstdc++).
 __cxa_throw (none, none, fn) -> void unwinds;

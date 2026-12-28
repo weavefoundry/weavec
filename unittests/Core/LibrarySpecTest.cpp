@@ -1920,6 +1920,7 @@ static constexpr auto ExitExpectations = std::to_array<Expectation>({
     {"__chk_fail", "", "void", "exits"},
     {"__fortify_fail", "R str", "void", "exits"},
     {"_ZSt9terminatev", "", "void", "exits"},
+    {"__dynamic_cast", "R bytes=8, none, none, int", "ptr", ""},
     {"__cxa_throw", "none, none, fn", "void", "unwinds"},
     {"__cxa_rethrow", "", "void", "unwinds"},
     {"_Unwind_RaiseException", "none", "int", "unwinds"},

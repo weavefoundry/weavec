@@ -43,6 +43,7 @@
 #include <vector>
 
 namespace llvm {
+class IntrinsicInst;
 class DominatorTree;
 class Loop;
 class LoopInfo;
@@ -137,6 +138,9 @@ inline constexpr llvm::StringLiteral HeldMetadata = "weavec.held";
 /// RFC 0048 §3: a string marker at a fast unit's entry: in constant time
 /// when the string is in a live heap block.
 inline constexpr unsigned MarkerHeapString = 1U << 19U;
+/// A lane of a vector (RFC 0035 amendment 16): one that is not selected, of no
+/// bytes, is accessed nowhere, so that it may lie outside every object.
+inline constexpr unsigned MarkerLane = 1U << 20U;
 
 /// The redzone between a frame's objects and after a global (section 3.2,
 /// section 4): at least 16 bytes, one eighth of the object up to 4 KiB, so
@@ -402,6 +406,11 @@ inline void appendRun(ShadowRuns &runs, std::uint64_t count,
 /// RFC 0051 §2, §3: what `function`, a safe function, leaves undefined
 /// given one result or made a stop; run first, before GuardInsert.
 void defineSafe(ModuleContext &module, llvm::Function &function);
+/// A local that holds only zeros (the padding of a struct that was made in
+/// one, which `-ftrivial-auto-var-init=zero` fills) is no memory: a copy of
+/// it fills its destination. The optimizer sees that itself unless the
+/// destination is one of many pointers, as an interpreter's stack pointer is.
+void dropZeroLocals(llvm::Function &function);
 /// RFC 0039 §6: the traps of the C++ library's checks are not made one by
 /// the optimizer: the message is their debug location's, which a merged trap
 /// does not have, and the program would stop without a word.
@@ -656,6 +665,29 @@ inline llvm::StringRef libraryName(llvm::StringRef name) {
 /// Section 4: gives the module's globals redzones and registers them.
 void instrumentGlobals(ModuleContext &module);
 
+/// RFC 0035 amendment 16 (GuardVectors.cpp): what one instruction of the
+/// processor's accesses.
+struct VectorAccess {
+  llvm::Value *pointer = nullptr;
+  /// The bytes: 0 for a lane that is not selected.
+  llvm::Value *length = nullptr;
+  bool write = false;
+  /// A lane: whether it is accessed (an i1), or null.
+  llvm::Value *enabled = nullptr;
+};
+/// The accesses of a target's intrinsic, and of a masked load or store of a
+/// scalable vector; what they need is computed before `call`.
+void vectorAccesses(llvm::IntrinsicInst &call, const llvm::DataLayout &layout,
+                    std::vector<VectorAccess> &out);
+/// Inlines into `function`, a safe function, what the compiler's headers put
+/// around such instructions and what they are given pointers for.
+void inlineVectorWrappers(ModuleContext &module, llvm::Function &function);
+/// RFC 0035 amendment 15: a structure that is passed by value in memory is
+/// read by the call itself, which no access of the program shows
+/// (`total(*order)`): it is copied before the call, and the copy is guarded as
+/// each access is. The optimizer passes the copied memory again where nothing
+/// changes it. Run before anything reads the function's accesses.
+void copyPassed(ModuleContext &module, llvm::Function &function);
 /// GuardInsert and GuardPrune on one function.
 void insertGuards(ModuleContext &module, llvm::Function &function);
 void pruneGuards(ModuleContext &module, llvm::Function &function);

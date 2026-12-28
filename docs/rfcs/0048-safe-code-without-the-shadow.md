@@ -1347,6 +1347,14 @@ building it and from what the gates found. They override the body.
     was "kept by 'move'". The casts of the library (`std::move`, `std::forward`,
     `std::as_const`) keep nothing; what is given their result may. Test
     `test/Safe/cxx-made-from-members.cpp`.
+29. **`memcpy` and `memset` that a header defines.** With glibc's fortification
+    these are functions in `<string.h>` with bodies, and a call of one in a loop
+    of safe code was inlined with a guard that read the shadow for each
+    iteration, though the same call of the builtin is compared with the bounds
+    the function holds. A safe function's call of the library's own `memcpy`,
+    `memmove` and `memset` is now the operation itself, with the comparisons in
+    front of it and the fortified limit among them. The limits that stop an
+    access are the same. Test `test/Guards/ir-header-copies.c`.
 
 ## Measured gates
 

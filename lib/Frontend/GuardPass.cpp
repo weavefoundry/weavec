@@ -54,6 +54,15 @@ std::optional<std::uint64_t> exactSize(const llvm::Value *object,
       return std::nullopt;
     return size->getFixedValue();
   }
+  // (A structure passed by value is the function's own copy.)
+  if (const auto *parameter = llvm::dyn_cast<llvm::Argument>(object);
+      parameter != nullptr && parameter->hasByValAttr()) {
+    const llvm::TypeSize size =
+        layout.getTypeAllocSize(parameter->getParamByValType());
+    if (size.isScalable())
+      return std::nullopt;
+    return size.getFixedValue();
+  }
   if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(object)) {
     if (global->isDeclaration() || !global->hasExactDefinition() ||
         global->isInterposable() || global->hasCommonLinkage())
@@ -1311,10 +1320,15 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
   // RFC 0051: nothing undefined in a safe function, before anything else
   // reads its code.
   for (llvm::Function &function : module)
-    if (!guard::skips(function) && guard::definesSafe(context, function))
+    if (!guard::skips(function) && guard::definesSafe(context, function)) {
+      guard::inlineVectorWrappers(context, function);
       guard::defineSafe(context, function);
-  for (llvm::Function &function : module)
+    }
+  for (llvm::Function &function : module) {
     guard::keepLibraryTraps(function);
+    if (!guard::skips(function))
+      guard::copyPassed(context, function);
+  }
   guard::defineNull(context, module);
   guard::defineAllocations(context, module);
   guard::emitDefinitions(context);
@@ -1371,6 +1385,7 @@ llvm::PreservedAnalyses GuardPrunePass::run(llvm::Function &function,
   // RFC 0058 amendment 2: before the function is inlined into the program.
   guard::widenScopes(function);
   guard::pruneGuards(context, function);
+  guard::dropZeroLocals(function);
   guard::verified(function);
   return llvm::PreservedAnalyses::none();
 }

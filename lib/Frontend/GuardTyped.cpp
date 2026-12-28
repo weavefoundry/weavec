@@ -281,15 +281,31 @@ static bool keepsPair(const llvm::Instruction &instruction,
 /// The store that pairs with `first` (§6): of the other field of its pair,
 /// to the same struct, after it with nothing between that reads either
 /// field or calls a function, through branches whose other side traps.
-/// Whether `a` and `b` are the same struct's address: one value, or loads
-/// of one place (`s->strm` read for each statement of a pair).
+/// Whether `a` and `b` are the same struct's address: one value, loads of one
+/// place (`s->strm` read for each statement of a pair), or the same element
+/// of the same array (`frames[i]`), whose index is computed for each.
 static bool sameStruct(const llvm::Value *a, const llvm::Value *b,
                        const llvm::DataLayout &layout, unsigned depth) {
   if (a == b)
     return true;
+  if (depth > 6 || a->getType() != b->getType())
+    return false;
+  if (const auto *one = llvm::dyn_cast<llvm::Instruction>(a);
+      one != nullptr &&
+      llvm::isa<llvm::GetElementPtrInst, llvm::CastInst, llvm::BinaryOperator>(
+          one)) {
+    const auto *other = llvm::dyn_cast<llvm::Instruction>(b);
+    return other != nullptr && one->isSameOperationAs(other) &&
+           llvm::all_of(llvm::zip(one->operands(), other->operands()),
+                        [&](const auto &both) {
+                          return sameStruct(std::get<0>(both).get(),
+                                            std::get<1>(both).get(), layout,
+                                            depth + 1);
+                        });
+  }
   const auto *x = llvm::dyn_cast<llvm::LoadInst>(a);
   const auto *y = llvm::dyn_cast<llvm::LoadInst>(b);
-  if (x == nullptr || y == nullptr || depth > 4 || x->getType() != y->getType())
+  if (x == nullptr || y == nullptr || x->isVolatile() || y->isVolatile())
     return false;
   llvm::APInt left(64, 0);
   llvm::APInt right(64, 0);
@@ -300,6 +316,23 @@ static bool sameStruct(const llvm::Value *a, const llvm::Value *b,
       y->getPointerOperand()->stripAndAccumulateConstantOffsets(
           layout, right, /*AllowNonInbounds=*/true);
   return left == right && sameStruct(from, to, layout, depth + 1);
+}
+
+/// Whether the address `base` was computed from what `place` holds: a store
+/// there changes which struct the same expression names.
+static bool readFrom(const llvm::Value *base, const llvm::Value *place,
+                     unsigned depth = 0) {
+  const auto *instruction = llvm::dyn_cast<llvm::Instruction>(base);
+  if (instruction == nullptr || depth > 6)
+    return false;
+  if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(instruction))
+    return load->getPointerOperand() == place ||
+           readFrom(load->getPointerOperand(), place, depth + 1);
+  return llvm::isa<llvm::GetElementPtrInst, llvm::CastInst,
+                   llvm::BinaryOperator>(instruction) &&
+         llvm::any_of(instruction->operands(), [&](const llvm::Use &operand) {
+           return readFrom(operand.get(), place, depth + 1);
+         });
 }
 
 /// Where both arms of a branch meet (an `if` or a `?:`), and the arms
@@ -363,9 +396,7 @@ pairOf(const ModuleContext &module, llvm::StoreInst &first,
       // address was read, ends the search.
       if ((same &&
            (other.getSExtValue() == at || other.getSExtValue() == want)) ||
-          (llvm::isa<llvm::LoadInst>(base) &&
-           store->getPointerOperand() ==
-               llvm::cast<llvm::LoadInst>(base)->getPointerOperand()))
+          readFrom(base, store->getPointerOperand()))
         return nullptr;
       next = next->getNextNode();
       continue;

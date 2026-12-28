@@ -634,6 +634,61 @@ unknownKind(const llvm::CallBase &call, const llvm::TargetLibraryInfo &info,
   return kind;
 }
 
+/// What is done with `local`, or a constant offset into it, if it holds only
+/// zeros: it is filled with them, copied from and loaded.
+static bool holdsZeros(llvm::Value &local,
+                       llvm::SmallVectorImpl<llvm::Instruction *> &uses) {
+  constexpr std::size_t most = 64;
+  for (llvm::Use &use : local.uses()) {
+    auto *user = llvm::cast<llvm::Instruction>(use.getUser());
+    if (uses.size() >= most)
+      return false;
+    if (auto *offset = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
+      if (!offset->hasAllConstantIndices() || !holdsZeros(*offset, uses))
+        return false;
+    } else if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(user)) {
+      if (!load->isSimple())
+        return false;
+    } else if (const auto *fill = llvm::dyn_cast<llvm::MemSetInst>(user)) {
+      const auto *byte = llvm::dyn_cast<llvm::ConstantInt>(fill->getValue());
+      if (fill->isVolatile() || byte == nullptr || !byte->isZero())
+        return false;
+    } else if (const auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(user)) {
+      if (copy->isVolatile() || &use != &copy->getRawSourceUse())
+        return false;
+    } else if (!user->isLifetimeStartOrEnd()) {
+      return false;
+    }
+    uses.push_back(user);
+  }
+  return true;
+}
+
+void dropZeroLocals(llvm::Function &function) {
+  std::vector<llvm::AllocaInst *> locals;
+  for (llvm::Instruction &instruction : function.getEntryBlock())
+    if (auto *local = llvm::dyn_cast<llvm::AllocaInst>(&instruction))
+      locals.push_back(local);
+  for (llvm::AllocaInst *local : locals) {
+    llvm::SmallVector<llvm::Instruction *, 8> uses;
+    if (local->use_empty() || !holdsZeros(*local, uses))
+      continue;
+    for (llvm::Instruction *use : uses) {
+      if (auto *load = llvm::dyn_cast<llvm::LoadInst>(use)) {
+        load->replaceAllUsesWith(llvm::Constant::getNullValue(load->getType()));
+      } else if (auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(use)) {
+        llvm::IRBuilder<> builder(copy);
+        builder.CreateMemSet(copy->getRawDest(), builder.getInt8(0),
+                             copy->getLength(), copy->getDestAlign());
+      }
+    }
+    // (An offset comes after what is done with it.)
+    for (llvm::Instruction *use : uses)
+      use->eraseFromParent();
+    local->eraseFromParent();
+  }
+}
+
 void defineAllocations(ModuleContext &module, llvm::Module &ir) {
   const SafeUnit *safe = module.options.safe.get();
   if (safe == nullptr)

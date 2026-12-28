@@ -52,6 +52,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/IR/ValueHandle.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/xxhash.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -1326,6 +1327,7 @@ public:
       if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(&instruction))
         returns.push_back(ret);
     }
+    findFills();
     // RFC 0056 §2: the arrivals whose bound is needed are roots.
     findArrivals();
     validateParameters();
@@ -1344,6 +1346,7 @@ public:
     }
     for (llvm::CallInst *marker : markers)
       bound(*marker);
+    callPlain();
     if (!module.verify())
       guardLarge();
     {
@@ -1440,6 +1443,94 @@ private:
   llvm::Function &function;
   const FunctionBounds *table;
   llvm::DebugLoc location;
+  /// Amendment 29: the calls of a header's own definition of a function that
+  /// copies or fills bytes, each with its row and the guards before it.
+  struct Fill {
+    llvm::CallInst *call = nullptr;
+    const core::LibraryEntry *row = nullptr;
+    unsigned length = 0;
+    llvm::SmallVector<llvm::WeakTrackingVH, 2> guards;
+  };
+  std::vector<Fill> fills;
+
+  /// RFC 0048 amendment 29: glibc's fortified `memcpy` is a function in its
+  /// header, whose own guards would stand in the caller beside the caller's
+  /// comparisons.
+  void findFills() {
+    if (!shadowless(module) || module.verify() || module.options.safe->full)
+      return;
+    llvm::SmallVector<llvm::WeakTrackingVH, 2> before;
+    for (llvm::Instruction &instruction : llvm::instructions(function)) {
+      if (&instruction == &instruction.getParent()->front())
+        before.clear();
+      auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+      const llvm::Function *callee =
+          call == nullptr ? nullptr : call->getCalledFunction();
+      if (callee == nullptr || llvm::isa<llvm::IntrinsicInst>(call))
+        continue;
+      if (ModuleContext::markerOf(*call)) {
+        before.emplace_back(call);
+        continue;
+      }
+      if (std::optional<Fill> fill = fillOf(*call)) {
+        fill->guards = before;
+        fills.push_back(std::move(*fill));
+      }
+      before.clear();
+    }
+  }
+
+  /// `call`, if it writes as many bytes as an argument says into its first
+  /// argument, which it returns, and those are copies or one value.
+  std::optional<Fill> fillOf(llvm::CallInst &call) const {
+    const llvm::Function &callee = *call.getCalledFunction();
+    llvm::StringRef name = libraryName(callee.getName());
+    if (!name.consume_back(".inline") || callee.isDeclaration())
+      return std::nullopt;
+    const std::optional<core::LibraryMatch> match =
+        libraryRow(module, name, call.arg_size());
+    if (!match || match->entry == nullptr || match->alias != nullptr)
+      return std::nullopt;
+    const core::LibraryEntry &row = *match->entry;
+    const std::optional<core::LibTerm> bytes =
+        row.params.empty() ? std::nullopt : row.params.front().bytes;
+    if (row.wrapper || !row.resultIsArgument || !(row.copies || row.fills) ||
+        !bytes || bytes->kind != core::LibTerm::Kind::Argument ||
+        (row.fills && row.fills->kind != core::LibTerm::Kind::Argument))
+      return std::nullopt;
+    return Fill{.call = &call, .row = &row, .length = bytes->arg, .guards = {}};
+  }
+
+  /// Those whose guards all became comparisons are the operation itself.
+  void callPlain() {
+    for (const Fill &fill : fills) {
+      if (llvm::any_of(fill.guards, [](const llvm::WeakTrackingVH &guard) {
+            const auto *left = llvm::dyn_cast_or_null<llvm::CallInst>(
+                static_cast<llvm::Value *>(guard));
+            const auto marker =
+                left == nullptr ? std::nullopt : ModuleContext::markerOf(*left);
+            return marker == MarkerGuard || marker == MarkerRange;
+          }))
+        continue;
+      llvm::IRBuilder<> builder(fill.call);
+      llvm::Value *into = fill.call->getArgOperand(0);
+      llvm::Value *length = fill.call->getArgOperand(fill.length);
+      const llvm::MaybeAlign unknown;
+      if (fill.row->fills)
+        builder.CreateMemSet(
+            into,
+            builder.CreateTrunc(fill.call->getArgOperand(fill.row->fills->arg),
+                                module.i8),
+            length, unknown);
+      else if (llvm::Value *from = fill.call->getArgOperand(*fill.row->copies);
+               fill.row->disjoint.empty())
+        builder.CreateMemMove(into, unknown, from, unknown, length);
+      else
+        builder.CreateMemCpy(into, unknown, from, unknown, length);
+      fill.call->replaceAllUsesWith(into);
+      fill.call->eraseFromParent();
+    }
+  }
   llvm::DenseMap<const llvm::Value *, Bounds> known;
   llvm::DenseMap<const llvm::Value *, bool> rootable;
   llvm::DenseMap<const llvm::Value *, ConstantSize> constantSizes;
@@ -4688,8 +4779,15 @@ private:
     llvm::Value *width =
         builder.CreateZExtOrTrunc(marker.getArgOperand(1), module.i64);
     // One comparison against a loop-invariant limit (amendment 3).
-    check(marker, pointer, width, bounds,
-          (flags->getZExtValue() & MarkerWrite) != 0);
+    const bool write = (flags->getZExtValue() & MarkerWrite) != 0;
+    llvm::Value *condition = outside(marker, pointer, width, bounds);
+    // (`outside` puts its comparison before the marker, as does this.)
+    if (condition != nullptr && (flags->getZExtValue() & MarkerLane) != 0)
+      condition = llvm::IRBuilder<>(&marker).CreateAnd(
+          condition, llvm::IRBuilder<>(&marker).CreateIsNotNull(width));
+    if (condition != nullptr)
+      failWhen(marker, condition, module.boundsFailFunction(), pointer, width,
+               bounds, write);
     if (module.options.safe->full)
       return;
     removeMarker(marker, *flags, *row);

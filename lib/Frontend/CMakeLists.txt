@@ -69,6 +69,7 @@ weavec_add_library(
           SafeTypes.cpp
           SafeZeros.cpp
           GuardTypes.cpp
+          GuardVectors.cpp
           # RFC 0040 §4.2: weavec symbolize.
           Symbolizer.cpp
           UnsafeRegions.cpp
