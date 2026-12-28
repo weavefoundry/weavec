@@ -856,6 +856,9 @@ struct SafeUnit {
       std::string global;
     };
     std::vector<Use> uses;
+    /// The types whose objects it changes (`global`), each with the place, and
+    /// the function (`message`).
+    std::vector<Use> changes;
   };
   std::vector<ThreadReach> threadReach;
   std::vector<ThreadReach::Use> threadKept;
@@ -878,6 +881,16 @@ struct SafeUnit {
   /// that are not safe to share.
   std::vector<ThreadMember> assumedStructs;
   std::vector<ThreadMember> unsharedStructs;
+  /// Amendment 30, of the blocks that go to threads as `void *`: where one of a
+  /// type that is not safe to send becomes one (`key`: where it goes;
+  /// `subject`: the place of the member that cannot go), from what to what it
+  /// goes (`key` to `subject`), and the members that threads take one from.
+  std::vector<ThreadMember> erasedGiven;
+  std::vector<ThreadMember> erasedMoves;
+  std::vector<ThreadMember> erasedTaken;
+  /// Amendment 31: the types (`subject`) that threads read below what they are
+  /// given, or below what goes to `key`.
+  std::vector<ThreadMember> threadReads;
   /// RFC 0046, amendment 49: the C++ classes whose derived classes the unit
   /// took to be safe to send to a thread or to share (`subject`: the rule), and
   /// those that it derives from one and that are not.

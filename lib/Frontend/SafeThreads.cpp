@@ -233,6 +233,79 @@ bool ThreadKinds::frozen(clang::QualType type, unsigned depth) {
          });
 }
 
+bool ThreadKinds::readable(clang::QualType type, bool changes,
+                           std::set<std::pair<const clang::Type *, bool>> &seen,
+                           std::set<std::string> &types) {
+  while (const clang::ArrayType *array = ast.getAsArrayType(type))
+    type = array->getElementType();
+  if (type->isFunctionType() || type->isFunctionPointerType() ||
+      type->isAtomicType() || libraryType(type, ast) || shareable(type))
+    return true;
+  if (type->isPointerType()) {
+    const clang::QualType pointee = type->getPointeeType();
+    if (pointee->isVoidType())
+      return false;
+    // (What an object owns is changed only through a pointer that may change
+    // the object.)
+    const bool below =
+        !pointee.isConstQualified() && (changes || !saysOwner(type, ast));
+    // (The link knows what is in it.)
+    if (const clang::RecordDecl *named = hidden(pointee)) {
+      types.insert((below ? "hidden " : "hidden const ") +
+                   named->getName().str());
+      return true;
+    }
+    return readable(pointee, below, seen, types);
+  }
+  const clang::RecordDecl *record = type->getAsRecordDecl();
+  // (By the struct: an owner and a plain pointer to one are of the same type.)
+  if (record == nullptr ||
+      !seen.emplace(type.getCanonicalType().getTypePtr(), changes).second)
+    return true;
+  record = record->getDefinition();
+  if (record == nullptr ||
+      ast.getSourceManager().isInSystemHeader(record->getLocation()))
+    return record != nullptr;
+  // (A cast may take the `const` away: that counts as a change too.)
+  types.insert((changes ? "" : "const ") + recordKey(*record, ast));
+  return llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+    // (Bytes and numbers are changed through a pointer that was read from the
+    // member, and so is what a `void *` leads to, which no type follows.)
+    const clang::QualType held = ast.getBaseElementType(field->getType());
+    const bool numbers = pointsToNumbers(held, ast);
+    const bool unknown = numbers && (held->isVoidPointerType() ||
+                                     held->getPointeeType()->isPointerType());
+    if (numbers && (changes || unknown || !saysOwner(held, ast)))
+      types.insert(numbersKey(*field, ast));
+    return unknown || readable(held, changes, seen, types);
+  });
+}
+
+std::set<std::string> ThreadKinds::readIn(clang::QualType type, bool changes) {
+  std::set<std::pair<const clang::Type *, bool>> seen;
+  std::set<std::string> types;
+  readable(type, changes, seen, types);
+  return types;
+}
+
+bool ThreadKinds::readable(clang::QualType type, bool note) {
+  if (ast.getLangOpts().CPlusPlus || type->getAsRecordDecl() == nullptr)
+    return false;
+  if (const clang::RecordDecl *named = hidden(type)) {
+    if (note)
+      read.try_emplace("hidden const " + named->getName().str(), givenAt);
+    return true;
+  }
+  std::set<std::pair<const clang::Type *, bool>> seen;
+  std::set<std::string> types;
+  if (!readable(type, /*changes=*/false, seen, types))
+    return false;
+  if (note)
+    for (const std::string &each : types)
+      read.try_emplace(each, givenAt);
+  return true;
+}
+
 bool ThreadKinds::synchronized(const clang::FieldDecl &field, unsigned depth) {
   const clang::QualType type = field.getType();
   return (type.isConstQualified() && frozen(type, depth + 1)) || handle(type) ||
@@ -373,7 +446,8 @@ ThreadKinds::stays(clang::QualType type,
             : pointee;
     if (own.contains(
             object.getCanonicalType().getUnqualifiedType().getTypePtr()) ||
-        shareable(pointee) || (pointee.isConstQualified() && frozen(pointee)))
+        shareable(pointee) ||
+        (pointee.isConstQualified() && (frozen(pointee) || readable(pointee))))
       return std::nullopt;
     return Stays{.field = nullptr, .type = type};
   }
@@ -544,6 +618,8 @@ struct Link {
   bool owner = false;
   /// A lock guards the place that the pointer was read from.
   bool guarded = false;
+  /// A pointer to `const` before it says that it is only read.
+  bool deep = false;
 };
 
 /// What the function does with memory where it names something that leads
@@ -1165,6 +1241,7 @@ private:
   void addLinks(std::vector<Link> &into, const clang::VarDecl &holder,
                 const std::string &from, clang::QualType type,
                 const clang::FieldDecl *member, const clang::Expr *value) const;
+  bool readsBeyond(const Link &link);
   [[nodiscard]] std::vector<Link> leadsTo(const std::string &from);
   /// A name in the function that leads to some memory; `reads`: by way of a
   /// pointer to `const`.
@@ -2144,6 +2221,7 @@ void Threads::checkStruct(const clang::FieldDecl &lock,
   const clang::RecordDecl *record = lock.getParent()->getDefinition();
   if (!emit || report == nullptr || !facts.checked.insert(record).second)
     return;
+  kinds.givenAt = lock.getLocation();
   const std::optional<ThreadKinds::Stays> stays =
       kinds.stays(ast.getCanonicalTagType(record));
   if (!stays || stays->field == nullptr)
@@ -2501,9 +2579,11 @@ std::optional<Behind> Threads::leads(const State &state,
   const clang::QualType type = value->getType();
   const clang::QualType pointee =
       type->isPointerType() ? type->getPointeeType() : clang::QualType();
-  const bool plain = pointee.isNull() ||
-                     (!kinds.shareable(pointee) &&
-                      !(pointee.isConstQualified() && kinds.frozen(pointee)));
+  const bool plain =
+      pointee.isNull() ||
+      (!kinds.shareable(pointee) &&
+       !(pointee.isConstQualified() &&
+         (kinds.frozen(pointee) || kinds.readable(pointee, /*note=*/false))));
   if (const auto *call = llvm::dyn_cast<clang::CallExpr>(value)) {
     const core::LibraryMatch row = rowOf(*call);
     const clang::QualType result = call->getCallReturnType(ast);
@@ -2910,6 +2990,7 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
     const clang::QualType pointee = value->getType()->getPointeeType();
     const clang::VarDecl *variable = variableOf(given);
     const auto *call = llvm::dyn_cast<clang::CallExpr>(given);
+    kinds.givenAt = value->getExprLoc();
     const bool own =
         saysOwner(type, ast) ||
         (variable != nullptr && state.alone.contains(variable)) ||
@@ -2918,7 +2999,8 @@ void Threads::stored(State &state, const clang::BinaryOperator &assign) {
           (rowOf(*call).entry != nullptr && rowOf(*call).entry->owned)));
     if (!own && !type->isArrayType() && !pointee->isFunctionType() &&
         !llvm::isa<clang::StringLiteral>(given) && !kinds.shareable(pointee) &&
-        !(pointee.isConstQualified() && kinds.frozen(pointee))) {
+        !(pointee.isConstQualified() &&
+          (kinds.frozen(pointee) || kinds.readable(pointee)))) {
       if (assumes(pointee, value->getExprLoc()))
         return;
       error(value->getExprLoc(), rule::ThreadShare,
@@ -3377,7 +3459,10 @@ void Threads::start(State &state, const clang::CallExpr &call,
   const std::optional<Name> object = pointeeName(argument);
   const bool shares = kinds.shareable(pointee);
   const clang::RecordDecl *record = definitionOf(pointee);
+  if (record != nullptr)
+    facts.sent.insert(record);
   if (!shares || (record != nullptr && kinds.isLoose(*record))) {
+    kinds.givenAt = given->getExprLoc();
     const auto stays = kinds.staying(pointee);
     for (const ThreadKinds::Stays &each : stays) {
       // (What it points to is lent as well: §5.)
@@ -3668,6 +3753,18 @@ const std::vector<Link> &Threads::linksOf() {
   return *links;
 }
 
+/// Amendment 31: what `link` leads to is only read, and what that leads to is
+/// too: it is a pointer to `const`, whose type says so.
+bool Threads::readsBeyond(const Link &link) {
+  if (link.deep || link.writes)
+    return link.deep;
+  const clang::QualType type =
+      link.member == nullptr ? link.holder->getType() : link.member->getType();
+  return type->isPointerType() && type->getPointeeType().isConstQualified() &&
+         (kinds.frozen(type->getPointeeType()) ||
+          kinds.readable(type->getPointeeType()));
+}
+
 /// What the pointers in the place `from` lead to, at any distance.
 std::vector<Link> Threads::leadsTo(const std::string &from) {
   std::vector<Link> found;
@@ -3683,6 +3780,10 @@ std::vector<Link> Threads::leadsTo(const std::string &from) {
         next.member = by->member;
         next.writes = by->writes;
         next.owner = by->owner;
+        next.deep = by->deep;
+      } else if (by != nullptr && readsBeyond(*by)) {
+        next.writes = false;
+        next.deep = true;
       }
       found.push_back(std::move(next));
     }

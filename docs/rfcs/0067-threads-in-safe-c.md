@@ -644,6 +644,37 @@ following: two holes, then code that is correct and was rejected.
     objects readable while the thread runs; and a function that is given a
     struct whose pointers all say `WEAVEC_BORROWED` keeps none of them. Test
     `test/Safe/threads-several-views.c`.
+30. **Blocks that go to a pool of another file.** (2026-12-28) A thread pool
+    takes its jobs as `void *WEAVEC_OWNED`, so that a job's type was not asked
+    where it was given, and a pointer in the job was a race that nothing
+    reported. Each file now records where a block of a type that is not safe to
+    send becomes a `void *` (in an argument, a member or a global), what is
+    stored where, and from what a thread takes one. `weavec check` and the link
+    follow these from file to file, and a block that a thread may take is
+    `thread-send`, with the member that is the cause, where the block was given,
+    and where the thread takes it. A pool that no thread takes from, such as a
+    list of any values, is not concerned. Test `test/Driver/threads-erased.c`.
+31. **Graphs that threads read.** (2026-12-28) A pointer to `const` could go to
+    a thread only if everything below it was `const` or owned; most programs
+    have a plain pointer there (`last`, `parent`, an index into a list), and a
+    linker that only read its symbols in several threads was rejected. Where it
+    was accepted, for a local that is lent, nothing said that a thread does not
+    change what lies behind such a pointer: `*part->options->count += 1` in two
+    threads was a race with no error. A thread may now be given a pointer to
+    `const` to any struct whose members have types that the files know. What a
+    plain pointer below it leads to is *read*: the file records the types of
+    these objects, and the members that lead to numbers or to a `void *`. It
+    also records what each function changes: the types of the objects that it
+    stores to, or takes a writable address in, and the members of the second
+    kind that it uses as more than a pointer to `const`. `weavec check` and the
+    link compare the two for every function that a thread runs, and a change is
+    `thread-share`, with the place of the change and the place where the threads
+    were given the object. A struct that a file only names is looked up where
+    another file defines it. An object under its lock, an atomic, and what a
+    function changes in its own locals are not concerned. That the thread which
+    started the others changes nothing below the pointer meanwhile is checked
+    for the function that starts them; K-A2 is about the rest. In C only. Test
+    `test/Driver/threads-read.c`.
 
 ## Measured gates
 

@@ -414,6 +414,11 @@ public:
   bool VisitMemberExpr(clang::MemberExpr *member) {
     if (into == nullptr)
       return true;
+    if (const auto *field =
+            llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+        field != nullptr && pointsToNumbers(field->getType(), ast) &&
+        !onlyRead.contains(member))
+      into->changes.try_emplace(numbersKey(*field, ast), member->getExprLoc());
     into->parts.insert(member->getMemberDecl()->getCanonicalDecl());
     if (const auto *field =
             llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl()))
@@ -421,11 +426,83 @@ public:
         into->parts.insert(each->getCanonicalDecl());
     return true;
   }
+  bool VisitBinaryOperator(clang::BinaryOperator *assignment) {
+    if (into != nullptr && assignment->isAssignmentOp())
+      changes(*assignment->getLHS());
+    if (assignment->isComparisonOp() || assignment->isLogicalOp()) {
+      compares(assignment->getLHS());
+      compares(assignment->getRHS());
+    }
+    return true;
+  }
+  bool VisitUnaryOperator(clang::UnaryOperator *unary) {
+    if (into == nullptr)
+      return true;
+    if (unary->getOpcode() == clang::UO_LNot)
+      compares(unary->getSubExpr());
+    if (unary->isIncrementDecrementOp())
+      changes(*unary->getSubExpr());
+    else if (unary->getOpcode() == clang::UO_AddrOf &&
+             !onlyRead.contains(unary))
+      addressed(*unary->getSubExpr());
+    return true;
+  }
+  bool VisitIfStmt(clang::IfStmt *statement) {
+    compares(statement->getCond());
+    return true;
+  }
+  bool VisitWhileStmt(clang::WhileStmt *statement) {
+    compares(statement->getCond());
+    return true;
+  }
+  bool VisitForStmt(clang::ForStmt *statement) {
+    compares(statement->getCond());
+    return true;
+  }
+  bool VisitConditionalOperator(clang::ConditionalOperator *choice) {
+    compares(choice->getCond());
+    return true;
+  }
+  bool VisitArraySubscriptExpr(clang::ArraySubscriptExpr *element) {
+    indexed.insert(element->getBase()->IgnoreParens());
+    return true;
+  }
   bool VisitCastExpr(clang::CastExpr *cast) {
     if (into == nullptr)
       return true;
-    // A copy of a struct, or its bytes.
     clang::QualType from = cast->getSubExpr()->getType();
+    if (const clang::QualType to = cast->getType(), was = from;
+        to->isPointerType() && was->isPointerType() &&
+        !onlyRead.contains(cast) && was->getPointeeType().isConstQualified() &&
+        !to->getPointeeType().isConstQualified())
+      if (const clang::RecordDecl *record =
+              was->getPointeeType()->getAsRecordDecl();
+          record != nullptr && record->getDefinition() != nullptr)
+        into->changes.try_emplace("const " +
+                                      recordKey(*record->getDefinition(), ast),
+                                  cast->getExprLoc());
+    // (`&s->count` as a pointer to `const` changes nothing.)
+    if (cast->getType()->isPointerType() &&
+        (cast->getType()->getPointeeType().isConstQualified() ||
+         onlyRead.contains(cast)) &&
+        cast->getCastKind() != clang::CK_ArrayToPointerDecay)
+      compares(cast->getSubExpr());
+    if (cast->getCastKind() == clang::CK_PointerToBoolean)
+      compares(cast->getSubExpr());
+    // (`s->data[i]`, `*s->data`: read)
+    if (cast->getCastKind() == clang::CK_LValueToRValue &&
+        !cast->getType()->isPointerType()) {
+      const clang::Expr *read = cast->getSubExpr()->IgnoreParens();
+      if (const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(read))
+        compares(element->getBase());
+      else if (const auto *at = llvm::dyn_cast<clang::UnaryOperator>(read);
+               at != nullptr && at->getOpcode() == clang::UO_Deref)
+        compares(at->getSubExpr());
+    }
+    if (cast->getCastKind() == clang::CK_ArrayToPointerDecay &&
+        !onlyRead.contains(cast) && !indexed.contains(cast))
+      addressed(*cast->getSubExpr());
+    // A copy of a struct, or its bytes.
     if (from->isPointerType() && cast->getType()->isPointerType() &&
         cast->getCastKind() == clang::CK_BitCast)
       from = from->getPointeeType();
@@ -452,6 +529,18 @@ public:
         into->calls.insert(callee->getCanonicalDecl());
       return true;
     }
+    for (unsigned i = 0;
+         i < std::min(call->getNumArgs(), callee->getNumParams()); ++i)
+      if (const clang::QualType type = callee->getParamDecl(i)->getType();
+          type->isPointerType() && !type->getPointeeType().isConstQualified())
+        written(*call->getArg(i));
+    // (`printf("%s", p->name)`)
+    if (row.entry->format &&
+        row.entry->format->kind == core::LibFormat::Kind::Printf)
+      for (const clang::Expr *each : llvm::drop_begin(
+               call->arguments(),
+               std::min(call->getNumArgs(), callee->getNumParams())))
+        compares(each);
     if (row.entry->thread && row.entry->thread->does == Does::Joins)
       if (const clang::ParmVarDecl *parameter =
               rootParameter(call->getArg(row.entry->thread->argument)))
@@ -491,6 +580,113 @@ public:
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
 
 private:
+  /// Amendment 31: `pointer` is compared, or read through: nothing is changed.
+  void compares(const clang::Expr *pointer) {
+    while (pointer != nullptr) {
+      pointer = pointer->IgnoreParens();
+      onlyRead.insert(pointer);
+      if (const auto *cast = llvm::dyn_cast<clang::CastExpr>(pointer)) {
+        pointer = cast->getSubExpr();
+      } else if (const auto *sum =
+                     llvm::dyn_cast<clang::BinaryOperator>(pointer);
+                 sum != nullptr && sum->isAdditiveOp()) {
+        pointer = sum->getLHS()->getType()->isPointerType() ? sum->getLHS()
+                                                            : sum->getRHS();
+      } else if (const auto *element =
+                     llvm::dyn_cast<clang::ArraySubscriptExpr>(pointer)) {
+        pointer = element->getBase();
+      } else if (const auto *at = llvm::dyn_cast<clang::UnaryOperator>(pointer);
+                 at != nullptr && at->getOpcode() == clang::UO_Deref) {
+        pointer = at->getSubExpr();
+      } else {
+        break;
+      }
+    }
+  }
+
+  /// Amendment 31: an object of `type` is changed, with what is in it.
+  void changesWhole(clang::QualType type, clang::SourceLocation at,
+                    unsigned depth = 0) {
+    type = ast.getBaseElementType(type);
+    if (type->isAtomicType() || libraryType(type, ast) || depth > 8)
+      return;
+    const clang::RecordDecl *record = type->getAsRecordDecl();
+    record = record == nullptr ? nullptr : record->getDefinition();
+    if (record == nullptr ||
+        ast.getSourceManager().isInSystemHeader(record->getLocation()))
+      return;
+    into->changes.try_emplace(recordKey(*record, ast), at);
+    for (const clang::FieldDecl *field : record->fields())
+      if (field->getType()->isRecordType() || field->getType()->isArrayType())
+        changesWhole(field->getType(), at, depth + 1);
+  }
+
+  /// `place` is changed: the objects that it is in, but in the function's own
+  /// locals.
+  void changes(const clang::Expr &place) {
+    const clang::Expr *at = place.IgnoreParens();
+    if (at->getType()->isAtomicType())
+      return;
+    std::vector<const clang::RecordDecl *> within;
+    for (;;) {
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at)) {
+        within.push_back(llvm::cast<clang::RecordDecl>(
+            member->getMemberDecl()->getDeclContext()));
+        if (member->isArrow())
+          break;
+        at = member->getBase()->IgnoreParens();
+        continue;
+      }
+      if (const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(at)) {
+        const clang::Expr *base = element->getBase()->IgnoreParens();
+        const auto *decay = llvm::dyn_cast<clang::ImplicitCastExpr>(base);
+        if (decay == nullptr ||
+            decay->getCastKind() != clang::CK_ArrayToPointerDecay)
+          break;
+        at = decay->getSubExpr()->IgnoreParens();
+        continue;
+      }
+      if (const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(at))
+        if (const auto *variable =
+                llvm::dyn_cast<clang::VarDecl>(name->getDecl());
+            variable != nullptr && variable->hasLocalStorage())
+          return;
+      if (llvm::isa<clang::CompoundLiteralExpr>(at))
+        return;
+      break;
+    }
+    if (place.getType()->isRecordType() || within.empty())
+      changesWhole(place.getType(), place.getExprLoc());
+    for (const clang::RecordDecl *record : within)
+      into->changes.try_emplace(recordKey(*record, ast), place.getExprLoc());
+  }
+
+  /// The address of `place` goes where something may change it. (Of a struct,
+  /// what does so names its type.)
+  void addressed(const clang::Expr &place) {
+    if (!ast.getBaseElementType(place.getType())->isRecordType() &&
+        !libraryType(place.getType(), ast) &&
+        llvm::isa<clang::MemberExpr, clang::ArraySubscriptExpr>(
+            place.IgnoreParens()))
+      changes(place);
+  }
+
+  /// The library may write to what `given` points to.
+  void written(const clang::Expr &given) {
+    const clang::Expr *pointer = given.IgnoreParenCasts();
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(pointer);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+      changes(*address->getSubExpr());
+      return;
+    }
+    if (pointer->getType()->isArrayType()) {
+      changes(*pointer);
+      return;
+    }
+    if (pointer->getType()->isPointerType())
+      changesWhole(pointer->getType()->getPointeeType(), given.getExprLoc());
+  }
+
   /// (In an initializer of the file: `sizeof table / sizeof table[0]`.)
   [[nodiscard]] static bool isWithin(const clang::DeclRefExpr &reference) {
     return reference.isNonOdrUse() != clang::NOUR_None;
@@ -521,6 +717,10 @@ private:
   ThreadFacts &facts;
   ThreadFacts::Reach *into = nullptr;
   llvm::SmallPtrSet<const clang::DeclRefExpr *, 16> called;
+  /// The addresses that only a reader has.
+  llvm::SmallPtrSet<const clang::Expr *, 32> onlyRead;
+  /// The arrays that a subscript names an element of.
+  llvm::SmallPtrSet<const clang::Expr *, 16> indexed;
 };
 } // namespace
 
@@ -1217,6 +1417,25 @@ void recordThreadMembers(const clang::ASTContext &ast, ThreadKinds &kinds,
     return;
   std::set<const clang::RecordDecl *> seen;
   for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
+    // (Amendment 31: what is in one that other files may only name.)
+    if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(each);
+        record != nullptr && record->isThisDeclarationADefinition() &&
+        !record->getName().empty() &&
+        !sources.isInSystemHeader(record->getLocation()) &&
+        llvm::any_of(record->redecls(), [&](const clang::TagDecl *other) {
+          return sources.getFileID(
+                     sources.getExpansionLoc(other->getLocation())) !=
+                 sources.getFileID(
+                     sources.getExpansionLoc(record->getLocation()));
+        }))
+      for (const bool changes : {false, true})
+        unit.threadReads.push_back(
+            {.subject = llvm::join(
+                 kinds.readIn(ast.getCanonicalTagType(record), changes), "\t"),
+             .key = (changes ? "=hidden " : "=hidden const ") +
+                    record->getName().str(),
+             .place = placeIn(ast, record->getLocation()),
+             .message = {}});
     const auto *function = llvm::dyn_cast<clang::FunctionDecl>(each);
     if (function == nullptr || !function->doesThisDeclarationHaveABody() ||
         !function->isExternallyVisible())
@@ -1288,13 +1507,24 @@ void recordThreadReach(const clang::ASTContext &ast, ThreadFacts &facts,
                           bool started) {
     SafeUnit::ThreadReach reach;
     std::set<std::string> elsewhere;
+    std::set<std::string> changed;
     follow(
         facts, first,
-        [&](const clang::FunctionDecl *each) { uses(each, started, reach); },
+        [&](const clang::FunctionDecl *each) {
+          uses(each, started, reach);
+          const ThreadFacts::Reach &found = facts.reach[each];
+          if (!found.safe)
+            return;
+          for (const auto &[type, where] : found.changes)
+            if (changed.insert(type).second)
+              reach.changes.push_back({.message = each->getName().str(),
+                                       .place = placeOf(where),
+                                       .global = type});
+        },
         elsewhere);
     if (!started)
       elsewhere.erase(name);
-    if (elsewhere.empty() && reach.uses.empty())
+    if (elsewhere.empty() && reach.uses.empty() && reach.changes.empty())
       return;
     reach.name = std::move(name);
     reach.place = placeOf(at);

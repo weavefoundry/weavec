@@ -8359,8 +8359,10 @@ public:
       checkTaggedUnions(ast, *function, typeReport(), &fixes());
       reportChecked(*function, before);
     }
-    if (!safe.empty())
+    if (!safe.empty()) {
       recordThreadMembers(ast, threads, facts, *out);
+      recordErased(ast, threads, facts, safe, *out);
+    }
     // RFC 0047 §7: the guarded functions, as if they were safe; what the
     // ownership rules record of a function goes to a copy of the unit.
     if (out->survey) {

@@ -26,6 +26,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace clang {
@@ -81,6 +82,18 @@ public:
   bool assume(clang::QualType type);
   [[nodiscard]] bool shareable(clang::QualType type, unsigned depth = 0);
   [[nodiscard]] bool frozen(clang::QualType type, unsigned depth = 0);
+  /// Amendment 31: threads may read an object of `type`, and what its members
+  /// lead to, as long as no thread changes an object of the types that a plain
+  /// pointer below it could change. The link compares those (`read`) with what
+  /// the threads run (`note`: this is something that they are given, at
+  /// `givenAt`).
+  bool readable(clang::QualType type, bool note = true);
+  /// What threads read (`changes`: through a pointer that may change it) in an
+  /// object of `type`, for the files that only name it.
+  [[nodiscard]] std::set<std::string> readIn(clang::QualType type,
+                                             bool changes);
+  std::map<std::string, clang::SourceLocation> read;
+  clang::SourceLocation givenAt;
   /// `field` is used only under the lock of its struct.
   [[nodiscard]] bool locked(const clang::FieldDecl &field);
 
@@ -112,6 +125,9 @@ private:
   llvm::DenseSet<const clang::TagDecl *> assumed;
   llvm::DenseMap<const clang::RecordDecl *, bool> mayBeLoose;
 
+  bool readable(clang::QualType type, bool changes,
+                std::set<std::pair<const clang::Type *, bool>> &seen,
+                std::set<std::string> &types);
   [[nodiscard]] bool synchronized(const clang::FieldDecl &field,
                                   unsigned depth);
   [[nodiscard]] std::optional<Stays>
@@ -290,6 +306,9 @@ struct ThreadFacts {
     std::map<const clang::NamedDecl *, clang::SourceLocation> uses;
     /// The members it names, and the structs it uses as a whole.
     std::set<const clang::Decl *> parts;
+    /// Amendment 31: the types whose objects it changes through a pointer (by
+    /// the names the link knows them by).
+    std::map<std::string, clang::SourceLocation> changes;
     bool safe = false;
   };
   std::map<const clang::FunctionDecl *, Reach> reach;
@@ -344,11 +363,33 @@ struct ThreadFacts {
   /// The structs whose lock guards something that stays with one thread, as
   /// they were reported.
   std::set<const clang::RecordDecl *> checked;
+  /// Those that a thread was given when it started.
+  std::set<const clang::RecordDecl *> sent;
 };
 
 /// `function` is `static`, and only called where the file shows it.
 [[nodiscard]] bool isOnlyCalled(const clang::FunctionDecl &function,
                                 const ThreadFacts &facts);
+/// Amendment 30: `type` is `void *WEAVEC_OWNED`; what the link calls a member
+/// of such a type; and what it puts together of the blocks that go to threads
+/// so.
+[[nodiscard]] bool ownsErased(clang::QualType type,
+                              const clang::ASTContext &ast);
+[[nodiscard]] std::string recordKey(const clang::RecordDecl &record,
+                                    const clang::ASTContext &ast);
+/// Amendment 31: `type` leads to numbers that may be changed, by pointers alone
+/// (or to what no type says: `void *`); and what the link calls those that a
+/// member of such a type leads to.
+[[nodiscard]] bool pointsToNumbers(clang::QualType type,
+                                   const clang::ASTContext &ast);
+[[nodiscard]] std::string numbersKey(const clang::FieldDecl &field,
+                                     const clang::ASTContext &ast);
+[[nodiscard]] std::string erasedMember(const clang::FieldDecl &field,
+                                       const clang::ASTContext &ast);
+void recordErased(const clang::ASTContext &ast, ThreadKinds &kinds,
+                  const ThreadFacts &facts,
+                  llvm::ArrayRef<const clang::FunctionDecl *> safe,
+                  SafeUnit &unit);
 /// Amendment 23: what the link compares of the structs in headers.
 void recordThreadMembers(const clang::ASTContext &ast, ThreadKinds &kinds,
                          const ThreadFacts &facts, SafeUnit &unit);

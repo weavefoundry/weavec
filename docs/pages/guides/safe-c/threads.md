@@ -175,6 +175,8 @@ int accept_one(int fd) {
 
 If a struct contains a plain pointer, both threads could change what it points to. That is [`thread-send`](/reference/rules/thread-send/), and the note names the member. Own it with `WEAVEC_OWNED`, make it a pointer to `const`, or give the thread a struct with a lock.
 
+A pointer to `const` may lead to a whole graph: symbols that point to their sections, or a tree whose nodes point to their parents. The threads read it, and `weavec check` and the link make sure that no function a thread runs [changes an object of those types](/reference/rules/thread-share/#what-threads-read).
+
 ## A pool
 
 A struct that holds the handles of its own threads may be returned while they run. Before it is freed, a call has to join them:
@@ -254,6 +256,8 @@ void run(void) {
 ```
 
 The compiler does not count the threads. If one still runs when the pool is freed, the program stops with [`release-while-shared`](/reference/reports/#release-while-shared) before the memory is used again.
+
+A pool that runs any job takes it as `void *WEAVEC_OWNED`. What is in the job is checked where you submit it, as it is for `pthread_create`, also if the pool is in another file: see [a job for a pool](/reference/rules/thread-send/#a-job-for-a-pool).
 
 ## Globals
 

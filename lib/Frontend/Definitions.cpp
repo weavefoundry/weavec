@@ -372,14 +372,31 @@ public:
              .description = use.message,
              .users = {},
              .usersText = use.global});
+      std::vector<std::string> types;
+      std::vector<std::string> places;
+      for (const SafeUnit::ThreadReach::Use &use : each.changes) {
+        types.push_back(use.global);
+        places.push_back(use.place + "\n" + use.message);
+      }
+      if (!types.empty())
+        add({.kind = 'I',
+             .name = each.started ? each.name + "@" + each.place : each.name,
+             .hash = 0,
+             .place = {},
+             .description = llvm::join(places, "\t"),
+             .users = {},
+             .usersText = llvm::join(types, "\t")});
     }
-    for (const auto &[kind, members] : {std::pair('W', &unit.memberChanges),
-                                        std::pair('M', &unit.memberReads),
-                                        std::pair('L', &unit.sharedStructs),
-                                        std::pair('A', &unit.assumedStructs),
-                                        std::pair('B', &unit.unsharedStructs),
-                                        std::pair('P', &unit.reliedClasses),
-                                        std::pair('Q', &unit.unfitClasses)})
+    for (const auto &[kind, members] :
+         {std::pair('W', &unit.memberChanges),
+          std::pair('M', &unit.memberReads),
+          std::pair('L', &unit.sharedStructs),
+          std::pair('A', &unit.assumedStructs),
+          std::pair('B', &unit.unsharedStructs),
+          std::pair('D', &unit.erasedGiven), std::pair('E', &unit.erasedMoves),
+          std::pair('Y', &unit.threadReads), std::pair('J', &unit.erasedTaken),
+          std::pair('P', &unit.reliedClasses),
+          std::pair('Q', &unit.unfitClasses)})
       for (const SafeUnit::ThreadMember &each : *members)
         add({.kind = kind,
              .name = each.key,
@@ -1103,6 +1120,10 @@ static void checkThreadMembers(const std::vector<Records> &each,
                                llvm::ArrayRef<llvm::StringRef> names,
                                DefinitionsCompared &found,
                                std::vector<LinkError> &errors);
+static void checkSent(const std::vector<Records> &each,
+                      llvm::ArrayRef<llvm::StringRef> names,
+                      DefinitionsCompared &found,
+                      std::vector<LinkError> &errors);
 static void checkDerivedClasses(const std::vector<Records> &each,
                                 llvm::ArrayRef<llvm::StringRef> names,
                                 DefinitionsCompared &found,
@@ -1444,6 +1465,7 @@ static DefinitionsCompared compareRecords(std::vector<Records> &each,
     }
   checkThreadUses(each, names, found, errors);
   checkThreadMembers(each, names, found, errors);
+  checkSent(each, names, found, errors);
   checkDerivedClasses(each, names, found, errors);
   return found;
 }
@@ -1526,6 +1548,196 @@ static void checkThreadMembers(const std::vector<Records> &each,
          .input = names[other.from].str()});
     errors.push_back(std::move(error));
   }
+}
+
+/// RFC 0067, amendment 30: what a block goes to that becomes a `void *`, from
+/// function to function, and what of that a thread takes.
+class ErasedMoves {
+public:
+  explicit ErasedMoves(const std::vector<Records> &each) {
+    for (const Records &one : each)
+      for (const Recorded &entry : one.entries)
+        if (entry.kind == 'J')
+          taken.try_emplace(entry.text(entry.name), &entry);
+        else if (entry.kind == 'E')
+          moves[entry.text(entry.name)].push_back(entry.text(entry.users));
+  }
+
+  /// What a thread takes a block from that went to `first`; null: none does.
+  [[nodiscard]] const Recorded *takerOf(llvm::StringRef first) const {
+    llvm::StringSet<> seen;
+    llvm::SmallVector<llvm::StringRef, 8> left = {first};
+    seen.insert(first);
+    while (!taken.empty() && !left.empty()) {
+      const llvm::StringRef at = left.pop_back_val();
+      if (const auto there = taken.find(at); there != taken.end())
+        return there->second;
+      if (const auto next = moves.find(at); next != moves.end())
+        for (const llvm::StringRef to : next->second)
+          if (seen.insert(to).second)
+            left.push_back(to);
+    }
+    return nullptr;
+  }
+
+private:
+  llvm::StringMap<const Recorded *> taken;
+  llvm::StringMap<llvm::SmallVector<llvm::StringRef, 2>> moves;
+};
+
+/// The blocks of types that are not safe to send, which go to a thread so.
+static void checkErased(const std::vector<Records> &each,
+                        const ErasedMoves &moves,
+                        llvm::ArrayRef<llvm::StringRef> names,
+                        DefinitionsCompared &found,
+                        std::vector<LinkError> &errors) {
+  for (const Records &one : each)
+    for (const Recorded &gift : one.entries) {
+      const Recorded *taker =
+          gift.kind == 'D' ? moves.takerOf(gift.text(gift.name)) : nullptr;
+      if (taker == nullptr)
+        continue;
+      const auto [member, advice] = gift.text(gift.users).split('\n');
+      ++found.mismatches;
+      errors.push_back(
+          {.rule = "thread-send",
+           .input = names[gift.from].str(),
+           .message = gift.text(gift.description).str(),
+           .notes = {{.place = gift.text(gift.place).str(),
+                      .message = "it is given here, as a 'void *'",
+                      .input = names[gift.from].str()},
+                     {.place = taker->text(taker->place).str(),
+                      .message = taker->text(taker->description).str(),
+                      .input = names[taker->from].str()},
+                     {.place = member.str(),
+                      .message = advice.str(),
+                      .input = names[gift.from].str()}}});
+    }
+}
+
+/// Amendment 31: what threads read through a pointer to `const` leads to
+/// objects that no thread changes.
+static void checkThreadReads(const std::vector<Records> &each,
+                             const ErasedMoves &moves,
+                             llvm::ArrayRef<llvm::StringRef> names,
+                             DefinitionsCompared &found,
+                             std::vector<LinkError> &errors) {
+  llvm::StringMap<const Recorded *> read;
+  // (What is in the structs that some files only name.)
+  llvm::StringMap<llvm::SmallVector<const Recorded *, 1>> hidden;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (entry.kind == 'Y' && entry.text(entry.name).starts_with("="))
+        hidden[entry.text(entry.name).drop_front()].push_back(&entry);
+  const auto reads = [&](const Recorded &first, const Recorded &given) {
+    llvm::SmallVector<const Recorded *, 4> in = {&first};
+    while (!in.empty()) {
+      const Recorded &entry = *in.pop_back_val();
+      llvm::SmallVector<llvm::StringRef, 8> types;
+      entry.text(entry.users).split(types, '\t', -1, /*KeepEmpty=*/false);
+      for (const llvm::StringRef type : types)
+        if (read.try_emplace(type, &given).second)
+          if (const auto there = hidden.find(type); there != hidden.end())
+            llvm::append_range(in, there->second);
+    }
+  };
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (const llvm::StringRef to = entry.text(entry.name);
+          entry.kind == 'Y' && !to.starts_with("=") &&
+          (to.empty() || moves.takerOf(to) != nullptr))
+        reads(entry, entry);
+  if (read.empty())
+    return;
+  // What the threads run.
+  llvm::StringMap<llvm::SmallVector<const Recorded *, 1>> calls;
+  llvm::StringMap<llvm::SmallVector<const Recorded *, 1>> changes;
+  llvm::StringSet<> seen;
+  std::vector<std::string> left;
+  const auto follow = [&](const Recorded &entry) {
+    llvm::SmallVector<llvm::StringRef, 8> next;
+    entry.text(entry.users).split(next, '\t', -1, /*KeepEmpty=*/false);
+    for (const llvm::StringRef name : next)
+      if (seen.insert(name).second)
+        left.push_back(name.str());
+  };
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (entry.kind == 'R')
+        calls[entry.text(entry.name)].push_back(&entry);
+      else if (entry.kind == 'I')
+        changes[entry.text(entry.name)].push_back(&entry);
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (entry.kind == 'S') {
+        left.push_back(
+            (entry.text(entry.name) + "@" + entry.text(entry.place)).str());
+        follow(entry);
+      }
+  llvm::StringSet<> said;
+  while (!left.empty()) {
+    const std::string name = std::move(left.back());
+    left.pop_back();
+    if (const auto there = calls.find(name); there != calls.end())
+      for (const Recorded *entry : there->second)
+        follow(*entry);
+    const auto there = changes.find(name);
+    if (there == changes.end())
+      continue;
+    for (const Recorded *entry : there->second) {
+      llvm::SmallVector<llvm::StringRef, 8> types;
+      llvm::SmallVector<llvm::StringRef, 8> places;
+      entry->text(entry->users).split(types, '\t');
+      entry->text(entry->description).split(places, '\t');
+      for (const auto &[type, place] : llvm::zip(types, places)) {
+        const auto reader = read.find(type);
+        if (reader == read.end() || !said.insert(type).second)
+          continue;
+        const Recorded &given = *reader->second;
+        const auto [at, function] = place.split('\n');
+        llvm::StringRef named = type.split('@').first;
+        named.consume_front("const ");
+        const std::string shown = ("'" + named + "'").str();
+        const bool numbers = named.contains("' of '");
+        ++found.mismatches;
+        errors.push_back(
+            {.rule = "thread-share",
+             .input = names[entry->from].str(),
+             .message =
+                 (numbers ? "a thread may change what " + shown +
+                                " points to, which others read, with no lock"
+                          : "a thread may change an object of type " + shown +
+                                " that others read, with no lock"),
+             .notes = {{.place = at.str(),
+                        .message =
+                            ((numbers ? "it is used here through a pointer "
+                                        "that may change it, in '"
+                                      : "it is changed here, in '") +
+                             function +
+                             (numbers ? "', which a thread runs: only read it, "
+                                        "through a pointer to 'const'"
+                                      : "', which a thread runs"))
+                                .str(),
+                        .input = names[entry->from].str()},
+                       {.place = given.text(given.place).str(),
+                        .message =
+                            "what threads are given here leads to one, through "
+                            "a pointer to 'const' and then one that is not: "
+                            "make that a pointer to 'const' too, or guard the "
+                            "object with a lock",
+                        .input = names[given.from].str()}}});
+      }
+    }
+  }
+}
+
+static void checkSent(const std::vector<Records> &each,
+                      llvm::ArrayRef<llvm::StringRef> names,
+                      DefinitionsCompared &found,
+                      std::vector<LinkError> &errors) {
+  const ErasedMoves moves(each);
+  checkErased(each, moves, names, found, errors);
+  checkThreadReads(each, moves, names, found, errors);
 }
 
 /// RFC 0046, amendment 49: a class of one unit derived from one whose objects

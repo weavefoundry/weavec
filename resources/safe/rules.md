@@ -4625,7 +4625,21 @@ int accept_one(int fd) {
 }
 ```
 
-Store a result in what the thread is given. What `pthread_join` gives back has no owner, so a thread does not return a block.
+#### A job for a pool
+
+A pool takes its jobs as `void *WEAVEC_OWNED`, and a job may have the same members as what you give `pthread_create`. `weavec check` and the link follow it to the thread that takes it, through the pool's own file:
+
+```text
+main.c:21:16: error: a thread cannot have 'total' in a 'struct job' that another may take: this thread may go on using what that 'long *' points to [weavec-safe:thread-send]
+pool.h:6:22: note: a thread takes it from 'job' in what 'lock' of 'struct pool' guards
+main.c:7:9: note: give it a buffer of its own ('WEAVEC_OWNED'), which this thread copies when it has the block back, or make it a pointer to 'const'
+```
+
+A job that fills a part of one buffer owns a block of its own, and the thread that waits for the jobs copies each into its place.
+
+#### A graph that threads read
+
+A pointer to `const` may lead to a struct with plain pointers in it, such as a tree with a `parent` or a list with a `last`. Threads read it, and none of them changes it: [`thread-share`](#thread-share).
 
 Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads-in-safe-c/) for C.
 
@@ -4779,6 +4793,42 @@ int main(int argc, char **argv) {
 ```
 
 An option of another file is declared in a header that both include. A link and `weavec check` compare the files, and name the one that keeps the address of such a global.
+
+#### What threads read
+
+Threads may be given a pointer to `const` to a struct, and follow the pointers in it. `const` covers the struct and what it owns, but not what a plain pointer in it leads to. So `weavec check` and the link look at every function that a thread runs, in all files, for one that changes an object of such a type:
+
+```c
+struct node {
+  struct node *next;
+  long seen;
+};
+struct work { const struct node *first; };
+static void *visit(void *given) {
+  struct work *work = given;
+  if (work->first->next)
+    work->first->next->seen++;
+  return NULL;
+}
+int main(void) {
+  struct node last = {NULL, 0};
+  struct node first = {&last, 0};
+  struct work work = {&first};
+  pthread_t a, b;
+  if (pthread_create(&a, NULL, visit, &work) != 0)
+    return 1;
+  if (pthread_create(&b, NULL, visit, &work) == 0)
+    pthread_join(b, NULL);
+  pthread_join(a, NULL);
+  return 0;
+}
+```
+
+```text
+visit.c:9:24: note: it is changed here, in 'visit', which a thread runs
+```
+
+Change it before the threads start or after they were joined, make the member `_Atomic`, or give the struct a lock. The same holds for bytes and numbers: if a struct has a `char *name`, a thread reads it through a `const char *`.
 
 #### A lock that is made or destroyed
 
