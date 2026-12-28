@@ -1062,6 +1062,52 @@ void __weavec_rt_cast_fail(const void *address,
   badCast(address, target, site);
 }
 
+/*===-- Nodes (RFC 0074 section 4) -----------------------------------------===*/
+
+static __attribute__((noinline)) void
+elementSlow(uintptr_t node, uintptr_t value,
+            const struct __weavec_rt_layout *type, int elsewhere,
+            const struct __weavec_rt_site *site) {
+  char message[320];
+  const struct weavecRtHeapObject block = weavecRtHeapObjectAt(node);
+  weavecRtCount(WeavecRtStatCasts);
+  /* (A null link faults where it is read.) */
+  if (value < 4096)
+    return;
+  if (block.found) {
+    const struct __weavec_rt_layout *holds = weavecRtTypeLayout(block.type);
+    if (block.base == node && block.size >= type->size &&
+        (holds == NULL || holds->identity == type->identity))
+      return;
+    /* (A block of the program's own allocator, with several.) */
+    if (elsewhere && holds == NULL)
+      return;
+  } else if (elsewhere ||
+             (!weavecRtOnStack(node) && weavecRtGlobalAt(node) == NULL)) {
+    /* What nothing records: a node of a program that another compiler made. */
+    return;
+  }
+  (void)snprintf(
+      message, sizeof message,
+      "an iterator at the end of its container is read through (at 0x%lx)",
+      (unsigned long)node);
+  weavecRtFailTyped("iterator-end", message, node, site);
+}
+
+void __weavec_rt_element(const void *value,
+                         const struct __weavec_rt_layout *node, uint64_t offset,
+                         int elsewhere, const struct __weavec_rt_site *site) {
+  const uintptr_t start = (uintptr_t)value - offset;
+  if (__builtin_expect(!weavecRtStatsOn, 1)) {
+    uint64_t size = 0;
+    const struct __weavec_rt_layout *object =
+        weavecRtTypeLayout(weavecRtTypeOfWhole(start, &size));
+    if (object != NULL && object->identity == node->identity)
+      return;
+  }
+  elementSlow(start, (uintptr_t)value, node, elsewhere, site);
+}
+
 /*===-- Found bounds (RFC 0056 section 3)
  * ----------------------------------===*/
 

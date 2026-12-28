@@ -511,6 +511,9 @@ static std::uint64_t believedBytes(const ModuleContext &module,
   const auto *call = llvm::dyn_cast<llvm::CallBase>(base);
   if (call == nullptr)
     return 0;
+  if (const llvm::MDNode *made = call->getMetadata(MadeMetadata))
+    return llvm::mdconst::extract<llvm::ConstantInt>(made->getOperand(0))
+        ->getZExtValue();
   const llvm::Function *callee = call->getCalledFunction();
   if (callee == nullptr || callee->isIntrinsic())
     return 0;
@@ -684,7 +687,11 @@ bool rangeElement(const ModuleContext &module, const llvm::Function &function,
 }
 
 void guardMadeViews(ModuleContext &module, llvm::Function &function) {
-  if (!fastCxxUnit(module) || fastCodeOf(module, function) != FastCode::Safe)
+  if (!fastCxxUnit(module))
+    return;
+  // (`std::views::counted` makes one of what safe code gave it.)
+  if (const FastCode code = fastCodeOf(module, function);
+      code != FastCode::Safe && code != FastCode::Library)
     return;
   const SafeUnit &safe = *module.options.safe;
   std::vector<std::pair<llvm::CallBase *, const SafeUnit::ViewLayout *>> made;
@@ -731,6 +738,305 @@ void guardMadeViews(ModuleContext &module, llvm::Function &function) {
     const unsigned row = module.row(function, call->getDebugLoc(), "view", 0,
                                     LedgerRow::Outcome::Guarded, "view");
     module.insertRange(after, data, bytes, 0, row);
+  }
+}
+
+/// Whether `value`, a reference, goes on: it is given to a function, returned
+/// or stored. (An access to it in place has a guard of its own.)
+static bool goesOn(const llvm::Value &value) {
+  return llvm::any_of(value.uses(), [](const llvm::Use &use) {
+    const llvm::User *user = use.getUser();
+    if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user))
+      return store->getValueOperand() == use.get();
+    if (llvm::isa<llvm::GEPOperator>(user))
+      return goesOn(*user);
+    return !llvm::isa<llvm::LoadInst, llvm::ICmpInst, llvm::MemIntrinsic>(user);
+  });
+}
+
+/// The metadata of what was guarded for `bytes` where it was made.
+static llvm::MDNode *madeOf(const ModuleContext &module, std::uint64_t bytes) {
+  return llvm::MDNode::get(
+      module.context,
+      llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(module.i64, bytes)));
+}
+
+/// Where the result of `call` may first be used.
+static llvm::Instruction &afterCall(llvm::CallBase &call) {
+  auto *invoke = llvm::dyn_cast<llvm::InvokeInst>(&call);
+  if (invoke == nullptr)
+    return *call.getNextNode();
+  llvm::BasicBlock *normal = invoke->getNormalDest();
+  if (normal->getSinglePredecessor() == nullptr)
+    normal = llvm::SplitEdge(invoke->getParent(), normal);
+  return *normal->getFirstInsertionPt();
+}
+
+/// Guards `bytes` at `pointer` before `at`. The object is in one block, or in
+/// none: of a large one the two ends say as much as all of it.
+static void guardObject(ModuleContext &module, llvm::Instruction &at,
+                        llvm::Value *pointer, std::uint64_t bytes,
+                        const llvm::DebugLoc &location) {
+  constexpr std::uint64_t Whole = 64;
+  constexpr std::uint64_t End = 16;
+  const unsigned row =
+      module.row(*at.getFunction(), location, "reference", bytes,
+                 LedgerRow::Outcome::Guarded, "reference");
+  const auto guard = [&](llvm::Value *from, std::uint64_t width) {
+    llvm::CallInst *marker = module.insertGuard(
+        &at, from, width, llvm::Align(1), /*flags=*/0, nullptr, row);
+    marker->setDebugLoc(location);
+    marker->setMetadata(MadeMetadata, madeOf(module, width));
+  };
+  if (bytes <= Whole) {
+    guard(pointer, bytes);
+    return;
+  }
+  guard(pointer, End);
+  llvm::IRBuilder<> builder(&at);
+  guard(builder.CreateConstGEP1_64(module.i8, pointer, bytes - End), End);
+}
+
+void askNodes(ModuleContext &module, llvm::Function &function) {
+  if (module.options.safe == nullptr ||
+      (module.options.safe->nodeReads.empty() &&
+       module.options.safe->elementReads.empty()))
+    return;
+  const SafeUnit &safe = *module.options.safe;
+  llvm::StringRef name = function.getName();
+  name.consume_back(".weavec.safe");
+  if (!safe.definedSafe.contains(name) && !safe.nodeReaders.contains(name))
+    return;
+  std::vector<std::pair<llvm::CallBase *, const SafeUnit::NodeRead *>> reads;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        call != nullptr && call->getType()->isPointerTy() &&
+        !module.isUnsafe(call->getDebugLoc()))
+      if (const llvm::Function *callee = call->getCalledFunction()) {
+        // §5: the comparison with the end was the check.
+        if (fastCxxUnit(module) && !safe.elementReads.empty())
+          if (const std::string place = loopPlace(*call); !place.empty())
+            if (const std::uint64_t bytes = safe.elementReads.lookup(
+                    (name + ":" + place + ":" +
+                     callee->getName().split(TrustedSuffix).first)
+                        .str());
+                bytes != 0) {
+              call->setMetadata(MadeMetadata, madeOf(module, bytes));
+              continue;
+            }
+        if (const auto found = safe.nodeReads.find(callee->getName());
+            found != safe.nodeReads.end())
+          reads.emplace_back(call, &found->second);
+      }
+  for (const auto &[call, read] : reads) {
+    llvm::Constant *layout = layoutGlobal(module, read->layout);
+    if (layout == nullptr)
+      continue;
+    llvm::IRBuilder<> builder(&afterCall(*call));
+    builder.SetCurrentDebugLocation(call->getDebugLoc());
+    builder.CreateCall(
+        module.runtime("element", llvm::FunctionType::get(
+                                      llvm::Type::getVoidTy(module.context),
+                                      {module.ptr, module.ptr, module.i64,
+                                       module.i32, module.ptr},
+                                      false)),
+        {call, layout, llvm::ConstantInt::get(module.i64, read->offset),
+         llvm::ConstantInt::get(module.i32, read->elsewhere ? 1 : 0),
+         module.site(call->getDebugLoc(), 0)});
+    // A node of the heap, whose value is an object of its type.
+    if (fastCxxUnit(module))
+      call->setMetadata(MadeMetadata, madeOf(module, read->bytes));
+  }
+}
+
+void askElements(ModuleContext &module, llvm::Function &function) {
+  if (module.options.safe == nullptr ||
+      module.options.safe->elementAsks.empty())
+    return;
+  const SafeUnit &safe = *module.options.safe;
+  llvm::StringRef name = function.getName();
+  name.consume_back(".weavec.safe");
+  if (!safe.definedSafe.contains(name))
+    return;
+  std::vector<std::pair<llvm::CallBase *, const SafeUnit::ElementAsk *>> asked;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        call != nullptr && call->getCalledFunction() != nullptr &&
+        !module.isUnsafe(call->getDebugLoc()))
+      if (const auto found = safe.elementAsks.find(
+              call->getCalledFunction()->getName().split(TrustedSuffix).first);
+          found != safe.elementAsks.end())
+        asked.emplace_back(call, &found->second);
+  for (const auto &[call, ask] : asked) {
+    const unsigned first = call->hasStructRetAttr() ? 1 : 0;
+    if (call->arg_size() <= first + (ask->indexed ? 1U : 0U))
+      continue;
+    llvm::IRBuilder<> builder(call);
+    llvm::Value *object = call->getArgOperand(first);
+    const auto word = [&](std::uint64_t at, llvm::Type *type) {
+      return builder.CreateLoad(
+          type, builder.CreateConstGEP1_64(module.i8, object, at));
+    };
+    llvm::Value *none = nullptr;
+    if (ask->shape == SafeUnit::ElementAsk::Shape::Ring) {
+      none = builder.CreateICmpEQ(word(0, module.ptr), object);
+    } else {
+      constexpr std::uint64_t Word = 8;
+      const auto bits = [&](std::uint64_t at) {
+        return builder.CreateAdd(
+            builder.CreateShl(word(at, module.i64), 3),
+            builder.CreateZExt(word(at + Word, module.i32), module.i64));
+      };
+      llvm::Value *size = builder.CreateSub(bits(2 * Word), bits(0));
+      none = ask->indexed
+                 ? builder.CreateICmpUGE(
+                       builder.CreateZExtOrTrunc(call->getArgOperand(first + 1),
+                                                 module.i64),
+                       size)
+                 : builder.CreateICmpEQ(size,
+                                        llvm::ConstantInt::get(module.i64, 0));
+    }
+    llvm::Instruction *stop = llvm::SplitBlockAndInsertIfThen(
+        none, call->getIterator(), false,
+        llvm::MDBuilder(module.context).createUnlikelyBranchWeights());
+    builder.SetInsertPoint(stop);
+    builder.CreateCall(
+        module.runtime(
+            "library_assertion",
+            llvm::FunctionType::get(llvm::Type::getVoidTy(module.context),
+                                    {module.ptr, module.ptr}, false)),
+        {builder.CreateGlobalString(ask->message, "__weavec.message"),
+         module.site(call->getDebugLoc(), 0)});
+  }
+}
+
+/// Whether `pointer` is a reference that was read from a member, a comparison
+/// that a function object of the library holds: Clang says the alignment of
+/// what it refers to, which it says of no pointer.
+static bool fromReference(const llvm::Value &pointer) {
+  const auto *load = llvm::dyn_cast<llvm::LoadInst>(unspilled(&pointer));
+  return load != nullptr && load->hasMetadata(llvm::LLVMContext::MD_align);
+}
+
+/// Whether `callee` does nothing with its parameter `index`, as the call of an
+/// object with no members does not with the object.
+static bool ignoresParameter(const llvm::Function *callee, unsigned index) {
+  if (callee == nullptr || callee->isDeclaration() ||
+      index >= callee->arg_size())
+    return false;
+  return llvm::all_of(
+      callee->getArg(index)->users(), [&](const llvm::User *user) {
+        const auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+        const auto *place =
+            store != nullptr
+                ? llvm::dyn_cast<llvm::AllocaInst>(store->getPointerOperand())
+                : nullptr;
+        return place != nullptr &&
+               llvm::all_of(place->users(), [&](const llvm::User *use) {
+                 return use == store ||
+                        (llvm::isa<llvm::LoadInst>(use) && use->use_empty());
+               });
+      });
+}
+
+/// RFC 0045 §4 (amendment 28): a function of the library that is not trusted
+/// (`std::sort`, `std::for_each`) finds objects through the iterators that it
+/// was given, and may be told to look past them (by a comparison that is no
+/// order). What it calls believes the references that it is given.
+static void guardGivenByLibrary(ModuleContext &module,
+                                llvm::Function &function) {
+  std::vector<llvm::CallBase *> calls;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        call != nullptr && !llvm::isa<llvm::IntrinsicInst>(call))
+      calls.push_back(call);
+  for (llvm::CallBase *call : calls) {
+    // What a member of an object will refer to.
+    if (const std::uint64_t bytes = call->getRetDereferenceableBytes();
+        bytes != 0 && call->getType()->isPointerTy() &&
+        believedBytes(module, call) == 0 &&
+        llvm::any_of(call->users(), [&](const llvm::User *user) {
+          const auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+          return store != nullptr && store->getValueOperand() == call &&
+                 !llvm::isa<llvm::AllocaInst>(store->getPointerOperand());
+        }))
+      guardObject(module, afterCall(*call), call, bytes, call->getDebugLoc());
+    // (A function that is not safe has guards of its own; so has one that the
+    // library's shared object defines: `guardReferences`.)
+    const llvm::Function *callee = call->getCalledFunction();
+    if (callee != nullptr && (callee->isDeclarationForLinker() ||
+                              fastCodeOf(module, *callee) == FastCode::None))
+      continue;
+    for (unsigned index = 0; index < call->arg_size(); ++index) {
+      llvm::Value *pointer = call->getArgOperand(index);
+      const std::uint64_t bytes = call->getParamDereferenceableBytes(index);
+      if (bytes != 0 && pointer->getType()->isPointerTy() &&
+          !call->paramHasAttr(index, llvm::Attribute::StructRet) &&
+          !call->isByValArgument(index) &&
+          namedObject(pointer, bytes, module.layout) == nullptr &&
+          !believedAccess(module, function, pointer, bytes) &&
+          !fromReference(*pointer) && !ignoresParameter(callee, index))
+        guardObject(module, *call, pointer, bytes, call->getDebugLoc());
+    }
+  }
+}
+
+void guardPassedOn(ModuleContext &module, llvm::Function &function) {
+  if (!fastCxxUnit(module))
+    return;
+  const FastCode code = fastCodeOf(module, function);
+  if (code == FastCode::Library)
+    guardGivenByLibrary(module, function);
+  if (code != FastCode::Safe)
+    return;
+  // A function of the library that is not trusted, whose result nothing is
+  // known of.
+  const auto untrusted = [&](const llvm::Value *value) {
+    const auto *call = llvm::dyn_cast<llvm::CallBase>(value);
+    const llvm::Function *callee =
+        call != nullptr ? call->getCalledFunction() : nullptr;
+    return callee != nullptr && !callee->isIntrinsic() &&
+           fastCodeOf(module, *callee) == FastCode::Library &&
+           (!callee->isDeclarationForLinker() ||
+            namesStandardLibrary(callee->getName())) &&
+           believedBytes(module, call) == 0;
+  };
+  std::vector<llvm::CallBase *> calls;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        call != nullptr && !llvm::isa<llvm::IntrinsicInst>(call) &&
+        !module.isUnsafe(call->getDebugLoc()))
+      calls.push_back(call);
+  for (llvm::CallBase *call : calls)
+    if (const std::uint64_t bytes = call->getRetDereferenceableBytes();
+        bytes != 0 && call->getType()->isPointerTy() && untrusted(call) &&
+        goesOn(*call)) {
+      guardObject(module, afterCall(*call), call, bytes, call->getDebugLoc());
+      call->setMetadata(MadeMetadata, madeOf(module, bytes));
+    }
+  // What the library gave as a pointer (`it->`, an iterator that is one), and
+  // is given on as an object.
+  for (llvm::CallBase *call : calls) {
+    const llvm::Function *callee = call->getCalledFunction();
+    // (The library's own code has guards, unless it is trusted; what its
+    // shared object defines is guarded at the call: `guardReferences`.)
+    if (callee != nullptr && fastCodeOf(module, *callee) == FastCode::Library &&
+        (!callee->isDeclarationForLinker() ||
+         namesStandardLibrary(callee->getName())))
+      continue;
+    for (unsigned index = 0; index < call->arg_size(); ++index) {
+      llvm::Value *pointer = call->getArgOperand(index);
+      const std::uint64_t bytes = call->getParamDereferenceableBytes(index);
+      if (bytes == 0 || !pointer->getType()->isPointerTy() ||
+          call->paramHasAttr(index, llvm::Attribute::StructRet) ||
+          call->isByValArgument(index))
+        continue;
+      llvm::APInt offset(module.layout.getIndexTypeSizeInBits(module.ptr), 0);
+      const llvm::Value *base =
+          strippedBase(pointer, bytes, offset, module.layout);
+      if (base != nullptr && untrusted(unspilled(base)))
+        guardObject(module, *call, pointer, bytes, call->getDebugLoc());
+    }
   }
 }
 
@@ -879,6 +1185,22 @@ void cloneTrusted(ModuleContext &module, llvm::Module &ir) {
       operands.push_back(llvm::cast<llvm::Constant>(index));
     return llvm::cast<llvm::ConstantExpr>(value)->getWithOperands(operands);
   };
+  // RFC 0050 §2.4: a range-based `for`'s iterator calls too. RFC 0074 §5: and
+  // what reads or steps an iterator that was compared with the end.
+  const auto trustedPlace = [&](const llvm::Function &caller,
+                                const llvm::CallBase &call) {
+    if (safe.rangeLoops.empty() && safe.elementReads.empty() &&
+        safe.elementSteps.empty())
+      return false;
+    const std::string place = loopPlace(call);
+    const std::string callee = call.getCalledFunction()->getName().str();
+    if (safe.rangeLoops.contains(place + ":" + callee))
+      return true;
+    const std::string key = (caller.getName().split(".weavec.safe").first +
+                             ":" + place + ":" + callee)
+                                .str();
+    return safe.elementReads.lookup(key) != 0 || safe.elementSteps.lookup(key);
+  };
   auto redirect = [&](llvm::Function &caller, bool trusted) {
     for (llvm::BasicBlock &block : caller)
       for (llvm::Instruction &instruction : block) {
@@ -889,12 +1211,9 @@ void cloneTrusted(ModuleContext &module, llvm::Module &ir) {
         auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
         llvm::Function *callee =
             call != nullptr ? call->getCalledFunction() : nullptr;
-        // RFC 0050 §2.4: a range-based `for`'s iterator calls too.
         if (!clonable(callee) ||
             (!trusted && !safe.cxxTrusted.contains(callee->getName()) &&
-             (safe.rangeLoops.empty() ||
-              !safe.rangeLoops.contains(loopPlace(*call) + ":" +
-                                        callee->getName().str()))))
+             !trustedPlace(caller, *call)))
           continue;
         call->setCalledFunction(cloneOf(callee));
       }

@@ -1986,13 +1986,6 @@ public:
     TraverseDecl(&function);
   }
 
-private:
-  clang::ASTContext &ast;
-  CxxKinds &kinds;
-  SafeUnit &unit;
-  clang::ASTNameGenerator &names;
-  const clang::FunctionDecl *within = nullptr; ///< The function walked.
-
   /// RFC 0050 §2.3: a checked view made by a constructor that is not
   /// trusted (from a pointer or an iterator, and a count or an end): where
   /// the view keeps its pointer and count, so that the view is guarded once
@@ -2011,6 +2004,13 @@ private:
     for (const auto &symbol : symbols)
       unit.viewMakers[symbol.getKey()] = *viewLayout(record);
   }
+
+private:
+  clang::ASTContext &ast;
+  CxxKinds &kinds;
+  SafeUnit &unit;
+  clang::ASTNameGenerator &names;
+  const clang::FunctionDecl *within = nullptr; ///< The function walked.
 
   /// Where a view of `record` keeps its pointer and its count, in it or in
   /// a member of it (libstdc++ keeps a `std::span`'s count in an extent's
@@ -2165,6 +2165,33 @@ private:
                CxxKinds::qualifiedName(*record), "formats");
   }
 
+  /// RFC 0045, amendment 30: whether `function` uses what it is given with no
+  /// check in any library: the number of a bucket, or which elements of a
+  /// `std::valarray` it is about.
+  [[nodiscard]] static bool unchecked(const clang::FunctionDecl &function) {
+    const core::LibrarySpec &table = core::LibrarySpec::shipped();
+    const auto unhardened = [&](clang::QualType type) {
+      const clang::CXXRecordDecl *record =
+          type.getNonReferenceType()->getAsCXXRecordDecl();
+      return record != nullptr && isLibrary(*record) &&
+             table.classIs(CxxKinds::qualifiedName(*record), "unhardened");
+    };
+    if (unhardened(function.getReturnType()) ||
+        llvm::any_of(function.parameters(),
+                     [&](const clang::ParmVarDecl *parameter) {
+                       return unhardened(parameter->getType());
+                     }))
+      return true;
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    if (method == nullptr)
+      return false;
+    const std::string name = CxxKinds::qualifiedName(*method->getParent());
+    return table.classIs(name, "unhardened") ||
+           (method->getNumParams() != 0 &&
+            method->getDeclName().isIdentifier() &&
+            table.classMember(name, "unchecked", method->getNameAsString()));
+  }
+
   [[nodiscard]] bool forbiddenParameter(clang::QualType type) {
     const clang::QualType object = type.getNonReferenceType();
     if (object->isPointerType() || object->isFunctionType() ||
@@ -2277,7 +2304,8 @@ private:
 
   void consider(const clang::FunctionDecl &function) {
     if (!unit.hardened || !isLibrary(function) || function.isDeleted() ||
-        function.isDependentContext() || reserved(function))
+        function.isDependentContext() || reserved(function) ||
+        unchecked(function))
       return;
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
     const clang::DeclContext *space =
@@ -2372,7 +2400,7 @@ public:
           const RuleReport &report, const BoundsRules &bounds)
       : ast(ast), unitSafe(unitSafe), unit(unit), report(report),
         bounds(bounds), kinds(ast), rules(ast, kinds, report), names(ast),
-        trusted(ast, kinds, unit, names) {
+        trusted(ast, kinds, unit, names), nodeReads(ast, unit) {
     kinds.threadRules = threadRules;
     kinds.checked = [this](const clang::FunctionDecl &function) {
       return isSafe(function) || (surveying && surveyed(function));
@@ -2604,6 +2632,7 @@ private:
   llvm::DenseSet<const clang::CXXRecordDecl *> listed;
   clang::ASTNameGenerator names;
   TrustedCalls trusted;
+  NodeReads nodeReads;
 
   /// RFC 0045 §4: the symbols `function` is emitted under, as safe code or
   /// as the unit's other code.
@@ -3060,6 +3089,16 @@ private:
       // The visitor takes what it walks as changeable; it changes nothing.
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
       trusted.walk(const_cast<clang::FunctionDecl &>(function));
+    nodeReads.add(function, [&](const clang::CXXConstructorDecl &made) {
+      if (unit.fast)
+        trusted.madeView(made);
+    });
+    checkIterators(
+        ast, function,
+        [&](clang::SourceLocation at, llvm::StringRef id, llvm::StringRef what,
+            llvm::StringRef note) { report(at, id, what, at, note); },
+        [&](const clang::FunctionDecl &within, const clang::CallExpr &call,
+            bool element) { nodeReads.read(within, call, element); });
     return flows(function);
   }
 

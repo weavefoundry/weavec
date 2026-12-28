@@ -142,7 +142,7 @@ struct Index {
   void found(const Node &root) {
     std::map<int, const Node *> byValue;
     byValue[1] = &root;
-    last = byValue.find(1)->second; // expected-error {{the address of 'root' is kept by 'last', and 'found' only borrows it [weavec-safe:escape]}}
+    last = byValue.at(1); // expected-error {{the address of 'root' is kept by 'last', and 'found' only borrows it [weavec-safe:escape]}}
   }
   void inLambda(const Node &root) {
     std::vector<const Node *> stack;

@@ -23,7 +23,7 @@ int *slot(M &m);
 std::span<const int> row(const M &m, int k);
 int b1(M &m) { const int &r = pick(m, 1); m[1].push_back(3); return r; } // expected-error {{'r' points into 'm', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
 int b2(M &m) { int *p = slot(m); m.at(1) = {}; return *p; } // expected-error {{'p' points into 'm', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
-int b3(M &m) { auto s = row(m, 1); m.find(1)->second.clear(); return s[0]; } // expected-error {{'s' points into 'm', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+int b3(M &m) { auto s = row(m, 1); m.at(1).clear(); return s[0]; } // expected-error {{'s' points into 'm', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 int b4(M &m) { auto s = row(m, 1); for (auto &[k, v] : m) v.push_back(k); return s[0]; } // expected-error {{'s' points into 'm', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
 int b5(M &m) { auto s = row(m, 1); std::vector<int> &v = m[1]; v.push_back(1); return s[0]; } // expected-error {{'s' points into 'm', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
 struct Row { std::string name; std::vector<int> cells; std::string_view first() const; };

@@ -4759,6 +4759,60 @@ public:
 
 Design: [RFC 0052](/rfcs/0052-what-a-call-may-reach/) and [RFC 0053](/rfcs/0053-callables-and-containers-by-their-loans/).
 
+## iterator-end
+
+This rule is for C++. An iterator may be the end of its container, where there is no element. What looks for something returns the end when it finds nothing, so ask before you read:
+
+```cpp rejected
+int port_of(const std::map<std::string, int> &ports, const std::string &name) {
+  auto it = ports.find(name);
+  return it->second;
+}
+```
+
+```cpp accepted
+int port_of(const std::map<std::string, int> &ports, const std::string &name) {
+  auto it = ports.find(name);
+  return it == ports.end() ? 0 : it->second;
+}
+```
+
+Where the element has to be there, say so with `at`. It looks once, and stops the program if there is none:
+
+```cpp accepted
+int port_of(const std::map<std::string, int> &ports, const std::string &name) {
+  return ports.at(name);
+}
+```
+
+The rule knows `find`, `lower_bound`, `upper_bound` and `erase` of a container, and the searches of `<algorithm>`, with those in `std::ranges`. Their result may not be read, or given to `erase` or `extract`, before it was compared with the end. `end()` itself may never be:
+
+```cpp rejected
+int last(const std::vector<int> &values) { return *values.end(); }
+```
+
+Any comparison will do, also one that an `assert` or a function of yours makes. (An `assert` is gone under `NDEBUG`. Then the error comes back in that build.) After a comparison with the end of another container, the iterator is not followed any more.
+
+To remove an element by its key, you need no iterator:
+
+```cpp rejected
+void forget(std::map<std::string, int> &ports, const std::string &name) {
+  ports.erase(ports.find(name));
+}
+```
+
+```cpp accepted
+void forget(std::map<std::string, int> &ports, const std::string &name) {
+  ports.erase(name);
+}
+```
+
+The rule is about what one function shows. `*values.begin()` of a container that may be empty, `*std::max_element(...)` and an iterator that a function was given are accepted. Those are [checked when the program runs](/reference/reports/#iterator-end).
+
+There is no written fix, since what to do where there is nothing is your decision.
+
+Design: [RFC 0074](/rfcs/0074-iterators-that-may-be-the-end/).
+
 ## raw-owner
 
 This rule is for C++. Each block is owned by an object, never by a raw pointer. Then a leak, a double release or a mismatched `delete` cannot be written.

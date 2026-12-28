@@ -492,7 +492,19 @@ __weavec_rt_written(const void *to, uint64_t bytes, uint32_t how,
  * knows better. */
 WEAVEC_RT_API uint64_t __weavec_rt_sized(const void *address, uint64_t run,
                                          uint64_t count, uint64_t element);
+/* RFC 0074 section 4: a safe C++ function reads the value at `value` through
+ * an iterator of a list, a map or a set: `iterator-end` unless it is `offset`
+ * bytes into a node, a heap block of the type `node`. The end is links in the
+ * container's own object. With `elsewhere`, an allocator of the program's own
+ * may have put the nodes in its memory: only what is of another type, or on a
+ * stack, is none. */
+WEAVEC_RT_API void __weavec_rt_element(const void *value,
+                                       const struct __weavec_rt_layout *node,
+                                       uint64_t offset, int elsewhere,
+                                       const struct __weavec_rt_site *site);
 /* The C++ downcast's check failed (the class's own test said no). */
+/* Whether `address` is on the calling thread's stack. */
+int weavecRtOnStack(uintptr_t address);
 WEAVEC_RT_API void __weavec_rt_cast_fail(const void *address,
                                          const struct __weavec_rt_layout *target,
                                          const struct __weavec_rt_site *site);

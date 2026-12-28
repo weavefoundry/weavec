@@ -338,10 +338,11 @@ Design: [RFC 0067](rfcs/0067-threads-in-safe-c.md).
 
 - **`CxxRules`** (`SafeCxx.cpp`) has the rules that look at one expression, such as `raw-owner` and `pointer-cast`.
 - **`checkCxxFlow`** (`SafeCxxFlow.cpp`) is a dataflow over the control-flow graph, which includes destructors, temporaries and exceptions. For each local that is a view, it keeps what the view points into (its _loans_, each with a root and a depth) and what ended them. It also keeps what was moved, which locks are held, and what each running thread was lent.
+- **`checkIterators`** (`SafeIterators.cpp`) follows where each local iterator is: at an element, at the end, or not known. It rejects a read of a search's result that was not compared with the end, and tells the passes which reads need no question when the program runs.
 
 `CxxKinds` (`SafeCxxKinds.h`) answers what the rules ask of a type: whether it owns, is a view, may be sent to a thread or shared, or locks its members. It decides from the type's structure, from Clang's `gsl::Owner` and `gsl::Pointer`, and from the library table's `class` rows. It never decides from a name.
 
-Design: [RFC 0044](rfcs/0044-safe-cxx.md), [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0052](rfcs/0052-what-a-call-may-reach.md), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md).
+Design: [RFC 0044](rfcs/0044-safe-cxx.md), [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0052](rfcs/0052-what-a-call-may-reach.md), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md), [RFC 0074](rfcs/0074-iterators-that-may-be-the-end.md).
 
 ### Fixes
 
@@ -394,7 +395,9 @@ A unit compiled with `-fweavec-safe` is _fast_ unless `-fweavec-safe-checks=full
 - **Believed pointers.** A pointer that a safe function receives, loads or gets from the project's own code is believed to point to an object of its type. An access at a constant offset inside that object has no guard.
 - **Trusted library functions.** The C++ library's functions that safe code calls, and whose checks the library's hardening makes, run as clones without guards (`.weavec.t`).
 
-In the checked build none of this reaches the passes. A safe C++ unit is then compiled exactly as a guarded one.
+Some things the library's hardening does not check, and the passes ask for them in both builds: whether an iterator of a list, a map or a set is at a node (`askNodes`), and whether a list or a `std::vector<bool>` has the element that a call needs (`askElements`).
+
+In the checked build nothing else of this reaches the passes. A safe C++ unit is then compiled exactly as a guarded one.
 
 Design: [RFC 0045](rfcs/0045-type-stable-memory.md), [RFC 0048](rfcs/0048-safe-code-without-the-shadow.md), [RFC 0050](rfcs/0050-checked-once.md).
 
@@ -660,7 +663,7 @@ CMake embeds the text, and `LibrarySpec::shipped()` parses it once. How a librar
 | `GuardRefs.cpp` | [References](#references) |
 | `GuardSafe.cpp`, `GuardTyped.cpp`, `GuardTypes.cpp`, `GuardFast.cpp`, `GuardDefine.cpp` | What safe functions compile to |
 | `SafeCheck.cpp`, `SafeOwnership.cpp`, `SafeCounts.cpp`, `SafeTypes.cpp`, `SafeUndefined.cpp`, `SafeForeign.cpp`, `SafeThreads.cpp`, `SafeGlobals.cpp` | The rules of Safe C, and those that both languages share |
-| `SafeCxx.cpp`, `SafeCxxFlow.cpp`, `SafeCxxKinds.h` | The rules of Safe C++ |
+| `SafeCxx.cpp`, `SafeCxxFlow.cpp`, `SafeIterators.cpp`, `SafeCxxKinds.h` | The rules of Safe C++ |
 | `SafeFix.cpp`, `Fixer.cpp` | The fixes that errors carry, and `weavec fix` |
 | `Definitions.cpp` | What safe units record for the link, and the comparison |
 | `EnforcementLedger.cpp` | The ledger, the summary line and the audit |

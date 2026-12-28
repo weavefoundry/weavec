@@ -112,7 +112,7 @@ void no18(std::string &s, std::string &t) { s.erase(t.begin()); } // expected-er
 void ok19(std::set<int> &s, std::set<int> &t) {
   for (auto it = t.begin(); it != t.end(); ++it)
     s.insert(*it);
-  s.erase(s.find(1));
+  if (auto it = s.find(1); it != s.end()) s.erase(it);
 }
 void ok20(std::vector<int> &s, std::vector<int> &t) {
   std::vector<int> u;

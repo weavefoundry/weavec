@@ -250,6 +250,16 @@ A safe function converted a pointer to a type, and there is no object of that ty
 - The block is too small for the type, or was allocated for another one.
 - The memory is a part of a static `char` array that an allocator of the program gives out. Take it from `malloc` once instead: a heap block that nothing was stored in has no type yet, and its parts take the types they are used as.
 
+### `iterator-end`
+
+```text
+weavec: iterator-end at names.cpp:14:20: an iterator at the end of its container is read through (at 0x7ffd3a1050c0)
+```
+
+Safe C++ read an element through an iterator of a `std::list`, a `std::map`, a `std::set` or another container that keeps each element in a block of its own, and there is no element at the address. The next line says what is there: the container itself, for its end, or a block that was released. Compare the iterator with `end()` first. Many of these are [errors when the program compiles](/reference/rules/iterator-end/).
+
+An iterator of a `std::vector`, a `std::string` or a `std::span` that is past the elements is a `heap-buffer-overflow`, or the report for the memory that it is in.
+
 ### `union-member`
 
 ```text

@@ -383,6 +383,49 @@ void checkVariadic(
     const SafeUnit &unit,
     const std::function<void(clang::SourceLocation, llvm::StringRef,
                              llvm::StringRef, llvm::StringRef)> &report);
+/// RFC 0074 §1 and §2 (SafeIterators.cpp): `iterator-end`, for the body of a
+/// safe function and those of its lambdas. `atElement` is told of each call of
+/// `operator*`, `operator->` or `operator++`, the body that it is in, and
+/// whether the iterator is known to be at an element.
+void checkIterators(
+    clang::ASTContext &ast, const clang::FunctionDecl &function,
+    const std::function<void(clang::SourceLocation, llvm::StringRef,
+                             llvm::StringRef, llvm::StringRef)> &report,
+    const std::function<void(const clang::FunctionDecl &,
+                             const clang::CallExpr &, bool)> &atElement);
+/// §4 (SafeIterators.cpp): finds what safe code reads through an
+/// iterator of a container that keeps its elements in nodes, for the passes
+/// (`SafeUnit::nodeReads`).
+class NodeReads {
+public:
+  NodeReads(clang::ASTContext &ast, SafeUnit &unit);
+  ~NodeReads();
+  NodeReads(const NodeReads &) = delete;
+  NodeReads &operator=(const NodeReads &) = delete;
+  NodeReads(NodeReads &&) = delete;
+  NodeReads &operator=(NodeReads &&) = delete;
+  /// The reads in the body of safe `function`, and in the library's functions
+  /// that it calls. `made` is told of the constructors that those call.
+  void add(const clang::FunctionDecl &function,
+           llvm::function_ref<void(const clang::CXXConstructorDecl &)> made);
+  /// §5: `call`, in the body of `within`, reads through an iterator that is
+  /// known to be at an `element`, or not, or steps from there
+  /// (`SafeUnit::elementReads`, `elementSteps`).
+  void read(const clang::FunctionDecl &within, const clang::CallExpr &call,
+            bool element);
+
+private:
+  /// Whether `callee` gives the value of a node; notes it.
+  bool node(const clang::CXXMethodDecl &callee);
+  /// RFC 0045, amendment 29: notes `callee` if it needs an element that the
+  /// library does not ask for (`SafeUnit::elementAsks`).
+  void asks(const clang::FunctionDecl &callee);
+
+  struct Finder;
+  SafeUnit &unit;
+  std::unique_ptr<Finder> finder;
+};
+
 /// RFC 0071 (SafeIndexes.cpp): `index-bound`, for the accesses in the body of
 /// a safe function that a declared bound says are always outside.
 /// `constantNamed`: the number that a macro or an enumerator stands for.

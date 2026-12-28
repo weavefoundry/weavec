@@ -82,7 +82,7 @@ struct T {
   auto bad() const { return v->begin(); } // expected-error {{'this->v' is 'const' here, and what it points to is written [weavec-safe:owner-path]}}
   void bad1() const {
     auto it = m->find("a"); // expected-error {{'this->m' is 'const' here, and what it points to is written [weavec-safe:owner-path]}}
-    it->second = 1;
+    if (it != Map::iterator()) it->second = 1;
   }
   void bad2() const {
     for (auto &s : *v) // expected-error {{'this->v' is 'const' here, and what it points to is written [weavec-safe:owner-path]}}
@@ -111,7 +111,7 @@ struct T {
   void bad10() const {
     Map::iterator it;
     it = m->find("a"); // expected-error {{'this->m' is 'const' here, and what it points to is written [weavec-safe:owner-path]}}
-    it->second = 1;
+    if (it != Map::iterator()) it->second = 1;
   }
   void bad11() const { *std::next(v->begin()) = S{}; } // expected-error {{'this->v' is 'const' here, and what it points to is written [weavec-safe:owner-path]}}
 };

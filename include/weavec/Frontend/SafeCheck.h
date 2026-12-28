@@ -534,6 +534,41 @@ struct SafeUnit {
   /// with a pointer or an iterator, by symbol: each view they make is
   /// guarded once, as a range, where it is made.
   llvm::StringMap<ViewLayout> viewMakers;
+  /// RFC 0074 §4: what a function of a library's iterator (`operator*` of a
+  /// list's) gives: the value, of `bytes` bytes, at `offset` in a node whose
+  /// type has the layout `layout`.
+  struct NodeRead {
+    std::string layout;
+    std::uint64_t offset = 0;
+    std::uint64_t bytes = 0;
+    /// An allocator of the program's own may put the nodes anywhere.
+    bool elsewhere = false;
+  };
+  /// Those that safe code calls, by symbol.
+  llvm::StringMap<NodeRead> nodeReads;
+  /// The functions of the library that call one, where safe code calls them.
+  llvm::StringSet<> nodeReaders;
+  /// RFC 0045, amendment 29: a member function of the library's that needs an
+  /// element, which the library's own checks do not ask for (libstdc++'s
+  /// `std::list::front`, and `operator[]` of its `std::vector<bool>`).
+  struct ElementAsk {
+    /// A list, which begins with a link to its first node or to itself; or
+    /// bits between two positions, each a pointer to a word and a bit's number.
+    enum class Shape : std::uint8_t { Ring, Bits };
+    Shape shape = Shape::Ring;
+    /// Whether its argument has to be less than the number of elements.
+    bool indexed = false;
+    std::string message;
+  };
+  llvm::StringMap<ElementAsk> elementAsks;
+  /// §5: the bytes of what a call of `operator*` or `operator->` gives where
+  /// the iterator was compared with the end, and 0 for the other calls:
+  /// `FUNCTION:FILE:LINE:COLUMN:CALLEE`, in symbols.
+  llvm::StringMap<std::uint64_t> elementReads;
+  /// The same of `operator++`: whether the iterator is at an element; and of a
+  /// function that uses the elements of a range: whether that is a range of
+  /// one container (`std::find_if(v.begin(), v.end(), test)`).
+  llvm::StringMap<bool> elementSteps;
   /// RFC 0050, amendment 13: a trusted library function that takes a pointer
   /// to characters: the arguments of its symbol that are the pointer and its
   /// count (none: it is a string), checked where safe code calls it.

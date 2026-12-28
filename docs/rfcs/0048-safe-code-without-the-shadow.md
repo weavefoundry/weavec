@@ -1355,6 +1355,10 @@ building it and from what the gates found. They override the body.
     `memmove` and `memset` is now the operation itself, with the comparisons in
     front of it and the fortified limit among them. The limits that stop an
     access are the same. Test `test/Guards/ir-header-copies.c`.
+30. **Iterators at an element.** D6 kept the guards of an access through an
+    iterator that a variable holds. RFC 0074 §5 leaves them out where the
+    function compared the iterator with the end of its container and nothing
+    since can have moved it past that.
 
 ## Measured gates
 

@@ -245,6 +245,6 @@ std::size_t z4(std::unique_ptr<Base> &d) {
 }
 std::size_t z7(std::map<int, Derived> &v) {
   std::string &s = v[0].a[0];
-  v.find(0)->second.a.clear();
+  v.at(0).a.clear();
   return s.size(); // expected-error {{'s' points into 'v', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }

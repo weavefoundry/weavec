@@ -31,7 +31,7 @@ class Queue {
 public:
   // Two members under one guard.
   std::string find(int key) { const std::lock_guard lock(mu_); const auto it = entries_.find(key); if (it == entries_.end()) return ""; order_.push_back(key); return it->second; }
-  std::string same(int key) { const std::lock_guard lock(mu_); const auto it = entries_.find(key); entries_.erase(key); return it->second; } // expected-error {{'it' points into 'entries_', which 'erase' may have changed [weavec-safe:stale-borrow]}}
+  std::string same(int key) { const std::lock_guard lock(mu_); const auto it = entries_.find(key); if (it == entries_.end()) return ""; entries_.erase(key); return it->second; } // expected-error {{'it' points into 'entries_', which 'erase' may have changed [weavec-safe:stale-borrow]}}
 
   // A lambda with a name runs where it is called or passed.
   void waits() { std::unique_lock lock(mu_); const auto some = [this] { return items_ > 0; }; ready_.wait(lock, some); --items_; ready_.wait(lock, some); --items_; }

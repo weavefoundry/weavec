@@ -237,7 +237,7 @@ int no7() {
   t["a"] = [&] { v.push_back(1); };
   int &r = v[0];
   auto it = t.find("a");
-  it->second();
+  if (it != t.end()) it->second();
   return r; // expected-error {{'r' was taken from 'v' before the call to 'operator->', which may call the lambda, which changes 'v' [weavec-safe:stale-borrow]}}
 }
 int no8() {

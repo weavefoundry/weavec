@@ -25,7 +25,7 @@ void deque(std::deque<std::string> &d) { std::string &f = d.front(); d.push_back
 void span(Table &m) { std::span<int> s = m["a"]; m["b"]; use(s[0]); }
 
 // Iterators of a table that may be rehashed, wherever they are held.
-void rehashed(Table &m) { auto it = m.find("a"); m["b"]; use(it->second); } // expected-error {{'it' points into 'm', which 'operator[]' may have changed [weavec-safe:stale-borrow]}}
+void rehashed(Table &m) { auto it = m.find("a"); if (it == m.end()) return; m["b"]; use(it->second); } // expected-error {{'it' points into 'm', which 'operator[]' may have changed [weavec-safe:stale-borrow]}}
 void looping(Table &m) { for (auto &[k, v] : m) m[k + "x"] = v; } // expected-error {{the loop over 'm' continues after 'operator[]' may have changed 'm' [weavec-safe:stale-borrow]}}
 void held(Table &m) { struct P { Table::iterator i; }; P p{m.begin()}; m["b"]; use(p.i->second); } // expected-error {{'p' points into 'm', which 'operator[]' may have changed [weavec-safe:stale-borrow]}}
 void several(Table &m) { std::vector<Table::iterator> p{m.begin()}; m["b"]; use(p[0]->second); } // expected-error {{'p' points into 'm', which 'operator[]' may have changed [weavec-safe:stale-borrow]}}

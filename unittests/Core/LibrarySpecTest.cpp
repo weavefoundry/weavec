@@ -733,6 +733,57 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.classIs("std::_Bind_result", "decays"));
   EXPECT_TRUE(table.classIs("std::__bind", "decays"));
   EXPECT_TRUE(table.classIs("std::__bind_r", "decays"));
+  EXPECT_TRUE(table.classIs("std::allocator", "heap"));
+  EXPECT_FALSE(table.classIs("std::pmr::polymorphic_allocator", "heap"));
+  // RFC 0074 §1: what the functions of a container return of its elements.
+  for (const std::string container :
+       {"std::vector", "std::deque", "std::list", "std::map", "std::multimap",
+        "std::set", "std::multiset", "std::unordered_map",
+        "std::unordered_multimap", "std::unordered_set",
+        "std::unordered_multiset"}) {
+    EXPECT_TRUE(table.classMember(container, "starts", "begin")) << container;
+    EXPECT_TRUE(table.classMember(container, "ends", "cend")) << container;
+    EXPECT_TRUE(table.classMember(container, "searches", "erase")) << container;
+    EXPECT_TRUE(table.classMember(container, "places", "emplace")) << container;
+    EXPECT_TRUE(table.classMember(container, "puts", "insert")) << container;
+    EXPECT_TRUE(table.classMember(container, "removes", "erase")) << container;
+  }
+  EXPECT_TRUE(table.classMember("std::map", "searches", "lower_bound"));
+  EXPECT_TRUE(table.classMember("std::map", "rstarts", "rbegin"));
+  EXPECT_TRUE(table.classMember("std::map", "rends", "rend"));
+  EXPECT_TRUE(table.classMember("std::map", "keyed", "find"));
+  EXPECT_TRUE(table.classMember("std::unordered_map", "keyed", "find"));
+  EXPECT_FALSE(table.classMember("std::multimap", "keyed", "find"));
+  // RFC 0045, amendment 29.
+  EXPECT_TRUE(table.classMember("std::list", "nonempty", "pop_front"));
+  EXPECT_FALSE(table.classMember("std::list", "nonempty", "push_front"));
+  EXPECT_TRUE(table.classMember("std::vector", "nonempty", "back"));
+  EXPECT_TRUE(table.classIs("std::vector", "indexes"));
+  EXPECT_FALSE(table.classIs("std::map", "indexes"));
+  // Amendment 30.
+  EXPECT_TRUE(table.classMember("std::unordered_set", "unchecked", "begin"));
+  EXPECT_FALSE(table.classMember("std::unordered_set", "unchecked", "find"));
+  EXPECT_TRUE(table.classIs("std::slice_array", "unhardened"));
+  EXPECT_FALSE(table.classIs("std::valarray", "unhardened"));
+  EXPECT_FALSE(table.classMember("std::unordered_set", "searches", "extract"));
+  EXPECT_TRUE(table.classMember("std::span", "starts", "begin"));
+  EXPECT_TRUE(table.classMember("std::array", "ends", "end"));
+  EXPECT_TRUE(
+      table.classMember("std::forward_list", "searches", "erase_after"));
+  EXPECT_TRUE(table.functionIs("std::find_if", "searches"));
+  EXPECT_TRUE(table.functionIs("std::ranges::lower_bound", "searches"));
+  EXPECT_FALSE(table.functionIs("std::max_element", "searches"));
+  EXPECT_TRUE(table.functionIs("std::begin", "starts"));
+  EXPECT_TRUE(table.functionIs("std::ranges::end", "ends"));
+  // §5: which stay between the iterators that they are given.
+  EXPECT_TRUE(table.functionIs("std::find_if", "walks"));
+  EXPECT_TRUE(table.functionIs("std::ranges::count_if", "walks"));
+  EXPECT_TRUE(table.functionIs("std::accumulate", "walks"));
+  for (const std::string leaves :
+       {"std::sort", "std::nth_element", "std::partial_sort", "std::make_heap",
+        "std::pop_heap", "std::copy", "std::transform", "std::equal",
+        "std::mismatch", "std::ranges::sort"})
+    EXPECT_FALSE(table.functionIs(leaves, "walks")) << leaves;
   EXPECT_TRUE(table.classIs("std::ranges::join_view", "flattens"));
   EXPECT_TRUE(table.classIs("std::ranges::join_with_view", "flattens"));
   EXPECT_FALSE(table.classIs("std::ranges::filter_view", "flattens"));

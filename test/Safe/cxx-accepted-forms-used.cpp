@@ -170,6 +170,6 @@ int main() {
   Names names;
   names.add("x");
   names.add("y");
-  std::cout << names.index.find(std::string_view("y"))->second << '\n';
+  std::cout << names.index.at("y") << '\n';
   // CHECK: 1
 }

@@ -202,6 +202,10 @@ static int onStack(uintptr_t address, uintptr_t here) {
   return address >= here && address < top;
 }
 
+int weavecRtOnStack(uintptr_t address) {
+  return onStack(address, (uintptr_t)__builtin_frame_address(0));
+}
+
 /* A color mismatch is decided exactly where it can be (the heap) and by
  * color where it cannot (frames, globals). A root outside any object (one
  * past it, before it, released) cannot be compared. */

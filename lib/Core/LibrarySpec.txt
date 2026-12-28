@@ -2041,6 +2041,8 @@ class std::_Bind : decays;
 class std::_Bind_result : decays;
 class std::__bind : decays;
 class std::__bind_r : decays;
+# (RFC 0074 section 4: each block that it gives is one of the heap's.)
+class std::allocator : heap;
 
 #============================================================================
 # C++ member functions that reset their object (RFC 0044 section 5)
@@ -2071,6 +2073,123 @@ class std::array : values;
 class std::variant : values, alternatives;
 class std::expected : values;
 class std::optional : values, nullable, resets(reset), makes(emplace);
+
+#============================================================================
+# C++ iterators that may be the end (RFC 0074 section 1): what a member of a
+# container, or a function, returns of its elements. `searches`: one of them,
+# or the end; `starts`: the first, or the end; `ends`: the end; `rstarts` and
+# `rends`: the same from the last; `places`: the one that it put there, also
+# as the first of a pair; `puts`: that, where it is given one value. What is
+# given to one that `removes` is at an element; `at` has the element that a
+# `keyed` one looks for, or stops the program. A function that `walks` uses
+# the elements between its first two iterators, or of its first argument, and
+# nothing past them, whatever the callable it is given says (`sort` does not:
+# a comparison that is no order leads it out).
+#============================================================================
+
+class std::array : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend);
+class std::span : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend);
+class std::initializer_list : starts(begin), ends(end);
+class std::basic_string_view : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend);
+class std::basic_string : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), removes(erase);
+class std::vector : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), places(emplace), puts(insert), removes(erase);
+class std::deque : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), places(emplace), puts(insert), removes(erase);
+class std::list : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), places(emplace), puts(insert), removes(erase);
+class std::forward_list : starts(begin, cbegin), ends(end, cend), searches(erase_after), places(emplace_after);
+class std::map : keyed(find), starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(find, lower_bound, upper_bound, erase), places(emplace, emplace_hint, try_emplace, insert_or_assign), puts(insert), removes(erase, extract);
+class std::multimap : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(find, lower_bound, upper_bound, erase), places(emplace, emplace_hint), puts(insert), removes(erase, extract);
+class std::set : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(find, lower_bound, upper_bound, erase), places(emplace, emplace_hint), puts(insert), removes(erase, extract);
+class std::multiset : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(find, lower_bound, upper_bound, erase), places(emplace, emplace_hint), puts(insert), removes(erase, extract);
+class std::unordered_map : keyed(find), starts(begin, cbegin), ends(end, cend), searches(find, erase), places(emplace, emplace_hint, try_emplace, insert_or_assign), puts(insert), removes(erase, extract);
+class std::unordered_multimap : starts(begin, cbegin), ends(end, cend), searches(find, erase), places(emplace, emplace_hint), puts(insert), removes(erase, extract);
+class std::unordered_set : starts(begin, cbegin), ends(end, cend), searches(find, erase), places(emplace, emplace_hint), puts(insert), removes(erase, extract);
+class std::unordered_multiset : starts(begin, cbegin), ends(end, cend), searches(find, erase), places(emplace, emplace_hint), puts(insert), removes(erase, extract);
+# RFC 0045, amendment 29: what needs an element, and is not checked by every
+# library's hardening: libstdc++'s list, and its `std::vector<bool>`.
+class std::list : nonempty(front, back, pop_front, pop_back);
+class std::vector : nonempty(front, back, pop_back), indexes;
+# RFC 0045, amendment 30: what no library's hardening checks, so that its code
+# keeps its guards: the number of a bucket, and the parts of a `valarray`.
+class std::unordered_map : unchecked(begin, end, cbegin, cend, bucket_size);
+class std::unordered_multimap : unchecked(begin, end, cbegin, cend, bucket_size);
+class std::unordered_set : unchecked(begin, end, cbegin, cend, bucket_size);
+class std::unordered_multiset : unchecked(begin, end, cbegin, cend, bucket_size);
+class std::slice : unhardened;
+class std::gslice : unhardened;
+class std::slice_array : unhardened;
+class std::gslice_array : unhardened;
+class std::mask_array : unhardened;
+class std::indirect_array : unhardened;
+class std::_Expr : unhardened;
+class std::__val_expr : unhardened;
+# (Not `max_element` and the like: an element, unless the range is empty.)
+function std::find : searches, walks;
+function std::find_if : searches, walks;
+function std::find_if_not : searches, walks;
+function std::adjacent_find : searches, walks;
+function std::lower_bound : searches, walks;
+function std::upper_bound : searches, walks;
+function std::partition_point : searches, walks;
+function std::find_first_of : searches;
+function std::ranges::find : searches, walks;
+function std::ranges::find_if : searches, walks;
+function std::ranges::find_if_not : searches, walks;
+function std::ranges::adjacent_find : searches, walks;
+function std::ranges::lower_bound : searches, walks;
+function std::ranges::upper_bound : searches, walks;
+function std::ranges::partition_point : searches, walks;
+function std::ranges::find_first_of : searches;
+function std::search : searches;
+function std::search_n : searches;
+function std::find_end : searches;
+function std::begin : starts;
+function std::cbegin : starts;
+function std::end : ends;
+function std::cend : ends;
+function std::ranges::begin : starts;
+function std::ranges::cbegin : starts;
+function std::ranges::end : ends;
+function std::ranges::cend : ends;
+function std::binary_search : walks;
+function std::ranges::binary_search : walks;
+function std::count : walks;
+function std::ranges::count : walks;
+function std::count_if : walks;
+function std::ranges::count_if : walks;
+function std::all_of : walks;
+function std::ranges::all_of : walks;
+function std::any_of : walks;
+function std::ranges::any_of : walks;
+function std::none_of : walks;
+function std::ranges::none_of : walks;
+function std::for_each : walks;
+function std::ranges::for_each : walks;
+function std::max_element : walks;
+function std::ranges::max_element : walks;
+function std::min_element : walks;
+function std::ranges::min_element : walks;
+function std::minmax_element : walks;
+function std::ranges::minmax_element : walks;
+function std::is_sorted : walks;
+function std::ranges::is_sorted : walks;
+function std::reverse : walks;
+function std::ranges::reverse : walks;
+function std::fill : walks;
+function std::ranges::fill : walks;
+function std::generate : walks;
+function std::ranges::generate : walks;
+function std::replace : walks;
+function std::ranges::replace : walks;
+function std::replace_if : walks;
+function std::ranges::replace_if : walks;
+function std::remove : walks;
+function std::ranges::remove : walks;
+function std::remove_if : walks;
+function std::ranges::remove_if : walks;
+function std::unique : walks;
+function std::ranges::unique : walks;
+function std::accumulate : walks;
+function std::ranges::fold_left : walks;
 
 #============================================================================
 # C++ classes whose members take or return a pointer with a count (RFC 0047

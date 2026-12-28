@@ -9252,9 +9252,9 @@ private:
 
   /// `size`, or what the local that holds it was set to, once: `size_t bytes =
   /// n * sizeof *all; ... memset(all, 0, bytes);`.
-  const clang::Expr &heldSize(const clang::Expr &size) const {
+  const clang::Expr *heldSize(const clang::Expr *size) const {
     const auto *named =
-        llvm::dyn_cast<clang::DeclRefExpr>(size.IgnoreParenImpCasts());
+        llvm::dyn_cast<clang::DeclRefExpr>(size->IgnoreParenImpCasts());
     const auto *local = named == nullptr
                             ? nullptr
                             : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
@@ -9262,7 +9262,7 @@ private:
                    clang::ASTContext::hasSameUnqualifiedType(
                        local->getType(), ast.getSizeType()) &&
                    onlyRead(*function.getBody(), *local)
-               ? *local->getInit()
+               ? local->getInit()
                : size;
   }
 
@@ -9351,7 +9351,7 @@ private:
     // The size: memcpy's, memmove's and memset's third argument (their
     // fortified forms add the object's size after it), bzero's second.
     const bool whole = wholeObjects(
-        heldSize(*call->getArg(std::min(2U, call->getNumArgs() - 1))), from,
+        *heldSize(call->getArg(std::min(2U, call->getNumArgs() - 1))), from,
         ast);
     if (builtin == clang::Builtin::BImemset ||
         builtin == clang::Builtin::BI__builtin_memset ||
@@ -9360,7 +9360,7 @@ private:
       return call->getNumArgs() > 1 &&
              call->getArg(1)->EvaluateAsInt(value, ast) &&
              value.Val.getInt().isZero() &&
-             (wholeObjects(heldSize(*call->getArg(2)), from, ast) ||
+             (wholeObjects(*heldSize(call->getArg(2)), from, ast) ||
               wholeBlock(*call->getArg(0), *call->getArg(2)));
     }
     if (builtin == clang::Builtin::BIbzero ||

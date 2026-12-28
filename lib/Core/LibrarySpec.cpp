@@ -1328,10 +1328,13 @@ bool LibrarySpecParser::parseClass(bool function) {
           clause != "reads" && clause != "moves" && clause != "writes" &&
           clause != "fills" && clause != "locks" && clause != "reaches" &&
           clause != "swaps" && clause != "keeps" && clause != "compares" &&
-          clause != "adopts" && clause != "signal-safe")
+          clause != "adopts" && clause != "signal-safe" &&
+          clause != "searches" && clause != "starts" && clause != "ends" &&
+          clause != "walks")
         return fail("expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
                     "'writes', 'fills', 'locks', 'reaches', 'swaps', 'keeps', "
-                    "'compares', 'adopts' or 'signal-safe'");
+                    "'compares', 'adopts', 'signal-safe', 'searches', "
+                    "'starts', 'ends' or 'walks'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "reenters" ||
@@ -1343,7 +1346,9 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "consumes" || clause == "cut" || clause == "values" ||
                clause == "texts" || clause == "formats" ||
                clause == "context" || clause == "alternatives" ||
-               clause == "coroutine" || clause == "decays") {
+               clause == "coroutine" || clause == "decays" ||
+               clause == "heap" || clause == "indexes" ||
+               clause == "unhardened") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {
       spec.traits.emplace(qualified, clause);
@@ -1387,7 +1392,11 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "detaches" || clause == "locks" || clause == "makes" ||
                clause == "moves" || clause == "takes" || clause == "strings" ||
                clause == "adds" || clause == "rehashes" || clause == "holds" ||
-               clause == "finishes") {
+               clause == "finishes" || clause == "searches" ||
+               clause == "starts" || clause == "ends" || clause == "rstarts" ||
+               clause == "rends" || clause == "places" || clause == "puts" ||
+               clause == "keyed" || clause == "removes" ||
+               clause == "nonempty" || clause == "unchecked") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {
@@ -1410,10 +1419,13 @@ bool LibrarySpecParser::parseClass(bool function) {
           "'shareable', 'checked', 'inserts', 'caches', 'flattens', 'apart', "
           "'nullable', 'deferred', 'consumes', 'cut', 'values', 'texts', "
           "'formats', 'context', 'alternatives', 'coroutine', 'decays', "
+          "'heap', "
           "'resets(...)', 'joins(...)', 'detaches(...)', 'locks(...)', "
           "'makes(...)', 'moves(...)', 'takes(...)', 'counts(...)', "
           "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)', "
-          "'rehashes(...)' or 'holds(...)'");
+          "'rehashes(...)', 'holds(...)', 'searches(...)', 'starts(...)', "
+          "'ends(...)', 'rstarts(...)', 'rends(...)', 'places(...)', "
+          "'puts(...)', 'keyed(...)' or 'removes(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

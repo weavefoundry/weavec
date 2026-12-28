@@ -132,6 +132,9 @@ inline constexpr llvm::StringLiteral PositionMetadata = "weavec.position";
 /// RFC 0069 §4: the numbers of the arguments that a call through a pointer may
 /// keep.
 inline constexpr llvm::StringLiteral KeepsMetadata = "weavec.keeps";
+/// RFC 0074 §3: a library call whose result, a reference, is guarded where it
+/// is made, with its bytes; and that guard.
+inline constexpr llvm::StringLiteral MadeMetadata = "weavec.made";
 /// Marks the local in which a caller passes the bounds it holds (RFC 0056
 /// amendment 69): no pointer of the program is to it.
 inline constexpr llvm::StringLiteral HeldMetadata = "weavec.held";
@@ -681,7 +684,8 @@ void vectorAccesses(llvm::IntrinsicInst &call, const llvm::DataLayout &layout,
                     std::vector<VectorAccess> &out);
 /// Inlines into `function`, a safe function, what the compiler's headers put
 /// around such instructions and what they are given pointers for.
-void inlineVectorWrappers(ModuleContext &module, llvm::Function &function);
+void inlineVectorWrappers(const ModuleContext &module,
+                          llvm::Function &function);
 /// RFC 0035 amendment 15: a structure that is passed by value in memory is
 /// read by the call itself, which no access of the program shows
 /// (`total(*order)`): it is copied before the call, and the copy is guarded as
@@ -816,6 +820,16 @@ bool rangeElement(const ModuleContext &module, const llvm::Function &function,
 /// from a pointer or an iterator is guarded once, as a range, where it is
 /// made.
 void guardMadeViews(ModuleContext &module, llvm::Function &function);
+/// RFC 0074 §4: in a safe C++ function, the runtime is asked whether a node is
+/// where an iterator of a list, a map or a set is read through.
+void askNodes(ModuleContext &module, llvm::Function &function);
+/// RFC 0045, amendment 29: and whether a container has the element that a
+/// member function needs, where the library does not ask.
+void askElements(ModuleContext &module, llvm::Function &function);
+/// §3: in a fast C++ unit's safe function, a reference that an untrusted
+/// function of the library returns is guarded once, where it is made, if it
+/// goes on: to a function, to the caller or into memory, where it is believed.
+void guardPassedOn(ModuleContext &module, llvm::Function &function);
 /// Amendment 13: there too, the characters that a trusted function of the
 /// library is given by a pointer (`text == name`) are checked once, as a
 /// string or a range, before the call; a literal is a string.

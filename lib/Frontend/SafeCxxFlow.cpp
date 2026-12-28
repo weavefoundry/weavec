@@ -12621,8 +12621,9 @@ private:
       return true;
     // Amendment 165: what the views in an argument lead to.
     const auto ledTo = [&](const Passed &each) {
-      return each.place.isNull() ? each.value
-             : each.expression == nullptr || !kinds.view(each.place) ||
+      if (each.place.isNull())
+        return each.value;
+      return each.expression == nullptr || !kinds.view(each.place) ||
                      CxxKinds::anyCallable(each.place)
                  ? Value()
                  : points(flow, each.expression);

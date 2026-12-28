@@ -104,7 +104,7 @@ struct World {
     elements[0](*this); // expected-error {{'this->elements[0]' points into 'this object', which 'operator()' may change through '*this' [weavec-safe:call-alias]}}
     tasks[0](*this); // expected-error {{'this->tasks[0]' points into 'this object', which 'operator()' may change through '*this' [weavec-safe:call-alias]}}
     one(*this); // expected-error {{'this->one' is a part of 'this object', which 'operator()' may change through '*this' [weavec-safe:call-alias]}}
-    auto it = byName.find("x");
+    auto it = byName.find("x"); if (it == byName.end()) return;
     it->second(*this); // expected-error {{'it->second' points into 'this object', which 'operator()' may change through '*this' [weavec-safe:call-alias]}}
   }
   void loop() {

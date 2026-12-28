@@ -145,7 +145,7 @@ int b5(std::vector<Node *> &v) {
   return n.at->id; // expected-error {{'n' points into 'v', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 int b6(std::vector<Node *> &v) {
-  auto it = std::find(v.begin(), v.end(), nullptr);
+  auto it = std::find(v.begin(), v.end(), nullptr); if (it == v.end()) return 0;
   v.push_back(nullptr);
   return (*it)->id; // expected-error {{'it' points into 'v', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
 }

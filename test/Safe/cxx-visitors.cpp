@@ -56,7 +56,7 @@ public:
     return std::visit(Overloaded{[](const Number &n) { return n.value; },
                                  [this](const Assign &a) { return variables_[a.name] = overloads(*a.value); },
                                  [this](const Call &c) {
-                                   auto it = functions_.find(c.function);
+                                   auto it = functions_.find(c.function); if (it == functions_.end()) return 0.0;
                                    std::vector<double> values;
                                    for (const auto &argument : c.arguments)
                                      values.push_back(overloads(*argument));
@@ -71,7 +71,7 @@ public:
                                    return redefines(*a.value);
                                  },
                                  [this](const Call &c) {
-                                   auto it = functions_.find(c.function);
+                                   auto it = functions_.find(c.function); if (it == functions_.end()) return 0.0;
                                    std::vector<double> values;
                                    for (const auto &argument : c.arguments)
                                      values.push_back(redefines(*argument));
@@ -81,7 +81,7 @@ public:
   }
   double clears() {
     auto f = [this] {
-      auto it = functions_.find("x");
+      auto it = functions_.find("x"); if (it == functions_.end()) return 0.0;
       reset();
       return it->second({}); // expected-error {{'it' points into 'functions_', which 'reset' may have changed [weavec-safe:stale-borrow]}}
     };

@@ -1096,6 +1096,43 @@ building it and from what the gates found. They override the body.
     returns `void *` had been recorded as a block of `char`, and the caller's
     conversion to its own type stopped as a `bad-cast`. The block has no type
     until the caller says one, as for `return malloc(n);`.
+27. **References that a library function returns.** §4 says that a reference
+    from a function that is not trusted is guarded where it is passed on. It was
+    not built: `use(*v.end())` gave `use` a reference that it believed. RFC 0074
+    §3 builds it, and §4 there asks the runtime about the nodes of lists, maps
+    and sets, whose ends no guard sees.
+28. **References that a library function gives.** §4 says it of every function
+    whose code has guards, and it was built for the calls of functions that the
+    library's shared object defines alone. `std::sort` with a comparison that is
+    no order (`<=`), `std::for_each` of a range that is one too long and
+    `std::iter_swap` of an end gave the program's lambda, or another function of
+    the library, a reference that both believed, and a fast build read and wrote
+    past the block. RFC 0074 §3 builds it: what a function of the library that
+    is not trusted gives as a reference is guarded at the call.
+29. **Elements that a library does not ask for** (§6). What rests on the
+    library's hardening rests on what it checks, and libstdc++ checks no
+    `std::list` (`front`, `back`, `pop_front`, `pop_back` of an empty one read
+    and release what the object's own links lead to) and no `std::vector<bool>`
+    (`operator[]`, `front`, `back`, `pop_back`). The table names them
+    (`nonempty(…)`, `indexes`), and safe code asks where it calls one, in every
+    mode, before the call: whether a list's first link leads to itself, and
+    whether a bit's index is less than the number of bits. The compiler reads
+    from the class's layout how the object is made, and asks nothing of one that
+    it does not know (libc++ checks both itself). The report is
+    `library-assertion`. A checked view that the library makes of an iterator and a count that safe
+    code gave it (`std::views::counted`) is checked where it is made, as one
+    that safe code makes is (RFC 0050 §2.3). (Tests
+    `test/Guards/elements-needed.cpp`, `unittests/Core/LibrarySpecTest.cpp`.)
+30. **Members that no library's hardening checks** (§6). A function of the
+    library is trusted because its checks are made, and some have none, in
+    libstdc++ and in libc++: the number of a bucket (`m.begin(n)`,
+    `m.bucket_size(n)`), and which elements of a `std::valarray` a slice, a mask
+    or a list of indexes names (`v[std::slice(0, 4, 2)]`). A fast build read and
+    wrote past the end there. The table names the containers' functions
+    (`unchecked(…)`: their forms that take an argument) and the classes
+    (`unhardened`), and a function that is one, is a member of one, or takes or
+    returns one is not trusted: it keeps its guards. (Test
+    `test/Guards/library-unchecked.cpp`.)
 
 ## Measured gates
 

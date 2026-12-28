@@ -140,13 +140,13 @@ public:
     int &r = items[0];
     auto it = std::find_if(list.begin(), list.end(),
                            [](const Command &c) { return c.name == "b"; });
-    it->run();
+    if (it != list.end()) it->run();
     return r; // expected-error {{'r' was taken from 'this object' before the call of 'it->run', which may change what 'it->run' holds, 'this object' [weavec-safe:stale-borrow]}}
   }
   int no20() {
     int &r = items[0];
     auto it = cmds.find("a");
-    it->second();
+    if (it != cmds.end()) it->second();
     return r; // expected-error {{'r' was taken from 'this object' before the call of 'it->second', which may change what 'it->second' holds, 'this object' [weavec-safe:stale-borrow]}}
   }
   int no21() {

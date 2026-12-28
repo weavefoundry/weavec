@@ -109,9 +109,8 @@ A few mistakes get past the rules. In [the checked build](/guides/builds/) each 
 
 - a raw pointer member whose object is gone;
 - a pointer to an object of a class marked `WEAVEC_ALIASED` that was released, or a borrow of what such an object owns, when a function you called changed it through a pointer of its own;
-- an index out of range, a null `std::unique_ptr`, or an empty `std::optional`. These stop in the fast build as well.
-
-Compare an iterator with `end()` before you use it. Reading through `end()` is not always caught: for a `std::vector` the checked build stops it, and for a `std::map`, a `std::list` or a `std::deque` neither build may.
+- an index out of range, a null `std::unique_ptr`, or an empty `std::optional`. These stop in the fast build as well;
+- the end of a `std::vector` that has room for more elements, read through an iterator. It gives a place for an element, which holds zeros or what an element that is gone left there. Reading what a search returned before you compare it is [an error](/reference/rules/iterator-end/), and every other end stops the program, but for a `std::deque`'s, whose room for more neither build tells from an element.
 
 An element used again after `std::move(items[i])` is not reported by either build. It holds what the move left behind: an empty string, or a null `std::unique_ptr`, which stops the program if you use it.
 

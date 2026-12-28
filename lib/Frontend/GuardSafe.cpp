@@ -4864,6 +4864,8 @@ private:
       const auto *call = llvm::dyn_cast<llvm::CallBase>(next);
       if (call == nullptr || llvm::isa<llvm::IntrinsicInst>(call))
         return false;
+      if (call->hasMetadata(MadeMetadata))
+        continue;
       const llvm::Function *callee = call->getCalledFunction();
       // (Of an indirect call, a virtual one's: its target is a slot of the
       // vtable its object names.)
@@ -5046,7 +5048,8 @@ private:
   /// object of its type, which holds the member. Within the null page.
   bool typedAccess(const llvm::CallInst &marker) {
     if (!shadowless(module) || !module.options.safe->cxx ||
-        ModuleContext::markerOf(marker) != MarkerGuard)
+        ModuleContext::markerOf(marker) != MarkerGuard ||
+        marker.hasMetadata(MadeMetadata))
       return false;
     const auto *width =
         llvm::dyn_cast<llvm::ConstantInt>(marker.getArgOperand(1));

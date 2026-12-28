@@ -299,6 +299,9 @@ void insertGuards(ModuleContext &module, llvm::Function &function) {
   // attribute would keep the optimizer from its usual work.
   function.removeFnAttr(llvm::Attribute::SanitizeAddress);
   const FastCode code = fastCodeOf(module, function);
+  askNodes(module, function);
+  askElements(module, function);
+  guardPassedOn(module, function);
   std::vector<Found> found;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block)

@@ -136,7 +136,7 @@ long kept1(Users us) {
 
 long kept2(std::vector<std::string> us) {
   std::string_view a = us[0];
-  auto it = std::find(us.begin(), us.end(), "a");
+  auto it = std::find(us.begin(), us.end(), "a"); if (it == us.end()) return 0;
   std::vector<std::string> o;
   std::copy(us.begin(), us.end(), std::back_inserter(o));
   std::vector<std::string> p(us.size());

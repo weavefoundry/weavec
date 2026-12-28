@@ -461,7 +461,8 @@ public:
   /// count after it says: RFC 0050, amendment 13), `formats` (a format that
   /// was compared with the types of the arguments beside it: amendment 15),
   /// `context` (an object that the library makes for a call of the program,
-  /// and that keeps nothing of it: RFC 0053, amendment 120).
+  /// and that keeps nothing of it: RFC 0053, amendment 120), `heap` (an
+  /// allocator each of whose blocks is one of the heap's: RFC 0074).
   [[nodiscard]] bool classIs(std::string_view qualified,
                              std::string_view trait) const;
   /// RFC 0044 §5, RFC 0046 §5: whether the row for the class `qualified`
@@ -471,7 +472,15 @@ public:
   /// adds elements or moves them, and destroys none), `takes` (what it is
   /// given is an element afterwards), `strings` (it returns a string: RFC
   /// 0047), `adds` and `rehashes` (it adds elements and ends no borrow of the
-  /// others, or only iterators).
+  /// others, or only iterators); of what it returns of the object's elements
+  /// (RFC 0074), `searches` (one, or the end), `starts` (the first, or the
+  /// end), `ends` (the end), `rstarts` and `rends` (from the last), `places`
+  /// (the one that it put there), `puts` (that, if it is given one value);
+  /// `removes` (it is given the one to take out) and `keyed` (`at` takes the
+  /// same key, and stops the program where there is none); `nonempty` (it needs
+  /// an element, and a library may not check that there is one: RFC 0045,
+  /// amendment 29); `unchecked` (its forms that take an argument check it in no
+  /// library: amendment 30).
   [[nodiscard]] bool classMember(std::string_view qualified,
                                  std::string_view clause,
                                  std::string_view member) const;
@@ -493,7 +502,11 @@ public:
   /// of the elements' class: RFC 0053, amendment 55), `swaps` (it moves
   /// two objects, by their class's own moves), `compares` (it compares what a
   /// reference to `const` names with the elements, and keeps none of it),
-  /// `adopts` (it owns the object that `new` made for it).
+  /// `adopts` (it owns the object that `new` made for it), `searches`,
+  /// `starts` and `ends` (RFC 0074: it returns an element of the range that it
+  /// is given or its end, the first or the end, or the end), `walks` (it reads
+  /// and writes the elements between its first two iterators, or of its first
+  /// argument, and nothing past them, whatever the callable it is given says).
   [[nodiscard]] bool functionIs(std::string_view qualified,
                                 std::string_view trait) const;
 

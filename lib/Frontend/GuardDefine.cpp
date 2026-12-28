@@ -638,10 +638,10 @@ unknownKind(const llvm::CallBase &call, const llvm::TargetLibraryInfo &info,
 /// zeros: it is filled with them, copied from and loaded.
 static bool holdsZeros(llvm::Value &local,
                        llvm::SmallVectorImpl<llvm::Instruction *> &uses) {
-  constexpr std::size_t most = 64;
-  for (llvm::Use &use : local.uses()) {
+  constexpr std::size_t Most = 64;
+  for (const llvm::Use &use : local.uses()) {
     auto *user = llvm::cast<llvm::Instruction>(use.getUser());
-    if (uses.size() >= most)
+    if (uses.size() >= Most)
       return false;
     if (auto *offset = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
       if (!offset->hasAllConstantIndices() || !holdsZeros(*offset, uses))

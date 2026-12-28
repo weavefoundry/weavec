@@ -271,10 +271,11 @@ void vectorAccesses(llvm::IntrinsicInst &call, const llvm::DataLayout &layout,
     x86Access(call, name, layout, out);
 }
 
-void inlineVectorWrappers(ModuleContext &module, llvm::Function &function) {
+void inlineVectorWrappers(const ModuleContext &module,
+                          llvm::Function &function) {
   // (Each may be made of others.)
-  constexpr unsigned most = 8;
-  for (unsigned round = 0; round < most; ++round) {
+  constexpr unsigned Most = 8;
+  for (unsigned round = 0; round < Most; ++round) {
     std::vector<llvm::CallBase *> calls;
     for (llvm::Instruction &instruction : llvm::instructions(function))
       if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction)) {

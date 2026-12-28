@@ -128,7 +128,7 @@ long elementA9(std::map<int, std::string> us) {
 
 long elementA10(std::map<int, std::string> us) {
   std::string_view a = us[0];
-  auto it = us.find(0);
+  auto it = us.find(0); if (it == us.end()) return 0;
   it->second = "a";
   return a.size(); // expected-error {{'a' points into 'us', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
 }

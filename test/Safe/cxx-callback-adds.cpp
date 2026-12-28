@@ -70,7 +70,7 @@ int ok1(Wd &w, Ent h, std::vector<Ent> &v) {
   Tg *t = w.r.get<Tg>(h);
   auto n =
       std::find_if(v.begin(), v.end(), [&](Ent o) { return w.r.alive(o); });
-  t->e = *n;
+  if (n != v.end()) t->e = *n;
   return 0;
 }
 int ok2(Wd &w, Ent h) {
@@ -191,7 +191,7 @@ void no40(R2 &r) {
   n.n = "x"; // expected-error {{'n' was taken from 'r' before the call to 'keys', which may call the lambda, which changes 'r' [weavec-safe:stale-borrow]}}
 }
 void no41(R2 &r) {
-  auto it = r.v.find(1);
+  auto it = r.v.find(1); if (it == r.v.end()) return;
   r.keys([&](Nm &o) { r.get(4).n = o.n; }); // expected-error {{the lambda may change 'r', which is passed with it [weavec-safe:call-alias]}}
   it->second.n = "x"; // expected-error {{'it' was taken from 'r' before the call to 'keys', which may call the lambda, which changes 'r' [weavec-safe:stale-borrow]}}
 }

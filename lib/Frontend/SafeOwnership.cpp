@@ -2620,7 +2620,7 @@ private:
   }
 
   /// Whether `taker` stores the block that it is given (`pool->free = p;`).
-  [[nodiscard]] bool putsElsewhere(const clang::FunctionDecl &taker) const {
+  [[nodiscard]] static bool putsElsewhere(const clang::FunctionDecl &taker) {
     const clang::FunctionDecl *body = nullptr;
     if (!taker.hasBody(body))
       return false;

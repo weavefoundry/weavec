@@ -60,6 +60,7 @@ weavec_add_library(
           SafeDivided.cpp
           SafeEnds.cpp
           SafeIndexes.cpp
+          SafeIterators.cpp
           SafeInherit.cpp
           SafePaths.cpp
           SafeRefills.cpp
