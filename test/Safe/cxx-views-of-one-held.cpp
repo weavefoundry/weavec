@@ -47,5 +47,5 @@ void b14(const WR &w, const WN &r) { std::string_view v = r.w.c[0].c[0].text; w.
 void b15(const WR &w, const WU &r) { std::string_view v = (*r.c)[0].text; w.c.text = "x"; sink(v); } // expected-error {{'v' points into 'r.c', which the call to 'operator=' may change through 'w.c' [weavec-safe:stale-borrow]}}
 void b16(const W1 &w, const R1 &r) { for (const Name &n : r.c) { w.c[0].text = "x"; sink(n.text); } }
 void b17(const W1 &w, const R1 &r) { for (const Name &n : r.c) { std::string_view v = n.text; w.c[0].text = "x"; sink(v); } } // expected-error {{'v' points into 'r.c', which the call to 'operator=' may change through 'w.c' [weavec-safe:stale-borrow]}}
-void b18(W1 w, R1 r) { std::string_view v = r.c[0].text; w.c[0].text = "x"; sink(v); } // expected-error {{'v' points into 'r', which the call to 'operator=' may change through 'w' [weavec-safe:stale-borrow]}}
-void b19(W1 w, Read r) { std::string_view v = r.chunks[0][0].text; w.c[0].text = "x"; sink(v); } // expected-error {{'v' points into 'r', which the call to 'operator=' may change through 'w' [weavec-safe:stale-borrow]}}
+void b18(W1 w, R1 r) { std::string_view v = r.c[0].text; w.c[0].text = "x"; sink(v); } // expected-error {{'v' points into 'r.c', which the call to 'operator=' may change through 'w.c' [weavec-safe:stale-borrow]}}
+void b19(W1 w, Read r) { std::string_view v = r.chunks[0][0].text; w.c[0].text = "x"; sink(v); } // expected-error {{'v' points into 'r.chunks', which the call to 'operator=' may change through 'w.c' [weavec-safe:stale-borrow]}}

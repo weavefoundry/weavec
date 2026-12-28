@@ -2235,8 +2235,8 @@ __attribute__((constructor)) static void checkProcess(void) {
       return;
     put(&line, "weavec: note: the program's allocator is not WeaveC's (");
     put(&line, where.dli_fname != NULL ? where.dli_fname : "?");
-    put(&line, " serves it: the program was not linked by weavec-cc): heap "
-               "accesses are not checked; preload ");
+    put(&line, " serves it: the program was not linked by weavec-cc): "
+               "accesses to its own blocks are not checked; preload ");
     put(&line, own.dli_fname);
     put(&line, " to check them");
     *line.at++ = '\n';

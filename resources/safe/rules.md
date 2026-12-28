@@ -1268,6 +1268,39 @@ void attach_all(Log &log) {
 }
 ```
 
+#### A constructor that keeps the address of an argument
+
+A caller may see no more of a class than `struct Impl;`, and a container makes its elements where nobody sees it. So a constructor says what it keeps. With `WEAVEC_LIFETIMEBOUND` after the name, the object is a borrow of what it was given: it does not outlive it. With `WEAVEC_ESCAPES` before the name, a caller's local lives in typed memory, as for any function that keeps a pointer. A constructor that says nothing keeps nothing. A class of references and views, whose members everybody sees, needs no mark.
+
+```cpp rejected
+struct Options { bool verbose = false; };
+class Game {
+public:
+  explicit Game(const Options &options);
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+struct Game::Impl { const Options *options; };
+Game::Game(const Options &options) : impl_(std::make_unique<Impl>(&options)) {}
+```
+
+```cpp accepted
+struct Options { bool verbose = false; };
+class Game {
+public:
+  explicit Game(const Options &options WEAVEC_LIFETIMEBOUND);
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+struct Game::Impl { const Options *options; };
+Game::Game(const Options &options WEAVEC_LIFETIMEBOUND)
+    : impl_(std::make_unique<Impl>(&options)) {}
+```
+
 #### A view beside what it points into
 
 An object does not keep a view of its own part: the view still points into the old object after a move or a copy. Keep where the part is, and make the view when it is asked for. In a vector, keep an index. In a map, let the key own its text.

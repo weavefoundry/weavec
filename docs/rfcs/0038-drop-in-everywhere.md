@@ -1035,7 +1035,9 @@ override the body.
     `strndup`, and `realloc` and `reallocarray` of a null pointer, are the
     arena's there. The program's own images, and the C library's, keep the C
     library's allocator, and a block of either is released with either image's
-    `free`, as before.
+    `free`, as before. A plug-in that overruns a block of its own now stops
+    there; the program's own accesses are still not checked, which is what the
+    note at the start says.
 
 ## Measured gates
 

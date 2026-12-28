@@ -74,7 +74,7 @@ std::size_t b2(std::pair<Node, Node> &two) {
 std::size_t b3(std::tuple<Node, Node> &two) {
   std::string &s = std::get<0>(two).next->text;
   std::get<0>(two).cut();
-  return s.size(); // expected-error {{'s' points into 'two', which 'cut' may have changed [weavec-safe:stale-borrow]}}
+  return s.size(); // expected-error {{'s' points into 'std::get<0>(two)', which 'cut' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t b4(std::pair<Node, Node> &two) {
   std::string &s = two.first.next->text;
@@ -96,7 +96,7 @@ std::size_t b7(std::pair<std::vector<std::string>, int> &two) {
   std::string &s = two.first[0];
   auto &[x, y] = two;
   x.clear();
-  return s.size(); // expected-error {{'s' points into 'two', which 'clear' may have changed [weavec-safe:stale-borrow]}}
+  return s.size(); // expected-error {{'s' points into 'two.first', which 'clear' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t given(std::vector<P> &v);
 void sink(P p);

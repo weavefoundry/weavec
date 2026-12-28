@@ -2465,6 +2465,66 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      a map, a tuple, a `std::reference_wrapper` or behind a `std::unique_ptr`.
      Tests for both `test/Safe/cxx-views-of-one.cpp`,
      `cxx-views-of-one-held.cpp`.
+167. **The elements of a tuple are parts of it.** (2026-12-28) A member of a
+     struct was a part of its own, and `std::get<1>(t)` was not:
+     `f(std::get<0>(t), std::get<1>(t))` was `call-alias`, and moving
+     `std::get<0>(t)` moved `t`. An element of a `std::tuple` or a `std::pair`,
+     by index or by type, is now read as the member of the library's class that
+     keeps it, and a name of a structured binding as the part that it names, a
+     member of an element included (`for (auto &[key, p] : map)`, with `p.first`
+     and `p.second`). Two elements of one tuple within another are told apart
+     unless their types are the same at both levels. `std::tuple_cat` gives a
+     tuple that is a view of what the elements are views of, not of the tuples
+     it was given. An object that a coroutine's parameters lead to no longer
+     hides what a scope's tasks hold beside it (RFC 0073). Tests
+     `test/Safe/cxx-tuple-elements.cpp`, `cxx-binding-parts.cpp`,
+     `cxx-tuple-cat.cpp`.
+168. **What a callable captured that its result cannot be of.** (2026-12-28)
+     `[&] { return term.get(entity, row); }` returns a `std::tuple<Position &>`,
+     and was a borrow of the captured `row`, a number of the enclosing function.
+     A result whose types name program objects is no longer a borrow of a
+     captured number, nor of a view that owns nothing, that is unrelated to all
+     of them. Characters, `std::byte`, `void` and types that are only declared
+     are related to everything, as the member of a class that holds a number is
+     to the class. And a struct that is made of numbers only is a copy where it
+     is given by value: a lambda that passes one on keeps nothing (amendment
+     126). Test `test/Safe/cxx-lambda-numbers.cpp`.
+169. **Assigning an element from another.** (2026-12-28) `v[i] =
+     std::move(v.back()); v.pop_back();` was `call-alias`, for `i` may be the
+     last. An assignment that the compiler writes, all of whose members run
+     nothing of the program, may be given the object itself; it may not be given
+     a part of it, so the class must own none of its own kind (a tree's node),
+     or both sides be spelled as elements of one container. A class with an
+     assignment of its own is asked as before. Test
+     `test/Safe/cxx-element-assignments.cpp`.
+170. **Views in a struct within a struct.** (2026-12-28) Amendment 143 tells the
+     members of an object of views apart, and its callers answer for it. It did
+     so only at the first level. The members of a struct that is such a member
+     are now told apart too (`Mut(cols.values[r], cols.changed[r])`), and a
+     caller is asked about them: `Vw v{s, s[0]}; clear(v);`, where `clear` takes
+     a copy of `v`, was accepted, and is `call-alias`. Test
+     `test/Safe/cxx-nested-view-members.cpp`.
+171. **Constructors say what they keep.** (2026-12-28) A constructor that stores
+     the address of what it is given in a pointer member says `WEAVEC_ESCAPES`
+     (RFC 0048 §4). One that stored it in a struct (`h{&options}`,
+     `std::make_unique<Impl>(&options)`) did not have to, since a caller follows
+     an object whose type could borrow. That left two holes: a class whose
+     member is of a type that only its own file sees (`struct Impl;`, amendment
+     113) shows a caller nothing, and `v.emplace_back(options)` makes the object
+     where no caller sees it. A caller's local was read after it was gone.
+172. **What amendment 171 asks and gives.** (2026-12-28) Such a store is
+     `escape` in the constructor, unless the class is a view for every file that
+     sees it. The parameter says `WEAVEC_ESCAPES`, and a caller's local then
+     lives in typed memory; or `WEAVEC_LIFETIMEBOUND`, which a constructor may
+     now say of a pointer member too, and the object is a borrow of what it was
+     given: made by a caller, by `std::make_unique` or in a container. The mark
+     allows a store in the object or in what it owns, not in a global, in
+     another parameter or in what a shared pointer names. In return, a caller
+     takes a constructor that says nothing to keep nothing, unless its class is
+     a view that it can see: `return Game(options);` of a class with a hidden
+     part or a polymorphic member is no borrow of `options`. Tests
+     `test/Safe/cxx-hidden-pointers.cpp`, `cxx-constructors-that-keep.cpp`,
+     `cxx-constructors-that-borrow.cpp`.
 
 ## Measured gates
 

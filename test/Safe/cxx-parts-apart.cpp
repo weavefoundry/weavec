@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <weavec.h>
 
 class Text {
 public:
@@ -119,7 +120,7 @@ struct Closer {
 };
 class Output {
 public:
-  Output(const std::string &name, int &status)
+  Output(const std::string &name, int &status WEAVEC_LIFETIMEBOUND)
       : file_(std::unique_ptr<std::FILE, Closer>(
             std::fopen(name.c_str(), "w"), Closer{&status})) {}
   void put(char c) { std::fputc(c, file_.get()); }

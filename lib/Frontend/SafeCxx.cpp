@@ -3382,11 +3382,13 @@ public:
           keeper = initializer->getAnyMember();
           const llvm::SaveAndRestore<clang::QualType> as(storedAs,
                                                          keeper->getType());
+          const llvm::SaveAndRestore<bool> made(inMade, true);
           keep(valueOrigins(value), at,
                "'" + initializer->getAnyMember()->getNameAsString() + "'");
           keeper = nullptr;
         }
         // A member or base constructed from an argument that it keeps.
+        const llvm::SaveAndRestore<bool> made(inMade, makesPart(*value));
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         TraverseStmt(const_cast<clang::Expr *>(value));
       }
@@ -3422,6 +3424,7 @@ public:
       const llvm::SaveAndRestore<const clang::Expr *> into(storedIn, left);
       const llvm::SaveAndRestore<bool> follows(tracked, followed(left));
       const llvm::SaveAndRestore<bool> own(inOwn, inOwnLocal(left));
+      const llvm::SaveAndRestore<bool> made(inMade, partOfThis(left));
       const llvm::SaveAndRestore<clang::QualType> as(storedAs, op->getType());
       keep(valueOrigins(op->getRHS()), op->getOperatorLoc(),
            "'" + spelled(left) + "'");
@@ -3447,6 +3450,8 @@ public:
                         llvm::isa<clang::CXXMethodDecl>(callee);
     llvm::SaveAndRestore<const clang::Expr *> into(storedIn, nullptr);
     llvm::SaveAndRestore<bool> own(inOwn, false);
+    // (A call within the initializer of a member that is made from it.)
+    llvm::SaveAndRestore<bool> made(inMade, inMade && isLibrary(*callee));
     if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
         method != nullptr && method->isInstance()) {
       const clang::Expr *object = nullptr;
@@ -3469,6 +3474,7 @@ public:
       if (isLibrary(*method))
         storedIn = object;
       inOwn = storedIn != nullptr && inOwnLocal(storedIn);
+      inMade = storedIn != nullptr && partOfThis(storedIn);
       if (inOwn)
         for (const clang::Expr *given : call->arguments())
           noteFollowed(given);
@@ -3564,6 +3570,56 @@ private:
   /// It is stored in a local container of this function, or a pair and the
   /// like that one is given: it is not kept there (RFC 0048 amendment 24).
   bool inOwn = false;
+  /// RFC 0053, amendment 171: what is stored is put in the object that this
+  /// constructor makes, or in what that one owns.
+  bool inMade = false;
+
+  /// `value`, which a member is made from, is an object of the library that
+  /// owns what it is given (`std::make_unique<Impl>(&options)`).
+  static bool makesPart(const clang::Expr &value) {
+    const clang::Expr *made = value.IgnoreUnlessSpelledInSource();
+    const auto *record = made->getType()->getAsCXXRecordDecl();
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(made);
+    const clang::FunctionDecl *callee =
+        call == nullptr ? nullptr : call->getDirectCallee();
+    return record != nullptr && isLibrary(*record) &&
+           !CxxKinds::shared(record) &&
+           (llvm::isa<clang::CXXConstructExpr>(made) ||
+            (callee != nullptr && isLibrary(*callee) &&
+             !llvm::isa<clang::CXXMethodDecl>(callee)));
+  }
+
+  /// `stored` is a member of this object, or of what a `std::unique_ptr` or a
+  /// container in it owns.
+  static bool partOfThis(const clang::Expr *stored) {
+    while (stored != nullptr) {
+      stored = stored->IgnoreParenImpCasts();
+      if (llvm::isa<clang::CXXThisExpr>(stored))
+        return true;
+      if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(stored)) {
+        stored = member->getBase();
+        if (member->isArrow() &&
+            !llvm::isa<clang::CXXThisExpr>(stored->IgnoreParenImpCasts()) &&
+            !llvm::isa<clang::CXXOperatorCallExpr>(
+                stored->IgnoreParenImpCasts()))
+          return false;
+      } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(stored)) {
+        stored = partOf(*call);
+        // (What a shared pointer names, others may keep. Its operators are
+        // members of a base of it.)
+        const clang::CXXRecordDecl *owner = stored == nullptr
+                                                ? nullptr
+                                                : stored->IgnoreParenImpCasts()
+                                                      ->getType()
+                                                      ->getAsCXXRecordDecl();
+        if (owner == nullptr || CxxKinds::shared(owner))
+          return false;
+      } else {
+        return false;
+      }
+    }
+    return false;
+  }
   llvm::DenseSet<const clang::CXXConstructExpr *> madeInOwn;
   /// The type that the pointer being kept is stored as.
   clang::QualType storedAs;
@@ -4790,6 +4846,12 @@ private:
         (origin.kind == Kind::This ||
          (parameter != nullptr && parameter->getDeclContext() == &function)))
       return;
+    // RFC 0053, amendment 171: the object borrows it, as the parameter says.
+    if (inMade && parameter != nullptr &&
+        llvm::isa<clang::CXXConstructorDecl>(function) &&
+        parameter->getDeclContext() == &function &&
+        parameter->hasAttr<clang::LifetimeBoundAttr>())
+      return;
     if (collected != nullptr) {
       if (origin.kind == Kind::Parameter && parameter != nullptr)
         collected->insert(parameter);
@@ -4839,6 +4901,9 @@ private:
              "if '" +
              function.getNameAsString() +
              "' keeps it; a caller's local then lives in typed memory";
+      if (inMade && llvm::isa<clang::CXXConstructorDecl>(function))
+        note += "; or WEAVEC_LIFETIMEBOUND (after its name), and the object is "
+                "a borrow of what it is given";
       break;
     case Kind::This:
       if (method == nullptr || keepsThis(*method) ||

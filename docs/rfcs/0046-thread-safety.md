@@ -1594,6 +1594,18 @@ building it and from what the gates found. They override the body.
     or not. A capture that is a `std::shared_ptr` to a class that is safe to
     share is sent as the pointer is (amendment 50), whatever the lambda is given
     to. Test: `test/Safe/cxx-thread-reasons.cpp`.
+53. **Reads that could change.** (2026-12-28) A `const` use of a member under a
+    shared lock is an error if the member leads to an object of a derived class
+    that is not safe to share, because a `const` owner of the base gives access
+    that is not `const` (amendment 49). The error said that the member "is
+    changed under a shared lock". It now says what is read, which derived class
+    it could change, and what helps: to own a `const` base, a lock in the
+    derived class, or an exclusive guard. The note for a thread member in a
+    class with no lock, whose size a function asks for, says to keep the answer
+    in a `const` member. And a cast to a derived class is looked through where
+    the rules ask whether an object is only read: `static_cast<Derived
+    &>(*all[0]).name.size()` is a read, and a change after such a cast is one.
+    Tests `test/Safe/cxx-const-owner-casts.cpp`, `cxx-shared-lock-reads.cpp`.
 
 ## Measured gates
 
