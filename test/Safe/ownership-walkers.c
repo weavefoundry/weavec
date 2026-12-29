@@ -96,7 +96,7 @@ int in_the_block(struct tree *WEAVEC_OWNED *root) {
   if (kid->left || kid->right) return 0;
   gone->right = NULL;
   free(kid);
-// expected-error@+1 {{'root' points into what 'gone->right' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'root' points into what 'kid' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   return *root != NULL;
 }
 static void drop(struct tree *WEAVEC_OWNED t) { if (t) { drop(t->left); drop(t->right); free(t); } }

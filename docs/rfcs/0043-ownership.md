@@ -2604,6 +2604,74 @@ conversion agents reported (S7). They override the body.
      member by any other name, ends it; so does a call of a function that the
      library table does not know, which may have cleared it: nothing is claimed
      after one. Test: `test/Safe/ownership-left-behind.c`.
+224. **The node above the place that a cursor names.** `struct tree **at =
+     &gone->right; while ((*at)->left) at = &(*at)->left; struct tree *least =
+     *at; *at = least->right;` deletes a node with two children, and every
+     borrow below `*root` ended there: `gone`, which borrows from `*root`, could
+     not be read again. Amendment 213 follows which local points above a node
+     through locals that point to nodes; it now follows a pointer to a link too:
+     where one starts from a link of a node's, that node, and what is above it,
+     are above what it names, and stay above as it steps down. A borrow of a
+     local that is above the place outlives what the place's block becomes. (The
+     facts are kept from the start of an assignment to its end: `*at =
+     least->right;` moves the block out of `least->right` first.) Three smaller
+     cases of the same function: a store of a number (`gone->key = least->key;`)
+     says nothing of which links are null; what the last test of a walk said of
+     `*at` (its `left` is null) holds of the local that takes the node; and a
+     table of lists that grows with `for (e = m->slots[i]; e != NULL; e = next)`
+     (amendment 79) may call a function of the file that changes no owner, such
+     as the hash. A function whose body is not in the file still needs
+     `m->slots[i] = NULL;`. Test: `test/Safe/ownership-tree-delete.c`.
+225. **Links that are assigned late.** `*tail = a; a = a->next; tail =
+     &(*tail)->next;` merges, splits or copies a list by its links. The node
+     that was stored still has its old link, `*tail`, until the next turn, or
+     the statement after the loop, assigns it. That was `owner-slot`, or
+     `stale-borrow` at the cursor, in loops that C programs are full of. What a
+     link holds after its block was taken out matters only if something reads
+     it. So the compiler follows the node from there along every path of the
+     function (`lib/Frontend/SafeHoles.cpp`), by whatever name the function has
+     for its link then: a local that points to the node, a cursor at the link,
+     `last->next` of a node or of a local struct that begins the list. If each
+     path assigns the link before it reads it, before it calls a function of the
+     program, before it releases the node and before it returns, the link counts
+     as null at once. A path ends well too where the function does not return
+     (`abort()`). Only links are followed, members of a struct that point to
+     that struct, and only while no other place that the function can name leads
+     to the node; in what is left, the old rules hold.
+
+     What else such functions need:
+
+     - `next = a->next; *tail = a; a->next = NULL;`: `next` borrows from the
+     link until it is assigned (amendment 34). If every path assigns the link,
+     whatever its name is by then, `next` has the block from where `a` is given
+     to another owner. And one local, `next`, may save the link in a loop that
+     moves nodes and in one that frees them.
+
+     - A cursor that starts at a local, `tail = &head;`, points into no block.
+     Where the paths of a loop meet, a pointer that is not below a node on one
+     of them, because it is above it or points to a local, and is above it on
+     the other, is not below it: a partition with two cursors.
+
+     - `if (last) last->next = node; else first = node;`, in a loop and after
+     one, starts a list or goes on with it; so does the same of two lists that
+     are joined, `l->tail->next = from->head`.
+
+     - `tail = first; while (tail->next) tail = tail->next; … rest = at->next;
+     at->next = NULL;`: `tail` points where it did, into the block that `rest`
+     has now or into what is left. It ends when either does.
+
+     - `cur = l->head; last = l->head;`: `l->head` still holds the pointer that
+     `cur` took, for as long as `cur` has that block and no other: reading it is
+     reading `cur`. It may be copied or compared.
+
+     - `cur->prev = next;` takes nothing out of a list: `prev` owns nothing.
+
+     Not accepted: a link whose assignment depends on a flag, a node that is
+     kept only on some turns, `odd->next = even->next` walks that alternate two
+     cursors over one list, and `*pick = cond ? &a : &b` cursors that take from
+     one of two lists without assigning the link of the node that is taken.
+     Tests: `test/Safe/ownership-links-refilled.c`,
+     `test/Guards/links-refilled.c`.
 
 ## Measured gates
 

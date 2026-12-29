@@ -139,7 +139,7 @@ void below(struct node *WEAVEC_OWNED a, struct node *WEAVEC_OWNED b) {
   struct node *gone = b->next;
   b->next = NULL;
   node_free(gone);
-  // CHECK: ownership-merge.c:[[@LINE+1]]:3: error: 'tail' points into what 'b->next' owned before it was replaced [weavec-safe:stale-borrow]
+  // CHECK: ownership-merge.c:[[@LINE+1]]:3: error: 'tail' points into what 'gone' owned before it was moved to 'node_free' [weavec-safe:stale-borrow]
   tail->value = 1;
   node_free(n);
 }

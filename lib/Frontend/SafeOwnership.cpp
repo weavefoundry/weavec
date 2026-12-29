@@ -29,6 +29,7 @@
 
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
+#include "SafeHoles.h"
 #include "SafePaths.h"
 #include "SafeRefills.h"
 #include "SafeTags.h"
@@ -431,6 +432,9 @@ struct BorrowState {
   llvm::SmallVector<Place, 2> either;
   /// Amendment 220: the locals that it may point into (`best = &item;`).
   llvm::SmallVector<const clang::VarDecl *, 2> frames;
+  /// Amendment 225: it points to a local, or to a member of one, on every path
+  /// here (`tail = &head;`): into no block.
+  bool onFrame = false;
   /// Amendment 221: the parameters whose struct refers to where it points, by
   /// a WEAVEC_BORROWED member: `&it->table->rows[i]`.
   llvm::SmallVector<const clang::VarDecl *, 1> beyond;
@@ -514,9 +518,9 @@ struct BorrowState {
            walks == other.walks && slot == other.slot &&
            element == other.element && behind == other.behind &&
            given == other.given && partly == other.partly &&
-           elseNull == other.elseNull && above == other.above &&
-           assumed == other.assumed && part == other.part &&
-           gone == other.gone && keptBy == other.keptBy &&
+           elseNull == other.elseNull && onFrame == other.onFrame &&
+           above == other.above && assumed == other.assumed &&
+           part == other.part && gone == other.gone && keptBy == other.keptBy &&
            keptWith == other.keptWith && shared == other.shared &&
            later == other.later && sameAnswers(other) &&
            target.has_value() == other.target.has_value();
@@ -685,6 +689,11 @@ struct Flow {
   /// of a local (`t->next = b;`: `t`, by `b`), while no owner took another
   /// since: nothing inside that block holds the object.
   std::map<const clang::VarDecl *, const clang::VarDecl *> holders;
+  /// Amendment 225: of a local that has a block: the locals that do not point
+  /// into it (`odd = &a->next; a = a->next;`), as `BorrowState::above` says of
+  /// one that borrows.
+  std::map<const clang::VarDecl *, llvm::SmallVector<const clang::VarDecl *, 2>>
+      outside;
   /// Amendment 121: the owner's place that a local was read from, while
   /// nothing was stored in memory since: a test of the one is of the other.
   std::map<const clang::VarDecl *, Place> copies;
@@ -1535,7 +1544,7 @@ join(Flow &into, const Flow &from,
     changed = changed || (state.assumed && !mine.assumed);
     mine.assumed = mine.assumed || state.assumed;
     if (inserted) {
-      mine.above = state.above;
+      mine.onFrame = state.onFrame;
       mine.part = state.part;
       mine.keptBy = state.keptBy;
       mine.keptWith = state.keptWith;
@@ -1552,11 +1561,10 @@ join(Flow &into, const Flow &from,
     } else {
       if (mine.between == nullptr)
         mine.between = state.between;
-      const std::size_t above = mine.above.size();
-      llvm::erase_if(mine.above, [&](const clang::VarDecl *each) {
-        return !llvm::is_contained(state.above, each);
-      });
-      changed = changed || mine.above.size() != above;
+      if (mine.onFrame && !state.onFrame) {
+        mine.onFrame = false;
+        changed = true;
+      }
       if (mine.part && mine.part != state.part) {
         mine.part.reset();
         changed = true;
@@ -1668,6 +1676,48 @@ join(Flow &into, const Flow &from,
       changed = true;
     }
   };
+  // Amendment 225: a local that is above another on one path is so on both if
+  // it points to a local on the other, `tail = &head;`, or nowhere that is
+  // known.
+  struct Points {
+    const clang::VarDecl *variable;
+    llvm::SmallVector<const clang::VarDecl *, 2> above;
+  };
+  const auto within = [](const Flow &flow, const clang::VarDecl *each) {
+    const auto borrow = flow.borrows.find(each);
+    return borrow != flow.borrows.end() &&
+           (borrow->second.ended || !borrow->second.onFrame);
+  };
+  const auto aboveOf = [](const Flow &flow, const clang::VarDecl *variable) {
+    llvm::SmallVector<const clang::VarDecl *, 4> all;
+    if (const auto borrow = flow.borrows.find(variable);
+        borrow != flow.borrows.end())
+      all.append(borrow->second.above.begin(), borrow->second.above.end());
+    if (const auto known = flow.outside.find(variable);
+        known != flow.outside.end())
+      all.append(known->second.begin(), known->second.end());
+    return all;
+  };
+  llvm::SmallVector<const clang::VarDecl *, 4> joined;
+  for (const Flow *flow : std::array<const Flow *, 2>{&into, &from}) {
+    for (const auto &[variable, state] : flow->borrows)
+      if (!state.above.empty())
+        addUnique(joined, variable);
+    for (const auto &[variable, known] : flow->outside)
+      addUnique(joined, variable);
+  }
+  llvm::SmallVector<Points, 4> aboves;
+  for (const clang::VarDecl *variable : joined) {
+    const auto mine = aboveOf(into, variable);
+    const auto theirs = aboveOf(from, variable);
+    Points known{.variable = variable, .above = {}};
+    for (const auto *some : {&mine, &theirs})
+      for (const clang::VarDecl *each : *some)
+        if ((llvm::is_contained(mine, each) || !within(into, each)) &&
+            (llvm::is_contained(theirs, each) || !within(from, each)))
+          addUnique(known.above, each);
+    aboves.push_back(std::move(known));
+  }
   for (auto &[variable, state] : into.borrows)
     if (!state.partly && !from.borrows.contains(variable)) {
       state.partly = true;
@@ -1680,6 +1730,24 @@ join(Flow &into, const Flow &from,
       found->second.partly = true;
       changed = true;
     }
+  }
+  for (const Points &each : aboves) {
+    const auto put = [&](llvm::SmallVector<const clang::VarDecl *, 2> &known) {
+      if (known.size() == each.above.size() &&
+          llvm::all_of(known, [&](const clang::VarDecl *one) {
+            return llvm::is_contained(each.above, one);
+          }))
+        return;
+      known = each.above;
+      changed = true;
+    };
+    if (const auto borrow = into.borrows.find(each.variable);
+        borrow != into.borrows.end())
+      put(borrow->second.above);
+    if (!each.above.empty())
+      put(into.outside[each.variable]);
+    else if (into.outside.erase(each.variable) != 0)
+      changed = true;
   }
   for (const auto &[variable, holds] : elseNull)
     if (BorrowState &borrow = into.borrows[variable];
@@ -4706,6 +4774,26 @@ private:
     return guarded.empty() ? nullptr : lock;
   }
 
+  /// Amendment 225: `cur = l->head; last = l->head;`: the local that has the
+  /// block of the place that is read, given it from there and nothing since:
+  /// the place still holds the same pointer.
+  [[nodiscard]] const clang::VarDecl *holderNow(const Located &place) const {
+    if (here == nullptr || !place.owner || !place.named ||
+        place.place.path.empty() || ast.getLangOpts().CPlusPlus)
+      return nullptr;
+    const auto state = here->owners.find(place.place);
+    if (state == here->owners.end() || state->second.bits != StateMoved ||
+        state->second.how != How::Stored || state->second.cause == nullptr)
+      return nullptr;
+    for (const auto &[holder, held] : here->owners)
+      if (holder.path.empty() && holder.root->hasLocalStorage() &&
+          !addressed.contains(holder.root) && held.from == place.place &&
+          held.took == state->second.cause && (held.bits & StateHolds) != 0 &&
+          (held.bits & (StateMoved | StatePending)) == 0)
+        return holder.root;
+    return nullptr;
+  }
+
   [[nodiscard]] Value classify(const clang::Expr *expression) const {
     Value value;
     const clang::Expr *e = throughValue(expression);
@@ -4755,6 +4843,16 @@ private:
         value.place.through.clear();
         value.place.storage.reset();
         value.place.storageVia = nullptr;
+      } else if (const clang::VarDecl *holder = value.kind == Value::Kind::Load
+                                                    ? holderNow(value.place)
+                                                    : nullptr) {
+        Located moved;
+        moved.place = Place{.root = holder};
+        moved.known = true;
+        moved.named = true;
+        moved.owner = true;
+        moved.type = holder->getType();
+        value.place = std::move(moved);
       }
       return value;
     }
@@ -5776,8 +5874,11 @@ private:
                               const clang::Stmt *body) const {
     // (A local is no place that a node is taken out of: `n = next;`.)
     const auto takesOut = [&](const clang::BinaryOperator &assign) {
-      const clang::VarDecl *into =
-          variableOf(assign.getLHS()->IgnoreParenImpCasts());
+      const clang::Expr *place = assign.getLHS()->IgnoreParenImpCasts();
+      const clang::VarDecl *into = variableOf(place);
+      // (Nor is a member that owns nothing: `cur->prev = next;`.)
+      if (llvm::isa<clang::MemberExpr>(place) && !isOwnerType(place->getType()))
+        return false;
       return (into == nullptr || !into->hasLocalStorage()) &&
              unlinkedBy(assign, replacing, ast) != nullptr;
     };
@@ -7370,6 +7471,18 @@ private:
     return true;
   }
 
+  /// Amendment 224: whether `place` is reached from its variable through owners
+  /// alone, elements too; or through one that a cursor points to, `(*at)->left`
+  /// with `Tree **at = &gone->right;`.
+  [[nodiscard]] bool belowOwners(const Place &place) const {
+    if (place.root == nullptr)
+      return false;
+    const clang::QualType made = typeOf(*place.root);
+    return throughOwners(place, /*elements=*/true, /*known=*/true,
+                         /*link=*/made->isPointerType() &&
+                             isOwnerType(made->getPointeeType()));
+  }
+
   /// Whether two places that owners lead to are in different fields of one
   /// struct: what one owns is not below the other.
   [[nodiscard]] bool apart(const Place &a, const Place &b) const {
@@ -7409,6 +7522,9 @@ private:
                  if (gone(borrow.behind.head.place))
                    borrow.behind = {};
                });
+    if (!below)
+      for (auto &[owner, known] : flow.outside)
+        llvm::erase(known, variable);
   }
 
   /// Whether a block that the owners in a `type` lead to may hold a `record`.
@@ -8044,7 +8160,7 @@ private:
         }
     }
     borrow.walks = walksFrom(flow, value, expression);
-    borrow.above = aboveResult(flow, value, variable);
+    borrow.above = aboveResult(flow, value, expression, variable);
     if (const Place &at = value.place.place;
         value.kind == Value::Kind::Address && value.place.known &&
         value.place.barrier == Barrier::None &&
@@ -8166,15 +8282,29 @@ private:
   /// (amendment 124: `inner = outer->child;`).
   [[nodiscard]] llvm::SmallVector<const clang::VarDecl *, 2>
   aboveResult(const Flow &flow, const Value &value,
+              const clang::Expr *expression,
               const clang::VarDecl &variable) const {
     const clang::VarDecl *given = nullptr;
+    const clang::VarDecl *named = nullptr;
     if (const Place &read = value.place.place;
         value.kind == Value::Kind::Load || value.kind == Value::Kind::Address) {
+      const auto below = [&](const Place &place) {
+        return !place.path.empty() && place.path.front() == StepDeref &&
+               belowOwners(place);
+      };
       if (value.place.known &&
-          (value.kind == Value::Kind::Address || value.place.owner) &&
-          !read.path.empty() && read.path.front() == StepDeref &&
-          throughOwners(read, /*elements=*/true))
-        given = read.root;
+          (value.kind == Value::Kind::Address || value.place.owner)) {
+        if (below(read))
+          given = read.root;
+        // (Amendment 224: `at = &gone->right;`, where `gone` borrows from
+        // `*root`.)
+        const clang::Expr *written = stripCasts(expression);
+        if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(written);
+            address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+          written = address->getSubExpr();
+        if (const Place at = writtenPlace(stripLoad(written)); below(at))
+          named = at.root;
+      }
     } else if (value.kind == Value::Kind::Other && value.call != nullptr) {
       std::optional<unsigned> within = summaryOf(*value.call).inside();
       if (!within)
@@ -8182,15 +8312,21 @@ private:
       if (within && *within < value.call->getNumArgs())
         given = variableOf(value.call->getArg(*within)->IgnoreParenCasts());
     }
-    if (given == nullptr || given == &variable || addressed.contains(given) ||
-        addressed.contains(&variable))
-      return {};
-    llvm::SmallVector<const clang::VarDecl *, 2> above = {given};
-    if (const auto found = flow.borrows.find(given);
-        found != flow.borrows.end())
-      for (const clang::VarDecl *each : found->second.above)
-        if (each != &variable)
-          addUnique(above, each);
+    llvm::SmallVector<const clang::VarDecl *, 2> above;
+    if (addressed.contains(&variable))
+      return above;
+    for (const clang::VarDecl *from : {given, named}) {
+      if (from == nullptr || addressed.contains(from))
+        continue;
+      // (`at = &(*at)->left;` steps on below what it was below.)
+      if (from != &variable)
+        addUnique(above, from);
+      if (const auto found = flow.borrows.find(from);
+          found != flow.borrows.end())
+        for (const clang::VarDecl *each : found->second.above)
+          if (each != &variable)
+            addUnique(above, each);
+    }
     return above;
   }
   /// Amendment 213: the local at `place`, or in or below whose block that is
@@ -8198,14 +8334,20 @@ private:
   /// none of them points below the block that is there.
   [[nodiscard]] llvm::SmallVector<const clang::VarDecl *, 2>
   aboveAt(const Flow &flow, const Place &place) const {
+    if (stayAbove && stayAbove->first == place)
+      return stayAbove->second;
     if (place.root == nullptr ||
-        (!place.path.empty() && (place.path.front() != StepDeref ||
-                                 !throughOwners(place, /*elements=*/true))))
+        (!place.path.empty() &&
+         (place.path.front() != StepDeref || !belowOwners(place))))
       return {};
     llvm::SmallVector<const clang::VarDecl *, 2> above = {place.root};
     if (const auto found = flow.borrows.find(place.root);
         found != flow.borrows.end())
       for (const clang::VarDecl *each : found->second.above)
+        addUnique(above, each);
+    if (const auto found = flow.outside.find(place.root);
+        found != flow.outside.end())
+      for (const clang::VarDecl *each : found->second)
         addUnique(above, each);
     return above;
   }
@@ -8241,10 +8383,15 @@ private:
   /// `stay`, which do not point below the block that has another owner now.
   static void forgetAbove(Flow &flow,
                           llvm::ArrayRef<const clang::VarDecl *> stay) {
+    const auto goes = [&](const clang::VarDecl *each) {
+      return !llvm::is_contained(stay, each);
+    };
     for (auto &[variable, borrow] : flow.borrows)
-      llvm::erase_if(borrow.above, [&](const clang::VarDecl *each) {
-        return !llvm::is_contained(stay, each);
-      });
+      llvm::erase_if(borrow.above, goes);
+    std::erase_if(flow.outside, [&](auto &each) {
+      llvm::erase_if(each.second, goes);
+      return each.second.empty();
+    });
   }
 
   /// `place`, up to its first element: the array that holds it.
@@ -9884,6 +10031,18 @@ private:
     return false;
   }
 
+  /// Whether `at` is the value of an assignment or an initializer, or of a
+  /// comparison: the pointer alone.
+  [[nodiscard]] bool copied(const clang::Expr *at) const {
+    const clang::Stmt *parent = parents.getParentIgnoreParenCasts(at);
+    const auto *binary = llvm::dyn_cast_or_null<clang::BinaryOperator>(parent);
+    return llvm::isa_and_nonnull<clang::DeclStmt>(parent) ||
+           (binary != nullptr &&
+            (binary->isEqualityOp() ||
+             (binary->getOpcode() == clang::BO_Assign &&
+              binary->getRHS()->IgnoreParenCasts() == at->IgnoreParenCasts())));
+  }
+
   void useOwner(Flow &flow, const Located &located, const clang::Expr *at) {
     if ((!located.named || located.barrier == Barrier::Reference ||
          located.barrier == Barrier::Global) &&
@@ -9902,6 +10061,8 @@ private:
     state.untold = state.untold || (added && !located.place.path.empty());
     if ((state.bits & StateMoved) != 0 && flow.stored == located.place &&
         looksAt(at))
+      return;
+    if (state.bits == StateMoved && copied(at) && holderNow(located) != nullptr)
       return;
     if ((state.bits & (StateMoved | StatePending)) == StateMoved &&
         (onlyNullTest(at) || readsCount(state, at) ||
@@ -10759,6 +10920,10 @@ private:
            !summaryOf(*call).lasts.empty();
   }
 
+  /// Amendment 224: `aboveAt` of the place that is being stored elsewhere, from
+  /// before the local that it is below took its block (`*at = least->right;`).
+  std::optional<std::pair<Place, llvm::SmallVector<const clang::VarDecl *, 2>>>
+      stayAbove;
   /// Something takes the block an owner holds: a call, a store, a return.
   void moveOut(Flow &flow, const Located &located, const clang::Expr *expr,
                How how, const clang::Stmt *by,
@@ -10889,7 +11054,11 @@ private:
     }
     const auto [known, added] = flow.owners.try_emplace(located.place);
     OwnerState &state = known->second;
-    state.bits = StateMoved;
+    // (Amendment 225: nothing reads the link before it is assigned.)
+    state.bits = how == How::Stored && !located.place.path.empty() &&
+                         linkFilled(expr, by)
+                     ? StateNull
+                     : StateMoved;
     state.how = how;
     state.cause = by;
     state.by = located.alias;
@@ -12577,8 +12746,12 @@ private:
       if (llvm::isa<clang::WhileStmt, clang::DoStmt, clang::SwitchStmt>(parent))
         return false;
       loop = llvm::dyn_cast<clang::ForStmt>(parent);
-      if (loop != nullptr && loop->getBody() != at)
+      if (loop == nullptr || loop->getBody() == at)
+        continue;
+      // (Amendment 224: `for (e = m->slots[i]; e != NULL; e = next)`.)
+      if (loop->getInit() != at)
         return false;
+      loop = nullptr;
     }
     if (loop == nullptr || loop->getInc() == nullptr)
       return false;
@@ -15782,13 +15955,79 @@ private:
     return true;
   }
 
+  /// Amendment 225: whether every path from `by`, which takes the block out of
+  /// the link `slot` of a node, assigns the link before anything reads it.
+  [[nodiscard]] bool linkFilled(const clang::Expr *slot, const clang::Stmt *by,
+                                const clang::VarDecl *taken = nullptr) {
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(slot->IgnoreParenImpCasts());
+    if (member == nullptr || by == nullptr || graph == nullptr ||
+        ast.getLangOpts().CPlusPlus)
+      return false;
+    const auto [known, added] = linksFilled.try_emplace({member, by}, false);
+    if (added)
+      known->second = filledOnEveryPath(
+          *member, *by, *graph, parents, ast, *function.getBody(),
+          {.addressed =
+               [this](const clang::VarDecl *variable) {
+                 return addressed.contains(variable);
+               },
+           .owns =
+               [this](const clang::VarDecl *variable) {
+                 return isOwnerVariable(*variable);
+               },
+           .library =
+               [](const clang::CallExpr *call) {
+                 return rowOf(*call).entry != nullptr &&
+                        llvm::none_of(call->arguments(),
+                                      [](const clang::Expr *argument) {
+                                        return argument->getType()
+                                            ->isFunctionPointerType();
+                                      });
+               }},
+          taken);
+    return known->second;
+  }
+  std::map<std::pair<const clang::MemberExpr *, const clang::Stmt *>, bool>
+      linksFilled;
+
+  /// Amendment 225: `next = a->next; *tail = a; a->next = NULL;`: `next`, which
+  /// borrows until the link is assigned, has the block from where `a`, the node
+  /// `giver`, goes to another owner: whatever the link is called then, every
+  /// path assigns it before it is read.
+  void takeLinks(Flow &flow, const clang::VarDecl &giver,
+                 const clang::Stmt *by) {
+    if (ast.getLangOpts().CPlusPlus)
+      return;
+    llvm::SmallVector<std::pair<const clang::VarDecl *, const clang::Expr *>, 2>
+        takers;
+    for (const auto &[variable, borrow] : flow.borrows) {
+      if (variable == &giver || borrow.ended || borrow.given || !borrow.slot ||
+          borrow.slot->read == nullptr || borrow.slot->place.root != &giver ||
+          borrow.slot->place.path.size() != 2)
+        continue;
+      const auto *member =
+          llvm::dyn_cast<clang::MemberExpr>(borrow.slot->read->IgnoreParens());
+      if (member != nullptr && member->isArrow() &&
+          variableOf(member->getBase()->IgnoreParenImpCasts()) == &giver &&
+          linkFilled(member, by, variable))
+        takers.emplace_back(variable, member);
+    }
+    for (const auto &[variable, slot] : takers) {
+      takeBack(flow, placeOf(slot), slot, nullptr, by);
+      standing.reset();
+      if (const Located link = placeOf(slot); link.known && link.named)
+        flow.owners[link.place] = OwnerState{.bits = StateNull};
+    }
+  }
+
   /// Whether what follows `by` assigns the element `slot`, which it takes out,
   /// before anything can read it.
   [[nodiscard]] bool slotFilled(const clang::Expr *slot,
                                 const clang::Stmt *by) {
     if (assignedNext(slot, by) || releasedWithArray(slot, by) ||
         endsWithArray(slot, by) || regrown(slot, by) ||
-        movedThrough(slot, by) || takenNext(by))
+        movedThrough(slot, by) || takenNext(by) || linkFilled(slot, by))
       return true;
     if (const std::optional<Shift> shift = shiftOf(slot, by);
         shift && filledAfter(*shift))
@@ -17133,6 +17372,60 @@ private:
     return false;
   }
 
+  /// Amendment 225: `if (tail) tail->next = rest; else head = rest;` after such
+  /// a loop: where `tail` is null still, the loop gave `head` no block.
+  [[nodiscard]] bool neverStarted(const Place &place, const clang::Stmt *by) {
+    const auto *last = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
+    if (!emit || summary != nullptr || last == nullptr ||
+        last->getOpcode() != clang::BO_Assign || !place.path.empty() ||
+        !place.root->hasLocalStorage() || addressed.contains(place.root))
+      return false;
+    llvm::SmallVector<FirstTest, 4> tests;
+    const clang::Stmt *inside = by;
+    const clang::Stmt *above = parents.getParent(inside);
+    for (; above != nullptr; inside = above, above = parents.getParent(above)) {
+      if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(above)) {
+        if (inside == branch->getCond())
+          return false;
+        firstTests(branch->getCond(), inside == branch->getThen(), tests);
+      } else if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(above);
+                 block == nullptr || block->size() != 1) {
+        break;
+      }
+    }
+    const auto *block = llvm::dyn_cast_or_null<clang::CompoundStmt>(above);
+    if (block == nullptr || tests.empty())
+      return false;
+    const std::string name = text(last->getLHS()->IgnoreParens());
+    const auto *it = llvm::find(block->body(), inside);
+    while (it != block->body_begin()) {
+      const clang::Stmt *before = *--it;
+      const bool loops = llvm::isa<clang::ForStmt, clang::WhileStmt>(before);
+      const clang::BinaryOperator *starts = nullptr;
+      bool other = false;
+      forEachStatement(before, [&](const clang::Stmt *each) {
+        const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+        if (assign == nullptr || !assign->isAssignmentOp())
+          return;
+        if (isNamed(assign->getLHS(), name)) {
+          other = other || starts != nullptr;
+          starts = assign;
+        }
+        other = other || (!loops && llvm::any_of(tests, [&](const auto &test) {
+                  return isNamed(assign->getLHS(), text(test.place));
+                }));
+      });
+      if (loops && starts != nullptr)
+        return !other && firstTime(place, starts) &&
+               llvm::any_of(tests, [&](const FirstTest &test) {
+                 return changedOnce(*before, *starts, test);
+               });
+      if (other || starts != nullptr)
+        return false;
+    }
+    return false;
+  }
+
   void dropCheck(const Flow &flow, const Place &place, const clang::Expr *at,
                  const std::string &event, const clang::Stmt *by = nullptr) {
     if (explained.contains(place.root) || initializes(flow, place) ||
@@ -17140,16 +17433,23 @@ private:
       return;
     const OwnerState state = stateOf(flow, place);
     if (!state.mayLeak() ||
-        ((state.bits & StatePending) == 0 && firstTime(place, by)) ||
+        ((state.bits & StatePending) == 0 &&
+         (firstTime(place, by) || neverStarted(place, by))) ||
         (emit && summary == nullptr && emptyInCalls(flow, place)))
       return;
     // Amendment 153: `if (l->tail) l->tail->next = n; else l->head = n;`: the
     // compiler tests that there was none. (Nor is more known after a call that
     // may have changed the list: `pthread_cond_wait(&l->room, &l->lock);`.)
     const auto *last = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
+    // (Or, in a loop that puts one node after the other, a store that may have
+    // changed it, or this one.)
+    const auto *stored =
+        llvm::dyn_cast_or_null<clang::BinaryOperator>(state.since);
     if (const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
         assign != nullptr && state.bits == (StateHolds | StateNull) &&
-        (state.since == nullptr ||
+        (state.since == nullptr || state.since == assign ||
+         (stored != nullptr && stored->isAssignmentOp() &&
+          !isNamed(stored->getLHS(), text(at->IgnoreParens()))) ||
          (last != nullptr && !last->getType()->isPointerType())) &&
         state.took == nullptr && replacing.startsList(*assign)) {
       if (emit && summary == nullptr)
@@ -19688,6 +19988,82 @@ private:
     borrow.loose = borrow.loose || from.loose;
   }
 
+  /// Amendment 225: `next = node->next; … free(node);`, where nothing in
+  /// between assigns the link: `next`, which borrows until then where another
+  /// list is taken apart, has the block at once.
+  [[nodiscard]] bool takenAtOnce(const clang::Expr *slot,
+                                 const clang::VarDecl &into) const {
+    const auto *member = llvm::dyn_cast<clang::MemberExpr>(slot);
+    const clang::VarDecl *node =
+        member == nullptr || !member->isArrow()
+            ? nullptr
+            : variableOf(member->getBase()->IgnoreParenImpCasts());
+    const auto [compound, statement] = statementOf(slot);
+    if (node == nullptr || compound == nullptr ||
+        !llvm::isa<clang::Expr, clang::DeclStmt>(statement))
+      return false;
+    // (`old = node; node = node->next; free(old);`.)
+    const clang::VarDecl *same = nullptr;
+    const auto *at = llvm::find(compound->body(), statement);
+    if (at != compound->body_begin()) {
+      const clang::Stmt *before = *std::prev(at);
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(before);
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+          variableOf(assign->getRHS()->IgnoreParenImpCasts()) == node)
+        same = variableOf(assign->getLHS()->IgnoreParens());
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(before);
+          declared != nullptr && declared->isSingleDecl())
+        if (const auto *local =
+                llvm::dyn_cast<clang::VarDecl>(declared->getSingleDecl());
+            local != nullptr && local->getInit() != nullptr &&
+            variableOf(local->getInit()->IgnoreParenImpCasts()) == node)
+          same = local;
+    }
+    for (const clang::Stmt *next :
+         llvm::make_range(std::next(at), compound->body_end())) {
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(next);
+          call != nullptr && call->getNumArgs() == 1 &&
+          effectOf(*call, 0) == Effect::Release)
+        if (const clang::VarDecl *released =
+                variableOf(call->getArg(0)->IgnoreParenImpCasts());
+            released != nullptr &&
+            ((released == node && node != &into) || released == same))
+          return true;
+      bool changed = false;
+      forEachStatement(next, [&](const clang::Stmt *each) {
+        const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+        changed =
+            changed || (assign != nullptr && assign->isAssignmentOp() &&
+                        (sameSlot(slot, assign->getLHS()) ||
+                         variableOf(assign->getLHS()->IgnoreParens()) == node));
+      });
+      if (changed)
+        return false;
+    }
+    return false;
+  }
+
+  /// Amendment 225: `if (last) last->next = node; else first = node;`: whether
+  /// `by`, on one way of an `if`, gives a local what the other way gives to
+  /// another owner: `node` has no block after it.
+  [[nodiscard]] bool givenBothWays(const clang::VarDecl &node,
+                                   const clang::Stmt *by) const {
+    const clang::Stmt *child = by;
+    for (const clang::Stmt *above = parents.getParent(child); above != nullptr;
+         child = above, above = parents.getParent(child)) {
+      if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(above)) {
+        const clang::Stmt *other =
+            child == branch->getThen()   ? branch->getElse()
+            : child == branch->getElse() ? branch->getThen()
+                                         : nullptr;
+        return other != nullptr && !givesUp(node, other).empty();
+      }
+      if (!llvm::isa<clang::CompoundStmt, clang::Expr>(above))
+        return false;
+    }
+    return false;
+  }
+
   /// Amendment 32: an owner local with no annotation is given a pointer that
   /// owns nothing: it borrows until it is given a block.
   bool lendLocal(Flow &flow, const Located &destination, const Value &value,
@@ -19702,7 +20078,11 @@ private:
     // (`e = next;` once `e` had its block: the block of another local.)
     if (started && value.kind == Value::Kind::Load && value.place.owner &&
         value.place.named && value.place.place.path.empty() &&
-        tookBefore(*variable, by))
+        (tookBefore(*variable, by) ||
+         givenBothWays(*value.place.place.root, by)))
+      return false;
+    if (foundLocals.contains(variable) && value.kind == Value::Kind::Load &&
+        value.place.owner && takenAtOnce(stripLoad(source), *variable))
       return false;
     const bool borrowed =
         started ? value.kind != Value::Kind::OwnedCall &&
@@ -19743,6 +20123,14 @@ private:
   }
 
   /// The place of `lvalue` as it is written: `*p`, wherever `p` points.
+  /// Amendment 224: `lvalue` below the local pointer that it is written with.
+  [[nodiscard]] Located asWritten(const clang::Expr *lvalue) const {
+    const Flow *flow = std::exchange(here, nullptr);
+    Located located = placeOf(lvalue);
+    here = flow;
+    located.named = false;
+    return located;
+  }
   [[nodiscard]] Place writtenPlace(const clang::Expr *lvalue) const {
     const Flow *flow = std::exchange(here, nullptr);
     const Located located = placeOf(lvalue);
@@ -20224,6 +20612,45 @@ private:
       return within(choice->getCond()) ||
              (within(choice->getTrueExpr()) && within(choice->getFalseExpr()));
     return false;
+  }
+
+  /// Amendment 225: `at = &node->link;`: `at` points into the block that `node`
+  /// does, so that it is above whatever `node` is.
+  void noteBeside(Flow &flow, const clang::VarDecl *variable,
+                  const clang::Expr *value) const {
+    if (variable == nullptr || value == nullptr || addressed.contains(variable))
+      return;
+    // (`first = last = node;`.)
+    value = value->IgnoreParenCasts();
+    while (const auto *chained = llvm::dyn_cast<clang::BinaryOperator>(value)) {
+      if (chained->getOpcode() != clang::BO_Assign)
+        return;
+      value = chained->getRHS()->IgnoreParenCasts();
+    }
+    // (`last = node;`: at the block, and so not below it.)
+    const clang::VarDecl *node = variableOf(value);
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(value);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+      const clang::Expr *inner = address->getSubExpr()->IgnoreParens();
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(inner);
+      while (member != nullptr && !member->isArrow()) {
+        inner = member->getBase()->IgnoreParens();
+        member = llvm::dyn_cast<clang::MemberExpr>(inner);
+      }
+      if (member != nullptr)
+        node = variableOf(member->getBase()->IgnoreParenCasts());
+      else if (const clang::VarDecl *local = variableOf(inner);
+               local != nullptr && local->hasLocalStorage())
+        if (const auto borrow = flow.borrows.find(variable);
+            borrow != flow.borrows.end())
+          borrow->second.onFrame = true;
+    }
+    if (node == nullptr || node == variable || !node->hasLocalStorage() ||
+        addressed.contains(node))
+      return;
+    if (const auto found = flow.borrows.find(node);
+        found != flow.borrows.end() && !found->second.ended)
+      addUnique(found->second.above, variable);
   }
 
   /// Amendment 133: the local `variable` was given `value` (null: another).
@@ -20754,12 +21181,30 @@ private:
          replacedNext(*giver, borrow->second, by)))
       kept = borrow->second;
     const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
+    // (Amendment 225: `rest = at->next; at->next = NULL;`: what pointed into
+    // the block that `rest` has now points there still, or to where it was.)
+    std::map<const clang::VarDecl *, BorrowState> followers;
+    if (nodeAt(destination.place) && !ast.getLangOpts().CPlusPlus)
+      for (const auto &[variable, borrow] : flow.borrows)
+        if (!borrow.ended && !ownerLocals.contains(variable) && !borrow.slot &&
+            !addressed.contains(variable))
+          followers.emplace(variable, borrow);
     endUnnamed(flow, destination, How::Replaced, by,
                source != nullptr && assign != nullptr &&
                        assign->getRHS()->IgnoreParenCasts() ==
                            source->IgnoreParenCasts()
                    ? assign->getLHS()
                    : nullptr);
+    for (auto &[variable, borrow] : followers)
+      if (BorrowState &now = flow.borrows[variable]; now.ended) {
+        addUnique(borrow.anchors, Anchor{.place = whole, .below = true});
+        addUnique(borrow.roots, whole.root);
+        borrow.above.clear();
+        borrow.target.reset();
+        borrow.walks.reset();
+        borrow.from.reset();
+        now = std::move(borrow);
+      }
     loosen(flow, destination.place);
     if (!kept)
       return;
@@ -21065,22 +21510,51 @@ private:
     std::optional<Flow::Unnamed> changes;
     flow.stored.reset();
     flow.unnamed.reset();
+    const llvm::SaveAndRestore<decltype(stayAbove)> stands(stayAbove,
+                                                           std::nullopt);
+    llvm::SmallVector<const clang::VarDecl *, 2> outside;
+    const clang::VarDecl *stepsTo = nullptr;
+    const auto notes = llvm::scope_exit([&] {
+      if (stepsTo == nullptr || !stayAbove)
+        return;
+      for (const clang::VarDecl *each : stayAbove->second)
+        if (each != stepsTo)
+          addUnique(flow.outside[stepsTo], each);
+    });
     if (const Value value = source != nullptr ? classify(source) : Value{};
         destination.known && destination.place.path.empty() &&
         !addressed.contains(destination.place.root)) {
+      // (`at = at->next;`: what is above `at` is above what it takes, too.)
+      if (value.kind == Value::Kind::Load && !value.place.place.path.empty() &&
+          value.place.place.root == destination.place.root)
+        stayAbove.emplace(value.place.place, aboveAt(flow, value.place.place));
       // (What a local owns is below nothing.)
       for (auto &[variable, borrow] : flow.borrows)
         if (variable == destination.place.root)
           borrow.above.clear();
         else
           llvm::erase(borrow.above, destination.place.root);
+      flow.outside.erase(destination.place.root);
+      for (auto &[variable, known] : flow.outside)
+        llvm::erase(known, destination.place.root);
+      stepsTo = stayAbove ? destination.place.root : nullptr;
     } else if (value.kind != Value::Kind::Null) {
+      // (What does not point into the block that is given does not where that
+      // goes.)
+      if (value.kind == Value::Kind::Load && value.place.owner &&
+          value.place.named && value.place.place.path.empty())
+        if (const auto known = flow.outside.find(value.place.place.root);
+            known != flow.outside.end())
+          outside = known->second;
       // (`kid->left = gone;` may put `gone` below what it was above of; what
       // is read below `gone` holds neither that nor what is above it.)
-      if (value.kind == Value::Kind::Load && !value.place.place.path.empty())
-        forgetAbove(flow, aboveAt(flow, value.place.place));
-      else
+      if (value.kind == Value::Kind::Load && !value.place.place.path.empty()) {
+        // (The local that this is below may be about to take its block.)
+        stayAbove.emplace(value.place.place, aboveAt(flow, value.place.place));
+        forgetAbove(flow, stayAbove->second);
+      } else {
         forgetAbove(flow, {});
+      }
     }
     if (const clang::Expr *same = sameByTest(flow, by);
         same != nullptr && same != target) {
@@ -21129,6 +21603,9 @@ private:
     if (lendLocal(flow, destination, value, target, source, by, drop) ||
         takeLater(flow, destination, value, target, source, by, drop))
       return;
+    if (value.kind == Value::Kind::Load && value.place.owner &&
+        value.place.named && value.place.place.path.empty())
+      takeLinks(flow, *value.place.place.root, by);
     // The block stays where it is: borrows of it follow it to its new owner
     // (`T *q = p; list->head = p; list->tail = q;`).
     llvm::SmallVector<Anchored, 2> followers;
@@ -21222,6 +21699,10 @@ private:
     const clang::VarDecl *holder =
         giver != nullptr ? holderOf(flow, target, giver, followers) : nullptr;
     lend(flow, giver, target);
+    if (const auto lentNow = flow.borrows.find(giver);
+        giver != nullptr && lentNow != flow.borrows.end())
+      for (const clang::VarDecl *each : outside)
+        addUnique(lentNow->second.above, each);
     if (holder != nullptr)
       flow.holders[giver] = holder;
     if (fromNamed && giver == nullptr)
@@ -21765,6 +22246,7 @@ private:
             noteCopy(flow, variableOf(to), from);
             noteNothing(flow, *to, from);
             noteWalk(flow, variableOf(to), from);
+            noteBeside(flow, variableOf(to), from);
           }
           return;
         }
@@ -21785,6 +22267,7 @@ private:
             local == nullptr && !givesNoBlock(*binary)
                 ? flow.holders
                 : std::map<const clang::VarDecl *, const clang::VarDecl *>();
+        const std::set<Place> apart = belowTaken(flow, *binary);
         const std::map<Place, OwnerState> holes = holesIn(flow, *binary);
         fillHole(flow, *binary);
         for (const auto &[hole, state] : holes)
@@ -21818,10 +22301,12 @@ private:
         noteResult(flow, variableOf(binary->getLHS()), binary->getRHS());
         noteCopy(flow, local, binary->getRHS());
         noteNothing(flow, *binary->getLHS(), binary->getRHS());
+        flow.nothing.insert(apart.begin(), apart.end());
         if (const auto next = goesTo.find(local); next != goesTo.end())
           flow.borrows.erase(next->second);
         forgetWalks(flow, binary->getLHS());
         noteWalk(flow, local, binary->getRHS());
+        noteBeside(flow, local, binary->getRHS());
         forgetSlots(flow, binary->getLHS());
         for (const auto &[next, behind] : goneOn)
           if (const auto borrow = flow.borrows.find(next);
@@ -21874,6 +22359,7 @@ private:
           noteCopy(flow, variable, variable->getInit());
           noteNothing(flow, *nameOf(*variable), variable->getInit());
           noteWalk(flow, variable, variable->getInit());
+          noteBeside(flow, variable, variable->getInit());
           if (lefts.contains(variable) && variable->hasInit())
             giveLeft(flow, variable, nameOf(*variable), variable->getInit(),
                      declaration);
@@ -26171,6 +26657,29 @@ private:
         !llvm::is_contained(located.place.path, StepIndex))
       flow.nothing.insert(located.place);
   }
+  /// Amendment 224: what is null in the block that was taken out of the place
+  /// that `assignment` assigns (`Tree *least = *at; *at = least->right;`),
+  /// which is not in that block.
+  [[nodiscard]] std::set<Place>
+  belowTaken(const Flow &flow, const clang::BinaryOperator &assignment) const {
+    std::set<Place> kept;
+    if (flow.nothing.empty() || variableOf(assignment.getLHS()) != nullptr)
+      return kept;
+    const Place assigned = writtenPlace(assignment.getLHS());
+    if (assigned.root == nullptr)
+      return kept;
+    for (const Place &each : flow.nothing) {
+      const auto taken = flow.borrows.find(each.root);
+      if (taken != flow.borrows.end() && !taken->second.ended &&
+          taken->second.slot.has_value() &&
+          taken->second.slot->place == assigned &&
+          taken->second.slot->written == nullptr &&
+          std::count(each.path.begin(), each.path.end(), StepDeref) == 1)
+        kept.insert(each);
+    }
+    return kept;
+  }
+
   /// Amendment 213: `target` was given `value` (null: another one). What was
   /// found null below it is so no more; what was found null below `value` is
   /// null below a local that has it.
@@ -26191,6 +26700,10 @@ private:
         flow.nothing.clear();
         return;
       }
+      // (No number is where a pointer is.)
+      if (!field->getType()->isPointerType() &&
+          field->getType()->isScalarType())
+        return;
       std::erase_if(flow.nothing, [&](const Place &each) {
         return llvm::any_of(
             llvm::ArrayRef(each.path).drop_front(), [&](std::uintptr_t step) {
@@ -26203,18 +26716,25 @@ private:
       return;
     }
     std::vector<Place> below;
-    if (const Value read = value != nullptr ? classify(value) : Value{};
-        read.kind == Value::Kind::Load && read.place.known)
+    const auto from = [&](const Place &read) {
+      if (read.root == nullptr)
+        return;
       for (const Place &each : flow.nothing)
-        if (each.root != variable && read.place.place.covers(each) &&
-            each.path.size() > read.place.place.path.size()) {
+        if (each.root != variable && read.covers(each) &&
+            each.path.size() > read.path.size()) {
           Place moved{.root = variable};
-          moved.path.append(
-              each.path.begin() +
-                  static_cast<std::ptrdiff_t>(read.place.place.path.size()),
-              each.path.end());
+          moved.path.append(each.path.begin() +
+                                static_cast<std::ptrdiff_t>(read.path.size()),
+                            each.path.end());
           below.push_back(std::move(moved));
         }
+    };
+    if (const Value read = value != nullptr ? classify(value) : Value{};
+        read.kind == Value::Kind::Load && read.place.known) {
+      from(read.place.place);
+      if (read.place.named && !flow.nothing.empty())
+        from(writtenPlace(stripLoad(value)));
+    }
     std::erase_if(flow.nothing,
                   [&](const Place &each) { return each.root == variable; });
     flow.nothing.insert(below.begin(), below.end());
@@ -29316,8 +29836,13 @@ private:
     const Located located = placeOf(lvalue);
     if (!nonNull && !located.named)
       refineUnnamed(flow, lvalue);
-    if (!nonNull)
+    if (!nonNull) {
       noteNull(flow, located);
+      // (Amendment 224: `(*at)->left`, before `at` first stepped. The next turn
+      // of the loop knows it by that name.)
+      if (located.named)
+        noteNull(flow, asWritten(lvalue));
+    }
     if (!located.known || !located.named)
       return;
     if (located.place.path.empty() && priors.contains(located.place.root) &&
@@ -29518,6 +30043,14 @@ private:
             OwnerState{.bits = StateHolds | StateNull};
       else if (lentRecords.contains(parameter))
         flow.owners[Place{.root = parameter}] = OwnerState{.fresh = true};
+    // (Amendment 225: a block that the function is given is one that no other
+    // argument points into.)
+    for (const clang::ParmVarDecl *owner : function.parameters())
+      if (isOwnerType(owner->getType()) && !addressed.contains(owner))
+        for (const clang::VarDecl *parameter : reassigned)
+          if (parameter != owner && !addressed.contains(parameter) &&
+              !isOwnerType(parameter->getType()))
+            flow.outside[owner].push_back(parameter);
     // A reassigned parameter starts as the caller's pointer.
     for (const clang::VarDecl *parameter : reassigned)
       flow.borrows[parameter].roots.push_back(parameter);

@@ -1334,7 +1334,7 @@ static bool ownsPlace(const clang::Expr &place, const clang::ASTContext &ast) {
 
 void Replacements::findFirst(const Parts &parts, const clang::ASTContext &ast) {
   // What `l->head = l->tail = n` gives.
-  const auto given = [](const clang::BinaryOperator &store) {
+  const auto given = [&ast](const clang::BinaryOperator &store) {
     const clang::Expr *value = store.getRHS();
     while (const auto *inner = llvm::dyn_cast<clang::BinaryOperator>(
                value->IgnoreParenImpCasts())) {
@@ -1342,7 +1342,16 @@ void Replacements::findFirst(const Parts &parts, const clang::ASTContext &ast) {
         break;
       value = inner->getRHS();
     }
-    return variableRead(*value);
+    const clang::VarDecl *local = variableRead(*value);
+    // (`from->head`, where a list goes behind another: as it is written.)
+    std::string written;
+    if (const auto *member =
+            llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenImpCasts());
+        member != nullptr && !member->HasSideEffects(ast)) {
+      llvm::raw_string_ostream stream(written);
+      member->printPretty(stream, nullptr, ast.getPrintingPolicy());
+    }
+    return std::pair(local, written);
   };
   const auto linkOf = [&](const clang::Expr *place) {
     const auto *link = llvm::dyn_cast<clang::MemberExpr>(place->IgnoreParens());
@@ -1376,8 +1385,10 @@ void Replacements::findFirst(const Parts &parts, const clang::ASTContext &ast) {
       const clang::Expr *tail = savedIn(*local);
       return tail != nullptr && throughOne(tail);
     });
-    const clang::VarDecl *node = link == after.end() ? nullptr : given(**link);
-    if (node == nullptr)
+    if (link == after.end())
+      return;
+    const auto node = given(**link);
+    if (node.first == nullptr && node.second.empty())
       return;
     for (const clang::BinaryOperator *store : start)
       if (ownsPlace(*store->getLHS(), ast) &&
