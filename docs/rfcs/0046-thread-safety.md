@@ -1719,6 +1719,27 @@ building it and from what the gates found. They override the body.
     calls (`membersRead`). Tests `test/Safe/cxx-thread-array-parts.cpp`,
     `test/Guards/array-parts.cpp`,
     `LibrarySpecTest.ClassRowsNameThreadsAndLocks`.
+58. **A local with a lock, while no thread has it.** `struct { std::mutex mutex;
+    std::map<...> total; } shared;` needs no lock before the first thread is
+    given it, nor after the last one was joined: `return
+    std::move(shared.total);`. The function has to use the object only by its
+    members, and to capture it by reference, which is how a thread gets it. A
+    lend that is marked `locked` says which thread objects have it, and is given
+    up as any lend is, by a join or the end of the thread object. What was
+    borrowed from it with no lock ends where a thread is given it.
+
+    The note for a local that several threads change now sees a `std::mutex`
+    among the locals and says to put the two in one struct.
+
+    Three starts of threads were not seen, and the code after them could race:
+    `t = std::thread(work)`, whose lends the assignment dropped again;
+    `std::make_unique<std::thread>(work)` and other objects of the library that
+    are made with a thread in them; and a pointer to a local that itself refers
+    to something (`std::jthread t(&Job::run, &job)`, `job` with an `int &`).
+    They lend as the others do.
+
+    Tests: `test/Safe/cxx-thread-lock-alone.cpp`,
+    `test/Safe/cxx-thread-starts.cpp`.
 
 ## Measured gates
 

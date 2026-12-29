@@ -346,7 +346,7 @@ std::size_t record(Locked<std::vector<std::string>> &log,
 
 The rules know these patterns and no others. They turn down some correct code:
 
-- a mutex next to the data it guards, both locals or globals. Put the two in a class;
+- a mutex next to the data it guards, both locals or globals. Put the two in a class, or for locals in a struct: `struct { std::mutex mutex; std::map<std::string, int> total; } shared;`. The function that has such a local needs the lock only while a thread has it, not after the last `join()`;
 - a class with two mutexes. Split it;
 - `lock()` and `unlock()` by hand. Use `std::lock_guard`;
 - one thread publishing data to another through a flag, with release and acquire. Use a future, or a lock.

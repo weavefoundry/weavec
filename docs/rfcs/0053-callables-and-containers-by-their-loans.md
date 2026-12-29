@@ -2730,6 +2730,47 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      and owners names (`std::move(top->left)`) is gone from where it was.
      `std::map::emplace` is no such case: it drops what it is given where the
      key is there. Test: `test/Safe/cxx-owners-in-parts.cpp`.
+190. **What only reads, wherever it is kept (amendment 118).** An object made
+     from a parameter that is a reference to `const` does not write what that
+     names; so it is where the parameter says `WEAVEC_LIFETIMEBOUND`, which a
+     constructor that hides the borrow in a `std::unique_ptr<Operator>` has to
+     say. A lambda whose body only reads a variable that it captured by
+     reference does not change it in a `std::function` or an object that keeps
+     one either: `router.on("/users", [&db](...) { return db.find(...); });`
+     leaves what is borrowed from `db`. Test: `test/Safe/cxx-kept-to-read.cpp`.
+191. **A lookup that may find nothing (amendment 93).** `std::string_view
+     find(std::string_view key) const` returns a part of its object, or `{}`.
+     What its callers hold is of the object alone, for its body returns nothing
+     of the key; but a `return {};`, `return "";` or `return std::nullopt;` was
+     taken for a result that the body does not explain, and `find("k" +
+     std::to_string(i))` for a view of the temporary. An empty view, and one of
+     a literal, now say nothing. Test:
+     `test/Safe/cxx-lookups-that-find-nothing.cpp`.
+192. **Names that stand for something else by then.** Three common forms were
+     rejected although nothing in them is used after it is gone.
+
+     A string that was moved from and is given to a function of the library that
+     writes it without reading it (`while (std::getline(in, line))
+     lines.push_back(std::move(line));`, `in >> word`) is refilled as an
+     assignment does: the table's clause `refills`, and each `operator>>` of the
+     library. Where a member of an object that was moved as a whole is assigned
+     or refilled, the other members that own something are still moved, and with
+     the last of them the object is there again, if its class writes no move of
+     its own.
+
+     `m.erase(it++)` removes the element that `it` left. For a list, a map or a
+     set, whose other iterators stay as they are, the call ends no borrow of
+     `it`. Two locals are at different elements after `auto next =
+     std::next(it);` (the clause `steps`) and `auto gone = it++;` until either
+     is stepped or assigned: `erase(it)` leaves `next`. Both have to be locals
+     that the function steps and assigns only by name; one that a lambda or a
+     reference may move is not followed. Of a vector, a deque or a string every
+     iterator ends, as before.
+
+     The note of `owner-moved` names `std::exchange(line, {})` where the moved
+     object is a container, which leaves an empty one for the next turn.
+
+     Tests: `test/Safe/cxx-refilled.cpp`, `test/Safe/cxx-iterators-apart.cpp`.
 
 ## Measured gates
 

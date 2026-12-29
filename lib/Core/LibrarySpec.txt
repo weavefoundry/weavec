@@ -232,6 +232,7 @@
 #   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks' | 'reaches'
 #              | 'swaps' | 'keeps' | 'compares' | 'adopts' | 'signal-safe'
 #              | 'halves' | 'part' | 'parts' | 'least' | 'invokes'
+#              | 'refills' | 'steps'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
@@ -314,6 +315,10 @@
 #   `new` makes in its argument, as the standard says (std::locale's facet).
 #   invokes (RFC 0053, amendment 187): the function calls its first argument
 #   with the others (std::invoke).
+#   refills (RFC 0053, amendment 192): the function writes its second
+#   argument, a string, without reading what was in it (std::getline). steps:
+#   the function gives an iterator one element after, or before, the one that
+#   it is given, if it is given no count (std::next).
 #   RFC 0052, amendment 17. apart: a pointer that owns an object which
 #   stays where it is when the pointer is moved (std::unique_ptr).
 #   nullable (RFC 0053, amendment 51): an object that converts to false, or
@@ -2287,6 +2292,11 @@ function std::basic_ios::rdbuf : keeps;
 function std::erase : compares;
 function std::locale::locale : adopts;
 function std::invoke : invokes;
+function std::getline : refills;
+function std::next : steps;
+function std::prev : steps;
+function std::ranges::next : steps;
+function std::ranges::prev : steps;
 function std::basic_ios::tie : keeps;
 function std::basic_ios::init : keeps;
 function std::basic_ostream::basic_ostream : keeps;

@@ -887,6 +887,11 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   }
   EXPECT_TRUE(table.functionIs("std::min", "least"));
   EXPECT_FALSE(table.functionIs("std::max", "least"));
+  EXPECT_TRUE(table.functionIs("std::getline", "refills"));
+  for (const char *name :
+       {"std::next", "std::prev", "std::ranges::next", "std::ranges::prev"})
+    EXPECT_TRUE(table.functionIs(name, "steps")) << name;
+  EXPECT_FALSE(table.functionIs("std::advance", "steps"));
   EXPECT_TRUE(table.classMember("std::span", "heads", "first"));
   EXPECT_TRUE(table.classMember("std::span", "tails", "subspan"));
   std::string error;

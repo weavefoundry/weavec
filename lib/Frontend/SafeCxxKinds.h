@@ -364,6 +364,24 @@ public:
                });
   }
 
+  /// An object of `type`, which holds a thread, is made from a callable and no
+  /// thread.
+  template <typename Arguments>
+  [[nodiscard]] bool makesThread(clang::QualType type,
+                                 const Arguments &arguments) {
+    return holdsThread(type) &&
+           llvm::none_of(arguments,
+                         [&](const clang::Expr *argument) {
+                           return holdsThread(argument->getType());
+                         }) &&
+           llvm::any_of(arguments, [](const clang::Expr *argument) {
+             const clang::QualType given = argument->getType();
+             return anyCallable(given) || given->isFunctionType() ||
+                    given->isFunctionPointerType() ||
+                    given->isMemberFunctionPointerType();
+           });
+  }
+
   /// §3: the thread start `expression` is, with what it gives the thread:
   /// a thread object made from a callable, a `spawns` function, or a
   /// `makes` member of a container of thread objects (`emplace_back`).
@@ -372,8 +390,15 @@ public:
     llvm::SmallVector<const clang::Expr *, 4> crossing;
     if (const auto *construct =
             llvm::dyn_cast<clang::CXXConstructExpr>(&expression)) {
-      if (!threadClass(construct->getType()) || construct->getNumArgs() == 0 ||
-          threadClass(construct->getArg(0)->getType()))
+      if (construct->getNumArgs() == 0)
+        return std::nullopt;
+      // (Amendment 58: `std::optional<std::thread> t(std::in_place, work);`)
+      const bool made =
+          threadClass(construct->getType())
+              ? !threadClass(construct->getArg(0)->getType())
+              : isLibrary(*construct->getConstructor()) &&
+                    makesThread(construct->getType(), construct->arguments());
+      if (!made)
         return std::nullopt;
       crossing.append(construct->arg_begin(), construct->arg_end());
       return crossing;
@@ -391,6 +416,14 @@ public:
       for (const clang::Expr *argument : call->arguments())
         if (!argument->getType()->isEnumeralType())
           crossing.push_back(argument);
+      return crossing;
+    }
+    // Amendment 58: `std::make_unique<std::thread>(work)`.
+    if (method == nullptr && core::LibrarySpec::shipped().functionIs(
+                                 qualifiedName(*callee), "makes")) {
+      if (!makesThread(call->getType(), call->arguments()))
+        return std::nullopt;
+      crossing.append(call->arg_begin(), call->arg_end());
       return crossing;
     }
     if (method == nullptr || method->isConst() || call->getNumArgs() == 0 ||
